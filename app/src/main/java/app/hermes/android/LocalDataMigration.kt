@@ -575,12 +575,11 @@ internal object LegacySessionData {
         var lastRunCorrupt = false
         val lastRun =
             if (prefs is ChatPreferences) {
-                prefs.peekRawStringOrQuarantine(LAST_RUN) { lastRunCorrupt = true }
+                prefs.peekRawStringNoQuarantine(LAST_RUN) { lastRunCorrupt = true }
             } else {
                 try {
                     prefs.getString(LAST_RUN, null)
                 } catch (_: ClassCastException) {
-                    prefs.edit().remove(LAST_RUN).apply()
                     lastRunCorrupt = true
                     null
                 }

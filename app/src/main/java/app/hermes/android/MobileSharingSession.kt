@@ -108,6 +108,111 @@ internal fun readAndroidWritableCalendarIds(context: Context): Set<String> =
         emptySet()
     }
 
+internal enum class BackgroundSlotOutcome {
+    NOT_APPLICABLE,
+    ACQUIRED,
+    HELD_BY_OTHER_BOT,
+    START_REFUSED,
+}
+
+internal data class BackgroundSwitchResult(
+    val outcome: BackgroundSlotOutcome,
+    val previousHolderProfile: String? = null,
+    val attached: Boolean = false,
+    val started: Boolean = false,
+    val stoppedPrevious: Boolean = false,
+)
+
+/**
+ * Explicitly switches the single background receiver slot from [expectedPreviousHolder] to
+ * [targetBinding] without merging permissions or dropping the previous Bot's saved grants or
+ * registration state.
+ */
+internal fun switchBackgroundReceiverSlot(
+    targetBinding: ConnectorBackgroundBinding,
+    expectedPreviousHolder: MobileGrantSubject?,
+    screenUnlocked: Boolean,
+    metadataStore: ConnectorBindingMetadataStore? = null,
+    context: Context? = null,
+    onStopService: () -> Unit = {},
+    startTarget: () -> Boolean,
+    nowWallMs: Long = System.currentTimeMillis(),
+): BackgroundSwitchResult {
+    if (!targetBinding.current) {
+        return BackgroundSwitchResult(BackgroundSlotOutcome.START_REFUSED)
+    }
+    val eligibility =
+        evaluateConnectorBackgroundEligibility(
+            store = targetBinding.store,
+            subject = targetBinding.subject,
+            screenUnlocked = screenUnlocked,
+            nowWallMs = nowWallMs,
+            availableCalendarIds = targetBinding.availableCalendarIds(),
+            writableCalendarIds = targetBinding.writableCalendarIds(),
+            calendarAliasResolver = targetBinding.calendarAliasResolver,
+        )
+    if (!eligibility.canRunNow) {
+        return BackgroundSwitchResult(
+            outcome = BackgroundSlotOutcome.START_REFUSED,
+            previousHolderProfile = expectedPreviousHolder?.botProfile,
+        )
+    }
+    var stoppedPrevious = false
+    var previousProfile: String? = expectedPreviousHolder?.botProfile
+    val attached =
+        synchronized(MobileConnectorBackgroundRegistry) {
+            val liveHolder =
+                MobileConnectorBackgroundRegistry.currentBinding()?.subject
+                    ?: MobileConnectorBackgroundRegistry.activeRuntimeSubject.value
+            val holderToClear =
+                when {
+                    liveHolder == null || liveHolder.matches(targetBinding.subject) -> null
+                    expectedPreviousHolder != null && liveHolder.matches(expectedPreviousHolder) -> liveHolder
+                    else -> {
+                        return BackgroundSwitchResult(
+                            outcome = BackgroundSlotOutcome.HELD_BY_OTHER_BOT,
+                            previousHolderProfile = liveHolder.botProfile,
+                        )
+                    }
+                }
+            if (holderToClear != null) {
+                previousProfile = holderToClear.botProfile
+                MobileConnectorBackgroundRegistry.clearBinding(
+                    subject = holderToClear,
+                    context = context,
+                    metadataStore = metadataStore,
+                    clearPersisted = false,
+                    nowWallMs = nowWallMs,
+                )
+                onStopService()
+                stoppedPrevious = true
+            }
+            MobileConnectorBackgroundRegistry.attachBindingIfSlotAvailable(
+                binding = targetBinding,
+                context = context,
+                metadataStore = metadataStore,
+            )
+        }
+    if (!attached) {
+        val holderNow =
+            MobileConnectorBackgroundRegistry.currentBinding()?.subject?.botProfile
+                ?: MobileConnectorBackgroundRegistry.activeRuntimeSubject.value?.botProfile
+        return BackgroundSwitchResult(
+            outcome = BackgroundSlotOutcome.HELD_BY_OTHER_BOT,
+            previousHolderProfile = holderNow,
+            stoppedPrevious = stoppedPrevious,
+        )
+    }
+    val started = runCatching(startTarget).getOrDefault(false)
+    return BackgroundSwitchResult(
+        outcome = if (started) BackgroundSlotOutcome.ACQUIRED else BackgroundSlotOutcome.START_REFUSED,
+        previousHolderProfile = previousProfile,
+        attached = true,
+        started = started,
+        stoppedPrevious = stoppedPrevious,
+    )
+}
+
 internal class MobileSharingSession(
     private val context: Context,
     private val account: DashboardAccount,
@@ -149,6 +254,10 @@ internal class MobileSharingSession(
     private val originalProfile = MobileProfileSessions.capture(account.api.origin.toString(), account.storage.identity, profile)
     private val listening = calendar != null || location != null || actionScope != null || grantDrivenListening
     var verifiedProfile: PhoneProfileAccess? = null
+        private set
+    var lastBackgroundSlotOutcome: BackgroundSlotOutcome = BackgroundSlotOutcome.NOT_APPLICABLE
+        private set
+    var lastBackgroundSlotHolderProfile: String? = null
         private set
 
     init {
@@ -589,7 +698,14 @@ internal class MobileSharingSession(
                     enrollment = enrollment,
                 )
             if (slotAcquired) {
-                runCatching { MobileConnectorBackgroundService.startIfEligible(context, expectedSubject) }
+                val started =
+                    runCatching {
+                        MobileConnectorBackgroundService.startIfEligible(context, expectedSubject)
+                    }.getOrDefault(false)
+                if (!started) {
+                    lastBackgroundSlotOutcome = BackgroundSlotOutcome.START_REFUSED
+                    lastBackgroundSlotHolderProfile = null
+                }
             }
         }
     }
@@ -1006,7 +1122,22 @@ internal class MobileSharingSession(
                                 liveCoordinator?.clearSessionScopeCap(subject, cap.generation)
                                     ?: liveStore?.clearSessionScopeCap(subject, cap.generation)
                             }
-                            runCatching { MobileConnectorBackgroundService.startIfEligible(context, subject) }
+                            val started =
+                                runCatching {
+                                    MobileConnectorBackgroundService.startIfEligible(context, subject)
+                                }.getOrDefault(false)
+                            if (!started) {
+                                val holder =
+                                    MobileConnectorBackgroundRegistry.currentBinding()?.subject
+                                        ?: MobileConnectorBackgroundRegistry.activeRuntimeSubject.value
+                                if (holder != null && !holder.matches(subject)) {
+                                    lastBackgroundSlotOutcome = BackgroundSlotOutcome.HELD_BY_OTHER_BOT
+                                    lastBackgroundSlotHolderProfile = holder.botProfile
+                                } else {
+                                    lastBackgroundSlotOutcome = BackgroundSlotOutcome.START_REFUSED
+                                    lastBackgroundSlotHolderProfile = null
+                                }
+                            }
                         } else if (wasRegistered &&
                             !persistentActive &&
                             activeSessionCap != null &&
@@ -1106,47 +1237,14 @@ internal class MobileSharingSession(
             emptyMap()
         }
 
-    private fun attachBackgroundConnectorBinding(
+    private fun buildBackgroundConnectorBinding(
         subject: MobileGrantSubject,
         binding: MobileBinding,
-        client: MobileConnectorClient,
         store: MobileGrantStore,
         coordinator: MobileExecutionCoordinator,
         enrollment: MobileRegistration,
         onAuthExpired: () -> Unit = {},
-    ): Boolean {
-        val eligibility =
-            evaluateConnectorBackgroundEligibility(
-                store = store,
-                subject = subject,
-                screenUnlocked = true,
-                availableCalendarIds = readAvailableCalendars().keys,
-                writableCalendarIds = writableCalendarIdsProvider(),
-            )
-        if (!eligibility.canRunInBackground || !enrollment.registered || enrollment.paused) {
-            // Never overwrite or kill another Bot's single background slot.
-            val current = MobileConnectorBackgroundRegistry.currentBinding()
-            if (current != null && current.subject.matches(subject)) {
-                MobileConnectorBackgroundRegistry.clearBinding(
-                    subject = subject,
-                    context = context,
-                    clearPersisted = !enrollment.paused,
-                )
-            }
-            return false
-        }
-        if (MobileConnectorBackgroundRegistry.refreshMetadataIfSameBinding(
-                subject = subject,
-                deviceId = binding.id,
-                store = store,
-                context = context,
-            )
-        ) {
-            return true
-        }
-        if (MobileConnectorBackgroundRegistry.isSlotHeldByAnother(subject)) {
-            return false
-        }
+    ): ConnectorBackgroundBinding {
         val dispatcher =
             MobileBackgroundRequestDispatcher.forContext(
                 context = context,
@@ -1182,33 +1280,213 @@ internal class MobileSharingSession(
                 context = context,
                 sessionEpochProvider = bgSessionEpoch,
             )
-        checkAccess()
-        return MobileConnectorBackgroundRegistry.attachBindingIfSlotAvailable(
-            binding =
-                ConnectorBackgroundBinding(
+        return ConnectorBackgroundBinding(
+            subject = subject,
+            deviceId = binding.id,
+            store = store,
+            coordinator = coordinator,
+            transport = transport,
+            phoneLock = phone,
+            availableCalendarIds = { readAvailableCalendars().keys },
+            writableCalendarIds = writableCalendarIdsProvider,
+            calendarAliasResolver = { id, writable ->
+                val name = readAvailableCalendars()[id]?.name
+                ConnectorCalendarAlias(
+                    id = id,
+                    title = name ?: if (writable) "已授权日历" else "手机日历",
+                    writable = writable,
+                )
+            },
+            onAuthExpired = onAuthExpired,
+            isRegistrationActive = { enrollment.registered && enrollment.deviceId == binding.id },
+            isPaused = { enrollment.paused },
+            sessionEpochProvider = bgSessionEpoch,
+        )
+    }
+
+    /**
+     * Explicitly switches the single background receiver slot to this Bot after validating local
+     * eligibility and syncing this Bot's own wire registration. Never touches another Bot's saved
+     * grants or merges permissions across Bots.
+     */
+    suspend fun switchBackgroundToCurrentBot(expectedPreviousHolder: MobileGrantSubject?): BackgroundSwitchResult {
+        var switchResult = BackgroundSwitchResult(BackgroundSlotOutcome.START_REFUSED)
+        receiver.use {
+            require(!listening)
+            val enrollment = MobileRegistration(context, account.storage, profile, false, originalProfile)
+            if (!enrollment.registered ||
+                enrollment.paused ||
+                enrollment.retired ||
+                enrollment.withdrawn ||
+                enrollment.withdrawalPending
+            ) {
+                throw MobileSetupProblem("当前 Bot 未配对或已暂停接收，无法切换后台接收。", SharingAvailability.Denied)
+            }
+            val storedDeviceId = enrollment.activeDeviceId ?: throw MissingMobileBinding()
+            val subject =
+                MobileGrantSubject(
+                    serverOrigin =
+                        account.api.origin
+                            .toString()
+                            .removeSuffix("/"),
+                    accountIdentity = account.storage.identity,
+                    deviceId = storedDeviceId,
+                    botProfile = profile,
+                )
+            activeSubject = subject
+            val liveStore = grantStore ?: MobileGrantStore.forContext(context)
+            val liveCoordinator = grantCoordinator ?: MobileExecutionCoordinator(liveStore)
+            if (liveStore.isRetired(subject)) {
+                throw MobileSetupProblem("原 Bot 的本机授权已停用，请先重新配对。", SharingAvailability.Denied)
+            }
+            checkAccess()
+            val availableCalendars = withContext(Dispatchers.IO) { readAvailableCalendars() }
+            val writableCalendarIds = withContext(Dispatchers.IO) { writableCalendarIdsProvider() }
+            val eligibility =
+                evaluateConnectorBackgroundEligibility(
+                    store = liveStore,
                     subject = subject,
-                    deviceId = binding.id,
-                    store = store,
-                    coordinator = coordinator,
-                    transport = transport,
-                    phoneLock = phone,
-                    availableCalendarIds = { readAvailableCalendars().keys },
-                    writableCalendarIds = writableCalendarIdsProvider,
+                    screenUnlocked = phone.unlocked(),
+                    nowWallMs = clockWallMs(),
+                    availableCalendarIds = availableCalendars.keys,
+                    writableCalendarIds = writableCalendarIds,
                     calendarAliasResolver = { id, writable ->
-                        val name = readAvailableCalendars()[id]?.name
                         ConnectorCalendarAlias(
                             id = id,
-                            title = name ?: if (writable) "已授权日历" else "手机日历",
+                            title = availableCalendars[id]?.name ?: if (writable) "已授权日历" else "手机日历",
                             writable = writable,
                         )
                     },
-                    onAuthExpired = onAuthExpired,
-                    isRegistrationActive = { enrollment.registered && enrollment.deviceId == binding.id },
-                    isPaused = { enrollment.paused },
-                    sessionEpochProvider = bgSessionEpoch,
-                ),
-            context = context,
-        )
+                )
+            if (!eligibility.canRunNow) {
+                val holder =
+                    MobileConnectorBackgroundRegistry.currentBinding()?.subject?.botProfile
+                        ?: expectedPreviousHolder?.botProfile
+                lastBackgroundSlotOutcome = BackgroundSlotOutcome.START_REFUSED
+                lastBackgroundSlotHolderProfile = holder
+                switchResult =
+                    BackgroundSwitchResult(
+                        outcome = BackgroundSlotOutcome.START_REFUSED,
+                        previousHolderProfile = holder,
+                    )
+                return@use
+            }
+            val binding =
+                withContext(Dispatchers.IO) {
+                    val existing = existingMobileBinding(account.storage, profile, previous = false)
+                    currentCoroutineContext().ensureActive()
+                    checkAccess()
+                    if (existing.id != storedDeviceId) throw MissingMobileBinding()
+                    existing
+                }
+            val client = account.api.mobileConnector(profile, ::checkAccess)
+            checkAccess()
+            client.register(binding, eligibility.wireRegistration)
+            checkAccess()
+            val targetBinding =
+                buildBackgroundConnectorBinding(
+                    subject = subject,
+                    binding = binding,
+                    store = liveStore,
+                    coordinator = liveCoordinator,
+                    enrollment = enrollment,
+                )
+            switchResult =
+                switchBackgroundReceiverSlot(
+                    targetBinding = targetBinding,
+                    expectedPreviousHolder = expectedPreviousHolder,
+                    screenUnlocked = phone.unlocked(),
+                    context = context,
+                    onStopService = { MobileConnectorBackgroundService.stop(context) },
+                    startTarget = { MobileConnectorBackgroundService.startIfEligible(context, subject) },
+                    nowWallMs = clockWallMs(),
+                )
+            lastBackgroundSlotOutcome = switchResult.outcome
+            lastBackgroundSlotHolderProfile =
+                when (switchResult.outcome) {
+                    BackgroundSlotOutcome.ACQUIRED -> subject.botProfile
+                    BackgroundSlotOutcome.HELD_BY_OTHER_BOT -> switchResult.previousHolderProfile
+                    else -> null
+                }
+        }
+        return switchResult
+    }
+
+    private fun attachBackgroundConnectorBinding(
+        subject: MobileGrantSubject,
+        binding: MobileBinding,
+        client: MobileConnectorClient,
+        store: MobileGrantStore,
+        coordinator: MobileExecutionCoordinator,
+        enrollment: MobileRegistration,
+        onAuthExpired: () -> Unit = {},
+    ): Boolean {
+        val eligibility =
+            evaluateConnectorBackgroundEligibility(
+                store = store,
+                subject = subject,
+                screenUnlocked = true,
+                availableCalendarIds = readAvailableCalendars().keys,
+                writableCalendarIds = writableCalendarIdsProvider(),
+            )
+        if (!eligibility.canRunInBackground || !enrollment.registered || enrollment.paused) {
+            // Never overwrite or kill another Bot's single background slot.
+            val current = MobileConnectorBackgroundRegistry.currentBinding()
+            if (current != null && current.subject.matches(subject)) {
+                MobileConnectorBackgroundRegistry.clearBinding(
+                    subject = subject,
+                    context = context,
+                    clearPersisted = !enrollment.paused,
+                )
+            }
+            lastBackgroundSlotOutcome = BackgroundSlotOutcome.NOT_APPLICABLE
+            lastBackgroundSlotHolderProfile = null
+            return false
+        }
+        if (MobileConnectorBackgroundRegistry.refreshMetadataIfSameBinding(
+                subject = subject,
+                deviceId = binding.id,
+                store = store,
+                context = context,
+            )
+        ) {
+            lastBackgroundSlotOutcome = BackgroundSlotOutcome.ACQUIRED
+            lastBackgroundSlotHolderProfile = subject.botProfile
+            return true
+        }
+        if (MobileConnectorBackgroundRegistry.isSlotHeldByAnother(subject)) {
+            val holder =
+                MobileConnectorBackgroundRegistry.currentBinding()?.subject
+                    ?: MobileConnectorBackgroundRegistry.activeRuntimeSubject.value
+            lastBackgroundSlotOutcome = BackgroundSlotOutcome.HELD_BY_OTHER_BOT
+            lastBackgroundSlotHolderProfile = holder?.botProfile
+            return false
+        }
+        checkAccess()
+        val acquired =
+            MobileConnectorBackgroundRegistry.attachBindingIfSlotAvailable(
+                binding =
+                    buildBackgroundConnectorBinding(
+                        subject = subject,
+                        binding = binding,
+                        store = store,
+                        coordinator = coordinator,
+                        enrollment = enrollment,
+                        onAuthExpired = onAuthExpired,
+                    ),
+                context = context,
+            )
+        if (acquired) {
+            lastBackgroundSlotOutcome = BackgroundSlotOutcome.ACQUIRED
+            lastBackgroundSlotHolderProfile = subject.botProfile
+        } else {
+            val holder =
+                MobileConnectorBackgroundRegistry.currentBinding()?.subject
+                    ?: MobileConnectorBackgroundRegistry.activeRuntimeSubject.value
+            lastBackgroundSlotOutcome = BackgroundSlotOutcome.HELD_BY_OTHER_BOT
+            lastBackgroundSlotHolderProfile = holder?.botProfile
+        }
+        return acquired
     }
 
     private fun deliveryFor(

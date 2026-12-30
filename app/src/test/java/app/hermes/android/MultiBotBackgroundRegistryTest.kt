@@ -549,4 +549,284 @@ class MultiBotBackgroundRegistryTest {
             MobileConnectorBackgroundRegistry.invalidateStartIntents()
         }
     }
+
+    @Test
+    fun multiBotAwarenessCopyAndExplicitSwitchPreserveBothBotsWithoutMerging() =
+        runTest {
+            val store = MobileGrantStore(InMemoryMobileGrantStorage()) { baseWallMs }
+            val coordinator = MobileExecutionCoordinator(store) { baseWallMs }
+            val metaStore = ConnectorBindingMetadataStore(InMemoryConnectorBindingMetadataStorage())
+            val lock = FakePhoneLock(initialUnlocked = true)
+
+            store.upsert(grantFor(botA, "ga-cal", MobileCapability.CALENDAR, calendarIds = setOf("cal-a")))
+            store.upsert(grantFor(botB, "gb-rem", MobileCapability.REMINDERS, allReminders = true))
+
+            val bindingA =
+                newBinding(
+                    subject = botA,
+                    store = store,
+                    coordinator = coordinator,
+                    lock = lock,
+                    availableCalendars = setOf("cal-a"),
+                    writableCalendars = setOf("cal-a"),
+                )
+            val bindingB = newBinding(subject = botB, store = store, coordinator = coordinator, lock = lock)
+            val runtimeA = ConnectorBackgroundRuntime(bindingA, backgroundScope, clockWallMs = { baseWallMs })
+            val runtimeB = ConnectorBackgroundRuntime(bindingB, backgroundScope, clockWallMs = { baseWallMs })
+            val metaA = ConnectorPersistedBindingMeta.fromSubject(botA, botA.deviceId)
+            val metaB = ConnectorPersistedBindingMeta.fromSubject(botB, botB.deviceId)
+            var stopServiceCalls = 0
+
+            try {
+                // Bot A owns and runs the single background slot.
+                assertTrue(MobileConnectorBackgroundRegistry.attachBindingIfSlotAvailable(bindingA, metadataStore = metaStore))
+                assertTrue(runtimeA.start())
+                MobileConnectorBackgroundRegistry.attachRuntime(runtimeA)
+
+                // Bot B saves persistent background rules: awareness & copy must stay honest.
+                val awarenessB =
+                    resolveMobileBackgroundAwareness(
+                        paired = true,
+                        paused = false,
+                        hasPersistentBgGrant = true,
+                        bgServiceRunning = false,
+                        otherBgProfile = botA.botProfile,
+                    )
+                assertEquals(BotBackgroundSlotState.HELD_BY_OTHER, awarenessB.slotState)
+                assertEquals("bot-a", awarenessB.otherBgProfile)
+
+                val stateB =
+                    formatMobileStateSummary(
+                        paired = true,
+                        paused = false,
+                        hasPersistentBgGrant = true,
+                        bgServiceRunning = false,
+                        otherBgProfile = botA.botProfile,
+                        availability = SharingAvailability.Ready,
+                    )
+                assertTrue(stateB.contains("bot-a"))
+                assertTrue(stateB.contains("未接管后台"))
+
+                val capsB =
+                    formatMobileCapabilitiesSummary(
+                        paired = true,
+                        activeCapabilityLabels = listOf("提醒"),
+                        grantedFolderCount = 0,
+                        awareness = awarenessB,
+                    )
+                assertTrue(capsB.contains("已保存规则"))
+                assertTrue(capsB.contains("当前未接管后台"))
+
+                val noticeBWithSwitch = formatPersistentBackgroundNotice(awarenessB, canSwitchBackground = true)
+                assertTrue(noticeBWithSwitch.contains("bot-a"))
+                assertTrue(noticeBWithSwitch.contains("不会接管后台"))
+                assertTrue(noticeBWithSwitch.contains("切换到当前 Bot 接收"))
+                assertFalse(noticeBWithSwitch.contains("离开当前私聊后仍"))
+
+                val noticeBWithoutSwitch = formatPersistentBackgroundNotice(awarenessB, canSwitchBackground = false)
+                assertFalse(noticeBWithoutSwitch.contains("切换到当前 Bot 接收"))
+                assertFalse(noticeBWithoutSwitch.contains("离开当前私聊后仍"))
+
+                val resumeWithBtn = formatResumeWhileOtherRunningStatus("bot-a", switchButtonVisible = true)
+                assertTrue(resumeWithBtn.contains("切换到当前 Bot 接收"))
+                val resumeWithoutBtn = formatResumeWhileOtherRunningStatus("bot-a", switchButtonVisible = false)
+                assertFalse(resumeWithoutBtn.contains("切换到当前 Bot 接收"))
+                assertFalse(resumeWithoutBtn.contains("下方按钮"))
+
+                val refusedResume = formatBackgroundStartRefusedStatus()
+                assertTrue(refusedResume.contains("未能启动"))
+                assertTrue(refusedResume.contains("未在后台运行"))
+
+                val activeSelfNotice =
+                    formatPersistentBackgroundNotice(
+                        MobileBackgroundAwareness(BotBackgroundSlotState.ACTIVE_SELF),
+                        canSwitchBackground = false,
+                    )
+                assertTrue(activeSelfNotice.contains("离开当前私聊后仍"))
+
+                val notRunningNotice =
+                    formatPersistentBackgroundNotice(
+                        MobileBackgroundAwareness(BotBackgroundSlotState.READY_NOT_RUNNING),
+                        canSwitchBackground = false,
+                    )
+                assertTrue(notRunningNotice.contains("当前后台接收未运行"))
+                assertFalse(notRunningNotice.contains("离开当前私聊后仍"))
+
+                val pausedNotice =
+                    formatPersistentBackgroundNotice(
+                        MobileBackgroundAwareness(BotBackgroundSlotState.PAUSED_SELF),
+                        canSwitchBackground = false,
+                    )
+                assertTrue(pausedNotice.contains("当前已暂停接收"))
+                assertFalse(pausedNotice.contains("离开当前私聊后仍"))
+
+                // Ineligible target (locked without allowScreenLocked) must NOT stop Bot A.
+                val ineligible =
+                    switchBackgroundReceiverSlot(
+                        targetBinding = bindingB,
+                        expectedPreviousHolder = botA,
+                        screenUnlocked = false,
+                        metadataStore = metaStore,
+                        onStopService = { stopServiceCalls++ },
+                        startTarget = { true },
+                        nowWallMs = baseWallMs,
+                    )
+                assertEquals(BackgroundSlotOutcome.START_REFUSED, ineligible.outcome)
+                assertFalse(ineligible.attached)
+                assertFalse(ineligible.stoppedPrevious)
+                assertEquals(0, stopServiceCalls)
+                assertTrue(runtimeA.isRunning)
+                assertSame(bindingA, MobileConnectorBackgroundRegistry.currentBinding())
+                assertEquals(metaA, metaStore.load())
+                assertTrue(formatBackgroundSwitchResultStatus(ineligible, "bot-a").contains("未停止「bot-a」"))
+
+                // Unexpected holder mismatch must NOT stop Bot A.
+                val botC = botA.copy(deviceId = "dev_phone_c", botProfile = "bot-c")
+                val wrongHolder =
+                    switchBackgroundReceiverSlot(
+                        targetBinding = bindingB,
+                        expectedPreviousHolder = botC,
+                        screenUnlocked = true,
+                        metadataStore = metaStore,
+                        onStopService = { stopServiceCalls++ },
+                        startTarget = { true },
+                        nowWallMs = baseWallMs,
+                    )
+                assertEquals(BackgroundSlotOutcome.HELD_BY_OTHER_BOT, wrongHolder.outcome)
+                assertFalse(wrongHolder.attached)
+                assertEquals("bot-a", wrongHolder.previousHolderProfile)
+                assertFalse(wrongHolder.stoppedPrevious)
+                assertEquals(0, stopServiceCalls)
+                assertTrue(runtimeA.isRunning)
+
+                // If startTarget fails after stopping Bot A, report START_REFUSED honestly while keeping A's grants.
+                val refusedStart =
+                    switchBackgroundReceiverSlot(
+                        targetBinding = bindingB,
+                        expectedPreviousHolder = botA,
+                        screenUnlocked = true,
+                        metadataStore = metaStore,
+                        onStopService = { stopServiceCalls++ },
+                        startTarget = { false },
+                        nowWallMs = baseWallMs,
+                    )
+                assertEquals(BackgroundSlotOutcome.START_REFUSED, refusedStart.outcome)
+                assertTrue(refusedStart.attached)
+                assertTrue(refusedStart.stoppedPrevious)
+                assertFalse(refusedStart.started)
+                assertEquals(1, stopServiceCalls)
+                assertFalse(runtimeA.isRunning)
+                assertSame(bindingB, MobileConnectorBackgroundRegistry.currentBinding())
+                assertEquals(metaB, metaStore.load())
+                assertEquals(listOf("ga-cal"), store.activeGrantsFor(botA).map { it.grantId })
+                assertEquals(listOf("gb-rem"), store.activeGrantsFor(botB).map { it.grantId })
+                val refusedSwitchText = formatBackgroundSwitchResultStatus(refusedStart, "bot-a")
+                assertTrue(refusedSwitchText.contains("未能启动"))
+                assertTrue(refusedSwitchText.contains("未在后台运行"))
+
+                // Restore Bot A runtime, then execute a successful explicit switch A -> B -> A.
+                MobileConnectorBackgroundRegistry.clearBinding(subject = botB, metadataStore = metaStore, clearPersisted = false)
+                assertTrue(MobileConnectorBackgroundRegistry.attachBindingIfSlotAvailable(bindingA, metadataStore = metaStore))
+                val runtimeA2 = ConnectorBackgroundRuntime(bindingA, backgroundScope, clockWallMs = { baseWallMs })
+                try {
+                    assertTrue(runtimeA2.start())
+                    MobileConnectorBackgroundRegistry.attachRuntime(runtimeA2)
+
+                    val switchedToB =
+                        switchBackgroundReceiverSlot(
+                            targetBinding = bindingB,
+                            expectedPreviousHolder = botA,
+                            screenUnlocked = true,
+                            metadataStore = metaStore,
+                            onStopService = { stopServiceCalls++ },
+                            startTarget = { true },
+                            nowWallMs = baseWallMs,
+                        )
+                    assertEquals(BackgroundSlotOutcome.ACQUIRED, switchedToB.outcome)
+                    assertTrue(switchedToB.attached)
+                    assertTrue(switchedToB.started)
+                    assertTrue(switchedToB.stoppedPrevious)
+                    assertEquals("bot-a", switchedToB.previousHolderProfile)
+                    assertFalse(runtimeA2.isRunning)
+                    assertSame(bindingB, MobileConnectorBackgroundRegistry.currentBinding())
+                    assertEquals(metaB, metaStore.load())
+                    assertEquals(listOf("ga-cal"), store.activeGrantsFor(botA).map { it.grantId })
+                    assertEquals(listOf("gb-rem"), store.activeGrantsFor(botB).map { it.grantId })
+                    assertTrue(formatBackgroundSwitchResultStatus(switchedToB, "bot-a").contains("已切换到本 Bot 后台接收"))
+
+                    assertTrue(runtimeB.start())
+                    MobileConnectorBackgroundRegistry.attachRuntime(runtimeB)
+
+                    // Switch back B -> A: Bot B's runtime stops cleanly, grants stay isolated, Bot A resumes.
+                    val switchedBackToA =
+                        switchBackgroundReceiverSlot(
+                            targetBinding = bindingA,
+                            expectedPreviousHolder = botB,
+                            screenUnlocked = true,
+                            metadataStore = metaStore,
+                            onStopService = { stopServiceCalls++ },
+                            startTarget = { true },
+                            nowWallMs = baseWallMs,
+                        )
+                    assertEquals(BackgroundSlotOutcome.ACQUIRED, switchedBackToA.outcome)
+                    assertTrue(switchedBackToA.attached)
+                    assertTrue(switchedBackToA.started)
+                    assertTrue(switchedBackToA.stoppedPrevious)
+                    assertEquals("bot-b", switchedBackToA.previousHolderProfile)
+                    assertFalse(runtimeB.isRunning)
+                    assertSame(bindingA, MobileConnectorBackgroundRegistry.currentBinding())
+                    assertEquals(metaA, metaStore.load())
+                    assertEquals(listOf("ga-cal"), store.activeGrantsFor(botA).map { it.grantId })
+                    assertEquals(listOf("gb-rem"), store.activeGrantsFor(botB).map { it.grantId })
+                } finally {
+                    runtimeA2.close()
+                }
+            } finally {
+                runtimeA.close()
+                runtimeB.close()
+                MobileConnectorBackgroundRegistry.clearBinding(metadataStore = metaStore)
+                MobileConnectorBackgroundRegistry.clearForegroundHandoff()
+                MobileConnectorBackgroundRegistry.invalidateStartIntents()
+            }
+        }
+
+    @Test
+    fun freeSlotStartRefusedReportsAttachedWithoutClaimingIneligible() =
+        runTest {
+            val store = MobileGrantStore(InMemoryMobileGrantStorage()) { baseWallMs }
+            val coordinator = MobileExecutionCoordinator(store) { baseWallMs }
+            val metaStore = ConnectorBindingMetadataStore(InMemoryConnectorBindingMetadataStorage())
+            val lock = FakePhoneLock(initialUnlocked = true)
+            store.upsert(grantFor(botB, "gb-rem", MobileCapability.REMINDERS, allReminders = true))
+            val bindingB = newBinding(subject = botB, store = store, coordinator = coordinator, lock = lock)
+            var stopServiceCalls = 0
+
+            try {
+                assertNull(MobileConnectorBackgroundRegistry.currentBinding())
+                val result =
+                    switchBackgroundReceiverSlot(
+                        targetBinding = bindingB,
+                        expectedPreviousHolder = null,
+                        screenUnlocked = true,
+                        metadataStore = metaStore,
+                        onStopService = { stopServiceCalls++ },
+                        startTarget = { false },
+                        nowWallMs = baseWallMs,
+                    )
+                assertEquals(BackgroundSlotOutcome.START_REFUSED, result.outcome)
+                assertTrue(result.attached)
+                assertFalse(result.started)
+                assertFalse(result.stoppedPrevious)
+                assertEquals(0, stopServiceCalls)
+                assertSame(bindingB, MobileConnectorBackgroundRegistry.currentBinding())
+                assertEquals(
+                    "已接入本 Bot，但后台接收未能启动，当前未在后台运行。",
+                    formatBackgroundSwitchResultStatus(result, null),
+                )
+            } finally {
+                MobileConnectorBackgroundRegistry.clearBinding(metadataStore = metaStore)
+                MobileConnectorBackgroundRegistry.clearForegroundHandoff()
+                MobileConnectorBackgroundRegistry.invalidateStartIntents()
+            }
+        }
 }
