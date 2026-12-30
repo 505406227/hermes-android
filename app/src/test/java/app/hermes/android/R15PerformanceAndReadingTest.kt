@@ -529,11 +529,92 @@ class R15PerformanceAndReadingTest {
         assertEquals(530, layout.restore(captured))
     }
 
+    @Test
+    fun readingLayoutMarksDirtySkipsFullRescansWhenUnchangedAndRefreshesAfterMutations() {
+        val layout = ChatReadingLayout()
+        val root = FakeLayoutCoordinates(y = 0f, height = 1000)
+        val rowCoords = FakeLayoutCoordinates(y = 200f, height = 120)
+        val bodyCoords = FakeLayoutCoordinates(y = 216f, height = 96)
+        layout.contentPlaced(root)
+
+        val rowToken = Any()
+        val bodyToken = Any()
+        val row = ReadingRow("assistant", server = 42L, admission = "adm-42", time = 100L)
+        layout.placed(rowToken, row, null, rowCoords)
+        layout.placed(bodyToken, row, readingBodyKey(0, "稳定阅读"), bodyCoords, parentToken = rowToken)
+
+        // Initial placement marked dirty; first read refreshes once and clears marksDirty.
+        val captured = requireNotNull(layout.capture(scroll = 220, height = 400))
+        assertTrue(root.localPositionOfCalls > 0)
+
+        // Subsequent reads with no layout mutations must not rescan geometry.
+        root.localPositionOfCalls = 0
+        assertNotNull(layout.capture(scroll = 240, height = 400))
+        assertEquals(220, layout.restore(captured))
+        assertEquals(200, layout.source(42L))
+        assertEquals(320, layout.rowBottom(42L))
+        assertEquals(0, root.localPositionOfCalls)
+
+        // Streaming height growth at unchanged top updates only the growing node, keeping marksDirty false.
+        bodyCoords.height = 160
+        layout.placed(bodyToken, row, readingBodyKey(0, "稳定阅读"), bodyCoords, parentToken = rowToken)
+        root.localPositionOfCalls = 0
+        val grownHeight =
+            layout
+                .capture(scroll = 220, height = 400)
+                ?.candidates
+                ?.firstOrNull { it.part != null }
+                ?.height
+        assertEquals(160, grownHeight)
+        assertEquals(0, root.localPositionOfCalls)
+        // New coords instance marks dirty and refreshes once on next read.
+        val growingBody = FakeLayoutCoordinates(y = 216f, height = 160)
+        layout.placed(bodyToken, row, readingBodyKey(0, "稳定阅读"), growingBody, parentToken = rowToken)
+        root.localPositionOfCalls = 0
+        assertEquals(200, layout.source(42L))
+        assertTrue(root.localPositionOfCalls > 0)
+        root.localPositionOfCalls = 0
+        assertEquals(200, layout.source(42L))
+        assertEquals(0, root.localPositionOfCalls)
+
+        // Top shift propagates and marks dirty so sibling coordinates reconcile on next read.
+        rowCoords.y = 350f
+        growingBody.y = 366f
+        layout.placed(rowToken, row, null, rowCoords)
+        root.localPositionOfCalls = 0
+        assertEquals(350, layout.source(42L))
+        assertTrue(root.localPositionOfCalls > 0)
+
+        // updateMeta marks dirty and refreshes once.
+        val updatedRow = row.copy(server = 43L)
+        layout.updateMeta(rowToken, updatedRow, null)
+        root.localPositionOfCalls = 0
+        assertEquals(350, layout.source(43L))
+        assertTrue(root.localPositionOfCalls > 0)
+
+        // remove marks dirty and refreshes once.
+        layout.remove(bodyToken)
+        root.localPositionOfCalls = 0
+        assertEquals(350, layout.source(43L))
+        assertTrue(root.localPositionOfCalls > 0)
+        root.localPositionOfCalls = 0
+        assertEquals(350, layout.source(43L))
+        assertEquals(0, root.localPositionOfCalls)
+
+        // Replacing content origin recalculates marks against the new origin immediately.
+        val shiftedRoot = FakeLayoutCoordinates(y = 50f, height = 1000)
+        layout.contentPlaced(shiftedRoot)
+        shiftedRoot.localPositionOfCalls = 0
+        assertEquals(300, layout.source(43L))
+        assertEquals(0, shiftedRoot.localPositionOfCalls)
+    }
+
     private class FakeLayoutCoordinates(
         var y: Float,
-        private val height: Int,
+        var height: Int,
         private val width: Int = 360,
     ) : LayoutCoordinates {
+        var localPositionOfCalls: Int = 0
         override val size: IntSize get() = IntSize(width, height)
         override val providedAlignmentLines: Set<AlignmentLine> get() = emptySet()
         override val parentLayoutCoordinates: LayoutCoordinates? get() = null
@@ -550,6 +631,7 @@ class R15PerformanceAndReadingTest {
             sourceCoordinates: LayoutCoordinates,
             relativeToSource: Offset,
         ): Offset {
+            localPositionOfCalls++
             val source = sourceCoordinates as FakeLayoutCoordinates
             return Offset(relativeToSource.x, source.y + relativeToSource.y - y)
         }

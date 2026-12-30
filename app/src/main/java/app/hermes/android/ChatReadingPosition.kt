@@ -19,6 +19,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
@@ -31,6 +32,7 @@ import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.first
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.IdentityHashMap
@@ -319,6 +321,8 @@ internal class ChatReadingLayout {
     private val sections = IdentityHashMap<ReadingMark, ReadingTextSection>()
     private val parentOf = mutableMapOf<Any, Any>()
     private val childrenByParent = mutableMapOf<Any, MutableSet<Any>>()
+    private var contentWasAttached: Boolean = false
+    private var marksDirty: Boolean = false
     var revision by mutableIntStateOf(0)
         private set
 
@@ -326,11 +330,18 @@ internal class ChatReadingLayout {
 
     fun contentPlaced(coords: LayoutCoordinates) {
         val first = content !== coords
+        val attached = coords.isAttached
+        val reattached = !contentWasAttached && attached
         content = coords
-        if (first) {
+        contentWasAttached = attached
+        if (first || reattached || !attached) {
+            marksDirty = true
             var changed = false
-            for ((token, child) in geometry) {
-                if (updateMark(token, child, propagateToChildren = false)) changed = true
+            if (attached) {
+                for ((token, child) in geometry) {
+                    if (updateMark(token, child, propagateToChildren = false)) changed = true
+                }
+                marksDirty = false
             }
             if (changed) revision++
         }
@@ -344,17 +355,25 @@ internal class ChatReadingLayout {
         parentToken: Any? = null,
     ) {
         val child = children[token]
-        if (child == null || child.first != row || child.second != part) children[token] = row to part
-        if (geometry[token] !== coords) geometry[token] = coords
+        val metaChanged = child == null || child.first != row || child.second != part
+        if (metaChanged) children[token] = row to part
+        val coordsChanged = geometry[token] !== coords
+        if (coordsChanged) geometry[token] = coords
+        var parentChanged = false
         if (parentToken != null && parentOf[token] !== parentToken) {
             parentOf[token]?.let { oldParent ->
                 childrenByParent[oldParent]?.remove(token)
             }
             parentOf[token] = parentToken
             childrenByParent.getOrPut(parentToken) { LinkedHashSet() }.add(token)
+            parentChanged = true
         }
         if (token is ReadingTextSection) token.root = coords
-        if (updateMark(token, coords, propagateToChildren = part == null)) {
+        val updated = updateMark(token, coords, propagateToChildren = part == null)
+        if (metaChanged || coordsChanged || parentChanged || !coords.isAttached || content?.isAttached != true) {
+            marksDirty = true
+        }
+        if (updated) {
             revision++
         }
     }
@@ -376,10 +395,12 @@ internal class ChatReadingLayout {
             }
             parentOf[token] = parentToken
             childrenByParent.getOrPut(parentToken) { LinkedHashSet() }.add(token)
+            marksDirty = true
         }
         val child = children[token]
         if (child != null && child.first == row && child.second == part) return
         children[token] = row to part
+        marksDirty = true
         val existing = marks[token] ?: return
         if (existing.row == row && existing.part == part) return
         val updated = existing.copy(row = row, part = part)
@@ -408,6 +429,7 @@ internal class ChatReadingLayout {
         marks[token] = mark
         if (token is ReadingTextSection) sections[mark] = token
         if (propagateToChildren && previous != null && previous.top != top) {
+            marksDirty = true
             val delta = top - previous.top
             childrenByParent[token]?.forEach { childToken ->
                 val childMark = marks[childToken] ?: return@forEach
@@ -418,6 +440,10 @@ internal class ChatReadingLayout {
             }
         }
         return true
+    }
+
+    private fun refreshIfDirty() {
+        if (marksDirty) refreshAttachedMarks()
     }
 
     private fun refreshAttachedMarks() {
@@ -436,11 +462,12 @@ internal class ChatReadingLayout {
             marks[token] = mark
             if (token is ReadingTextSection) sections[mark] = token
         }
+        marksDirty = false
     }
 
     fun remove(token: Any) {
-        geometry.remove(token)
-        children.remove(token)
+        val hadGeometry = geometry.remove(token) != null
+        val hadChild = children.remove(token) != null
         parentOf.remove(token)?.let { parent ->
             val siblings = childrenByParent[parent]
             siblings?.remove(token)
@@ -449,7 +476,11 @@ internal class ChatReadingLayout {
         childrenByParent.remove(token)?.forEach { childToken ->
             parentOf.remove(childToken)
         }
-        marks.remove(token)?.let {
+        val removed = marks.remove(token)
+        if (hadGeometry || hadChild || removed != null) {
+            marksDirty = true
+        }
+        removed?.let {
             sections.remove(it)
             revision++
         }
@@ -459,7 +490,7 @@ internal class ChatReadingLayout {
         scroll: Int,
         height: Int,
     ): ChatReadingPosition? {
-        refreshAttachedMarks()
+        refreshIfDirty()
         val position = captureReadingPosition(marks.values, scroll, height) ?: return null
         val first = position.candidates.first()
         val line = sections[first]?.capture(scroll - first.top) ?: return position
@@ -467,7 +498,7 @@ internal class ChatReadingLayout {
     }
 
     fun restore(position: ChatReadingPosition): Int? {
-        refreshAttachedMarks()
+        refreshIfDirty()
         return position.restore(marks.values) { mark, line -> sections[mark]?.resolve(line) }
     }
 
@@ -475,12 +506,12 @@ internal class ChatReadingLayout {
         id: Long,
         role: String? = null,
     ): Int? {
-        refreshAttachedMarks()
+        refreshIfDirty()
         return marks.values.firstOrNull { it.row.server == id && it.part == null && (role == null || role == it.row.role) }?.top
     }
 
     fun source(row: ReadingRow): Int? {
-        refreshAttachedMarks()
+        refreshIfDirty()
         if (row.local != null && row.server == null) {
             return marks.values.singleOrNull { it.part == null && it.row.local === row.local }?.top
         }
@@ -488,12 +519,12 @@ internal class ChatReadingLayout {
     }
 
     fun exactLocal(message: ChatMsg): Int? {
-        refreshAttachedMarks()
+        refreshIfDirty()
         return marks.values.singleOrNull { it.part == null && it.row.local === message }?.top
     }
 
     fun previewTop(turn: Long): Int? {
-        refreshAttachedMarks()
+        refreshIfDirty()
         return marks.values
             .asSequence()
             .filter { it.row.role == "assistant" && it.row.time == turn && it.part?.startsWith("page:") == true }
@@ -501,7 +532,7 @@ internal class ChatReadingLayout {
     }
 
     fun rowBottom(serverId: Long): Int? {
-        refreshAttachedMarks()
+        refreshIfDirty()
         return marks.values.firstOrNull { it.row.server == serverId && it.part == null }?.let {
             it.top + it.height
         }
@@ -854,10 +885,13 @@ internal fun rememberTranscriptRenderSlice(
         newValue = { following || ensureAnchorBeforePrepend() },
     )
     val hasAnchorOrFollow = following || readingPosition != null
-    LaunchedEffect(sessionKey, scrollState.isScrollInProgress, rowKeys.size, hasAnchorOrFollow) {
-        while (!controller.isComplete(rowKeys.size) && !scrollState.isScrollInProgress) {
+    LaunchedEffect(sessionKey, rowKeys.size, hasAnchorOrFollow) {
+        while (!controller.isComplete(rowKeys.size)) {
+            if (scrollState.isScrollInProgress) {
+                snapshotFlow { !scrollState.isScrollInProgress }.first { it }
+            }
             withFrameNanos { }
-            if (scrollState.isScrollInProgress) break
+            if (scrollState.isScrollInProgress) continue
             if (!controller.expandOnce(rowKeys.size, allowUpwardPrepend = canPrependSafely)) break
         }
     }

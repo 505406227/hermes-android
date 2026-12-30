@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -75,6 +76,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.hermes.android.designsystem.HermesDesign
 import app.hermes.android.designsystem.HermesEmptyStateArt
 import app.hermes.android.designsystem.HermesMotionTokens
@@ -85,6 +89,7 @@ import app.hermes.android.designsystem.rememberHermesSwitchFade
 import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -431,15 +436,18 @@ internal fun ChatScreen(
     }
     val showCompactedDivider = !isCompactingContext && (contextCompacted || recentlyCompacted)
 
-    var railScrubbing by remember(session) { mutableStateOf(false) }
-    var railVisible by remember(session) { mutableStateOf(false) }
-    LaunchedEffect(scrollState.isScrollInProgress, railScrubbing) {
-        if (scrollState.isScrollInProgress || railScrubbing) {
-            railVisible = true
-        } else if (railVisible) {
-            kotlinx.coroutines.delay(1_200L)
-            railVisible = false
-        }
+    val railScrubbing = remember(session) { mutableStateOf(false) }
+    val railVisible = remember(session) { mutableStateOf(false) }
+    LaunchedEffect(scrollState, railScrubbing, railVisible) {
+        snapshotFlow { scrollState.isScrollInProgress || railScrubbing.value }
+            .collectLatest { active ->
+                if (active) {
+                    railVisible.value = true
+                } else if (railVisible.value) {
+                    kotlinx.coroutines.delay(1_200L)
+                    railVisible.value = false
+                }
+            }
     }
 
     val openContextSheet: (() -> Unit)? =
@@ -466,7 +474,7 @@ internal fun ChatScreen(
             val initial =
                 when {
                     sourceToReveal != null -> ChatScrollMode.RevealingSource(sourceToReveal)
-                    session.readingPosition != null -> ChatScrollMode.AnchoredReading(session.readingPosition)
+                    session.readingPosition != null -> ChatScrollMode.AnchoredReading
                     live == null && (session.historySessionId != null || subagentTurns.any { it.parentFinished }) ->
                         ChatScrollMode.OpeningReply
                     else -> ChatScrollMode.FollowLatest
@@ -493,6 +501,20 @@ internal fun ChatScreen(
     LaunchedEffect(scrollController, editing?.message != null) {
         scrollController.onEditingChanged(editing?.message != null)
     }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(scrollController, lifecycleOwner) {
+        val observer =
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_STOP) {
+                    scrollController.captureAnchoredPositionIfNeeded()
+                }
+            }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            scrollController.captureAnchoredPositionIfNeeded()
+        }
+    }
 
     // Effect 1: layout, stream-advance, and scroll-idle observer (single owner).
     LaunchedEffect(scrollController, live) {
@@ -505,8 +527,7 @@ internal fun ChatScreen(
                         is ChatScrollMode.OpeningReply,
                         is ChatScrollMode.RewriteTail,
                         -> scrollController.stick(ChatScrollReason.FollowStick)
-                        is ChatScrollMode.AnchoredReading ->
-                            session.readingPosition?.let(reading::restore)?.let(scrollController::restoreAnchoredReading)
+                        is ChatScrollMode.AnchoredReading -> scrollController.syncAnchoredReading()
                         is ChatScrollMode.RevealingSource -> Unit
                     }
                 }
@@ -846,15 +867,16 @@ internal fun ChatScreen(
     }
 
     val jumpThresholdPx = with(density) { 140.dp.roundToPx() }
-    val showJump by remember(session, scrollController, scrollState, jumpThresholdPx) {
-        derivedStateOf {
-            val max = scrollState.maxValue
-            !(scrollController.isFollowing || (scrollController.mode as? ChatScrollMode.RewriteTail)?.pinnedToTail == true) &&
-                scrollState.viewportSize > 0 &&
-                max != Int.MAX_VALUE &&
-                (max - scrollState.value) > jumpThresholdPx
+    val showJump =
+        remember(session, scrollController, scrollState, jumpThresholdPx) {
+            derivedStateOf {
+                val max = scrollState.maxValue
+                !(scrollController.isFollowing || (scrollController.mode as? ChatScrollMode.RewriteTail)?.pinnedToTail == true) &&
+                    scrollState.viewportSize > 0 &&
+                    max != Int.MAX_VALUE &&
+                    (max - scrollState.value) > jumpThresholdPx
+            }
         }
-    }
 
     val canSend = allowHistory && session.canSubmitInDirectory()
     val reviewWorkgroup =
@@ -1281,7 +1303,7 @@ internal fun ChatScreen(
                 }
             }
         } else {
-            ChatWithPrompts(
+            ChatTranscriptWithPromptsHost(
                 modifier = messageArea,
                 p = p,
                 live = live,
@@ -1293,7 +1315,8 @@ internal fun ChatScreen(
                 onSelect = { selectedPrompt = it },
                 onApproval = onApproval,
                 onClarify = onClarify,
-                onJumpToBottom = if (showJump) scrollController::jumpToBottom else null,
+                showJump = showJump,
+                onJumpToBottom = scrollController::jumpToBottom,
                 promptHorizontalPadding = sidePad,
                 renderPromptsInline = editing != null,
             ) {
@@ -1769,12 +1792,12 @@ internal fun ChatScreen(
                     }
                 }
                 if (showTimelineRail && timelineJump != null) {
-                    ConversationTimelineEdgeRail(
+                    TranscriptEdgeRailHost(
+                        session = session,
                         nodes = timelineNodes,
-                        activeIndex = session.activeQuestion(timelineNodes),
                         onJumpToNode = timelineJump,
                         visible = railVisible,
-                        onScrubbingChanged = { railScrubbing = it },
+                        onScrubbingChanged = { railScrubbing.value = it },
                         questionsOnlyActive = questionsOnlyReadingMode,
                         modifier =
                             Modifier
@@ -2354,6 +2377,69 @@ internal fun ChatScreen(
             onDismiss = { pendingRewind = null },
         )
     }
+}
+
+@Composable
+private fun ChatTranscriptWithPromptsHost(
+    modifier: Modifier,
+    p: Palette,
+    live: LiveTurn?,
+    readState: MessageReadState?,
+    allowSessionApproval: Boolean,
+    notices: List<MessageRequest>,
+    busy: String?,
+    selected: String?,
+    onSelect: (String?) -> Unit,
+    onApproval: (LiveTurn, Part.Approval, String) -> Unit,
+    onClarify: (LiveTurn, Part.Clarify, Boolean) -> Unit,
+    showJump: State<Boolean>,
+    onJumpToBottom: () -> Unit,
+    promptHorizontalPadding: Dp,
+    renderPromptsInline: Boolean,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    ChatWithPrompts(
+        modifier = modifier,
+        p = p,
+        live = live,
+        readState = readState,
+        allowSessionApproval = allowSessionApproval,
+        notices = notices,
+        busy = busy,
+        selected = selected,
+        onSelect = onSelect,
+        onApproval = onApproval,
+        onClarify = onClarify,
+        onJumpToBottom = if (showJump.value) onJumpToBottom else null,
+        promptHorizontalPadding = promptHorizontalPadding,
+        renderPromptsInline = renderPromptsInline,
+        content = content,
+    )
+}
+
+@Composable
+private fun TranscriptEdgeRailHost(
+    session: SessionState,
+    nodes: List<ConversationTimelineNode>,
+    onJumpToNode: (ConversationTimelineNode) -> Unit,
+    visible: State<Boolean>,
+    onScrubbingChanged: (Boolean) -> Unit,
+    questionsOnlyActive: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val activeIndex =
+        remember(session, nodes, session.readingPositionRevision) {
+            session.activeQuestion(nodes)
+        }
+    ConversationTimelineEdgeRail(
+        nodes = nodes,
+        activeIndex = activeIndex,
+        onJumpToNode = onJumpToNode,
+        visible = visible.value,
+        onScrubbingChanged = onScrubbingChanged,
+        questionsOnlyActive = questionsOnlyActive,
+        modifier = modifier,
+    )
 }
 
 // ============================================================================
