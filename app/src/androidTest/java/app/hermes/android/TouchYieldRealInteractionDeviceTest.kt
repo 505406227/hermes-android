@@ -2137,6 +2137,7 @@ class TouchYieldRealInteractionDeviceTest {
         val scopeA = PhoneCallScope("sess-a", "ep-1", NativeAdmission("adm-a", 1L))
         val scopeB = PhoneCallScope("sess-b", "ep-1", NativeAdmission("adm-b", 1L))
         val scopeC = PhoneCallScope("sess-c", "ep-1", NativeAdmission("adm-c", 1L))
+        val scopeD = PhoneCallScope("sess-d", "ep-1", NativeAdmission("adm-d", 1L))
         withLiveAutonomousGuideSession { service, session, _ ->
             val (bx, by) = centerOf(buttonView)
 
@@ -2224,6 +2225,40 @@ class TouchYieldRealInteractionDeviceTest {
             assertFalse("turn C ending must detach sentinel back to standby", isSentinelAttached(service))
             assertFalse("turn C ending must disable monitor back to standby", service.touchYield.isMonitorEnabled)
             assertFalse("turn C ending must not pause guide", service.guidePaused)
+
+            // 8. Dead-bridge close while paused (#1324) clears orphaned turnD without auto-resuming,
+            // so explicit resume returns to clean standby and the first tap back in Chat does not pause.
+            val resD = handleOnMain(session, listWindows, scopeD)
+            assertFalse("turn D list_windows must succeed: $resD", resD.optBoolean("isError", false))
+            assertTrue("turn D must attach sentinel", isSentinelAttached(service))
+            resetCounters()
+            injectTap(bx.toFloat(), by.toFloat(), holdMs = 45L)
+            val pausedDAt = awaitPaused(service, timeoutMs = 1500L)
+            Thread.sleep(150L)
+            assertEquals("tap during turn D must land on button", 1, buttonTaps.get())
+            assertNotNull("tap during turn D must pause guide", pausedDAt)
+            assertEquals(GuidePauseReason.UserTouch, service.guidePauseReason)
+            assertFalse("sentinel must detach while paused in turn D", isSentinelAttached(service))
+
+            session.onTurnEnded(null, null, 0L)
+            inst.waitForIdleSync()
+            Thread.sleep(100L)
+            assertTrue("dead-bridge close while paused must never auto-resume", service.guidePaused)
+            assertEquals(GuidePauseReason.UserTouch, service.guidePauseReason)
+
+            var resumedAfterDisconnect = false
+            inst.runOnMainSync { resumedAfterDisconnect = service.resumeGuide() }
+            assertTrue("explicit resume after dead-bridge close must return true", resumedAfterDisconnect)
+            Thread.sleep(320L)
+            assertFalse("must be unpaused after explicit resume post-disconnect", service.guidePaused)
+            assertFalse("must resume into clean standby without sentinel post-disconnect", isSentinelAttached(service))
+            assertFalse("must resume into clean standby with monitor disabled post-disconnect", service.touchYield.isMonitorEnabled)
+
+            resetCounters()
+            injectTap(bx.toFloat(), by.toFloat(), holdMs = 45L)
+            Thread.sleep(200L)
+            assertEquals("first standby tap after post-disconnect resume must land on button", 1, buttonTaps.get())
+            assertFalse("first standby tap after post-disconnect resume must not pause guide", service.guidePaused)
         }
     }
 

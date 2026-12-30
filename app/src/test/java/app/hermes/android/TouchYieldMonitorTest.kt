@@ -665,7 +665,8 @@ class TouchYieldMonitorTest {
             resolveAutonomousTurnEnd(false, true, false, mapOf(turnA to 1L), null, null, 1L, leaseActive = false),
         )
 
-        // 6. Paused session: exact completedScope removes turn without exiting pause; unscoped/close is a complete no-op.
+        // 6. Paused session: exact completedScope and confirmed dead-bridge close remove turns without exiting pause;
+        // ambiguous unscoped session detach stays a complete no-op.
         assertEquals(
             AutonomousTurnEndResult(setOf(turnA), enterStandby = false),
             resolveAutonomousTurnEnd(false, true, true, mapOf(turnA to 1L), "s-1", turnA, 1L, leaseActive = false),
@@ -675,7 +676,7 @@ class TouchYieldMonitorTest {
             resolveAutonomousTurnEnd(false, true, true, mapOf(turnA to 1L), "s-1", null, 1L, leaseActive = false),
         )
         assertEquals(
-            noop,
+            AutonomousTurnEndResult(setOf(turnA), enterStandby = false),
             resolveAutonomousTurnEnd(false, true, true, mapOf(turnA to 1L), null, null, 1L, leaseActive = false),
         )
 
@@ -717,6 +718,93 @@ class TouchYieldMonitorTest {
         assertEquals(
             AutonomousTurnEndResult(setOf(turnA), enterStandby = true),
             resolveAutonomousTurnEnd(false, true, false, mapOf(turnA to 1L), null, null, 1L, leaseActive = false),
+        )
+    }
+
+    @Test
+    fun pausedDisconnectDeadBridgeCloseClearsOrphanedTurnsSoManualResumeEntersStandby() {
+        val turnA = PhoneCallScope("s-1", "e-1", NativeAdmission("r-1", 1))
+        val turnC = PhoneCallScope("s-3", "e-1", NativeAdmission("r-3", 3))
+
+        // 1. Single turn A on b1 engaged -> user touches -> paused(UserTouch).
+        // Dead bridge b1 closes -> clears turnA while staying paused; manual resume enters standby.
+        val controller1 = TouchYieldController()
+        controller1.onSessionStarted(standby = true)
+        assertTrue(controller1.engage())
+        val engaged1 = linkedMapOf(turnA to 1L)
+        assertTrue(controller1.onOutsideTouch())
+        assertTrue(controller1.isPaused)
+        assertEquals(GuidePauseReason.UserTouch, controller1.pauseReason)
+
+        val close1 =
+            resolveAutonomousTurnEnd(
+                closed = false,
+                autonomous = true,
+                paused = controller1.isPaused,
+                engagedTurns = engaged1,
+                sessionId = null,
+                completedScope = null,
+                bridgeId = 1L,
+                leaseActive = false,
+            )
+        assertEquals(AutonomousTurnEndResult(setOf(turnA), enterStandby = false), close1)
+        assertTrue(controller1.isPaused)
+        assertEquals(GuidePauseReason.UserTouch, controller1.pauseReason)
+        close1.removedTurns.forEach { engaged1.remove(it) }
+        assertTrue(engaged1.isEmpty())
+
+        assertTrue(controller1.resume(standby = engaged1.isEmpty()))
+        assertFalse(controller1.isPaused)
+        assertTrue(controller1.isStandby)
+        assertFalse(controller1.isMonitorEnabled)
+        assertFalse(controller1.onOutsideTouch())
+        assertFalse(controller1.isPaused)
+
+        // 2. Turn A on b1 and Turn C on live b2, paused -> dead bridge b1 closes.
+        // Only turnA is removed; manual resume keeps turnC protected (standby = false).
+        val controller2 = TouchYieldController()
+        controller2.onSessionStarted(standby = true)
+        assertTrue(controller2.engage())
+        val engaged2 = linkedMapOf(turnA to 1L, turnC to 2L)
+        assertTrue(controller2.onOutsideTouch())
+        assertTrue(controller2.isPaused)
+
+        val close2 =
+            resolveAutonomousTurnEnd(
+                closed = false,
+                autonomous = true,
+                paused = controller2.isPaused,
+                engagedTurns = engaged2,
+                sessionId = null,
+                completedScope = null,
+                bridgeId = 1L,
+                leaseActive = false,
+            )
+        assertEquals(AutonomousTurnEndResult(setOf(turnA), enterStandby = false), close2)
+        assertTrue(controller2.isPaused)
+        close2.removedTurns.forEach { engaged2.remove(it) }
+        assertEquals(mapOf(turnC to 2L), engaged2)
+
+        assertTrue(controller2.resume(standby = engaged2.isEmpty()))
+        assertFalse(controller2.isStandby)
+        assertTrue(controller2.isMonitorEnabled)
+        assertTrue(controller2.onOutsideTouch())
+        assertTrue(controller2.isPaused)
+        assertEquals(GuidePauseReason.UserTouch, controller2.pauseReason)
+
+        // 3. Ambiguous unscoped session detach while paused still returns (emptySet(), false).
+        assertEquals(
+            AutonomousTurnEndResult(emptySet(), enterStandby = false),
+            resolveAutonomousTurnEnd(
+                closed = false,
+                autonomous = true,
+                paused = true,
+                engagedTurns = mapOf(turnA to 1L),
+                sessionId = "s1",
+                completedScope = null,
+                bridgeId = 1L,
+                leaseActive = false,
+            ),
         )
     }
 }

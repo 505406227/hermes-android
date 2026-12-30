@@ -174,9 +174,11 @@ internal fun resolveAutonomousTurnEnd(
     if (matched.isEmpty()) {
         return AutonomousTurnEndResult(emptySet(), enterStandby = false)
     }
-    // While paused, remove ONLY exact completedScope turns (never unscoped/bridge-close guesses)
-    // and NEVER exit paused state.
-    val removed = if (paused && completedScope == null) emptySet() else matched
+    // While paused, remove exact completedScope turns AND turns owned by a definitively closed
+    // bridge (sessionId == null, completedScope == null, filtered to ownerBridge == bridgeId),
+    // while ignoring ambiguous unscoped session detaches and NEVER exiting paused state.
+    val confirmedDeadBridgeClose = sessionId == null && completedScope == null
+    val removed = if (paused && completedScope == null && !confirmedDeadBridgeClose) emptySet() else matched
     if (removed.isEmpty()) {
         return AutonomousTurnEndResult(emptySet(), enterStandby = false)
     }
