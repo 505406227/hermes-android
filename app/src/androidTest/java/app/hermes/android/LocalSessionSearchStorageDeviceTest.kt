@@ -2,6 +2,7 @@ package app.hermes.android
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -14,8 +15,10 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
 import java.util.UUID
@@ -249,6 +252,22 @@ class LocalSessionSearchStorageDeviceTest {
         }
     }
 
+    private suspend fun assertSearchThrowsSqliteException(
+        search: LocalSessionSearch,
+        query: String,
+        vararg forbiddenTokens: String,
+    ) {
+        try {
+            search.search(query)
+            fail("Expected SQLiteException for corrupt search database")
+        } catch (err: SQLiteException) {
+            val detail = err.message.orEmpty()
+            for (token in listOf(query) + forbiddenTokens) {
+                assertFalse("SQLiteException message must not leak search content", detail.contains(token, ignoreCase = true))
+            }
+        }
+    }
+
     @Test
     fun corruptedGarbageDatabaseFailsClosedWithoutDeletingOrLeakingSiblingDatabases() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -264,8 +283,10 @@ class LocalSessionSearchStorageDeviceTest {
         val corruptDb = "$corruptNamespace.$corruptOwner.db"
         val siblingDb = "$siblingNamespace.$siblingOwner.db"
         val siblingUuidDb = "$corruptNamespace.${UUID.randomUUID()}.db"
+        var recoveredOwner: String? = null
         val corruptKey = profileSessionKey("default", "sess-corrupt-garbage")
         val siblingKey = profileSessionKey("default", "sess-sibling-intact")
+        val recoveredKey = profileSessionKey("default", "sess-recovered-garbage")
         val corruptEntry =
             DirectorySession(
                 sessionId = corruptKey,
@@ -280,6 +301,14 @@ class LocalSessionSearchStorageDeviceTest {
                 aliases = emptySet(),
                 title = "siblingintactentry",
                 startedAt = 200L,
+                running = false,
+            )
+        val recoveredEntry =
+            DirectorySession(
+                sessionId = recoveredKey,
+                aliases = emptySet(),
+                title = "recoveredgarbageentry",
+                startedAt = 300L,
                 running = false,
             )
         try {
@@ -329,8 +358,10 @@ class LocalSessionSearchStorageDeviceTest {
                     assertTrue(handle.directoryPreview().isEmpty())
                     assertNull(handle.historyPreview(corruptKey))
                     assertNull(handle.offlineContent())
-                    assertTrue(handle.search("corruptneedlealpha").isEmpty())
-                    assertTrue(handle.search("siblingneedleomega").isEmpty())
+                    assertSearchThrowsSqliteException(handle, "corruptneedlealpha", "siblingneedleomega", corruptEntry.title)
+                    assertSearchThrowsSqliteException(handle, "siblingneedleomega", "corruptneedlealpha", siblingEntry.title)
+                    // Repeating search against the corrupt DB must keep throwing cleanly without wedging.
+                    assertSearchThrowsSqliteException(handle, "corruptneedlealpha", "siblingneedleomega", corruptEntry.title)
                     assertFalse(
                         handle.recordHistory(
                             storedSessionId = corruptKey,
@@ -360,8 +391,37 @@ class LocalSessionSearchStorageDeviceTest {
                     listOf("siblingneedleomega"),
                     siblingSearch.historyPreview(siblingKey)?.messages?.map { it.content },
                 )
-                assertTrue(siblingSearch.search("siblingneedleomega").any { it.entry.storedSessionId == siblingKey })
+                val siblingHits = siblingSearch.search("siblingneedleomega")
+                assertTrue(siblingHits.isNotEmpty())
+                assertTrue(siblingHits.any { it.entry.storedSessionId == siblingKey })
             }
+
+            // Explicit user-triggered clear rotates KEY_OWNER so a fresh handle can index and search again.
+            corruptSearch.clear()
+            val rotatedOwner = pointerPrefs.getString(KEY_OWNER, null)
+            assertNotNull(rotatedOwner)
+            assertNotEquals(corruptOwner, rotatedOwner)
+            val recoveredSearch = LocalSessionSearch(context, corruptNamespace)
+            recoveredOwner = recoveredSearch.databaseOwner
+            assertEquals(rotatedOwner, recoveredOwner)
+            runBlocking {
+                assertTrue(corruptSearch.search("corruptneedlealpha").isEmpty())
+                val recoveredRead = recoveredSearch.beginHistoryRead(recoveredKey, 0)
+                assertTrue(recoveredSearch.recordDirectory(listOf(recoveredEntry), snapshot = true))
+                assertTrue(
+                    recoveredSearch.recordHistory(
+                        storedSessionId = recoveredKey,
+                        messages = listOf(SessionMessage("assistant", "recoveredneedlegamma", serverId = 303L)),
+                        latestPageHasMore = false,
+                        read = recoveredRead,
+                    ),
+                )
+                val recoveredHits = recoveredSearch.search("recoveredneedlegamma")
+                assertTrue(recoveredHits.isNotEmpty())
+                assertTrue(recoveredHits.any { it.entry.storedSessionId == recoveredKey })
+            }
+            assertTrue("Unproven sibling UUID DB must survive explicit clear", context.getDatabasePath(siblingUuidDb).exists())
+            assertTrue("Sibling account DB must survive explicit clear", context.getDatabasePath(siblingDb).exists())
         } finally {
             context.getSharedPreferences(corruptNamespace, Context.MODE_PRIVATE).getString(KEY_OWNER, null)?.let {
                 context.deleteDatabase("$corruptNamespace.$it.db")
@@ -369,6 +429,7 @@ class LocalSessionSearchStorageDeviceTest {
             context.getSharedPreferences(siblingNamespace, Context.MODE_PRIVATE).getString(KEY_OWNER, null)?.let {
                 context.deleteDatabase("$siblingNamespace.$it.db")
             }
+            recoveredOwner?.let { context.deleteDatabase("$corruptNamespace.$it.db") }
             context.deleteDatabase(corruptDb)
             context.deleteDatabase(siblingUuidDb)
             context.deleteDatabase(siblingDb)
@@ -393,8 +454,10 @@ class LocalSessionSearchStorageDeviceTest {
         val siblingOwner = siblingSearch.databaseOwner
         val corruptDb = "$corruptNamespace.$corruptOwner.db"
         val siblingDb = "$siblingNamespace.$siblingOwner.db"
+        var recoveredOwner: String? = null
         val corruptKey = profileSessionKey("default", "sess-corrupt-trunc")
         val siblingKey = profileSessionKey("default", "sess-sibling-trunc")
+        val recoveredKey = profileSessionKey("default", "sess-recovered-trunc")
         val corruptEntry =
             DirectorySession(
                 sessionId = corruptKey,
@@ -409,6 +472,14 @@ class LocalSessionSearchStorageDeviceTest {
                 aliases = emptySet(),
                 title = "siblingtruncatedentry",
                 startedAt = 210L,
+                running = false,
+            )
+        val recoveredEntry =
+            DirectorySession(
+                sessionId = recoveredKey,
+                aliases = emptySet(),
+                title = "recoveredtruncatedentry",
+                startedAt = 310L,
                 running = false,
             )
         try {
@@ -441,20 +512,28 @@ class LocalSessionSearchStorageDeviceTest {
             val truncated = corruptFile.readBytes().copyOf(512)
             corruptFile.writeBytes(truncated)
 
+            val reopened = LocalSessionSearch(context, corruptNamespace)
+            assertEquals(corruptOwner, reopened.databaseOwner)
             val pointerPrefs = context.getSharedPreferences(corruptNamespace, Context.MODE_PRIVATE)
-            runBlocking {
-                assertTrue(corruptSearch.directoryPreview().isEmpty())
-                assertNull(corruptSearch.historyPreview(corruptKey))
-                assertNull(corruptSearch.offlineContent())
-                assertTrue(corruptSearch.search("truncatedneedlebeta").isEmpty())
-                assertTrue(corruptSearch.search("siblingtruncatedintact").isEmpty())
-                assertFalse(
-                    corruptSearch.recordHistory(
-                        storedSessionId = corruptKey,
-                        messages = listOf(SessionMessage("assistant", "posttruncatewrite", serverId = 502L)),
-                        latestPageHasMore = false,
-                    ),
-                )
+            assertEquals(corruptOwner, pointerPrefs.getString(KEY_OWNER, null))
+
+            for (handle in listOf(corruptSearch, reopened)) {
+                runBlocking {
+                    assertTrue(handle.directoryPreview().isEmpty())
+                    assertNull(handle.historyPreview(corruptKey))
+                    assertNull(handle.offlineContent())
+                    assertSearchThrowsSqliteException(handle, "truncatedneedlebeta", "siblingtruncatedintact", corruptEntry.title)
+                    assertSearchThrowsSqliteException(handle, "siblingtruncatedintact", "truncatedneedlebeta", siblingEntry.title)
+                    // Repeating search against the truncated DB must keep throwing cleanly without wedging.
+                    assertSearchThrowsSqliteException(handle, "truncatedneedlebeta", "siblingtruncatedintact", corruptEntry.title)
+                    assertFalse(
+                        handle.recordHistory(
+                            storedSessionId = corruptKey,
+                            messages = listOf(SessionMessage("assistant", "posttruncatewrite", serverId = 502L)),
+                            latestPageHasMore = false,
+                        ),
+                    )
+                }
             }
 
             assertEquals(corruptOwner, pointerPrefs.getString(KEY_OWNER, null))
@@ -467,8 +546,36 @@ class LocalSessionSearchStorageDeviceTest {
                     listOf("siblingtruncatedintact"),
                     siblingSearch.historyPreview(siblingKey)?.messages?.map { it.content },
                 )
-                assertTrue(siblingSearch.search("siblingtruncatedintact").any { it.entry.storedSessionId == siblingKey })
+                val siblingHits = siblingSearch.search("siblingtruncatedintact")
+                assertTrue(siblingHits.isNotEmpty())
+                assertTrue(siblingHits.any { it.entry.storedSessionId == siblingKey })
             }
+
+            // Explicit user-triggered clear rotates KEY_OWNER so a fresh handle can index and search again.
+            corruptSearch.clear()
+            val rotatedOwner = pointerPrefs.getString(KEY_OWNER, null)
+            assertNotNull(rotatedOwner)
+            assertNotEquals(corruptOwner, rotatedOwner)
+            val recoveredSearch = LocalSessionSearch(context, corruptNamespace)
+            recoveredOwner = recoveredSearch.databaseOwner
+            assertEquals(rotatedOwner, recoveredOwner)
+            runBlocking {
+                assertTrue(corruptSearch.search("truncatedneedlebeta").isEmpty())
+                val recoveredRead = recoveredSearch.beginHistoryRead(recoveredKey, 0)
+                assertTrue(recoveredSearch.recordDirectory(listOf(recoveredEntry), snapshot = true))
+                assertTrue(
+                    recoveredSearch.recordHistory(
+                        storedSessionId = recoveredKey,
+                        messages = listOf(SessionMessage("assistant", "recoveredneedledelta", serverId = 503L)),
+                        latestPageHasMore = false,
+                        read = recoveredRead,
+                    ),
+                )
+                val recoveredHits = recoveredSearch.search("recoveredneedledelta")
+                assertTrue(recoveredHits.isNotEmpty())
+                assertTrue(recoveredHits.any { it.entry.storedSessionId == recoveredKey })
+            }
+            assertTrue("Sibling account DB must survive explicit clear", context.getDatabasePath(siblingDb).exists())
         } finally {
             context.getSharedPreferences(corruptNamespace, Context.MODE_PRIVATE).getString(KEY_OWNER, null)?.let {
                 context.deleteDatabase("$corruptNamespace.$it.db")
@@ -476,6 +583,7 @@ class LocalSessionSearchStorageDeviceTest {
             context.getSharedPreferences(siblingNamespace, Context.MODE_PRIVATE).getString(KEY_OWNER, null)?.let {
                 context.deleteDatabase("$siblingNamespace.$it.db")
             }
+            recoveredOwner?.let { context.deleteDatabase("$corruptNamespace.$it.db") }
             context.deleteDatabase(corruptDb)
             context.deleteDatabase(siblingDb)
             context.deleteSharedPreferences(corruptNamespace)

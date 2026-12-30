@@ -612,11 +612,7 @@ internal class LocalSessionSearch private constructor(
         if (terms.isEmpty()) return emptyList()
         val backing = backend ?: return emptyList()
         val caller = currentCoroutineContext()
-        return try {
-            backing.use(emptyList()) { db -> db.findSessionHits(ownerId, terms, forkChildKeys) { caller.ensureActive() } }
-        } catch (_: SQLiteException) {
-            emptyList()
-        }
+        return backing.use(emptyList()) { db -> db.findSessionHits(ownerId, terms, forkChildKeys) { caller.ensureActive() } }
     }
 
     suspend fun cachedMessage(hit: LocalSessionSearchHit): ChatMsg? {
