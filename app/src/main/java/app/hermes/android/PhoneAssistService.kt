@@ -948,6 +948,10 @@ class PhoneAssistService : AccessibilityService() {
         val eventPkg = event.packageName?.toString()
         val now = SystemClock.uptimeMillis()
         val sentinelAttachedBefore = touchYieldSentinel.isAttached
+        val lastWindowStateChangedAtBefore = lastWindowStateChangedAtMs
+        val lastWindowChangedPkgBefore = lastWindowChangedPkg
+        val lastResumeAtBefore = lastResumeAtMs
+        val lastSelfInteractionAtBefore = lastSelfAppUserInteractionAtMs
         if (shouldIgnoreSelfAppSemanticEvent(
                 kind = kind,
                 eventPkg = eventPkg,
@@ -955,8 +959,8 @@ class PhoneAssistService : AccessibilityService() {
                 sentinelAttached = sentinelAttachedBefore,
                 nowUptimeMs = now,
                 resumeClickGraceUntilMs = resumeClickGraceUntilMs,
-                lastResumeAtMs = lastResumeAtMs,
-                lastSelfAppInteractionAtMs = lastSelfAppUserInteractionAtMs,
+                lastResumeAtMs = lastResumeAtBefore,
+                lastSelfAppInteractionAtMs = lastSelfInteractionAtBefore,
             )
         ) {
             return
@@ -981,10 +985,10 @@ class PhoneAssistService : AccessibilityService() {
                     hasBounds = bounds != null,
                     sentinelAttachedBefore = sentinelAttachedBefore,
                     ledgerActiveCount = activeCountBefore,
-                    msSinceWindowChange = elapsedSinceOrNull(now, lastWindowStateChangedAtMs),
-                    windowChangePkg = lastWindowChangedPkg,
-                    msSinceResume = elapsedSinceOrNull(now, lastResumeAtMs),
-                    msSinceSelfInteraction = elapsedSinceOrNull(now, lastSelfAppUserInteractionAtMs),
+                    msSinceWindowChange = elapsedSinceOrNull(now, lastWindowStateChangedAtBefore),
+                    windowChangePkg = lastWindowChangedPkgBefore,
+                    msSinceResume = elapsedSinceOrNull(now, lastResumeAtBefore),
+                    msSinceSelfInteraction = elapsedSinceOrNull(now, lastSelfInteractionAtBefore),
                     msSinceLastAction = lastActionBefore?.let { elapsedSinceOrNull(now, it.updatedAtMs) },
                     lastActionKind = lastActionBefore?.kind,
                     lastActionPkg = lastActionBefore?.packageName,
