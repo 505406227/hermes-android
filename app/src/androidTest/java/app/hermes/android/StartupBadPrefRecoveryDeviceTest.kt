@@ -1,0 +1,809 @@
+package app.hermes.android
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import org.json.JSONArray
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Isolated API 34 verification for #1362 startup-chain wrong-typed SharedPreferences recovery.
+ * Uses dedicated temporary SharedPreferences files that are deleted in finally.
+ */
+class StartupBadPrefRecoveryDeviceTest {
+    private class FakePhoneLock(
+        @Volatile var isUnlocked: Boolean = true,
+    ) : PhoneLock {
+        override fun unlocked(): Boolean = isUnlocked
+
+        override fun observe(onLock: () -> Unit): AutoCloseable = AutoCloseable {}
+    }
+
+    private fun appContext(): Context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    private fun botProfilePrefName(accountKey: String): String {
+        val account = UUID.nameUUIDFromBytes(accountKey.trimEnd('/').toByteArray(Charsets.UTF_8)).toString()
+        return "mo.bot-profiles.$account"
+    }
+
+    private fun withIsolatedAccount(block: (context: Context, home: String, storage: AccountStorageScope) -> Unit) {
+        val context = appContext()
+        val home = "w8c-${UUID.randomUUID().toString().replace("-", "")}"
+        val storage = AccountStorageScope.forAccount(phoneOrigin, NativeAccountIdentity(home, "device"))
+        try {
+            block(context, home, storage)
+        } finally {
+            DeliveryEvidence(context, storage.key, "profile-cache").revoke("directory:restricted")
+            DeliveryEvidence(context, storage.key, "profile-cache").revoke("default")
+            context.deleteSharedPreferences(storage.chatFile)
+            context.deleteSharedPreferences(storage.avatarFile)
+            context.deleteSharedPreferences(botProfilePrefName(storage.key))
+            val accountUuid = UUID.nameUUIDFromBytes(storage.key.encodeToByteArray())
+            val features =
+                listOf(
+                    "groups",
+                    "deniedPhysicalSessions",
+                    "sessionDirectoryAccess",
+                    "personalAccess",
+                    "readingPositions",
+                    "library_artifacts",
+                )
+            for (feature in features) {
+                context.deleteSharedPreferences(accountPreferenceName(feature, accountUuid))
+            }
+            context.deleteDatabase(storage.searchDatabaseName)
+        }
+    }
+
+    private fun withIsolatedPrefFile(block: (context: Context, name: String, prefs: SharedPreferences) -> Unit) {
+        val context = appContext()
+        val name = "w8c-raw-${UUID.randomUUID()}"
+        val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+        try {
+            block(context, name, prefs)
+        } finally {
+            context.deleteSharedPreferences(name)
+        }
+    }
+
+    private fun emptyHistorySearch(onBegin: (() -> Unit)? = null): SessionHistorySearch =
+        object : SessionHistorySearch {
+            override fun beginHistoryRead(
+                storedId: String,
+                offset: Int,
+            ): TranscriptPreviewRead {
+                onBegin?.invoke()
+                return TranscriptPreviewReads.forOwner("w8c-test").begin(storedId, offset)
+            }
+
+            override fun forgetSession(
+                scope: CoroutineScope,
+                storedId: String,
+            ) = Unit
+
+            override suspend fun restoreKnownNotices(
+                storedId: String,
+                messages: List<SessionMessage>,
+            ): List<SessionMessage> = messages
+
+            override suspend fun recordHistory(
+                storedId: String,
+                messages: List<SessionMessage>,
+                latestPageHasMore: Boolean,
+                read: TranscriptPreviewRead,
+            ) = Unit
+        }
+
+    private fun newCoordinator(
+        prefs: SharedPreferences,
+        storage: AccountStorageScope,
+        context: Context,
+        state: ChatState,
+        scope: CoroutineScope,
+        canDisplayProfile: (String?) -> Boolean = { false },
+        prepareSavedRoom: (String) -> (() -> String)? = { null },
+        onHistoryBegin: (() -> Unit)? = null,
+    ): ColdStartRestoreCoordinator {
+        val api = Api(phoneOrigin, OkHttpClient(), auth = null, photoContext = context)
+        val loader =
+            SessionHistoryLoader(
+                api = api,
+                state = state,
+                scope = scope,
+                authGeneration = state.authGeneration,
+                localSearch = emptyHistorySearch(onHistoryBegin),
+                canDisplayProfile = canDisplayProfile,
+                onUnauthorized = {},
+            )
+        val persistence =
+            WorkspacePersistenceCoordinator(
+                prefs = prefs,
+                accountKey = storage.key,
+                isLogged = { state.logged },
+                isRestored = { state.restored },
+                currentSession = { state.current },
+                composerSession = { state.composer },
+                sessionOrder = { state.order },
+                sessions = { state.sessions },
+                saveReadingPosition = {},
+                commitReturnedDraftsIfWaiting = { null },
+            )
+        val observation =
+            SessionObservationCoordinator(
+                readStoredReceipt = { _, _, _, _ -> org.json.JSONObject() },
+                onClearedStaleObserved = { _, _ -> },
+                onTerminalObserved = { _, _, _ -> },
+                onUnauthorized = {},
+            )
+        return ColdStartRestoreCoordinator(
+            prefs = prefs,
+            accountKey = storage.key,
+            scope = scope,
+            persistence = persistence,
+            historyLoader = loader,
+            observationCoordinator = observation,
+            isLogged = { state.logged },
+            authGeneration = { state.authGeneration },
+            isRestored = { state.restored },
+            setRestored = { state.restored = it },
+            isRestoring = { state.restoring },
+            setRestoring = { state.restoring = it },
+            setQueueRestoreReady = { state.queueRestoreReady = it },
+            currentSession = { state.current },
+            composerSession = { state.composer },
+            setCurrentKey = { state.currentKey = it },
+            setNextBot = { state.nextBot = it },
+            sessions = { state.sessions },
+            newChatFor = { profile, bindInitial -> state.newChatFor(profile, bindInitial = bindInitial) },
+            restoreSubmission = { requestId, profile -> state.restoreSubmission(requestId, profile) },
+            restoreSavedSession = { item, deferUnmovedMerge ->
+                state.restoreSavedSession(item, deferUnmovedMerge = deferUnmovedMerge)
+            },
+            checkedReceiptEditor = { session, unavailable -> state.checkedReceiptEditor(session, unavailable) },
+            returnUnsubmittedExisting = { session, unavailable -> state.returnUnsubmittedExisting(session, unavailable) },
+            returnUnsubmittedNewSession = { session, key, queue, draft, files, notice, unsentTurn, unsentFromQueue ->
+                state.returnUnsubmittedNewSession(
+                    session,
+                    key,
+                    queue,
+                    draft,
+                    files,
+                    notice,
+                    prefs,
+                    unsentTurn = unsentTurn,
+                    unsentFromQueue = unsentFromQueue,
+                )
+            },
+            warnReturnedDrafts = {},
+            prepareSavedRoom = prepareSavedRoom,
+            hasRoomForDraft = { false },
+            isPhysicalSessionDenied = { _, _ -> false },
+            isSessionDenied = { false },
+            crossesForkBoundary = { false },
+            canDisplayProfile = { true },
+            nextRoute = { "default" },
+            hydrateReadingPosition = { _, _ -> },
+            touchReadingPosition = {},
+            watchSubagents = {},
+            holdDesktopDelivery = {},
+            startNativeRestoring = { _, _, _ -> false },
+        )
+    }
+
+    @Test
+    fun chatPreferencesAndAccountStorageScopeQuarantineOnlyWrongTypedKeysAcrossAllTypes() {
+        withIsolatedAccount { context, _, storage ->
+            val raw = context.getSharedPreferences(storage.chatFile, Context.MODE_PRIVATE)
+            val chat = storage.chatPreferences(context)
+            assertTrue(
+                raw
+                    .edit()
+                    .putInt("bad_str", 42)
+                    .putBoolean("bad_set", true)
+                    .putFloat("bad_int", 1.5f)
+                    .putStringSet("bad_long", setOf("x"))
+                    .putString("bad_float", "not-a-float")
+                    .putLong("bad_bool", 9L)
+                    .putString("good_str", "sibling-value")
+                    .putStringSet("good_set", setOf("a", "b"))
+                    .putInt("good_int", 123)
+                    .putLong("good_long", 456L)
+                    .putFloat("good_float", 2.5f)
+                    .putBoolean("good_bool", true)
+                    .commit(),
+            )
+
+            assertEquals("fallback", chat.getString("bad_str", "fallback"))
+            assertEquals(setOf("def"), chat.getStringSet("bad_set", mutableSetOf("def")))
+            assertEquals(7, chat.getInt("bad_int", 7))
+            assertEquals(8L, chat.getLong("bad_long", 8L))
+            assertEquals(3.25f, chat.getFloat("bad_float", 3.25f), 0.0f)
+            assertFalse(chat.getBoolean("bad_bool", false))
+
+            for (badKey in listOf("bad_str", "bad_set", "bad_int", "bad_long", "bad_float", "bad_bool")) {
+                assertFalse("Expected $badKey to be removed", raw.contains(badKey))
+            }
+            assertEquals("sibling-value", raw.getString("good_str", null))
+            assertEquals(setOf("a", "b"), raw.getStringSet("good_set", null))
+            assertEquals(123, raw.getInt("good_int", -1))
+            assertEquals(456L, raw.getLong("good_long", -1L))
+            assertEquals(2.5f, raw.getFloat("good_float", -1f), 0.0f)
+            assertTrue(raw.getBoolean("good_bool", false))
+            assertEquals(
+                setOf("good_str", "good_set", "good_int", "good_long", "good_float", "good_bool"),
+                raw.all.keys,
+            )
+        }
+
+        // Verify non-ClassCastException failures are NOT swallowed.
+        withIsolatedPrefFile { _, _, raw ->
+            val throwing =
+                object : SharedPreferences by raw {
+                    override fun getString(
+                        key: String?,
+                        defValue: String?,
+                    ): String? = throw IllegalStateException("non-type-failure")
+                }
+            val wrapped = ChatPreferences.of(throwing)
+            val caught =
+                runCatching { wrapped.getString("any", "fallback") }.exceptionOrNull()
+            assertTrue(caught is IllegalStateException)
+            assertEquals("non-type-failure", caught?.message)
+        }
+    }
+
+    @Test
+    fun savedSessionIndexQuarantinesWrongTypedKeySessionsWithoutLosingLegacyOrDrafts() {
+        val writers: List<Pair<String, (SharedPreferences.Editor) -> Unit>> =
+            listOf(
+                "int" to { it.putInt(KEY_SESSIONS, 42) },
+                "boolean" to { it.putBoolean(KEY_SESSIONS, true) },
+                "float" to { it.putFloat(KEY_SESSIONS, 1.25f) },
+                "stringSet" to { it.putStringSet(KEY_SESSIONS, setOf("bad")) },
+            )
+        val draftTableJson =
+            encodeDraftTable(
+                listOf(
+                    PendingDraft(
+                        text = "keep-pending-draft",
+                        createKey = "ck-1",
+                        updatedAt = 100L,
+                        slot = "pending:ck-1",
+                    ),
+                ),
+            ).toString()
+
+        for ((label, seedCorrupt) in writers) {
+            for (useWrapper in listOf(false, true)) {
+                withIsolatedPrefFile { _, _, raw ->
+                    val editor =
+                        raw
+                            .edit()
+                            .putString("session_id", "legacy-sid-$label")
+                            .putString("last_run_id", "legacy-run-$label")
+                            .putString("mo_composer_draft:new", "keep-composer-draft-$label")
+                            .putString(KEY_DRAFT, draftTableJson)
+                    seedCorrupt(editor)
+                    assertTrue(editor.commit())
+
+                    val target = if (useWrapper) ChatPreferences.of(raw) else raw
+                    val snap = readSavedSessionIndex(target, now = 500L)
+                    assertTrue("$label wrapped=$useWrapper should mark corrupt", snap.hasCorruptRawV2)
+                    assertTrue("$label wrapped=$useWrapper should preserve diskHasEntries", snap.diskHasEntries)
+                    assertNull("$label wrapped=$useWrapper corruptRawV2 must stay null for non-string", snap.corruptRawV2)
+                    assertEquals(SavedSessionSource.LEGACY, snap.source)
+                    assertEquals("legacy-sid-$label", snap.entries.single().sid)
+                    assertTrue(snap.entries.single().localArchive)
+                    assertFalse("$label wrapped=$useWrapper should remove KEY_SESSIONS", raw.contains(KEY_SESSIONS))
+                    assertEquals("legacy-sid-$label", raw.getString("session_id", null))
+                    assertEquals("legacy-run-$label", raw.getString("last_run_id", null))
+                    assertEquals("keep-composer-draft-$label", raw.getString("mo_composer_draft:new", null))
+                    assertEquals(draftTableJson, raw.getString(KEY_DRAFT, null))
+
+                    // Writing an empty list with hasCorruptRawV2 must never stamp an empty array.
+                    val emptyWrite = raw.edit()
+                    writeSavedSessionIndex(emptyWrite, emptyList(), snap)
+                    assertTrue(emptyWrite.commit())
+                    assertFalse(raw.contains(KEY_SESSIONS))
+                }
+            }
+        }
+
+        // Wrong-typed KEY_SESSIONS with NO legacy keys preserves sibling drafts and refuses empty-list write.
+        withIsolatedPrefFile { _, _, raw ->
+            assertTrue(
+                raw
+                    .edit()
+                    .putInt(KEY_SESSIONS, 99)
+                    .putString("mo_composer_draft:new", "solo-draft")
+                    .commit(),
+            )
+            val snap = readSavedSessionIndex(raw, now = 600L)
+            assertTrue(snap.entries.isEmpty())
+            assertTrue(snap.hasCorruptRawV2)
+            assertTrue(snap.diskHasEntries)
+            assertFalse(raw.contains(KEY_SESSIONS))
+            assertEquals("solo-draft", raw.getString("mo_composer_draft:new", null))
+
+            val emptyWrite = raw.edit()
+            writeSavedSessionIndex(emptyWrite, emptyList(), snap)
+            assertTrue(emptyWrite.commit())
+            assertFalse(raw.contains(KEY_SESSIONS))
+            assertEquals("solo-draft", raw.getString("mo_composer_draft:new", null))
+        }
+
+        // Wrong-typed KEY_DRAFT is removed without affecting sibling sessions or composer drafts.
+        withIsolatedPrefFile { _, _, raw ->
+            val validSessions =
+                JSONArray()
+                    .put(encodeSavedSession(SavedSession(sid = "sid-ok", botProfile = "default", updatedAt = 10L)))
+                    .toString()
+            assertTrue(
+                raw
+                    .edit()
+                    .putInt(KEY_DRAFT, 77)
+                    .putString(KEY_SESSIONS, validSessions)
+                    .putString("mo_composer_draft:new", "draft-ok")
+                    .commit(),
+            )
+            assertTrue(readDraftTableWithout(raw, "").isEmpty())
+            assertFalse(raw.contains(KEY_DRAFT))
+            assertEquals(validSessions, raw.getString(KEY_SESSIONS, null))
+            assertEquals("draft-ok", raw.getString("mo_composer_draft:new", null))
+        }
+
+        // Wrong-typed last_run_id fails safe to localArchive=true while preserving session_id.
+        withIsolatedPrefFile { _, _, raw ->
+            assertTrue(
+                raw
+                    .edit()
+                    .putString("session_id", "legacy-safe")
+                    .putBoolean("last_run_id", true)
+                    .putString("mo_composer_draft:new", "draft-safe")
+                    .commit(),
+            )
+            val entry = LegacySessionData.readSingleSlot(raw, now = 700L)
+            assertNotNull(entry)
+            assertEquals("legacy-safe", entry?.sid)
+            assertTrue(entry?.localArchive == true)
+            assertFalse(raw.contains("last_run_id"))
+            assertEquals("legacy-safe", raw.getString("session_id", null))
+            assertEquals("draft-safe", raw.getString("mo_composer_draft:new", null))
+        }
+    }
+
+    @Test
+    fun phoneStartupCacheAndPrebindSurviveWrongTypedPointersAndFailClosedOnOwnerOrPersonal() {
+        val lock = FakePhoneLock(true)
+
+        // Subcase A: wrong-typed editor/current/room pointers are quarantined without touching valid sessions/drafts.
+        withIsolatedAccount { context, home, storage ->
+            val raw = context.getSharedPreferences(storage.chatFile, Context.MODE_PRIVATE)
+            val prefs = storage.chatPreferences(context)
+            val dir = NativeProfileDirectory("default", listOf("default"), activeProfile = "default")
+            BotProfileCache(context, storage.key).saveDirectory(dir, complete = true)
+            val slot = newComposerSlot("default")
+            val validSessions =
+                JSONArray()
+                    .put(
+                        encodeSavedSession(
+                            SavedSession(
+                                sid = "sid-sibling",
+                                botProfile = "default",
+                                title = "Sibling",
+                                updatedAt = 100L,
+                                sourceChannel = "local",
+                            ),
+                        ),
+                    ).toString()
+            assertTrue(
+                raw
+                    .edit()
+                    .putInt("mo_current_editor:${storage.key}", 123)
+                    .putBoolean(KEY_CURRENT, true)
+                    .putFloat("mo_current_room:${storage.key}", 2.5f)
+                    .putString(KEY_SESSIONS, validSessions)
+                    .putString("mo_composer_draft:$slot", "preserve-me")
+                    .commit(),
+            )
+
+            val drafts = ComposerDraftStore(context, storage)
+            val chatState = ChatState(drafts)
+            assertFalse(
+                prebindPhoneStartupDestination(
+                    context = context,
+                    storage = storage,
+                    prefs = prefs,
+                    preferences = BotProfilePreferences(prefs, storage.key),
+                    drafts = drafts,
+                    state = chatState,
+                    liveDirectory = null,
+                    phoneLock = lock,
+                ),
+            )
+            assertFalse(raw.contains("mo_current_editor:${storage.key}"))
+            assertFalse(raw.contains(KEY_CURRENT))
+
+            val startup = PhoneStartupCache(context, home, lock)
+            assertTrue(startup.resolution is PhoneStartupResolution.Unavailable)
+            assertFalse(raw.contains("mo_current_room:${storage.key}"))
+            assertEquals(validSessions, raw.getString(KEY_SESSIONS, null))
+            assertEquals("preserve-me", raw.getString("mo_composer_draft:$slot", null))
+        }
+
+        // Subcase B: wrong-typed preview owner key must fail closed even when previewEpoch == "".
+        withIsolatedAccount { context, home, storage ->
+            val raw = context.getSharedPreferences(storage.chatFile, Context.MODE_PRIVATE)
+            val prefs = storage.chatPreferences(context)
+            val dir = NativeProfileDirectory("default", listOf("default"), activeProfile = "default")
+            BotProfileCache(context, storage.key).saveDirectory(dir, complete = true)
+            val slot = newComposerSlot("default")
+            val ownerKey = "mo_phone_preview_owner:$slot"
+            assertTrue(raw.edit().putString("mo_composer_draft:$slot", "owner-check-draft").commit())
+
+            val drafts = ComposerDraftStore(context, storage)
+            assertTrue(
+                prebindPhoneStartupDestination(
+                    context = context,
+                    storage = storage,
+                    prefs = prefs,
+                    preferences = BotProfilePreferences(prefs, storage.key),
+                    drafts = drafts,
+                    state = ChatState(drafts),
+                    liveDirectory = null,
+                    phoneLock = lock,
+                ),
+            )
+            assertTrue(PhoneStartupCache(context, home, lock).resolution is PhoneStartupResolution.Ready)
+
+            assertTrue(raw.edit().putStringSet(ownerKey, setOf("bad-owner")).commit())
+            assertFalse(
+                prebindPhoneStartupDestination(
+                    context = context,
+                    storage = storage,
+                    prefs = prefs,
+                    preferences = BotProfilePreferences(prefs, storage.key),
+                    drafts = drafts,
+                    state = ChatState(drafts),
+                    liveDirectory = null,
+                    phoneLock = lock,
+                ),
+            )
+            assertTrue("Corrupted preview owner key must remain intact to stay fail-closed", raw.contains(ownerKey))
+            // Without re-seeding, subsequent cold reads must remain fail-closed (UNAUTHORIZED).
+            val startup = PhoneStartupCache(context, home, lock)
+            assertEquals(
+                PhoneStartupResolution.Unavailable(PhoneStartupUnavailableReason.UNAUTHORIZED),
+                startup.resolution,
+            )
+            assertTrue("Corrupted preview owner key must remain intact across reads", raw.contains(ownerKey))
+            assertEquals("owner-check-draft", raw.getString("mo_composer_draft:$slot", null))
+        }
+
+        // Subcase C: wrong-typed personalAccess["pending"] must fail closed without removing the fence key.
+        withIsolatedAccount { context, home, storage ->
+            val raw = context.getSharedPreferences(storage.chatFile, Context.MODE_PRIVATE)
+            val prefs = storage.chatPreferences(context)
+            val dir = NativeProfileDirectory("default", listOf("default"), activeProfile = "default")
+            BotProfileCache(context, storage.key).saveDirectory(dir, complete = true)
+            val session =
+                SavedSession(
+                    sid = "sid-guarded",
+                    botProfile = "default",
+                    title = "Guarded",
+                    updatedAt = 200L,
+                    sourceChannel = "local",
+                )
+            val validSessions = JSONArray().put(encodeSavedSession(session)).toString()
+            assertTrue(
+                raw
+                    .edit()
+                    .putString(KEY_SESSIONS, validSessions)
+                    .putString(KEY_CURRENT, session.localSlot)
+                    .putString("mo_composer_draft:${session.localSlot}", "session-draft")
+                    .commit(),
+            )
+            val drafts = ComposerDraftStore(context, storage)
+            assertTrue(
+                prebindPhoneStartupDestination(
+                    context = context,
+                    storage = storage,
+                    prefs = prefs,
+                    preferences = BotProfilePreferences(prefs, storage.key),
+                    drafts = drafts,
+                    state = ChatState(drafts),
+                    liveDirectory = null,
+                    phoneLock = lock,
+                ),
+            )
+            assertTrue(PhoneStartupCache(context, home, lock).resolution is PhoneStartupResolution.Ready)
+
+            val personal = context.accountPreferences("personalAccess", storage.key)
+            assertTrue(personal.edit().putInt("pending", 99).commit())
+            assertFalse(
+                prebindPhoneStartupDestination(
+                    context = context,
+                    storage = storage,
+                    prefs = prefs,
+                    preferences = BotProfilePreferences(prefs, storage.key),
+                    drafts = drafts,
+                    state = ChatState(drafts),
+                    liveDirectory = null,
+                    phoneLock = lock,
+                ),
+            )
+            assertEquals(
+                PhoneStartupResolution.Unavailable(PhoneStartupUnavailableReason.UNAUTHORIZED),
+                PhoneStartupCache(context, home, lock).resolution,
+            )
+            assertTrue("Fence key must remain intact when corrupt", personal.contains("pending"))
+            assertNull(
+                "Wrapped ChatPreferences must also keep pending fence fail-closed without removing it",
+                ChatPreferences.of(personal).peekRawStringSetOrFailClosed("pending"),
+            )
+            assertTrue("Wrapped read must not delete corrupt pending fence", personal.contains("pending"))
+            assertEquals(validSessions, raw.getString(KEY_SESSIONS, null))
+            assertEquals("session-draft", raw.getString("mo_composer_draft:${session.localSlot}", null))
+        }
+
+        // Subcase D: wrong-typed KEY_SESSIONS during PhoneStartupCache init preserves legacy and draft entries.
+        withIsolatedAccount { context, home, storage ->
+            val raw = context.getSharedPreferences(storage.chatFile, Context.MODE_PRIVATE)
+            assertTrue(
+                raw
+                    .edit()
+                    .putInt(KEY_SESSIONS, 777)
+                    .putString("session_id", "legacy-preview")
+                    .putString("mo_composer_draft:new", "preview-draft")
+                    .commit(),
+            )
+            val startup = PhoneStartupCache(context, home, lock)
+            assertTrue(startup.resolution is PhoneStartupResolution.Unavailable)
+            assertFalse(raw.contains(KEY_SESSIONS))
+            assertEquals("legacy-preview", raw.getString("session_id", null))
+            assertEquals("preview-draft", raw.getString("mo_composer_draft:new", null))
+        }
+    }
+
+    @Test
+    fun composerDraftStorePreservesWrongTypedKeySessionsForSubsequentIndexReads() {
+        val lock = FakePhoneLock(true)
+
+        // Mirrors cold-start order: ComposerDraftStore(context, storage) runs before prebindPhoneStartupDestination.
+        withIsolatedAccount { context, _, storage ->
+            val raw = context.getSharedPreferences(storage.chatFile, Context.MODE_PRIVATE)
+            val prefs = storage.chatPreferences(context)
+            val dir = NativeProfileDirectory("default", listOf("default"), activeProfile = "default")
+            BotProfileCache(context, storage.key).saveDirectory(dir, complete = true)
+            val slot = newComposerSlot("default")
+            assertTrue(
+                raw
+                    .edit()
+                    .putInt(KEY_SESSIONS, 888)
+                    .putString("mo_composer_draft:$slot", "cold-start-draft")
+                    .commit(),
+            )
+
+            val drafts = ComposerDraftStore(context, storage)
+            assertTrue("ComposerDraftStore.init must not erase wrong-typed KEY_SESSIONS", raw.contains(KEY_SESSIONS))
+            assertFalse(
+                "prebind must still see diskHasEntries=true and refuse single-bot guess",
+                prebindPhoneStartupDestination(
+                    context = context,
+                    storage = storage,
+                    prefs = prefs,
+                    preferences = BotProfilePreferences(prefs, storage.key),
+                    drafts = drafts,
+                    state = ChatState(drafts),
+                    liveDirectory = null,
+                    phoneLock = lock,
+                ),
+            )
+            assertFalse(raw.contains(KEY_SESSIONS))
+            assertEquals("cold-start-draft", raw.getString("mo_composer_draft:$slot", null))
+        }
+
+        // ComposerDraftStore.init followed directly by readSavedSessionIndex retains hasCorruptRawV2=true.
+        withIsolatedAccount { context, _, storage ->
+            val raw = context.getSharedPreferences(storage.chatFile, Context.MODE_PRIVATE)
+            val prefs = storage.chatPreferences(context)
+            assertTrue(
+                raw
+                    .edit()
+                    .putInt(KEY_SESSIONS, 999)
+                    .putString("mo_composer_draft:new", "keep-after-draft-store")
+                    .commit(),
+            )
+            ComposerDraftStore(context, storage)
+            assertTrue("ComposerDraftStore.init must not erase wrong-typed KEY_SESSIONS", raw.contains(KEY_SESSIONS))
+            val snap = readSavedSessionIndex(prefs, now = 900L)
+            assertTrue(snap.hasCorruptRawV2)
+            assertTrue(snap.diskHasEntries)
+            assertNull(snap.corruptRawV2)
+            assertFalse(raw.contains(KEY_SESSIONS))
+            assertEquals("keep-after-draft-store", raw.getString("mo_composer_draft:new", null))
+        }
+    }
+
+    @Test
+    fun coldStartRestoreCoordinatorSurvivesWrongTypedPointersAndResetsRestoringOnThrow() =
+        runBlocking {
+            // Subcase A: raw SharedPreferences with wrong-typed pointer keys and valid sibling session + draft.
+            withIsolatedAccount { context, _, storage ->
+                val raw = context.getSharedPreferences(storage.chatFile, Context.MODE_PRIVATE)
+                val validSessions =
+                    JSONArray()
+                        .put(
+                            encodeSavedSession(
+                                SavedSession(
+                                    sid = "sid-sibling",
+                                    botProfile = "default",
+                                    title = "Sibling",
+                                    updatedAt = 300L,
+                                    sourceChannel = "local",
+                                ),
+                            ),
+                        ).toString()
+                assertTrue(
+                    raw
+                        .edit()
+                        .putString(KEY_SESSIONS, validSessions)
+                        .putBoolean(KEY_CURRENT, true)
+                        .putFloat("mo_current_room:${storage.key}", 3.5f)
+                        .putStringSet("mo_current_editor:${storage.key}", setOf("default"))
+                        .putString("mo_composer_draft:new", "draft-sibling")
+                        .commit(),
+                )
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+                val state = ChatState(ComposerDraftStore(raw)).apply { logged = true }
+                try {
+                    val coordinator = newCoordinator(raw, storage, context, state, scope)
+                    val job = coordinator.restoreOnce()
+                    job?.join()
+                    assertFalse("restoring must not remain stuck true", state.restoring)
+                    assertTrue(state.sessions.values.any { it.sessionId == "sid-sibling" })
+                    assertFalse(raw.contains(KEY_CURRENT))
+                    assertFalse(raw.contains("mo_current_room:${storage.key}"))
+                    assertFalse(raw.contains("mo_current_editor:${storage.key}"))
+                    assertEquals(validSessions, raw.getString(KEY_SESSIONS, null))
+                    assertEquals("draft-sibling", raw.getString("mo_composer_draft:new", null))
+                } finally {
+                    state.dispose()
+                    scope.cancel()
+                }
+            }
+
+            // Subcase B: raw SharedPreferences with wrong-typed KEY_SESSIONS and valid legacy session + draft.
+            withIsolatedAccount { context, _, storage ->
+                val raw = context.getSharedPreferences(storage.chatFile, Context.MODE_PRIVATE)
+                assertTrue(
+                    raw
+                        .edit()
+                        .putInt(KEY_SESSIONS, 555)
+                        .putBoolean(KEY_CURRENT, false)
+                        .putString("session_id", "legacy-ok")
+                        .putString("mo_composer_draft:new", "legacy-draft")
+                        .commit(),
+                )
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+                val state = ChatState(ComposerDraftStore(raw)).apply { logged = true }
+                try {
+                    val coordinator = newCoordinator(raw, storage, context, state, scope)
+                    val job = coordinator.restoreOnce()
+                    job?.join()
+                    assertFalse("restoring must not remain stuck true", state.restoring)
+                    assertTrue(state.sessions.values.any { it.sessionId == "legacy-ok" })
+                    assertFalse(raw.contains(KEY_SESSIONS))
+                    assertFalse(raw.contains(KEY_CURRENT))
+                    assertEquals("legacy-draft", raw.getString("mo_composer_draft:new", null))
+                } finally {
+                    state.dispose()
+                    scope.cancel()
+                }
+            }
+
+            // Subcase C: synchronous throw inside restoreOnce resets restoring via try/finally.
+            withIsolatedAccount { context, _, storage ->
+                val raw = context.getSharedPreferences(storage.chatFile, Context.MODE_PRIVATE)
+                assertTrue(
+                    raw
+                        .edit()
+                        .putString("mo_current_room:${storage.key}", "room-throw")
+                        .putString("mo_composer_draft:new", "keep-after-sync-throw")
+                        .commit(),
+                )
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+                val state = ChatState(ComposerDraftStore(raw)).apply { logged = true }
+                try {
+                    var shouldThrow = true
+                    val coordinator =
+                        newCoordinator(
+                            raw,
+                            storage,
+                            context,
+                            state,
+                            scope,
+                            prepareSavedRoom = {
+                                if (shouldThrow) throw IllegalStateException("sync-room-boom")
+                                null
+                            },
+                        )
+                    val caught = runCatching { coordinator.restoreOnce() }.exceptionOrNull()
+                    assertTrue(caught is IllegalStateException)
+                    assertFalse("restoring must reset on synchronous throw", state.restoring)
+                    shouldThrow = false
+                    coordinator.restoreOnce()?.join()
+                    assertFalse(state.restoring)
+                    assertTrue(state.restored)
+                    assertEquals("keep-after-sync-throw", raw.getString("mo_composer_draft:new", null))
+                } finally {
+                    state.dispose()
+                    scope.cancel()
+                }
+            }
+
+            // Subcase D: asynchronous throw inside history load resets restoring via inner finally.
+            withIsolatedAccount { context, _, storage ->
+                val raw = context.getSharedPreferences(storage.chatFile, Context.MODE_PRIVATE)
+                val validSessions =
+                    JSONArray()
+                        .put(
+                            encodeSavedSession(
+                                SavedSession(
+                                    sid = "sid-async-throw",
+                                    botProfile = "default",
+                                    title = "AsyncThrow",
+                                    updatedAt = 400L,
+                                    sourceChannel = "local",
+                                ),
+                            ),
+                        ).toString()
+                assertTrue(
+                    raw
+                        .edit()
+                        .putString(KEY_SESSIONS, validSessions)
+                        .putString(KEY_CURRENT, localSessionSlot("default", "sid-async-throw", false))
+                        .commit(),
+                )
+                val asyncError = AtomicReference<Throwable?>(null)
+                val handler = CoroutineExceptionHandler { _, throwable -> asyncError.set(throwable) }
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + handler)
+                val state = ChatState(ComposerDraftStore(raw)).apply { logged = true }
+                try {
+                    val coordinator =
+                        newCoordinator(
+                            raw,
+                            storage,
+                            context,
+                            state,
+                            scope,
+                            canDisplayProfile = { true },
+                            onHistoryBegin = { throw IllegalStateException("async-history-boom") },
+                        )
+                    val job = coordinator.restoreOnce()
+                    assertNotNull(job)
+                    job?.join()
+                    assertTrue(asyncError.get() is IllegalStateException)
+                    assertFalse("restoring must reset on asynchronous throw", state.restoring)
+                    assertFalse("restored must remain false after crash", state.restored)
+                } finally {
+                    state.dispose()
+                    scope.cancel()
+                }
+            }
+        }
+}

@@ -189,13 +189,94 @@ internal class ChatPreferences private constructor(
         }
     }
 
+    private fun quarantineCorruptKey(key: String?) {
+        if (key != null) {
+            storage.edit().remove(key).apply()
+        }
+    }
+
+    /**
+     * Reads a string directly from backing storage without deleting on [ClassCastException].
+     * Used for fail-closed fences and pre-checks before [readSavedSessionIndex] inspects the key.
+     */
+    internal fun peekRawStringNoQuarantine(
+        key: String?,
+        onTypeMismatch: () -> Unit = {},
+    ): String? =
+        read { prior ->
+            if (key in prior) {
+                prior[key]
+            } else {
+                try {
+                    storage.getString(key, null)
+                } catch (_: ClassCastException) {
+                    onTypeMismatch()
+                    null
+                }
+            }
+        }
+
+    /**
+     * Reads a string set directly from backing storage without deleting on [ClassCastException].
+     * Returns null on type mismatch so access-revocation fences remain fail-closed even if wrapped.
+     */
+    internal fun peekRawStringSetOrFailClosed(key: String?): Set<String>? =
+        try {
+            storage.getStringSet(key, emptySet()).orEmpty()
+        } catch (_: ClassCastException) {
+            null
+        }
+
+    internal fun peekRawStringOrQuarantine(
+        key: String?,
+        onTypeMismatch: () -> Unit,
+    ): String? =
+        read { prior ->
+            if (key in prior) {
+                prior[key]
+            } else {
+                try {
+                    storage.getString(key, null)
+                } catch (_: ClassCastException) {
+                    quarantineCorruptKey(key)
+                    onTypeMismatch()
+                    null
+                }
+            }
+        }
+
     override fun getString(
         key: String?,
         defValue: String?,
     ): String? =
         read { prior ->
-            if (key in prior) prior[key] ?: defValue else storage.getString(key, defValue)
+            if (key in prior) prior[key] ?: defValue else storage.readStringOrQuarantine(key, defValue)
         }
+
+    override fun getStringSet(
+        key: String?,
+        defValues: MutableSet<String>?,
+    ): MutableSet<String>? = storage.readStringSetOrQuarantine(key, defValues)
+
+    override fun getInt(
+        key: String?,
+        defValue: Int,
+    ): Int = storage.readIntOrQuarantine(key, defValue)
+
+    override fun getLong(
+        key: String?,
+        defValue: Long,
+    ): Long = storage.readLongOrQuarantine(key, defValue)
+
+    override fun getFloat(
+        key: String?,
+        defValue: Float,
+    ): Float = storage.readFloatOrQuarantine(key, defValue)
+
+    override fun getBoolean(
+        key: String?,
+        defValue: Boolean,
+    ): Boolean = storage.readBooleanOrQuarantine(key, defValue)
 
     override fun contains(key: String?): Boolean =
         read { prior ->
@@ -489,3 +570,74 @@ internal class ChatPreferences private constructor(
         }
     }
 }
+
+/**
+ * Reads a typed preference entry; on [ClassCastException] (wrong persisted value type),
+ * removes only that single corrupted key and returns [defValue].
+ * Never swallows other exceptions and never clears sibling entries.
+ */
+internal fun SharedPreferences.readStringOrQuarantine(
+    key: String?,
+    defValue: String?,
+): String? =
+    try {
+        getString(key, defValue)
+    } catch (_: ClassCastException) {
+        if (key != null) edit().remove(key).apply()
+        defValue
+    }
+
+internal fun SharedPreferences.readStringSetOrQuarantine(
+    key: String?,
+    defValues: MutableSet<String>?,
+): MutableSet<String>? =
+    try {
+        getStringSet(key, defValues)
+    } catch (_: ClassCastException) {
+        if (key != null) edit().remove(key).apply()
+        defValues
+    }
+
+internal fun SharedPreferences.readIntOrQuarantine(
+    key: String?,
+    defValue: Int,
+): Int =
+    try {
+        getInt(key, defValue)
+    } catch (_: ClassCastException) {
+        if (key != null) edit().remove(key).apply()
+        defValue
+    }
+
+internal fun SharedPreferences.readLongOrQuarantine(
+    key: String?,
+    defValue: Long,
+): Long =
+    try {
+        getLong(key, defValue)
+    } catch (_: ClassCastException) {
+        if (key != null) edit().remove(key).apply()
+        defValue
+    }
+
+internal fun SharedPreferences.readFloatOrQuarantine(
+    key: String?,
+    defValue: Float,
+): Float =
+    try {
+        getFloat(key, defValue)
+    } catch (_: ClassCastException) {
+        if (key != null) edit().remove(key).apply()
+        defValue
+    }
+
+internal fun SharedPreferences.readBooleanOrQuarantine(
+    key: String?,
+    defValue: Boolean,
+): Boolean =
+    try {
+        getBoolean(key, defValue)
+    } catch (_: ClassCastException) {
+        if (key != null) edit().remove(key).apply()
+        defValue
+    }

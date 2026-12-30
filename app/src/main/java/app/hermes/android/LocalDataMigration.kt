@@ -571,8 +571,21 @@ internal object LegacySessionData {
         prefs: SharedPreferences,
         now: Long,
     ): SavedSession? {
-        val sid = prefs.getString(SESSION, null)?.takeIf(String::isNotBlank) ?: return null
-        return SavedSession(sid = sid, localArchive = !prefs.getString(LAST_RUN, null).isNullOrBlank(), updatedAt = now)
+        val sid = prefs.readStringOrQuarantine(SESSION, null)?.takeIf(String::isNotBlank) ?: return null
+        var lastRunCorrupt = false
+        val lastRun =
+            if (prefs is ChatPreferences) {
+                prefs.peekRawStringOrQuarantine(LAST_RUN) { lastRunCorrupt = true }
+            } else {
+                try {
+                    prefs.getString(LAST_RUN, null)
+                } catch (_: ClassCastException) {
+                    prefs.edit().remove(LAST_RUN).apply()
+                    lastRunCorrupt = true
+                    null
+                }
+            }
+        return SavedSession(sid = sid, localArchive = lastRunCorrupt || !lastRun.isNullOrBlank(), updatedAt = now)
     }
 
     fun claimEntries(
