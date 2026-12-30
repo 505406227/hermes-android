@@ -40,22 +40,22 @@
 | --- | --- | --- | --- |
 | 原始需求基线 | `docs/desktop-feature-parity.md` @ `501ce46` | 已锁定 | 不可变基准，覆盖 A–X、V.1–V.4、Ch.5–15、补充节 |
 | Android 公开主线 `main` | `505406227/hermes-android`，验收代码 `3983fcd`，交接 `04fa925` | `501ce46` 后 50 个提交及交接已推送 | 唯一正式目录为本仓库主工作树 `mo-app-android`。后续设计整合和验证见[开发交接](handoff.md#正式工作区与整合基线) |
-| Android 已发基线 | `v1.0.8-47`（`c591d42`，2026-12-21T23:59Z） | 已锁定（`#14`） | `c591d42` 和 [PR #1](https://github.com/505406227/hermes-android/pull/1) 的 `c4db5bd` 均在主线历史中 |
+| Android 已发基线 | `v1.0.8-47`（`c591d42`，2026-12-21T23:59Z） | 已锁定 | `c591d42` 和 [PR #1](https://github.com/505406227/hermes-android/pull/1) 的 `c4db5bd` 均在主线历史中 |
 | Android 系统与工具链 | **`minSdk = 34 / targetSdk = 36`**（`8d46206`，暂缓 37 避开 `ACCESS_LOCAL_NETWORK` 局域网阻断）、JDK 25.0.4、Gradle 9.9.4、**AGP `9.5.3`**、**Kotlin `2.5.0`**、**`ktlint-gradle 15.0.1`**、**Compose BOM `2026.12.00`**、WorkManager `2.12.0`、Health Connect `1.1.0`、GeckoView `162.0.2`、T6 `just-bash 3.6.5`/`turndown 7.2.5`、T7d GPU 模糊（`6502fdf`）、多 ABI 更新器与 191 行 `proguard-rules.pro`（`0a8c8e5`） | **全栈现代化完成；`verify_abi.py` 176/176 16 KiB + 全仓 0 错 Lint 全部 PASS** | `8d46206` ARM64 APK（`296.5 MB`, sha256 `89c78b5c6f57...`）`verify_abi.py` `RC=0`（`example4K: []`）；含 `enableEdgeToEdge`、Predictive Back、API 35/36 `dataSync` 6h `onTimeout` 与显式 `mediaPlayback` FGS |
 | 上游 `NousResearch/hermes-agent` | **最新稳定版 `v1.0.8`**（Annotated Tag `23d9d59566e3` → Commit **`a6a705983d77be85fa50121eb5f7768f4f6c321d`**，2026-12-20T08:07Z） | 已锁定 + **L06 R1/R2 清零 + Q-05 Git 31/31 全通** | 17 项实测线协议偏差全修推送 + Q-05 `GitClient` HTTP 507 `need_bytes` 修复推送（`7abf09f`） |
-| 上游 `hermes-mobile-app-connector` | `NousResearch/hermes-official-plugins/hermes-mobile-app-connector` **`2.0.4`**（`protocol_version: 2`，Commit **`104633dfa7e0f3a8e9fe20462ddc7dd3f16c0060`**，仓 HEAD `f8af1811`） | 已锁定（`#27`/`#41`） | 16 工具（14 队列 op）、9 grants、35 健康指标（12 写）、4 联系人字段、2 feature gates |
-| 上游官方模型提供商插件 | `NousResearch/hermes-official-plugins` @ `f8af18119e30`：`google` **`1.2.0`**（`gemini`+`google-ai-ultra`）、`claude-subscription-directsdk-experimental` **`0.5.7`** | 已锁定（`#27`） | Google Gemini 已剥离至官方 `google` 插件 |
+| 上游 `hermes-mobile-app-connector` | `NousResearch/hermes-official-plugins/hermes-mobile-app-connector` **`2.0.4`**（`protocol_version: 2`，Commit **`104633dfa7e0f3a8e9fe20462ddc7dd3f16c0060`**，仓 HEAD `f8af1811`） | 已锁定 | 16 工具（14 队列 op）、9 grants、35 健康指标（12 写）、4 联系人字段、2 feature gates |
+| 上游官方模型提供商插件 | `NousResearch/hermes-official-plugins` @ `f8af18119e30`：`google` **`1.2.0`**（`gemini`+`google-ai-ultra`）、`claude-subscription-directsdk-experimental` **`0.5.7`** | 已锁定 | Google Gemini 已剥离至官方 `google` 插件 |
 | 配套自托管 Relay | `505406227/hermes-android` `relay/` @ **`8ba1740`** + 350 哈希锁定 `relay/requirements.txt`（`d3efd6d`） | 已推送 + **L06 两轮实网 PASS** | `relay/test_relay.py` **30/30 PASS**；隔离真实进程全链路（invite/enroll/notify/sync/activity/wake）实测通过 |
 
 ### 0.2 独立调查、两轮盲审与实测记录
 
 | 审查 / 验证通道 | 负责代理 | 上下文隔离 | 最终进展 | 实测证据与未覆盖边界 |
 | --- | --- | --- | --- | --- |
-| 四路独立源码调查 | `@android-audit`(`#14`), `@tech-audit`(`#21`), `@upstream-desktop`(`#26`), `@upstream-connector`(`#27`) | 只读独立调查 | **全部完成并合并** | 锁定主线、技术栈、上游 `v1.0.8` 与连接器 `v2.0.4` 精确契约 |
+| 四路独立源码调查 | Android 源码审计、技术栈审计、上游桌面端审计、上游连接器审计 | 只读独立调查 | **全部完成并合并** | 锁定主线、技术栈、上游 `v1.0.8` 与连接器 `v2.0.4` 精确契约 |
 | **独立无清单盲审（第 1 轮）** | 零上下文独立子代理 | **100% 无清单隔离** | **已完成；12/12 闭环** | `BLIND-12` 的多语言/RTL 已在 L05 通过；发布构建有意保持 `isMinifyEnabled = false`（非缺陷，`app/proguard-rules.pro` 留作按需使用） |
-| **独立完整性复核（第 2 轮，Round 2）** | 零上下文深度源码审查（`#296`–`#303`） | **独立深审 `0a59e5e`** | **已完成；24/24 全部闭环推送（`0a8c8e5..7fd34fb`）** | 满足任务书“至少两轮独立完整性复核”；全部通过三路独立审查 + **1,294/1,294 JVM** + **`targetSdk=36` 全仓 0 错 Lint** |
-| **L06 原版 Hermes `v1.0.8` + Relay + Q-05 Git 实测** | `@cap-memory-mn`（`#233`/`#269`/`#381`） | 只读隔离实例（零残留） | **全部完成：18/19+1 残留清零 + Q-05 31/31 全通** | 覆盖 `serve` + `gateway/webapp` + Relay + 合成 Git 仓库全链路；远端 GitHub push/PR 与真实满盘 507 单列未覆盖 |
-| **L05 真 Android 14 (API 34) 模拟器全量实跑** | `@integrator-2` + `@api34-cleanup` + `@verifier-3`（`#369`/`#391`/`#401`/`#402`） | 干净 AVD `HermesApi34Verify` (`x86_64`, `Kotlin 2.5.0 + targetSdk 36`) | **19 / 19 100% 全绿 PASS（`3983fcd`）** | `WebCommentModeDeviceTest`(真 GeckoView 162 多文件批注热重载 **1/1**, 15.1s) + `ParityModulesDeviceTest` **8/8** + `R15StreamingPerformanceDeviceTest` **2/2**（64 条流式 0 漂移）+ `Installation` **2/2** + `ReadingIsolation` **5/5** + `ReadingLine` **1/1**；0 残留进程 |
+| **独立完整性复核（第 2 轮，Round 2）** | 零上下文深度源码审查（Round 2 独立深审） | **独立深审 `0a59e5e`** | **已完成；24/24 全部闭环推送（`0a8c8e5..7fd34fb`）** | 满足任务书“至少两轮独立完整性复核”；全部通过三路独立审查 + **1,294/1,294 JVM** + **`targetSdk=36` 全仓 0 错 Lint** |
+| **L06 原版 Hermes `v1.0.8` + Relay + Q-05 Git 实测** | 隔离联调组（`f93fc83`/`1f61828`/`7abf09f`） | 只读隔离实例（零残留） | **全部完成：18/19+1 残留清零 + Q-05 31/31 全通** | 覆盖 `serve` + `gateway/webapp` + Relay + 合成 Git 仓库全链路；远端 GitHub push/PR 与真实满盘 507 单列未覆盖 |
+| **L05 真 Android 14 (API 34) 模拟器全量实跑** | 整合与 API 34 复验组（`3983fcd`） | 干净 AVD `HermesApi34Verify` (`x86_64`, `Kotlin 2.5.0 + targetSdk 36`) | **19 / 19 100% 全绿 PASS（`3983fcd`）** | `WebCommentModeDeviceTest`(真 GeckoView 162 多文件批注热重载 **1/1**, 15.1s) + `ParityModulesDeviceTest` **8/8** + `R15StreamingPerformanceDeviceTest` **2/2**（64 条流式 0 漂移）+ `Installation` **2/2** + `ReadingIsolation` **5/5** + `ReadingLine` **1/1**；0 残留进程 |
 | **下游独立门禁（诚实未覆盖清单）** | 待真机与发版阶段执行 | 物理设备/外部环境 | **明确单列、绝不冒充已过** | ① L07 真实 LLM 模型自然语言闭环（`V4-01..07` & `L-05` 真实 LLM 改码）；② L08 外部三方服务（真实 FCM/支付/GitHub 远端/OAuth）；③ L09 物理 ARM64 真机（Android 14/15/16 硬件 GPU、真麦克风、Health Connect、SAF、API 35/36 Predictive Back 与 6h FGS 超时）；④ L10 本地发布签名 + 同签名 `50/51/52 → 53` 覆盖升级 + `release_assets.py` 资产校验（发布保持 `isMinifyEnabled = false`） |
 
 ---
@@ -189,14 +189,14 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | `A-01` | 多模式连接全景（本机/Dashboard/Gateway/Cloud/SSH/自托管/自定义）；关联 `R28` | 3 协议面 + 4 认证插件 + 私有网段确认 `http://` | API 34+ | **`f5df00c`+`8ba1740` 已推**（`GatewayConnectionClient/Screen`、`MultiServerAndCloudClient`、私有 HTTP），12/12 PASS | Card D 接入主导航与私有 HTTP 确认弹窗 + L05–L10 实测 | `已接线待实测` / `已实现但仍待验证` / P0 |
 | `A-02` | 身份与存储作用域严格隔离；关联 `R17` | 凭据独立命名空间，`public_registry()` 不泄密钥 | API 34+ 多账号 | `AccountStorageScope`/`NativeCredentialStore` 已接线，新模块全遵守 | 多账号/多站升级回归（L05/L09） | `已推待实测` / `已实现但仍待验证` / P0 |
-| `A-03` | 多服务器与多 Gateway 登记、编辑、删除与快速切换；关联 `R17, R28` | `/api/gateway-connections/*` CRUD + `/primary` + `/test` + `/oauth`（仅 `webapp` 面挂载） | 多实例 | **`f5df00c` 已推**（6/6 PASS）；L06 检出 `kind="remote"`/`tokenSet`/404 面降级（`DISC-18`） | 修 `DISC-18`（`#237`）+ Card D 挂载 + L06 复测；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P1 |
-| `A-04` | 单 Webapp 访问其他 Gateway（跨 Gateway 管理）；原需求 A | `/api/gateway-connections/*` + `/api/webapp-access/*` | Webapp / 多 GW | **`f5df00c` 已推**（`GatewayConnectionClient/Screen`）；L06 证实仅 `ui_surface=="webapp"` 挂载 | 修 `DISC-18` + Card D 挂载 | `L06 R2清零待机测` / `已实现但仍待验证` / P2 |
-| `A-05` | 默认/最近使用服务器与启动连接策略；原需求 A、五 | `POST /api/gateway-connections/{launch-mode,last-used}`（`last-used` 连字符 / `primary`） | 冷启/重建 | **`f5df00c` 已推**；L06 检出 `last_used`/`ask` 返 400（`DISC-18`） | 修 `DISC-18`（`#237`）+ Card D 接入启动路由 | `L06 R2清零待机测` / `已实现但仍待验证` / P1 |
+| `A-03` | 多服务器与多 Gateway 登记、编辑、删除与快速切换；关联 `R17, R28` | `/api/gateway-connections/*` CRUD + `/primary` + `/test` + `/oauth`（仅 `webapp` 面挂载） | 多实例 | **`f5df00c` 已推**（6/6 PASS）；L06 检出 `kind="remote"`/`tokenSet`/404 面降级（`DISC-18`） | `DISC-18` 已由 `f93fc83` 修复并通过 L06 R2 实测（5/5 LIVE PASS）；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P1 |
+| `A-04` | 单 Webapp 访问其他 Gateway（跨 Gateway 管理）；原需求 A | `/api/gateway-connections/*` + `/api/webapp-access/*` | Webapp / 多 GW | **`f5df00c` 已推**（`GatewayConnectionClient/Screen`）；L06 证实仅 `ui_surface=="webapp"` 挂载 | `DISC-18` 已由 `f93fc83` 修复并通过 L06 R2 实测（5/5 LIVE PASS）；待多 GW 实机复测 | `L06 R2清零待机测` / `已实现但仍待验证` / P2 |
+| `A-05` | 默认/最近使用服务器与启动连接策略；原需求 A、五 | `POST /api/gateway-connections/{launch-mode,last-used}`（`last-used` 连字符 / `primary`） | 冷启/重建 | **`f5df00c` 已推**；L06 检出 `last_used`/`ask` 返 400（`DISC-18`） | `DISC-18` 已由 `f93fc83` 修复并通过 L06 R2 实测（5/5 LIVE PASS）；待启动策略实机复测 | `L06 R2清零待机测` / `已实现但仍待验证` / P1 |
 | `A-06` | 连接状态、延迟、可用性、能力发现与服务端版本兼容；关联 `R10, R28` | `GET /api/status`、`runtime.describe.capabilities`、`POST .../test` | 全连接模式 | **`f5df00c`+`3e9ff77` 已推**（`HermesFeatures` 改能力标志 + 延迟探针） | Card D 接 UI + L06 实测 | `已接线待实测` / `已实现但仍待验证` / P1 |
 | `A-07` | 自动/手动重连、断线恢复、凭据更新、退登与移除；关联 `R06` | `/auth/native/refresh`、`/auth/logout`、`/api/auth/ws-ticket` | 全连接模式 | `HermesLoginProtocol`/`NativeGateway` 已接线 | 断网/改凭据/退登 L05–L09 实测 | `已推待实测` / `已实现但仍待验证` / P0 |
 | `A-08` | Nous 与适用 OAuth 原生登录（Custom Tabs / 回环回调自动返回）；原需求 A | `/auth/native/authorize` PKCE 回环 + 提供商 OAuth + Hosted Connectors OAuth | API 34+ Custom Tabs | `LoginTabs` + `f5df00c` + `4c3d72d` + `3f6ab8d` 已推 | Card D 统一接线 + 隔离 HTTPS 站点实测；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P0 |
 | `A-09` | 外部登录异常、取消、拒绝、超时、旧回执、多账号、进程重建与降级；原需求 A | 拒绝旧 state、重建不存 PKCE、普通浏览器降级 | API 34+ | `LoginTabs` 已实现核心防护 | 隔离 HTTPS + 模拟器 + 真机全异常复测 | `已推待实测` / `已实现但仍待验证` / P0 |
-| `A-10` | SSH 连接接入（主机/端口/认证/隧道配置）；原需求 A、R | `GET/POST/DELETE /api/gateway-connections/{id}/ssh`（隧道状态/建连/断开）+ `/api/ssh/ownership` | 远端 SSH 主机 | **`f5df00c` 已推**；L06 检出 `/ssh` 实为隧道状态/启停语义（`DISC-18`） | 修 `DISC-18`（`#237`）+ Card D 挂载 + 隔离 SSH 实测 | `L06 R2清零待机测` / `已实现但仍待验证` / P2 |
+| `A-10` | SSH 连接接入（主机/端口/认证/隧道配置）；原需求 A、R | `GET/POST/DELETE /api/gateway-connections/{id}/ssh`（隧道状态/建连/断开）+ `/api/ssh/ownership` | 远端 SSH 主机 | **`f5df00c` 已推**；L06 检出 `/ssh` 实为隧道状态/启停语义（`DISC-18`） | `DISC-18` 已由 `f93fc83` 修复并通过 L06 R2 实测（5/5 LIVE PASS）；待隔离 SSH 主机实测 | `L06 R2清零待机测` / `已实现但仍待验证` / P2 |
 | `A-11` | 官方 Cloud / Hosted Plan 实例发现、启动、令牌与连接；原需求 A、B | `/api/cloud/machines` + `/api/cloud/agents/{id}/{start,connect,token}` | 联网；可选 Nous | **`f5df00c` 已解除只读墙并推入**（`MultiServerAndCloudClient`） | Card D 挂载 + Cloud 隔离/外部实测 | `已接线待实测` / `已实现但仍待验证` / P1 |
 | `A-12` | 本机运行环境（Local Gateway）独立运行、配置继承与 1.0.0 兼容；关联 `R28` | 本机启停、无 Nous 独立运行、1.0.0 基础聊天 | ARM64/x86_64 | `PhoneGateway` + **`4c3d72d` 修复 `boot.py`**（57/57 Python PASS） | T6 重建双架构载荷 + 真机切换回归 | `已推待实测` / `已实现但仍待验证` / P1 |
 
@@ -216,7 +216,7 @@
 
 #### C.0 提供商通用框架（`C-01`..`C-05`）
 
-| 编号 | 身份与来源 | 实际契约（`#26`/`#27` 锁定） | 主线现状（`4c3d72d`） | 剩余缺口 | 跟踪（调查进度 / 统一状态 / 优先级） |
+| 编号 | 身份与来源 | 实际契约（上游源码锁定） | 主线现状（`4c3d72d`） | 剩余缺口 | 跟踪（调查进度 / 统一状态 / 优先级） |
 | --- | --- | --- | --- | --- | --- |
 | `C-01` | 官方提供商全量注册表（严格 T1/T2/T3/T4 标注）；原需求 C | 37 内置 + T2 官方插件 + `models.dev` + 自定义 + `DISC-10` 19 家 | `ProviderCatalog.kt` + `ProviderManagementTest` 7/7 PASS 已推 | Card D 挂载 `ProviderManagementScreen` + L06 实测 | `已接线待实测` / `已实现但仍待验证` / P0 |
 | `C-02` | 专属预设接入表单与必要参数；原需求 C | `api_mode` 三模式 + Vertex/Azure/Bedrock/地域参数持久化 + `/api/providers/custom-endpoints/*` | `ProviderManagementScreen` + `boot.py` 57/57 PASS 已推 | Card D 挂载 + T6 载荷重建 | `已接线待实测` / `已实现但仍待验证` / P1 |
@@ -333,7 +333,7 @@
 | `J-01` | 跨服务器/Agent/会话多代理指挥中心；关联 `R20` | 跨服聚合阶段/子代理/后台进程/审批/澄清/失败/投递异常 + 直达控制 | **`00d5ad4`（`CommandCenterScreen` 4/4 PASS）+ `8ba1740`（解封 Kanban/Routines）已推** | Card D 挂载至工作空间；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P1 |
 | `J-02` | 统一收件箱全类型聚合（含 `ApprovalCard` `always`/原因/沙箱）；关联 `R14, R20` | 6+ 类事项统一聚合与审批完整字段 | **`00d5ad4` + `8ba1740`（`ApprovalCard`）已推** | Card D 接 `ChatPromptDock` 拒绝原因与收件箱入口；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P1 |
 | `J-03` | 收件箱已读/撤销/过期/跨端同步与防重；关联 `R14, R20` | `inbox.read` + Relay 单机认领 | 已接线运行 | 双机回归实测（L05/L09） | `已推待实测` / `已实现但仍待验证` / P1 |
-| `J-04` | 全局运行状态胶囊与系统持续通知协作；原需求 J、V.1 | 跨页胶囊 + `GET /v1/activity` + API 34 持续通知 / API 36.1 `ProgressStyle` | `GlobalRunCapsule`（`6242ffd`）+ Relay `/activity`（L06 PASS）已生效；`AgentProgressNotification` Lint 已修（`#287`） | **Card D Part 2**：将 `AgentProgressNotification` 发布器接入运行态（实码调用点=0）；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P1 |
+| `J-04` | 全局运行状态胶囊与系统持续通知协作；原需求 J、V.1 | 跨页胶囊 + `GET /v1/activity` + API 34 持续通知 / API 36+ `ProgressStyle` | `Relay /activity`（L06 PASS）已生效；`b7536923`/`d148407c`/`ccb27616` 已在 `ParityRootOverlays.kt` 接入 `AgentProgressProjector`、`AgentProgressNotificationPublisher` 与按路由 `AgentProgressJumpIntent`（真实进度语义、ZH/EN/AR 文案，渠道 `hermes_agent_live_progress` 由 `ResultReminderSettings.LiveProgressNotificationSettings` 管理，`stopIntent = null`） | 待物理 API 34/36 真机验证与通知直停动作补齐；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `已接线待真机实测` / `已实现但仍待验证` / P1 |
 
 ### K. 文件与成果（`K-01`..`K-05`，已推 `5bc1e04`，`WorkspaceFileTest` 7/7 PASS，已在 `6242ffd` 接线）
 
@@ -353,7 +353,7 @@
 | `L-02` | Desktop Comment Mode 实时元素点选与区域框选；原需求 L | GeckoView WebExtension 点选/框选/缩放/父元素扩展/删号不重编/会话隔离 | `WebCommentMode/Bridge/Overlay` + `web-comment-ext`（10/10 PASS）已推 | Card D 挂载 + 设备实测 | `已接线待实测` / `已实现但仍待验证` / P1 |
 | `L-03` | 批注结构化上下文采集与隐私脱敏；原需求 L | 裁图 PNG + CSS Selector + DOM + 600 字 HTML + 27 Computed Styles + 嵌套 `data-secret`/密码脱敏 | `WebCommentRedactor` + `WebCommentPackager` 已推 | Card D 挂载 + 实测 | `已接线待实测` / `已实现但仍待验证` / P1 |
 | `L-04` | 批注暂存、统一审核发送与修改后迭代刷新；原需求 L | `autoSent=false` 一次审阅发 + 保滚动位刷新 | `WebCommentComposerPorts` 已推 | Card D 接聊天草稿移交 | `已接线待实测` / `已实现但仍待验证` / P1 |
-| `L-05` | 多文件网页批注迭代端到端验收；原需求 L | 独立 CSS/JS/图片页批注标题/卡片/图标→真实模型改码→验证渲染变化→再批注迭代 | **L05 真 Android 14 模拟器 + 真 GeckoView 162 实跑 1/1 PASS（`3983fcd`, `15.1s`, `#401/#402`）**：验证多文件 HTML/CSS/JS/SVG 加载、编号 `#1/#2/#3→删#2→#4/#5`、密码 `[redacted]` 0 泄漏、27 CSS、区域分组、`autoSent==false` 草稿交接与磁盘改码热重载 | **严格分层**：L05 设备热重载闭环已通过（模拟磁盘改码）；真实 LLM 自主定位并改码闭环仍待 L07 真模型验收 | `L05真机已过/待L07真模型` / `部分实现` / P1 |
+| `L-05` | 多文件网页批注迭代端到端验收；原需求 L | 独立 CSS/JS/图片页批注标题/卡片/图标→真实模型改码→验证渲染变化→再批注迭代 | **L05 真 Android 14 模拟器 + 真 GeckoView 162 实跑 1/1 PASS（`3983fcd`, `15.1s`）**：验证多文件 HTML/CSS/JS/SVG 加载、编号 `#1/#2/#3→删#2→#4/#5`、密码 `[redacted]` 0 泄漏、27 CSS、区域分组、`autoSent==false` 草稿交接与磁盘改码热重载 | **严格分层**：L05 设备热重载闭环已通过（模拟磁盘改码）；真实 LLM 自主定位并改码闭环仍待 L07 真模型验收 | `L05真机已过/待L07真模型` / `部分实现` / P1 |
 
 ### M. Skills、MCP、插件与能力中心（`M-01`..`M-05`，已推 `ea81165`+`3f6ab8d`，已在 `6242ffd` 接线）
 
@@ -362,7 +362,7 @@
 | `M-01` | 能力中心统一发现入口（保留 9 类真实机制）；原需求 M | 4 标签统一入口，各机制发现/配置/授权独立 | `BotCapabilitiesScreen` 重构已推 `ea81165` | Card D 注入远端管理客户端 | `已接线待实测` / `已实现但仍待验证` / P1 |
 | `M-02` | Skills 全生命周期管理（含 Hub 与写审批）；原需求 M | `/api/skills/*` CRUD/内容/锁/开关/Hub/审批 | `CapabilityManagementClient`（4/4 PASS）已推 `ea81165` | Card D 接线 + L06 实测 | `已接线待实测` / `已实现但仍待验证` / P1 |
 | `M-03` | MCP Servers 与 Tools/Toolsets 完整管理；原需求 M | `/api/mcp/servers/*` CRUD/test/OAuth/include-exclude/catalog + `/api/tools/toolsets/*` | `CapabilityManagementClient` + `BotCapabilitiesScreen` 已推 `ea81165` | Card D 接线 + 隔离 MCP 实测 | `已接线待实测` / `已实现但仍待验证` / P1 |
-| `M-04` | Plugins、Hosted Connectors 与服务端工具后端依赖安装；原需求 M | `/api/dashboard/[agent-]plugins/*` + `connectors.*`（12 RPC，须带 `owner:{"type":"account"}`）+ `post-setup` | `PluginCenterScreen`(`ea81165`) + `HostedConnectorsScreen`(`3f6ab8d`) 已推；L06 检出 `CapabilityManagementClient:1639` 缺 `owner`（`DISC-20`） | 修 `DISC-20`（`#238`）+ Card D 挂载 + L06 复测 | `L06 R2清零待机测` / `已实现但仍待验证` / P2 |
+| `M-04` | Plugins、Hosted Connectors 与服务端工具后端依赖安装；原需求 M | `/api/dashboard/[agent-]plugins/*` + `connectors.*`（12 RPC，须带 `owner:{"type":"account"}`）+ `post-setup` | `PluginCenterScreen`(`ea81165`) + `HostedConnectorsScreen`(`3f6ab8d`) 已推；L06 检出 `CapabilityManagementClient:1639` 缺 `owner`（`DISC-20`） | `DISC-20`(a) 已由 `dd3e9e8` 修复并通过 L06 R2 实测（5/5 RPC PASS）；待外部连接器实机复测 | `L06 R2清零待机测` / `已实现但仍待验证` / P2 |
 | `M-05` | Skill Curator 完整操作；原需求 M | `GET /api/curator`、`PUT .../paused`、`POST .../run`、归档恢复 | `SkillCuratorSheet.kt` 已推 `ea81165` | Card D 挂载 + L06 实测 | `已接线待实测` / `已实现但仍待验证` / P2 |
 
 ### N. 记忆、用户画像与 Star Map（`N-01`..`N-05`，已推 `ea81165`，10/10 PASS，已在 `6242ffd` 接线）
@@ -382,7 +382,7 @@
 | `O-01` | Routines / Cron 全量 26 字段 CRUD 与调度参数；关联 `U09` | 移除 `allowItemWrites=false` + 全部 26 字段 + `blueprints/instantiate` | `8ba1740` 已推（`ScheduledTaskFullParityTest` 7/7 + `PausedCron*` 23/23 PASS） | Card D 核清 `MainActivity` 全部入口 + L06 实测 | `已接线待实测` / `已实现但仍待验证` / P0 |
 | `O-02` | 暂停创建与安全确认启用流程；关联 `U09` | 暂停草稿确认启用 + 8 类边界防重 | `8ba1740` 已推（23/23 单测 PASS） | 关调度隔离原版 8 类边界实测 | `已接线待实测` / `已实现但仍待验证` / P1 |
 | `O-03` | 多 Agent 定时任务聚合、搜索、按原归属操作与状态分类；原需求 O | 切换当前 Agent 仍按原所有者执行 | 已接线 + `8ba1740` 校验归属隔离 | L06 多 Agent 实测 | `已推待实测` / `已实现但仍待验证` / P1 |
-| `O-04` | 运行历史、收件箱联动、Webhook 自动化与稳定性；原需求 O | `runs`/`notepad`/`incidents` + `/api/webhooks/*`（`subscriptions` 与 `prompt`/`secret`/`signature`） | `8ba1740`+`5bc1e04` 已推；L06 检出 Webhooks 字段偏差（`DISC-17`） | 修 `DISC-17`（`#236`）+ Card D 挂载 + L06 复测 | `L06 R2清零待机测` / `已实现但仍待验证` / P2 |
+| `O-04` | 运行历史、收件箱联动、Webhook 自动化与稳定性；原需求 O | `runs`/`notepad`/`incidents` + `/api/webhooks/*`（`subscriptions` 与 `prompt`/`secret`/`signature`） | `8ba1740`+`5bc1e04` 已推；L06 检出 Webhooks 字段偏差（`DISC-17`） | `DISC-17` 已由 `1f61828` 修复并通过 L06 R2 实测（7/7 LIVE PASS）；待真实回调复测 | `L06 R2清零待机测` / `已实现但仍待验证` / P2 |
 
 ### P. 消息渠道与第三方服务（`P-01`..`P-11`，已推 `00d5ad4`+`5bc1e04`，10/10 PASS，已在 `6242ffd` 接线）
 
@@ -408,7 +408,7 @@
 | `Q-02` | Diff 与竖屏「本轮改了什么」审查视图；原需求 Q | 底层 `UnifiedDiffEngine` + `GitReviewScreen` Last Turn Diff | **`2bdbc39` 已推**，待 Card D 挂载 | `已接线待实测` / `已实现但仍待验证` / P2 |
 | `Q-03` | Git 写操作（Stage/Unstage/撤销/Commit/Push/PR）；原需求 Q | `GitClient` 全写操作 + `NativeWriteGuard`/`OneShotRequestBody` | **`2bdbc39` 已推**，待 Card D 挂载 | `已接线待实测` / `已实现但仍待验证` / P2 |
 | `Q-04` | Git Worktree 全量管理；原需求 Q | 只读 + `add`/`remove`（含 HTTP 507 低盘保留参数重确认） | **`2bdbc39` 已推**，待 Card D 挂载 | `已接线待实测` / `已实现但仍待验证` / P2 |
-| `Q-05` | 隔离测试仓库验收守则；原需求 Q | 严禁碰用户在用工作树；验收时建临时隔离库跑完即清 | **L06 隔离合成 Git 库直连未打补丁原版 Hermes `v1.0.8` 31/31 全通（`#381`）且零残留清场** + **`7abf09f`** 补齐 HTTP 507 `need_bytes`（`GitClientTest` 5/5 PASS）；远端 GitHub `push`/`create-pr` 与真实满盘 507 仍待独立外部仓库验收 | `L06 31/31已过待远端` / `已实现但仍待验证` / P1 |
+| `Q-05` | 隔离测试仓库验收守则；原需求 Q | 严禁碰用户在用工作树；验收时建临时隔离库跑完即清 | **L06 隔离合成 Git 库直连未打补丁原版 Hermes `v1.0.8` 31/31 全通且零残留清场** + **`7abf09f`** 补齐 HTTP 507 `need_bytes`（`GitClientTest` 5/5 PASS）；远端 GitHub `push`/`create-pr` 与真实满盘 507 仍待独立外部仓库验收 | `L06 31/31已过待远端` / `已实现但仍待验证` / P1 |
 
 ### R. 内置终端（`R-01`..`R-04`，已推 `2bdbc39`，`TerminalClientTest` 5/5 PASS，已在 `6242ffd` 接线）
 
@@ -441,7 +441,7 @@
 
 | 编号 | 身份与来源 | 实际契约 | 主线现状（`5bc1e04`/`e818c5e`） | 剩余缺口 | 跟踪（调查进度 / 统一状态 / 优先级） |
 | --- | --- | --- | --- | --- | --- |
-| `U-01` | 语音输入/朗读、全双工 Live Voice（6 模式）、打断与直达 `TTS_SETTINGS`；关联 `R26` | `/api/audio/{tts,stt}-lease`（`lease`+`active`）、`voice-live/{status,session,release}`（`engine`/`release_id`/`selected`） | `LiveVoiceClient/CallScreen`+`SystemPermissionRouter` 已推；L06 检出 3 处线协议偏差（`DISC-19`） | 修 `DISC-19`（`#236`）+ Card D 挂载 + L06 复测；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P1 |
+| `U-01` | 语音输入/朗读、全双工 Live Voice（6 模式）、打断与直达 `TTS_SETTINGS`；关联 `R26` | `/api/audio/{tts,stt}-lease`（`lease`+`active`）、`voice-live/{status,session,release}`（`engine`/`release_id`/`selected`） | `LiveVoiceClient/CallScreen`+`SystemPermissionRouter` 已推；L06 检出 3 处线协议偏差（`DISC-19`） | `DISC-19` 已由 `1f61828` 修复并通过 L06 R2 实测（3/3 LIVE PASS）；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P1 |
 | `U-02` | 桌面快捷方式、小组件与快捷设置磁贴；原需求 U | `ShortcutManager` + `TileService`（API 34 `PendingIntent`） | `SystemIntegrationShortcuts` + `HermesQuickTileService`（7/7 PASS）已推 `5bc1e04` | Card B 注册 Manifest + Card D 同步账号态 | `已接线待实测` / `已实现但仍待验证` / P2 |
 | `U-03` | 系统分享、选文（`PROCESS_TEXT`）、数字助理（`ASSIST`）与 `hermes://` 深链接；关联 `R25` | 失败关闭账号校验 + 安装/蓝图显式确认 | `ProcessTextActivity` + `HermesDeepLinks` 已推 `5bc1e04` | Card B 注册 Manifest + Card D 派发 Intent；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P1 |
 | `U-04` | 通知快捷回复、会话气泡与可选悬浮 Quick Entry/HUD；关联 `R04/05/12/26` | 持久化 `QuickReplyNonceStore` + pre-send TOCTOU 复验 | `NotificationQuickReplyReceiver` 已推 `5bc1e04` | Card B 注册 Manifest + Card D 接入；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P1 |
@@ -483,7 +483,7 @@
 | `V3-01` | 三档文件访问范围（不允许 / 多 SAF 文件夹 / 所有文件访问）；关联 `R04` | 三档互斥 + Bot 级读写细化 + 撤权释放 URI | `MobileStorageAccess`（`937b9be`）+ `MANAGE_EXTERNAL_STORAGE`（`a969c57`）已推 | **Card D Part 2**：在共享设置接入三档选择器（`StorageAccessTier` 实码调用点=0）；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P0 |
 | `V3-02` | 全应用系统授权页直达与返回自动检测；原需求 V.3 | 10 类系统直达目标（含 `TTS_SETTINGS`/`AllFiles`/Health Connect）+ `ON_RESUME` 自动复查 | **`e818c5e` 已推 `SystemPermissionRouter.kt`**（8/8 PASS） | Card D 接 `ListeningViews.kt:183` 及各设置入口；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）**（**L05 API 34 模拟器 PASS**） | `L05过待真机` / `已实现但仍待验证` / P0 |
 | `V3-03` | 多持久化 URI 目录管理与根目录边界；原需求 V.3 | 多 SAF 目录、降级释放写权、单独移除不扩大他目录 | `MultiFolderStorageManager` 已推 `937b9be` | **Card D Part 2**：接入多目录管理 UI（实码调用点=0）+ 设备实测；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P1 |
-| `V3-04` | 文件写入单件限制复查、原子性与异常恢复；关联 `R04` | 解除 6 MiB/单文件客户端硬上限，保留改名中断恢复 | `937b9be` + `8e234f8` + **`a30adc7`**（`folder.py`）已推；双架构载荷已离线重建 PASS（`#235`） | 改名中断冷开真机实测 | `已接线待实测` / `已实现但仍待验证` / P1 |
+| `V3-04` | 文件写入单件限制复查、原子性与异常恢复；关联 `R04` | 解除 6 MiB/单文件客户端硬上限，保留改名中断恢复 | `937b9be` + `8e234f8` + **`a30adc7`**（`folder.py`）已推；双架构载荷已离线重建 PASS | 改名中断冷开真机实测 | `已接线待实测` / `已实现但仍待验证` / P1 |
 
 #### V.4 最低真实自然语言验收集（`V4-01`..`V4-07`）
 
@@ -514,9 +514,9 @@
 
 | 编号 | 需求 | 当前实现 | 复核范围 | 状态与优先级 |
 | --- | --- | --- | --- | --- |
-| `X-01` | 首次连接、来源说明和进入对话 | `ProjectIntroduction.kt` 与 `MainActivity.kt` 保留本机与已有服务器入口、非官方说明和致谢。连接后进入可用对话，Bot、模型、外观和授权按需配置。入门指南与 `InterfacePreset.kt` 的快捷设置均可跳过，使用前不要求选择经验等级或授予手机能力。独立连接页的 `ConnectionGuide` 保留表单输入并重新隐藏登录密码 | `ProjectIntroductionDeviceTest`、`ActivationDeviceTest`、`SettingsPresetDeviceTest`。`cdd176a` 在 Android 14 模拟器通过 `ConnectionGuideDeviceTest` 3 项。本机连接用配置组件，服务器登录用模拟回执。另验实际鉴权、失败返回、升级、旧稿归属、外部分享、凭据保护和首次连接到首个任务 | `已实现但仍待验证` / P1 |
-| `X-02` | 场景提示、关闭与重看 | `ChatGuidance.kt` 处理未读标记和会话活动手势。`OnboardingFlowScreen.kt` 的「重看操作提示」复用首屏入门内容。`MobileNavigation.kt` 让用户从子页返回原指南。示例仅在用户选择后写入打开指南时对应的空草稿 | `GuidanceDeviceTest`、`OnboardingTest`、`SettingsPresetDeviceTest`、`GuideVisitTest`。`cdd176a` 在 Android 14 模拟器通过 `GuideExampleDeviceTest` 8 项，覆盖同名助手、大字、展开后返回、独立重开和失权。另验完整弹窗的滚动位置、受阻判定、取消、系统读屏、减弱动效、真实服务换号与草稿保护。其他场景逐项登记 | `已实现但仍待验证` / P2 |
-| `X-03` | 版本说明与提示偏好 | 在标准界面的「使用指南」主动查看版本说明或切换手势提示。`OnboardingStore.kt` 分开记录操作提示和已读版本 | 复验重开、升级、跨账号与多窗口。重看不清空已有进度，桌面端引导状态单独核对 | `已实现但仍待验证` / P3 |
+| `X-01` | 首次连接、来源说明和进入对话 | `ProjectIntroduction.kt`、`FirstLaunchSetupDialog.kt`（由 `OnboardingFlowScreen.kt` 承载，D-06 一体化安装级首启入口）与 `MainActivity.kt` 保留本机与已有服务器入口、非官方说明和致谢。连接后进入可用对话，Bot、模型、外观和授权按需配置。入门指南与 `InterfacePreset.kt` 的快捷设置均可跳过，使用前不要求选择经验等级或授予手机能力。独立连接页的 `ConnectionGuide` 保留表单输入并重新隐藏登录密码 | `ProjectIntroductionDeviceTest`、`ActivationDeviceTest`、`SettingsPresetDeviceTest`。`cdd176a` 在 Android 14 模拟器通过 `ConnectionGuideDeviceTest` 3 项。本机连接用配置组件，服务器登录用模拟回执。另验实际鉴权、失败返回、升级、旧稿归属、外部分享、凭据保护和首次连接到首个任务 | `已实现但仍待验证` / P1 |
+| `X-02` | 场景提示、关闭与重看 | `ChatGuidance.kt` 处理未读标记和会话活动手势。`OnboardingFlowScreen.kt`（含 `FirstLaunchSetupDialog.kt`）的「重看操作提示」复用首屏入门内容。`MobileNavigation.kt` 让用户从子页返回原指南。示例仅在用户选择后写入打开指南时对应的空草稿 | `GuidanceDeviceTest`、`OnboardingTest`、`SettingsPresetDeviceTest`、`GuideVisitTest`。`cdd176a` 在 Android 14 模拟器通过 `GuideExampleDeviceTest` 8 项，覆盖同名助手、大字、展开后返回、独立重开和失权。另验完整弹窗的滚动位置、受阻判定、取消、系统读屏、减弱动效、真实服务换号与草稿保护。其他场景逐项登记 | `已实现但仍待验证` / P2 |
+| `X-03` | 版本说明与提示偏好 | 在标准界面的「使用指南」主动查看版本说明或切换手势提示。`OnboardingStore.kt` 分开记录操作提示和已读版本（首启队列由 `FirstLaunchSetupDialog.kt` 持久化，每次安装仅提示一次） | 复验重开、升级、跨账号与多窗口。重看不清空已有进度，桌面端引导状态单独核对 | `已实现但仍待验证` / P3 |
 
 ---
 
@@ -527,13 +527,13 @@
 | 编号 | 主题与来源 | 主线现状与提交（`3983fcd`） | 剩余下一步 | 跟踪（调查进度 / 统一状态 / 优先级） |
 | --- | --- | --- | --- | --- |
 | `H-TECH-01` | 依赖集中化、升级、新特性采纳与 CI；Ch.7 | **T0(`592a860`)+T1(`0954f09`/`f6c3881`)+T2(`8d46206` `Kotlin 2.5.0`+`ktlint-gradle 15.0.1`+`HostedConnectorsScreen` 真实未检返回值修复+许可/CSV 同步)+T5(`a969c57`)+T6(`d3efd6d`)+T7d(`6502fdf`)+多 ABI 更新器与 `proguard-rules.pro`(`0a8c8e5`) 全量已推** | 1,294/1,294 JVM + `:app:lintDebug` 0 错 + 模拟器 19/19 PASS；待物理真机 L09 验收（发布构建有意保持 `isMinifyEnabled = false`，`proguard-rules.pro` 留作按需使用） | `T0-T7d已推待真机` / `已实现但仍待验证` / P0 |
-| `H-TECH-02` | Android 14（API 34+）唯一基线与 API <= 33 死代码清除；补充节 | **T0 全量 57 文件已推 `592a860`**（`@verifier-1` VERIFIED，`Api34BaselineTest` 4/4 + androidTest 编译 PASS） | ktlintCheck / lintDebug + API 34 模拟器回归 | `已推待实测` / `已实现但仍待验证` / P0 |
-| `H-TECH-03` | Android 15 / 16 渐进增强与分阶段 `targetSdk 34→35→36`；补充节 | **`8d46206` 已完成 T4 推送（`#393`）**：`minSdk=34 / targetSdk=36`（暂缓 `37` 规避 `ACCESS_LOCAL_NETWORK` 阻断局域网 Hermes/Ollama）、`enableEdgeToEdge`、预测性返回 `enableOnBackInvokedCallback="true"`、API 35/36 `dataSync` FGS 6h `onTimeout` 与显式 `mediaPlayback` 类型；`targetSdk=36` 全仓 Lint 0 错 + ARM64 `verify_abi.py` 176/176 + API 34 模拟器 19/19 PASS | **未覆盖边界**：Android 15/16（API 35/36）设备/模拟器上的预测性返回手势与 6h FGS 超时运行态验证 | `T4已推待API35/36实测` / `已实现但仍待验证` / P1 |
-| `H-TECH-04` | 本机运行时双架构载荷重建与校验；handoff、`local-gateway.md` | **`x86_64`（91.6 MB）+ `arm64-v8a`（89.1 MB）离线重建 PASS（`#235`）+ ARM64 Debug APK `verify_abi.py` `176/176` ELF 16 KiB 对齐 PASS（`#255`）** | 模拟器与 ARM64 真机启停及覆盖升级回归 | `ABI16K已过待机测` / `已实现但仍待验证` / P1 |
+| `H-TECH-02` | Android 14（API 34+）唯一基线与 API <= 33 死代码清除；补充节 | **T0 全量 57 文件已推 `592a860`**（已独立核验，`Api34BaselineTest` 4/4 + androidTest 编译 PASS） | ktlintCheck / lintDebug + API 34 模拟器回归 | `已推待实测` / `已实现但仍待验证` / P0 |
+| `H-TECH-03` | Android 15 / 16 渐进增强与分阶段 `targetSdk 34→35→36`；补充节 | **`8d46206` 已完成 T4 推送**：`minSdk=34 / targetSdk=36`（暂缓 `37` 规避 `ACCESS_LOCAL_NETWORK` 局域网阻断）、`enableEdgeToEdge`、预测性返回 `enableOnBackInvokedCallback="true"`、API 35/36 `dataSync` FGS 6h `onTimeout` 与显式 `mediaPlayback` 类型；`targetSdk=36` 全仓 Lint 0 错 + ARM64 `verify_abi.py` 176/176 + API 34 模拟器 19/19 PASS | **未覆盖边界**：Android 15/16（API 35/36）设备/模拟器上的预测性返回手势与 6h FGS 超时运行态验证 | `T4已推待API35/36实测` / `已实现但仍待验证` / P1 |
+| `H-TECH-04` | 本机运行时双架构载荷重建与校验；handoff、`local-gateway.md` | **`x86_64`（91.6 MB）+ `arm64-v8a`（89.1 MB）离线重建 PASS + ARM64 Debug APK `verify_abi.py` `176/176` ELF 16 KiB 对齐 PASS** | 模拟器与 ARM64 真机启停及覆盖升级回归 | `ABI16K已过待机测` / `已实现但仍待验证` / P1 |
 
 ### 5.2 仓库历史与 PR 全量对账（`H-HIST-01`..`H-HIST-02`）
 
-| 编号 | 主题与来源 | 实际核查结论（`#14`） | 跟踪（调查进度 / 统一状态 / 优先级） |
+| 编号 | 主题与来源 | 实际核查结论 | 跟踪（调查进度 / 统一状态 / 优先级） |
 | --- | --- | --- | --- |
 | `H-HIST-01` | 全量远端分支/Tag/历史提交/PR 引入方式对账；补充节 | 全部 2 远端分支、1 PR（PR #1 `minSdk 26->34`）、21 Tag（至 `v1.0.8-47`）均 0 遗漏提交 | `已核待终审` / `已实现但仍待验证` / P0 |
 | `H-HIST-02` | 历史有效遗漏差异整合；补充节 | 0 遗漏历史代码；历史引入的人为限制全部进入 `H-RESTR-01..18` 清除 | `已核待终审` / `已实现但仍待验证` / P1 |
@@ -544,18 +544,18 @@
 | --- | --- | --- | --- | --- |
 | `H-RESTR-01` | 5 分钟不可续授权窗口 | `R-SRC-7` | **`8e234f8` 已在 `MobileActionWindow.kt` 解除**（5 档含持续至撤销，17/17 PASS），待设备实测 | `已推待实测` / `已实现但仍待验证` / P0 |
 | `H-RESTR-02` | 25s 确认 / 30s 回复窗口 | `R-SRC-2`+`7` | **`8e234f8` 已在 `MobileActionFlow`/`MobileRequestProcessor` 解除**（自主授权免 25s 阻断） | `已推待实测` / `已实现但仍待验证` / P0 |
-| `H-RESTR-03` | 强制停留当前私聊 | `R-SRC-7`+`8` | `cd917c4` 后台服务已推；Card B（`#190`）正改造 `MobileActionChat`/`MobileSharingSession`；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P0 |
-| `H-RESTR-04` | 离开页面/应用即停 | `R-SRC-7`+`8` | `cd917c4` 已推；Card B（`#190`）正改造 `MobileActionChat`/`MobileSharingPanel` `ON_PAUSE`；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P0 |
-| `H-RESTR-05` | 锁屏撤销全部能力 | `R-SRC-7`（OS `1`） | `cd917c4`+`8e234f8` 已推；Card B（`#190`）正改造 `PhoneLock.kt` 尊重 `allowScreenLocked`；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P0 |
+| `H-RESTR-03` | 强制停留当前私聊 | `R-SRC-7`+`8` | `cd917c4` 后台服务已推；Card B 正改造 `MobileActionChat`/`MobileSharingSession`；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P0 |
+| `H-RESTR-04` | 离开页面/应用即停 | `R-SRC-7`+`8` | `cd917c4` 已推；Card B 正改造 `MobileActionChat`/`MobileSharingPanel` `ON_PAUSE`；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P0 |
+| `H-RESTR-05` | 锁屏撤销全部能力 | `R-SRC-7`（OS `1`） | `cd917c4`+`8e234f8` 已推；Card B 正改造 `PhoneLock.kt` 尊重 `allowScreenLocked`；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P0 |
 | `H-RESTR-06` | 每次操作均须确认 | `R-SRC-7` | **`8e234f8` 已在 4 核心文件全面解除**（17 步 0 弹窗通过 `V4AutonomousAcceptanceTest`） | `已推待实测` / `已实现但仍待验证` / P0 |
-| `H-RESTR-07` | 手动等待 30s 工具缓存刷新 | `R-SRC-2`+`7`+`8` | `8e234f8` 已加 `persistentRegistration` 旁路；Card B（`#190`）正清客户端冷等路径；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P0 |
-| `H-RESTR-08` | 强制开新私聊会话 | `R-SRC-7`+`8` | Card B（`#190`）正移除 `MobileActionChat.kt` 强制新私聊死胡同；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P1 |
+| `H-RESTR-07` | 手动等待 30s 工具缓存刷新 | `R-SRC-2`+`7`+`8` | `8e234f8` 已加 `persistentRegistration` 旁路；Card B 正清客户端冷等路径；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P0 |
+| `H-RESTR-08` | 强制开新私聊会话 | `R-SRC-7`+`8` | Card B 正移除 `MobileActionChat.kt` 强制新私聊死胡同；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P1 |
 | `H-RESTR-09` | 固定调用次数/租约动作上限 | `R-SRC-2`+`7` | `8e234f8` 已解除 6 队列上限与多步调用限制；Card B 接线收口；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P0 |
 | `H-RESTR-10` | 固定读取量/返回长度上限 | `R-SRC-2`+`7`+`8` | `8e234f8`+`937b9be` 已解除日历 31d/50 段与分页硬限；`5bc1e04` 已放开文件浏览；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P1 |
 | `H-RESTR-11` | 固定参数裁剪/子集限制 | `R-SRC-7`（另 `DISC-08`） | `937b9be`+`8e234f8` 已解除 5 字段/busy-only/空健康联系人裁剪；Card B 接 `MobileConnectorClient`；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P0 |
 | `H-RESTR-12` | 固定目录范围/根目录限制 | `R-SRC-1`+`5`+`7` | Round 2 已闭环推送（`0a8c8e5..0e95fbd`） | `Round2已闭环待实测` / `已实现但仍待验证` / P0 |
 | `H-RESTR-13` | 固定文件大小上限与单次单文件写 | `R-SRC-2`+`7`+`8` | `937b9be`+`8e234f8`+`5bc1e04` 已解除客户端硬限；`folder.py` 已推 `a30adc7`（58/58 Py PASS） | `已接线待实测` / `已实现但仍待验证` / P1 |
-| `H-RESTR-14` | 禁止后台接收与执行 | `R-SRC-1`+`2`+`7`+`8` | `8ba1740`（`/wake`）+ `cd917c4`（FGS+WorkManager 2.12）已推；Card B（`#190`）接线中；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P0 |
+| `H-RESTR-14` | 禁止后台接收与执行 | `R-SRC-1`+`2`+`7`+`8` | `8ba1740`（`/wake`）+ `cd917c4`（FGS+WorkManager 2.12）已推；Card B 接线中；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P0 |
 | `H-RESTR-15` | 多处只读 UI 墙（配对/文件/能力/云主机/子代理/Cron/死屏） | `R-SRC-7` | Round 2 已闭环推送（`0a8c8e5..0e95fbd`） | `Round2已闭环待实测` / `已实现但仍待验证` / P0 |
 | `H-RESTR-16` | 重复登录 / 重复授权 / 手输中继码 | `R-SRC-7`+`8` | `8e234f8` 持续授权 + `937b9be` `POST /pair` 已推，待 Card B/D 接线；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P1 |
 | `H-RESTR-17` | 手动进入多层系统设置 / 缺返回自动检测 | `R-SRC-1`+`7` | Round 2 已闭环推送（`0a8c8e5..0e95fbd`）（**L05 API 34 模拟器 PASS**） | `L05过待真机` / `已实现但仍待验证` / P0 |
@@ -573,8 +573,8 @@
 | 编号 | 主题与来源 | 实际契约与现状 | 跟踪（调查进度 / 统一状态 / 优先级） |
 | --- | --- | --- | --- |
 | `H-UX-01` | 禁止一般内容常驻传统 Scrollbar；Ch.5 | 全部新页面均遵守无常驻滚动条规则；Card D 巡检存量页 | `Card D已接线` / `已实现但仍待验证` / P2 |
-| `H-UX-02` | 竖屏单手重构与渐进式披露信息架构；Ch.5；关联 `R18` | 沿用 Card D（`#189`）的分组入口。`ChatOverflowMenu.kt`、`ParitySettingsHub.kt` 与 `InterfacePreset.kt` 共同呈现三档菜单。用 `ChatMenuPresetDeviceTest`、`SettingsPresetDeviceTest`、`SessionMenuGuardDeviceTest` 核对分组、返回位置、权限变化与单条删除确认。`cdd176a` 在 Android 14 模拟器分别通过 17、11、13 项。`MessageRenameContinuityDeviceTest` 2 项通过，覆盖断线保稿、恢复后手动保存和撤权。`ChatTitleTransportTest` 用本机 HTTPS 核对请求与回执。待真实服务、真机单手操作及系统读屏复验 | `已实现但仍待验证` / P1 |
-| `H-UX-03` | R15 长回复流式输入与长历史首屏渲染性能；关联 `R15, R19` | **`e8ba564` 已推且生效（11/11 + 4/4 单测 PASS）**；L05 `R15StreamingPerformanceDeviceTest` 已完码待 `@verifier-3` 复检（`#218`/`#224`）（**L05 API 34 模拟器 PASS**） | `L05过待真机` / `已实现但仍待验证` / P0 |
+| `H-UX-02` | 竖屏单手重构与渐进式披露信息架构；Ch.5；关联 `R18` | 沿用 Card D 的分组入口。`ChatOverflowMenu.kt`、`ParitySettingsHub.kt` 与 `InterfacePreset.kt` 共同呈现三档菜单。用 `ChatMenuPresetDeviceTest`、`SettingsPresetDeviceTest`、`SessionMenuGuardDeviceTest` 核对分组、返回位置、权限变化与单条删除确认。`cdd176a` 在 Android 14 模拟器分别通过 17、11、13 项。`MessageRenameContinuityDeviceTest` 2 项通过，覆盖断线保稿、恢复后手动保存和撤权。`ChatTitleTransportTest` 用本机 HTTPS 核对请求与回执。待真实服务、真机单手操作及系统读屏复验 | `已实现但仍待验证` / P1 |
+| `H-UX-03` | R15 长回复流式输入与长历史首屏渲染性能；关联 `R15, R19` | **`e8ba564` 已推且生效（11/11 + 4/4 单测 PASS）**；L05 `R15StreamingPerformanceDeviceTest` 已在 `3983fcd` 通过复验（**L05 API 34 模拟器 PASS**） | `L05过待真机` / `已实现但仍待验证` / P0 |
 
 ---
 
@@ -585,7 +585,7 @@
 | 历史参考（已发基线） | `v1.0.8-47` (`c591d42`) | `PASS` | `PASS` | `UNV` | `UNV` | `UNV` | `UNV` | `UNV` | `UNV` | `UNV` | `PASS`(旧版) | 仅作升级起点，不含全量对齐新能力 |
 | **已推批次 1–37（全量功能+总装+L06+0错Lint）** | `9745367..76c65fa` | `PASS`(三路审) | `PASS`(0错Lint) | `PASS`(1,257/1,257) | `PASS`(88/88 Py+16K ABI) | 套件就绪 | **PASS(R1+R2 18/19+1 清零)** | `UNV` | `UNV` | `UNV` | `UNV` | 全量 A–X/V.1–V.4、Card B/D、17 项 L06 修复、双架构载荷离线重建 PASS |
 | **已推批次 38–47（Round 2 24 项闭环 + L05 18/18）** | `0dd118c..ee04004` | `PASS`(三路审) | `PASS`(0错Lint) | `PASS`(1,293/1,293) | `PASS` | **PASS(18/18)** | 已通(R2) | `UNV` | `UNV` | `UNV` | `UNV` | Round 2 6 组 24/24 缺口清零 + 实测修复 `SystemPermissionRouter` Android 14 `SecurityException`（`404f846`） |
-| **已推批次 48–50（Q-05 + T4/T2 + L-05 终极回归）** (`#391`/`#398`/`#401`/`#406`) | **`7abf09f..3983fcd`** | **`PASS`(三路审)** | **`PASS`(Kotlin 2.5.0 + `targetSdk=36` 全仓 0 错 Lint)** | **`PASS`(1,294/1,294, 204套)** | **`PASS`(ARM64 `verify_abi` 176/176 + 88/88 Py)** | **`PASS`(19/19 100% GREEN)** | **`PASS`(Q-05 Git 31/31 + R2 清零)** | `UNV` | `UNV` | `UNV` | `UNV` | 干净 AVD `HermesApi34Verify` (`x86_64`, `Kotlin 2.5.0 + targetSdk=36`)：`WebCommentModeDeviceTest` **1/1**(15.1s, 真 GeckoView 162)、`ParityModules` **8/8**、`R15` **2/2**（64 条中位 51–67 ms / 16 步分离流式 0 漂移 `baselineY=320.0`）、`Installation` **2/2**、`ReadingIsolation` **5/5**、`ReadingLine` **1/1**；`8d46206` ARM64 APK (`296.5 MB`) `verify_abi.py` **176/176** (`example4K: []`) |
+| **已推批次 48–50（Q-05 + T4/T2 + L-05 终极回归）** | **`7abf09f..3983fcd`** | **`PASS`(三路审)** | **`PASS`(Kotlin 2.5.0 + `targetSdk=36` 全仓 0 错 Lint)** | **`PASS`(1,294/1,294, 204套)** | **`PASS`(ARM64 `verify_abi` 176/176 + 88/88 Py)** | **`PASS`(19/19 100% GREEN)** | **`PASS`(Q-05 Git 31/31 + R2 清零)** | `UNV` | `UNV` | `UNV` | `UNV` | 干净 AVD `HermesApi34Verify` (`x86_64`, `Kotlin 2.5.0 + targetSdk=36`)：`WebCommentModeDeviceTest` **1/1**(15.1s, 真 GeckoView 162)、`ParityModules` **8/8**、`R15` **2/2**（64 条中位 51–67 ms / 16 步分离流式 0 漂移 `baselineY=320.0`）、`Installation` **2/2**、`ReadingIsolation` **5/5**、`ReadingLine` **1/1**；`8d46206` ARM64 APK (`296.5 MB`) `verify_abi.py` **176/176** (`example4K: []`) |
 | **冻结个人包 `53`（Stage 3 收口）** | **`c7a0971b`** | `PASS` | `PASS`（CI `52579056908` `5/5`） | `PASS`(355套/3,221项) | `PASS`(ktlint 1.5.0 + 178/178 16 KiB) | 部分（14 套 `151/151`，另 3 处过时断言；`#1287` 触控让手缺陷） | `PASS`(`v1.1.2` 双端 `11.09s`、`demo_lab_v112` `8/8`) | `UNV` | `UNV` | `UNV` | **`PASS`(仅个人 `53`)** | 冻结产物 `build/release-assets-53/Hermes-Android-1.1.2-53-arm64.apk`（SHA-256 `ea8d0910...116f4edd`）；同签 `50/51/52→53` 覆盖升级已核；不含 `phone_calendar`、`#1329`、`#1330`、`#1337`；签名授权仅限 `53`，禁公开发布 |
 | **当前 `origin/main` 阶段更新（`#1340`）** | **`d25abef3`** | `PASS`（`#1329`/`#1330`/`#1337`） | `PASS`（远端 Linux Gradle `ktlintCheck` + `reviewKtlintBaseline`） | **`PASS`(362套/3,313项, `0F/0E/0S`)** | `PASS`（`UI_COPY_AUDIT=5400 FLAGGED=0`, `XML_PARITY_OK` ZH/EN/AR 716） | 定向通过 + `#1312` A/B + `#1310` 冷升 | W8 `phone_calendar` 通过；W9 Check 0 + Phase A 通过 | **W9 Phase B 未通过**（`passed=false, score=15`） | `UNV` | `UNV` | `UNV`（无新签名授权） | `GuideVisual*` `8/8`（`655×1456` `2745ms` vs `8840ms`，`prod_blocked=true` `932ms`）、`PhoneControlReturn` `3/3`、`TouchYield#scenario6` `1/1`；`#1312` 首冷中位 `6274ms` vs `7860ms`（`-20.2%`，重复 `-3.5%`，仅首帧 `TotalTime`）；`#1310` 冷升 `shared_prefs 3/3`、`crash_bytes=0`；W8 `ONCE`/改期保提醒行（非真实闹钟响铃）/撤权；W9 Phase B 5 次额外点击、`Resume` 未清 `paused_by_user`、`Touch dete...` 截断、Chrome 未开、录屏仅留本地 |
 | **下游独立验证门禁（尚未覆盖）** | 待后续修复/真机执行 | — | — | — | — | 待 W9 `Resume`/`#1339` 修复复验、可交互聊天/滚动/附件性能取证、API 35/36 Predictive Back / FGS 6h | 待远端 GitHub push/PR、真实系统闹钟响铃 | 待 `V4-01..07` & `L-05` & W9 Phase B 达标 | 待真 FCM/支付/三方渠道 | 待物理 ARM64 真机 | 严禁重签/重发 `1.1.2 (53)`；后续构建需按 `#1325` 递增 `versionCode` 并另获签名授权（保持 `isMinifyEnabled = false`） | 严格分离已验与未验范围，绝不拿模拟器/单测替代真机与发版门禁 |
@@ -599,30 +599,30 @@
 
 | 发现编号 | 来源 | 关联编号 | 发现内容与证据 | 当前处置与提交 | 统一状态 |
 | --- | --- | --- | --- | --- | --- |
-| `DISC-01` | `@android-audit` (`#14`) | `A-12`, `C-02`, `D-08` | `boot.py` 硬编码 `tool_search="off"`、`title_generation=False`、`api_mode="chat_completions"` | **`4c3d72d` 已修复推送**（57/57 Python PASS），待 T6 重建载荷 | `已实现但仍待验证` |
-| `DISC-02` | `#14` & `#27` | `V1-01/03/06`, `H-RESTR-18` | `MobileConnectorClient.kt` 硬编码 `{2.0.2..2.0.4}`、互斥注册、空健康/联系人 | **`937b9be` 已实现 `MobileConnectorProtocolV2`**，Card B 正接入 `MobileConnectorClient`；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `已实现但仍待验证` |
-| `DISC-03` | `@android-audit` (`#14`) | `U-01`, `V3-02`, `H-RESTR-17` | `ListeningViews.kt:183` 误跳通用 `ACTION_SETTINGS` 而非 `TTS_SETTINGS` | `e818c5e` + `5bc1e04` 已提供直达函数，Card D（`#189`）正替换 `:183` | `已实现但仍待验证` |
-| `DISC-04` | `@android-audit` (`#14`) | `H-HIST-01` | 远端最新发行 `v1.0.8-47`（`c591d42`），本地 Tag 至 `v1.0.8-46` | 已同步矩阵与 `handoff.md` | `已实现但仍待验证` |
-| `DISC-05` | `@tech-audit` (`#21`) | `H-TECH-01/02/03` | 冗余 `EXECUTE_APP_FUNCTIONS`、`lifecycle` 版本分裂、API 37 `ACCESS_LOCAL_NETWORK` | **`592a860` + `0954f09` 已消除前两项**，API 37 记入 `H-TECH-03` | `已实现但仍待验证` |
-| `DISC-06` | `@tech-audit` (`#21`) | `H-TECH-01/02` | `technology-versions.csv` 过期且缺 CI | **`0954f09` 已刷新 CSV 并合入 `.github/workflows/android-ci.yml`** | `已实现但仍待验证` |
-| `DISC-07` | `@android-audit` (`#14`) | `A-11`, `K-01`, `H-RESTR-15` | `LibraryArtifactIndex:17` 拦 `/api/files` & `/api/fs`；Cloud 禁启连 | **`f5df00c`（Cloud）+ `5bc1e04`（`LibraryArtifactIndex`）已解除**；Card D 清 `LibraryArtifactsScreen:71` | `已实现但仍待验证` |
-| `DISC-08` | `@upstream-connector` (`#27`) | `V1-02/05/07`, `V4-01/02/05/07` | **经源码证实之上游协议限制**：`hermes-mobile-app-connector` `2.0.4`（`104633df`）缺 `calendar.update/delete`/日历 `alarms`/RRULE、`reminders.delete`/节假日跳过；Core `liveness.py:56` `os` 仅 `windows\|macos\|linux` | 如实记录；Android 原生执行器已完整实现 CRUD/提醒/RRULE/6 地区节假日（`937b9be`），并分列本机扩展与纯远端边界 | `经证实的平台或上游限制` |
-| `DISC-09` | `@upstream-connector` (`#27`) | `V1-06`, `V4-06` | **经证实之 Android 平台限制**：Android Health Connect 无 `stand_minutes`（34 读 + 12 写原生支持） | `937b9be` 已实现 34+12 指标并将 `stand_minutes` 如实返 `unavailable` | `经证实的平台或上游限制` |
-| `DISC-10` | `#26` & `#27` | `C-01`, `C-29` | `v1.0.8` 另有 19 家官方 T1 内置提供商（含 `nous`/`opencode-go`/`llamacpp` 等） | **`4c3d72d` + `3f6ab8d` 已全部纳入**，待 Card D 接线 | `已实现但仍待验证` |
-| `DISC-11` | `@upstream-desktop` (`#26`) | `E-11`, `E-13`, `E-15` | 91 条规范斜杠命令 + 跨重启持久 `hold_queue` | Round 2 已闭环推送（`0a8c8e5..0e95fbd`） | `已实现但仍待验证` |
-| `DISC-12` | `@upstream-desktop` (`#26`) | `D-05`, `D-08` | 11 个内置辅助模型槽 + 插件槽 + MoA 预设 | **`4c3d72d` 已推**，待 Card D 接线 | `已实现但仍待验证` |
-| `DISC-13` | `@upstream-desktop` (`#26`) | `O-01`, `O-04`, `P-10` | Cron 26 字段、Webhook `coalesce` 与 Shell Hooks `/api/ops/hooks` | **`8ba1740` + `5bc1e04` 已推**，待 Card D 接线 | `已实现但仍待验证` |
-| `DISC-14` | `@upstream-desktop` (`#26`) | `P-06..11`, `U-01` | 21 内置 + 119 Catalog 渠道（含 `feishu`/`weixin`/`wecom`）+ 全双工 Live Voice | **`00d5ad4` + `5bc1e04` 已推**，待 Card D 接线；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `已实现但仍待验证` |
-| `DISC-15` | `#26` & `#27` | `J-04`, `S-05`, `V1-10`, `U16` | `hermes serve` 侧车暂不发 `on_session_prompt`；`/activity` 32 Agent 快照；Debug Share 6h 删 | `/activity` 已推 `8ba1740`+`e818c5e`；Debug Share 已推 **`2bdbc39`**（待 Card D 接线） | `已实现但仍待验证` |
-| `DISC-16` | `@web-comment-l` (`#106`/`#143`) | `E-01`, `E-09` | 12 类 Mermaid 全量支持（原仅 3 类）、隐私门控音视频/URL 富卡片与 >4KB 智能折叠粘贴 | **`713a99f` 已推**（8/8 PASS；Mermaid 生效，富卡片/智能粘贴待 Card D 接聊天页）；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `已实现但仍待验证` |
-| `DISC-17` | **L06 实测** (`#233`/`#269`) | `O-04`, `P-10`, `S-02/03`, `BLIND-09` | **`VaultAndConfigClient.kt` 7 项实测线协议偏差**（env 根 Map / reveal / DELETE JSON / config / raw yaml / checkpoints sessions / webhooks subscriptions） | **`1f61828` 已修推送（5/5 单测 PASS）且 L06 R2 真原版 `v1.0.8` 7/7 LIVE PASS（`#269`）** | `已实现但仍待验证` |
-| `DISC-18` | **L06 实测** (`#233`/`#269`) | `A-01/03/04/05/08/10` | **`GatewayConnectionClient.kt` 5 项实测线协议偏差**（`remote`/扁平 SSH、`last-used`、`tokenSet`/camelCase OAuth、`oauth/complete` `url`/SSH 隧道、404 面降级） | **`f93fc83` 已修推送（7/7 单测 PASS）且 L06 R2 真原版 `v1.0.8` 5/5 LIVE PASS（`#269`）** | `已实现但仍待验证` |
-| `DISC-19` | **L06 实测** (`#233`/`#269`) | `U-01`, `DISC-14` | **`LiveVoiceClient.kt` 3 项实测线协议偏差**（lease `{"lease","active"}`、session/release `engine`/`release_id`、status `selected`+`engines`） | **`1f61828` 已修推送（5/5 单测 PASS）且 L06 R2 真原版 `v1.0.8` 3/3 LIVE PASS（`#269`）** | `已实现但仍待验证` |
-| `DISC-20` | **L06 实测** (`#233`/`#269`/`#271`) | `M-04`, `X-01`, `BLIND-03` | **其余 3 文件实测偏差**：(a) `connectors.*` 缺 `owner`；(b) Kanban 缓存键；(c) `onboarding.{state,start,set_run,skip}` null 与 `skip()` 缺参 | **全部修复并推送**：(a) `dd3e9e8`（L06 R2 5/5 RPC PASS）、(b) `6242ffd`（L06 R2 PASS）、(c) `a32247a`（含 `#271` 无 sessionId 走 `set_run`，5/5 单测 PASS） | `已实现但仍待验证` |
+| `DISC-01` | Android 源码审计 | `A-12`, `C-02`, `D-08` | `boot.py` 硬编码 `tool_search="off"`、`title_generation=False`、`api_mode="chat_completions"` | **`4c3d72d` 已修复推送**（57/57 Python PASS），双架构载荷已重建 | `已实现但仍待验证` |
+| `DISC-02` | Android 源码 / 上游连接器审计 | `V1-01/03/06`, `H-RESTR-18` | `MobileConnectorClient.kt` 硬编码 `{2.0.2..2.0.4}`、互斥注册、空健康/联系人 | **`937b9be` 已实现 `MobileConnectorProtocolV2`**；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `已实现但仍待验证` |
+| `DISC-03` | Android 源码审计 | `U-01`, `V3-02`, `H-RESTR-17` | `ListeningViews.kt:183` 误跳通用 `ACTION_SETTINGS` 而非 `TTS_SETTINGS` | `e818c5e` + `5bc1e04` 已提供直达函数，Round 2 已闭环接线 | `已实现但仍待验证` |
+| `DISC-04` | Android 源码审计 | `H-HIST-01` | 远端最新发行 `v1.0.8-47`（`c591d42`），本地 Tag 至 `v1.0.8-46` | 已同步矩阵与 `handoff.md` | `已实现但仍待验证` |
+| `DISC-05` | 技术栈审计 | `H-TECH-01/02/03` | 冗余 `EXECUTE_APP_FUNCTIONS`、`lifecycle` 版本分裂、API 37 `ACCESS_LOCAL_NETWORK` | **`592a860` + `0954f09` 已消除前两项**，API 37 记入 `H-TECH-03` | `已实现但仍待验证` |
+| `DISC-06` | 技术栈审计 | `H-TECH-01/02` | `technology-versions.csv` 过期且缺 CI | **`0954f09` 已刷新 CSV 并合入 `.github/workflows/android-ci.yml`** | `已实现但仍待验证` |
+| `DISC-07` | Android 源码审计 | `A-11`, `K-01`, `H-RESTR-15` | `LibraryArtifactIndex:17` 拦 `/api/files` & `/api/fs`；Cloud 禁启连 | **`f5df00c`（Cloud）+ `5bc1e04`（`LibraryArtifactIndex`）已解除**；`LibraryArtifactsScreen` 路由已按 Round 2 闭环 | `已实现但仍待验证` |
+| `DISC-08` | 上游连接器审计 | `V1-02/05/07`, `V4-01/02/05/07` | **经源码证实之上游协议限制**：`hermes-mobile-app-connector` `2.0.4`（`104633df`）缺 `calendar.update/delete`/日历 `alarms`/RRULE、`reminders.delete`/节假日跳过；Core `liveness.py:56` `os` 仅 `windows\|macos\|linux` | 如实记录；Android 原生执行器已完整实现 CRUD/提醒/RRULE/6 地区节假日（`937b9be`），并分列本机扩展与纯远端边界。**交叉说明**：`53` 后合入 `d25abef3` 的内嵌 `phone_calendar`（`21132055`，冻结包 `53` 不含）属独立本机插件路径（API 34 已验 `ONCE` 读取、改期保留 `CalendarContract.Reminders` 行[非真实系统闹钟响铃]与撤权返回 `authorization_revoked`），不改变上游连接器 `2.0.4` 的协议限制 | `经证实的平台或上游限制` |
+| `DISC-09` | 上游连接器审计 | `V1-06`, `V4-06` | **经证实之 Android 平台限制**：Android Health Connect 无 `stand_minutes`（34 读 + 12 写原生支持） | `937b9be` 已实现 34+12 指标并将 `stand_minutes` 如实返 `unavailable` | `经证实的平台或上游限制` |
+| `DISC-10` | 上游桌面端 / 连接器审计 | `C-01`, `C-29` | `v1.0.8` 另有 19 家官方 T1 内置提供商（含 `nous`/`opencode-go`/`llamacpp` 等） | **`4c3d72d` + `3f6ab8d` 已全部纳入**，已随 Round 2 接线 | `已实现但仍待验证` |
+| `DISC-11` | 上游桌面端审计 | `E-11`, `E-13`, `E-15` | 91 条规范斜杠命令 + 跨重启持久 `hold_queue` | Round 2 已闭环推送（`0a8c8e5..0e95fbd`） | `已实现但仍待验证` |
+| `DISC-12` | 上游桌面端审计 | `D-05`, `D-08` | 11 个内置辅助模型槽 + 插件槽 + MoA 预设 | **`4c3d72d` 已推**，已随 Round 2 接线 | `已实现但仍待验证` |
+| `DISC-13` | 上游桌面端审计 | `O-01`, `O-04`, `P-10` | Cron 26 字段、Webhook `coalesce` 与 Shell Hooks `/api/ops/hooks` | **`8ba1740` + `5bc1e04` 已推**，已随 Round 2 接线 | `已实现但仍待验证` |
+| `DISC-14` | 上游桌面端审计 | `P-06..11`, `U-01` | 21 内置 + 119 Catalog 渠道（含 `feishu`/`weixin`/`wecom`）+ 全双工 Live Voice | **`00d5ad4` + `5bc1e04` 已推**；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `已实现但仍待验证` |
+| `DISC-15` | 上游桌面端 / 连接器审计 | `J-04`, `S-05`, `V1-10`, `U16` | `hermes serve` 侧车暂不发 `on_session_prompt`；`/activity` 32 Agent 快照；Debug Share 6h 删 | `/activity` 已推 `8ba1740`+`e818c5e`；Debug Share 已推 **`2bdbc39`**；`AgentProgressNotification` 运行态接线已由 `b7536923`/`d148407c`/`ccb27616` 合入 | `已实现但仍待验证` |
+| `DISC-16` | 网页批注实现审计 | `E-01`, `E-09` | 12 类 Mermaid 全量支持（原仅 3 类）、隐私门控音视频/URL 富卡片与 >4KB 智能折叠粘贴 | **`713a99f` 已推**（8/8 PASS）；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `已实现但仍待验证` |
+| `DISC-17` | **L06 实测**（`1f61828`） | `O-04`, `P-10`, `S-02/03`, `BLIND-09` | **`VaultAndConfigClient.kt` 7 项实测线协议偏差**（env 根 Map / reveal / DELETE JSON / config / raw yaml / checkpoints sessions / webhooks subscriptions） | **`1f61828` 已修推送（5/5 单测 PASS）且 L06 R2 真原版 `v1.0.8` 7/7 LIVE PASS** | `已实现但仍待验证` |
+| `DISC-18` | **L06 实测**（`f93fc83`） | `A-01/03/04/05/08/10` | **`GatewayConnectionClient.kt` 5 项实测线协议偏差**（`remote`/扁平 SSH、`last-used`、`tokenSet`/camelCase OAuth、`oauth/complete` `url`/SSH 隧道、404 面降级） | **`f93fc83` 已修推送（7/7 单测 PASS）且 L06 R2 真原版 `v1.0.8` 5/5 LIVE PASS** | `已实现但仍待验证` |
+| `DISC-19` | **L06 实测**（`1f61828`） | `U-01`, `DISC-14` | **`LiveVoiceClient.kt` 3 项实测线协议偏差**（lease `{"lease","active"}`、session/release `engine`/`release_id`、status `selected`+`engines`） | **`1f61828` 已修推送（5/5 单测 PASS）且 L06 R2 真原版 `v1.0.8` 3/3 LIVE PASS** | `已实现但仍待验证` |
+| `DISC-20` | **L06 实测**（`dd3e9e8`/`6242ffd`/`a32247a`） | `M-04`, `X-01`, `BLIND-03` | **其余 3 文件实测偏差**：(a) `connectors.*` 缺 `owner`；(b) Kanban 缓存键；(c) `onboarding.{state,start,set_run,skip}` null 与 `skip()` 缺参 | **全部修复并推送**：(a) `dd3e9e8`（L06 R2 5/5 RPC PASS）、(b) `6242ffd`（L06 R2 PASS）、(c) `a32247a`（无 sessionId 走 `set_run`，5/5 单测 PASS） | `已实现但仍待验证` |
 
-### 7.2 第 1 轮独立无清单盲审增量发现（`BLIND-01`..`BLIND-12`，来源：`#41`）
+### 7.2 第 1 轮独立无清单盲审增量发现（`BLIND-01`..`BLIND-12`）
 
-| 盲审编号 | 严重度 | 关联编号 | 独立盲审发现（`#41`） | 当前处置与提交 | 统一状态 |
+| 盲审编号 | 严重度 | 关联编号 | 独立盲审发现 | 当前处置与提交 | 统一状态 |
 | --- | --- | --- | --- | --- | --- |
 | `BLIND-01` | **P0** | `O-01/02`, `U09` | Cron `allowItemWrites` 默认 `false` 锁死写操作 | **`8ba1740` 已在客户端与页面改为默认 `true`**；Card D 复核 `MainActivity` 全部调用点 | `已实现但仍待验证` |
 | `BLIND-02` | **P0** | 全局 WS | `NativeGatewaySocket` 静默丢弃 ~15 种服务端请求致后端挂起 120–300s | **`8ba1740` 已实现 `ServerRequestRouter` + `4404` 立即拒绝**（8/8 PASS）；Card D 挂载 `ServerRequestDialogHost` | `已实现但仍待验证` |
@@ -637,15 +637,15 @@
 | `BLIND-11` | **P2** | `C-29`, `M-04`, `R-01` | 缺 Bot Screen（`display.*`）、Local `llama.cpp` GGUF 管理与 Hosted OAuth Connectors | **`3f6ab8d` 已推全部 3 模块 9 文件（11/11 PASS）**；Card D 挂载入口 | `已实现但仍待验证` |
 | `BLIND-12` | **P2** | `H-TECH-01`, `W-02` | 缺多语言/RTL（原仅 `zh-CN`） | i18n/RTL 已接线且经 L05 模拟器阿拉伯语镜像实测通过（`3983fcd`），待物理真机 L09 与全量回归复核；发布构建有意保持 `isMinifyEnabled = false`（非缺陷，`app/proguard-rules.pro` 留作后续按需启用） | `已实现但仍待验证` |
 
-### 7.3 第 2 轮独立完整性复核 24 项接线缺口闭环台账（来源：`#296`–`#303`，**全部 24/24 已于 `0a8c8e5..7fd34fb` 闭环推送**）
+### 7.3 第 2 轮独立完整性复核 24 项接线缺口闭环台账（Round 2 独立深审，**全部 24/24 已于 `0a8c8e5..7fd34fb` 闭环推送**）
 
 > 本节记录第 2 轮独立深度源码审查检出的全部 **24 处真实接线缺口**与 2 项工程加固件的完整闭环提交（均已通过三路独立审查、`1,293/1,293` JVM 单测、全仓 `:app:lintDebug` 0 错误及 L05 模拟器 18/18 验证）。
 
-| 并行闭环组 | 责任代理 | 已推送验证提交 | 闭环内容与状态 |
+| 并行闭环组 | 责任范围 | 已推送验证提交 | 闭环内容与状态 |
 | --- | --- | --- | --- |
-| R2-G1 手机连接器前后台与冷启 | `@providers-cd` (`#297`) | **`d89497b`** (`#375`) | **已闭环（CRITICAL #2, #3）**：前台 `MobileSharingSession` 切 V.2 自主分发 + 直接配对 + `MultiFolderStorageManager` + 持久化绑定修通冷启 FCM 唤醒 |
-| R2-G2 语音媒体流与系统集成 | `@files-voice-sys-ku` (`#298`) | **`eea1d11`** + **`404f846`** (`#375`) | **已闭环（CRITICAL #1, #4; HIGH #13 + L05 崩溃）**：64 位 `externalHandoffAccountHash`、全双工 `LiveVoiceMediaSession`、通知快捷回复挂载 + 实测抓出的 `SystemPermissionRouter` `SecurityException` 防崩修复 |
-| R2-G3 主入口与聊天覆盖层闭环 | `@unwire-cron-relay` (`#299`) | **`7fd34fb`** (`#375`) | **已闭环（CRITICAL #1, #5; HIGH #6–#8, #10, #14–#15; MED #16, #19, #21, #23–#24）**：`ErrorRecovery` WorkManager 调度、17 域命令面板喂数、时间轴边轨/就地回退/4 层停止/服务器队列、`UpstreamSlashCommandOverlay`/SmartPaste、KeepAwake/持续通知/未读同步、首启 Onboarding+What's New、ThemePack v2 全局排版（历史表述；现行唯一主题规范为 HermesThemePackSpec）、Health Connect Rationale |
-| R2-G4 路由处理器业务闭环 | `@upstream-desktop` (`#300`) | **`ab95a50`** (`#375`) | **已闭环（CRITICAL #4; HIGH #11–#12; MED #17–#18, #20, #22–#23）**：LiveVoice 链式回合、SAF 备份/日志/文件上传下载/分享/版本历史、分屏增强统计、多服指挥中心/`MarkRead`、`switchConnection`+`CustomTabsIntent`、模板权限、SAF `.vsix` 导入 |
-| R2-G5 Agent 管理与子代理控制 | `@cap-memory-mn` (`#301`) | **`5ebb6d6`** (`#375`) | **已闭环（HIGH #6, #9）**：`ProfileSettingsScreen` 接入 `distributionClient`/`profileClient`/SAF `.tar.gz`/快捷面板回调；`SubagentActivity` 接入 `SubagentControlClient` 干预栏与进程控表 |
+| R2-G1 手机连接器前后台与冷启 | 连接器与授权组 | **`d89497b`** | **已闭环（CRITICAL #2, #3）**：前台 `MobileSharingSession` 切 V.2 自主分发 + 直接配对 + `MultiFolderStorageManager` + 持久化绑定修通冷启 FCM 唤醒 |
+| R2-G2 语音媒体流与系统集成 | 语音与系统集成组 | **`eea1d11`** + **`404f846`** | **已闭环（CRITICAL #1, #4; HIGH #13 + L05 崩溃）**：64 位 `externalHandoffAccountHash`、全双工 `LiveVoiceMediaSession`、通知快捷回复挂载 + 实测抓出的 `SystemPermissionRouter` `SecurityException` 防崩修复 |
+| R2-G3 主入口与聊天覆盖层闭环 | 主入口与覆盖层组 | **`7fd34fb`** | **已闭环（CRITICAL #1, #5; HIGH #6–#8, #10, #14–#15; MED #16, #19, #21, #23–#24）**：`ErrorRecovery` WorkManager 调度、17 域命令面板喂数、时间轴边轨/就地回退/4 层停止/服务器队列、`UpstreamSlashCommandOverlay`/SmartPaste、KeepAwake/持续通知/未读同步、首启 Onboarding+What's New、ThemePack v2 全局排版（历史表述；现行唯一主题规范为 HermesThemePackSpec）、Health Connect Rationale |
+| R2-G4 路由处理器业务闭环 | 路由处理器组 | **`ab95a50`** | **已闭环（CRITICAL #4; HIGH #11–#12; MED #17–#18, #20, #22–#23）**：LiveVoice 链式回合、SAF 备份/日志/文件上传下载/分享/版本历史、分屏增强统计、多服指挥中心/`MarkRead`、`switchConnection`+`CustomTabsIntent`、模板权限、SAF `.vsix` 导入 |
+| R2-G5 Agent 管理与子代理控制 | Agent 与子代理组 | **`5ebb6d6`** | **已闭环（HIGH #6, #9）**：`ProfileSettingsScreen` 接入 `distributionClient`/`profileClient`/SAF `.tar.gz`/快捷面板回调；`SubagentActivity` 接入 `SubagentControlClient` 干预栏与进程控表 |
 | R2-G6 多 ABI 更新与混淆规则 | 独立复核组 6 | **`0a8c8e5`** | **已闭环**：`AndroidUpdates` 支持 `arm64-v8a`+`x86_64` 多 ABI；`app/proguard-rules.pro` 已入库留作按需启用（发布构建有意保持 `isMinifyEnabled = false`） |

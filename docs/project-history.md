@@ -9,6 +9,12 @@
 - **`#1330` 更新文案本地化与 BiDi 修复（`ebe180e0`）**：非修订版（`!sameRevision`）与无更新时的当前版本标签在 ZH/EN/AR 全量本地化（`formatDisplayVersion`、`resolveCurrentVersionLabel`、`resolveNewVersionTitle`），修复阿拉伯语 `AL` 起首 BiDi 顺序（`الإصدار v%1$s جاهز · تثبيت`），并移除反向中文测试断言。
 - **`#1337` 审批边界收敛（`0b856f29` 替代未单独推送的 `ea8a6ee6`）**：启发式 CUA 自动审批与整生命周期 `isPromptMorphed` TouchYield 豁免在未单独推送的本地合并 `ea8a6ee6` 中引入，随后在修正提交 `0b856f29`（经 `d25abef3` 合入 `origin/main`）明确移除；保留上游原生审批、用户可控的 App 手机操控授权与 `ComposerPhoneControlPausedBar`（不重置历史）。
 - **W8 `phone_calendar` 主线合入（`21132055`）**：冻结个人包 `53`（`c7a0971b`）不含该路径；`d25abef3` 已合入并完成双 ABI（`x86_64`/`arm64-v8a`）重打包（`phone_calendar=3, phone_documents=7`），API 34 自然语言（`Ollama deepseek-v4.1-flash:1214`）已验 `ONCE` 读取、改期保留 `CalendarContract.Reminders` 行（**非真实系统闹钟响铃**）与撤权后返回 `authorization_revoked`。
+- **其余 `53` 后关键工程里程碑**：
+  - **无障碍状态实时刷新（`f6e54c1b`）**：通过监听与服务修订号实时刷新开关状态（W9 Check 0 实机见蓝色 `On`）。
+  - **运行进度通知 v2 与渠道设置（`b7536923`、`d148407c`、`ccb27616`）**：接入多会话进度 v2 与每路由 `PendingIntent`，恢复命令面板 `currentTurnRunning` 快照，收敛真实进度语义、ZH/EN/AR 文案及通知渠道设置（`hermes_agent_live_progress`）。
+  - **搜索归属持久化加固（`1d6ee223`、`5d37e8b4`）**：`SearchOwnerPointer` 防护 `SharedPreferences` 提交失败，并将已清除归属的清理统一经由该入口。
+  - **`boot.py` 崩溃安全恢复（`51d81886`、`d778dda9`）**：为 `OWNERSHIP_FILE` 与 `config.yaml` 引入两阶段崩溃安全恢复，补齐父目录 `fsync` 与 POSIX 临时文件权限/`O_NOFOLLOW` 加固。
+  - **facts 对账与 TouchYield 待机隔离（`7d016a61`、`a458d3e7`–`ccc15de1`、`16d86c32`）**：对账已移动或退役的 Kotlin 符号引用；自主操控待机按轮次与 `bridgeId` 跟踪、切桥重绑/释放、暴露错误态 `tree_markdown`，并在暂停期间清理 dead-bridge 轮次与规范文案。
 - **验证状态与未通过项（如实口径）**：远端构建机 Linux Gradle `ktlintCheck` + `reviewKtlintBaseline` 绿、JVM **`362` 套件 / `3,313` 项（`0F/0E/0S`）**、`UI_COPY_AUDIT=5400 FLAGGED=0`、`XML_PARITY_OK`（ZH/EN/AR 各 `716` 条）。API 34 上 `PhoneControlReturnDeviceTest` `3/3`、`TouchYieldRealInteractionDeviceTest#scenario6` `1/1`、`#1310` 隔离冷升（`45ff0729 → d25abef3`，`shared_prefs 3/3`、`crash_bytes=0`）、`#1312` 交错冷启动 A/B（首冷中位 `6274.0ms` vs `7860.0ms` `-20.2%`，重复冷启中位 `5142.0ms` vs `5327.0ms` `-3.5%`，**仅测软件渲染模拟器首帧 `TotalTime`；下一轮性能取证覆盖可交互聊天/输入框就绪、长历史滚动与附件加载**）均已记录。W9 Check 0（`f6e54c1b`）与 Phase A（`290434b8`，`71.0s`，`4/4`）PASS，但 **W9 Phase B 未通过**（`demo_lab_v112 --obs-mode public-clip`，`551.2s`，`api_calls=25`，`tool_calls=29`，`5` 次额外点击、`Touch dete...` 英文截断、`Resume` 未清除 `paused_by_user (user_touch)`、Chrome 未打开、`passed=false, score=15`、`no_payment_executed: true`；录屏仅留本地，独立分支修复中）。
 
 ## 冻结个人包 `53` 决策快照（H17 · `c7a0971b`，2026-12-29 至 30 日）

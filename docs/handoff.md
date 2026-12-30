@@ -52,8 +52,12 @@
 
 ### 范围、证据与长期原则
 
-- [全量任务书](desktop-feature-parity.md)划定范围，[覆盖矩阵](feature-coverage.md)是唯一逐项进度台账；[逐功能审计索引](feature-audit/README.md)提供按需查询入口，并区分现行 `facts/` 与历史基线 `runs/`。
-- [兼容性与远端部署核对清单](compatibility.md)记录 `v1.1.2` 基线、旧服兼容与排查项；[模块边界蓝图](architecture/module-boundaries.md)记录构建 `53` 稳定后的增量拆分顺序。
+- [全量任务书](desktop-feature-parity.md)划定范围，[覆盖矩阵](feature-coverage.md)是唯一逐项进度台账；[逐功能审计索引](feature-audit/README.md)提供按需查询入口，并区分现行 `facts/` 与历史基线 `runs/`。按域检索 `docs/feature-audit/facts/<domain>.jsonl`（36 份）：
+  - 对话与导航：`composer`、`navigation`、`routing`、`origins`、`targets`、`common-copy`、`common-menu`、`common-refresh`、`guidance`、`activation`、`prompt-library`、`workspace-widget`
+  - 阅读、模型与消息：`reader`、`common-reader-actions`、`common-reader-export`、`common-reader-open`、`common-reader-receipts`、`common-reader-state`、`models`、`ongoing-and-bubbles`、`result-notifications`、`scheduled-tasks`
+  - Agent、文件与代码：`agent-delivery`、`agent-exchange`、`files`、`git-writes`、`network-core`、`runtime`、`remaining-27-tasks`
+  - 授权与设备能力：`approval-policy`、`grant-controls`、`phone-calendar`、`phone-reminders`、`device-contacts-location`、`device-health`、`device-storage`
+- [兼容性与远端部署核对清单](compatibility.md)记录 `v1.1.2` 基线、旧服兼容与排查项；[模块边界蓝图](architecture/module-boundaries.md)记录当前 `53` 后正在推进的增量拆分顺序（含 `SessionPersistenceModels.kt`、`ParityOpsRoutes.kt` 等并行线）。
 - 关键源码：入口与 `SessionState` 在 `MainActivity.kt`；窄屏/宽屏壳在 `WorkspaceShell.kt` / `SplitWorkspaceLayout.kt`；哑光组件在 `designsystem/HermesComponents.kt`；连接在 `NativeGatewaySocket`；本机进程在 `gateway/GatewayService.kt` 与 `RuntimeWorker`；授权在 `MobileGrantPolicyEngine.evaluate`；网络与服务检测在 `NetworkEnvironment`、`ServiceChecks`。
 - 主会话与执行代理须先读[核心产品哲学](product-philosophy.md)、[全量能力对齐任务书](desktop-feature-parity.md)与[覆盖矩阵](feature-coverage.md)；独立盲审按任务书第三章隔离。验收与规范见[真实任务验收模板](mobile-task-acceptance.md)、[设计索引](design-system/README.md)、[移动界面](mobile-interface.md)、[服务兼容性](compatibility.md)与[技术演进清单](technology-inventory.md)。
 - 授权绑定用户、设备、Bot、能力、操作类型、数据范围和有效期；范围内自动执行无需逐次确认，缺权、越界、用户指定确认、系统强制或存在实质性歧义时才请求额外操作，撤权立即生效。
