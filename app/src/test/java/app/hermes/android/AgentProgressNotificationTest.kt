@@ -356,6 +356,33 @@ class AgentProgressNotificationTest {
             ),
         )
 
+        // Single-Bot directory denial (sprint.isDirectoryDenied) filters the Bot out and dismisses immediately.
+        val deniedDirectoryBots = setOf(bot)
+        val allowedAfterSingleBotDenial =
+            filterAuthorizedProgressProfiles(
+                profiles = listOf(bot, otherBot),
+                isDirectoryDenied = { prof -> prof in deniedDirectoryBots },
+            )
+        assertEquals(setOf(otherBot), allowedAfterSingleBotDenial)
+        assertNull(
+            projector.project(
+                localRuns = listOf(localRun(profileKey = bot, sessionKey = sessionA, runKey = "run-a")),
+                allowedProfiles = allowedAfterSingleBotDenial,
+                activeServerOrigin = origin,
+                activeAccountId = account,
+                apiLevel = 34,
+            ),
+        )
+        assertNotNull(
+            projector.project(
+                localRuns = listOf(localRun(profileKey = otherBot, sessionKey = sessionB, runKey = "run-b")),
+                allowedProfiles = allowedAfterSingleBotDenial,
+                activeServerOrigin = origin,
+                activeAccountId = account,
+                apiLevel = 34,
+            ),
+        )
+
         // Switching to an idle session dismisses; switching to another running session updates jumpTarget.
         assertNull(
             projector.project(
@@ -402,7 +429,7 @@ class AgentProgressNotificationTest {
                 activeServerOrigin = origin,
                 activeAccountId = account,
                 apiLevel = 34,
-                externalActiveRunCount = 1,
+                reportedTotalActiveRunCount = 1,
             )
         assertNotNull(singleStoppable)
         assertTrue(singleStoppable!!.canStop)
@@ -415,12 +442,12 @@ class AgentProgressNotificationTest {
                 activeServerOrigin = origin,
                 activeAccountId = account,
                 apiLevel = 34,
-                externalActiveRunCount = 1,
+                reportedTotalActiveRunCount = 1,
             )
         assertNotNull(singleNonStoppable)
         assertFalse(singleNonStoppable!!.canStop)
 
-        // External active run count > 1 (e.g. Command Center sees another task) suppresses canStop.
+        // Overlapping total active run count > 1 (e.g. Command Center sees another task) suppresses canStop.
         val singleLocalMultipleExternal =
             projector.project(
                 localRuns = listOf(localRun(stoppable = true)),
@@ -428,12 +455,12 @@ class AgentProgressNotificationTest {
                 activeServerOrigin = origin,
                 activeAccountId = account,
                 apiLevel = 34,
-                externalActiveRunCount = 2,
+                reportedTotalActiveRunCount = 2,
             )
         assertNotNull(singleLocalMultipleExternal)
         assertFalse(singleLocalMultipleExternal!!.canStop)
 
-        // Multiple local runs suppress canStop even if externalActiveRunCount is 0.
+        // Multiple local runs suppress canStop even if reportedTotalActiveRunCount is 0.
         val multipleLocal =
             projector.project(
                 localRuns =
@@ -445,7 +472,7 @@ class AgentProgressNotificationTest {
                 activeServerOrigin = origin,
                 activeAccountId = account,
                 apiLevel = 34,
-                externalActiveRunCount = 0,
+                reportedTotalActiveRunCount = 0,
             )
         assertNotNull(multipleLocal)
         assertEquals(2, multipleLocal!!.activeCount)
@@ -491,7 +518,7 @@ class AgentProgressNotificationTest {
                 activeServerOrigin = origin,
                 activeAccountId = account,
                 apiLevel = 34,
-                externalActiveRunCount = 1,
+                reportedTotalActiveRunCount = 1,
             )
         assertNotNull(localPlusRelay)
         assertEquals(2, localPlusRelay!!.activeCount)

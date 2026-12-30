@@ -983,7 +983,19 @@ internal fun ParityRootOverlaysHost(
     val activeSessionKey = session.sessionId ?: session.key
     val runProfileKey = session.botProfile ?: activeProfile
     val activeRunCount = commandCenterSnapshot.counts.activeRuns
-    val activeServerOrigin = api.origin.toString().trimEnd('/')
+    val activeServerOrigin = normalizeProgressOrigin(api.origin.toString())
+    val allowedProgressProfiles =
+        filterAuthorizedProgressProfiles(
+            profiles = authorizedBots.map { it.first },
+            isDirectoryDenied = { prof ->
+                !canDisplayBotProfile(
+                    prof,
+                    profiles.directory,
+                    profiles.directoryVerified,
+                    profiles.directoryDenied,
+                ) || sprint.isDirectoryDenied(prof)
+            },
+        )
     LaunchedEffect(
         currentTurnRunning,
         activeRunKey,
@@ -997,6 +1009,7 @@ internal fun ParityRootOverlaysHost(
         session.sessionId,
         activeSessionKey,
         authorizedBots,
+        allowedProgressProfiles,
         accountKey,
         activeServerOrigin,
     ) {
@@ -1035,14 +1048,13 @@ internal fun ParityRootOverlaysHost(
                     )
                 }
             }
-        val allowed = authorizedBots.mapTo(mutableSetOf()) { it.first }
         val spec =
             parity.agentProgressProjector.project(
                 localRuns = localRuns,
-                allowedProfiles = allowed,
+                allowedProfiles = allowedProgressProfiles,
                 activeServerOrigin = activeServerOrigin,
                 activeAccountId = accountKey,
-                externalActiveRunCount = activeRunCount,
+                reportedTotalActiveRunCount = activeRunCount,
             )
         val jumpIntent =
             spec?.let {

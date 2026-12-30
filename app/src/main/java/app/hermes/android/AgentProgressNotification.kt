@@ -141,6 +141,11 @@ internal sealed interface AgentProgressJumpValidation {
 
 internal fun normalizeProgressOrigin(origin: String?): String = origin?.trim()?.trimEnd('/').orEmpty()
 
+internal fun filterAuthorizedProgressProfiles(
+    profiles: Iterable<String>,
+    isDirectoryDenied: (String) -> Boolean,
+): Set<String> = profiles.filterTo(mutableSetOf()) { prof -> !isDirectoryDenied(prof) }
+
 internal fun deriveLocalAgentLiveStage(
     toolCalls: Int,
     hasOpenApproval: Boolean,
@@ -649,6 +654,11 @@ internal class AgentProgressProjector(
         }
     }
 
+    /**
+     * @param reportedTotalActiveRunCount Overlapping total active run count reported by an aggregate
+     *   source such as `CommandCenterCounts.activeRuns` (not summed with [localRuns]). Values > 1
+     *   suppress [AgentProgressNotificationSpec.canStop].
+     */
     fun project(
         localRuns: List<LocalAgentRunProgress>,
         allowedProfiles: Set<String>? = null,
@@ -657,7 +667,7 @@ internal class AgentProgressProjector(
         apiLevel: Int = Build.VERSION.SDK_INT,
         enablePromotedLiveUpdates: Boolean = true,
         nowEpochSec: Long = nowEpochSecProvider(),
-        externalActiveRunCount: Int = 0,
+        reportedTotalActiveRunCount: Int = 0,
     ): AgentProgressNotificationSpec? {
         val normOrigin = activeServerOrigin?.let(::normalizeProgressOrigin)
         val entriesByKey = linkedMapOf<String, AgentProgressEntry>()
@@ -668,7 +678,7 @@ internal class AgentProgressProjector(
         localRuns
             .filter { run ->
                 (allowedProfiles == null || run.profileKey in allowedProfiles) &&
-                    (normOrigin == null || run.serverOrigin.trim().trimEnd('/') == normOrigin) &&
+                    (normOrigin == null || normalizeProgressOrigin(run.serverOrigin) == normOrigin) &&
                     (activeAccountId == null || run.accountId == activeAccountId)
             }.forEach { run ->
                 val key = "${run.profileKey}\u0000${run.sessionKey}"
@@ -783,7 +793,7 @@ internal class AgentProgressProjector(
                 AgentProgressSegmentSpec(AgentLiveStage.WRITING, 30, COLOR_STAGE_WRITING),
             )
 
-        val totalActiveCount = maxOf(activeEntries.size, entries.size, externalActiveRunCount)
+        val totalActiveCount = maxOf(activeEntries.size, entries.size, reportedTotalActiveRunCount)
         val canStopSingleRun = totalActiveCount <= 1 && entries.size == 1 && entries.single().stoppable
 
         return AgentProgressNotificationSpec(

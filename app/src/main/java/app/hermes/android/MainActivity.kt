@@ -3066,9 +3066,7 @@ class MainActivity : ComponentActivity() {
             active != null &&
                 active.state.logged &&
                 active.account.storage.key == route.accountId &&
-                active.account.api.origin
-                    .toString()
-                    .trimEnd('/') == route.serverOrigin
+                normalizeProgressOrigin(active.account.api.origin.toString()) == route.serverOrigin
         if (matchesActiveAccount) {
             pendingAgentProgressJump = route
         } else {
@@ -9458,7 +9456,11 @@ internal fun Root(
         }
         if (!state.restored || !profiles.directoryVerified) return@LaunchedEffect
         if (!activity.consumeAgentProgressJump(route)) return@LaunchedEffect
-        val authorizedSet = verifiedRoutes.filterTo(mutableSetOf()) { prof -> canListSessions(prof) }
+        val authorizedSet =
+            filterAuthorizedProgressProfiles(
+                profiles = verifiedRoutes,
+                isDirectoryDenied = { prof -> !canListSessions(prof) },
+            )
         val localCandidates =
             buildList {
                 addAll(state.sessions.values)
