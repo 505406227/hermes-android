@@ -100,6 +100,7 @@ internal fun shouldIgnoreSelfAppSemanticEvent(
     kind: SemanticInteractionKind,
     eventPkg: String?,
     selfPkg: String,
+    sentinelAttached: Boolean,
     nowUptimeMs: Long,
     resumeClickGraceUntilMs: Long,
     lastResumeAtMs: Long,
@@ -108,8 +109,10 @@ internal fun shouldIgnoreSelfAppSemanticEvent(
     when (kind) {
         SemanticInteractionKind.Click ->
             nowUptimeMs < resumeClickGraceUntilMs && (eventPkg == selfPkg || eventPkg == "com.android.systemui")
-        SemanticInteractionKind.Scroll, SemanticInteractionKind.TextChange ->
-            eventPkg == selfPkg &&
+        SemanticInteractionKind.TextChange -> false
+        SemanticInteractionKind.Scroll ->
+            sentinelAttached &&
+                eventPkg == selfPkg &&
                 !(
                     lastSelfAppInteractionAtMs > lastResumeAtMs &&
                         (nowUptimeMs - lastSelfAppInteractionAtMs) in 0L..PhoneAssistService.SELF_APP_USER_INTERACTION_WINDOW_MS
@@ -674,6 +677,7 @@ class PhoneAssistService : AccessibilityService() {
             scheduleRefresh(250L)
         } else {
             requireNotNull(client)
+            lastResumeAtMs = SystemClock.uptimeMillis()
             current.revocation =
                 client.source.access.onRevoked {
                     handler.post { closeTask(client, userInitiated = false) }
@@ -721,13 +725,13 @@ class PhoneAssistService : AccessibilityService() {
             )
         if (!guidePaused || !matchesTicket) return false
         // Ignore only trailing semantic Click events of the user's own Resume tap in Hermes/SystemUI,
-        // and treat self-app Scroll/TextChange events as programmatic unless user input happens after resume.
+        // and treat self-app Scroll events (when sentinel is attached) as programmatic unless user input happens after resume.
         val now = SystemClock.uptimeMillis()
         val previousLastResumeAtMs = lastResumeAtMs
         resumeClickGraceUntilMs = now + RESUME_UI_CLICK_GRACE_MS
         lastResumeAtMs = now
         val resumed = client.resumeFromUser()
-        if (!resumed) {
+        if (!resumed && task?.client === client) {
             resumeClickGraceUntilMs = 0L
             lastResumeAtMs = previousLastResumeAtMs
         }
@@ -933,6 +937,7 @@ class PhoneAssistService : AccessibilityService() {
                 kind = kind,
                 eventPkg = eventPkg,
                 selfPkg = packageName,
+                sentinelAttached = touchYieldSentinel.isAttached,
                 nowUptimeMs = SystemClock.uptimeMillis(),
                 resumeClickGraceUntilMs = resumeClickGraceUntilMs,
                 lastResumeAtMs = lastResumeAtMs,
