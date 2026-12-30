@@ -1972,7 +1972,8 @@ class PhoneComputerTest {
             assertFalse(matchExec.run(bringSameSession).getString("output").contains("isError"))
             assertEquals(listOf("list_windows", "bring_to_front"), matchSeen)
 
-            // 3. focus_app(raise_window=false), omitted raise_window, and explicit raise_window=false overriding bring_to_front=true refuse.
+            // 3. focus_app(raise_window=false), omitted raise_window, and explicit raise_window=false
+            // overriding bring_to_front=true refuse bring_to_front (pure focus never raises foreground).
             for (spec in listOf(
                 """{"action":"focus_app","app":"Chrome","raise_window":false}""",
                 """{"action":"focus_app","app":"Chrome"}""",
@@ -2117,5 +2118,29 @@ class PhoneComputerTest {
             )) {
                 assertNull("Expected rejected: $bad", phoneComputerExecution(bad, { true }) { JSONObject() })
             }
+
+            // 8. focus_app(raise_window=true) rejects unexpected tools and mismatched args while keeping valid calls working.
+            val strictSeen = mutableListOf<String>()
+            val strictExec =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"focus_app","app":"Chrome","raise_window":true}""", { true }) {
+                        strictSeen += it.name
+                        JSONObject().put("ok", true)
+                    },
+                )
+            val unexpectedClick =
+                script(
+                    "click",
+                    """{"session":"hermes-0123456789ab","window_id":2,"pid":3,"element_index":1,"button":"left"}""",
+                )
+            val unlistedTool = script("unknown_tool", """{"session":"hermes-0123456789ab"}""")
+            assertTrue(strictExec.run(listWindowsNoSession).getString("output").contains("isError"))
+            assertTrue(strictExec.run(unexpectedClick).getString("output").contains("isError"))
+            assertTrue(strictExec.run(unlistedTool).getString("output").contains("isError"))
+            assertTrue(strictExec.run(bringOtherSession).getString("output").contains("isError"))
+            assertTrue(strictExec.run(bringNullSession).getString("output").contains("isError"))
+            assertFalse(strictExec.run(listWindows).getString("output").contains("isError"))
+            assertFalse(strictExec.run(bringNoSession).getString("output").contains("isError"))
+            assertEquals(listOf("list_windows", "bring_to_front"), strictSeen)
         }
 }

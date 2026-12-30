@@ -8,6 +8,7 @@ class SelfAppSemanticYieldTest {
     private val selfPkg = "app.hermes.android"
     private val systemUiPkg = "com.android.systemui"
     private val targetPkg = "com.android.chrome"
+    private val interactionWindowMs = PhoneAssistService.SELF_APP_USER_INTERACTION_WINDOW_MS
 
     @Test
     fun bannerUnmountScrollAfterResumeIsIgnoredWhenTapPrecededOrMatchedResume() {
@@ -19,6 +20,7 @@ class SelfAppSemanticYieldTest {
                 kind = SemanticInteractionKind.Scroll,
                 eventPkg = selfPkg,
                 selfPkg = selfPkg,
+                sentinelAttached = true,
                 nowUptimeMs = resumeAt + 16L,
                 resumeClickGraceUntilMs = graceUntil,
                 lastResumeAtMs = resumeAt,
@@ -30,6 +32,7 @@ class SelfAppSemanticYieldTest {
                 kind = SemanticInteractionKind.Scroll,
                 eventPkg = selfPkg,
                 selfPkg = selfPkg,
+                sentinelAttached = true,
                 nowUptimeMs = resumeAt + 16L,
                 resumeClickGraceUntilMs = graceUntil,
                 lastResumeAtMs = resumeAt,
@@ -39,168 +42,267 @@ class SelfAppSemanticYieldTest {
     }
 
     @Test
-    fun untouchedStreamingScrollAndTextChangeInSelfAppAreIgnored() {
-        for (kind in listOf(SemanticInteractionKind.Scroll, SemanticInteractionKind.TextChange)) {
-            assertTrue(
+    fun untouchedStreamingScrollInSelfAppIsIgnoredOnlyWhenSentinelAttached() {
+        assertTrue(
+            shouldIgnoreSelfAppSemanticEvent(
+                kind = SemanticInteractionKind.Scroll,
+                eventPkg = selfPkg,
+                selfPkg = selfPkg,
+                sentinelAttached = true,
+                nowUptimeMs = 5_000L,
+                resumeClickGraceUntilMs = 0L,
+                lastResumeAtMs = 0L,
+                lastSelfAppInteractionAtMs = 0L,
+            ),
+        )
+        assertTrue(
+            shouldIgnoreSelfAppSemanticEvent(
+                kind = SemanticInteractionKind.Scroll,
+                eventPkg = selfPkg,
+                selfPkg = selfPkg,
+                sentinelAttached = true,
+                nowUptimeMs = 15_000L,
+                resumeClickGraceUntilMs = 10_250L,
+                lastResumeAtMs = 10_000L,
+                lastSelfAppInteractionAtMs = 0L,
+            ),
+        )
+        assertFalse(
+            shouldIgnoreSelfAppSemanticEvent(
+                kind = SemanticInteractionKind.Scroll,
+                eventPkg = selfPkg,
+                selfPkg = selfPkg,
+                sentinelAttached = false,
+                nowUptimeMs = 5_000L,
+                resumeClickGraceUntilMs = 0L,
+                lastResumeAtMs = 0L,
+                lastSelfAppInteractionAtMs = 0L,
+            ),
+        )
+        assertFalse(
+            shouldIgnoreSelfAppSemanticEvent(
+                kind = SemanticInteractionKind.Scroll,
+                eventPkg = selfPkg,
+                selfPkg = selfPkg,
+                sentinelAttached = false,
+                nowUptimeMs = 10_016L,
+                resumeClickGraceUntilMs = 10_250L,
+                lastResumeAtMs = 10_000L,
+                lastSelfAppInteractionAtMs = 0L,
+            ),
+        )
+    }
+
+    @Test
+    fun textChangeInSelfAppIsNeverIgnored() {
+        val resumeAt = 1_000L
+        val graceUntil = resumeAt + 250L
+        for (sentinelAttached in listOf(true, false)) {
+            assertFalse(
                 shouldIgnoreSelfAppSemanticEvent(
-                    kind = kind,
+                    kind = SemanticInteractionKind.TextChange,
                     eventPkg = selfPkg,
                     selfPkg = selfPkg,
-                    nowUptimeMs = 5_000L,
+                    sentinelAttached = sentinelAttached,
+                    nowUptimeMs = 500L,
                     resumeClickGraceUntilMs = 0L,
                     lastResumeAtMs = 0L,
                     lastSelfAppInteractionAtMs = 0L,
                 ),
             )
-            assertTrue(
+            assertFalse(
                 shouldIgnoreSelfAppSemanticEvent(
-                    kind = kind,
+                    kind = SemanticInteractionKind.TextChange,
                     eventPkg = selfPkg,
                     selfPkg = selfPkg,
-                    nowUptimeMs = 15_000L,
-                    resumeClickGraceUntilMs = 10_250L,
-                    lastResumeAtMs = 10_000L,
+                    sentinelAttached = sentinelAttached,
+                    nowUptimeMs = resumeAt + 16L,
+                    resumeClickGraceUntilMs = graceUntil,
+                    lastResumeAtMs = resumeAt,
                     lastSelfAppInteractionAtMs = 0L,
                 ),
             )
-        }
-    }
-
-    @Test
-    fun postResumeSelfAppInteractionWithinWindowAllowsPause() {
-        val resumeAt = 10_000L
-        val interactionAt = resumeAt + 300L
-        for (kind in listOf(SemanticInteractionKind.Scroll, SemanticInteractionKind.TextChange)) {
             assertFalse(
                 shouldIgnoreSelfAppSemanticEvent(
-                    kind = kind,
+                    kind = SemanticInteractionKind.TextChange,
                     eventPkg = selfPkg,
                     selfPkg = selfPkg,
-                    nowUptimeMs = interactionAt,
-                    resumeClickGraceUntilMs = resumeAt + 250L,
+                    sentinelAttached = sentinelAttached,
+                    nowUptimeMs = resumeAt + interactionWindowMs + 1_500L,
+                    resumeClickGraceUntilMs = graceUntil,
                     lastResumeAtMs = resumeAt,
-                    lastSelfAppInteractionAtMs = interactionAt,
+                    lastSelfAppInteractionAtMs = 0L,
                 ),
             )
             assertFalse(
                 shouldIgnoreSelfAppSemanticEvent(
-                    kind = kind,
+                    kind = SemanticInteractionKind.TextChange,
                     eventPkg = selfPkg,
                     selfPkg = selfPkg,
-                    nowUptimeMs = interactionAt + 500L,
-                    resumeClickGraceUntilMs = resumeAt + 250L,
+                    sentinelAttached = sentinelAttached,
+                    nowUptimeMs = resumeAt + interactionWindowMs + 1_500L,
+                    resumeClickGraceUntilMs = graceUntil,
                     lastResumeAtMs = resumeAt,
-                    lastSelfAppInteractionAtMs = interactionAt,
+                    lastSelfAppInteractionAtMs = resumeAt + 100L,
                 ),
             )
         }
     }
 
     @Test
-    fun interactionBeforeFirstResumeAllowsSelfAppPauseWithinWindow() {
-        for (kind in listOf(SemanticInteractionKind.Scroll, SemanticInteractionKind.TextChange)) {
-            assertFalse(
-                shouldIgnoreSelfAppSemanticEvent(
-                    kind = kind,
-                    eventPkg = selfPkg,
-                    selfPkg = selfPkg,
-                    nowUptimeMs = 5_020L,
-                    resumeClickGraceUntilMs = 0L,
-                    lastResumeAtMs = 0L,
-                    lastSelfAppInteractionAtMs = 5_000L,
-                ),
-            )
-        }
+    fun postResumeSelfAppScrollInteractionWithinWindowAllowsPause() {
+        val resumeAt = 1_000L
+        val interactionAt = resumeAt + 2_000L
+        assertFalse(
+            shouldIgnoreSelfAppSemanticEvent(
+                kind = SemanticInteractionKind.Scroll,
+                eventPkg = selfPkg,
+                selfPkg = selfPkg,
+                sentinelAttached = true,
+                nowUptimeMs = interactionAt + 20L,
+                resumeClickGraceUntilMs = resumeAt + 250L,
+                lastResumeAtMs = resumeAt,
+                lastSelfAppInteractionAtMs = interactionAt,
+            ),
+        )
+        assertFalse(
+            shouldIgnoreSelfAppSemanticEvent(
+                kind = SemanticInteractionKind.Scroll,
+                eventPkg = selfPkg,
+                selfPkg = selfPkg,
+                sentinelAttached = true,
+                nowUptimeMs = interactionAt + interactionWindowMs,
+                resumeClickGraceUntilMs = resumeAt + 250L,
+                lastResumeAtMs = resumeAt,
+                lastSelfAppInteractionAtMs = interactionAt,
+            ),
+        )
+        assertFalse(
+            shouldIgnoreSelfAppSemanticEvent(
+                kind = SemanticInteractionKind.Scroll,
+                eventPkg = selfPkg,
+                selfPkg = selfPkg,
+                sentinelAttached = true,
+                nowUptimeMs = resumeAt + 1L,
+                resumeClickGraceUntilMs = resumeAt + 250L,
+                lastResumeAtMs = resumeAt,
+                lastSelfAppInteractionAtMs = resumeAt + 1L,
+            ),
+        )
     }
 
     @Test
-    fun staleAndFutureSelfAppInteractionsRemainIgnored() {
+    fun interactionBeforeFirstResumeAllowsSelfAppScrollPauseWithinWindow() {
+        assertFalse(
+            shouldIgnoreSelfAppSemanticEvent(
+                kind = SemanticInteractionKind.Scroll,
+                eventPkg = selfPkg,
+                selfPkg = selfPkg,
+                sentinelAttached = true,
+                nowUptimeMs = 5_020L,
+                resumeClickGraceUntilMs = 0L,
+                lastResumeAtMs = 0L,
+                lastSelfAppInteractionAtMs = 5_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun staleAndFutureSelfAppScrollInteractionsRemainIgnored() {
         val resumeAt = 10_000L
         val interactionAt = 11_000L
-        for (kind in listOf(SemanticInteractionKind.Scroll, SemanticInteractionKind.TextChange)) {
-            assertTrue(
-                shouldIgnoreSelfAppSemanticEvent(
-                    kind = kind,
-                    eventPkg = selfPkg,
-                    selfPkg = selfPkg,
-                    nowUptimeMs = interactionAt + 501L,
-                    resumeClickGraceUntilMs = resumeAt + 250L,
-                    lastResumeAtMs = resumeAt,
-                    lastSelfAppInteractionAtMs = interactionAt,
-                ),
-            )
-            assertTrue(
-                shouldIgnoreSelfAppSemanticEvent(
-                    kind = kind,
-                    eventPkg = selfPkg,
-                    selfPkg = selfPkg,
-                    nowUptimeMs = interactionAt - 1L,
-                    resumeClickGraceUntilMs = resumeAt + 250L,
-                    lastResumeAtMs = resumeAt,
-                    lastSelfAppInteractionAtMs = interactionAt,
-                ),
-            )
-        }
+        assertTrue(
+            shouldIgnoreSelfAppSemanticEvent(
+                kind = SemanticInteractionKind.Scroll,
+                eventPkg = selfPkg,
+                selfPkg = selfPkg,
+                sentinelAttached = true,
+                nowUptimeMs = interactionAt + interactionWindowMs + 1L,
+                resumeClickGraceUntilMs = resumeAt + 250L,
+                lastResumeAtMs = resumeAt,
+                lastSelfAppInteractionAtMs = interactionAt,
+            ),
+        )
+        assertTrue(
+            shouldIgnoreSelfAppSemanticEvent(
+                kind = SemanticInteractionKind.Scroll,
+                eventPkg = selfPkg,
+                selfPkg = selfPkg,
+                sentinelAttached = true,
+                nowUptimeMs = interactionAt - 1L,
+                resumeClickGraceUntilMs = resumeAt + 250L,
+                lastResumeAtMs = resumeAt,
+                lastSelfAppInteractionAtMs = interactionAt,
+            ),
+        )
     }
 
     @Test
     fun selfAppAndSystemUiClicksRespectResumeGraceWindowOnly() {
         val resumeAt = 10_000L
         val graceUntil = resumeAt + 250L
-        for (pkg in listOf(selfPkg, systemUiPkg)) {
-            assertTrue(
-                shouldIgnoreSelfAppSemanticEvent(
-                    kind = SemanticInteractionKind.Click,
-                    eventPkg = pkg,
-                    selfPkg = selfPkg,
-                    nowUptimeMs = resumeAt,
-                    resumeClickGraceUntilMs = graceUntil,
-                    lastResumeAtMs = resumeAt,
-                    lastSelfAppInteractionAtMs = resumeAt + 10L,
-                ),
-            )
-            assertTrue(
-                shouldIgnoreSelfAppSemanticEvent(
-                    kind = SemanticInteractionKind.Click,
-                    eventPkg = pkg,
-                    selfPkg = selfPkg,
-                    nowUptimeMs = graceUntil - 1L,
-                    resumeClickGraceUntilMs = graceUntil,
-                    lastResumeAtMs = resumeAt,
-                    lastSelfAppInteractionAtMs = 0L,
-                ),
-            )
-            assertFalse(
-                shouldIgnoreSelfAppSemanticEvent(
-                    kind = SemanticInteractionKind.Click,
-                    eventPkg = pkg,
-                    selfPkg = selfPkg,
-                    nowUptimeMs = graceUntil,
-                    resumeClickGraceUntilMs = graceUntil,
-                    lastResumeAtMs = resumeAt,
-                    lastSelfAppInteractionAtMs = 0L,
-                ),
-            )
-        }
-    }
-
-    @Test
-    fun targetAppAndNullPackageEventsAreNeverIgnored() {
-        val resumeAt = 10_000L
-        val graceUntil = resumeAt + 250L
-        for (pkg in listOf(targetPkg, null)) {
-            for (kind in SemanticInteractionKind.entries) {
-                assertFalse(
+        for (sentinelAttached in listOf(true, false)) {
+            for (pkg in listOf(selfPkg, systemUiPkg)) {
+                assertTrue(
                     shouldIgnoreSelfAppSemanticEvent(
-                        kind = kind,
+                        kind = SemanticInteractionKind.Click,
                         eventPkg = pkg,
                         selfPkg = selfPkg,
-                        nowUptimeMs = resumeAt + 16L,
+                        sentinelAttached = sentinelAttached,
+                        nowUptimeMs = resumeAt,
+                        resumeClickGraceUntilMs = graceUntil,
+                        lastResumeAtMs = resumeAt,
+                        lastSelfAppInteractionAtMs = resumeAt + 10L,
+                    ),
+                )
+                assertTrue(
+                    shouldIgnoreSelfAppSemanticEvent(
+                        kind = SemanticInteractionKind.Click,
+                        eventPkg = pkg,
+                        selfPkg = selfPkg,
+                        sentinelAttached = sentinelAttached,
+                        nowUptimeMs = graceUntil - 1L,
                         resumeClickGraceUntilMs = graceUntil,
                         lastResumeAtMs = resumeAt,
                         lastSelfAppInteractionAtMs = 0L,
                     ),
                 )
+                assertFalse(
+                    shouldIgnoreSelfAppSemanticEvent(
+                        kind = SemanticInteractionKind.Click,
+                        eventPkg = pkg,
+                        selfPkg = selfPkg,
+                        sentinelAttached = sentinelAttached,
+                        nowUptimeMs = graceUntil,
+                        resumeClickGraceUntilMs = graceUntil,
+                        lastResumeAtMs = resumeAt,
+                        lastSelfAppInteractionAtMs = 0L,
+                    ),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun targetAppEmptyAndNullPackageEventsAreNeverIgnored() {
+        val resumeAt = 10_000L
+        val graceUntil = resumeAt + 250L
+        for (sentinelAttached in listOf(true, false)) {
+            for (pkg in listOf(targetPkg, "", null)) {
+                for (kind in SemanticInteractionKind.entries) {
+                    assertFalse(
+                        shouldIgnoreSelfAppSemanticEvent(
+                            kind = kind,
+                            eventPkg = pkg,
+                            selfPkg = selfPkg,
+                            sentinelAttached = sentinelAttached,
+                            nowUptimeMs = resumeAt + 16L,
+                            resumeClickGraceUntilMs = graceUntil,
+                            lastResumeAtMs = resumeAt,
+                            lastSelfAppInteractionAtMs = 0L,
+                        ),
+                    )
+                }
             }
         }
     }
