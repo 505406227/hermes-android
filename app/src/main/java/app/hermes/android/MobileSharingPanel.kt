@@ -163,6 +163,8 @@ internal fun resolveMobileBackgroundAwareness(
             !paired || !hasPersistentBgGrant -> BotBackgroundSlotState.NONE
             paused -> BotBackgroundSlotState.PAUSED_SELF
             bgServiceRunning -> BotBackgroundSlotState.ACTIVE_SELF
+            otherBgProfile != null && effectiveOtherState == BackgroundHolderRuntimeState.RUNNING ->
+                BotBackgroundSlotState.HELD_BY_OTHER
             bgStartPending -> BotBackgroundSlotState.STARTING_SELF
             otherBgProfile != null -> BotBackgroundSlotState.HELD_BY_OTHER
             bgBoundIdle -> BotBackgroundSlotState.BOUND_IDLE_SELF
@@ -198,7 +200,8 @@ internal fun formatMobileStateSummary(
         paired && paused && otherNote != null -> "已配对 · 已暂停接收（$otherNote）"
         paired && paused -> "已配对 · 已暂停接收（授权设置已保留）"
         bgServiceRunning -> "已配对 · 后台运行中"
-        paired && bgStartPending -> "已配对 · 正在启动后台（已发起请求，尚未确认运行）"
+        paired && bgStartPending && !(otherBgState == BackgroundHolderRuntimeState.RUNNING && otherNote != null) ->
+            "已配对 · 正在启动后台（已发起请求，尚未确认运行）"
         paired && otherNote != null && hasPersistentBgGrant -> {
             val detail = if (conditionPrefix != null) "$conditionPrefix，未接管后台" else "未接管后台"
             "已配对 · $detail（$otherNote）"
@@ -321,8 +324,12 @@ internal fun formatBackgroundSwitchResultStatus(
             "保存本 Bot 后台绑定失败，未启动后台接收${if (prev != null) "，未停止「$prev」" else ""}。$detailSuffix"
         result.attached && !result.startRequested ->
             "已接入本 Bot，但后台接收未能启动，当前未在后台运行。$detailSuffix"
+        prev != null && !result.failureReason.isNullOrBlank() && result.failureReason != "当前不满足后台接收条件" ->
+            "未完成后台接收切换，未停止「$prev」。$detailSuffix"
         prev != null ->
             "本 Bot 当前不满足后台接收条件，未停止「$prev」。"
+        !result.failureReason.isNullOrBlank() && result.failureReason != "当前不满足后台接收条件" ->
+            "未完成后台接收切换，后台接收未启动。$detailSuffix"
         else ->
             "本 Bot 当前不满足后台接收条件，后台接收未启动。"
     }
@@ -1154,14 +1161,20 @@ internal fun MobileSharingControls(
                         status = "已永久撤销此 Bot 的手机授权与共享目录。如需再次使用，请手动重新配对。"
                     } else if (session.lastBackgroundSlotOutcome == BackgroundSlotOutcome.HELD_BY_OTHER_BOT) {
                         val holder = session.lastBackgroundSlotHolderProfile ?: "其他 Bot"
-                        val holderState =
+                        val resolved =
                             resolveOtherBackgroundHolder(
                                 selfSubject = currentSubject(),
                                 activeRuntimeSubject = MobileConnectorBackgroundRegistry.activeRuntimeSubject.value,
                                 pendingStartSubject = MobileConnectorBackgroundRegistry.pendingStartSubject.value,
                                 currentBindingSubject =
                                     MobileConnectorBackgroundRegistry.currentBinding()?.takeIf { it.current }?.subject,
-                            ).second
+                            )
+                        val holderState =
+                            if (resolved.first?.botProfile == holder) {
+                                resolved.second
+                            } else {
+                                BackgroundHolderRuntimeState.BOUND_IDLE
+                            }
                         status = "已结束本次前台接收；当前${formatOtherBotSlotPhrase(holder, holderState)}，本 Bot 尚未接管后台。"
                     } else if (session.lastBackgroundSlotOutcome == BackgroundSlotOutcome.START_REFUSED) {
                         status = "已结束本次前台接收；本 Bot 的后台接收未能启动，当前未在后台运行。"
@@ -1929,8 +1942,15 @@ internal fun MobileSharingControls(
             properties = secureProps,
             body = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
+                    val targetState =
+                        resolveSubjectBackgroundState(
+                            subject = target,
+                            activeRuntimeSubject = activeBgSubject,
+                            pendingStartSubject = pendingBgSubject,
+                            currentBindingSubject = currentBgBindingSubject,
+                        )
                     val stopLine =
-                        when (otherBgState) {
+                        when (targetState) {
                             BackgroundHolderRuntimeState.RUNNING ->
                                 "• 将停止「${target.botProfile}」的当前后台接收与进行中任务\n"
                             BackgroundHolderRuntimeState.START_REQUESTED ->

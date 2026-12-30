@@ -190,17 +190,34 @@ internal fun switchBackgroundReceiverSlot(
                         )
                     }
                 }
+            previousProfile = holderToClear?.botProfile
             if (holderToClear != null) {
-                previousProfile = holderToClear.botProfile
-                MobileConnectorBackgroundRegistry.clearBinding(
-                    subject = holderToClear,
-                    context = context,
-                    metadataStore = metadataStore,
-                    clearPersisted = false,
-                    nowWallMs = nowWallMs,
-                )
-                stoppedPrevious = true
-                onPreviousStopped()
+                try {
+                    MobileConnectorBackgroundRegistry.clearBinding(
+                        subject = holderToClear,
+                        context = context,
+                        metadataStore = metadataStore,
+                        clearPersisted = false,
+                        nowWallMs = nowWallMs,
+                        onBindingCleared = {
+                            stoppedPrevious = true
+                            onPreviousStopped()
+                        },
+                    )
+                    if (!stoppedPrevious) {
+                        stoppedPrevious = true
+                        onPreviousStopped()
+                    }
+                } catch (error: Exception) {
+                    return BackgroundSwitchResult(
+                        outcome = BackgroundSlotOutcome.START_REFUSED,
+                        previousHolderProfile = previousProfile,
+                        attached = false,
+                        startRequested = false,
+                        stoppedPrevious = stoppedPrevious,
+                        failureReason = error.message?.takeIf(String::isNotBlank) ?: "停止原 Bot 后台绑定时出错",
+                    )
+                }
                 try {
                     onStopService()
                 } catch (error: Exception) {

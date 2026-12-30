@@ -1247,4 +1247,287 @@ class MultiBotBackgroundRegistryTest {
                 MobileConnectorBackgroundRegistry.invalidateStartIntents()
             }
         }
+
+    @Test
+    fun switchHandlesOnStopServiceAndRecordRevokedFenceFailuresAfterStoppingPrevious() =
+        runTest {
+            val delegate = InMemoryMobileGrantStorage()
+            val failFenceWrite = AtomicBoolean(false)
+            val storage =
+                object : MobileGrantStorage {
+                    override fun read(namespace: String): String? = delegate.read(namespace)
+
+                    override fun write(
+                        namespace: String,
+                        payload: String,
+                    ): Boolean {
+                        if (failFenceWrite.get()) throw IllegalStateException("fence write failed")
+                        return delegate.write(namespace, payload)
+                    }
+
+                    override fun remove(namespace: String): Boolean = delegate.remove(namespace)
+
+                    override fun namespaces(): Set<String> = delegate.namespaces()
+                }
+            val store = MobileGrantStore(storage) { baseWallMs }
+            val coordinator = MobileExecutionCoordinator(store) { baseWallMs }
+            val metaStore = ConnectorBindingMetadataStore(InMemoryConnectorBindingMetadataStorage())
+            val lock = FakePhoneLock(initialUnlocked = true)
+            store.upsert(grantFor(botA, "ga-rem", MobileCapability.REMINDERS, allReminders = true))
+            store.upsert(grantFor(botB, "gb-rem", MobileCapability.REMINDERS, allReminders = true))
+            val bindingA = newBinding(subject = botA, store = store, coordinator = coordinator, lock = lock)
+            val bindingB = newBinding(subject = botB, store = store, coordinator = coordinator, lock = lock)
+            val runtimeA = ConnectorBackgroundRuntime(bindingA, backgroundScope, clockWallMs = { baseWallMs })
+            val runtimeA2 = ConnectorBackgroundRuntime(bindingA, backgroundScope, clockWallMs = { baseWallMs })
+
+            try {
+                // 1. onStopService throws after clearBinding: keeps stoppedPrevious = true, no auto-resume.
+                var stopCallbackSeen = false
+                assertTrue(MobileConnectorBackgroundRegistry.attachBindingIfSlotAvailable(bindingA, metadataStore = metaStore))
+                assertTrue(runtimeA.start())
+                MobileConnectorBackgroundRegistry.attachRuntime(runtimeA)
+                val stopThrowRes =
+                    switchBackgroundReceiverSlot(
+                        targetBinding = bindingB,
+                        expectedPreviousHolder = botA,
+                        screenUnlocked = true,
+                        metadataStore = metaStore,
+                        onStopService = { throw IllegalStateException("stop failed") },
+                        onPreviousStopped = { stopCallbackSeen = true },
+                        startTarget = { true },
+                        nowWallMs = baseWallMs,
+                    )
+                assertEquals(BackgroundSlotOutcome.START_REFUSED, stopThrowRes.outcome)
+                assertTrue(stopThrowRes.stoppedPrevious)
+                assertTrue(stopCallbackSeen)
+                assertFalse(stopThrowRes.attached)
+                assertFalse(stopThrowRes.startRequested)
+                assertFalse(stopThrowRes.saveFailed)
+                assertEquals("bot-a", stopThrowRes.previousHolderProfile)
+                assertEquals("stop failed", stopThrowRes.failureReason)
+                assertFalse(runtimeA.isRunning)
+                assertNull(MobileConnectorBackgroundRegistry.activeRuntimeSubject.value)
+
+                // 2. clearBinding throws during recordRevokedFence after clearing bindingRef & runtimeRef (M2).
+                var fenceCallbackSeen = false
+                assertTrue(MobileConnectorBackgroundRegistry.attachBindingIfSlotAvailable(bindingA, metadataStore = metaStore))
+                assertTrue(runtimeA2.start())
+                MobileConnectorBackgroundRegistry.attachRuntime(runtimeA2)
+                val epochA = store.sessionEpochFor(botA)
+                MobileConnectorBackgroundRegistry.enqueueForegroundHandoff(
+                    botA,
+                    claimedRequestFor(botA, "req-fence-1", "reminders.list"),
+                    claimedSessionEpoch = epochA,
+                )
+                failFenceWrite.set(true)
+                val fenceThrowRes =
+                    switchBackgroundReceiverSlot(
+                        targetBinding = bindingB,
+                        expectedPreviousHolder = botA,
+                        screenUnlocked = true,
+                        metadataStore = metaStore,
+                        onPreviousStopped = { fenceCallbackSeen = true },
+                        startTarget = { true },
+                        nowWallMs = baseWallMs,
+                    )
+                assertEquals(BackgroundSlotOutcome.START_REFUSED, fenceThrowRes.outcome)
+                assertTrue(fenceThrowRes.stoppedPrevious)
+                assertTrue(fenceCallbackSeen)
+                assertFalse(fenceThrowRes.attached)
+                assertFalse(fenceThrowRes.startRequested)
+                assertFalse(fenceThrowRes.saveFailed)
+                assertEquals("bot-a", fenceThrowRes.previousHolderProfile)
+                assertEquals("fence write failed", fenceThrowRes.failureReason)
+                assertFalse(runtimeA2.isRunning)
+                assertNull(MobileConnectorBackgroundRegistry.currentBinding())
+                assertNull(MobileConnectorBackgroundRegistry.activeRuntimeSubject.value)
+                val fenceMsg = formatBackgroundSwitchResultStatus(fenceThrowRes, "bot-a")
+                assertTrue(fenceMsg.contains("已停止「bot-a」"))
+                assertTrue(fenceMsg.contains("fence write failed"))
+                assertFalse(fenceMsg.contains("未停止"))
+                assertFalse(fenceMsg.contains("未受影响"))
+            } finally {
+                failFenceWrite.set(false)
+                runtimeA.close()
+                runtimeA2.close()
+                MobileConnectorBackgroundRegistry.clearBinding(metadataStore = metaStore)
+                MobileConnectorBackgroundRegistry.clearForegroundHandoff()
+                MobileConnectorBackgroundRegistry.invalidateStartIntents()
+            }
+        }
+
+    @Test
+    fun rejectedStartIntentAndConcurrentStartDispatchInvalidateOnlyMatchingLatestSequence() {
+        try {
+            // H1: binding == null uses intent extras to clear pendingStartSubject for matching seq only.
+            val seq1 = MobileConnectorBackgroundRegistry.beginStartIntent(botA)
+            assertEquals(botA, MobileConnectorBackgroundRegistry.pendingStartSubject.value)
+            invalidateConnectorBgStartIfRejected(
+                intentOrigin = "/",
+                intentAccountIdentity = botA.accountIdentity,
+                intentDeviceId = botA.deviceId,
+                intentBotProfile = botA.botProfile,
+                intentStartSequence = seq1,
+                bindingSubject = null,
+            )
+            assertEquals(botA, MobileConnectorBackgroundRegistry.pendingStartSubject.value)
+            invalidateConnectorBgStartIfRejected(
+                intentOrigin = botA.normalizedOrigin,
+                intentAccountIdentity = botA.accountIdentity,
+                intentDeviceId = botA.deviceId,
+                intentBotProfile = botA.botProfile,
+                intentStartSequence = seq1,
+                bindingSubject = null,
+            )
+            assertNull(MobileConnectorBackgroundRegistry.pendingStartSubject.value)
+
+            // H1: !startAllowed with binding ignores stale seq and clears matching seq.
+            val seq2 = MobileConnectorBackgroundRegistry.beginStartIntent(botA)
+            invalidateConnectorBgStartIfRejected(
+                intentOrigin = botA.normalizedOrigin,
+                intentAccountIdentity = botA.accountIdentity,
+                intentDeviceId = botA.deviceId,
+                intentBotProfile = botA.botProfile,
+                intentStartSequence = seq1,
+                bindingSubject = botA,
+            )
+            assertEquals(botA, MobileConnectorBackgroundRegistry.pendingStartSubject.value)
+            invalidateConnectorBgStartIfRejected(
+                intentOrigin = botA.normalizedOrigin,
+                intentAccountIdentity = botA.accountIdentity,
+                intentDeviceId = botA.deviceId,
+                intentBotProfile = botA.botProfile,
+                intentStartSequence = seq2,
+                bindingSubject = botA,
+            )
+            assertNull(MobileConnectorBackgroundRegistry.pendingStartSubject.value)
+
+            // M1: concurrent same-bot seq1 failing does NOT wipe seq2.
+            var capturedSeq2 = 0L
+            val firstStarted =
+                dispatchConnectorBgStartIntent(
+                    subject = botA,
+                    resetEpoch = MobileConnectorBackgroundRegistry.currentFgsResetEpoch(),
+                ) {
+                    capturedSeq2 = MobileConnectorBackgroundRegistry.beginStartIntent(botA)
+                    throw IllegalStateException("fgs rejected")
+                }
+            assertFalse(firstStarted)
+            assertEquals(botA, MobileConnectorBackgroundRegistry.pendingStartSubject.value)
+            assertEquals(capturedSeq2, MobileConnectorBackgroundRegistry.latestStartState().first)
+
+            // M1: sole seq failing with SecurityException clears pendingStartSubject.
+            val secFailed =
+                dispatchConnectorBgStartIntent(
+                    subject = botA,
+                    resetEpoch = MobileConnectorBackgroundRegistry.currentFgsResetEpoch(),
+                ) {
+                    throw SecurityException("denied")
+                }
+            assertFalse(secFailed)
+            assertNull(MobileConnectorBackgroundRegistry.pendingStartSubject.value)
+
+            // M1: unexpected RuntimeException invalidates matching seq and rethrows.
+            var threw = false
+            try {
+                dispatchConnectorBgStartIntent(
+                    subject = botA,
+                    resetEpoch = MobileConnectorBackgroundRegistry.currentFgsResetEpoch(),
+                ) {
+                    throw RuntimeException("unexpected")
+                }
+            } catch (_: RuntimeException) {
+                threw = true
+            }
+            assertTrue(threw)
+            assertNull(MobileConnectorBackgroundRegistry.pendingStartSubject.value)
+        } finally {
+            MobileConnectorBackgroundRegistry.resetFgsAvailabilityForTest()
+            MobileConnectorBackgroundRegistry.invalidateStartIntents()
+        }
+    }
+
+    @Test
+    fun otherStartRequestedNonSaveAttachErrorAndRunningPrecedenceBehaveTruthfully() =
+        runTest {
+            val store = MobileGrantStore(InMemoryMobileGrantStorage()) { baseWallMs }
+            val coordinator = MobileExecutionCoordinator(store) { baseWallMs }
+            val metaStore = ConnectorBindingMetadataStore(InMemoryConnectorBindingMetadataStorage())
+            val lock = FakePhoneLock(initialUnlocked = true)
+            store.upsert(grantFor(botB, "gb-rem", MobileCapability.REMINDERS, allReminders = true))
+            var currentChecks = 0
+            val flappingBindingB =
+                newBinding(
+                    subject = botB,
+                    store = store,
+                    coordinator = coordinator,
+                    lock = lock,
+                    isRegistrationActive = { ++currentChecks <= 2 },
+                )
+
+            try {
+                // Non-save exception in attachBindingIfSlotAvailable on empty slot ignores stale expectedPreviousHolder (L2).
+                val attachFail =
+                    switchBackgroundReceiverSlot(
+                        targetBinding = flappingBindingB,
+                        expectedPreviousHolder = botA,
+                        screenUnlocked = true,
+                        metadataStore = metaStore,
+                        startTarget = { true },
+                        nowWallMs = baseWallMs,
+                    )
+                assertEquals(BackgroundSlotOutcome.START_REFUSED, attachFail.outcome)
+                assertFalse(attachFail.stoppedPrevious)
+                assertFalse(attachFail.attached)
+                assertFalse(attachFail.saveFailed)
+                assertNull(attachFail.previousHolderProfile)
+                assertEquals("原 Bot 的本机授权已停用", attachFail.failureReason)
+                val attachFailMsg = formatBackgroundSwitchResultStatus(attachFail, null)
+                assertTrue(attachFailMsg.contains("原 Bot 的本机授权已停用"))
+                assertFalse(attachFailMsg.contains("未停止「bot-a」"))
+
+                // resolveOtherBackgroundHolder reports START_REQUESTED when pendingStartSubject is set.
+                MobileConnectorBackgroundRegistry.beginStartIntent(botA)
+                val (holder, holderState) =
+                    resolveOtherBackgroundHolder(
+                        selfSubject = botB,
+                        activeRuntimeSubject = null,
+                        pendingStartSubject = MobileConnectorBackgroundRegistry.pendingStartSubject.value,
+                        currentBindingSubject = botA,
+                    )
+                assertEquals(botA, holder)
+                assertEquals(BackgroundHolderRuntimeState.START_REQUESTED, holderState)
+
+                // L3: confirmed RUNNING other Bot takes precedence over unconfirmed self bgStartPending.
+                val awareness =
+                    resolveMobileBackgroundAwareness(
+                        paired = true,
+                        paused = false,
+                        hasPersistentBgGrant = true,
+                        bgServiceRunning = false,
+                        otherBgProfile = botA.botProfile,
+                        bgStartPending = true,
+                        otherBgState = BackgroundHolderRuntimeState.RUNNING,
+                    )
+                assertEquals(BotBackgroundSlotState.HELD_BY_OTHER, awareness.slotState)
+                val summary =
+                    formatMobileStateSummary(
+                        paired = true,
+                        paused = false,
+                        hasPersistentBgGrant = true,
+                        bgServiceRunning = false,
+                        otherBgProfile = botA.botProfile,
+                        availability = SharingAvailability.Ready,
+                        bgStartPending = true,
+                        otherBgState = BackgroundHolderRuntimeState.RUNNING,
+                    )
+                assertTrue(summary.contains("未接管后台"))
+                assertTrue(summary.contains("正在后台接收"))
+                assertFalse(summary.contains("正在启动后台"))
+            } finally {
+                MobileConnectorBackgroundRegistry.clearBinding(metadataStore = metaStore)
+                MobileConnectorBackgroundRegistry.clearForegroundHandoff()
+                MobileConnectorBackgroundRegistry.invalidateStartIntents()
+            }
+        }
 }
