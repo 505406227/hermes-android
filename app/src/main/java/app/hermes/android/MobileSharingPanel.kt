@@ -302,7 +302,11 @@ internal fun formatBackgroundSwitchResultStatus(
 ): String {
     val prev = previousProfile ?: result.previousHolderProfile
     val prevStoppedNote = "已停止「${prev ?: "原 Bot"}」的后台接收（其授权设置已保留）"
-    val detailSuffix = result.failureReason?.takeIf(String::isNotBlank)?.let { "（$it）" }.orEmpty()
+    val detailSuffix =
+        result.failureReason
+            ?.takeIf(String::isNotBlank)
+            ?.let { "（$it）" }
+            .orEmpty()
     return when {
         result.outcome == BackgroundSlotOutcome.ACQUIRED && result.startRequested && result.stoppedPrevious ->
             "$prevStoppedNote，已向系统发起本 Bot 后台启动请求，尚未确认运行。"

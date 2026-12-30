@@ -4659,8 +4659,7 @@ internal fun Root(
                             sessionId: String?,
                         ): Boolean = sprint.isPhysicalSessionDenied(profile, sessionId)
 
-                        override fun crossesForkBoundary(session: SessionState): Boolean =
-                            latestCrossesForkBoundary(session)
+                        override fun crossesForkBoundary(session: SessionState): Boolean = latestCrossesForkBoundary(session)
                     },
                 persistence =
                     object : SessionNavigationPersistence {
@@ -4670,8 +4669,7 @@ internal fun Root(
                             persistence.clearDraft(slot)
                         }
 
-                        override fun quarantineForkSession(session: SessionState) =
-                            persistence.quarantineForkSession(session)
+                        override fun quarantineForkSession(session: SessionState) = persistence.quarantineForkSession(session)
                     },
                 groups =
                     object : SessionNavigationGroups {
@@ -4699,13 +4697,11 @@ internal fun Root(
                     },
                 sync =
                     object : SessionNavigationSync {
-                        override fun requestHistory(session: SessionState) =
-                            historyLoader.requestSessionHistory(session)
+                        override fun requestHistory(session: SessionState) = historyLoader.requestSessionHistory(session)
 
                         override fun watchSubagents(session: SessionState) = latestWatchSubagents(session)
 
-                        override fun observeDirectorySession(session: SessionState) =
-                            latestObserveDirectorySession(session)
+                        override fun observeDirectorySession(session: SessionState) = latestObserveDirectorySession(session)
 
                         override suspend fun reconcileObservedCheckpoint(
                             session: SessionState,
@@ -4721,8 +4717,7 @@ internal fun Root(
 
                         override fun setNextProfile(profile: String?) = latestSetNextProfile(profile)
 
-                        override fun setRequestedLocation(location: TimelineLocation?) =
-                            latestSetRequestedLocation(location)
+                        override fun setRequestedLocation(location: TimelineLocation?) = latestSetRequestedLocation(location)
 
                         override fun setBotReturn(returnTo: HermesWorkspace.Settings?) {
                             navigation.botReturn = returnTo
