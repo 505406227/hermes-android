@@ -4,7 +4,6 @@ import android.Manifest
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
-import android.content.pm.PackageManager
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.service.notification.StatusBarNotification
@@ -25,7 +24,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -38,10 +36,10 @@ import java.util.UUID
  *    in-app pending approval preserved).
  * 3. User-declined / opted-out (persisted opt-out, first-launch opt-in never re-enables, orphans cleared).
  *
- * Note on Android 14 (API 34) runtime revocation: issuing `pm revoke <pkg> POST_NOTIFICATIONS`
- * against a live self-instrumented process triggers `PermissionManagerServiceImpl` `killUid`
- * (`KILL_APP_REASON_PERMISSIONS_REVOKED`), which may terminate the instrumentation runner process
- * mid-test (and likewise if `@After` restores an initially-denied permission via `pm revoke`).
+ * Note on Android 14 (API 34) notification blocking: `pm revoke <pkg> POST_NOTIFICATIONS` on a
+ * live self-instrumented process triggers `killUid` (`KILL_APP_REASON_PERMISSIONS_REVOKED`) and
+ * terminates the runner. Branch 2 toggles `appops set <pkg> POST_NOTIFICATION ignore` in-process
+ * and restores `allow` in `finally` / `@After`.
  */
 @RunWith(AndroidJUnit4::class)
 class PromptNotificationStatesDeviceTest {
@@ -52,29 +50,30 @@ class PromptNotificationStatesDeviceTest {
     private val manager: NotificationManager = context.getSystemService(NotificationManager::class.java)
     private val promptSystem = PromptNotifications(context)
     private val createdPrefNames = mutableSetOf<String>()
-    private var initialPostNotificationsGranted: Boolean = false
-
-    @Before
-    fun captureInitialPermissionState() {
-        initialPostNotificationsGranted = isPostNotificationsGranted()
-    }
 
     @After
     fun tearDown() {
         promptSystem.clearOrphans()
-        awaitCondition { activePromptNotifications().isEmpty() }
+        awaitCondition { activePromptNotifications().isEmpty() }.let { Unit }
+        setPostNotificationAppOp("allow")
         createdPrefNames.forEach { context.deleteSharedPreferences(it) }
         createdPrefNames.clear()
-        restorePostNotificationsIfNeeded()
     }
-
-    private fun isPostNotificationsGranted(): Boolean =
-        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
     private fun runShell(command: String) {
         ParcelFileDescriptor
             .AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
             .use { it.readBytes() }
+    }
+
+    private fun setPostNotificationAppOp(mode: String) {
+        val currentInstrumentation = InstrumentationRegistry.getInstrumentation()
+        ParcelFileDescriptor
+            .AutoCloseInputStream(
+                currentInstrumentation.uiAutomation.executeShellCommand(
+                    "appops set ${context.packageName} POST_NOTIFICATION $mode",
+                ),
+            ).use { it.readBytes() }
     }
 
     private fun awaitCondition(
@@ -89,31 +88,15 @@ class PromptNotificationStatesDeviceTest {
         return predicate()
     }
 
-    private fun grantPostNotifications() {
+    private fun ensureNotificationsEnabled() {
         runShell("pm grant ${context.packageName} ${Manifest.permission.POST_NOTIFICATIONS}")
+        setPostNotificationAppOp("allow")
         assertTrue(
             "POST_NOTIFICATIONS must become available on API 34 test device",
-            awaitCondition { notificationAvailable(context, PROMPT_NOTICE_CHANNEL) },
+            awaitCondition {
+                manager.areNotificationsEnabled() && notificationAvailable(context, PROMPT_NOTICE_CHANNEL)
+            },
         )
-    }
-
-    private fun revokePostNotifications() {
-        runShell("pm revoke ${context.packageName} ${Manifest.permission.POST_NOTIFICATIONS}")
-        assertTrue(
-            "POST_NOTIFICATIONS revocation must disable prompt notification channel",
-            awaitCondition { !notificationAvailable(context, PROMPT_NOTICE_CHANNEL) },
-        )
-    }
-
-    private fun restorePostNotificationsIfNeeded() {
-        if (isPostNotificationsGranted() == initialPostNotificationsGranted) return
-        if (initialPostNotificationsGranted) {
-            runShell("pm grant ${context.packageName} ${Manifest.permission.POST_NOTIFICATIONS}")
-            awaitCondition { isPostNotificationsGranted() }
-        } else {
-            runShell("pm revoke ${context.packageName} ${Manifest.permission.POST_NOTIFICATIONS}")
-            awaitCondition { !isPostNotificationsGranted() }
-        }
     }
 
     private fun activePromptNotifications(): List<StatusBarNotification> =
@@ -192,7 +175,7 @@ class PromptNotificationStatesDeviceTest {
 
     @Test
     fun grantedOptedInBackgroundPostsSecretSingleUseNotificationAndClearsCleanly() {
-        grantPostNotifications()
+        ensureNotificationsEnabled()
         val account = syntheticAccount()
         val profile = "lab"
         val sessionId = "sess-secret-1"
@@ -249,6 +232,7 @@ class PromptNotificationStatesDeviceTest {
                 val notification = requireNotNull(posted).notification
                 assertEquals(PROMPT_NOTICE_CHANNEL, notification.channelId)
                 assertEquals(Notification.VISIBILITY_SECRET, notification.visibility)
+                assertNotNull(notification.contentIntent)
                 assertTrue(notification.actions.isNullOrEmpty())
 
                 val title =
@@ -266,19 +250,19 @@ class PromptNotificationStatesDeviceTest {
                 assertFalse("Profile leaked into notification: $rendered", rendered.contains(profile))
                 assertFalse("Session ID leaked into notification: $rendered", rendered.contains(sessionId))
                 assertFalse("Request ID leaked into notification: $rendered", rendered.contains("approve-1"))
+                assertFalse("Handle token leaked into notification: $rendered", rendered.contains(token))
 
                 val intent = promptSystem.intent(token)
                 assertNull(intent.extras)
                 assertEquals(token, promptSystem.consume(intent))
                 assertNull(promptSystem.consume(intent))
 
-                promptSystem.cancel(token)
-                assertTrue(
-                    "Expected cancel(token) to remove posted notification",
-                    awaitCondition { activePromptNotifications().none { it.tag == token } },
-                )
                 assertEquals(notice, queue.take(token, notices))
                 assertTrue(token in cancelledTokens)
+                assertTrue(
+                    "Expected queue.take(token) to remove posted notification",
+                    awaitCondition { activePromptNotifications().none { it.tag == token } },
+                )
                 assertNull(queue.take(token, notices))
 
                 val orphanToken = UUID.randomUUID().toString()
@@ -297,8 +281,8 @@ class PromptNotificationStatesDeviceTest {
     }
 
     @Test
-    fun systemClosedPermissionRevokedFallsBackAndPreservesInAppApproval() {
-        grantPostNotifications()
+    fun systemClosedNotificationsDisabledFallsBackAndPreservesInAppApproval() {
+        ensureNotificationsEnabled()
         val account = syntheticAccount()
         val profile = "lab"
         val sessionId = "sess-fallback-1"
@@ -309,8 +293,13 @@ class PromptNotificationStatesDeviceTest {
                 assertTrue(context.setPromptNoticesEnabled(account, true))
                 assertTrue(context.promptNoticesEnabled(account))
 
-                // On API 34, revoking POST_NOTIFICATIONS mid-process may trigger killUid and end the runner.
-                revokePostNotifications()
+                setPostNotificationAppOp("ignore")
+                assertTrue(
+                    "Disabling POST_NOTIFICATION app op must close prompt notification channel",
+                    awaitCondition {
+                        !manager.areNotificationsEnabled() && !notificationAvailable(context, PROMPT_NOTICE_CHANNEL)
+                    },
+                )
 
                 assertFalse(promptSystem.publish(UUID.randomUUID().toString()))
                 assertTrue(activePromptNotifications().isEmpty())
@@ -336,6 +325,8 @@ class PromptNotificationStatesDeviceTest {
                     )
                 assertEquals(setOf("approval:approve-1"), surviving.map { it.target.section }.toSet())
             } finally {
+                setPostNotificationAppOp("allow")
+                awaitCondition { notificationAvailable(context, PROMPT_NOTICE_CHANNEL) }.let { Unit }
                 promptSystem.clearOrphans()
             }
         }
@@ -343,7 +334,7 @@ class PromptNotificationStatesDeviceTest {
 
     @Test
     fun userDeclinedOptOutPreventsReEnableAndClearsOrphans() {
-        grantPostNotifications()
+        ensureNotificationsEnabled()
         val account = syntheticAccount()
         val introPrefsName = "prompt_states_intro_test_${UUID.randomUUID()}"
         createdPrefNames += introPrefsName
