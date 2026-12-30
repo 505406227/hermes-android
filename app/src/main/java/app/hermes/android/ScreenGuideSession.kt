@@ -531,12 +531,15 @@ internal class ScreenGuideSession(
             if (front.pkg != target.pkg || front.id + 1L != window) return stale()
             return accepted()
         }
+        if (paused) return pausedError()
+        if (!live()) return restricted()
+        val token = service.touchYield.beginAction(ScreenActionKind.AppLaunch, target.pkg)
         return try {
-            if (paused) return pausedError()
-            if (!live()) return restricted()
             target.launch(service)
+            service.touchYield.finishAction(token)
             accepted()
         } catch (_: RuntimeException) {
+            service.touchYield.cancelAction(token)
             unavailable()
         }
     }

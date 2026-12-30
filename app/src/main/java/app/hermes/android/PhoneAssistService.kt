@@ -11,6 +11,7 @@ import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
@@ -453,6 +454,13 @@ class PhoneAssistService : AccessibilityService() {
     }
     private var resumeClickGraceUntilMs = 0L
     private var lastResumeAtMs = 0L
+
+    @Volatile
+    private var lastWindowStateChangedAtMs = 0L
+
+    @Volatile
+    private var lastWindowChangedPkg: String? = null
+
     private var overlay: PhoneAssistOverlay? = null
     private val handler = Handler(Looper.getMainLooper())
     private val nextPage = Runnable { task?.let { collectPage(it) } }
@@ -678,6 +686,8 @@ class PhoneAssistService : AccessibilityService() {
         } else {
             requireNotNull(client)
             lastResumeAtMs = SystemClock.uptimeMillis()
+            lastWindowStateChangedAtMs = 0L
+            lastWindowChangedPkg = null
             current.revocation =
                 client.source.access.onRevoked {
                     handler.post { closeTask(client, userInitiated = false) }
@@ -770,6 +780,8 @@ class PhoneAssistService : AccessibilityService() {
         task = null
         resumeClickGraceUntilMs = 0L
         lastResumeAtMs = 0L
+        lastWindowStateChangedAtMs = 0L
+        lastWindowChangedPkg = null
         guidePauseEpoch = 0L
         touchYield.onSessionStopped()
         touchYieldSentinel.setMonitoringEnabled(false)
@@ -920,6 +932,8 @@ class PhoneAssistService : AccessibilityService() {
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             type == AccessibilityEvent.TYPE_WINDOWS_CHANGED
         ) {
+            lastWindowStateChangedAtMs = SystemClock.uptimeMillis()
+            lastWindowChangedPkg = event.packageName?.toString()
             if (current.client == null) {
                 scheduleRefresh(0L)
             } else {
@@ -933,12 +947,13 @@ class PhoneAssistService : AccessibilityService() {
         if (current.client == null || guidePaused || !touchYield.isMonitorEnabled) return
         val kind = semanticInteractionKindForEvent(type) ?: return
         val eventPkg = event.packageName?.toString()
+        val now = SystemClock.uptimeMillis()
         if (shouldIgnoreSelfAppSemanticEvent(
                 kind = kind,
                 eventPkg = eventPkg,
                 selfPkg = packageName,
                 sentinelAttached = touchYieldSentinel.isAttached,
-                nowUptimeMs = SystemClock.uptimeMillis(),
+                nowUptimeMs = now,
                 resumeClickGraceUntilMs = resumeClickGraceUntilMs,
                 lastResumeAtMs = lastResumeAtMs,
                 lastSelfAppInteractionAtMs = lastSelfAppUserInteractionAtMs,
@@ -946,8 +961,37 @@ class PhoneAssistService : AccessibilityService() {
         ) {
             return
         }
-        touchYield.onSemanticInteraction(kind, eventPkg, event.extractTouchYieldBounds())
+        val bounds = event.extractTouchYieldBounds()
+        val activeCountBefore = touchYield.activeLedgerCount()
+        val lastActionBefore = touchYield.lastActionSnapshot()
+        if (touchYield.onSemanticInteraction(kind, eventPkg, bounds)) {
+            val diag =
+                TouchYieldPauseDiagnostic(
+                    reason = (touchYield.pauseReason ?: GuidePauseReason.UserInteraction).wireName,
+                    interactionKind = kind.name,
+                    eventType = type,
+                    eventPackage = eventPkg?.takeIf(String::isNotBlank),
+                    sourceClassSimpleName = event.className?.toString()?.substringAfterLast('.')?.takeIf(String::isNotBlank),
+                    hasBounds = bounds != null,
+                    sentinelAttached = touchYieldSentinel.isAttached,
+                    ledgerActiveCount = activeCountBefore,
+                    msSinceWindowChange = elapsedSinceOrNull(now, lastWindowStateChangedAtMs),
+                    windowChangePackage = lastWindowChangedPkg?.takeIf(String::isNotBlank),
+                    msSinceResume = elapsedSinceOrNull(now, lastResumeAtMs),
+                    msSinceSelfInteraction = elapsedSinceOrNull(now, lastSelfAppUserInteractionAtMs),
+                    msSinceLastAction = lastActionBefore?.let { elapsedSinceOrNull(now, it.updatedAtMs) },
+                    lastActionKind = lastActionBefore?.kind?.name,
+                    lastActionPackage = lastActionBefore?.packageName,
+                )
+            touchYield.recordPauseDiagnostic(diag)
+            Log.i("HermesTouchYield", diag.toLogJson())
+        }
     }
+
+    private fun elapsedSinceOrNull(
+        nowMs: Long,
+        timestampMs: Long,
+    ): Long? = if (timestampMs > 0L) (nowMs - timestampMs).coerceAtLeast(0L) else null
 
     override fun onInterrupt() {
         // Android interrupted accessibility feedback. Discard the observation without
