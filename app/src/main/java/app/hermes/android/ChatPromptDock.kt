@@ -69,6 +69,7 @@ internal data class ComposerPromptMorph(
     val onSelect: (String?) -> Unit,
     val onApproval: (LiveTurn, Part.Approval, String) -> Unit,
     val onClarify: (LiveTurn, Part.Clarify, Boolean) -> Unit,
+    val progressiveLongerApproval: Boolean = false,
 )
 
 /** Keep the active card outside transcript selection, scrolling and reading-position accounting. */
@@ -88,6 +89,7 @@ internal fun ChatWithPrompts(
     onJumpToBottom: (() -> Unit)?,
     promptHorizontalPadding: Dp = 0.dp,
     renderPromptsInline: Boolean = true,
+    progressiveLongerApproval: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val reducedMotion = rememberReducedMotion()
@@ -160,6 +162,7 @@ internal fun ChatWithPrompts(
                         header = header,
                         onApproval = onApproval,
                         onClarify = onClarify,
+                        progressiveLongerApproval = progressiveLongerApproval,
                     )
                 }
             }
@@ -235,6 +238,7 @@ internal fun ComposerPromptMorphBody(
                     } else {
                         null
                     },
+                progressiveLongerApproval = morph.progressiveLongerApproval,
             )
         }
     }
@@ -404,6 +408,7 @@ internal fun TargetPromptCard(
     onClarify: (LiveTurn, Part.Clarify, Boolean) -> Unit,
     embedded: Boolean = false,
     headerTrailing: (@Composable () -> Unit)? = null,
+    progressiveLongerApproval: Boolean = false,
 ) {
     val native = live.native
     val connected = native?.canAnswer(part) == true
@@ -510,6 +515,7 @@ internal fun TargetPromptCard(
                                 onSubmitWithReason = submitWithReason,
                                 onSubmitWithInclude = submitWithInclude,
                                 headerTrailing = headerTrailing,
+                                progressiveLongerApproval = progressiveLongerApproval,
                                 onSubmit = { choice ->
                                     if (sameQuestion()) {
                                         onApproval(live, part, choice)
@@ -530,6 +536,7 @@ internal fun TargetPromptCard(
                                 showSessionContext = false,
                                 onSubmitWithReason = submitWithReason,
                                 onSubmitWithInclude = submitWithInclude,
+                                progressiveLongerApproval = progressiveLongerApproval,
                                 onSubmit = { choice ->
                                     if (sameQuestion()) {
                                         onApproval(live, part, choice)

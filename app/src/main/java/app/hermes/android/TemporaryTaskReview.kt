@@ -133,6 +133,7 @@ internal fun TemporaryTaskSheet(
     onDismiss: () -> Unit,
     approvalJobSelections: ApprovalJobSelectionStore? = null,
     approvalAccountKey: String? = null,
+    progressiveLongerApproval: Boolean = false,
 ) {
     val item = selection.item
     val source = item.source
@@ -244,6 +245,7 @@ internal fun TemporaryTaskSheet(
                                     }
                                 }
                             },
+                            progressiveLongerApproval = progressiveLongerApproval,
                         )
                     }
                 }

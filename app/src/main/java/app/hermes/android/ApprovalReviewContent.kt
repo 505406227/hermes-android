@@ -186,6 +186,40 @@ internal enum class ApprovalExpansionScope {
     Always,
 }
 
+internal data class ApprovalExpansionVisibility(
+    val showMoreToggle: Boolean,
+    val showSession: Boolean,
+    val showAlways: Boolean,
+)
+
+internal fun resolveApprovalExpansionVisibility(
+    enabled: Boolean,
+    hasSession: Boolean,
+    hasAlways: Boolean,
+    progressive: Boolean,
+    expanded: Boolean,
+): ApprovalExpansionVisibility {
+    if (!enabled || (!hasSession && !hasAlways)) {
+        return ApprovalExpansionVisibility(
+            showMoreToggle = false,
+            showSession = false,
+            showAlways = false,
+        )
+    }
+    if (progressive && !expanded) {
+        return ApprovalExpansionVisibility(
+            showMoreToggle = true,
+            showSession = false,
+            showAlways = false,
+        )
+    }
+    return ApprovalExpansionVisibility(
+        showMoreToggle = false,
+        showSession = hasSession,
+        showAlways = hasAlways,
+    )
+}
+
 internal data class ApprovalReviewFact(
     val label: String,
     val value: String,
@@ -859,6 +893,60 @@ internal fun ApprovalDecisionButtons(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ApprovalSecondaryActionsRow(
+    showReasonToggle: Boolean,
+    expansionVisibility: ApprovalExpansionVisibility,
+    onShowReason: () -> Unit,
+    onShowLongerOptions: () -> Unit,
+    onExpandScope: (ApprovalExpansionScope) -> Unit,
+) {
+    if (!showReasonToggle &&
+        !expansionVisibility.showMoreToggle &&
+        !expansionVisibility.showSession &&
+        !expansionVisibility.showAlways
+    ) {
+        return
+    }
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        if (showReasonToggle) {
+            HermesButton(
+                text = "附带拒绝原因",
+                style = HermesButtonStyle.Text,
+                onClick = onShowReason,
+            )
+        }
+        if (expansionVisibility.showMoreToggle) {
+            HermesButton(
+                text = "更多授权选项",
+                style = HermesButtonStyle.Text,
+                modifier = Modifier.testTag("approval-more-options"),
+                onClick = onShowLongerOptions,
+            )
+        }
+        if (expansionVisibility.showSession) {
+            HermesButton(
+                text = "本会话允许",
+                style = HermesButtonStyle.Text,
+                onClick = { onExpandScope(ApprovalExpansionScope.Session) },
+            )
+        }
+        if (expansionVisibility.showAlways) {
+            HermesButton(
+                text = "始终允许",
+                style = HermesButtonStyle.Text,
+                destructive = true,
+                onClick = { onExpandScope(ApprovalExpansionScope.Always) },
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun ApprovalExpansionConfirmPanel(
@@ -1200,6 +1288,7 @@ internal fun ApprovalMorphContent(
     onSubmitWithInclude: ((choice: String, reason: String?, include: List<Int>?) -> Unit)? = null,
     showSessionContext: Boolean = false,
     headerTrailing: (@Composable () -> Unit)? = null,
+    progressiveLongerApproval: Boolean = false,
     onSubmit: (choice: String) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -1287,7 +1376,12 @@ internal fun ApprovalMorphContent(
     var showReasonInput by remember(part) { mutableStateOf(false) }
     var denialReason by remember(part) { mutableStateOf("") }
     val denialIssue = remember(denialReason) { denialReason.trim().denialReasonIssue() }
-    var confirming by remember(part, enabled, hasSession, hasAlways) { mutableStateOf<ApprovalExpansionScope?>(null) }
+    var confirming by remember(part, enabled, hasSession, hasAlways, progressiveLongerApproval) {
+        mutableStateOf<ApprovalExpansionScope?>(null)
+    }
+    var longerOptionsExpanded by remember(part, enabled, hasSession, hasAlways, progressiveLongerApproval) {
+        mutableStateOf(false)
+    }
     val sandboxBadges = remember(part) { formatApprovalSandboxBadges(part) }
 
     fun submitDecision(
@@ -1456,41 +1550,23 @@ internal fun ApprovalMorphContent(
         )
 
         val showReasonToggle = canOfferReason && !showReasonInput
-        if (showReasonToggle || (enabled && (hasSession || hasAlways))) {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                if (showReasonToggle) {
-                    HermesButton(
-                        text = "附带拒绝原因",
-                        style = HermesButtonStyle.Text,
-                        onClick = { showReasonInput = true },
-                    )
-                }
-                if (enabled && hasSession) {
-                    HermesButton(
-                        text = "本会话允许",
-                        style = HermesButtonStyle.Text,
-                        onClick = {
-                            keyboard?.hide()
-                            confirming = ApprovalExpansionScope.Session
-                        },
-                    )
-                }
-                if (enabled && hasAlways) {
-                    HermesButton(
-                        text = "始终允许",
-                        style = HermesButtonStyle.Text,
-                        destructive = true,
-                        onClick = {
-                            keyboard?.hide()
-                            confirming = ApprovalExpansionScope.Always
-                        },
-                    )
-                }
-            }
-        }
+        val expansionVisibility =
+            resolveApprovalExpansionVisibility(
+                enabled = enabled,
+                hasSession = hasSession,
+                hasAlways = hasAlways,
+                progressive = progressiveLongerApproval,
+                expanded = longerOptionsExpanded,
+            )
+        ApprovalSecondaryActionsRow(
+            showReasonToggle = showReasonToggle,
+            expansionVisibility = expansionVisibility,
+            onShowReason = { showReasonInput = true },
+            onShowLongerOptions = { longerOptionsExpanded = true },
+            onExpandScope = { scope ->
+                keyboard?.hide()
+                confirming = scope
+            },
+        )
     }
 }

@@ -10,8 +10,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -566,7 +564,7 @@ internal fun formatApprovalSandboxBadges(part: Part.Approval): List<Pair<String,
         }
     }
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ApprovalCard(
     p: Palette,
@@ -581,6 +579,7 @@ fun ApprovalCard(
     onSubmitWithReason: ((choice: String, reason: String?) -> Unit)? = null,
     onSubmitWithInclude: ((choice: String, reason: String?, include: List<Int>?) -> Unit)? = null,
     showSessionContext: Boolean = false,
+    progressiveLongerApproval: Boolean = false,
     onSubmit: (choice: String) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -675,8 +674,13 @@ fun ApprovalCard(
     var showReasonInput by remember(part) { mutableStateOf(false) }
     var denialReason by remember(part) { mutableStateOf("") }
     val denialIssue = remember(denialReason) { denialReason.trim().denialReasonIssue() }
-    // 断连、撤权、忙碌或超时后立即撤销未完成的扩大授权二次确认，绝不自动续做。
-    var confirming by remember(part, enabled, hasSession, hasAlways) { mutableStateOf<ApprovalExpansionScope?>(null) }
+    // 断连、撤权、忙碌或超时后立即撤销未完成的扩大授权二次确认与已展开的更长授权选项，绝不自动续做。
+    var confirming by remember(part, enabled, hasSession, hasAlways, progressiveLongerApproval) {
+        mutableStateOf<ApprovalExpansionScope?>(null)
+    }
+    var longerOptionsExpanded by remember(part, enabled, hasSession, hasAlways, progressiveLongerApproval) {
+        mutableStateOf(false)
+    }
     val sandboxBadges = remember(part) { formatApprovalSandboxBadges(part) }
 
     fun submitDecision(
@@ -851,42 +855,24 @@ fun ApprovalCard(
         )
 
         val showReasonToggle = canOfferReason && !showReasonInput
-        if (showReasonToggle || (enabled && (hasSession || hasAlways))) {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                if (showReasonToggle) {
-                    HermesButton(
-                        text = "附带拒绝原因",
-                        style = HermesButtonStyle.Text,
-                        onClick = { showReasonInput = true },
-                    )
-                }
-                if (enabled && hasSession) {
-                    HermesButton(
-                        text = "本会话允许",
-                        style = HermesButtonStyle.Text,
-                        onClick = {
-                            keyboard?.hide()
-                            confirming = ApprovalExpansionScope.Session
-                        },
-                    )
-                }
-                if (enabled && hasAlways) {
-                    HermesButton(
-                        text = "始终允许",
-                        style = HermesButtonStyle.Text,
-                        destructive = true,
-                        onClick = {
-                            keyboard?.hide()
-                            confirming = ApprovalExpansionScope.Always
-                        },
-                    )
-                }
-            }
-        }
+        val expansionVisibility =
+            resolveApprovalExpansionVisibility(
+                enabled = enabled,
+                hasSession = hasSession,
+                hasAlways = hasAlways,
+                progressive = progressiveLongerApproval,
+                expanded = longerOptionsExpanded,
+            )
+        ApprovalSecondaryActionsRow(
+            showReasonToggle = showReasonToggle,
+            expansionVisibility = expansionVisibility,
+            onShowReason = { showReasonInput = true },
+            onShowLongerOptions = { longerOptionsExpanded = true },
+            onExpandScope = { scope ->
+                keyboard?.hide()
+                confirming = scope
+            },
+        )
     }
 }
 
