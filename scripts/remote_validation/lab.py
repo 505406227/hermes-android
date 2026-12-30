@@ -169,8 +169,14 @@ test "$mp" = 32
 
     def call(self, script, data=b"", timeout=120):
         # The SSH command is built exclusively from fixed entry points and checked arguments.
-        cmd = [*self.ssh, "bash -ec " + quoted("set -euo pipefail\n" + script)]
-        p = subprocess.run(cmd, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+        full_script = "set -euo pipefail\n" + script
+        if data:
+            cmd = [*self.ssh, "bash -ec " + quoted(full_script)]
+            stdin_data = data
+        else:
+            cmd = [*self.ssh, "bash -es"]
+            stdin_data = full_script.encode("utf-8")
+        p = subprocess.run(cmd, input=stdin_data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
         if p.returncode:
             raise RuntimeError(f"remote operation exited {p.returncode}")
         return p.stdout.decode("utf-8", "replace").strip()
@@ -350,7 +356,7 @@ test "$anchor_state" = not-found
 avd_state=$(systemctl show {self.avd} -p LoadState --value)
 test "$avd_state" = not-found
 if getent passwd {self.name} >/dev/null; then exit 3; fi
-{self.unit("anchor", 10)} /usr/bin/sleep infinity
+</dev/null {self.unit("anchor", 10)} /usr/bin/sleep infinity
 """)
         else:
             self.call(f"""
@@ -363,7 +369,7 @@ test "$anchor_state" = not-found
 avd_state=$(systemctl show {self.avd} -p LoadState --value)
 test "$avd_state" = not-found
 if getent passwd {self.name} >/dev/null; then exit 3; fi
-{self.unit("anchor", 10)} /usr/bin/sleep infinity
+</dev/null {self.unit("anchor", 10)} /usr/bin/sleep infinity
 setup_ok=0
 cleanup_anchor() {{
   if [ "$setup_ok" != 1 ]; then
@@ -414,7 +420,7 @@ test "$marker_meta" = 65534:65534:1
 printf '%s\\n' '{self.marker_line}' | {self.priv}cmp -s - "$marker"
 listeners=$(ss -ltnH '( sport = :{port} or sport = :{int(port) + 1} or sport = :{adb} )')
 test -z "$listeners"
-{self.unit("anchor", 10)} /usr/bin/sleep infinity
+</dev/null {self.unit("anchor", 10)} /usr/bin/sleep infinity
 """)
         else:
             self.call(f"""
@@ -450,7 +456,7 @@ bad_owner=$({self.priv}find {self.private} -xdev \\( ! -uid "$old_uid" -o ! -gid
 test -z "$bad_owner"
 listeners=$(ss -ltnH '( sport = :{port} or sport = :{int(port) + 1} or sport = :{adb} )')
 test -z "$listeners"
-{self.unit("anchor", 10)} /usr/bin/sleep infinity
+</dev/null {self.unit("anchor", 10)} /usr/bin/sleep infinity
 uid=$(id -u {self.name})
 gid=$(id -g {self.name})
 case "$uid" in ''|*[!0-9]*) exit 1;; esac
@@ -476,7 +482,7 @@ test "$uid" -ge 61184 -a "$uid" -le 65519 -a "$uid" -eq "$gid"
         launch = self.ownership() + f"""
 avd_state=$(systemctl show {self.avd} -p LoadState --value)
 test "$avd_state" = not-found
-{self.unit("avd", cpu)} /usr/bin/python3 -I -B -c {quoted(code)} {args}
+</dev/null {self.unit("avd", cpu)} /usr/bin/python3 -I -B -c {quoted(code)} {args}
 """
         self.call(launch)
         return {"capacity": before, **self.worker("wait", wait_payload, timeout=360)}
