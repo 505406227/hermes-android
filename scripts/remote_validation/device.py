@@ -18,6 +18,17 @@ MARKER = ROOT / ".hermes-android-verification-v1"
 INSTANCE = ROOT / ".hermes-avd-instance"
 PACKAGE = "app.hermes.android.debug"
 TEST_PACKAGE = PACKAGE + ".test"
+PROJECT_MOUNT = "/srv/hermes-android"
+PROJECT_LAB_ROOT = "/srv/hermes-android/lab"
+
+
+def is_mountpoint_in_mountinfo(mount_path):
+    target = str(mount_path)
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        parts = line.split()
+        if len(parts) > 4 and parts[4] == target:
+            return True
+    return False
 
 
 def require(ok, problem):
@@ -33,13 +44,33 @@ def command(*args, timeout=60, check=True):
     return p.stdout.decode(errors="replace").strip()
 
 
-def configure(session, serial, adb_port):
+def configure(session, serial, adb_port, storage="cache"):
     global ADB, SERIAL, NAME, GROUP
+    require(storage in ("cache", "project"), "invalid storage mode")
     require(re.fullmatch("hav-[a-f0-9]{8}", session), "invalid lab id")
     require(os.getuid() > 0 and command("id", "-un") == session, "wrong worker identity")
-    require(ROOT == Path("/var/cache/private") / session
-            and ROOT == Path.home().resolve() and ROOT.stat().st_uid == os.getuid(),
-            "unexpected home")
+    if storage == "cache":
+        require(ROOT == Path("/var/cache/private") / session
+                and ROOT == Path.home().resolve() and ROOT.stat().st_uid == os.getuid(),
+                "unexpected home")
+        expected_marker = f"v1 {session} {serial} {adb_port}\n"
+    else:
+        mount_path = Path(PROJECT_MOUNT)
+        lab_root = Path(PROJECT_LAB_ROOT)
+        require(ROOT == lab_root / session and ROOT == Path.home().resolve(),
+                "unexpected home")
+        for checked in (mount_path, lab_root, ROOT):
+            require(not checked.is_symlink(), "symlinked project storage path")
+        require(is_mountpoint_in_mountinfo(PROJECT_MOUNT), "project storage mount missing")
+        mount_stat = mount_path.stat()
+        lab_stat = lab_root.stat()
+        root_stat = ROOT.stat()
+        require(lab_stat.st_dev == mount_stat.st_dev and root_stat.st_dev == mount_stat.st_dev,
+                "project storage crosses mount boundary")
+        require(root_stat.st_uid == os.getuid() and root_stat.st_gid == os.getgid()
+                and (root_stat.st_mode & 0o777) == 0o700,
+                "unexpected project storage ownership or mode")
+        expected_marker = f"v1 {session} {serial} {adb_port} project\n"
     links = command("ip", "-o", "link").splitlines()
     require(len(links) == 1 and ": lo:" in links[0], "not an isolated namespace")
     require(serial % 2 == 0 and 5554 <= serial <= 5682 and 5040 <= adb_port < 5554,
@@ -63,7 +94,7 @@ def configure(session, serial, adb_port):
         GRADLE_USER_HOME=str(ROOT / "gradle"),
         PATH=f"{sdk}/platform-tools:{sdk}/emulator:/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin",
     )
-    return f"v1 {session} {serial} {adb_port}\n"
+    return expected_marker
 
 
 def marker(value):
@@ -608,8 +639,11 @@ def destination(action, inputs):
 
 
 def main():
-    session, serial, port, action, options = sys.argv[1:]
-    value = configure(session, int(serial), int(port))
+    args = sys.argv[1:]
+    require(len(args) in (5, 6), "unexpected arguments")
+    session, serial, port, action, options = args[:5]
+    storage = args[5] if len(args) == 6 else "cache"
+    value = configure(session, int(serial), int(port), storage)
     if action == "init":
         prepare(value)
     marker(value)
