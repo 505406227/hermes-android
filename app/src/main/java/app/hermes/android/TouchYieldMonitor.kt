@@ -59,8 +59,9 @@ internal data class TouchYieldState(
     val active: Boolean = false,
     val paused: Boolean = false,
     val pauseReason: GuidePauseReason? = null,
+    val standby: Boolean = false,
 ) {
-    val monitorEnabled: Boolean get() = active && !paused
+    val monitorEnabled: Boolean get() = active && !paused && !standby
 }
 
 internal fun GuideVisualBox.toTouchYieldBounds(): TouchYieldBounds? = if (valid) TouchYieldBounds(left, top, right, bottom) else null
@@ -74,9 +75,14 @@ internal fun PhoneStep.toScreenActionKind(): ScreenActionKind =
         PhoneStep.Insert -> ScreenActionKind.TextInput
     }
 
-internal fun pausedByUserFailure(reason: GuidePauseReason?): JSONObject =
-    computerFailure("paused_by_user", "Screen control is paused. Resume explicitly to continue.")
-        .apply { if (reason != null) put("reason", reason.wireName) }
+internal fun pausedByUserFailure(reason: GuidePauseReason?): JSONObject {
+    val detailCode = if (reason != null) "paused_by_user (${reason.wireName})" else "paused_by_user"
+    return computerFailure(
+        code = "paused_by_user",
+        message = "Screen control is paused. Resume explicitly to continue.",
+        detailCode = detailCode,
+    ).apply { if (reason != null) put("reason", reason.wireName) }
+}
 
 internal data class GestureOutsidePlan(
     val expectedDownCount: Int,
@@ -359,7 +365,7 @@ internal class ScreenActionLedger(
  * Pure-JVM touch-yield state machine.
  *
  * Guarantees:
- * - Monitoring is enabled strictly while [TouchYieldState.active] && ![TouchYieldState.paused].
+ * - Monitoring is enabled strictly while [TouchYieldState.active] && ![TouchYieldState.paused] && ![TouchYieldState.standby].
  * - Pause preserves the active task/session and clears pending echo entries.
  * - Resume occurs exclusively via explicit [resume]. Idle, timeout, or window changes never resume.
  */
@@ -373,30 +379,45 @@ internal class TouchYieldController(
     val state: TouchYieldState get() = current
     val isGuiding: Boolean get() = current.active
     val isPaused: Boolean get() = current.paused
+    val isStandby: Boolean get() = current.standby
     val pauseReason: GuidePauseReason? get() = current.pauseReason
     val isMonitorEnabled: Boolean get() = current.monitorEnabled
 
-    fun onSessionStarted() {
+    fun onSessionStarted(standby: Boolean = false) {
         ledger.clear()
-        update(TouchYieldState(active = true, paused = false, pauseReason = null))
+        update(TouchYieldState(active = true, paused = false, pauseReason = null, standby = standby))
     }
 
     fun onSessionStopped() {
         ledger.clear()
-        update(TouchYieldState(active = false, paused = false, pauseReason = null))
+        update(TouchYieldState(active = false, paused = false, pauseReason = null, standby = false))
+    }
+
+    fun engage(): Boolean {
+        if (!current.active || current.paused || !current.standby) return false
+        ledger.clear()
+        update(TouchYieldState(active = true, paused = false, pauseReason = null, standby = false))
+        return true
+    }
+
+    fun enterStandby(): Boolean {
+        if (!current.active || current.paused || current.standby) return false
+        ledger.clear()
+        update(TouchYieldState(active = true, paused = false, pauseReason = null, standby = true))
+        return true
     }
 
     fun pause(reason: GuidePauseReason = GuidePauseReason.Manual): Boolean {
         if (!current.active || current.paused) return false
         ledger.clear()
-        update(TouchYieldState(active = true, paused = true, pauseReason = reason))
+        update(TouchYieldState(active = true, paused = true, pauseReason = reason, standby = false))
         return true
     }
 
-    fun resume(): Boolean {
+    fun resume(standby: Boolean = false): Boolean {
         if (!current.active || !current.paused) return false
         ledger.clear()
-        update(TouchYieldState(active = true, paused = false, pauseReason = null))
+        update(TouchYieldState(active = true, paused = false, pauseReason = null, standby = standby))
         return true
     }
 

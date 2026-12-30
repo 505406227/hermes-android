@@ -538,7 +538,7 @@ class PhoneAssistService : AccessibilityService() {
             // begin() registers a fresh PhoneComputerAccess instance.
             finishSessionInternal(markAutonomousStopped = false)
         }
-        val session = ScreenGuideSession(this, spec.source, resolvedGrant)
+        val session = ScreenGuideSession(this, spec.source, resolvedGrant, autonomous = true)
         begin(
             target = null,
             reply = null,
@@ -841,7 +841,7 @@ class PhoneAssistService : AccessibilityService() {
             }
             return
         }
-        if (current.client == null || guidePaused) return
+        if (current.client == null || guidePaused || !touchYield.isMonitorEnabled) return
         val kind = semanticInteractionKindForEvent(type) ?: return
         val eventPkg = event.packageName?.toString()
         if (kind == SemanticInteractionKind.Click && shouldIgnoreResumeUiClick(eventPkg)) return

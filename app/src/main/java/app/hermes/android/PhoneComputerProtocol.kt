@@ -24,11 +24,13 @@ internal class PhoneComputerCall(
 internal fun computerFailure(
     code: String,
     message: String,
+    detailCode: String = code,
 ) = JSONObject()
     .put("isError", true)
     .put("ok", false)
     .put("code", code)
     .put("message", message)
+    .put("tree_markdown", "$detailCode: $message")
 
 private val readerActions = setOf("capture", "list_apps", "list_windows", "focus_app")
 private val allowedRunStepsKeys = setOf("action", "steps", "mode", "capture_after", "delivery_mode")

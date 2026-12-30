@@ -125,6 +125,7 @@ internal class ScreenGuideSession(
     private val service: PhoneAssistService,
     val source: GuideSource,
     val grant: GuideGrant,
+    val autonomous: Boolean = false,
 ) {
     private val gateway = source.account.api.nativeGateway
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -138,6 +139,8 @@ internal class ScreenGuideSession(
     private var homePackages: Set<String> = emptySet()
     private var access: PhoneComputerAccess? = null
     private var lease: (() -> Boolean)? = null
+    private var engagedTurn: PhoneCallScope? = null
+    private var lastTouchYieldState: TouchYieldState? = null
 
     @Volatile
     private var closed = false
@@ -166,11 +169,19 @@ internal class ScreenGuideSession(
     private fun publish() {
         if (!source.authorized()) return service.closeTask(this, userInitiated = false)
         if (access == null) {
-            val registration = PhoneComputerAccess(source.account.storage.identity, source.profile, deviceId, source.access, ::handle)
+            val registration =
+                PhoneComputerAccess(
+                    owner = source.account.storage.identity,
+                    profile = source.profile,
+                    deviceId = deviceId,
+                    access = source.access,
+                    onTurnEnded = ::onTurnEnded,
+                    handle = ::handle,
+                )
             access = registration
             registration.register()
         }
-        service.touchYield.onSessionStarted()
+        service.touchYield.onSessionStarted(standby = autonomous)
     }
 
     // New chat connections announce access on open. Only refresh already connected
@@ -206,11 +217,19 @@ internal class ScreenGuideSession(
             return false
         }
         if (access == null) {
-            val registration = PhoneComputerAccess(source.account.storage.identity, source.profile, deviceId, source.access, ::handle)
+            val registration =
+                PhoneComputerAccess(
+                    owner = source.account.storage.identity,
+                    profile = source.profile,
+                    deviceId = deviceId,
+                    access = source.access,
+                    onTurnEnded = ::onTurnEnded,
+                    handle = ::handle,
+                )
             access = registration
             registration.register()
         }
-        return service.touchYield.resume()
+        return service.touchYield.resume(standby = autonomous && engagedTurn == null)
     }
 
     private fun drainPauseWaiters() {
@@ -222,6 +241,8 @@ internal class ScreenGuideSession(
     }
 
     internal fun onTouchYieldStateChanged(state: TouchYieldState) {
+        val previous = lastTouchYieldState
+        lastTouchYieldState = state
         if (closed || !state.active) return
         if (state.paused) {
             // Keep PhoneComputerAccess registered while paused so subsequent screen calls receive
@@ -230,14 +251,39 @@ internal class ScreenGuideSession(
             notice.update(paused = true, watching = false, active = false, pauseReason = state.pauseReason)
             drainPauseWaiters()
         } else {
-            notice.update(paused = false, watching = false, active = false, pauseReason = null)
-            sync()
+            if (lease == null) {
+                notice.update(paused = false, watching = false, active = false, pauseReason = null)
+            }
+            if (previous == null || !previous.active || previous.paused) sync()
+        }
+    }
+
+    internal fun onTurnEnded(
+        sessionId: String?,
+        completedScope: PhoneCallScope?,
+    ) {
+        scope.launch {
+            if (closed || !autonomous) return@launch
+            val currentTurn = engagedTurn ?: return@launch
+            val matches =
+                when {
+                    completedScope != null -> currentTurn == completedScope
+                    sessionId != null -> currentTurn.session == sessionId && lease?.invoke() != true
+                    else -> lease?.invoke() != true
+                }
+            if (!matches) return@launch
+            engagedTurn = null
+            if (!paused) {
+                service.touchYield.enterStandby()
+            }
         }
     }
 
     fun onClosed() {
         if (closed) return
         closed = true
+        engagedTurn = null
+        lastTouchYieldState = null
         service.touchYield.onSessionStopped()
         drainPauseWaiters()
         revoke()
@@ -299,6 +345,10 @@ internal class ScreenGuideSession(
         try {
             if (paused) return pausedError()
             if (!live()) return restricted()
+            if (autonomous) {
+                engagedTurn = owner
+                service.touchYield.engage()
+            }
             val params = call.args
             acting = call.name !in setOf("list_windows", "list_apps", "get_window_state", "get_desktop_state")
             imaging =

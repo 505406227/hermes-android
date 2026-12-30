@@ -237,7 +237,7 @@ internal class NativeGatewaySocket(
         synchronized(lock) {
             if (!ownsExecution(handle, target)) return
             stoppedPhoneWork.block(accountIdentity, target)
-            bridge?.detach(target.sessionId)
+            bridge?.detach(target.sessionId, PhoneCallScope(target.sessionId, target.epoch, target.admission))
         }
     }
 
@@ -249,7 +249,7 @@ internal class NativeGatewaySocket(
                 target.admission == route.execution &&
                 stoppedPhoneWork.blocks(accountIdentity, target)
             ) {
-                bridge?.detach(target.sessionId)
+                bridge?.detach(target.sessionId, PhoneCallScope(target.sessionId, target.epoch, target.admission))
             }
         }
     }
@@ -277,7 +277,9 @@ internal class NativeGatewaySocket(
         val target = RunningTarget(profile, sid, epoch, active)
         val input = snapshot.activePhoneSubmission(target) ?: return
         executionInput = input
-        if (stoppedPhoneWork.bind(accountIdentity, target, input)) bridge?.detach(sid)
+        if (stoppedPhoneWork.bind(accountIdentity, target, input)) {
+            bridge?.detach(target.sessionId, PhoneCallScope(target.sessionId, target.epoch, target.admission))
+        }
     }
 
     /** Consult the physical socket as well as the screen. A completion may already be waiting in the UI inbox. */
@@ -2406,7 +2408,7 @@ internal class NativeGatewaySocket(
                 else -> previous
             }
         if (previous != null && updated != previous) {
-            bridge?.detach(sessionId)
+            bridge?.detach(sessionId, PhoneCallScope(sessionId, route.epoch, previous))
             withdrawInteractive { it.session == sessionId }
             reverseRequests.completeExecution(sessionId, previous)
             reverseOwners.entries.removeAll { (_, owner) -> owner.subscription?.sessionId == sessionId }

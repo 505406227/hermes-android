@@ -492,4 +492,116 @@ class TouchYieldMonitorTest {
         assertEquals(GuidePauseReason.UserTouch, controller.pauseReason)
         controller.cancelAction(moveToken2)
     }
+
+    @Test
+    fun autonomousStandbySuppressesMonitoringUntilEngageAndRestoresOnEnterStandby() {
+        val clock = FakeClock(9_000L)
+        val states = mutableListOf<TouchYieldState>()
+        val controller = TouchYieldController(ScreenActionLedger(clockMs = clock::read), states::add)
+
+        controller.onSessionStarted(standby = true)
+        assertTrue(controller.isGuiding)
+        assertFalse(controller.isPaused)
+        assertTrue(controller.isStandby)
+        assertFalse(controller.isMonitorEnabled)
+        assertFalse(controller.onOutsideTouch())
+        assertFalse(controller.onSemanticInteraction(SemanticInteractionKind.Click, "com.example.app"))
+        assertFalse(controller.onGestureCancelled())
+        assertFalse(controller.isPaused)
+        assertFalse(controller.enterStandby())
+
+        assertTrue(controller.engage())
+        assertFalse(controller.isStandby)
+        assertTrue(controller.isMonitorEnabled)
+        assertFalse(controller.engage())
+
+        assertTrue(controller.enterStandby())
+        assertTrue(controller.isStandby)
+        assertFalse(controller.isMonitorEnabled)
+        assertFalse(controller.onOutsideTouch())
+        assertFalse(controller.onSemanticInteraction(SemanticInteractionKind.Scroll, "com.example.app"))
+        assertFalse(controller.onGestureCancelled())
+        assertFalse(controller.isPaused)
+
+        assertTrue(controller.engage())
+        assertTrue(controller.onOutsideTouch())
+        assertTrue(controller.isPaused)
+        assertFalse(controller.isStandby)
+        assertFalse(controller.isMonitorEnabled)
+        assertEquals(GuidePauseReason.UserTouch, controller.pauseReason)
+        assertFalse(controller.enterStandby())
+        assertTrue(controller.isPaused)
+        assertEquals(GuidePauseReason.UserTouch, controller.pauseReason)
+
+        assertEquals(
+            listOf(
+                TouchYieldState(active = true, paused = false, pauseReason = null, standby = true),
+                TouchYieldState(active = true, paused = false, pauseReason = null, standby = false),
+                TouchYieldState(active = true, paused = false, pauseReason = null, standby = true),
+                TouchYieldState(active = true, paused = false, pauseReason = null, standby = false),
+                TouchYieldState(active = true, paused = true, pauseReason = GuidePauseReason.UserTouch, standby = false),
+            ),
+            states,
+        )
+    }
+
+    @Test
+    fun manualPauseFromStandbyAndResumeRestoreExpectedMode() {
+        val states = mutableListOf<TouchYieldState>()
+        val controller = TouchYieldController(ScreenActionLedger(clockMs = { 0L }), states::add)
+
+        controller.onSessionStarted(standby = true)
+        assertTrue(controller.pause(GuidePauseReason.Manual))
+        assertTrue(controller.isPaused)
+        assertFalse(controller.isStandby)
+        assertFalse(controller.isMonitorEnabled)
+        assertEquals(GuidePauseReason.Manual, controller.pauseReason)
+
+        assertTrue(controller.resume(standby = true))
+        assertFalse(controller.isPaused)
+        assertNull(controller.pauseReason)
+        assertTrue(controller.isStandby)
+        assertFalse(controller.isMonitorEnabled)
+
+        assertTrue(controller.pause(GuidePauseReason.Manual))
+        assertTrue(controller.resume(standby = false))
+        assertFalse(controller.isPaused)
+        assertNull(controller.pauseReason)
+        assertFalse(controller.isStandby)
+        assertTrue(controller.isMonitorEnabled)
+
+        assertEquals(
+            listOf(
+                TouchYieldState(active = true, paused = false, pauseReason = null, standby = true),
+                TouchYieldState(active = true, paused = true, pauseReason = GuidePauseReason.Manual, standby = false),
+                TouchYieldState(active = true, paused = false, pauseReason = null, standby = true),
+                TouchYieldState(active = true, paused = true, pauseReason = GuidePauseReason.Manual, standby = false),
+                TouchYieldState(active = true, paused = false, pauseReason = null, standby = false),
+            ),
+            states,
+        )
+    }
+
+    @Test
+    fun pausedByUserFailurePopulatesTreeMarkdownWithAndWithoutReason() {
+        val withReason = pausedByUserFailure(GuidePauseReason.UserTouch)
+        assertTrue(withReason.getBoolean("isError"))
+        assertFalse(withReason.getBoolean("ok"))
+        assertEquals("paused_by_user", withReason.getString("code"))
+        assertEquals("user_touch", withReason.getString("reason"))
+        assertEquals(
+            "paused_by_user (user_touch): Screen control is paused. Resume explicitly to continue.",
+            withReason.getString("tree_markdown"),
+        )
+
+        val withoutReason = pausedByUserFailure(null)
+        assertTrue(withoutReason.getBoolean("isError"))
+        assertFalse(withoutReason.getBoolean("ok"))
+        assertEquals("paused_by_user", withoutReason.getString("code"))
+        assertFalse(withoutReason.has("reason"))
+        assertEquals(
+            "paused_by_user: Screen control is paused. Resume explicitly to continue.",
+            withoutReason.getString("tree_markdown"),
+        )
+    }
 }

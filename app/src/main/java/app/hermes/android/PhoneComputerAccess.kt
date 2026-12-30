@@ -12,6 +12,7 @@ internal class PhoneComputerAccess(
     private val profile: String,
     val deviceId: String,
     private val access: PhoneProfileAccess,
+    private val onTurnEnded: (String?, PhoneCallScope?) -> Unit = { _, _ -> },
     private val handle: suspend (PhoneCallScope, PhoneComputerCall, () -> Boolean) -> JSONObject,
 ) {
     private val operations = Mutex()
@@ -23,6 +24,15 @@ internal class PhoneComputerAccess(
 
     fun close() {
         if (current === this) current = null
+    }
+
+    fun notifyTurnEnded(
+        sessionId: String?,
+        completedScope: PhoneCallScope? = null,
+    ) {
+        if (current === this && access.current) {
+            onTurnEnded(sessionId, completedScope)
+        }
     }
 
     fun execution(scope: PhoneCallScope, detail: String, valid: () -> Boolean): PhoneExecution? {
