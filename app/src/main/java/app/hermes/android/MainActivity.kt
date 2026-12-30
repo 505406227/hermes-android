@@ -13791,356 +13791,377 @@ internal fun Root(
                     )
                 }
             }
-        ParityRootOverlaysHost(
-            parity = parity,
-            localAgentRuns = localAgentProgressRuns,
-            suppressCommandPaletteOverlay = (navigation.page == HomePage.Chat && workspace == null),
-            agentActions = agentActions,
-            api = api,
-            accountKey = accountKey,
-            dashboardAccount = dashboardAccount,
-            activeAccountIdentity = dashboardAccount?.storage?.identity ?: accountKey,
-            activeProfile = parityBot,
-            activeProfileLabel = parityBotLabel,
-            authorizedBots = parityAuthBots,
-            avatars = profiles.avatars,
-            session = state.current,
-            inputHistory = inputHistoryFor(state.current),
-            addPreparedText = { target, text ->
-                navigation.appendPreparedDraft(target, state.current, text, ::canEditTarget, ::revealDestinationChat)
-            },
-            profiles = profiles,
-            templates = templates,
-            templateRouting = TemplateRouting(::templateSource, ::privateDraftRecipient, ::placePrivateDraft),
-            attachments = attachmentStore,
-            sprint = sprint,
-            wave2 = wave2,
-            localeManager = activity.localeManager,
-            themeLibrary = activity.themeLibrary,
-            themePreferences = activity.themePreferences,
-            directorySessions = state.directory.sessions(),
-            batchAccess = batchAccess,
-            commandCenterSnapshot = taskSnapshot,
-            uiAuth = state.authGeneration,
-            online = profiles.directoryVerified,
-            workgroupRooms = parityWorkgroups,
-            projects = paletteCatalog?.entries.orEmpty(),
-            workspaces = workspaces,
-            onRefreshPalette = { profile, includeProjects ->
-                if (includeProjects) paletteCatalog?.refresh()
-                refreshCapabilities(profile, includeDetails = true, manual = true, includeMemory = false)
-            },
-            onOpenManagementPage = { page, owner ->
-                val model = page == "bot"
-                workspace =
-                    HermesWorkspace.Settings(
-                        owner?.profile ?: parityBot,
-                        openBot = model,
-                        requestedOwner = owner,
-                        requestedField = if (model) BotProfileField.Model else null,
-                    )
-                navigation.managementPage.value = page
-            },
-            onSearchHistory = { query ->
-                val allowed =
-                    taskAccess.active &&
-                        !minimal &&
-                        scheduleNavigation.canLeaveWorkspace() &&
-                        scheduleNavigation.canLeavePane()
-                if (allowed) {
-                    if (navigation.page != HomePage.Search) historySearchOrigin = navigation.captureOrigin(state.current)
-                    requestedHistorySearch = HistorySearchRequest(query, sessionQuery)
-                    workspace = null
-                    navigation.page = HomePage.Search
-                    scope.launch { drawer.snapTo(DrawerValue.Closed) }
+        val latestContinueRoutineInChat by rememberUpdatedState { prof: String, sid: String, reply: String ->
+            openWorkspaceSession(id = sid, profile = prof, draft = reply, allowRoutineContinuation = true)
+        }
+        val stableContinueRoutineInChat =
+            remember {
+                { prof: String, sid: String, reply: String ->
+                    latestContinueRoutineInChat(prof, sid, reply)
                 }
-                allowed
-            },
-            onOpenPaletteRecord = ::openPaletteRecord,
-            onPaletteDraft = draft@{ actor, selectBot ->
-                if (!taskAccess.retains(actor) || !scheduleNavigation.canLeaveWorkspace() || !scheduleNavigation.canLeavePane()) {
-                    return@draft "目标已变化。请先完成当前操作。"
-                }
-                val profile = actor.profile
-                val recipient = privateDraftRecipient(profile) ?: return@draft "请先处理该 Bot 的工作组草稿或检查权限。"
-                if (selectBot) {
-                    if (!canChat(profile)) return@draft "请先连接实例并刷新 Bot 列表。"
-                    openBotDraft(profile, actor.login)
-                } else {
-                    val target =
-                        state.preparePrivateDraft(profile, recipient.binding.slot) {
-                            privateDraftRecipient(profile) == recipient
-                        } ?: return@draft "无法打开原草稿。请重新选择。"
-                    state.openComposer()
-                    if (state.current !== target) return@draft CHANGED_ROUTE_OWNER
-                    persistence.persist()
-                    revealDestinationChat()
-                }
-                if (state.current === state.composer && state.current.botProfile == profile) null else CHANGED_ROUTE_OWNER
-            },
-            onInsertQuickCommand = quick@{ location, command ->
-                val target = taskAccess.resolve(location) ?: return@quick "对话已变化。请重新选择。"
-                val caps = parity.chatCommands
-                val spec = caps?.let { typedSlashCommand(command.command, it) }
-                if (!command.insertOnly ||
-                    spec == null ||
-                    spec.id != command.slashId ||
-                    spec.issue != null ||
-                    target !== state.current ||
-                    !canEditTarget(target) ||
-                    target.input.isNotEmpty() ||
-                    target.draftAttachments.isNotEmpty() ||
-                    target.rewrite != null ||
-                    navigation.page != HomePage.Chat ||
-                    !scheduleNavigation.canLeaveWorkspace() ||
-                    !scheduleNavigation.canLeavePane()
-                ) {
-                    return@quick spec?.issueText ?: "请先处理当前草稿，再填入命令。"
-                }
-                if (!target.addPreparedDraft(spec.command, emptyList(), 0)) return@quick "未能保存草稿。请检查存储后重试。"
-                revealDestinationChat()
-                null
-            },
-            capabilitySnapshots = capabilitySnapshots,
-            libraryArtifacts = accountLibrary.visible,
-            currentModelLabel = parityCurrentModel,
-            taskAccess = taskAccess,
-            taskTools = subagentControlClient,
-            onTaskAction = action@{ action ->
-                val item = action.item
-                val source = item.source
-                val owner = source.owner ?: return@action
-                val sid = source.sessionId
-                if (!taskAccess.retains(owner, sid?.takeIf(String::isNotBlank)) ||
-                    owner.profile != source.profile ||
-                    source.location != null &&
-                    taskAccess.resolve(source.location, true) == null
-                ) {
-                    return@action
-                }
-                when (action) {
-                    is CommandCenterAction.OpenArtifacts -> reviewTask(item, showArtifacts = true)
-                    is CommandCenterAction.ContinueTask, is CommandCenterAction.ModifyTask -> {
-                        if (!scheduleNavigation.canLeaveWorkspace() || !scheduleNavigation.canLeavePane()) return@action
-                        val sessionTarget = taskAccess.resolve(source.location, true)
-                        val scheduled = source.schedule
-                        val opened =
-                            when {
-                                source.result != null -> openResultDiscussion(source.result, resultAuth, source.result, resultEpoch, null)
-                                sessionTarget != null ->
-                                    openLocalEntry(
-                                        ConversationReads.Entry(sessionTarget, localSnapshot(sessionTarget)),
-                                    )
-                                sid.isNullOrBlank() || source.location != null -> false
-                                scheduled != null && (scheduled.running || !sprint.routinesInbox.canContinue(source.profile, sid)) -> false
-                                else ->
-                                    openWorkspaceSession(
-                                        sid,
-                                        profile = source.profile,
-                                        sourceHint = if (scheduled == null) null else "cron",
-                                        allowRoutineContinuation = scheduled != null,
-                                    ) { exact, directory ->
-                                        taskAccess.retains(owner, sid) &&
-                                            exact.botProfile == source.profile &&
-                                            !isSessionDenied(exact) &&
-                                            !exact.previewUnavailable &&
-                                            directory?.allKnownKeys()?.none { sprint.isPhysicalSessionDenied(source.profile, it) } != false
-                                    }
-                            }
-                        if (opened) parity.activeRoute = null else state.hint = "未能打开原任务。请刷新后重试。"
-                    }
-                    else -> source.result?.let(::showResultDetails) ?: reviewTask(item)
-                }
-            },
-            webDraft = webDraft,
-            onUseExample = use@{ destination, text ->
-                if (!state.logged || parity.activeRoute != ParityRoute.OnboardingReplay) {
-                    return@use AppStringKey.GUIDE_SIGN_IN_CHANGED
-                }
-                val current = state.current
-                val profile = current.botProfile ?: profiles.directory?.defaultProfile
-                val grant = profile?.takeIf(profiles::canStartChat)?.let(profiles::avatarGrant)
-                val editable = canEditTarget(current) && !crossesForkBoundary(current)
-                destination.rejection(current, state.authGeneration, profile.orEmpty(), grant, editable)?.let { return@use it }
-                if (!scheduleNavigation.canLeaveWorkspace() || !scheduleNavigation.canLeavePane()) {
-                    return@use AppStringKey.GUIDE_PENDING_EDIT
-                }
-                if (!current.appendToDraft(text)) return@use AppStringKey.GUIDE_SAVE_DRAFT
-                revealDestinationChat()
-                null
-            },
-            onOpenSession = { prof, sid ->
-                val owner = taskAccess.owner(prof)
-                if (owner == null ||
-                    !taskAccess.retains(owner, sid) ||
-                    !openWorkspaceSession(id = sid, profile = prof) { target, _ ->
-                        target.botProfile == prof && taskAccess.retains(owner, sid) && !isSessionDenied(target)
-                    }
-                ) {
-                    state.hint = "无法打开原对话。请检查权限或刷新列表。"
-                }
-            },
-            onStopTurn = stopTask@{ location ->
-                val target = taskAccess.actionable(location)
-                val turn = target?.live
-                if (target == null || turn == null || !target.canRequestStop(turn)) {
-                    return@stopTask TaskReceipt.Refused("任务已变化。请重新核对。")
-                }
-                val localOnly = target.stillBeforeSubmission(turn)
-                stop(target, turn)
-                val pending = target.feedback.pendingStop()
-                when {
-                    pending?.text == STOP_SENT -> TaskReceipt.Acknowledged(STOP_SENT)
-                    pending != null -> TaskReceipt.Unconfirmed(pending.text)
-                    localOnly && target.live !== turn && target.nativePending == null -> TaskReceipt.Completed("已取消本机发送。")
-                    else -> TaskReceipt.Unconfirmed("尚未确认任务状态。请核对原会话。")
-                }
-            },
-            timelineReading = timelineReading,
-            onJumpToTimelineRow = ::revealQuestion,
-            onSearchInConversation = { query ->
-                if (query.isNotBlank() && timelineReading.current()) {
-                    transcriptRequest = TranscriptRequest(TranscriptTool.Search, initialQuery = query)
-                }
-            },
-            onExecuteBranchFromMessage = ::startFork,
-            onPaste = { target -> attachmentIntake.pasteClipboard(ctx, target) },
-            interjectionScreen = { request, dismiss ->
-                TaskInterjectionHost(
-                    request,
-                    taskAccess,
-                    state,
-                    writable = { target ->
-                        canChat(target.botProfile) &&
-                            canEditTarget(target) &&
-                            target.hasVerifiedWritableSource(
-                                state.directory,
-                                sprint.routinesSnapshots,
-                                sprint.archivedEntries.values.flatten(),
-                                state.knownForkLinks,
-                            )
-                    },
-                    dismiss = dismiss,
-                )
-            },
-            queueScreen = { dismiss ->
-                QueueWorkspace(
-                    api = api,
-                    access = taskAccess,
-                    session = state.current,
-                    sprint = sprint,
-                    prefs = prefs,
-                    contract = chatContracts[parityBot],
-                    onUnauthorized = ::handle401,
-                    dismiss = dismiss,
-                    onAction = { request ->
-                        request.dispatch(state, taskAccess, sprint, ::commitTurn) { target, item, selected, onResult ->
-                            startNative(
-                                target,
-                                item.text,
-                                item.id,
-                                fromQueue = true,
-                                attachments = item.attachments,
-                                singleEntry = selected,
-                                onAdmissionOutcome = onResult,
-                            )
-                        }
-                    },
-                )
-            },
-            onRunScheduled = scheduled@{ ticket, task ->
-                val scheduler = parity.errorRecoveryController.scheduler
-                val target = taskAccess.actionable(ticket.target)
-                val turn = target?.live
-                if (target == null ||
-                    turn == null ||
-                    !ticket.sameOperation(task) ||
-                    !scheduler.executing(task) ||
-                    !ticket.eligible(taskAccess)
-                ) {
-                    return@scheduled Result.failure(ApiException("原任务已变化。请先核对记录。"))
-                }
-                val savedPrompt = target.nativePending
-                val targetProfile = target.botProfile
-                if (savedPrompt != null &&
-                    !savedPrompt.hasSubmissionRisk &&
-                    savedPrompt.phonePrompt.isNotBlank() &&
-                    targetProfile != null &&
-                    !botPreferences
-                        .prompts(targetProfile)
-                        .matchesPromptSnapshot(
-                            savedPrompt.phonePrompt,
-                            savedPrompt.phonePromptFingerprint,
-                            savedPrompt.phonePromptFirst,
+            }
+        CompositionLocalProvider(LocalContinueRoutineInChat provides stableContinueRoutineInChat) {
+            ParityRootOverlaysHost(
+                parity = parity,
+                localAgentRuns = localAgentProgressRuns,
+                suppressCommandPaletteOverlay = (navigation.page == HomePage.Chat && workspace == null),
+                agentActions = agentActions,
+                api = api,
+                accountKey = accountKey,
+                dashboardAccount = dashboardAccount,
+                activeAccountIdentity = dashboardAccount?.storage?.identity ?: accountKey,
+                activeProfile = parityBot,
+                activeProfileLabel = parityBotLabel,
+                authorizedBots = parityAuthBots,
+                avatars = profiles.avatars,
+                session = state.current,
+                inputHistory = inputHistoryFor(state.current),
+                addPreparedText = { target, text ->
+                    navigation.appendPreparedDraft(target, state.current, text, ::canEditTarget, ::revealDestinationChat)
+                },
+                profiles = profiles,
+                templates = templates,
+                templateRouting = TemplateRouting(::templateSource, ::privateDraftRecipient, ::placePrivateDraft),
+                attachments = attachmentStore,
+                sprint = sprint,
+                wave2 = wave2,
+                localeManager = activity.localeManager,
+                themeLibrary = activity.themeLibrary,
+                themePreferences = activity.themePreferences,
+                directorySessions = state.directory.sessions(),
+                batchAccess = batchAccess,
+                commandCenterSnapshot = taskSnapshot,
+                uiAuth = state.authGeneration,
+                online = profiles.directoryVerified,
+                workgroupRooms = parityWorkgroups,
+                projects = paletteCatalog?.entries.orEmpty(),
+                workspaces = workspaces,
+                onRefreshPalette = { profile, includeProjects ->
+                    if (includeProjects) paletteCatalog?.refresh()
+                    refreshCapabilities(profile, includeDetails = true, manual = true, includeMemory = false)
+                },
+                onOpenManagementPage = { page, owner ->
+                    val model = page == "bot"
+                    workspace =
+                        HermesWorkspace.Settings(
+                            owner?.profile ?: parityBot,
+                            openBot = model,
+                            requestedOwner = owner,
+                            requestedField = if (model) BotProfileField.Model else null,
                         )
-                ) {
-                    return@scheduled Result.failure(
-                        ApiException("手机附加说明或自定义块设置已变更，已取消旧预约并保留原稿。", httpCode = 403, maybeAccepted = false),
-                    )
-                }
-                val receipt = kotlinx.coroutines.CompletableDeferred<Result<Unit>>()
-                connectNative(
-                    target,
-                    turn,
-                    retrySubmission = false,
-                    onAdmissionOutcome = { receipt.complete(it) },
-                    expectedSessionEpoch = ticket.target.sessionEpoch,
-                    retryTicket = ticket,
-                    allowRetry = { scheduler.executing(task) },
-                )
-                receipt.await()
-            },
-            onExportSession = {
-                if (state.current !== session ||
-                    !transcriptAvailable ||
-                    (currentRoom?.let { !groups.canReadRoom(it) } ?: !timelineReading.current())
-                ) {
-                    parity.commandPaletteController.reject("请先打开有记录的对话。")
-                } else {
+                    navigation.managementPage.value = page
+                },
+                onSearchHistory = { query ->
+                    val allowed =
+                        taskAccess.active &&
+                            !minimal &&
+                            scheduleNavigation.canLeaveWorkspace() &&
+                            scheduleNavigation.canLeavePane()
+                    if (allowed) {
+                        if (navigation.page != HomePage.Search) historySearchOrigin = navigation.captureOrigin(state.current)
+                        requestedHistorySearch = HistorySearchRequest(query, sessionQuery)
+                        workspace = null
+                        navigation.page = HomePage.Search
+                        scope.launch { drawer.snapTo(DrawerValue.Closed) }
+                    }
+                    allowed
+                },
+                onOpenPaletteRecord = ::openPaletteRecord,
+                onPaletteDraft = draft@{ actor, selectBot ->
+                    if (!taskAccess.retains(actor) || !scheduleNavigation.canLeaveWorkspace() || !scheduleNavigation.canLeavePane()) {
+                        return@draft "目标已变化。请先完成当前操作。"
+                    }
+                    val profile = actor.profile
+                    val recipient = privateDraftRecipient(profile) ?: return@draft "请先处理该 Bot 的工作组草稿或检查权限。"
+                    if (selectBot) {
+                        if (!canChat(profile)) return@draft "请先连接实例并刷新 Bot 列表。"
+                        openBotDraft(profile, actor.login)
+                    } else {
+                        val target =
+                            state.preparePrivateDraft(profile, recipient.binding.slot) {
+                                privateDraftRecipient(profile) == recipient
+                            } ?: return@draft "无法打开原草稿。请重新选择。"
+                        state.openComposer()
+                        if (state.current !== target) return@draft CHANGED_ROUTE_OWNER
+                        persistence.persist()
+                        revealDestinationChat()
+                    }
+                    if (state.current === state.composer && state.current.botProfile == profile) null else CHANGED_ROUTE_OWNER
+                },
+                onInsertQuickCommand = quick@{ location, command ->
+                    val target = taskAccess.resolve(location) ?: return@quick "对话已变化。请重新选择。"
+                    val caps = parity.chatCommands
+                    val spec = caps?.let { typedSlashCommand(command.command, it) }
+                    if (!command.insertOnly ||
+                        spec == null ||
+                        spec.id != command.slashId ||
+                        spec.issue != null ||
+                        target !== state.current ||
+                        !canEditTarget(target) ||
+                        target.input.isNotEmpty() ||
+                        target.draftAttachments.isNotEmpty() ||
+                        target.rewrite != null ||
+                        navigation.page != HomePage.Chat ||
+                        !scheduleNavigation.canLeaveWorkspace() ||
+                        !scheduleNavigation.canLeavePane()
+                    ) {
+                        return@quick spec?.issueText ?: "请先处理当前草稿，再填入命令。"
+                    }
+                    if (!target.addPreparedDraft(spec.command, emptyList(), 0)) return@quick "未能保存草稿。请检查存储后重试。"
                     revealDestinationChat()
-                    transcriptRequest = TranscriptRequest(TranscriptTool.Share)
-                }
-            },
-            onReconnectServer = {
-                coldStartRestore.retryHistory(state.current)
-                directoryPolling.changed(parityBot)
-            },
-            onCheckUpdates = {
-                val updater = AndroidUpdates.get(activity)
-                if (updater != null) {
-                    updatePanelOpen = true
-                } else {
-                    android.widget.Toast
-                        .makeText(activity, "当前版本无需应用内更新检查", android.widget.Toast.LENGTH_SHORT)
-                        .show()
-                }
-            },
-            onOpenScheduledTasks = { prof ->
-                val owner = (prof ?: primaryBot)?.let(taskAccess::owner)
-                if (owner == null) {
-                    state.hint = CHANGED_ROUTE_OWNER
-                } else {
-                    navigation.showDetail(HermesWorkspace.Schedule(sourceProfile = owner.profile, requestedOwner = owner))
-                }
-            },
-            onOpenLibrary = { prof ->
-                val owner = (prof ?: primaryBot)?.let(taskAccess::owner)
-                if (owner == null) {
-                    state.hint = CHANGED_ROUTE_OWNER
-                } else {
-                    navigation.showDetail(HermesWorkspace.Library(profile = owner.profile, requestedOwner = owner))
-                }
-            },
-            canChangeTab = ::canChangeTab,
-            onNavigate = ::navigateTab,
-            onSelectBot = { target -> openBotDraft(target, state.authGeneration) },
-            onContinueRoutineInChat = { prof, sid, reply ->
-                openWorkspaceSession(id = sid, profile = prof, draft = reply, allowRoutineContinuation = true)
-            },
-            onSwitchServer = { leaveWorkspace(onSwitchServer) },
-            onSignOut = { endSession(state.authGeneration, null) },
-            onUnauthorized = ::handle401,
-        )
+                    null
+                },
+                capabilitySnapshots = capabilitySnapshots,
+                libraryArtifacts = accountLibrary.visible,
+                currentModelLabel = parityCurrentModel,
+                taskAccess = taskAccess,
+                taskTools = subagentControlClient,
+                onTaskAction = action@{ action ->
+                    val item = action.item
+                    val source = item.source
+                    val owner = source.owner ?: return@action
+                    val sid = source.sessionId
+                    if (!taskAccess.retains(owner, sid?.takeIf(String::isNotBlank)) ||
+                        owner.profile != source.profile ||
+                        source.location != null &&
+                        taskAccess.resolve(source.location, true) == null
+                    ) {
+                        return@action
+                    }
+                    when (action) {
+                        is CommandCenterAction.OpenArtifacts -> reviewTask(item, showArtifacts = true)
+                        is CommandCenterAction.ContinueTask, is CommandCenterAction.ModifyTask -> {
+                            if (!scheduleNavigation.canLeaveWorkspace() || !scheduleNavigation.canLeavePane()) return@action
+                            val sessionTarget = taskAccess.resolve(source.location, true)
+                            val scheduled = source.schedule
+                            val opened =
+                                when {
+                                    source.result != null ->
+                                        openResultDiscussion(
+                                            source.result,
+                                            resultAuth,
+                                            source.result,
+                                            resultEpoch,
+                                            null,
+                                        )
+                                    sessionTarget != null ->
+                                        openLocalEntry(
+                                            ConversationReads.Entry(sessionTarget, localSnapshot(sessionTarget)),
+                                        )
+                                    sid.isNullOrBlank() || source.location != null -> false
+                                    scheduled != null &&
+                                        (scheduled.running || !sprint.routinesInbox.canContinue(source.profile, sid)) -> false
+                                    else ->
+                                        openWorkspaceSession(
+                                            sid,
+                                            profile = source.profile,
+                                            sourceHint = if (scheduled == null) null else "cron",
+                                            allowRoutineContinuation = scheduled != null,
+                                        ) { exact, directory ->
+                                            taskAccess.retains(owner, sid) &&
+                                                exact.botProfile == source.profile &&
+                                                !isSessionDenied(exact) &&
+                                                !exact.previewUnavailable &&
+                                                directory?.allKnownKeys()?.none {
+                                                    sprint.isPhysicalSessionDenied(source.profile, it)
+                                                } != false
+                                        }
+                                }
+                            if (opened) parity.activeRoute = null else state.hint = "未能打开原任务。请刷新后重试。"
+                        }
+                        else -> source.result?.let(::showResultDetails) ?: reviewTask(item)
+                    }
+                },
+                webDraft = webDraft,
+                onUseExample = use@{ destination, text ->
+                    if (!state.logged || parity.activeRoute != ParityRoute.OnboardingReplay) {
+                        return@use AppStringKey.GUIDE_SIGN_IN_CHANGED
+                    }
+                    val current = state.current
+                    val profile = current.botProfile ?: profiles.directory?.defaultProfile
+                    val grant = profile?.takeIf(profiles::canStartChat)?.let(profiles::avatarGrant)
+                    val editable = canEditTarget(current) && !crossesForkBoundary(current)
+                    destination.rejection(current, state.authGeneration, profile.orEmpty(), grant, editable)?.let { return@use it }
+                    if (!scheduleNavigation.canLeaveWorkspace() || !scheduleNavigation.canLeavePane()) {
+                        return@use AppStringKey.GUIDE_PENDING_EDIT
+                    }
+                    if (!current.appendToDraft(text)) return@use AppStringKey.GUIDE_SAVE_DRAFT
+                    revealDestinationChat()
+                    null
+                },
+                onOpenSession = { prof, sid ->
+                    val owner = taskAccess.owner(prof)
+                    if (owner == null ||
+                        !taskAccess.retains(owner, sid) ||
+                        !openWorkspaceSession(id = sid, profile = prof) { target, _ ->
+                            target.botProfile == prof && taskAccess.retains(owner, sid) && !isSessionDenied(target)
+                        }
+                    ) {
+                        state.hint = "无法打开原对话。请检查权限或刷新列表。"
+                    }
+                },
+                onStopTurn = stopTask@{ location ->
+                    val target = taskAccess.actionable(location)
+                    val turn = target?.live
+                    if (target == null || turn == null || !target.canRequestStop(turn)) {
+                        return@stopTask TaskReceipt.Refused("任务已变化。请重新核对。")
+                    }
+                    val localOnly = target.stillBeforeSubmission(turn)
+                    stop(target, turn)
+                    val pending = target.feedback.pendingStop()
+                    when {
+                        pending?.text == STOP_SENT -> TaskReceipt.Acknowledged(STOP_SENT)
+                        pending != null -> TaskReceipt.Unconfirmed(pending.text)
+                        localOnly && target.live !== turn && target.nativePending == null -> TaskReceipt.Completed("已取消本机发送。")
+                        else -> TaskReceipt.Unconfirmed("尚未确认任务状态。请核对原会话。")
+                    }
+                },
+                timelineReading = timelineReading,
+                onJumpToTimelineRow = ::revealQuestion,
+                onSearchInConversation = { query ->
+                    if (query.isNotBlank() && timelineReading.current()) {
+                        transcriptRequest = TranscriptRequest(TranscriptTool.Search, initialQuery = query)
+                    }
+                },
+                onExecuteBranchFromMessage = ::startFork,
+                onPaste = { target -> attachmentIntake.pasteClipboard(ctx, target) },
+                interjectionScreen = { request, dismiss ->
+                    TaskInterjectionHost(
+                        request,
+                        taskAccess,
+                        state,
+                        writable = { target ->
+                            canChat(target.botProfile) &&
+                                canEditTarget(target) &&
+                                target.hasVerifiedWritableSource(
+                                    state.directory,
+                                    sprint.routinesSnapshots,
+                                    sprint.archivedEntries.values.flatten(),
+                                    state.knownForkLinks,
+                                )
+                        },
+                        dismiss = dismiss,
+                    )
+                },
+                queueScreen = { dismiss ->
+                    QueueWorkspace(
+                        api = api,
+                        access = taskAccess,
+                        session = state.current,
+                        sprint = sprint,
+                        prefs = prefs,
+                        contract = chatContracts[parityBot],
+                        onUnauthorized = ::handle401,
+                        dismiss = dismiss,
+                        onAction = { request ->
+                            request.dispatch(state, taskAccess, sprint, ::commitTurn) { target, item, selected, onResult ->
+                                startNative(
+                                    target,
+                                    item.text,
+                                    item.id,
+                                    fromQueue = true,
+                                    attachments = item.attachments,
+                                    singleEntry = selected,
+                                    onAdmissionOutcome = onResult,
+                                )
+                            }
+                        },
+                    )
+                },
+                onRunScheduled = scheduled@{ ticket, task ->
+                    val scheduler = parity.errorRecoveryController.scheduler
+                    val target = taskAccess.actionable(ticket.target)
+                    val turn = target?.live
+                    if (target == null ||
+                        turn == null ||
+                        !ticket.sameOperation(task) ||
+                        !scheduler.executing(task) ||
+                        !ticket.eligible(taskAccess)
+                    ) {
+                        return@scheduled Result.failure(ApiException("原任务已变化。请先核对记录。"))
+                    }
+                    val savedPrompt = target.nativePending
+                    val targetProfile = target.botProfile
+                    if (savedPrompt != null &&
+                        !savedPrompt.hasSubmissionRisk &&
+                        savedPrompt.phonePrompt.isNotBlank() &&
+                        targetProfile != null &&
+                        !botPreferences
+                            .prompts(targetProfile)
+                            .matchesPromptSnapshot(
+                                savedPrompt.phonePrompt,
+                                savedPrompt.phonePromptFingerprint,
+                                savedPrompt.phonePromptFirst,
+                            )
+                    ) {
+                        return@scheduled Result.failure(
+                            ApiException("手机附加说明或自定义块设置已变更，已取消旧预约并保留原稿。", httpCode = 403, maybeAccepted = false),
+                        )
+                    }
+                    val receipt = kotlinx.coroutines.CompletableDeferred<Result<Unit>>()
+                    connectNative(
+                        target,
+                        turn,
+                        retrySubmission = false,
+                        onAdmissionOutcome = { receipt.complete(it) },
+                        expectedSessionEpoch = ticket.target.sessionEpoch,
+                        retryTicket = ticket,
+                        allowRetry = { scheduler.executing(task) },
+                    )
+                    receipt.await()
+                },
+                onExportSession = {
+                    if (state.current !== session ||
+                        !transcriptAvailable ||
+                        (currentRoom?.let { !groups.canReadRoom(it) } ?: !timelineReading.current())
+                    ) {
+                        parity.commandPaletteController.reject("请先打开有记录的对话。")
+                    } else {
+                        revealDestinationChat()
+                        transcriptRequest = TranscriptRequest(TranscriptTool.Share)
+                    }
+                },
+                onReconnectServer = {
+                    coldStartRestore.retryHistory(state.current)
+                    directoryPolling.changed(parityBot)
+                },
+                onCheckUpdates = {
+                    val updater = AndroidUpdates.get(activity)
+                    if (updater != null) {
+                        updatePanelOpen = true
+                    } else {
+                        android.widget.Toast
+                            .makeText(activity, "当前版本无需应用内更新检查", android.widget.Toast.LENGTH_SHORT)
+                            .show()
+                    }
+                },
+                onOpenScheduledTasks = { prof ->
+                    val owner = (prof ?: primaryBot)?.let(taskAccess::owner)
+                    if (owner == null) {
+                        state.hint = CHANGED_ROUTE_OWNER
+                    } else {
+                        navigation.showDetail(HermesWorkspace.Schedule(sourceProfile = owner.profile, requestedOwner = owner))
+                    }
+                },
+                onOpenLibrary = { prof ->
+                    val owner = (prof ?: primaryBot)?.let(taskAccess::owner)
+                    if (owner == null) {
+                        state.hint = CHANGED_ROUTE_OWNER
+                    } else {
+                        navigation.showDetail(HermesWorkspace.Library(profile = owner.profile, requestedOwner = owner))
+                    }
+                },
+                canChangeTab = ::canChangeTab,
+                onNavigate = ::navigateTab,
+                onSelectBot = { target -> openBotDraft(target, state.authGeneration) },
+                onContinueRoutineInChat = { prof, sid, reply ->
+                    stableContinueRoutineInChat(prof, sid, reply)
+                },
+                onSwitchServer = { leaveWorkspace(onSwitchServer) },
+                onSignOut = { endSession(state.authGeneration, null) },
+                onUnauthorized = ::handle401,
+            )
+        }
         activity.pendingParityAction?.let { delivery ->
             InboundReviewHost(
                 delivery = delivery,

@@ -46,6 +46,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -280,7 +281,40 @@ internal fun canSubmitInboxReply(
     hasReplyHandler: Boolean,
 ): Boolean = !item.running && !state.sending && online && hasReplyHandler && state.draft.trim().isNotEmpty()
 
-internal fun inboxReplyPlaceholder(item: RoutinesInboxItem): String = if (item.running) "定时任务仍在运行，完成后可继续回复" else "针对这份结果继续回复…"
+internal class InboxReplySubmitGuard {
+    var inFlight: Boolean = false
+        private set
+    private var nextToken: Int = 0
+    var activeToken: Int = 0
+        private set
+
+    fun tryAcquire(): Int? {
+        if (inFlight) return null
+        inFlight = true
+        val token = ++nextToken
+        activeToken = token
+        return token
+    }
+
+    fun isActive(token: Int): Boolean = inFlight && activeToken == token
+
+    fun release(token: Int) {
+        if (activeToken == token) {
+            inFlight = false
+        }
+    }
+}
+
+private class ActiveDetailHolder {
+    var active: Boolean = true
+}
+
+internal fun inboxReplyPlaceholder(item: RoutinesInboxItem): String =
+    if (item.running) {
+        "定时任务仍在运行，完成后可转到聊天续写"
+    } else {
+        "输入回复，转到聊天续写…"
+    }
 
 internal fun beginInboxReplySubmit(
     item: RoutinesInboxItem,
@@ -288,10 +322,10 @@ internal fun beginInboxReplySubmit(
     online: Boolean,
 ): RoutinesInboxReplyState =
     when {
-        item.running -> state.copy(sending = false, error = "定时任务仍在运行，完成后可继续回复")
+        item.running -> state.copy(sending = false, error = "定时任务仍在运行，完成后可转到聊天续写")
         state.sending -> state
         state.draft.trim().isEmpty() -> state
-        !online -> state.copy(sending = false, error = "当前离线，草稿已保留，联网后可重新发送")
+        !online -> state.copy(sending = false, error = "当前离线，草稿已保留，联网后可转到聊天续写")
         else -> state.copy(sending = true, error = null)
     }
 
@@ -429,19 +463,31 @@ internal fun finishInboxReplySubmit(
     result: Result<Unit>,
     item: RoutinesInboxItem? = null,
     clearReplyDraft: (String, String) -> Unit = { _, _ -> },
-): RoutinesInboxReplyState =
-    result.fold(
+    currentItem: RoutinesInboxItem? = item,
+    submittedDraft: String? = null,
+    isCurrentTarget: Boolean = true,
+): RoutinesInboxReplyState {
+    if (!isCurrentTarget) return state
+    if (item != null && currentItem != null && (item.profile != currentItem.profile || item.sessionId != currentItem.sessionId)) {
+        return state
+    }
+    return result.fold(
         onSuccess = {
-            if (item != null) clearReplyDraft(item.profile, item.sessionId)
-            RoutinesInboxReplyState(draft = "", sending = false, error = null)
+            if (submittedDraft != null && state.draft != submittedDraft) {
+                state.copy(sending = false, error = null)
+            } else {
+                if (item != null) clearReplyDraft(item.profile, item.sessionId)
+                RoutinesInboxReplyState(draft = "", sending = false, error = null)
+            }
         },
         onFailure = { failure ->
             state.copy(
                 sending = false,
-                error = failure.message?.takeIf { it.isNotBlank() } ?: "发送失败，草稿已保留，请重试",
+                error = failure.message?.takeIf { it.isNotBlank() } ?: "无法转入原会话续写，草稿已保留",
             )
         },
     )
+}
 
 internal fun formatInboxTimestamp(
     epochSec: Long,
@@ -492,6 +538,7 @@ internal fun RoutinesInboxScreen(
     emptyBodyKeys: Set<String> = emptySet(),
     onBodyEmptyChanged: (profile: String, sessionId: String, empty: Boolean) -> Unit = { _, _, _ -> },
     isSplitSecondary: Boolean = false,
+    authGeneration: Int? = null,
 ) {
     var filterName by rememberSaveable { mutableStateOf(RoutinesInboxFilter.ALL.name) }
     var selectedSessionId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -541,6 +588,7 @@ internal fun RoutinesInboxScreen(
                 selectedProfile = null
             },
             isSplitSecondary = isSplitSecondary,
+            authGeneration = authGeneration,
             modifier = modifier,
         )
         return
@@ -781,6 +829,7 @@ internal fun RoutinesInboxDetailScreen(
     onBodyEmptyChanged: (profile: String, sessionId: String, empty: Boolean) -> Unit = { _, _, _ -> },
     onBack: () -> Unit,
     isSplitSecondary: Boolean = false,
+    authGeneration: Int? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -808,11 +857,18 @@ internal fun RoutinesInboxDetailScreen(
         mutableStateOf(false)
     }
 
-    var replyState by remember(item.profile, item.sessionId) {
+    var replyState by remember(item.profile, item.sessionId, authGeneration) {
         mutableStateOf(RoutinesInboxReplyState(draft = loadReplyDraft(item.profile, item.sessionId)))
+    }
+    val submitGuard = remember(item.profile, item.sessionId, authGeneration) { InboxReplySubmitGuard() }
+    val activeHolder = remember(item.profile, item.sessionId, authGeneration) { ActiveDetailHolder() }
+    DisposableEffect(item.profile, item.sessionId, authGeneration) {
+        activeHolder.active = true
+        onDispose { activeHolder.active = false }
     }
     val latestMarkRead by rememberUpdatedState(onMarkRead)
     val latestItem by rememberUpdatedState(item)
+    val latestAuthGeneration by rememberUpdatedState(authGeneration)
     val latestSaveReplyDraft by rememberUpdatedState(saveReplyDraft)
     val latestClearReplyDraft by rememberUpdatedState(clearReplyDraft)
     val latestOnBodyDeniedChanged by rememberUpdatedState(onBodyDeniedChanged)
@@ -1234,7 +1290,9 @@ internal fun RoutinesInboxDetailScreen(
                     BasicTextField(
                         value = replyState.draft,
                         onValueChange = { nextDraft ->
-                            replyState = updateInboxReplyDraft(item, replyState, nextDraft, latestSaveReplyDraft)
+                            if (canEditInboxReply(item, replyState) && !bodyState.denied) {
+                                replyState = updateInboxReplyDraft(item, replyState, nextDraft, latestSaveReplyDraft)
+                            }
                         },
                         enabled = editable,
                         maxLines = 4,
@@ -1248,31 +1306,60 @@ internal fun RoutinesInboxDetailScreen(
                                     contentDescription = inboxReplyPlaceholder(item)
                                     stateDescription =
                                         when {
-                                            item.running -> "任务运行中，暂不可回复"
-                                            bodyState.denied -> "无权查看正文，暂不可回复"
-                                            replyState.sending -> "正在发送回复"
-                                            else -> "可输入回复"
+                                            item.running -> "任务运行中，暂不可续写"
+                                            bodyState.denied -> "无权查看正文，暂不可续写"
+                                            replyState.sending -> "正在转到聊天续写"
+                                            else -> "可输入续写内容"
                                         }
                                 },
                     )
                 }
                 FilledIconButton(
                     onClick = {
+                        if (submitGuard.inFlight || replyState.sending || bodyState.denied || onReplyAndContinue == null) {
+                            return@FilledIconButton
+                        }
                         val submittedItem = item
+                        val submittedAuth = latestAuthGeneration
                         val nextState = beginInboxReplySubmit(submittedItem, replyState, online)
                         replyState = nextState
-                        if (!nextState.sending || onReplyAndContinue == null) return@FilledIconButton
-                        val trimmed = nextState.draft.trim()
+                        if (!nextState.sending) return@FilledIconButton
+                        val token = submitGuard.tryAcquire() ?: return@FilledIconButton
+                        val submittedDraft = nextState.draft
+                        val trimmed = submittedDraft.trim()
                         scope.launch {
-                            val outcome =
-                                try {
-                                    onReplyAndContinue(submittedItem, trimmed)
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (failure: Exception) {
-                                    Result.failure(failure)
-                                }
-                            replyState = finishInboxReplySubmit(replyState, outcome, submittedItem, latestClearReplyDraft)
+                            try {
+                                val outcome =
+                                    try {
+                                        onReplyAndContinue(submittedItem, trimmed)
+                                    } catch (cancelled: CancellationException) {
+                                        if (activeHolder.active &&
+                                            submitGuard.isActive(token) &&
+                                            latestAuthGeneration == submittedAuth
+                                        ) {
+                                            replyState = replyState.copy(sending = false)
+                                        }
+                                        throw cancelled
+                                    } catch (failure: Exception) {
+                                        Result.failure(failure)
+                                    }
+                                val isCurrentTarget =
+                                    activeHolder.active &&
+                                        submitGuard.isActive(token) &&
+                                        latestAuthGeneration == submittedAuth
+                                replyState =
+                                    finishInboxReplySubmit(
+                                        state = replyState,
+                                        result = outcome,
+                                        item = submittedItem,
+                                        clearReplyDraft = latestClearReplyDraft,
+                                        currentItem = latestItem,
+                                        submittedDraft = submittedDraft,
+                                        isCurrentTarget = isCurrentTarget,
+                                    )
+                            } finally {
+                                submitGuard.release(token)
+                            }
                         }
                     },
                     enabled = submittable,
@@ -1288,14 +1375,14 @@ internal fun RoutinesInboxDetailScreen(
                             .size(48.dp)
                             .testTag("routines-inbox-reply-send")
                             .semantics {
-                                contentDescription = if (replyState.sending) "正在发送回复" else "直接回复继续对话"
+                                contentDescription = if (replyState.sending) "正在转到聊天续写" else "转到聊天续写"
                                 stateDescription =
                                     when {
-                                        item.running -> "任务运行中，暂不可发送"
-                                        bodyState.denied -> "无权发送"
-                                        replyState.sending -> "正在发送"
-                                        submittable -> "可发送"
-                                        else -> "不可发送"
+                                        item.running -> "任务运行中，暂不可续写"
+                                        bodyState.denied -> "无权续写"
+                                        replyState.sending -> "正在转到聊天"
+                                        submittable -> "可转到聊天续写"
+                                        else -> "不可续写"
                                     }
                             },
                 ) {

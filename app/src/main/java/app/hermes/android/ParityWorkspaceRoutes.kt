@@ -16,7 +16,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -440,6 +442,68 @@ internal fun ParityAnalyticsSplitPane(
     )
 }
 
+/**
+ * Bridges the boolean result of `openWorkspaceSession(...)` across `ParityRootOverlaysHost`
+ * while `ParityRootOverlays.kt` remains reserved with a `Unit`-returning `onContinueRoutineInChat`.
+ */
+internal val LocalContinueRoutineInChat =
+    staticCompositionLocalOf<((profile: String, sessionId: String, reply: String) -> Boolean)?> { null }
+
+internal const val ROUTINE_CONTINUE_FAILED_MESSAGE = "无法转入原会话续写，草稿已保留"
+
+internal suspend fun handleInboxReplyAndContinue(
+    item: RoutinesInboxItem,
+    reply: String,
+    onContinueInChat: (profile: String, sessionId: String, reply: String) -> Boolean,
+    clearReplyDraft: (profile: String, sessionId: String) -> Unit,
+    isStillCurrent: () -> Boolean = { true },
+): Result<Unit> {
+    val cleanReply = reply.trim()
+    if (cleanReply.isEmpty()) {
+        return Result.failure(IllegalArgumentException("请输入要续写的内容"))
+    }
+    if (!isStillCurrent()) {
+        return Result.failure(IllegalStateException("当前会话或账号已变化，草稿已保留"))
+    }
+    val opened =
+        try {
+            onContinueInChat(item.profile, item.sessionId, cleanReply)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            return Result.failure(failure)
+        }
+    if (!opened) {
+        return Result.failure(IllegalStateException(ROUTINE_CONTINUE_FAILED_MESSAGE))
+    }
+    if (isStillCurrent()) {
+        clearReplyDraft(item.profile, item.sessionId)
+    }
+    return Result.success(Unit)
+}
+
+internal fun dispatchRoutineContinuation(
+    profile: String,
+    sessionId: String,
+    reply: String,
+    isCurrentPage: () -> Boolean,
+    continueWithResult: ((profile: String, sessionId: String, reply: String) -> Boolean)?,
+    fallbackContinue: (profile: String, sessionId: String, reply: String) -> Unit,
+    onDismiss: () -> Unit,
+): Boolean {
+    if (!isCurrentPage()) return false
+    val opened =
+        if (continueWithResult != null) {
+            continueWithResult(profile, sessionId, reply)
+        } else {
+            // Fail closed when LocalContinueRoutineInChat is absent: never clear draft or dismiss blindly.
+            fallbackContinue(profile, sessionId, reply)
+            false
+        }
+    if (opened) onDismiss()
+    return opened
+}
+
 @Composable
 internal fun ParityRoutinesInboxSplitPane(
     sprint: SprintWorkspaceController,
@@ -449,9 +513,10 @@ internal fun ParityRoutinesInboxSplitPane(
     online: Boolean,
     isSplitSecondary: Boolean,
     onBack: () -> Unit,
-    onContinueInChat: (profile: String, sessionId: String, reply: String) -> Unit,
+    onContinueInChat: (profile: String, sessionId: String, reply: String) -> Boolean,
     onUnauthorized: (Int) -> Unit,
 ) {
+    val latestUiAuth by rememberUpdatedState(uiAuth)
     val allowedProfiles = remember(authorizedBots) { authorizedBots.map { it.first } }
     val allowedSet = remember(allowedProfiles) { allowedProfiles.toSet() }
     val profileLabels = remember(authorizedBots) { authorizedBots.toMap() }
@@ -472,9 +537,18 @@ internal fun ParityRoutinesInboxSplitPane(
         loadBodyResult = { item -> sprint.loadRoutineBodyResult(item, uiAuth, onUnauthorized) },
         onMarkRead = { item -> sprint.markRoutineRead(item, uiAuth, onUnauthorized) },
         onReplyAndContinue = { item, reply ->
-            onContinueInChat(item.profile, item.sessionId, reply)
-            sprint.saveRoutineReplyDraft(item.profile, item.sessionId, "")
-            Result.success(Unit)
+            val submittedUiAuth = uiAuth
+            handleInboxReplyAndContinue(
+                item = item,
+                reply = reply,
+                onContinueInChat = onContinueInChat,
+                clearReplyDraft = { prof, sid ->
+                    if (latestUiAuth == submittedUiAuth) {
+                        sprint.saveRoutineReplyDraft(prof, sid, "")
+                    }
+                },
+                isStillCurrent = { latestUiAuth == submittedUiAuth },
+            )
         },
         loadReplyDraft = { prof, sid -> sprint.loadRoutineReplyDraft(prof, sid) },
         saveReplyDraft = { prof, sid, text -> sprint.saveRoutineReplyDraft(prof, sid, text) },
@@ -484,6 +558,7 @@ internal fun ParityRoutinesInboxSplitPane(
         emptyBodyKeys = sprint.emptyRoutineBodies.keys.toSet(),
         onBodyEmptyChanged = { prof, sid, empty -> sprint.setRoutineBodyEmpty(prof, sid, empty) },
         isSplitSecondary = isSplitSecondary,
+        authGeneration = uiAuth,
     )
 }
 
@@ -710,7 +785,11 @@ internal fun ParityRouteHost(
                     },
                     onUnauthorized = onUnauthorized,
                 )
-            ParityRoute.RoutinesInbox ->
+            ParityRoute.RoutinesInbox -> {
+                val latestContinueRoutine by rememberUpdatedState(LocalContinueRoutineInChat.current)
+                val latestFallbackContinue by rememberUpdatedState(onContinueRoutineInChat)
+                val latestIsCurrentPage by rememberUpdatedState(isCurrentPage)
+                val latestOnDismiss by rememberUpdatedState(onDismiss)
                 ParityRoutinesInboxSplitPane(
                     sprint = sprint,
                     authorizedBots = authorizedBots,
@@ -720,11 +799,19 @@ internal fun ParityRouteHost(
                     isSplitSecondary = false,
                     onBack = onDismiss,
                     onContinueInChat = { prof, sid, reply ->
-                        onContinueRoutineInChat(prof, sid, reply)
-                        onDismiss()
+                        dispatchRoutineContinuation(
+                            profile = prof,
+                            sessionId = sid,
+                            reply = reply,
+                            isCurrentPage = { latestIsCurrentPage() },
+                            continueWithResult = latestContinueRoutine,
+                            fallbackContinue = latestFallbackContinue,
+                            onDismiss = { latestOnDismiss() },
+                        )
                     },
                     onUnauthorized = onUnauthorized,
                 )
+            }
             ParityRoute.Analytics ->
                 ParityAnalyticsSplitPane(
                     wave2 = wave2,

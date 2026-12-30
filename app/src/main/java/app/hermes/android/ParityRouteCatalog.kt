@@ -227,7 +227,7 @@ internal val PARITY_ROUTE_CATALOG: List<ParityRouteCatalogEntry> =
             route = ParityRoute.RoutinesInbox,
             group = ParityRouteGroup.WORKSPACE_AND_INBOX,
             title = "例行收件箱 (Routines Inbox)",
-            subtitle = "查阅定时任务报告、标为已读并直接回复续做",
+            subtitle = "查阅定时任务报告、标为已读并转到聊天续写",
             keywords = listOf("inbox", "routines", "cron", "收件箱"),
         ),
         ParityRouteCatalogEntry(
