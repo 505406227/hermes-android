@@ -743,4 +743,17 @@
     <string name="parity_phone_control_pause_reason_user_touch">تم اكتشاف لمسك</string>
     <string name="parity_phone_control_pause_reason_user_interaction">تم اكتشاف تفاعلك</string>
     <string name="parity_phone_control_pause_reason_gesture_cancelled">تمت مقاطعة الإيماءة</string>
+    <string name="parity_phone_control_pause">إيقاف مؤقت</string>
+    <string name="parity_guide_notice_channel_name">التحكم بالهاتف</string>
+    <string name="parity_guide_notice_ready">تم السماح بالتحكم بالهاتف</string>
+    <string name="parity_guide_notice_watching">جارٍ عرض الشاشة</string>
+    <string name="parity_guide_notice_operating">جارٍ تنفيذ الإجراءات نيابةً عنك</string>
+    <string name="parity_guide_notice_end">إنهاء</string>
+    <string name="parity_guide_notice_option_title">إيقاف مؤقت أو إنهاء من الإشعارات</string>
+    <string name="parity_guide_notice_option_enable">تشغيل</string>
+    <string name="parity_phone_assist_move_handle">اضغط مطولًا لنقل زر المساعدة</string>
+    <string name="parity_phone_assist_fill_here">املأ هنا</string>
+    <string name="parity_phone_assist_read_page">قراءة الصفحة</string>
+    <string name="parity_phone_assist_collect">قراءة متتالية</string>
+    <string name="parity_phone_assist_collect_done">تم · %1$d</string>
 </resources>
