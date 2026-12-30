@@ -203,10 +203,11 @@ class LiveStreamingFoldCrashDeviceTest {
                             choices = listOf("allow", "deny"),
                         )
             }
-            clock.advanceTimeBy(128)
+            clock.advanceTimeBy(400)
             ui.waitForIdle()
             ui.onNodeWithTag("approval-card", useUnmergedTree = true).assertExists()
-            ui.onNodeWithText("APPROVAL_PROMPT_170", substring = true, useUnmergedTree = true).assertExists()
+            ui.onNodeWithText("echo APPROVAL_PROMPT_170", useUnmergedTree = true).assertExists()
+            ui.onNodeWithText("APPROVAL_PROMPT_170", useUnmergedTree = true).assertExists()
 
             // Expand disclosure, toggle call-1 ("搜索网页", projection index 0 -> sourceIndex 1), then collapse back.
             val summary = ui.onNodeWithText("执行过程 · 170 步", substring = true)
@@ -232,7 +233,7 @@ class LiveStreamingFoldCrashDeviceTest {
 
             // Shrink projected live parts 171 -> 160 (keep call-0 matched + call-1..call-160).
             ui.runOnIdle { fixture.turn.parts = fixture.turn.parts.take(161) }
-            clock.advanceTimeBy(64)
+            clock.advanceTimeBy(400)
             ui.waitForIdle()
             ui.onNodeWithText("执行过程 · 161 步", substring = true, useUnmergedTree = true).assertExists()
 
@@ -247,10 +248,11 @@ class LiveStreamingFoldCrashDeviceTest {
                             choices = listOf("once", "deny"),
                         )
             }
-            clock.advanceTimeBy(128)
+            clock.advanceTimeBy(400)
             ui.waitForIdle()
             ui.onNodeWithTag("approval-card", useUnmergedTree = true).assertExists()
-            ui.onNodeWithText("APPROVAL_SWAP_160", substring = true, useUnmergedTree = true).assertExists()
+            ui.onNodeWithText("echo APPROVAL_SWAP_160", useUnmergedTree = true).assertExists()
+            ui.onNodeWithText("APPROVAL_SWAP_160", useUnmergedTree = true).assertExists()
             ui.onNodeWithText("执行过程 · 160 步", substring = true, useUnmergedTree = true).assertExists()
 
             // Same-length swap: replace the 160 projected parts with 160 text parts.
