@@ -147,4 +147,23 @@ class ObservedPromptTest {
             assertTrue(refreshes.isEmpty())
             assertTrue(completions.isEmpty())
         }
+
+    @Test
+    fun pendingStopWithUnknownReceiptReportsUnconfirmedStopWithoutClaimingRunningOrStopped() {
+        val stopNotice = "停止结果仍待确认，不会自动再次停止。请接管会话后再核对。"
+        session.feedback.report(SessionIssue.Stop, STOP_UNKNOWN, "stop-op-1")
+        assertTrue(session.feedback.pendingStop() != null)
+        assertNull(session.applyObservedReceipt(turn, receipt().put("status", "unknown")))
+        assertEquals(stopNotice, stream.notice)
+        assertFalse(stream.notice.contains("尚未停止"))
+        assertFalse(stream.notice.contains("仍在执行"))
+        assertFalse(stream.notice.contains("已停止"))
+        assertEquals(NativeRecoveryAction.Reconnect, stream.recoveryAction)
+        assertNull(stream.connection)
+        assertFalse(turn.finished)
+        assertTrue(session.feedback.pendingStop() != null)
+
+        assertNull(session.applyObservedReceipt(turn, receipt().put("status", "running")))
+        assertEquals("任务尚未停止。请接管会话，再核对停止请求。", stream.notice)
+    }
 }

@@ -132,11 +132,18 @@ class TouchYieldDiagnosticsSinkTest {
             }
         try {
             TouchYieldDiagnosticsSink.sink = { emitted.add(it) }
+            assertFalse(TouchYieldDiagnosticsSink.isEnabled(nonDebugContext))
             assertFalse(TouchYieldDiagnosticsSink.isEmulatorMarkerEnabled(nonDebugContext))
             TouchYieldDiagnosticsSink.emit(nonDebugContext, diag)
+            assertFalse(TouchYieldDiagnosticsSink.isEnabled(debugContext))
             assertFalse(TouchYieldDiagnosticsSink.isEmulatorMarkerEnabled(debugContext))
             TouchYieldDiagnosticsSink.emit(debugContext, diag)
             assertTrue(emitted.isEmpty())
+
+            TouchYieldDiagnosticsSink.enabled = true
+            assertTrue(TouchYieldDiagnosticsSink.isEnabled(debugContext))
+            TouchYieldDiagnosticsSink.emit(debugContext, diag)
+            assertEquals(1, emitted.size)
         } finally {
             TouchYieldDiagnosticsSink.resetForTest()
             tempDir.deleteRecursively()

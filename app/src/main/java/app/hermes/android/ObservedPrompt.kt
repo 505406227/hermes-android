@@ -55,7 +55,12 @@ internal fun SessionState.applyObservedReceipt(
         return stream.completeFromReceipt(turn, session, receipt)
     }
     stream.recoveryAction = NativeRecoveryAction.Reconnect
-    stream.notice = if (feedback.pendingStop() == null) status.notice else "任务尚未停止。请接管会话，再核对停止请求。"
+    stream.notice =
+        when {
+            feedback.pendingStop() == null -> status.notice
+            status == DetachedPhase.Unknown -> "停止结果仍待确认，不会自动再次停止。请接管会话后再核对。"
+            else -> "任务尚未停止。请接管会话，再核对停止请求。"
+        }
     return null
 }
 

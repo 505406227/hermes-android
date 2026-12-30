@@ -17,13 +17,14 @@ internal object TouchYieldDiagnosticsSink {
     @Volatile
     var sink: ((String) -> Unit)? = null
 
+    fun isEnabled(ctx: Context): Boolean = BuildConfig.DEBUG && (enabled || isEmulatorMarkerEnabled(ctx))
+
     fun emit(
         ctx: Context,
         diag: TouchYieldPauseDiagnostic,
     ) {
-        if (!BuildConfig.DEBUG) return
-        val markerEnabled = !enabled && isEmulatorMarkerEnabled(ctx)
-        emitIfEnabled(markerEnabled = markerEnabled, diag = diag)
+        if (!isEnabled(ctx)) return
+        emitIfEnabled(markerEnabled = true, diag = diag)
     }
 
     internal fun emitForTest(diag: TouchYieldPauseDiagnostic) {

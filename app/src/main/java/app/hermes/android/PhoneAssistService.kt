@@ -966,12 +966,9 @@ class PhoneAssistService : AccessibilityService() {
             return
         }
         val bounds = event.extractTouchYieldBounds()
-        val targetPkgBefore = current.window?.page?.pkg ?: current.target?.pkg
-        val systemUiPkgs = current.systemUiPackages
-        val imePkg = phoneAssistImePackage(this) ?: current.imePackage
         val activeCountBefore = touchYield.activeLedgerCount()
-        val lastActionBefore = touchYield.lastActionSnapshot()
-        if (touchYield.onSemanticInteraction(kind, eventPkg, bounds)) {
+        if (touchYield.onSemanticInteraction(kind, eventPkg, bounds) && TouchYieldDiagnosticsSink.isEnabled(this)) {
+            val lastActionBefore = touchYield.lastActionSnapshot()
             val diag =
                 buildTouchYieldPauseDiagnostic(
                     reason = (touchYield.pauseReason ?: GuidePauseReason.UserInteraction).wireName,
@@ -979,9 +976,9 @@ class PhoneAssistService : AccessibilityService() {
                     eventType = type,
                     eventPkg = eventPkg,
                     selfPkg = packageName,
-                    targetPkg = targetPkgBefore,
-                    systemUiPackages = systemUiPkgs,
-                    imePackage = imePkg,
+                    targetPkg = current.window?.page?.pkg ?: current.target?.pkg,
+                    systemUiPackages = current.systemUiPackages,
+                    imePackage = phoneAssistImePackage(this) ?: current.imePackage,
                     hasBounds = bounds != null,
                     sentinelAttachedBefore = sentinelAttachedBefore,
                     ledgerActiveCount = activeCountBefore,
