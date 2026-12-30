@@ -719,10 +719,10 @@ def stop_supervisor(pid, generation):
                 and (proc / "cgroup").read_text() == f"0::/system.slice/{GROUP.name}\n",
                 "wrong emulator process")
         require(INSTANCE.is_file() and not INSTANCE.is_symlink() and INSTANCE.stat().st_nlink == 1
-                and INSTANCE.stat().st_uid == os.getuid() and INSTANCE.read_text() == f"{generation} {pid}\n"
-                and sorted(command("systemctl", "show", GROUP.name,
-                                   "-p", "InvocationID,MainPID").splitlines()) ==
-                [f"InvocationID={generation}", f"MainPID={pid}"],
+                and INSTANCE.stat().st_uid == os.getuid() and INSTANCE.read_text() == f"{generation} {pid}\n",
+                "emulator instance changed")
+        env_entries = (proc / "environ").read_bytes().split(b"\0")
+        require(f"INVOCATION_ID={generation}".encode("ascii") in env_entries,
                 "emulator instance changed")
         signal.pidfd_send_signal(fd, signal.SIGTERM)
     finally:

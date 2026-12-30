@@ -28,6 +28,7 @@ class StopTests(unittest.TestCase):
         self.proc.stat.return_value.st_uid = 61000
         self.proc.__truediv__.return_value.samefile.return_value = True
         self.proc.__truediv__.return_value.read_text.return_value = "0::" + self.unit["ControlGroup"] + "\n"
+        self.proc.__truediv__.return_value.read_bytes.return_value = f"INVOCATION_ID={self.generation}\0".encode()
         self.entry.is_file.return_value = True
         self.entry.is_symlink.return_value = False
         self.entry.stat.return_value.st_nlink = 1
@@ -39,7 +40,7 @@ class StopTests(unittest.TestCase):
         self.system.environ = {"INVOCATION_ID": self.generation}
         self.system.pidfd_open.return_value = 42
         self.signals = Mock()
-        self.properties = Mock(return_value=f"MainPID=345\nInvocationID={self.generation}")
+        self.properties = Mock(side_effect=AssertionError("no command during stop"))
         paths = MagicMock()
         paths.return_value.__truediv__.return_value = self.proc
         patcher = patch.multiple(device, create=True, INSTANCE=self.entry, GROUP=Path(self.client.avd),
@@ -102,8 +103,10 @@ class StopTests(unittest.TestCase):
                   (self.entry.stat(), "st_nlink", 2),
                   (self.entry.stat(), "st_uid", 61001),
                   (self.entry.read_text, "return_value", "old instance"),
-                  (self.properties, "return_value", "MainPID=345\nInvocationID=" + "b" * 32),
-                  (self.properties, "return_value", f"MainPID=987\nInvocationID={self.generation}"))
+                  (self.proc.__truediv__.return_value.read_bytes, "return_value",
+                   f"INVOCATION_ID={'b' * 32}\0".encode()),
+                  (self.proc.__truediv__.return_value.read_bytes, "return_value",
+                   b"PATH=/usr/bin\0"))
         for obj, key, value in checks:
             old = getattr(obj, key)
             try:
