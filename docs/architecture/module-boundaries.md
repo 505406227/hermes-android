@@ -2,7 +2,7 @@
 
 本蓝图规划在构建 53（`c7a0971b`）之后，对两处最大聚合文件做**按职责所有权（ownership-based）**的增量拆分。当前已合入 `main` 的实测行数：
 
-- `app/src/main/java/app/hermes/android/MainActivity.kt`：**14,743 行**（`2d911893` 自 16,713 行拆出 `SessionModels.kt`，`-1,970` 行；`04ffc409` 自 17,288 行拆出 `SessionPersistenceModels.kt`，`-575` 行；此前构建 `53` 后已自 17,243 行拆出 `ColdStartCollisionPolicy.kt`）
+- `app/src/main/java/app/hermes/android/MainActivity.kt`：**14,632 行**（`36fb5897` 自 14,743 行拆出 `WorkspacePersistenceCoordinator.kt`，`-111` 行；`2d911893` 自 16,713 行拆出 `SessionModels.kt`，`-1,970` 行；`04ffc409` 自 17,288 行拆出 `SessionPersistenceModels.kt`，`-575` 行；此前构建 `53` 后已自 17,243 行拆出 `ColdStartCollisionPolicy.kt`）
 - `app/src/main/java/app/hermes/android/ParityWorkspaceRoutes.kt`：**1,628 行**（`0f0cb0a7` 自 2,676 行拆出 `ParityCommandCenter.kt`、`ParityLiveVoiceRoute.kt` 并将 `readDocumentBytesBounded` 迁入 `ParityExternalActions.kt`，`-1,048` 行；`7f65602d` 自 3,547 行拆出 `CoroutineResults.kt`、`ParityLogRouting.kt`、`ParityGatewayRouting.kt` 与 `ParityGitReviewRoute.kt`，`-871` 行；`880e24bd` 自 4,599 行拆出 `ParityOpsRoutes.kt`，`-1,052` 行；此前已自 5,018 行拆出 `ParityRouteCatalog.kt` 与 `ParityExternalActions.kt`）
 
 > **明确不拆 `AppStrings.kt`（5,506 行）。** 它本质是单一枚举 `AppStringKey` 到 9 语文案表的穷举映射，拆分会割裂跨语言审校与线性 `ui_copy_audit.py` 扫描，显著提高漏译与漂移风险，却几乎不降低真实并发冲突。
@@ -23,6 +23,7 @@
 | `app/src/main/java/app/hermes/android/ParityCommandCenter.kt` | 268 | `0f0cb0a7`；`ParityWorkspaceRoutes.kt` | `CommandCenterReadStateStore`、`CommandCenterServerTarget`、`dispatchCommandCenterLoaderRpc`、`syncCommandCenterScheduledRead`、`CommandCenterActionRoute`、`resolveCommandCenterActionTarget`、`loadAndAggregateCommandCenter`（已同步 `docs/feature-audit/facts/` 引用） |
 | `app/src/main/java/app/hermes/android/ParityLiveVoiceRoute.kt` | 768 | `0f0cb0a7`；`ParityWorkspaceRoutes.kt` | `buildVoiceConfigPatch`、`PersistedLiveVoicePrefs`、`LiveVoicePrefsStore`、`collectChainedVoiceReplyFromEvents`、`executeChainedVoiceTurn`、`checkLiveVoicePreSendNetwork`、`shouldTearDownLiveVoiceOnStop`、`findActivityOrNull`、`ParityLiveVoiceRoute`（`internal`，已同步 `docs/feature-audit/facts/` 引用） |
 | `app/src/main/java/app/hermes/android/SessionModels.kt` | 1,983 | `2d911893`；`MainActivity.kt`（`16,713 → 14,743`，`-1,970`） | `SessionState`、`ChatState`、`LiveTurn`、`togglePartDetail`（`internal`）、`applyRunEnded`、`STOPPED_LABEL`、`INTERRUPTED_LABEL`（已同步 `docs/feature-audit/facts/` 8 份文件引用） |
+| `app/src/main/java/app/hermes/android/WorkspacePersistenceCoordinator.kt` | 166 | `36fb5897`；`MainActivity.kt`（`14,743 → 14,632`，`-111`） | `WorkspacePersistenceCoordinator`（`memorySavedSessions`、`persist`、`quarantineForkSession`、`loadDrafts`、`persistDraft`、`clearDraft`、`clearDraftIfText`；零 Compose/`ChatState`/`Activity` 依赖，已同步 `docs/feature-audit/facts/` 2 份文件 5 处引用） |
 
 ## 拆分原则
 
@@ -35,12 +36,11 @@
 
 阶段 1/2 目标模块已全部迁出；剩余薄宿主仅保留 `canReadTaskTemplate`、`importThemePackFromBytes`、`ArtifactOpenAction`、`resolveArtifactOpenAction`、`deriveSessionLiveMetrics`、`createClipboardClip`、`verifyMessagingChannelsWrite`、`countRoutinesInboxUnread`、`combineRoutinesInboxSnapshots`、`buildGatewayRpcCaller`、`buildBillingStepUpCaller`、`ParityKanbanSplitPane`、`ParityAnalyticsSplitPane`、`ParityRoutinesInboxSplitPane`、`ParityRouteHost`、`ParityOriginNoticeScreen` 与 `ParityAccountPlanRoute`。
 
-## `MainActivity.kt`（当前 14,743 行）剩余目标边界
+## `MainActivity.kt`（当前 14,632 行）剩余目标边界
 
 | 目标模块 | 现有位置（以符号定位） | 拥有内容 | 对外最小 API |
 | --- | --- | --- | --- |
 | `MainActivity.kt`（宿主壳） | `MainActivity`（`onCreate`、`onUserInteraction`、`enableEdgeToEdge` 与 Intent 接收入口） | `ComponentActivity` 生命周期、系统边距、Intent 接收与根组合挂载 | 仅处理系统宿主与入口装配 |
-| `WorkspacePersistenceCoordinator.kt` | `Root` 内 `memorySavedSessions`、`persist`、`quarantineForkSession`、`loadDrafts`、`persistDraft`、`clearDraft`、`clearDraftIfText` | 会话列表落盘、分叉隔离与草稿表读写 | 持有 `prefs` 与目标回调的窄协调器 |
 | `WorkspaceTurnCoordinator.kt` | `Root` 内 `lockWorkspace`、`refreshCapabilities`、`commitTurn`、`finishNative`、`connectNative`、`observeDirectorySession`、`sendGroup`、`send`、`stop`、`retryLast` | 登录锁定/切服、能力刷新、回合提交/收尾、原生流观察与发送/停止/重试 | 显式传入 `SessionState`、网关工厂与授权核查接口，按生命周期管理协程 |
 | `SessionNavigationCoordinator.kt` | `Root` 内 `newChat`、`openBotDraft`、`draftForGroup`、`selectGroup`、`switchTo`、`selectDirectorySession` | 新建会话、Bot/群组草稿切换、会话选择与权限校验 | 统一会话切换、权限校验与草稿槽隔离 API |
 | `ColdStartRestoreCoordinator.kt` | `Root` 内 `restorePending`、`restoreOnce`、`retryHistory` | 待恢复回合、冷启动单次恢复与历史重试 | 可单独单测的恢复状态机 |
@@ -51,7 +51,7 @@
 
 1. **阶段 1（纯函数与数据层，零 Compose 风险）**：**已完成** `ColdStartCollisionPolicy.kt`、`SessionPersistenceModels.kt`（`04ffc409`）、`ParityRouteCatalog.kt` 与 `ParityExternalActions.kt`（`141` 行，含 `0f0cb0a7` 迁入的 `readDocumentBytesBounded`）。
 2. **阶段 2（独立状态存储与叶子路由）**：**已完成** `ParityOpsRoutes.kt`（`880e24bd`）、`CoroutineResults.kt`、`ParityLogRouting.kt`、`ParityGatewayRouting.kt`、`ParityGitReviewRoute.kt`（`7f65602d`）、`ParityCommandCenter.kt` 与 `ParityLiveVoiceRoute.kt`（`0f0cb0a7`）。
-3. **阶段 3（会话核心模型与持久化协调）**：**已拆出** `SessionModels.kt`（`2d911893`）；**待拆** `WorkspacePersistenceCoordinator.kt`。
+3. **阶段 3（会话核心模型与持久化协调）**：**已完成** `SessionModels.kt`（`2d911893`）与 `WorkspacePersistenceCoordinator.kt`（`36fb5897`）。
 4. **阶段 4（导航、恢复与轮次协调器）**：先拆 `ColdStartRestoreCoordinator.kt` 与 `SessionNavigationCoordinator.kt`，最后拆 `WorkspaceTurnCoordinator.kt`（严守 `authGeneration` 与 `composerSlot` 竞态隔离）。
 5. **阶段 5（`Root` 组合层瘦身）**：抽离 `ConversationReviewActions.kt` 与超长内联面板槽位，使 `MainActivity.kt` 回归薄宿主入口。
 
