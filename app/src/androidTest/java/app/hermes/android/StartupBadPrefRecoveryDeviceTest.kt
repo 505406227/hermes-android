@@ -729,9 +729,12 @@ class StartupBadPrefRecoveryDeviceTest {
                 val job = coordinator.restoreOnce()
                 runBlocking { job?.join() }
                 assertFalse("restoring must not remain stuck true", state.restoring)
-                assertTrue(state.sessions.values.any { it.sessionId == "legacy-ok" })
-                assertFalse(raw.contains(KEY_SESSIONS))
-                assertFalse(raw.contains(KEY_CURRENT))
+                val migrated = state.sessions.values.single { it.sessionId == "legacy-ok" }
+                assertTrue(raw.getString(KEY_SESSIONS, null)?.contains("legacy-ok") == true)
+                assertEquals(
+                    localSessionSlot(migrated.botProfile, "legacy-ok", migrated.placeholderSid),
+                    raw.getString(KEY_CURRENT, null),
+                )
                 assertEquals("legacy-draft", raw.getString("mo_composer_draft:new", null))
             } finally {
                 state.dispose()
