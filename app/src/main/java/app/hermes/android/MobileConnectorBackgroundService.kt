@@ -1767,6 +1767,11 @@ internal fun handleLegacyShortServiceTimeout(
     }
 }
 
+internal class ConnectorBindingMetadataSaveException(
+    message: String,
+    cause: Throwable? = null,
+) : IllegalStateException(message, cause)
+
 /**
  * Process-local + cold-start resilient registry decoupling [MobileConnectorBackgroundService]
  * and [MobileConnectorWakeHandler] from `MainActivity.kt`.
@@ -1777,16 +1782,23 @@ internal object MobileConnectorBackgroundRegistry {
     private val persistedStoreRef = AtomicReference<ConnectorBindingMetadataStore?>(null)
     private val activeRuntimeSubjectFlow = MutableStateFlow<MobileGrantSubject?>(null)
     val activeRuntimeSubject: StateFlow<MobileGrantSubject?> = activeRuntimeSubjectFlow.asStateFlow()
+    private val pendingStartSubjectFlow = MutableStateFlow<MobileGrantSubject?>(null)
+    val pendingStartSubject: StateFlow<MobileGrantSubject?> = pendingStartSubjectFlow.asStateFlow()
 
     private fun publishRuntimeSubject() {
         val active = runtimeRef.get()
         val current = bindingRef.get()
-        activeRuntimeSubjectFlow.value =
+        val runningSubject =
             if (active != null && active.isRunning && current != null && active.isBoundTo(current)) {
                 current.subject
             } else {
                 null
             }
+        activeRuntimeSubjectFlow.value = runningSubject
+        val pending = pendingStartSubjectFlow.value
+        if (runningSubject != null && pending != null && pending.matches(runningSubject)) {
+            pendingStartSubjectFlow.value = null
+        }
     }
 
     @Synchronized
@@ -1803,8 +1815,14 @@ internal object MobileConnectorBackgroundRegistry {
         check(binding.current) { "原 Bot 的本机授权已停用" }
         val persistedStore = metadataStore ?: context?.let(ConnectorBindingMetadataStore::forContext)
         if (persistedStore != null) {
-            check(persistedStore.save(ConnectorPersistedBindingMeta.fromSubject(binding.subject, binding.deviceId))) {
-                "未能保存后台连接，请检查本机存储"
+            val saved =
+                try {
+                    persistedStore.save(ConnectorPersistedBindingMeta.fromSubject(binding.subject, binding.deviceId))
+                } catch (error: Exception) {
+                    throw ConnectorBindingMetadataSaveException("未能保存后台连接，请检查本机存储", error)
+                }
+            if (!saved) {
+                throw ConnectorBindingMetadataSaveException("未能保存后台连接，请检查本机存储")
             }
             persistedStoreRef.set(persistedStore)
         }
@@ -2439,6 +2457,7 @@ internal object MobileConnectorBackgroundRegistry {
     fun beginStartIntent(subject: MobileGrantSubject): Long {
         val seq = startSequence.incrementAndGet()
         latestStartTarget.set(seq to subject)
+        pendingStartSubjectFlow.value = subject
         return seq
     }
 
@@ -2451,6 +2470,10 @@ internal object MobileConnectorBackgroundRegistry {
         startSequence.incrementAndGet()
         if (subject == null || latest?.second?.matches(subject) == true) {
             latestStartTarget.set(null)
+        }
+        val pending = pendingStartSubjectFlow.value
+        if (subject == null || pending?.matches(subject) == true) {
+            pendingStartSubjectFlow.value = null
         }
     }
 
@@ -2466,6 +2489,10 @@ internal object MobileConnectorBackgroundRegistry {
         startSequence.incrementAndGet()
         if (latest != null && latest.second.matches(subject)) {
             latestStartTarget.set(null)
+        }
+        val pending = pendingStartSubjectFlow.value
+        if (pending != null && pending.matches(subject)) {
+            pendingStartSubjectFlow.value = null
         }
     }
 
@@ -2704,6 +2731,9 @@ class MobileConnectorBackgroundService : Service() {
             // startIfEligible is the primary gate blocking startForegroundService while unavailable.
             // If a late or direct startForegroundService intent still arrives here, do NOT attempt
             // an unavailable dataSync promotion; log safely, hand off to fallback, and stop.
+            if (binding != null && startSeq > 0L) {
+                MobileConnectorBackgroundRegistry.invalidateStartIntentsIfLatest(binding.subject, startSeq)
+            }
             Log.w(
                 CONNECTOR_BG_LOG_TAG,
                 "dataSync FGS unavailable; skipping foreground promotion " +
@@ -2748,6 +2778,7 @@ class MobileConnectorBackgroundService : Service() {
                 writableCalendarIds = binding.writableCalendarIds(),
             )
         if (!eligibility.canRunNow) {
+            MobileConnectorBackgroundRegistry.invalidateStartIntentsIfLatest(binding.subject, startSeq.takeIf { it > 0L })
             shutdownSelf(startedAsForeground)
             return START_NOT_STICKY
         }
@@ -2759,6 +2790,7 @@ class MobileConnectorBackgroundService : Service() {
         val (existing, existingGen, existingToken) = existingInfo
         if (existing != null && existing.isRunning && existing.isBoundTo(binding)) {
             if (!promoteForeground(eligibility, binding.subject, existingGen, existingToken)) {
+                MobileConnectorBackgroundRegistry.invalidateStartIntentsIfLatest(binding.subject, startSeq.takeIf { it > 0L })
                 shutdownSelf(
                     startedAsForeground = false,
                     expectedRuntime = existing,
@@ -2773,6 +2805,7 @@ class MobileConnectorBackgroundService : Service() {
                     if (startSeq > 0L) activeStartSequence = startSeq
                 }
             }
+            MobileConnectorBackgroundRegistry.notifyRuntimeStateChanged()
             existing.nudgePoll()
             return START_NOT_STICKY
         }
@@ -2792,6 +2825,7 @@ class MobileConnectorBackgroundService : Service() {
                 old
             }
         if (!promoteForeground(eligibility, binding.subject, generation, stopToken)) {
+            MobileConnectorBackgroundRegistry.invalidateStartIntentsIfLatest(binding.subject, recordedSeq.takeIf { it > 0L })
             if (previous != null) {
                 previous.close()
                 MobileConnectorBackgroundRegistry.detachRuntimeIf(previous)
@@ -2844,6 +2878,7 @@ class MobileConnectorBackgroundService : Service() {
         if (created.start()) {
             MobileConnectorBackgroundRegistry.attachRuntime(created)
         } else {
+            MobileConnectorBackgroundRegistry.invalidateStartIntentsIfLatest(binding.subject, recordedSeq.takeIf { it > 0L })
             shutdownSelf(
                 startedAsForeground = false,
                 expectedRuntime = created,
