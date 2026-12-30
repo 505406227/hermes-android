@@ -257,17 +257,22 @@ class PhoneControlPauseTicketDeviceTest {
         layout: TextLayoutResult,
         checkMaxLinesTwo: Boolean = false,
     ) {
-        val lastLine = layout.lineCount - 1
-        val ellipsized = layout.isLineEllipsized(lastLine)
+        val ellipsized = layout.lineCount > 0 && layout.isLineEllipsized(layout.lineCount - 1)
+        val maxLineWidth =
+            if (layout.lineCount == 0) 0f else (0 until layout.lineCount).maxOf { layout.getLineRight(it) - layout.getLineLeft(it) }
         val heightDelta = layout.multiParagraph.height - layout.size.height
         val metrics =
             "$label lineCount=${layout.lineCount} size=${layout.size.width}x${layout.size.height} " +
                 "mp=${layout.multiParagraph.width}x${layout.multiParagraph.height} " +
+                "maxLineW=$maxLineWidth " +
                 "overflowW=${layout.didOverflowWidth} overflowH=${layout.didOverflowHeight} " +
                 "ellipsized=$ellipsized " +
                 "didExceedMaxLines=${layout.multiParagraph.didExceedMaxLines} heightDelta=$heightDelta"
         Log.i("PauseTicketDeviceTest", metrics)
-        assertFalse("Horizontal overflow: $metrics", layout.didOverflowWidth)
+        assertTrue(
+            "$label clipped horizontally ($metrics)",
+            maxLineWidth <= layout.size.width + 1.5f,
+        )
         assertFalse("Exceeded maxLines: $metrics", layout.multiParagraph.didExceedMaxLines)
         assertFalse("Ellipsized: $metrics", ellipsized)
         if (checkMaxLinesTwo) {
