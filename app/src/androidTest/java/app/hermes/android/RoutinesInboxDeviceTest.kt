@@ -12,8 +12,10 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -21,6 +23,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.Density
 import app.hermes.android.designsystem.HermesTheme
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -216,7 +219,7 @@ class RoutinesInboxDeviceTest {
         ui.runOnIdle { assertEquals(0, markAttempts) }
         ui.onNodeWithTag("routines-inbox-reply-input").performTextInput("离线草稿")
         ui.onNodeWithTag("routines-inbox-reply-send").performClick()
-        ui.onNodeWithText("当前离线，草稿已保留，联网后可重新发送").assertIsDisplayed()
+        ui.onNodeWithText("当前离线，草稿已保留，联网后可转到聊天续写").assertIsDisplayed()
         ui.runOnIdle { assertTrue(replies.isEmpty()) }
 
         // Coming online triggers mark-read; failure exposes explicit "标为已读" retry button.
@@ -232,6 +235,123 @@ class RoutinesInboxDeviceTest {
         ui.runOnIdle {
             assertEquals(2, markAttempts)
             assertEquals(0, snapshot.unreadCount)
+        }
+    }
+
+    @Test
+    fun continuationFailurePreservesDraftDoubleTapRunsOnceAndItemOrAuthSwitchProtectsDraft() {
+        val itemA =
+            RoutinesInboxItem(
+                sessionId = "cron-a",
+                profile = "ops",
+                jobId = "j-a",
+                jobName = "任务A",
+                deliveredAtEpochSec = 1_700_000_500L,
+                preview = "摘要A",
+                unread = false,
+                running = false,
+            )
+        val itemB =
+            RoutinesInboxItem(
+                sessionId = "cron-b",
+                profile = "ops",
+                jobId = "j-b",
+                jobName = "任务B",
+                deliveredAtEpochSec = 1_700_000_600L,
+                preview = "摘要B",
+                unread = false,
+                running = false,
+            )
+        val drafts = mutableMapOf("ops:cron-a" to "", "ops:cron-b" to "B原稿")
+        val cleared = mutableListOf<String>()
+        val calls = mutableListOf<Pair<String, String>>()
+        var gate: CompletableDeferred<Result<Unit>>? = null
+        var authGen by mutableStateOf(1)
+        var currentItem by mutableStateOf(itemA)
+
+        ui.setContent {
+            HermesTheme {
+                RoutinesInboxDetailScreen(
+                    item = currentItem,
+                    p = LocalPalette.current,
+                    online = true,
+                    profileLabel = "Ops",
+                    avatar = null,
+                    readTracker = RoutinesInboxReadTracker(),
+                    loadBodyResult = { Result.success(RoutineInboxBodyResult.Content("正文")) },
+                    onReplyAndContinue = { item, text ->
+                        calls.add(item.sessionId to text)
+                        val pending = gate
+                        if (pending != null) pending.await() else Result.failure(IllegalStateException(ROUTINE_CONTINUE_FAILED_MESSAGE))
+                    },
+                    loadReplyDraft = { prof, sid -> drafts["$prof:$sid"].orEmpty() },
+                    saveReplyDraft = { prof, sid, text -> drafts["$prof:$sid"] = text },
+                    clearReplyDraft = { prof, sid ->
+                        cleared.add("$prof:$sid")
+                        drafts["$prof:$sid"] = ""
+                    },
+                    onBack = {},
+                    isSplitSecondary = true,
+                    authGeneration = authGen,
+                )
+            }
+        }
+
+        // Accurate continuation CTA copy is exposed to accessibility.
+        ui.onNodeWithContentDescription("转到聊天续写").assertIsDisplayed()
+
+        // Failure keeps draft in both UI state and store and surfaces the error.
+        ui.onNodeWithTag("routines-inbox-reply-input").performTextInput("保留我")
+        ui.onNodeWithTag("routines-inbox-reply-send").performClick()
+        ui.waitForIdle()
+        ui.onNodeWithText(ROUTINE_CONTINUE_FAILED_MESSAGE).assertIsDisplayed()
+        ui.onNodeWithTag("routines-inbox-reply-input").assertTextContains("保留我")
+        ui.runOnIdle {
+            assertEquals("保留我", drafts["ops:cron-a"])
+            assertTrue(cleared.isEmpty())
+            assertEquals(listOf("cron-a" to "保留我"), calls)
+        }
+
+        // Double-tap while sending launches only 1 continuation; switching item before completion keeps item B's draft intact.
+        val deferred = CompletableDeferred<Result<Unit>>()
+        ui.runOnIdle { gate = deferred }
+        ui.onNodeWithTag("routines-inbox-reply-send").performClick()
+        ui.onNodeWithTag("routines-inbox-reply-send").performClick()
+        ui.waitForIdle()
+        ui.runOnIdle {
+            assertEquals(2, calls.size)
+            currentItem = itemB
+        }
+        ui.waitForIdle()
+        ui.onNodeWithTag("routines-inbox-reply-input").assertTextContains("B原稿")
+        ui.runOnIdle { deferred.complete(Result.success(Unit)) }
+        ui.waitForIdle()
+        ui.onNodeWithTag("routines-inbox-reply-input").assertTextContains("B原稿")
+        ui.runOnIdle {
+            assertEquals("B原稿", drafts["ops:cron-b"])
+            assertTrue(cleared.isEmpty())
+        }
+
+        // Auth generation change while sending must not clear the new auth's draft.
+        val authDeferred = CompletableDeferred<Result<Unit>>()
+        ui.runOnIdle {
+            gate = authDeferred
+            drafts["ops:cron-b"] = "B原稿"
+        }
+        ui.onNodeWithTag("routines-inbox-reply-send").performClick()
+        ui.waitForIdle()
+        ui.runOnIdle {
+            drafts["ops:cron-b"] = "新账号草稿"
+            authGen = 2
+        }
+        ui.waitForIdle()
+        ui.onNodeWithTag("routines-inbox-reply-input").assertTextContains("新账号草稿")
+        ui.runOnIdle { authDeferred.complete(Result.success(Unit)) }
+        ui.waitForIdle()
+        ui.onNodeWithTag("routines-inbox-reply-input").assertTextContains("新账号草稿")
+        ui.runOnIdle {
+            assertEquals("新账号草稿", drafts["ops:cron-b"])
+            assertTrue(cleared.isEmpty())
         }
     }
 }
