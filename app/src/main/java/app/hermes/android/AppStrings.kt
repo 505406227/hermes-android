@@ -743,6 +743,7 @@ internal enum class AppStringKey(
     UPDATE_BANNER_NEW_VERSION_READY("parity_update_banner_new_version_ready", R.string.parity_update_banner_new_version_ready),
 
     // Phone-control pause & resume banner
+    PHONE_CONTROL_PAUSED_TITLE("parity_phone_control_paused_title", R.string.parity_phone_control_paused_title),
     PHONE_CONTROL_PAUSED_BANNER("parity_phone_control_paused_banner", R.string.parity_phone_control_paused_banner),
     PHONE_CONTROL_RESUME("parity_phone_control_resume", R.string.parity_phone_control_resume),
     PHONE_CONTROL_STOP("parity_phone_control_stop", R.string.parity_phone_control_stop),
@@ -1477,6 +1478,7 @@ internal object AppStrings {
             AppStringKey.UPDATE_BANNER_NEW_VERSION to "新版本 v%1\$s · 更新",
             AppStringKey.UPDATE_BANNER_NEW_VERSION_READY to "v%1\$s 已就绪 · 安装",
             // Phone-control pause & resume banner
+            AppStringKey.PHONE_CONTROL_PAUSED_TITLE to "手机操作已暂停",
             AppStringKey.PHONE_CONTROL_PAUSED_BANNER to "手机操作已暂停 · %1\$s",
             AppStringKey.PHONE_CONTROL_RESUME to "继续操作",
             AppStringKey.PHONE_CONTROL_STOP to "停止",
@@ -2213,6 +2215,7 @@ internal object AppStrings {
             AppStringKey.UPDATE_BANNER_NEW_VERSION to "New version v%1\$s · Update",
             AppStringKey.UPDATE_BANNER_NEW_VERSION_READY to "v%1\$s ready · Install",
             // Phone-control pause & resume banner
+            AppStringKey.PHONE_CONTROL_PAUSED_TITLE to "Phone control paused",
             AppStringKey.PHONE_CONTROL_PAUSED_BANNER to "Phone control paused · %1\$s",
             AppStringKey.PHONE_CONTROL_RESUME to "Resume",
             AppStringKey.PHONE_CONTROL_STOP to "Stop",
@@ -2949,6 +2952,7 @@ internal object AppStrings {
             AppStringKey.UPDATE_BANNER_NEW_VERSION to "إصدار جديد v%1\$s · تحديث",
             AppStringKey.UPDATE_BANNER_NEW_VERSION_READY to "الإصدار v%1\$s جاهز · تثبيت",
             // Phone-control pause & resume banner
+            AppStringKey.PHONE_CONTROL_PAUSED_TITLE to "تم إيقاف التحكم بالهاتف مؤقتًا",
             AppStringKey.PHONE_CONTROL_PAUSED_BANNER to "تم إيقاف التحكم بالهاتف مؤقتًا · %1\$s",
             AppStringKey.PHONE_CONTROL_RESUME to "متابعة",
             AppStringKey.PHONE_CONTROL_STOP to "إيقاف",

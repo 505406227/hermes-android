@@ -115,6 +115,17 @@ internal fun shouldShowBotMentionOverlay(
     return filterBotMentionCandidates(match.query, candidates).isNotEmpty()
 }
 
+internal fun resolvePausedBarScopeLabel(
+    guideProfile: String?,
+    guideDisplayName: String?,
+    currentChatProfile: String?,
+): String? {
+    val label = guideDisplayName?.trim()?.takeIf(String::isNotEmpty) ?: return null
+    val targetProfile = guideProfile?.trim()?.takeIf(String::isNotEmpty) ?: return null
+    val chatProfile = currentChatProfile?.trim()?.takeIf(String::isNotEmpty)
+    return label.takeIf { chatProfile != targetProfile }
+}
+
 internal fun parseSupportedSafeWorkflowCommand(
     trimmedInput: String,
     capabilities: SlashCommandCapabilities?,
@@ -910,11 +921,20 @@ internal fun ChatComposer(
             }
 
             val assistService = PhoneAssistService.active
-            if (assistService != null && assistService.guiding && assistService.guidePaused) {
+            val guideToken = assistService?.activeGuideToken
+            if (assistService != null && assistService.guiding && assistService.guidePaused && guideToken != null) {
+                val guideSource = assistService.activeGuideSource
+                val scopeLabel =
+                    resolvePausedBarScopeLabel(
+                        guideProfile = guideSource?.profile,
+                        guideDisplayName = guideSource?.displayName,
+                        currentChatProfile = session.botProfile,
+                    )
                 ComposerPhoneControlPausedBar(
                     reason = assistService.guidePauseReason ?: GuidePauseReason.Manual,
-                    onResume = { assistService.resumeGuide() },
-                    onStop = { assistService.takeIf { it.guiding }?.finishSession() },
+                    scopeLabel = scopeLabel,
+                    onResume = { assistService.resumeGuide(guideToken) },
+                    onStop = { assistService.finishSession(guideToken) },
                 )
             }
 
@@ -2225,20 +2245,26 @@ private fun VoiceFailedBanner(
     }
 }
 
-/** Compact 1-line bar shown above the composer while autonomous phone control is paused. */
+/** Two-line bar shown above the composer while autonomous phone control is paused. */
 @Composable
 private fun ComposerPhoneControlPausedBar(
     reason: GuidePauseReason,
     onResume: () -> Unit,
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
+    scopeLabel: String? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     val semantic = LocalHermesSemanticColors.current
     val shape = RoundedCornerShape(14.dp)
     val pillShape = RoundedCornerShape(10.dp)
+    val headingText =
+        if (scopeLabel != null) {
+            hermesString(AppStringKey.PHONE_CONTROL_PAUSED_BANNER, scopeLabel)
+        } else {
+            hermesString(AppStringKey.PHONE_CONTROL_PAUSED_TITLE)
+        }
     val reasonLabel = hermesString(reason.labelStringKey)
-    val bannerText = hermesString(AppStringKey.PHONE_CONTROL_PAUSED_BANNER, reasonLabel)
     val resumeLabel = hermesString(AppStringKey.PHONE_CONTROL_RESUME)
     val stopLabel = hermesString(AppStringKey.PHONE_CONTROL_STOP)
     Row(
@@ -2246,11 +2272,11 @@ private fun ComposerPhoneControlPausedBar(
             modifier
                 .fillMaxWidth()
                 .padding(bottom = 6.dp)
-                .heightIn(min = 42.dp)
+                .heightIn(min = 52.dp)
                 .clip(shape)
                 .background(scheme.surfaceContainerLow, shape)
                 .border(0.75.dp, semantic.warning.copy(alpha = 0.45f), shape)
-                .padding(start = 12.dp, end = 6.dp, top = 3.dp, bottom = 3.dp)
+                .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
                 .testTag("composer-phone-control-paused-bar"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2261,24 +2287,35 @@ private fun ComposerPhoneControlPausedBar(
             size = 16.dp,
             tint = semantic.warning,
         )
-        Text(
-            text = bannerText,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Medium,
-            color = scheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+        Column(
             modifier = Modifier.weight(1f),
-        )
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Text(
+                text = headingText,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Medium,
+                color = scheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = reasonLabel,
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         Box(
             modifier =
                 Modifier
-                    .heightIn(min = 36.dp)
+                    .heightIn(min = 40.dp)
                     .clip(pillShape)
                     .background(scheme.primaryContainer, pillShape)
                     .clickable(role = Role.Button, onClick = onResume)
                     .semantics { contentDescription = resumeLabel }
-                    .padding(horizontal = 10.dp)
+                    .padding(horizontal = 12.dp)
                     .testTag("composer-phone-control-resume"),
             contentAlignment = Alignment.Center,
         ) {
@@ -2293,11 +2330,11 @@ private fun ComposerPhoneControlPausedBar(
         Box(
             modifier =
                 Modifier
-                    .heightIn(min = 36.dp)
+                    .heightIn(min = 40.dp)
                     .clip(pillShape)
                     .clickable(role = Role.Button, onClick = onStop)
                     .semantics { contentDescription = stopLabel }
-                    .padding(horizontal = 8.dp)
+                    .padding(horizontal = 10.dp)
                     .testTag("composer-phone-control-stop"),
             contentAlignment = Alignment.Center,
         ) {

@@ -2,6 +2,7 @@ package app.hermes.android
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -30,6 +31,7 @@ class PhoneControlPausedBannerTest {
 
     private val bannerKeys =
         listOf(
+            AppStringKey.PHONE_CONTROL_PAUSED_TITLE,
             AppStringKey.PHONE_CONTROL_PAUSED_BANNER,
             AppStringKey.PHONE_CONTROL_RESUME,
             AppStringKey.PHONE_CONTROL_STOP,
@@ -38,6 +40,82 @@ class PhoneControlPausedBannerTest {
             AppStringKey.PHONE_CONTROL_PAUSE_REASON_USER_INTERACTION,
             AppStringKey.PHONE_CONTROL_PAUSE_REASON_GESTURE_CANCELLED,
         )
+
+    @Test
+    fun staleGuideTokenIsRejectedByIdentity() {
+        val taskA = Any()
+        val taskB = Any()
+        assertTrue(matchesGuideToken(currentToken = taskA, expectedToken = taskA))
+        assertFalse(matchesGuideToken(currentToken = taskB, expectedToken = taskA))
+        assertFalse(matchesGuideToken(currentToken = null, expectedToken = taskA))
+        assertTrue(matchesGuideToken(currentToken = taskA, expectedToken = null))
+        assertTrue(matchesGuideToken(currentToken = null, expectedToken = null))
+
+        // Referential identity only: distinct String instances with equal contents must not match.
+        val tokenA = String(charArrayOf('s', '1'))
+        val tokenB = String(charArrayOf('s', '1'))
+        assertFalse(matchesGuideToken(currentToken = tokenB, expectedToken = tokenA))
+        assertTrue(matchesGuideToken(currentToken = tokenA, expectedToken = tokenA))
+    }
+
+    @Test
+    fun pausedBarScopeLabelShowsControlledBotOnlyWhenScopeDiffers() {
+        assertNull(
+            resolvePausedBarScopeLabel(
+                guideProfile = "default",
+                guideDisplayName = "Main",
+                currentChatProfile = "default",
+            ),
+        )
+        assertNull(
+            resolvePausedBarScopeLabel(
+                guideProfile = " ops ",
+                guideDisplayName = "Ops Bot",
+                currentChatProfile = "ops",
+            ),
+        )
+        assertEquals(
+            "Ops Bot",
+            resolvePausedBarScopeLabel(
+                guideProfile = "ops",
+                guideDisplayName = " Ops Bot ",
+                currentChatProfile = "default",
+            ),
+        )
+        assertEquals(
+            "Ops Bot",
+            resolvePausedBarScopeLabel(
+                guideProfile = "ops",
+                guideDisplayName = "Ops Bot",
+                currentChatProfile = null,
+            ),
+        )
+        assertNull(
+            resolvePausedBarScopeLabel(
+                guideProfile = "ops",
+                guideDisplayName = "   ",
+                currentChatProfile = "default",
+            ),
+        )
+        assertNull(
+            resolvePausedBarScopeLabel(
+                guideProfile = "",
+                guideDisplayName = "Ops Bot",
+                currentChatProfile = "default",
+            ),
+        )
+    }
+
+    @Test
+    fun preResumeOutsideTouchFiltersOnlyEventsAtOrBeforeResumeTimestamp() {
+        assertFalse(isPreResumeOutsideTouch(downTimeMs = 100L, eventTimeMs = 100L, resumedAtMs = 0L))
+        assertTrue(isPreResumeOutsideTouch(downTimeMs = 950L, eventTimeMs = 990L, resumedAtMs = 1_000L))
+        assertTrue(isPreResumeOutsideTouch(downTimeMs = 950L, eventTimeMs = 1_005L, resumedAtMs = 1_000L))
+        assertTrue(isPreResumeOutsideTouch(downTimeMs = 1_000L, eventTimeMs = 1_000L, resumedAtMs = 1_000L))
+        assertTrue(isPreResumeOutsideTouch(downTimeMs = 1_001L, eventTimeMs = 1_000L, resumedAtMs = 1_000L))
+        assertFalse(isPreResumeOutsideTouch(downTimeMs = 1_001L, eventTimeMs = 1_001L, resumedAtMs = 1_000L))
+        assertFalse(isPreResumeOutsideTouch(downTimeMs = 1_050L, eventTimeMs = 1_090L, resumedAtMs = 1_000L))
+    }
 
     @Test
     fun allPauseReasonsResolveExactLocalizedLabelsAcrossZhEnAr() {
@@ -53,6 +131,24 @@ class PhoneControlPausedBannerTest {
     @Test
     fun pausedBannerResumeAndStopResolveCleanlyAcrossZhEnAr() {
         for (locale in listOf(HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR)) {
+            val title = AppStrings.resolve(locale, AppStringKey.PHONE_CONTROL_PAUSED_TITLE)
+            val expectedTitle =
+                when (locale) {
+                    HermesLocale.ZH_CN -> "手机操作已暂停"
+                    HermesLocale.EN -> "Phone control paused"
+                    HermesLocale.AR -> "تم إيقاف التحكم بالهاتف مؤقتًا"
+                    else -> error("Unexpected locale: $locale")
+                }
+            assertEquals(expectedTitle, title)
+            assertNoHanIfNonZh(locale, "PHONE_CONTROL_PAUSED_TITLE", title)
+            assertStrongArabicRtlIfAr(locale, "PHONE_CONTROL_PAUSED_TITLE", title)
+
+            val scopedBanner = AppStrings.resolve(locale, AppStringKey.PHONE_CONTROL_PAUSED_BANNER, "Ops Bot")
+            assertEquals("$expectedTitle · Ops Bot", scopedBanner)
+            assertFalse(scopedBanner.contains('%'))
+            assertNoHanIfNonZh(locale, "PHONE_CONTROL_PAUSED_BANNER scoped", scopedBanner)
+            assertStrongArabicRtlIfAr(locale, "PHONE_CONTROL_PAUSED_BANNER scoped", scopedBanner)
+
             val resume = AppStrings.resolve(locale, AppStringKey.PHONE_CONTROL_RESUME)
             val stop = AppStrings.resolve(locale, AppStringKey.PHONE_CONTROL_STOP)
             assertEquals(expectedResume.getValue(locale), resume)
