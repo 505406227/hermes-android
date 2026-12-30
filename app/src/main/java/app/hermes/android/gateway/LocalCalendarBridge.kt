@@ -242,6 +242,7 @@ internal data class LocalCalendarResponse(
     val status: Int,
     val body: JSONObject,
     val committed: Boolean = false,
+    val onceConsumedBySelf: Boolean = false,
 )
 
 internal sealed interface LocalCalendarClaimResult {
@@ -1049,16 +1050,17 @@ internal class PhoneCalendarTaskHandler(
 
         val commitAttempted = AtomicBoolean(false)
         val committed = AtomicBoolean(false)
+        val onceConsumed = AtomicBoolean(false)
         return try {
             val result =
                 when (action) {
-                    "list_calendars" -> handleListCalendars(ownership, isCancelled)
-                    "list" -> handleList(ownership, requestJson, isCancelled)
-                    "find" -> handleFind(ownership, requestJson, isCancelled)
-                    "create" -> handleCreate(ownership, requestJson, isCancelled, commitAttempted, committed)
-                    "reschedule" -> handleReschedule(ownership, requestJson, isCancelled, commitAttempted, committed)
-                    "update" -> handleUpdate(ownership, requestJson, isCancelled, commitAttempted, committed)
-                    "delete" -> handleDelete(ownership, requestJson, isCancelled, commitAttempted, committed)
+                    "list_calendars" -> handleListCalendars(ownership, isCancelled, onceConsumed)
+                    "list" -> handleList(ownership, requestJson, isCancelled, onceConsumed)
+                    "find" -> handleFind(ownership, requestJson, isCancelled, onceConsumed)
+                    "create" -> handleCreate(ownership, requestJson, isCancelled, commitAttempted, committed, onceConsumed)
+                    "reschedule" -> handleReschedule(ownership, requestJson, isCancelled, commitAttempted, committed, onceConsumed)
+                    "update" -> handleUpdate(ownership, requestJson, isCancelled, commitAttempted, committed, onceConsumed)
+                    "delete" -> handleDelete(ownership, requestJson, isCancelled, commitAttempted, committed, onceConsumed)
                     else -> throw LocalCalendarTaskException(400, "invalid_request", "Unsupported calendar action.")
                 }
             result
@@ -1067,7 +1069,13 @@ internal class PhoneCalendarTaskHandler(
                 .put("call_id", ownership.callId)
                 .put("idempotency_key", ownership.idempotencyKey)
                 .put("replayed", false)
-            val response = LocalCalendarResponse(200, result, committed = committed.get())
+            val response =
+                LocalCalendarResponse(
+                    status = 200,
+                    body = result,
+                    committed = committed.get(),
+                    onceConsumedBySelf = onceConsumed.get(),
+                )
             if (isMutating) ledger.complete(scopedKey, response, wallClock())
             response
         } catch (err: LocalCalendarTaskException) {
@@ -1075,17 +1083,17 @@ internal class PhoneCalendarTaskHandler(
                 if (commitAttempted.get()) {
                     val unknownMsg = "The write outcome could not be confirmed."
                     ledger.recordUnknown(scopedKey, "outcome_unknown", unknownMsg, wallClock())
-                    return outcomeUnknownResponse(ownership, unknownMsg)
+                    return outcomeUnknownResponse(ownership, unknownMsg, onceConsumedBySelf = onceConsumed.get())
                 }
                 ledger.abortBeforeCommit(scopedKey)
             }
-            errorResponse(err.status, err.code, err.message, ownership, err.candidates)
+            errorResponse(err.status, err.code, err.message, ownership, err.candidates, onceConsumedBySelf = onceConsumed.get())
         } catch (_: UnsupportedOperationException) {
             if (isMutating) {
                 if (commitAttempted.get()) {
                     val unknownMsg = "The write outcome could not be confirmed."
                     ledger.recordUnknown(scopedKey, "outcome_unknown", unknownMsg, wallClock())
-                    return outcomeUnknownResponse(ownership, unknownMsg)
+                    return outcomeUnknownResponse(ownership, unknownMsg, onceConsumedBySelf = onceConsumed.get())
                 }
                 ledger.abortBeforeCommit(scopedKey)
             }
@@ -1094,37 +1102,44 @@ internal class PhoneCalendarTaskHandler(
                 "unsupported_recurrence_scope",
                 "Requested recurrence scope is not supported without modifying the master series.",
                 ownership,
+                onceConsumedBySelf = onceConsumed.get(),
             )
         } catch (_: IllegalArgumentException) {
             if (isMutating) {
                 if (commitAttempted.get()) {
                     val unknownMsg = "The write outcome could not be confirmed."
                     ledger.recordUnknown(scopedKey, "outcome_unknown", unknownMsg, wallClock())
-                    return outcomeUnknownResponse(ownership, unknownMsg)
+                    return outcomeUnknownResponse(ownership, unknownMsg, onceConsumedBySelf = onceConsumed.get())
                 }
                 ledger.abortBeforeCommit(scopedKey)
             }
-            errorResponse(400, "invalid_request", "Invalid calendar request.", ownership)
+            errorResponse(400, "invalid_request", "Invalid calendar request.", ownership, onceConsumedBySelf = onceConsumed.get())
         } catch (_: IllegalStateException) {
             if (isMutating) {
                 if (commitAttempted.get()) {
                     val unknownMsg = "The write outcome could not be confirmed."
                     ledger.recordUnknown(scopedKey, "outcome_unknown", unknownMsg, wallClock())
-                    return outcomeUnknownResponse(ownership, unknownMsg)
+                    return outcomeUnknownResponse(ownership, unknownMsg, onceConsumedBySelf = onceConsumed.get())
                 }
                 ledger.abortBeforeCommit(scopedKey)
             }
-            errorResponse(403, "authorization_required", "Calendar permission or authorization is unavailable.", ownership)
+            errorResponse(
+                403,
+                "authorization_required",
+                "Calendar permission or authorization is unavailable.",
+                ownership,
+                onceConsumedBySelf = onceConsumed.get(),
+            )
         } catch (_: Exception) {
             if (isMutating) {
                 if (commitAttempted.get()) {
                     val unknownMsg = "The write outcome could not be confirmed."
                     ledger.recordUnknown(scopedKey, "outcome_unknown", unknownMsg, wallClock())
-                    return outcomeUnknownResponse(ownership, unknownMsg)
+                    return outcomeUnknownResponse(ownership, unknownMsg, onceConsumedBySelf = onceConsumed.get())
                 }
                 ledger.abortBeforeCommit(scopedKey)
             }
-            errorResponse(500, "bridge_error", "Calendar bridge failed.", ownership)
+            errorResponse(500, "bridge_error", "Calendar bridge failed.", ownership, onceConsumedBySelf = onceConsumed.get())
         }
     }
 
@@ -1142,6 +1157,7 @@ internal class PhoneCalendarTaskHandler(
     private suspend fun handleListCalendars(
         ownership: LocalCalendarOwnership,
         isCancelled: () -> Boolean,
+        onceConsumed: AtomicBoolean,
     ): JSONObject {
         checkLive(ownership, isCancelled)
         if (!backend.hasReadPermission()) {
@@ -1164,7 +1180,7 @@ internal class PhoneCalendarTaskHandler(
                 .listCalendars(includeReadOnly = true)
                 .filter { auth.grant.dataScope.allCalendars || it.id in auth.grant.dataScope.calendarIds }
         checkLive(ownership, isCancelled)
-        consumeOnceIfNeeded(ownership, auth.grant)
+        consumeOnceIfNeeded(ownership, auth.grant, onceConsumed)
         return JSONObject().put("calendars", JSONArray(visible.map(::calendarInfoJson)))
     }
 
@@ -1172,6 +1188,7 @@ internal class PhoneCalendarTaskHandler(
         ownership: LocalCalendarOwnership,
         json: JSONObject,
         isCancelled: () -> Boolean,
+        onceConsumed: AtomicBoolean,
     ): JSONObject {
         val start = parseTimestamp(json, "start")
         val end = parseTimestamp(json, "end")
@@ -1203,7 +1220,7 @@ internal class PhoneCalendarTaskHandler(
                 .filter { matchesQuery(it, query) }
                 .sortedWith(compareBy<MobileCalendarEventRecord> { it.start }.thenBy { it.end }.thenBy { it.id })
         checkLive(ownership, isCancelled)
-        consumeOnceIfNeeded(ownership, grant)
+        consumeOnceIfNeeded(ownership, grant, onceConsumed)
         val bounded = if (limit != null) matches.take(limit) else matches
         return JSONObject()
             .put("events", JSONArray(bounded.map(::eventJson)))
@@ -1216,6 +1233,7 @@ internal class PhoneCalendarTaskHandler(
         ownership: LocalCalendarOwnership,
         json: JSONObject,
         isCancelled: () -> Boolean,
+        onceConsumed: AtomicBoolean,
     ): JSONObject {
         val query = optionalString(json, "query", LocalCalendarBridgeProtocol.MAX_QUERY_LEN, allowNewline = false)
         val (start, end) = optionalRange(json, "start", "end")
@@ -1249,7 +1267,7 @@ internal class PhoneCalendarTaskHandler(
                 .filter { matchesQuery(it, query) }
                 .sortedWith(compareBy<MobileCalendarEventRecord> { it.start }.thenBy { it.end }.thenBy { it.id })
         checkLive(ownership, isCancelled)
-        consumeOnceIfNeeded(ownership, grant)
+        consumeOnceIfNeeded(ownership, grant, onceConsumed)
         val bounded = if (limit != null) matches.take(limit) else matches
         return JSONObject()
             .put("events", JSONArray(bounded.map(::eventJson)))
@@ -1266,6 +1284,7 @@ internal class PhoneCalendarTaskHandler(
         isCancelled: () -> Boolean,
         commitAttempted: AtomicBoolean,
         committed: AtomicBoolean,
+        onceConsumed: AtomicBoolean,
     ): JSONObject {
         val title = requireString(json, "title", LocalCalendarBridgeProtocol.MAX_TITLE_LEN)
         val start = parseTimestamp(json, "start")
@@ -1550,7 +1569,7 @@ internal class PhoneCalendarTaskHandler(
                     if (!stillAllowed) {
                         throw LocalCalendarTaskException(403, "authorization_revoked", IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE)
                     }
-                    consumeOnceIfNeeded(ownership, rechecked)
+                    consumeOnceIfNeeded(ownership, rechecked, onceConsumed)
                     commitAttempted.set(true)
                 },
                 onCommitted = {
@@ -1569,6 +1588,7 @@ internal class PhoneCalendarTaskHandler(
         isCancelled: () -> Boolean,
         commitAttempted: AtomicBoolean,
         committed: AtomicBoolean,
+        onceConsumed: AtomicBoolean,
     ): JSONObject {
         val newStart = parseTimestamp(json, "new_start")
         val newEnd =
@@ -1652,6 +1672,7 @@ internal class PhoneCalendarTaskHandler(
                 approved = target.approval,
                 isCancelled = isCancelled,
                 commitAttempted = commitAttempted,
+                onceConsumed = onceConsumed,
             )
         }
         val onCommitted: () -> Unit = {
@@ -1681,6 +1702,7 @@ internal class PhoneCalendarTaskHandler(
         isCancelled: () -> Boolean,
         commitAttempted: AtomicBoolean,
         committed: AtomicBoolean,
+        onceConsumed: AtomicBoolean,
     ): JSONObject {
         val clearNotes = optionalBoolean(json, "clear_notes") ?: false
         val clearLocation = optionalBoolean(json, "clear_location") ?: false
@@ -1889,6 +1911,7 @@ internal class PhoneCalendarTaskHandler(
                 approved = effectiveApproval,
                 isCancelled = isCancelled,
                 commitAttempted = commitAttempted,
+                onceConsumed = onceConsumed,
             )
         }
         val onCommitted: () -> Unit = {
@@ -1914,6 +1937,7 @@ internal class PhoneCalendarTaskHandler(
         isCancelled: () -> Boolean,
         commitAttempted: AtomicBoolean,
         committed: AtomicBoolean,
+        onceConsumed: AtomicBoolean,
     ): JSONObject {
         val target =
             resolveMutationTarget(
@@ -1953,6 +1977,7 @@ internal class PhoneCalendarTaskHandler(
                 approved = target.approval,
                 isCancelled = isCancelled,
                 commitAttempted = commitAttempted,
+                onceConsumed = onceConsumed,
             )
         }
         val onCommitted: () -> Unit = {
@@ -2027,6 +2052,7 @@ internal class PhoneCalendarTaskHandler(
         approved: ApprovedConfirmation?,
         isCancelled: () -> Boolean,
         commitAttempted: AtomicBoolean,
+        onceConsumed: AtomicBoolean,
     ) {
         checkLive(ownership, isCancelled)
         val requested =
@@ -2064,22 +2090,24 @@ internal class PhoneCalendarTaskHandler(
                 "Target calendar event was modified externally; refresh before retrying.",
             )
         }
-        consumeOnceIfNeeded(ownership, rechecked)
+        consumeOnceIfNeeded(ownership, rechecked, onceConsumed)
         commitAttempted.set(true)
     }
 
     private fun consumeOnceIfNeeded(
         ownership: LocalCalendarOwnership,
         grant: MobileCapabilityGrant,
+        onceConsumed: AtomicBoolean,
     ) {
-        if (grant.duration == MobileGrantDuration.ONCE &&
-            !grantEvaluator.consumeOnceGrant(ownership.subject, grant.grantId, wallClock())
-        ) {
-            throw LocalCalendarTaskException(
-                403,
-                "authorization_revoked",
-                IN_APP_CALENDAR_ONCE_CONSUMED_MESSAGE,
-            )
+        if (grant.duration == MobileGrantDuration.ONCE) {
+            if (!grantEvaluator.consumeOnceGrant(ownership.subject, grant.grantId, wallClock())) {
+                throw LocalCalendarTaskException(
+                    403,
+                    "authorization_revoked",
+                    IN_APP_CALENDAR_ONCE_CONSUMED_MESSAGE,
+                )
+            }
+            onceConsumed.set(true)
         }
     }
 
@@ -3011,6 +3039,7 @@ internal class PhoneCalendarTaskHandler(
     private fun outcomeUnknownResponse(
         ownership: LocalCalendarOwnership,
         message: String,
+        onceConsumedBySelf: Boolean = false,
     ): LocalCalendarResponse =
         LocalCalendarResponse(
             409,
@@ -3022,6 +3051,7 @@ internal class PhoneCalendarTaskHandler(
                 .put("call_id", ownership.callId)
                 .put("idempotency_key", ownership.idempotencyKey)
                 .put("retry_safe", false),
+            onceConsumedBySelf = onceConsumedBySelf,
         )
 
     private fun errorResponse(
@@ -3030,6 +3060,7 @@ internal class PhoneCalendarTaskHandler(
         message: String,
         ownership: LocalCalendarOwnership,
         candidates: List<MobileCalendarEventRecord> = emptyList(),
+        onceConsumedBySelf: Boolean = false,
     ): LocalCalendarResponse {
         val body =
             JSONObject()
@@ -3041,6 +3072,6 @@ internal class PhoneCalendarTaskHandler(
         if (candidates.isNotEmpty()) {
             body.put("candidates", JSONArray(candidates.map(::candidateJson)))
         }
-        return LocalCalendarResponse(status, body)
+        return LocalCalendarResponse(status, body, onceConsumedBySelf = onceConsumedBySelf)
     }
 }

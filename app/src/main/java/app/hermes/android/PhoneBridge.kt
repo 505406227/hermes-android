@@ -937,14 +937,15 @@ internal class PhoneBridge(
                         return@launch
                     }
                     val response = executeCalendar(owner, payload)
-                    if (!response.committed) {
+                    val deliverAfterSelfConsume = response.committed || response.onceConsumedBySelf
+                    if (!deliverAfterSelfConsume) {
                         currentCoroutineContext().ensureActive()
                         if (!calendarLive()) throw SecurityException()
                     }
                     val reply = JSONObject().put("ok", true).put("value", response.body)
                     synchronized(replyLock) {
                         val valid =
-                            if (response.committed) {
+                            if (deliverAfterSelfConsume) {
                                 (accountCurrent?.invoke() ?: current()) && scope(sid) == owner
                             } else {
                                 pending[id]?.job?.isActive == true &&
@@ -953,7 +954,7 @@ internal class PhoneBridge(
                                     scope(sid) == owner
                             }
                         if (!valid) throw SecurityException()
-                        val sink = if (response.committed) (sendCommittedCalendar ?: send) else send
+                        val sink = if (deliverAfterSelfConsume) (sendCommittedCalendar ?: send) else send
                         sink(envelope(id).put("result", reply))
                     }
                 } catch (authError: CalendarPreDispatchAuthException) {

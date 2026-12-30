@@ -998,22 +998,22 @@ class LocalCalendarBridgeTest {
                 )
             val readOnceHandler =
                 PhoneCalendarTaskHandler(backend, readOnceStore, MobileGrantPolicyEngine(readOnceStore), wallClock = { nowMs })
-            assertEquals(
-                200,
-                readOnceHandler
-                    .handleSuspending(
-                        ownership(callId = "ro-1", idempotencyKey = "idem-ro-1"),
-                        JSONObject().put("action", "list_calendars"),
-                    ).status,
-            )
-            assertEquals(
-                403,
-                readOnceHandler
-                    .handleSuspending(
-                        ownership(callId = "ro-2", idempotencyKey = "idem-ro-2"),
-                        JSONObject().put("action", "list_calendars"),
-                    ).status,
-            )
+            val ro1 =
+                readOnceHandler.handleSuspending(
+                    ownership(callId = "ro-1", idempotencyKey = "idem-ro-1"),
+                    JSONObject().put("action", "list_calendars"),
+                )
+            assertEquals(200, ro1.status)
+            assertFalse(ro1.committed)
+            assertTrue(ro1.onceConsumedBySelf)
+            val ro2 =
+                readOnceHandler.handleSuspending(
+                    ownership(callId = "ro-2", idempotencyKey = "idem-ro-2"),
+                    JSONObject().put("action", "list_calendars"),
+                )
+            assertEquals(403, ro2.status)
+            assertFalse(ro2.committed)
+            assertFalse(ro2.onceConsumedBySelf)
 
             // (6b) Query-based reschedule with ONCE {READ, UPDATE} + ALWAYS_ASK: READ prompts to authorize search
             // without burning ONCE, UPDATE prompts once on the concrete event, and ONCE is consumed once on commit.
@@ -1374,6 +1374,124 @@ class LocalCalendarBridgeTest {
         assertTrue(pruneLedger.claimOrGet("k-unknown", 4L) is LocalCalendarClaimResult.PreviousUnknown)
         assertEquals(LocalCalendarClaimResult.Claimed, pruneLedger.claimOrGet("k-done-old", 4L))
     }
+
+    @Test
+    fun onceReadAndPreConsumeRevokeSetOnceConsumedBySelfAccurately() =
+        runBlocking {
+            val backend = FakeCalendarBackend()
+            val event =
+                MobileCalendarEventRecord(
+                    id = "evt-tmr",
+                    calendarId = "cal-1",
+                    title = "明天晨会",
+                    start = Instant.parse("2026-12-30T01:00:00Z"),
+                    end = Instant.parse("2026-12-30T02:00:00Z"),
+                    timezone = "Asia/Shanghai",
+                )
+            backend.events[event.id] = event
+            val listJson =
+                JSONObject()
+                    .put("action", "list")
+                    .put("start", "2026-12-30T00:00:00+08:00")
+                    .put("end", "2026-12-31T00:00:00+08:00")
+            val findJson =
+                JSONObject()
+                    .put("action", "find")
+                    .put("query", "晨会")
+                    .put("start", "2026-12-30T00:00:00+08:00")
+                    .put("end", "2026-12-31T00:00:00+08:00")
+
+            // 1. ONCE list -> committed=false, onceConsumedBySelf=true.
+            val onceListStore =
+                grantStoreWith(
+                    ops = setOf(MobileOperationType.READ),
+                    duration = MobileGrantDuration.ONCE,
+                )
+            val onceListHandler =
+                PhoneCalendarTaskHandler(backend, onceListStore, MobileGrantPolicyEngine(onceListStore), wallClock = { nowMs })
+            val listRes = onceListHandler.handleSuspending(ownership(callId = "ol-1", idempotencyKey = "idem-ol-1"), listJson)
+            assertEquals(200, listRes.status)
+            assertFalse(listRes.committed)
+            assertTrue(listRes.onceConsumedBySelf)
+            assertEquals(1, listRes.body.getInt("count"))
+
+            // 2. ONCE find -> committed=false, onceConsumedBySelf=true.
+            val onceFindStore =
+                grantStoreWith(
+                    ops = setOf(MobileOperationType.READ),
+                    duration = MobileGrantDuration.ONCE,
+                )
+            val onceFindHandler =
+                PhoneCalendarTaskHandler(backend, onceFindStore, MobileGrantPolicyEngine(onceFindStore), wallClock = { nowMs })
+            val findRes = onceFindHandler.handleSuspending(ownership(callId = "of-1", idempotencyKey = "idem-of-1"), findJson)
+            assertEquals(200, findRes.status)
+            assertFalse(findRes.committed)
+            assertTrue(findRes.onceConsumedBySelf)
+            assertEquals(1, findRes.body.getInt("count"))
+
+            // 3. Persistent list -> committed=false, onceConsumedBySelf=false.
+            val persistStore =
+                grantStoreWith(
+                    ops = setOf(MobileOperationType.READ),
+                    duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                )
+            val persistHandler =
+                PhoneCalendarTaskHandler(backend, persistStore, MobileGrantPolicyEngine(persistStore), wallClock = { nowMs })
+            val persistRes = persistHandler.handleSuspending(ownership(callId = "pl-1", idempotencyKey = "idem-pl-1"), listJson)
+            assertEquals(200, persistRes.status)
+            assertFalse(persistRes.committed)
+            assertFalse(persistRes.onceConsumedBySelf)
+
+            // 4. Explicit user revoke BEFORE consumeOnceIfNeeded -> committed=false, onceConsumedBySelf=false.
+            val revokedMidReadStore =
+                grantStoreWith(
+                    ops = setOf(MobileOperationType.READ),
+                    duration = MobileGrantDuration.ONCE,
+                )
+            backend.queryOverride = { _, _, _, _ ->
+                revokedMidReadStore.revokeCapability(subject, MobileCapability.CALENDAR, nowMs)
+                listOf(event)
+            }
+            try {
+                val revokedMidReadHandler =
+                    PhoneCalendarTaskHandler(
+                        backend,
+                        revokedMidReadStore,
+                        MobileGrantPolicyEngine(revokedMidReadStore),
+                        wallClock = { nowMs },
+                    )
+                val revokedRes =
+                    revokedMidReadHandler.handleSuspending(ownership(callId = "rv-1", idempotencyKey = "idem-rv-1"), listJson)
+                assertEquals(403, revokedRes.status)
+                assertEquals("authorization_revoked", revokedRes.body.getString("code"))
+                assertFalse(revokedRes.committed)
+                assertFalse(revokedRes.onceConsumedBySelf)
+            } finally {
+                backend.queryOverride = null
+            }
+
+            // 5. ONCE create -> committed=true, onceConsumedBySelf=true.
+            val onceCreateStore =
+                grantStoreWith(
+                    ops = setOf(MobileOperationType.CREATE),
+                    duration = MobileGrantDuration.ONCE,
+                )
+            val onceCreateHandler =
+                PhoneCalendarTaskHandler(backend, onceCreateStore, MobileGrantPolicyEngine(onceCreateStore), wallClock = { nowMs })
+            val createRes =
+                onceCreateHandler.handleSuspending(
+                    ownership(callId = "oc-1", idempotencyKey = "idem-oc-1"),
+                    JSONObject()
+                        .put("action", "create")
+                        .put("title", "新会议")
+                        .put("start", "2026-12-30T10:00:00+08:00")
+                        .put("end", "2026-12-30T11:00:00+08:00")
+                        .put("calendar_id", "cal-1"),
+                )
+            assertEquals(200, createRes.status)
+            assertTrue(createRes.committed)
+            assertTrue(createRes.onceConsumedBySelf)
+        }
 
     private fun JSONArray.toList(): List<String> = List(length()) { getString(it) }
 }
