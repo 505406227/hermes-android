@@ -1,12 +1,14 @@
 package app.hermes.android
 
 import android.content.Context
+import android.os.Build
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.json.JSONObject
+import org.junit.Assume
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -46,8 +48,18 @@ class ColdStartSeedHelperTest {
         }
     }
 
+    private fun requireExplicitColdStartFixture() {
+        Assume.assumeTrue(
+            "ColdStartSeedHelperTest requires isolated debug emulator with -e coldStartSeed true",
+            context.packageName.endsWith(".debug") &&
+                Build.HARDWARE in setOf("goldfish", "ranchu") &&
+                InstrumentationRegistry.getArguments().getString("coldStartSeed") == "true",
+        )
+    }
+
     @Test
     fun seedOfflineAccount() {
+        requireExplicitColdStartFixture()
         // Restore and purge any leftover state from an interrupted run before capturing baselines.
         clearOfflineAccount()
 
@@ -192,6 +204,7 @@ class ColdStartSeedHelperTest {
 
     @Test
     fun clearOfflineAccount() {
+        requireExplicitColdStartFixture()
         val origin = ORIGIN.toHttpUrl()
         val server = DashboardServer(origin)
         val identity = NativeAccountIdentity(USER_ID, PROVIDER)

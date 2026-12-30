@@ -22,6 +22,7 @@ PACKAGE = "app.hermes.android.debug"
 TEST_PACKAGE = PACKAGE + ".test"
 COLD_START_SEED_METHOD = "ColdStartSeedHelperTest#seedOfflineAccount"
 COLD_START_CLEAR_METHOD = "ColdStartSeedHelperTest#clearOfflineAccount"
+COLD_START_FIXTURE_ARGS = ("-e", "coldStartSeed", "true")
 COLD_START_UI_XML = "/data/local/tmp/cold_ui.xml"
 COLD_START_PROBE_TEXT = "perf-probe"
 COMPOSER_PLACEHOLDERS = ("发消息", "输入下一条消息", "保存草稿", "发消息，@ 成员")
@@ -828,16 +829,22 @@ def _pids_for_package(pkg=PACKAGE):
     return [int(token) for token in tokens]
 
 
-def _run_instrumentation_method(method, timeout=120):
+def _run_instrumentation_method(method, extra_args=None, timeout=120):
     output = shell(
         "am", "instrument", "-w", "-r", "-e", "class", "app.hermes.android." + method,
+        *(extra_args or ()),
         TEST_PACKAGE + "/androidx.test.runner.AndroidJUnitRunner",
         timeout=timeout,
     )
     report = parse(output)
     check_selection(report, [method])
     require(
-        report["complete"] and report["counts"].get("pass") == 1 and report["expected"] == 1,
+        report["complete"]
+        and report["expected"] == 1
+        and report["counts"].get("pass") == 1
+        and len(report["cases"]) == 1
+        and report["cases"][0]["outcome"] == "pass"
+        and all(v == 0 for k, v in report["counts"].items() if k != "pass"),
         f"instrumentation {method} failed (counts={report['counts']}, status={report['runner_status']})",
     )
     return report
@@ -915,8 +922,8 @@ def cold_start(inputs):
             # Reset synthetic account/draft state before every run so ComposerDraftStore cannot leak across runs.
             shell("am", "force-stop", PACKAGE, timeout=30)
             seed_attempted = True
-            _run_instrumentation_method(COLD_START_CLEAR_METHOD, timeout=120)
-            _run_instrumentation_method(COLD_START_SEED_METHOD, timeout=120)
+            _run_instrumentation_method(COLD_START_CLEAR_METHOD, extra_args=COLD_START_FIXTURE_ARGS, timeout=120)
+            _run_instrumentation_method(COLD_START_SEED_METHOD, extra_args=COLD_START_FIXTURE_ARGS, timeout=120)
             shell("am", "force-stop", PACKAGE, timeout=30)
             stop_deadline = time.monotonic() + 5.0
             while _pids_for_package(PACKAGE):
@@ -1032,7 +1039,7 @@ def cold_start(inputs):
             cleanup_errors.append(f"rm xml: {exc}")
         if seed_attempted:
             try:
-                _run_instrumentation_method(COLD_START_CLEAR_METHOD, timeout=120)
+                _run_instrumentation_method(COLD_START_CLEAR_METHOD, extra_args=COLD_START_FIXTURE_ARGS, timeout=120)
             except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                 cleanup_errors.append(f"clear seed: {exc}")
         if cleanup_errors:

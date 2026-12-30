@@ -1943,7 +1943,7 @@ class ColdStartTests(unittest.TestCase):
         )
         self.assertIsNone(device.find_composer_with_text(draft_probe_xml, "perf-probe"))
 
-    def _inst_pass(self, method):
+    def _inst_outcome(self, method, code=0):
         cls, test = method.split("#")
         full_cls = "app.hermes.android." + cls
         return (
@@ -1954,9 +1954,12 @@ class ColdStartTests(unittest.TestCase):
             f"INSTRUMENTATION_STATUS: class={full_cls}\n"
             f"INSTRUMENTATION_STATUS: test={test}\n"
             "INSTRUMENTATION_STATUS: numtests=1\n"
-            "INSTRUMENTATION_STATUS_CODE: 0\n"
+            f"INSTRUMENTATION_STATUS_CODE: {code}\n"
             "INSTRUMENTATION_CODE: -1\n"
         )
+
+    def _inst_pass(self, method):
+        return self._inst_outcome(method, 0)
 
     def _am_start_out(self, launch_state="COLD", status="ok"):
         return (
@@ -2084,7 +2087,8 @@ class ColdStartTests(unittest.TestCase):
 
             # Verify per-run force-stop -> clear -> seed -> force-stop reset and finally cleanup order.
             shell_calls = [args for kind, args in calls if kind == "shell"]
-            inst_methods = [args[6].removeprefix("app.hermes.android.") for args in shell_calls if args[:2] == ("am", "instrument")]
+            inst_calls = [args for args in shell_calls if args[:2] == ("am", "instrument")]
+            inst_methods = [args[6].removeprefix("app.hermes.android.") for args in inst_calls]
             self.assertEqual(
                 [
                     "ColdStartSeedHelperTest#clearOfflineAccount",
@@ -2095,6 +2099,12 @@ class ColdStartTests(unittest.TestCase):
                 ],
                 inst_methods,
             )
+            for args in inst_calls:
+                self.assertEqual(("-e", "coldStartSeed", "true"), args[7:10])
+                self.assertEqual(
+                    device.TEST_PACKAGE + "/androidx.test.runner.AndroidJUnitRunner",
+                    args[10],
+                )
             self.assertEqual(("am", "force-stop", device.PACKAGE), shell_calls[0])
             self.assertIn("ColdStartSeedHelperTest#clearOfflineAccount", shell_calls[1][6])
             self.assertIn("ColdStartSeedHelperTest#seedOfflineAccount", shell_calls[2][6])
@@ -2205,7 +2215,14 @@ class ColdStartTests(unittest.TestCase):
             )
             inputs = {"runs": 1, "width": 390, "font_scale": 1.0, "night": "no", "timeout": 10}
 
-            def run_case(pid_responses, am_state="COLD", fail_seed=False, fail_clear_count=None, fail_final_stop=False):
+            def run_case(
+                pid_responses,
+                am_state="COLD",
+                fail_seed=False,
+                fail_clear_count=None,
+                fail_final_stop=False,
+                recorded_inst=None,
+            ):
                 trace = []
                 clear_calls = 0
 
@@ -2218,6 +2235,8 @@ class ColdStartTests(unittest.TestCase):
                     nonlocal clear_calls
                     trace.append(args)
                     if args[0] == "am" and args[1] == "instrument":
+                        if recorded_inst is not None:
+                            recorded_inst.append(args)
                         method = args[6].removeprefix("app.hermes.android.")
                         if fail_seed and method.endswith("seedOfflineAccount"):
                             raise RuntimeError("seed boom")
@@ -2271,9 +2290,24 @@ class ColdStartTests(unittest.TestCase):
             self.assertTrue(any("force-stop exited 1" in note and "clear boom" in note for note in notes))
 
             # Seed failure still runs finally force-stop -> rm xml -> clearOfflineAccount and notes clear failure.
+            inst_after_seed_fail = []
             with self.assertRaisesRegex(RuntimeError, "seed boom") as ctx:
-                run_case(["", "1234"], fail_seed=True, fail_clear_count=2)
+                run_case(["", "1234"], fail_seed=True, fail_clear_count=2, recorded_inst=inst_after_seed_fail)
             self.assertTrue(any("clear boom" in note for note in getattr(ctx.exception, "__notes__", [])))
+            self.assertEqual(
+                [
+                    "ColdStartSeedHelperTest#clearOfflineAccount",
+                    "ColdStartSeedHelperTest#seedOfflineAccount",
+                    "ColdStartSeedHelperTest#clearOfflineAccount",
+                ],
+                [args[6].removeprefix("app.hermes.android.") for args in inst_after_seed_fail],
+            )
+            for args in inst_after_seed_fail:
+                self.assertEqual(("-e", "coldStartSeed", "true"), args[7:10])
+                self.assertEqual(
+                    device.TEST_PACKAGE + "/androidx.test.runner.AndroidJUnitRunner",
+                    args[10],
+                )
 
             # Cleanup failure (and non-zero force-stop) raise when the measurement itself succeeded.
             visible_xml = self._xml(
@@ -2317,6 +2351,158 @@ class ColdStartTests(unittest.TestCase):
                     "cold-start cleanup failed: force-stop: force-stop exited 1; clear seed: cleanup failed hard",
                 ):
                     device.cold_start(inputs)
+
+    def test_run_instrumentation_method_and_cold_start_fail_closed_on_assumption_failure(self):
+        # _run_instrumentation_method rejects ASSUMPTION_FAILURE (-4) and other non-pass codes.
+        for code, outcome in ((-4, "assumption"), (-3, "skip"), (-2, "fail"), (-1, "error")):
+            with self.subTest(code=code):
+                seen = []
+
+                def fake_shell(*args, **kwargs):
+                    seen.append(args)
+                    return self._inst_outcome(device.COLD_START_SEED_METHOD, code)
+
+                with patch.object(device, "shell", side_effect=fake_shell):
+                    with self.assertRaisesRegex(
+                        RuntimeError,
+                        rf"instrumentation ColdStartSeedHelperTest#seedOfflineAccount failed "
+                        rf"\(counts=\{{'{outcome}': 1\}}, status=-1\)",
+                    ):
+                        device._run_instrumentation_method(
+                            device.COLD_START_SEED_METHOD,
+                            extra_args=device.COLD_START_FIXTURE_ARGS,
+                        )
+                self.assertEqual(1, len(seen))
+                self.assertEqual(("-e", "coldStartSeed", "true"), seen[0][7:10])
+
+        # Also fail closed if any non-pass count or non-pass case outcome sneaks alongside pass=1.
+        for label, report_override in (
+            ("extra_count", {
+                "complete": True, "expected": 1, "counts": {"pass": 1, "assumption": 1},
+                "cases": [{"case": "app.hermes.android." + device.COLD_START_SEED_METHOD, "outcome": "pass"}],
+                "runner_status": -1,
+            }),
+            ("case_outcome", {
+                "complete": True, "expected": 1, "counts": {"pass": 1},
+                "cases": [{"case": "app.hermes.android." + device.COLD_START_SEED_METHOD, "outcome": "assumption"}],
+                "runner_status": -1,
+            }),
+            ("case_len", {
+                "complete": True, "expected": 1, "counts": {"pass": 1},
+                "cases": [
+                    {"case": "app.hermes.android." + device.COLD_START_SEED_METHOD, "outcome": "pass"},
+                    {"case": "app.hermes.android." + device.COLD_START_SEED_METHOD, "outcome": "assumption"},
+                ],
+                "runner_status": -1,
+            }),
+        ):
+            with self.subTest(override=label), \
+                 patch.object(device, "shell", return_value=""), \
+                 patch.object(device, "parse", return_value=report_override):
+                with self.assertRaisesRegex(RuntimeError, "failed"):
+                    device._run_instrumentation_method(
+                        device.COLD_START_SEED_METHOD,
+                        extra_args=device.COLD_START_FIXTURE_ARGS,
+                    )
+
+        # Positive control: pass (0) succeeds with explicit -e coldStartSeed true.
+        with patch.object(device, "shell", return_value=self._inst_pass(device.COLD_START_SEED_METHOD)) as mock_shell:
+            report = device._run_instrumentation_method(
+                device.COLD_START_SEED_METHOD,
+                extra_args=device.COLD_START_FIXTURE_ARGS,
+            )
+        self.assertEqual({"pass": 1}, report["counts"])
+        self.assertEqual(("-e", "coldStartSeed", "true"), mock_shell.call_args.args[7:10])
+
+        # cold_start fails closed when seedOfflineAccount emits ASSUMPTION_FAILURE (-4) and still clears with flag.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            group = root / "cgroup"
+            group.mkdir()
+            (root / "installed.json").write_text(
+                device.json.dumps({"apks": ["a" * 64, "b" * 64]}), encoding="utf-8"
+            )
+            inputs = {"runs": 1, "width": 390, "font_scale": 1.0, "night": "no", "timeout": 10}
+            inst_calls = []
+
+            def seed_assumed_shell(*args, **kwargs):
+                if args[:2] == ("am", "instrument"):
+                    inst_calls.append(args)
+                    method = args[6].removeprefix("app.hermes.android.")
+                    code = -4 if method.endswith("seedOfflineAccount") else 0
+                    return self._inst_outcome(method, code)
+                return ""
+
+            with patch.multiple(
+                device, create=True, ROOT=root, GROUP=group, SERIAL="emulator-5582",
+                installed_digest=Mock(side_effect=["a" * 64, "b" * 64]),
+                offline_display=Mock(return_value={"width": 390}),
+                adb=Mock(side_effect=AssertionError("unexpected adb")),
+                shell=seed_assumed_shell,
+            ):
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    r"ColdStartSeedHelperTest#seedOfflineAccount failed.*'assumption': 1",
+                ):
+                    device.cold_start(inputs)
+            self.assertEqual(
+                [
+                    "ColdStartSeedHelperTest#clearOfflineAccount",
+                    "ColdStartSeedHelperTest#seedOfflineAccount",
+                    "ColdStartSeedHelperTest#clearOfflineAccount",
+                ],
+                [args[6].removeprefix("app.hermes.android.") for args in inst_calls],
+            )
+            for args in inst_calls:
+                self.assertEqual(("-e", "coldStartSeed", "true"), args[7:10])
+                self.assertEqual(
+                    device.TEST_PACKAGE + "/androidx.test.runner.AndroidJUnitRunner",
+                    args[10],
+                )
+
+            # cold_start also fails closed when finally clearOfflineAccount emits ASSUMPTION_FAILURE (-4).
+            visible_xml = self._xml(
+                f'<node class="android.widget.EditText" package="{device.PACKAGE}" '
+                f'enabled="true" focused="true" password="false" text="perf-probe-1" bounds="[40,840][740,960]">'
+                f'<node class="android.widget.TextView" package="{device.PACKAGE}" '
+                f'text="发消息" bounds="[40,840][200,960]" />'
+                f'</node>'
+            )
+            clear_count = 0
+            finally_inst_calls = []
+
+            def clear_assumed_shell(*args, **kwargs):
+                nonlocal clear_count
+                if args[:2] == ("am", "instrument"):
+                    finally_inst_calls.append(args)
+                    method = args[6].removeprefix("app.hermes.android.")
+                    if method.endswith("clearOfflineAccount"):
+                        clear_count += 1
+                        if clear_count == 2:
+                            return self._inst_outcome(method, -4)
+                    return self._inst_outcome(method, 0)
+                if args[:2] == ("am", "start"):
+                    return self._am_start_out("COLD")
+                if "uiautomator dump" in args[0]:
+                    return visible_xml
+                return ""
+
+            pids = iter(["", "4321"])
+            with patch.multiple(
+                device, create=True, ROOT=root, GROUP=group, SERIAL="emulator-5582",
+                installed_digest=Mock(side_effect=["a" * 64, "b" * 64]),
+                offline_display=Mock(return_value={"width": 390}),
+                adb=Mock(side_effect=lambda *a, **k: next(pids)),
+                shell=clear_assumed_shell,
+            ), patch.object(device.time, "sleep"):
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    r"cold-start cleanup failed: clear seed:.*'assumption': 1",
+                ):
+                    device.cold_start(inputs)
+            self.assertEqual(3, len(finally_inst_calls))
+            for args in finally_inst_calls:
+                self.assertEqual(("-e", "coldStartSeed", "true"), args[7:10])
 
 
 if __name__ == "__main__":
