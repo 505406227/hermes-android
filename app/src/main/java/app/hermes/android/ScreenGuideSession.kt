@@ -64,32 +64,6 @@ internal fun decideNextScrollStep(
     return NextScrollDecision.Continue(matched)
 }
 
-internal fun didAxScrollProgress(
-    before: PhoneFrame,
-    after: PhoneFrame,
-    beforeBox: GuideVisualBox? = null,
-    afterBox: GuideVisualBox? = beforeBox,
-): Boolean {
-    val beforeElements =
-        if (beforeBox != null) {
-            before.elements.filter { it.box()?.intersects(beforeBox) == true }
-        } else {
-            before.elements
-        }
-    val afterElements =
-        if (afterBox != null) {
-            after.elements.filter { it.box()?.intersects(afterBox) == true }
-        } else {
-            after.elements
-        }
-    if (beforeElements.size != afterElements.size) return true
-    return beforeElements.indices.any { idx ->
-        val a = beforeElements[idx]
-        val b = afterElements[idx]
-        a.role != b.role || a.label != b.label || a.box() != b.box()
-    }
-}
-
 internal fun rankDefaultScrollTargets(
     elements: List<PhoneElement>,
     step: PhoneStep,
@@ -137,10 +111,20 @@ internal fun suspectedNoopScrollResult(
         .put("steps_executed", stepsExecuted)
         .put("no_progress_observed", true)
 
+internal fun unverifiableScrollProgressResult(
+    stepsExecuted: Int,
+    message: String = "Scroll input was sent, but axis-aligned movement was not observed.",
+): JSONObject =
+    JSONObject()
+        .put("ok", true)
+        .put("message", message)
+        .put("effect", "unverifiable")
+        .put("verified", false)
+        .put("steps_executed", stepsExecuted)
+
 internal fun unverifiableScrollAfterInput(
     stepsExecuted: Int,
-    message: String =
-        "Scroll input was sent, but the foreground view changed before completion; re-capture before retrying.",
+    message: String = "Scroll input was sent, but the foreground view changed before completion.",
     code: String = "scroll_outcome_unverifiable",
 ): JSONObject =
     computerFailure(code, message)
@@ -177,11 +161,14 @@ internal suspend fun executeAxScroll(
     pausedError: () -> JSONObject,
     restrictedError: () -> JSONObject,
     acceptedResult: () -> JSONObject,
+    nowUptimeMs: () -> Long = { 0L },
+    readScrollEvents: (Long) -> List<ScrollEventFact> = { emptyList() },
 ): JSONObject {
     var executed = 0
     var prevFrame = initialFrame
     var prevBox = initialTarget.box()
     var lastTarget = initialTarget
+    var stepStartMs = 0L
 
     fun withExecuted(res: JSONObject): JSONObject = annotatePartialScrollError(res, executed)
 
@@ -204,8 +191,19 @@ internal suspend fun executeAxScroll(
                 is NextScrollDecision.Continue -> {
                     val curFrame = requireNotNull(refreshed)
                     val curBox = next.target.box() ?: prevBox
-                    if (!didAxScrollProgress(prevFrame, curFrame, prevBox, curBox)) {
-                        return suspectedNoopScrollResult(executed)
+                    when (
+                        evaluateScrollProgress(
+                            prevFrame,
+                            curFrame,
+                            step,
+                            prevBox,
+                            curBox,
+                            readScrollEvents(stepStartMs),
+                        )
+                    ) {
+                        ScrollProgressVerdict.Confirmed -> Unit
+                        ScrollProgressVerdict.NoProgress -> return suspectedNoopScrollResult(executed)
+                        ScrollProgressVerdict.Unverifiable -> return unverifiableScrollProgressResult(executed)
                     }
                     prevFrame = curFrame
                     prevBox = curBox
@@ -218,10 +216,22 @@ internal suspend fun executeAxScroll(
                         locateTargetElementIndex(lastTarget, curFrame.elements)
                             ?.let { curFrame.elements[it].box() }
                             ?: prevBox
-                    return if (didAxScrollProgress(prevFrame, curFrame, prevBox, nextBox)) {
-                        confirmedScrollResult(acceptedResult, executed).put("reached_edge", true)
-                    } else {
-                        suspectedNoopScrollResult(executed).put("reached_edge", true)
+                    return when (
+                        evaluateScrollProgress(
+                            prevFrame,
+                            curFrame,
+                            step,
+                            prevBox,
+                            nextBox,
+                            readScrollEvents(stepStartMs),
+                        )
+                    ) {
+                        ScrollProgressVerdict.Confirmed ->
+                            confirmedScrollResult(acceptedResult, executed).put("reached_edge", true)
+                        ScrollProgressVerdict.NoProgress ->
+                            suspectedNoopScrollResult(executed).put("reached_edge", true)
+                        ScrollProgressVerdict.Unverifiable ->
+                            unverifiableScrollProgressResult(executed).put("reached_edge", true)
                     }
                 }
                 NextScrollDecision.Stale -> {
@@ -230,6 +240,7 @@ internal suspend fun executeAxScroll(
                 NextScrollDecision.Restricted -> return withExecuted(if (isPaused()) pausedError() else restrictedError())
             }
         }
+        stepStartMs = nowUptimeMs()
         val res = submitStep(stepFrame, stepTarget)
         if (res.optBoolean("isError", false)) return withExecuted(res)
         executed++
@@ -250,10 +261,19 @@ internal suspend fun executeAxScroll(
     ) {
         is NextScrollDecision.Continue -> {
             val nextBox = next.target.box() ?: prevBox
-            if (didAxScrollProgress(prevFrame, finalRefreshed, prevBox, nextBox)) {
-                confirmedScrollResult(acceptedResult, executed)
-            } else {
-                suspectedNoopScrollResult(executed)
+            when (
+                evaluateScrollProgress(
+                    prevFrame,
+                    finalRefreshed,
+                    step,
+                    prevBox,
+                    nextBox,
+                    readScrollEvents(stepStartMs),
+                )
+            ) {
+                ScrollProgressVerdict.Confirmed -> confirmedScrollResult(acceptedResult, executed)
+                ScrollProgressVerdict.NoProgress -> suspectedNoopScrollResult(executed)
+                ScrollProgressVerdict.Unverifiable -> unverifiableScrollProgressResult(executed)
             }
         }
         NextScrollDecision.ReachedEdge -> {
@@ -261,10 +281,22 @@ internal suspend fun executeAxScroll(
                 locateTargetElementIndex(lastTarget, finalRefreshed.elements)
                     ?.let { finalRefreshed.elements[it].box() }
                     ?: prevBox
-            if (didAxScrollProgress(prevFrame, finalRefreshed, prevBox, nextBox)) {
-                confirmedScrollResult(acceptedResult, executed).put("reached_edge", true)
-            } else {
-                suspectedNoopScrollResult(executed).put("reached_edge", true)
+            when (
+                evaluateScrollProgress(
+                    prevFrame,
+                    finalRefreshed,
+                    step,
+                    prevBox,
+                    nextBox,
+                    readScrollEvents(stepStartMs),
+                )
+            ) {
+                ScrollProgressVerdict.Confirmed ->
+                    confirmedScrollResult(acceptedResult, executed).put("reached_edge", true)
+                ScrollProgressVerdict.NoProgress ->
+                    suspectedNoopScrollResult(executed).put("reached_edge", true)
+                ScrollProgressVerdict.Unverifiable ->
+                    unverifiableScrollProgressResult(executed).put("reached_edge", true)
             }
         }
         NextScrollDecision.Stale -> unverifiableScrollAfterInput(executed)
@@ -310,7 +342,9 @@ internal fun decideNoAxScrollFallback(
 
 internal suspend fun executeFallbackSwipeScroll(
     initialFrame: PhoneFrame,
+    step: PhoneStep,
     repetitions: Int,
+    viewportBox: GuideVisualBox? = null,
     clampedFrom: Int? = null,
     isPaused: () -> Boolean,
     isLive: () -> Boolean,
@@ -323,8 +357,11 @@ internal suspend fun executeFallbackSwipeScroll(
     restrictedError: () -> JSONObject,
     unknownError: () -> JSONObject,
     acceptedResult: () -> JSONObject,
+    nowUptimeMs: () -> Long = { 0L },
+    readScrollEvents: (Long) -> List<ScrollEventFact> = { emptyList() },
 ): JSONObject {
     var executed = 0
+    val swipeStartMs = nowUptimeMs()
 
     fun withExecuted(res: JSONObject): JSONObject = annotatePartialScrollError(res, executed)
 
@@ -357,17 +394,24 @@ internal suspend fun executeFallbackSwipeScroll(
         return unverifiableScrollAfterInput(executed)
     }
     val result =
-        if (didAxScrollProgress(initialFrame, finalRefreshed)) {
-            confirmedScrollResult(acceptedResult, executed)
-        } else {
-            JSONObject()
-                .put("ok", true)
-                .put(
-                    "message",
-                    "Swipe input was sent, but scroll movement could not be verified from the accessibility tree.",
-                ).put("effect", "unverifiable")
-                .put("verified", false)
-                .put("steps_executed", executed)
+        when (
+            evaluateScrollProgress(
+                initialFrame,
+                finalRefreshed,
+                step,
+                viewportBox,
+                viewportBox,
+                readScrollEvents(swipeStartMs),
+            )
+        ) {
+            ScrollProgressVerdict.Confirmed -> confirmedScrollResult(acceptedResult, executed)
+            ScrollProgressVerdict.NoProgress,
+            ScrollProgressVerdict.Unverifiable,
+            ->
+                unverifiableScrollProgressResult(
+                    executed,
+                    "Swipe input was sent, but axis-aligned movement was not observed in the accessibility tree.",
+                )
         }
     return if (clampedFrom != null) result.put("clamped_from", clampedFrom) else result
 }
@@ -1230,6 +1274,8 @@ internal class ScreenGuideSession(
                 pausedError = ::pausedError,
                 restrictedError = ::restricted,
                 acceptedResult = ::accepted,
+                nowUptimeMs = SystemClock::uptimeMillis,
+                readScrollEvents = service::scrollEventsSince,
             )
         }
         when (decideNoAxScrollFallback(frame, step, homePackages)) {
@@ -1299,7 +1345,9 @@ internal class ScreenGuideSession(
         val repetitions = amount.coerceAtMost(5)
         return executeFallbackSwipeScroll(
             initialFrame = frame,
+            step = step,
             repetitions = repetitions,
+            viewportBox = box,
             clampedFrom = amount.takeIf { it > repetitions },
             isPaused = { paused },
             isLive = ::live,
@@ -1326,6 +1374,8 @@ internal class ScreenGuideSession(
             restrictedError = ::restricted,
             unknownError = ::unknown,
             acceptedResult = ::accepted,
+            nowUptimeMs = SystemClock::uptimeMillis,
+            readScrollEvents = service::scrollEventsSince,
         )
     }
 

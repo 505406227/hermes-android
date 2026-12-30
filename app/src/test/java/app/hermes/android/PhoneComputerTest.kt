@@ -1719,10 +1719,22 @@ class PhoneComputerTest {
             val nextContainer = GuideVisualBox(0, 30, 400, 500)
             val shiftedRow = PhoneElement("0.1", PhoneRole.Button, "Item 1", "10 35 300 45")
             val frameShifted = PhoneFrame(1, 0, 0, listOf(shiftedRow), packageName = "com.example.app")
-            assertFalse(didAxScrollProgress(frameA, frameA, container))
-            assertFalse(didAxScrollProgress(frameA, frameClockTick, container))
-            assertTrue(didAxScrollProgress(frameA, frameMoved, container))
-            assertTrue(didAxScrollProgress(frameA, frameShifted, container, nextContainer))
+            assertEquals(
+                ScrollProgressVerdict.NoProgress,
+                evaluateScrollProgress(frameA, frameA, PhoneStep.Forward, container),
+            )
+            assertEquals(
+                ScrollProgressVerdict.NoProgress,
+                evaluateScrollProgress(frameA, frameClockTick, PhoneStep.Forward, container),
+            )
+            assertEquals(
+                ScrollProgressVerdict.Confirmed,
+                evaluateScrollProgress(frameA, frameMoved, PhoneStep.Forward, container),
+            )
+            assertEquals(
+                ScrollProgressVerdict.Confirmed,
+                evaluateScrollProgress(frameA, frameShifted, PhoneStep.Forward, container, nextContainer),
+            )
 
             assertNull(
                 phoneComputerExecution(
@@ -2859,13 +2871,17 @@ class PhoneComputerTest {
 
             fun unknownErr(): JSONObject = computerFailure("timeout_outcome_unknown", "Unknown.")
 
+            val swipeRegion = GuideVisualBox(0, 0, 500, 1000)
+
             // 1. repetitions=5 where window/display/rotation changes after swipe 1 dispatches only 1 swipe.
             for (changed in listOf(null, otherWindowFrame, otherDisplayFrame, otherRotationFrame, otherAppFrame)) {
                 var dispatches = 0
                 val res =
                     executeFallbackSwipeScroll(
                         initialFrame = baseFrame,
+                        step = PhoneStep.Forward,
                         repetitions = 5,
+                        viewportBox = swipeRegion,
                         clampedFrom = 9,
                         isPaused = { false },
                         isLive = { true },
@@ -2897,7 +2913,9 @@ class PhoneComputerTest {
                 val res =
                     executeFallbackSwipeScroll(
                         initialFrame = baseFrame,
+                        step = PhoneStep.Forward,
                         repetitions = 1,
+                        viewportBox = swipeRegion,
                         isPaused = { false },
                         isLive = { true },
                         isPermitted = { true },
@@ -2926,7 +2944,9 @@ class PhoneComputerTest {
             val initialPaused =
                 executeFallbackSwipeScroll(
                     initialFrame = baseFrame,
+                    step = PhoneStep.Forward,
                     repetitions = 2,
+                    viewportBox = swipeRegion,
                     isPaused = { true },
                     isLive = { true },
                     isPermitted = { true },
@@ -2950,7 +2970,9 @@ class PhoneComputerTest {
             val initialUnsafe =
                 executeFallbackSwipeScroll(
                     initialFrame = baseFrame,
+                    step = PhoneStep.Forward,
                     repetitions = 2,
+                    viewportBox = swipeRegion,
                     isPaused = { false },
                     isLive = { true },
                     isPermitted = { true },
@@ -2977,7 +2999,9 @@ class PhoneComputerTest {
             val midPause =
                 executeFallbackSwipeScroll(
                     initialFrame = baseFrame,
+                    step = PhoneStep.Forward,
                     repetitions = 3,
+                    viewportBox = swipeRegion,
                     isPaused = { pausedNow },
                     isLive = { true },
                     isPermitted = { true },
@@ -3006,7 +3030,9 @@ class PhoneComputerTest {
                 val res =
                     executeFallbackSwipeScroll(
                         initialFrame = baseFrame,
+                        step = PhoneStep.Forward,
                         repetitions = reps,
+                        viewportBox = swipeRegion,
                         isPaused = { settlePaused },
                         isLive = { true },
                         isPermitted = { true },
@@ -3035,7 +3061,9 @@ class PhoneComputerTest {
                 val res =
                     executeFallbackSwipeScroll(
                         initialFrame = baseFrame,
+                        step = PhoneStep.Forward,
                         repetitions = 3,
+                        viewportBox = swipeRegion,
                         isPaused = { false },
                         isLive = { true },
                         isPermitted = { true },
@@ -3069,7 +3097,9 @@ class PhoneComputerTest {
                 val closedRes =
                     executeFallbackSwipeScroll(
                         initialFrame = baseFrame,
+                        step = PhoneStep.Forward,
                         repetitions = reps,
+                        viewportBox = swipeRegion,
                         isPaused = { false },
                         isLive = { live },
                         isPermitted = { true },
@@ -3099,7 +3129,9 @@ class PhoneComputerTest {
                 val permRes =
                     executeFallbackSwipeScroll(
                         initialFrame = baseFrame,
+                        step = PhoneStep.Forward,
                         repetitions = reps,
+                        viewportBox = swipeRegion,
                         isPaused = { false },
                         isLive = { true },
                         isPermitted = { perm },
@@ -3131,7 +3163,9 @@ class PhoneComputerTest {
             val finalRevoked =
                 executeFallbackSwipeScroll(
                     initialFrame = baseFrame,
+                    step = PhoneStep.Forward,
                     repetitions = 1,
+                    viewportBox = swipeRegion,
                     isPaused = { false },
                     isLive = { true },
                     isPermitted = { finalPerm },
@@ -3161,7 +3195,9 @@ class PhoneComputerTest {
             val unsafe =
                 executeFallbackSwipeScroll(
                     initialFrame = baseFrame,
+                    step = PhoneStep.Forward,
                     repetitions = 3,
+                    viewportBox = swipeRegion,
                     isPaused = { false },
                     isLive = { true },
                     isPermitted = { true },
@@ -3189,7 +3225,9 @@ class PhoneComputerTest {
             val healthy =
                 executeFallbackSwipeScroll(
                     initialFrame = baseFrame,
+                    step = PhoneStep.Forward,
                     repetitions = 2,
+                    viewportBox = swipeRegion,
                     clampedFrom = 8,
                     isPaused = { false },
                     isLive = { true },
@@ -3222,7 +3260,9 @@ class PhoneComputerTest {
             val movedHealthy =
                 executeFallbackSwipeScroll(
                     initialFrame = canvasBefore,
+                    step = PhoneStep.Forward,
                     repetitions = 2,
+                    viewportBox = swipeRegion,
                     isPaused = { false },
                     isLive = { true },
                     isPermitted = { true },
@@ -3243,5 +3283,209 @@ class PhoneComputerTest {
             assertEquals("confirmed", movedHealthy.getString("effect"))
             assertTrue(movedHealthy.getBoolean("verified"))
             assertEquals(2, movedHealthy.getInt("steps_executed"))
+        }
+
+    @Test
+    fun scrollExecutorsWireScrollEventsAndPreservePureFactReceipts() =
+        runBlocking {
+            val feedBox = GuideVisualBox(0, 100, 1080, 1900)
+            val feedContainer =
+                PhoneElement(
+                    path = "0.0",
+                    role = PhoneRole.Scroll,
+                    label = "Feed",
+                    bounds = "0 100 1080 1900",
+                    steps = setOf(PhoneStep.Forward, PhoneStep.Backward),
+                )
+            val docA = PhoneElement("0.d", PhoneRole.Text, "Chapter 1", "40 200 1040 1600")
+            val docB = PhoneElement("0.d", PhoneRole.Text, "Chapter 2", "40 200 1040 1600")
+            val before = PhoneFrame(7, 0, 0, listOf(feedContainer, docA), packageName = "com.example.shop")
+            val after = PhoneFrame(7, 0, 0, listOf(feedContainer, docB), packageName = "com.example.shop")
+            val edgeAfter =
+                PhoneFrame(
+                    7,
+                    0,
+                    0,
+                    listOf(feedContainer.copy(steps = setOf(PhoneStep.Backward)), docB),
+                    packageName = "com.example.shop",
+                )
+
+            fun ok(): JSONObject = JSONObject().put("ok", true)
+
+            fun pausedErr(): JSONObject = computerFailure("paused_by_user", "Paused.")
+
+            fun restrictedErr(): JSONObject = computerFailure("not_allowed", "Restricted.")
+
+            fun unknownErr(): JSONObject = computerFailure("timeout_outcome_unknown", "Unknown.")
+
+            val matched = ScrollEventFact(105L, "com.example.shop", 7, feedBox, 0, 420)
+            val staleEvent = ScrollEventFact(50L, "com.example.shop", 7, feedBox, 0, 420)
+
+            // AX scroll without matching event stays unverifiable on in-place swap.
+            var clock = 100L
+            val axNoEvent =
+                executeAxScroll(
+                    initialFrame = before,
+                    initialTarget = feedContainer,
+                    step = PhoneStep.Forward,
+                    amount = 2,
+                    isPaused = { false },
+                    isLive = { true },
+                    isPermitted = { true },
+                    readFrame = { after },
+                    submitStep = { _, _ -> ok() },
+                    settle = { clock += 10L },
+                    pausedError = ::pausedErr,
+                    restrictedError = ::restrictedErr,
+                    acceptedResult = ::ok,
+                    nowUptimeMs = { clock },
+                    readScrollEvents = { since -> listOf(staleEvent).filter { it.uptimeMs >= since } },
+                )
+            assertEquals("unverifiable", axNoEvent.getString("effect"))
+            assertFalse(axNoEvent.getBoolean("verified"))
+            assertEquals(1, axNoEvent.getInt("steps_executed"))
+
+            // AX scroll confirms in-place swap when target-window/source scroll event arrives after dispatch.
+            var clock2 = 100L
+            val axWithEvent =
+                executeAxScroll(
+                    initialFrame = before,
+                    initialTarget = feedContainer,
+                    step = PhoneStep.Forward,
+                    amount = 1,
+                    isPaused = { false },
+                    isLive = { true },
+                    isPermitted = { true },
+                    readFrame = { after },
+                    submitStep = { _, _ ->
+                        clock2 += 5L
+                        ok()
+                    },
+                    settle = { clock2 += 5L },
+                    pausedError = ::pausedErr,
+                    restrictedError = ::restrictedErr,
+                    acceptedResult = ::ok,
+                    nowUptimeMs = { clock2 },
+                    readScrollEvents = { since -> listOf(matched).filter { it.uptimeMs >= since } },
+                )
+            assertEquals("confirmed", axWithEvent.getString("effect"))
+            assertTrue(axWithEvent.getBoolean("verified"))
+            assertEquals(1, axWithEvent.getInt("steps_executed"))
+
+            // ReachedEdge + no scroll event preserves reached_edge=true and verified=false.
+            val edgeUnverifiable =
+                executeAxScroll(
+                    initialFrame = before,
+                    initialTarget = feedContainer,
+                    step = PhoneStep.Forward,
+                    amount = 1,
+                    isPaused = { false },
+                    isLive = { true },
+                    isPermitted = { true },
+                    readFrame = { edgeAfter },
+                    submitStep = { _, _ -> ok() },
+                    settle = {},
+                    pausedError = ::pausedErr,
+                    restrictedError = ::restrictedErr,
+                    acceptedResult = ::ok,
+                )
+            assertEquals("unverifiable", edgeUnverifiable.getString("effect"))
+            assertFalse(edgeUnverifiable.getBoolean("verified"))
+            assertTrue(edgeUnverifiable.getBoolean("reached_edge"))
+            assertEquals(1, edgeUnverifiable.getInt("steps_executed"))
+
+            // Fallback swipe forwards scroll events captured after swipe start.
+            val swipeBefore = PhoneFrame(7, 0, 0, listOf(docA), packageName = "com.example.shop")
+            val swipeAfter = PhoneFrame(7, 0, 0, listOf(docB), packageName = "com.example.shop")
+            val swipeNoEvent =
+                executeFallbackSwipeScroll(
+                    initialFrame = swipeBefore,
+                    step = PhoneStep.Forward,
+                    repetitions = 1,
+                    viewportBox = feedBox,
+                    isPaused = { false },
+                    isLive = { true },
+                    isPermitted = { true },
+                    checkSafety = { true },
+                    readFrame = { swipeAfter },
+                    dispatchSwipe = { true },
+                    settle = {},
+                    pausedError = ::pausedErr,
+                    restrictedError = ::restrictedErr,
+                    unknownError = ::unknownErr,
+                    acceptedResult = ::ok,
+                    nowUptimeMs = { 100L },
+                    readScrollEvents = { emptyList() },
+                )
+            assertEquals("unverifiable", swipeNoEvent.getString("effect"))
+            assertFalse(swipeNoEvent.getBoolean("verified"))
+
+            val swipeWithEvent =
+                executeFallbackSwipeScroll(
+                    initialFrame = swipeBefore,
+                    step = PhoneStep.Forward,
+                    repetitions = 1,
+                    viewportBox = feedBox,
+                    isPaused = { false },
+                    isLive = { true },
+                    isPermitted = { true },
+                    checkSafety = { true },
+                    readFrame = { swipeAfter },
+                    dispatchSwipe = { true },
+                    settle = {},
+                    pausedError = ::pausedErr,
+                    restrictedError = ::restrictedErr,
+                    unknownError = ::unknownErr,
+                    acceptedResult = ::ok,
+                    nowUptimeMs = { 100L },
+                    readScrollEvents = { since -> listOf(matched).filter { it.uptimeMs >= since } },
+                )
+            assertEquals("confirmed", swipeWithEvent.getString("effect"))
+            assertTrue(swipeWithEvent.getBoolean("verified"))
+
+            // Multi-step AX scroll resets stepStartMs so step 0's event cannot confirm step 1.
+            val docC = PhoneElement("0.d", PhoneRole.Text, "Chapter 3", "40 200 1040 1600")
+            val after2 = PhoneFrame(7, 0, 0, listOf(feedContainer, docC), packageName = "com.example.shop")
+            var multiClock = 100L
+            val multiEvents = ArrayList<ScrollEventFact>()
+            var submitCount = 0
+            val multiRes =
+                executeAxScroll(
+                    initialFrame = before,
+                    initialTarget = feedContainer,
+                    step = PhoneStep.Forward,
+                    amount = 2,
+                    isPaused = { false },
+                    isLive = { true },
+                    isPermitted = { true },
+                    readFrame = { if (submitCount == 1) after else after2 },
+                    submitStep = { _, _ ->
+                        submitCount++
+                        if (submitCount == 1) {
+                            multiEvents.add(ScrollEventFact(multiClock + 2L, "com.example.shop", 7, feedBox, 0, 420))
+                        }
+                        multiClock += 5L
+                        ok()
+                    },
+                    settle = { multiClock += 20L },
+                    pausedError = ::pausedErr,
+                    restrictedError = ::restrictedErr,
+                    acceptedResult = ::ok,
+                    nowUptimeMs = { multiClock },
+                    readScrollEvents = { since -> multiEvents.filter { it.uptimeMs >= since } },
+                )
+            assertEquals(2, submitCount)
+            assertEquals("unverifiable", multiRes.getString("effect"))
+            assertFalse(multiRes.getBoolean("verified"))
+            assertEquals(2, multiRes.getInt("steps_executed"))
+
+            // Pure-fact receipt wording: no prescribed agent recovery command.
+            for (msg in listOf(
+                unverifiableScrollAfterInput(1).getString("message").lowercase(),
+                unverifiableScrollProgressResult(1).getString("message").lowercase(),
+            )) {
+                assertFalse(msg.contains("re-capture"))
+                assertFalse(msg.contains("retrying"))
+            }
         }
 }

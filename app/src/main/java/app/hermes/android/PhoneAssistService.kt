@@ -273,6 +273,7 @@ class PhoneAssistService : AccessibilityService() {
         private const val STOPPED_AUTONOMOUS_KEY = "keys"
         private const val RESUME_UI_CLICK_GRACE_MS = 250L
         internal const val SELF_APP_USER_INTERACTION_WINDOW_MS = 500L
+        internal const val MAX_RECENT_SCROLL_EVENTS = 64
         private val stoppedStoreLock = Any()
 
         @Volatile
@@ -562,6 +563,13 @@ class PhoneAssistService : AccessibilityService() {
 
     @Volatile
     private var lastWindowChangedPkg: String? = null
+
+    private val recentScrollEvents = ArrayDeque<ScrollEventFact>()
+
+    internal fun scrollEventsSince(uptimeMs: Long): List<ScrollEventFact> {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        return recentScrollEvents.filter { it.uptimeMs >= uptimeMs }
+    }
 
     private var overlay: PhoneAssistOverlay? = null
     private val handler = Handler(Looper.getMainLooper())
@@ -893,6 +901,7 @@ class PhoneAssistService : AccessibilityService() {
         lastMonitorEnabledAtMs = 0L
         lastWindowStateChangedAtMs = 0L
         lastWindowChangedPkg = null
+        recentScrollEvents.clear()
         guidePauseEpoch = 0L
         touchYield.onSessionStopped()
         touchYieldSentinel.setMonitoringEnabled(false)
@@ -1081,7 +1090,8 @@ class PhoneAssistService : AccessibilityService() {
         }
         val bounds = event.extractTouchYieldBounds()
         val activeCountBefore = touchYield.activeLedgerCount()
-        if (touchYield.onSemanticInteraction(kind, eventPkg, bounds) && TouchYieldDiagnosticsSink.isEnabled(this)) {
+        val pausedBySemantic = touchYield.onSemanticInteraction(kind, eventPkg, bounds)
+        if (pausedBySemantic && TouchYieldDiagnosticsSink.isEnabled(this)) {
             val lastActionBefore = touchYield.lastActionSnapshot()
             val diag =
                 buildTouchYieldPauseDiagnostic(
@@ -1106,6 +1116,21 @@ class PhoneAssistService : AccessibilityService() {
                 )
             touchYield.recordPauseDiagnostic(diag)
             TouchYieldDiagnosticsSink.emit(this, diag)
+        } else if (!pausedBySemantic && type == AccessibilityEvent.TYPE_VIEW_SCROLLED && !guidePaused) {
+            if (recentScrollEvents.size >= MAX_RECENT_SCROLL_EVENTS) {
+                recentScrollEvents.removeFirst()
+            }
+            val eventTimeMs = event.eventTime
+            recentScrollEvents.addLast(
+                ScrollEventFact(
+                    uptimeMs = if (eventTimeMs > 0L) eventTimeMs else now,
+                    packageName = eventPkg,
+                    windowId = event.windowId,
+                    sourceBounds = bounds?.let { GuideVisualBox(it.left, it.top, it.right, it.bottom) },
+                    scrollDeltaX = event.scrollDeltaX,
+                    scrollDeltaY = event.scrollDeltaY,
+                ),
+            )
         }
     }
 
@@ -1149,6 +1174,7 @@ class PhoneAssistService : AccessibilityService() {
         }
         packageChangesReceiver = null
         invalidateSettingsPackagesCache()
+        recentScrollEvents.clear()
     }
 
     override fun onDestroy() {

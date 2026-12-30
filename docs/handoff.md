@@ -38,7 +38,13 @@
   `ApprovalReviewContent`、`UiBlocks`、`ApprovalSettings`、`BotManagementScreen` 永久授权范围与撤销边界白话提示；
   `Window.Callback` 公开委托取代 `onUserInteraction()` 假触发（解决冷启动切应用假暂停）；
   单目标嵌套 `AXScrollArea` 滚动、共享 `executeAxScroll` 回执及冷空 AX 树有界只读轮询（客观返回 `view_not_ready`）。
-- **Wave 9 Batch 8（`versionCode = 54`）**：
+- **Wave 9 Batch 9（基于 `ae28b962`，保持 `versionCode = 54`）**：
+  将滚动进展判定收敛为独立纯函数模块 [`ScrollProgressEvaluator.kt`](../app/src/main/java/app/hermes/android/ScrollProgressEvaluator.kt)（与读屏、输入派发及让手完全隔离）：
+  优先复用 [`PhoneAssistService`](../app/src/main/java/app/hermes/android/PhoneAssistService.kt) 只读环形缓冲（容量 `64`，按 `event.eventTime` 记账，无有效值时回退 `now`）捕获的目标窗口与源区域匹配滚动事件事实（`TYPE_VIEW_SCROLLED` 的 `scrollDeltaX/Y`，严格排除 `UNDEFINED = -1`，不改变任何让手或真实用户接管逻辑）；匹配事件有有效主轴增量时直接裁决（横向主导或归零回弹不回退至元素启发式）；
+  其次仅以受限于同键精确匹配及排序邻窗（小集合全对贪心，大集合 `O(N log N)`）的轴对齐元素位移判定，彻底移除大面积文字替换启发式（无法确认的同位文字替换在四个方向均返回 `effect=unverifiable` / `verified=false`），促销倒计时、横幅干扰、1:1 正反抵消、反向回弹、视口外延展与非锚定缩放均不误报进展；
+  AX 路径精确无变化/重排/微抖动返回 `effect=suspected_noop`（回退滑动路径统一映射为 `effect=unverifiable`），`unverifiableScrollAfterInput` 保持纯事实文案，`executeFallbackSwipeScroll` 传入可视区域 `viewportBox`；
+  补齐独立单测 `ScrollProgressEvaluatorTest.kt`（含四方向同位替换正反对照、滚动事件源/窗口/方向/未定义值校验与 250 同名元素耗时实测）。
+- **Wave 9 Batch 8（`ae28b962`，`versionCode = 54`）**：
   `versionCode` 由 `53` 递增至 `54`（`versionName = "1.1.2"`）；
   撤回无法严谨归因的 `system_ui` 滚动过渡时间窗口例外（完整恢复 `PhoneAssistService.kt` 让手逻辑，保留真实触碰与非触碰接管）；
   从根因收口 `ScreenGuideSession.scroll()`：`decideNoAxScrollFallback` 在截断 AX 树（`truncated`）、主屏幕或已存在不匹配 AX 滚动容器时拒绝盲滑并返回 `no_scroll_target`（`steps_executed=0`），存在反向滚动能力时返回 `already_at_edge`（`reached_edge=true`、`steps_executed=0`）；
@@ -56,7 +62,7 @@
 | API 34 隔离实测（`0ebf92d5`） | 全绿 | 4 个独立会话合计 **`283/283 PASS`**（51 类）：`hav-a9b70003` **`19/19`**（审批披露 `5`、让手事件源 `2`、暂停票据 `5`、真实交互 `7`）；`hav-a9b80001` **`40/40`**（11 类日常连续性/草稿/附件/快回/分栏）；`hav-a9b80002` **`90/90`**（15 类长历史/流式/折叠/唤醒/密钥库/通知/极简接管/手机权限）；`hav-a9b80003` **`134/134`**（21 类激活/编辑器/下载/路由/中继/审批/定时/日历/文档/启动缓存） |
 | 合成回环冷启动（`0ebf92d5`） | 通过（非真实网关） | `hav-a9b80004` `cold-start --runs 2 --loopback-gateway` `RC=0`：请求数由 `0bd32e77` 的 `13` 降至 **`9`**（移除冷启动未消费 `/api/analytics/usage ×3` 与重复 `/api/cron/jobs`）；Run 1 `am_start=2255ms` / `gateway_ready=2837.24ms` / `composer_visible=5126.65ms`；Run 2 `am_start=2257ms` / `gateway_ready=2866.57ms` / `composer_visible=5098.09ms`；`POST /api/auth/ws-ticket` 按预期 `405` |
 | 原 `v1.1.1-52` 离线升级复现 | 通过（合成离线） | `3b1e039d` 合成调试签名预置离线会话索引与草稿：旧 `52` 离线冷开精确复现 `BotProfileProblem` 崩溃；覆盖安装至 `a0674879`（保留 `firstInstallTime`）后连续 **`×2`** 离线冷开零崩溃，缓存消息与草稿完好。真实远端 HTTPS 登录升级因旧 `52` 无回环传输仍留未验 |
-| `53 -> 54` 升级验证 | 已通过（待修订提交复跑） | 独立于 `52` 升级路径：`hav-a9b90053` 以 `c7a0971b` (`53`) 的同调试签名调试包覆盖安装至前一调试包 (`54`)，保留 `firstInstallTime`；`×2` 离线冷开零崩溃、零自动重发，登录态、历史、草稿及未确定回执完好（两次冷开观测到 `sourceChannel` 为 `cli`，在 `53` 与 `54` 行为一致）；修订提交上复跑确认 |
+| `53 -> 54` 升级验证 | 全绿（`ae28b962`） | 独立于 `52` 升级路径：`hav-a9b90053` 以 `c7a0971b` (`53`) 的同调试签名调试包覆盖安装至 `ae28b962` (`54`)，`firstInstallTime` 保持 `20:39:02` 不变（`lastUpdateTime` 更新为 `20:40:15`）；`old53` 与 `×2` 连续离线冷开 `54` 均零崩溃、零自动重发，登录态、SQLite 历史、草稿及未确定回执完好（离线冷开观测到 `sourceChannel` 在 `53` 与 `54` 均为 `cli`） |
 | L07 真实模型与端到端 | 部分进展 | `0ebf92d5` 短探针 A 冷启 Chrome/轻聊/橙子闪购零假暂停且真触摸即时暂停；真实模型默认 `manual` 审批卡片、用户主动切至 `跳过常规审批`（`approvals.mode="off"`）与现有 `本会话允许` 会话授权复用（session grants）三类分开记账（关闭常规审批不计入默认自主完成）。因旧版桌面 `scroll("up")` 盲滑拉出 `NotificationShade` 导致打断，待 `54` 修复后完整复跑四应用比价与同会话复用 |
 | L08 / L09 / 未覆盖 | 未覆盖 | 真实网关冷启动、L08 外部服务（FCM、Nous Portal、三方渠道）、真实闹钟响铃、L09 ARM64 真机 / OPPO 触控回声与功耗、原 `52` 真实远端 HTTPS 登录升级 |
 | L10 签名与资产 | 仅冻结包 `53` | `c7a0971b`：`V3` 单签、`178/178` 16 KiB 对齐、`zipalign` RC=0、`80` 锁定源文件通过 |
@@ -78,7 +84,7 @@
 
 ## 下一步
 
-1. 完成 Wave 9 Batch 8（`versionCode = 54`）冷盲审、专用构建机全量校验、`hav-a9b90001` 回归与 `53 -> 54` 覆盖升级验证。
+1. 完成 Wave 9 Batch 9（滚动按轴位移判定与无建议客观回执）冷盲审、专用构建机全量校验与 `hav-a9b90001` 回归。
 2. 在 `54` 上完整复跑四应用真实模型主片（首用与同会话复用分开记录，输出干净演示片段与独立评分）。
 3. 推进 Chrome 地址栏 `Focus -> Scroll 4096` 独立浏览器回归、WebView 内层滚动 AX 陈旧排查及跨平台/真实设备缺口跟踪。
 4. 严格遵守签名边界：不重签、不重发 `1.1.2 (53)`，不触碰远端标签与 Releases。
