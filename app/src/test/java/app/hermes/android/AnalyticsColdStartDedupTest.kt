@@ -173,15 +173,16 @@ class AnalyticsColdStartDedupTest {
                         assertTrue((days7.await() as CachedProbeResult.Available).value.totalTokens in 1003L..1004L)
                         assertEquals(3000L, (days30.await() as CachedProbeResult.Available).value.totalTokens)
 
-                        // Distinct authGeneration: 1L vs 2L
+                        // Distinct authGeneration: 1L vs 2L (gen1 and gen2 must NOT coalesce;
+                        // stale gen1 must also be cancelled once authGeneration advances to 2L).
                         barrier = CountDownLatch(2)
                         authGen.set(1L)
                         val gen1 = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("alpha", 7) {} }
                         authGen.set(2L)
                         val gen2 = async(start = CoroutineStart.UNDISPATCHED) { client.fetchAnalytics("alpha", 7) {} }
-                        val g1Tokens = (gen1.await() as CachedProbeResult.Available).value.totalTokens
+                        assertThrowsCancellation { gen1.await() }
                         val g2Tokens = (gen2.await() as CachedProbeResult.Available).value.totalTokens
-                        assertTrue(g1Tokens != g2Tokens)
+                        assertTrue(g2Tokens in 1005L..1006L)
                         assertEquals(6, usageRequests.get())
                     }
                 }

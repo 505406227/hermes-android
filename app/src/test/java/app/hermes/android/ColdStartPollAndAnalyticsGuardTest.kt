@@ -2,6 +2,7 @@ package app.hermes.android
 
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.SharedPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -59,6 +60,11 @@ class ColdStartPollAndAnalyticsGuardTest {
         override fun getFilesDir(): File = device.filesDir
 
         override fun getCacheDir(): File = cache
+
+        override fun getSharedPreferences(
+            name: String,
+            mode: Int,
+        ): SharedPreferences = device.getSharedPreferences(name, mode)
     }
 
     private class NoOpRecorder : VoiceAudioRecorderBackend {
