@@ -18,29 +18,35 @@ class AgentProgressNotificationTest {
 
     private fun localRun(
         profileKey: String = bot,
+        agentDisplayName: String = "Hermes",
         sessionKey: String = sessionA,
         stage: AgentLiveStage = AgentLiveStage.WRITING,
         toolCalls: Int = 0,
         attentionNeeded: Boolean = false,
         attentionLabel: String? = null,
+        progressPercent: Int? = null,
         startedAtEpochSec: Long = 0L,
         stoppable: Boolean = true,
         runKey: String? = "run-1",
         serverOrigin: String = origin,
         accountId: String = account,
+        attentionKind: AgentAttentionKind =
+            if (attentionNeeded) AgentAttentionKind.GENERIC else AgentAttentionKind.NONE,
     ) = LocalAgentRunProgress(
         serverOrigin = serverOrigin,
         accountId = accountId,
         profileKey = profileKey,
-        agentDisplayName = "Hermes",
+        agentDisplayName = agentDisplayName,
         sessionKey = sessionKey,
         stage = stage,
         toolCalls = toolCalls,
         attentionNeeded = attentionNeeded,
         attentionLabel = attentionLabel,
+        progressPercent = progressPercent,
         startedAtEpochSec = startedAtEpochSec,
         stoppable = stoppable,
         runKey = runKey,
+        attentionKind = attentionKind,
     )
 
     private fun toolPart(
@@ -425,7 +431,12 @@ class AgentProgressNotificationTest {
         assertEquals(AgentLiveStage.WRITING, writingSpec!!.leadStage)
         assertEquals(0, writingSpec.totalToolCalls)
         assertEquals(0, writingSpec.attentionCount)
+        assertEquals(1, writingSpec.runningOnlyCount)
+        assertNull(writingSpec.progressPercent)
         assertTrue(writingSpec.indeterminate)
+        assertTrue(writingSpec.showProgress)
+        assertTrue(writingSpec.segments.isEmpty())
+        assertTrue(writingSpec.milestonePoints.isEmpty())
         assertEquals("run-42", writingSpec.jumpTarget.runKey)
 
         // Running tool overrides streaming text -> TOOL.
@@ -537,8 +548,8 @@ class AgentProgressNotificationTest {
                             stage = waitingApproval,
                             toolCalls = 2,
                             attentionNeeded = true,
-                            attentionLabel = "待确认",
                             runKey = "run-42",
+                            attentionKind = AgentAttentionKind.APPROVAL,
                         ),
                     ),
                 allowedProfiles = setOf(bot),
@@ -549,7 +560,10 @@ class AgentProgressNotificationTest {
         assertNotNull(waitingSpec)
         assertEquals(AgentLiveStage.WAITING, waitingSpec!!.leadStage)
         assertEquals(1, waitingSpec.attentionCount)
+        assertEquals(0, waitingSpec.runningOnlyCount)
+        assertNull(waitingSpec.progressPercent)
         assertFalse(waitingSpec.indeterminate)
+        assertFalse(waitingSpec.showProgress)
         assertEquals("1 待确认", waitingSpec.shortCriticalText)
 
         // Completion dismisses the notification (null projection).
@@ -966,5 +980,432 @@ class AgentProgressNotificationTest {
         assertNotNull(localPlusRelay)
         assertEquals(2, localPlusRelay!!.activeCount)
         assertFalse(localPlusRelay.canStop)
+    }
+
+    @Test
+    fun truthfulProgressNeverFabricatesPercentagesOrAveragesAcrossTasks() {
+        val projector = AgentProgressProjector(nowEpochSecProvider = { 1_766_380_000L })
+
+        // Running stages without upstream progress stay indeterminate with no fake segments or percentages.
+        for (stage in listOf(AgentLiveStage.THINKING, AgentLiveStage.TOOL, AgentLiveStage.WRITING)) {
+            val spec =
+                requireNotNull(
+                    projector.project(
+                        localRuns = listOf(localRun(stage = stage, progressPercent = null)),
+                        allowedProfiles = setOf(bot),
+                        activeServerOrigin = origin,
+                        activeAccountId = account,
+                        apiLevel = 36,
+                    ),
+                )
+            assertNull(spec.progressPercent)
+            assertTrue(spec.indeterminate)
+            assertTrue(spec.showProgress)
+            assertTrue(spec.segments.isEmpty())
+            assertTrue(spec.milestonePoints.isEmpty())
+        }
+
+        // WAITING without explicit progress omits the progress bar completely (no fake 65%).
+        val waitingNoProgress =
+            requireNotNull(
+                projector.project(
+                    localRuns =
+                        listOf(
+                            localRun(
+                                stage = AgentLiveStage.WAITING,
+                                attentionNeeded = false,
+                                progressPercent = null,
+                            ),
+                        ),
+                    allowedProfiles = setOf(bot),
+                    activeServerOrigin = origin,
+                    activeAccountId = account,
+                    apiLevel = 36,
+                ),
+            )
+        assertNull(waitingNoProgress.progressPercent)
+        assertFalse(waitingNoProgress.indeterminate)
+        assertFalse(waitingNoProgress.showProgress)
+        assertEquals(1, waitingNoProgress.attentionCount)
+        assertEquals(0, waitingNoProgress.runningOnlyCount)
+        assertTrue(waitingNoProgress.segments.isEmpty())
+        assertTrue(waitingNoProgress.milestonePoints.isEmpty())
+
+        // Lead explicit percentage is preserved as-is and never averaged with a second task.
+        val explicitLead =
+            requireNotNull(
+                projector.project(
+                    localRuns =
+                        listOf(
+                            localRun(
+                                sessionKey = sessionA,
+                                stage = AgentLiveStage.TOOL,
+                                progressPercent = 42,
+                                startedAtEpochSec = 100L,
+                                runKey = "run-a",
+                            ),
+                            localRun(
+                                sessionKey = sessionB,
+                                stage = AgentLiveStage.WRITING,
+                                progressPercent = 90,
+                                startedAtEpochSec = 200L,
+                                runKey = "run-b",
+                            ),
+                        ),
+                    allowedProfiles = setOf(bot),
+                    activeServerOrigin = origin,
+                    activeAccountId = account,
+                    apiLevel = 36,
+                ),
+            )
+        assertEquals(42, explicitLead.progressPercent)
+        assertFalse(explicitLead.indeterminate)
+        assertTrue(explicitLead.showProgress)
+        assertEquals(3, explicitLead.segments.size)
+        assertEquals(listOf(30, 70), explicitLead.milestonePoints)
+
+        // Lead WAITING without explicit progress does not borrow another task's explicit 80%.
+        val waitingLeadOtherExplicit =
+            requireNotNull(
+                projector.project(
+                    localRuns =
+                        listOf(
+                            localRun(
+                                sessionKey = sessionA,
+                                stage = AgentLiveStage.TOOL,
+                                progressPercent = 80,
+                                startedAtEpochSec = 100L,
+                                runKey = "run-a",
+                            ),
+                            localRun(
+                                sessionKey = sessionB,
+                                stage = AgentLiveStage.WAITING,
+                                attentionNeeded = true,
+                                attentionKind = AgentAttentionKind.APPROVAL,
+                                progressPercent = null,
+                                startedAtEpochSec = 200L,
+                                runKey = "run-b",
+                            ),
+                        ),
+                    allowedProfiles = setOf(bot),
+                    activeServerOrigin = origin,
+                    activeAccountId = account,
+                    apiLevel = 36,
+                ),
+            )
+        assertEquals(sessionB, waitingLeadOtherExplicit.jumpTarget.sessionKey)
+        assertNull(waitingLeadOtherExplicit.progressPercent)
+        assertFalse(waitingLeadOtherExplicit.indeterminate)
+        assertFalse(waitingLeadOtherExplicit.showProgress)
+        assertTrue(waitingLeadOtherExplicit.segments.isEmpty())
+        assertTrue(waitingLeadOtherExplicit.milestonePoints.isEmpty())
+
+        // Lead running without explicit progress stays indeterminate instead of borrowing 80%.
+        val runningLeadOtherExplicit =
+            requireNotNull(
+                projector.project(
+                    localRuns =
+                        listOf(
+                            localRun(
+                                sessionKey = sessionA,
+                                stage = AgentLiveStage.TOOL,
+                                progressPercent = null,
+                                startedAtEpochSec = 100L,
+                                runKey = "run-a",
+                            ),
+                            localRun(
+                                sessionKey = sessionB,
+                                stage = AgentLiveStage.WRITING,
+                                progressPercent = 80,
+                                startedAtEpochSec = 200L,
+                                runKey = "run-b",
+                            ),
+                        ),
+                    allowedProfiles = setOf(bot),
+                    activeServerOrigin = origin,
+                    activeAccountId = account,
+                    apiLevel = 36,
+                ),
+            )
+        assertEquals(sessionA, runningLeadOtherExplicit.jumpTarget.sessionKey)
+        assertNull(runningLeadOtherExplicit.progressPercent)
+        assertTrue(runningLeadOtherExplicit.indeterminate)
+        assertTrue(runningLeadOtherExplicit.showProgress)
+        assertTrue(runningLeadOtherExplicit.segments.isEmpty())
+        assertTrue(runningLeadOtherExplicit.milestonePoints.isEmpty())
+
+        // Bounds check: explicit percentages clamp to 0..100.
+        val clampedHigh =
+            requireNotNull(
+                projector.project(
+                    localRuns = listOf(localRun(stage = AgentLiveStage.TOOL, progressPercent = 120)),
+                    allowedProfiles = setOf(bot),
+                    activeServerOrigin = origin,
+                    activeAccountId = account,
+                ),
+            )
+        assertEquals(100, clampedHigh.progressPercent)
+        val clampedLow =
+            requireNotNull(
+                projector.project(
+                    localRuns = listOf(localRun(stage = AgentLiveStage.TOOL, progressPercent = -5)),
+                    allowedProfiles = setOf(bot),
+                    activeServerOrigin = origin,
+                    activeAccountId = account,
+                ),
+            )
+        assertEquals(0, clampedLow.progressPercent)
+    }
+
+    @Test
+    fun singleAndMultiWaitingCopyAvoidsRedundancyAndLocalizesZhEnAndAr() {
+        val projector = AgentProgressProjector(nowEpochSecProvider = { 1_766_380_000L })
+
+        val approvalRuns =
+            buildLocalAgentRunProgressList(
+                candidates = listOf(candidate(sessionKey = sessionA, hasOpenApproval = true)),
+                allowedProfiles = setOf(bot),
+                activeServerOrigin = origin,
+                activeAccountId = account,
+            )
+        assertEquals(AgentAttentionKind.APPROVAL, approvalRuns.single().attentionKind)
+
+        val approvalZh =
+            requireNotNull(
+                projector.project(
+                    localRuns = approvalRuns,
+                    allowedProfiles = setOf(bot),
+                    activeServerOrigin = origin,
+                    activeAccountId = account,
+                    locale = HermesLocale.ZH_CN,
+                ),
+            )
+        assertEquals("Hermes · 需要你确认", approvalZh.title)
+        assertEquals("点击回到原会话处理", approvalZh.text)
+        assertEquals("1 待确认", approvalZh.shortCriticalText)
+        assertFalse(approvalZh.title.contains("运行中"))
+        assertFalse(approvalZh.text.contains("等待处理"))
+        assertFalse(approvalZh.text.contains("待确认"))
+        assertFalse(approvalZh.showProgress)
+        assertEquals("停止", AgentProgressCopy.stopLabel(HermesLocale.ZH_CN))
+
+        val approvalEn =
+            requireNotNull(
+                projector.project(
+                    localRuns = approvalRuns,
+                    allowedProfiles = setOf(bot),
+                    activeServerOrigin = origin,
+                    activeAccountId = account,
+                    locale = HermesLocale.EN,
+                ),
+            )
+        assertEquals("Hermes · Needs your confirmation", approvalEn.title)
+        assertEquals("Tap to review in the original chat", approvalEn.text)
+        assertEquals("1 to confirm", approvalEn.shortCriticalText)
+        assertFalse(approvalEn.title.contains("running", ignoreCase = true))
+        assertEquals("Stop", AgentProgressCopy.stopLabel(HermesLocale.EN))
+        assertNotEquals(approvalZh, approvalEn)
+
+        val approvalAr =
+            requireNotNull(
+                projector.project(
+                    localRuns = approvalRuns,
+                    allowedProfiles = setOf(bot),
+                    activeServerOrigin = origin,
+                    activeAccountId = account,
+                    locale = HermesLocale.AR,
+                ),
+            )
+        assertTrue(approvalAr.title.isNotBlank())
+        assertTrue(approvalAr.text.isNotBlank())
+        assertFalse(approvalAr.title.any { it in '一'..'龥' })
+        assertFalse(approvalAr.text.any { it in '一'..'龥' })
+
+        // Single clarification differentiates cleanly from approval.
+        val clarifyRuns =
+            buildLocalAgentRunProgressList(
+                candidates = listOf(candidate(sessionKey = sessionB, hasOpenClarification = true)),
+                allowedProfiles = setOf(bot),
+                activeServerOrigin = origin,
+                activeAccountId = account,
+            )
+        assertEquals(AgentAttentionKind.CLARIFICATION, clarifyRuns.single().attentionKind)
+
+        val clarifyZh =
+            requireNotNull(
+                projector.project(
+                    localRuns = clarifyRuns,
+                    allowedProfiles = setOf(bot),
+                    activeServerOrigin = origin,
+                    activeAccountId = account,
+                    locale = HermesLocale.ZH_CN,
+                ),
+            )
+        assertEquals("Hermes · 有个问题等你回答", clarifyZh.title)
+        assertEquals("点击回到原会话回答", clarifyZh.text)
+        assertEquals("1 待回答", clarifyZh.shortCriticalText)
+
+        val clarifyEn =
+            requireNotNull(
+                projector.project(
+                    localRuns = clarifyRuns,
+                    allowedProfiles = setOf(bot),
+                    activeServerOrigin = origin,
+                    activeAccountId = account,
+                    locale = HermesLocale.EN,
+                ),
+            )
+        assertEquals("Hermes · Waiting for your answer", clarifyEn.title)
+        assertEquals("Tap to answer in the original chat", clarifyEn.text)
+        assertEquals("1 question", clarifyEn.shortCriticalText)
+
+        // Generic waiting (e.g. relay without kind) avoids redundant labels.
+        val genericZh =
+            requireNotNull(
+                projector.project(
+                    localRuns =
+                        listOf(
+                            localRun(
+                                stage = AgentLiveStage.WAITING,
+                                attentionNeeded = true,
+                                attentionLabel = "待确认",
+                                attentionKind = AgentAttentionKind.GENERIC,
+                            ),
+                        ),
+                    allowedProfiles = setOf(bot),
+                    activeServerOrigin = origin,
+                    activeAccountId = account,
+                    locale = HermesLocale.ZH_CN,
+                ),
+            )
+        assertEquals("Hermes · 需要你处理", genericZh.title)
+        assertEquals("点击回到原会话处理", genericZh.text)
+        assertEquals("1 待处理", genericZh.shortCriticalText)
+
+        // Custom non-generic attention label is preserved once without duplication.
+        val customZh =
+            requireNotNull(
+                projector.project(
+                    localRuns =
+                        listOf(
+                            localRun(
+                                agentDisplayName = "Coder",
+                                stage = AgentLiveStage.WAITING,
+                                attentionNeeded = true,
+                                attentionLabel = "审批写入日历",
+                                attentionKind = AgentAttentionKind.GENERIC,
+                            ),
+                        ),
+                    allowedProfiles = setOf(bot),
+                    activeServerOrigin = origin,
+                    activeAccountId = account,
+                    locale = HermesLocale.ZH_CN,
+                ),
+            )
+        assertEquals("Coder · 审批写入日历", customZh.text)
+
+        // Multiple waiting + 1 truly running-only task keep counts strictly disjoint.
+        val multiRuns =
+            listOf(
+                localRun(
+                    agentDisplayName = "Coder",
+                    sessionKey = sessionA,
+                    stage = AgentLiveStage.WAITING,
+                    attentionNeeded = true,
+                    attentionKind = AgentAttentionKind.APPROVAL,
+                    toolCalls = 2,
+                    startedAtEpochSec = 100L,
+                    runKey = "r-a",
+                ),
+                localRun(
+                    agentDisplayName = "Writer",
+                    sessionKey = sessionB,
+                    stage = AgentLiveStage.WAITING,
+                    attentionNeeded = true,
+                    attentionKind = AgentAttentionKind.CLARIFICATION,
+                    startedAtEpochSec = 200L,
+                    runKey = "r-b",
+                ),
+                localRun(
+                    agentDisplayName = "Runner",
+                    sessionKey = "sess-c",
+                    stage = AgentLiveStage.TOOL,
+                    attentionNeeded = false,
+                    toolCalls = 1,
+                    startedAtEpochSec = 300L,
+                    runKey = "r-c",
+                ),
+            )
+        val multiZh =
+            requireNotNull(
+                projector.project(
+                    localRuns = multiRuns,
+                    allowedProfiles = setOf(bot),
+                    activeServerOrigin = origin,
+                    activeAccountId = account,
+                    locale = HermesLocale.ZH_CN,
+                ),
+            )
+        assertEquals(2, multiZh.attentionCount)
+        assertEquals(1, multiZh.runningOnlyCount)
+        assertEquals("Hermes · 2 项待处理 · 1 个运行中", multiZh.title)
+        assertEquals("Coder 需要确认 · 已调用 3 次工具 · 共 3 个活跃会话", multiZh.text)
+        assertEquals("2 待处理", multiZh.shortCriticalText)
+
+        val multiEn =
+            requireNotNull(
+                projector.project(
+                    localRuns = multiRuns,
+                    allowedProfiles = setOf(bot),
+                    activeServerOrigin = origin,
+                    activeAccountId = account,
+                    locale = HermesLocale.EN,
+                ),
+            )
+        assertEquals("Hermes · 2 need attention · 1 running", multiEn.title)
+        assertEquals("Coder needs confirmation · 3 tool calls · 3 active chats", multiEn.text)
+        assertEquals("2 pending", multiEn.shortCriticalText)
+
+        // Active non-waiting single run with named bot localizes cleanly.
+        val activeEn =
+            requireNotNull(
+                projector.project(
+                    localRuns =
+                        listOf(
+                            localRun(
+                                agentDisplayName = "Coder",
+                                stage = AgentLiveStage.TOOL,
+                                toolCalls = 2,
+                            ),
+                        ),
+                    allowedProfiles = setOf(bot),
+                    activeServerOrigin = origin,
+                    activeAccountId = account,
+                    locale = HermesLocale.EN,
+                ),
+            )
+        assertEquals("Hermes · Coder · Running tools", activeEn.title)
+        assertEquals("2 tool calls", activeEn.text)
+        assertEquals("Tools ×2", activeEn.shortCriticalText)
+        assertTrue(activeEn.indeterminate)
+
+        // Channel and stale-jump strings localize cleanly with no Han leak in EN/AR.
+        assertEquals("任务实时进度", AgentProgressCopy.channelName(HermesLocale.ZH_CN))
+        assertEquals("Live task progress", AgentProgressCopy.channelName(HermesLocale.EN))
+        for (locale in listOf(HermesLocale.EN, HermesLocale.AR)) {
+            val strings =
+                listOf(
+                    AgentProgressCopy.channelName(locale),
+                    AgentProgressCopy.channelDescription(locale),
+                    AgentProgressCopy.staleJumpNoAccount(locale),
+                    AgentProgressCopy.staleJumpDenied(locale),
+                    AgentProgressCopy.staleJumpFinishEdit(locale),
+                    AgentProgressCopy.staleJumpOpenFailed(locale),
+                )
+            strings.forEach { value ->
+                assertTrue(value.isNotBlank())
+                assertFalse(value.any { it in '一'..'龥' })
+            }
+        }
     }
 }

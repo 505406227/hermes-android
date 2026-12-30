@@ -42,15 +42,12 @@ private val ACTIVE_SUBAGENT_STATUSES: Set<String> = setOf("running", "active", "
  */
 internal enum class AgentLiveStage(
     val wireValue: String,
-    val labelZh: String,
-    val shortChipZh: String,
-    val milestonePercent: Int,
 ) {
-    THINKING("thinking", "思考中", "思考中", 25),
-    TOOL("tool", "执行工具", "调用工具", 55),
-    WRITING("writing", "生成回复", "回复中", 85),
-    WAITING("waiting", "等待处理", "待处理", 65),
-    IDLE("idle", "空闲", "空闲", 100),
+    THINKING("thinking"),
+    TOOL("tool"),
+    WRITING("writing"),
+    WAITING("waiting"),
+    IDLE("idle"),
     ;
 
     val isActive: Boolean
@@ -62,6 +59,365 @@ internal enum class AgentLiveStage(
             return entries.firstOrNull { it.wireValue == norm } ?: THINKING
         }
     }
+}
+
+/**
+ * Privacy-safe category describing why an ongoing run needs user attention without exposing
+ * approval payloads, command arguments, or clarification prompts.
+ */
+internal enum class AgentAttentionKind {
+    NONE,
+    APPROVAL,
+    CLARIFICATION,
+    GENERIC,
+}
+
+private val REDUNDANT_ATTENTION_LABELS: Set<String> =
+    setOf("待确认", "等待处理", "待处理", "waiting", "pending", "needs attention")
+
+/**
+ * Localized, privacy-safe copy for Live Progress notifications, channels, and jump notices.
+ */
+internal object AgentProgressCopy {
+    private fun effectiveLocale(locale: HermesLocale): HermesLocale =
+        when (locale) {
+            HermesLocale.SYSTEM, HermesLocale.ZH_CN -> HermesLocale.ZH_CN
+            HermesLocale.AR -> HermesLocale.AR
+            else -> HermesLocale.EN
+        }
+
+    fun channelName(locale: HermesLocale): String =
+        when (effectiveLocale(locale)) {
+            HermesLocale.ZH_CN -> "任务实时进度"
+            HermesLocale.AR -> "التقدم المباشر للمهام"
+            else -> "Live task progress"
+        }
+
+    fun channelDescription(locale: HermesLocale): String =
+        when (effectiveLocale(locale)) {
+            HermesLocale.ZH_CN -> "显示正在运行的 Hermes Agent 阶段、工具调用计数和待处理状态"
+            HermesLocale.AR -> "يعرض مراحل Hermes Agent النشطة وعدد استدعاءات الأدوات والحالات التي تنتظر مراجعتك"
+            else -> "Shows active Hermes Agent stages, tool call counts, and items needing your attention"
+        }
+
+    fun stageLabel(
+        stage: AgentLiveStage,
+        locale: HermesLocale,
+    ): String =
+        when (effectiveLocale(locale)) {
+            HermesLocale.ZH_CN ->
+                when (stage) {
+                    AgentLiveStage.THINKING -> "思考中"
+                    AgentLiveStage.TOOL -> "执行工具"
+                    AgentLiveStage.WRITING -> "生成回复"
+                    AgentLiveStage.WAITING -> "等待处理"
+                    AgentLiveStage.IDLE -> "空闲"
+                }
+            HermesLocale.AR ->
+                when (stage) {
+                    AgentLiveStage.THINKING -> "يفكّر"
+                    AgentLiveStage.TOOL -> "يشغّل الأدوات"
+                    AgentLiveStage.WRITING -> "يكتب الرد"
+                    AgentLiveStage.WAITING -> "بانتظار الإجراء"
+                    AgentLiveStage.IDLE -> "خامل"
+                }
+            else ->
+                when (stage) {
+                    AgentLiveStage.THINKING -> "Thinking"
+                    AgentLiveStage.TOOL -> "Running tools"
+                    AgentLiveStage.WRITING -> "Writing reply"
+                    AgentLiveStage.WAITING -> "Waiting"
+                    AgentLiveStage.IDLE -> "Idle"
+                }
+        }
+
+    private fun stageChip(
+        stage: AgentLiveStage,
+        locale: HermesLocale,
+    ): String =
+        when (effectiveLocale(locale)) {
+            HermesLocale.ZH_CN ->
+                when (stage) {
+                    AgentLiveStage.THINKING -> "思考中"
+                    AgentLiveStage.TOOL -> "调用工具"
+                    AgentLiveStage.WRITING -> "回复中"
+                    AgentLiveStage.WAITING -> "待处理"
+                    AgentLiveStage.IDLE -> "空闲"
+                }
+            HermesLocale.AR ->
+                when (stage) {
+                    AgentLiveStage.THINKING -> "يفكّر"
+                    AgentLiveStage.TOOL -> "أدوات"
+                    AgentLiveStage.WRITING -> "يكتب"
+                    AgentLiveStage.WAITING -> "معلّق"
+                    AgentLiveStage.IDLE -> "خامل"
+                }
+            else ->
+                when (stage) {
+                    AgentLiveStage.THINKING -> "Thinking"
+                    AgentLiveStage.TOOL -> "Running tools"
+                    AgentLiveStage.WRITING -> "Writing"
+                    AgentLiveStage.WAITING -> "Pending"
+                    AgentLiveStage.IDLE -> "Idle"
+                }
+        }
+
+    fun stopLabel(locale: HermesLocale): String = AppStrings.resolve(locale, AppStringKey.ACTION_STOP)
+
+    fun toolCallsLabel(
+        count: Int,
+        locale: HermesLocale,
+    ): String =
+        when (effectiveLocale(locale)) {
+            HermesLocale.ZH_CN -> "已调用 $count 次工具"
+            HermesLocale.AR ->
+                if (count == 1) "استدعاء أداة واحد" else "$count استدعاءات أدوات"
+            else ->
+                if (count == 1) "1 tool call" else "$count tool calls"
+        }
+
+    fun shortCriticalText(
+        attentionCount: Int,
+        runningOnlyCount: Int,
+        totalToolCalls: Int,
+        leadStage: AgentLiveStage,
+        leadAttentionKind: AgentAttentionKind,
+        locale: HermesLocale,
+    ): String {
+        val eff = effectiveLocale(locale)
+        val raw =
+            when {
+                attentionCount == 1 ->
+                    when (leadAttentionKind) {
+                        AgentAttentionKind.APPROVAL ->
+                            when (eff) {
+                                HermesLocale.ZH_CN -> "1 待确认"
+                                HermesLocale.AR -> "1 للتأكيد"
+                                else -> "1 to confirm"
+                            }
+                        AgentAttentionKind.CLARIFICATION ->
+                            when (eff) {
+                                HermesLocale.ZH_CN -> "1 待回答"
+                                HermesLocale.AR -> "سؤال واحد"
+                                else -> "1 question"
+                            }
+                        AgentAttentionKind.GENERIC, AgentAttentionKind.NONE ->
+                            when (eff) {
+                                HermesLocale.ZH_CN -> "1 待处理"
+                                HermesLocale.AR -> "1 معلّق"
+                                else -> "1 pending"
+                            }
+                    }
+                attentionCount > 1 ->
+                    when (eff) {
+                        HermesLocale.ZH_CN -> "$attentionCount 待处理"
+                        HermesLocale.AR -> "$attentionCount معلّقة"
+                        else -> "$attentionCount pending"
+                    }
+                totalToolCalls > 0 && leadStage == AgentLiveStage.TOOL ->
+                    when (eff) {
+                        HermesLocale.ZH_CN -> "工具 ×$totalToolCalls"
+                        HermesLocale.AR -> "أدوات ×$totalToolCalls"
+                        else -> "Tools ×$totalToolCalls"
+                    }
+                runningOnlyCount > 1 ->
+                    when (eff) {
+                        HermesLocale.ZH_CN -> "$runningOnlyCount 运行中"
+                        HermesLocale.AR -> "$runningOnlyCount قيد التشغيل"
+                        else -> "$runningOnlyCount running"
+                    }
+                else -> stageChip(leadStage, eff)
+            }
+        return raw.take(20)
+    }
+
+    fun title(
+        lead: AgentProgressEntry,
+        attentionCount: Int,
+        runningOnlyCount: Int,
+        locale: HermesLocale,
+    ): String {
+        val eff = effectiveLocale(locale)
+        return when {
+            attentionCount == 1 && runningOnlyCount == 0 ->
+                when (lead.attentionKind) {
+                    AgentAttentionKind.APPROVAL ->
+                        when (eff) {
+                            HermesLocale.ZH_CN -> "Hermes · 需要你确认"
+                            HermesLocale.AR -> "Hermes · بانتظار تأكيدك"
+                            else -> "Hermes · Needs your confirmation"
+                        }
+                    AgentAttentionKind.CLARIFICATION ->
+                        when (eff) {
+                            HermesLocale.ZH_CN -> "Hermes · 有个问题等你回答"
+                            HermesLocale.AR -> "Hermes · سؤال بانتظار إجابتك"
+                            else -> "Hermes · Waiting for your answer"
+                        }
+                    AgentAttentionKind.GENERIC, AgentAttentionKind.NONE ->
+                        when (eff) {
+                            HermesLocale.ZH_CN -> "Hermes · 需要你处理"
+                            HermesLocale.AR -> "Hermes · يتطلب انتباهك"
+                            else -> "Hermes · Needs your attention"
+                        }
+                }
+            attentionCount > 0 && runningOnlyCount > 0 ->
+                when (eff) {
+                    HermesLocale.ZH_CN -> "Hermes · $attentionCount 项待处理 · $runningOnlyCount 个运行中"
+                    HermesLocale.AR -> "Hermes · $attentionCount بانتظار الإجراء · $runningOnlyCount قيد التشغيل"
+                    else -> {
+                        val verb = if (attentionCount == 1) "needs" else "need"
+                        "Hermes · $attentionCount $verb attention · $runningOnlyCount running"
+                    }
+                }
+            attentionCount > 1 ->
+                when (eff) {
+                    HermesLocale.ZH_CN -> "Hermes · $attentionCount 项待处理"
+                    HermesLocale.AR -> "Hermes · $attentionCount عناصر بانتظار الإجراء"
+                    else -> "Hermes · $attentionCount items need attention"
+                }
+            runningOnlyCount > 1 ->
+                when (eff) {
+                    HermesLocale.ZH_CN -> "Hermes · $runningOnlyCount 个任务运行中"
+                    HermesLocale.AR -> "Hermes · $runningOnlyCount مهام قيد التشغيل"
+                    else -> "Hermes · $runningOnlyCount tasks running"
+                }
+            else -> {
+                val stageText = stageLabel(lead.stage, eff)
+                val showBot = !lead.agentLabel.equals("Hermes", ignoreCase = true)
+                when (eff) {
+                    HermesLocale.ZH_CN ->
+                        if (showBot) "Hermes · ${lead.agentLabel} $stageText" else "Hermes · $stageText"
+                    else ->
+                        if (showBot) "Hermes · ${lead.agentLabel} · $stageText" else "Hermes · $stageText"
+                }
+            }
+        }
+    }
+
+    fun text(
+        lead: AgentProgressEntry,
+        totalEntries: Int,
+        attentionCount: Int,
+        runningOnlyCount: Int,
+        totalToolCalls: Int,
+        progressPercent: Int?,
+        locale: HermesLocale,
+    ): String {
+        val eff = effectiveLocale(locale)
+        val customAttention =
+            lead.attentionLabel
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() && it.lowercase(Locale.ROOT) !in REDUNDANT_ATTENTION_LABELS }
+        val showBot = !lead.agentLabel.equals("Hermes", ignoreCase = true)
+        val parts =
+            buildList {
+                when {
+                    attentionCount == 1 && runningOnlyCount == 0 -> {
+                        if (showBot) add(lead.agentLabel)
+                        if (totalToolCalls > 0) add(toolCallsLabel(totalToolCalls, eff))
+                        val cue =
+                            customAttention
+                                ?: when (lead.attentionKind) {
+                                    AgentAttentionKind.CLARIFICATION ->
+                                        when (eff) {
+                                            HermesLocale.ZH_CN -> "点击回到原会话回答"
+                                            HermesLocale.AR -> "انقر للإجابة في المحادثة الأصلية"
+                                            else -> "Tap to answer in the original chat"
+                                        }
+                                    AgentAttentionKind.APPROVAL,
+                                    AgentAttentionKind.GENERIC,
+                                    AgentAttentionKind.NONE,
+                                    ->
+                                        when (eff) {
+                                            HermesLocale.ZH_CN -> "点击回到原会话处理"
+                                            HermesLocale.AR -> "انقر للمراجعة في المحادثة الأصلية"
+                                            else -> "Tap to review in the original chat"
+                                        }
+                                }
+                        add(cue)
+                    }
+                    attentionCount > 0 -> {
+                        val leadCue =
+                            customAttention?.let { "${lead.agentLabel} · $it" }
+                                ?: when (lead.attentionKind) {
+                                    AgentAttentionKind.APPROVAL ->
+                                        when (eff) {
+                                            HermesLocale.ZH_CN -> "${lead.agentLabel} 需要确认"
+                                            HermesLocale.AR -> "${lead.agentLabel} بانتظار التأكيد"
+                                            else -> "${lead.agentLabel} needs confirmation"
+                                        }
+                                    AgentAttentionKind.CLARIFICATION ->
+                                        when (eff) {
+                                            HermesLocale.ZH_CN -> "${lead.agentLabel} 等待回答"
+                                            HermesLocale.AR -> "${lead.agentLabel} بانتظار إجابتك"
+                                            else -> "${lead.agentLabel} waiting for your answer"
+                                        }
+                                    AgentAttentionKind.GENERIC, AgentAttentionKind.NONE ->
+                                        when (eff) {
+                                            HermesLocale.ZH_CN -> "${lead.agentLabel} 需要处理"
+                                            HermesLocale.AR -> "${lead.agentLabel} يتطلب انتباهك"
+                                            else -> "${lead.agentLabel} needs attention"
+                                        }
+                                }
+                        add(leadCue)
+                        if (totalToolCalls > 0) add(toolCallsLabel(totalToolCalls, eff))
+                    }
+                    else -> {
+                        if (runningOnlyCount > 1) add(stageLabel(lead.stage, eff))
+                        if (totalToolCalls > 0) {
+                            add(toolCallsLabel(totalToolCalls, eff))
+                        } else if (runningOnlyCount <= 1 && progressPercent == null) {
+                            add(
+                                when (eff) {
+                                    HermesLocale.ZH_CN -> "点击查看实时进度"
+                                    HermesLocale.AR -> "انقر لعرض التقدم المباشر"
+                                    else -> "Tap to view live progress"
+                                },
+                            )
+                        }
+                        if (progressPercent != null) add("$progressPercent%")
+                    }
+                }
+                if (totalEntries > 1) {
+                    add(
+                        when (eff) {
+                            HermesLocale.ZH_CN -> "共 $totalEntries 个活跃会话"
+                            HermesLocale.AR -> "$totalEntries محادثات نشطة"
+                            else -> "$totalEntries active chats"
+                        },
+                    )
+                }
+            }
+        return parts.joinToString(" · ")
+    }
+
+    fun staleJumpNoAccount(locale: HermesLocale): String =
+        when (effectiveLocale(locale)) {
+            HermesLocale.ZH_CN -> "原任务通知已失效或不属于当前账号。"
+            HermesLocale.AR -> "إشعار المهمة الأصلي لم يعد صالحًا أو ينتمي إلى حساب آخر."
+            else -> "This task notification is no longer valid or belongs to another account."
+        }
+
+    fun staleJumpDenied(locale: HermesLocale): String =
+        when (effectiveLocale(locale)) {
+            HermesLocale.ZH_CN -> "原任务通知已失效或无权访问。"
+            HermesLocale.AR -> "انتهت صلاحية إشعار المهمة الأصلي أو لم يعد لديك إذن للوصول."
+            else -> "This task notification has expired or you no longer have access."
+        }
+
+    fun staleJumpFinishEdit(locale: HermesLocale): String =
+        when (effectiveLocale(locale)) {
+            HermesLocale.ZH_CN -> "请先完成当前编辑，再打开原对话。"
+            HermesLocale.AR -> "أنهِ التعديل الحالي قبل فتح المحادثة الأصلية."
+            else -> "Finish your current edit before opening the original chat."
+        }
+
+    fun staleJumpOpenFailed(locale: HermesLocale): String =
+        when (effectiveLocale(locale)) {
+            HermesLocale.ZH_CN -> "未能打开原对话，请刷新列表后重试。"
+            HermesLocale.AR -> "تعذّر فتح المحادثة الأصلية. حدّث القائمة وحاول مرة أخرى."
+            else -> "Could not open the original chat. Refresh the list and try again."
+        }
 }
 
 @Immutable
@@ -114,6 +470,8 @@ internal data class LocalAgentRunProgress(
     val startedAtEpochSec: Long = 0L,
     val stoppable: Boolean = true,
     val runKey: String? = null,
+    val attentionKind: AgentAttentionKind =
+        if (attentionNeeded) AgentAttentionKind.GENERIC else AgentAttentionKind.NONE,
 )
 
 @Immutable
@@ -288,7 +646,13 @@ internal fun buildLocalAgentRunProgressList(
                 candidate.sessionKey.isNotBlank() &&
                 candidate.runKey.isNotBlank()
         }.map { candidate ->
-            val needsAttention = candidate.hasOpenApproval || candidate.hasOpenClarification
+            val attentionKind =
+                when {
+                    candidate.hasOpenApproval -> AgentAttentionKind.APPROVAL
+                    candidate.hasOpenClarification -> AgentAttentionKind.CLARIFICATION
+                    else -> AgentAttentionKind.NONE
+                }
+            val needsAttention = attentionKind != AgentAttentionKind.NONE
             val stage =
                 deriveLocalAgentLiveStage(
                     parts = candidate.parts,
@@ -304,10 +668,11 @@ internal fun buildLocalAgentRunProgressList(
                 stage = stage,
                 toolCalls = candidate.parts.count { it is Part.Tool },
                 attentionNeeded = needsAttention,
-                attentionLabel = if (needsAttention) "待确认" else null,
+                attentionLabel = null,
                 startedAtEpochSec = candidate.startedAtEpochSec.coerceAtLeast(0L),
                 stoppable = candidate.stoppable,
                 runKey = candidate.runKey,
+                attentionKind = attentionKind,
             )
         }.sortedWith(LOCAL_RUN_ORDER)
         .toList()
@@ -599,6 +964,8 @@ internal data class AgentProgressEntry(
     val accountId: String? = null,
     val runKey: String? = null,
     val startedAtEpochSec: Long = 0L,
+    val attentionKind: AgentAttentionKind =
+        if (attentionNeeded) AgentAttentionKind.GENERIC else AgentAttentionKind.NONE,
 )
 
 @Immutable
@@ -618,10 +985,11 @@ internal data class AgentProgressNotificationSpec(
     val text: String,
     val shortCriticalText: String,
     val activeCount: Int,
+    val runningOnlyCount: Int,
     val totalToolCalls: Int,
     val attentionCount: Int,
     val leadStage: AgentLiveStage,
-    val progressPercent: Int,
+    val progressPercent: Int?,
     val indeterminate: Boolean,
     val segments: List<AgentProgressSegmentSpec>,
     val milestonePoints: List<Int>,
@@ -629,6 +997,8 @@ internal data class AgentProgressNotificationSpec(
     val canStop: Boolean,
     val useApi36ProgressStyle: Boolean,
     val requestPromotedLiveUpdate: Boolean,
+    val locale: HermesLocale = HermesLocale.ZH_CN,
+    val showProgress: Boolean = progressPercent != null || indeterminate,
 )
 
 /**
@@ -687,7 +1057,7 @@ internal object RelayLiveActivityParser {
                     val (attentionNeeded, attentionLabel) =
                         when (rawAttention) {
                             null, JSONObject.NULL -> false to null
-                            is Boolean -> rawAttention to if (rawAttention) "待确认" else null
+                            is Boolean -> rawAttention to null
                             is String -> {
                                 val cleaned = rawAttention.trim().take(64)
                                 cleaned.isNotEmpty() to cleaned.ifEmpty { null }
@@ -906,6 +1276,7 @@ internal class AgentProgressProjector(
         enablePromotedLiveUpdates: Boolean = true,
         nowEpochSec: Long = nowEpochSecProvider(),
         reportedTotalActiveRunCount: Int = 0,
+        locale: HermesLocale = HermesLocale.ZH_CN,
     ): AgentProgressNotificationSpec? {
         val normOrigin = activeServerOrigin?.let(::normalizeProgressOrigin)
         val entriesByKey = linkedMapOf<String, AgentProgressEntry>()
@@ -920,9 +1291,19 @@ internal class AgentProgressProjector(
                     (activeAccountId == null || run.accountId == activeAccountId)
             }.forEach { run ->
                 val key = "${run.profileKey}\u0000${run.sessionKey}"
-                if (!run.stage.isActive && !run.attentionNeeded) {
+                val isWaiting =
+                    run.attentionNeeded ||
+                        run.attentionKind != AgentAttentionKind.NONE ||
+                        run.stage == AgentLiveStage.WAITING
+                if (!run.stage.isActive && !isWaiting) {
                     explicitlyIdleLocalKeys += key
                 } else {
+                    val resolvedKind =
+                        when {
+                            run.attentionKind != AgentAttentionKind.NONE -> run.attentionKind
+                            isWaiting -> AgentAttentionKind.GENERIC
+                            else -> AgentAttentionKind.NONE
+                        }
                     entriesByKey[key] =
                         AgentProgressEntry(
                             profileKey = run.profileKey,
@@ -930,7 +1311,7 @@ internal class AgentProgressProjector(
                             sessionKey = run.sessionKey,
                             stage = run.stage,
                             toolCalls = run.toolCalls.coerceAtLeast(0),
-                            attentionNeeded = run.attentionNeeded,
+                            attentionNeeded = isWaiting,
                             attentionLabel = run.attentionLabel,
                             progressPercent = run.progressPercent?.coerceIn(0, 100),
                             fromRelay = false,
@@ -939,6 +1320,7 @@ internal class AgentProgressProjector(
                             accountId = run.accountId,
                             runKey = run.runKey?.trim()?.takeIf(String::isNotEmpty),
                             startedAtEpochSec = run.startedAtEpochSec.coerceAtLeast(0L),
+                            attentionKind = resolvedKind,
                         )
                 }
             }
@@ -954,7 +1336,8 @@ internal class AgentProgressProjector(
             }
         for (scoped in liveRelay) {
             for (agent in scoped.snapshot.agents) {
-                if (!agent.status.isActive && !agent.attentionNeeded) continue
+                val isWaiting = agent.attentionNeeded || agent.status == AgentLiveStage.WAITING
+                if (!agent.status.isActive && !isWaiting) continue
                 if (allowedProfiles != null && agent.profileKey !in allowedProfiles) continue
                 val key = "${agent.profileKey}\u0000${agent.sessionKey}"
                 if (key in entriesByKey || key in explicitlyIdleLocalKeys) continue
@@ -965,7 +1348,7 @@ internal class AgentProgressProjector(
                         sessionKey = agent.sessionKey,
                         stage = agent.status,
                         toolCalls = agent.toolCalls,
-                        attentionNeeded = agent.attentionNeeded,
+                        attentionNeeded = isWaiting,
                         attentionLabel = agent.attentionLabel,
                         progressPercent = null,
                         fromRelay = true,
@@ -973,6 +1356,7 @@ internal class AgentProgressProjector(
                         serverOrigin = scoped.normalizedOrigin.ifEmpty { activeServerOrigin },
                         accountId = scoped.accountId.ifEmpty { activeAccountId },
                         startedAtEpochSec = agent.startedAtEpochSec.coerceAtLeast(0L),
+                        attentionKind = if (isWaiting) AgentAttentionKind.GENERIC else AgentAttentionKind.NONE,
                     )
             }
         }
@@ -980,74 +1364,78 @@ internal class AgentProgressProjector(
         val entries = entriesByKey.values.sortedWith(ENTRY_ORDER)
         if (entries.isEmpty()) return null
 
-        val attentionEntries = entries.filter { it.attentionNeeded }
+        val attentionEntries = entries.filter { it.attentionNeeded || it.stage == AgentLiveStage.WAITING }
+        val runningOnlyEntries =
+            entries.filter { it.stage.isActive && !it.attentionNeeded && it.stage != AgentLiveStage.WAITING }
         val activeEntries = entries.filter { it.stage.isActive }
         val totalToolCalls = entries.sumOf { it.toolCalls }
         val lead = entries.first()
 
-        val explicitProgress = entries.mapNotNull { it.progressPercent }
-        val hasExplicitProgress = explicitProgress.isNotEmpty()
-        val progressPercent =
-            if (hasExplicitProgress) {
-                explicitProgress.average().toInt().coerceIn(0, 100)
-            } else {
-                lead.stage.milestonePercent
-            }
+        // Use an explicit numeric percentage ONLY when the lead entry carries one from upstream.
+        // Never fabricate milestone percentages and never average progress across unrelated tasks.
+        val progressPercent = lead.progressPercent?.coerceIn(0, 100)
+        val hasExplicitProgress = progressPercent != null
+        val indeterminate = !hasExplicitProgress && lead.stage != AgentLiveStage.WAITING
+        val showProgress = hasExplicitProgress || indeterminate
 
         val shortCriticalText =
-            when {
-                attentionEntries.isNotEmpty() -> "${attentionEntries.size} 待确认"
-                totalToolCalls > 0 && lead.stage == AgentLiveStage.TOOL -> "工具 ×$totalToolCalls"
-                activeEntries.size > 1 -> "${activeEntries.size} 运行中"
-                else -> lead.stage.shortChipZh
-            }.take(20)
+            AgentProgressCopy.shortCriticalText(
+                attentionCount = attentionEntries.size,
+                runningOnlyCount = runningOnlyEntries.size,
+                totalToolCalls = totalToolCalls,
+                leadStage = lead.stage,
+                leadAttentionKind = lead.attentionKind,
+                locale = locale,
+            )
 
         // Privacy-safe notification text (never exposes message bodies or secret prompts).
         val title =
-            when {
-                attentionEntries.isNotEmpty() && activeEntries.isNotEmpty() ->
-                    "Hermes · ${attentionEntries.size} 项待确认 · ${activeEntries.size} 个运行中"
-                attentionEntries.isNotEmpty() ->
-                    "Hermes · ${attentionEntries.size} 项等待处理"
-                activeEntries.size > 1 ->
-                    "Hermes · ${activeEntries.size} 个任务运行中"
-                else ->
-                    "Hermes · ${lead.agentLabel} ${lead.stage.labelZh}"
-            }
-
-        val textParts =
-            buildList {
-                add(lead.stage.labelZh)
-                if (totalToolCalls > 0) add("已调用 $totalToolCalls 次工具")
-                if (attentionEntries.isNotEmpty()) {
-                    add(lead.attentionLabel ?: "需要你确认后继续")
-                }
-                if (entries.size > 1) add("共 ${entries.size} 个活跃会话")
-            }
+            AgentProgressCopy.title(
+                lead = lead,
+                attentionCount = attentionEntries.size,
+                runningOnlyCount = runningOnlyEntries.size,
+                locale = locale,
+            )
+        val text =
+            AgentProgressCopy.text(
+                lead = lead,
+                totalEntries = entries.size,
+                attentionCount = attentionEntries.size,
+                runningOnlyCount = runningOnlyEntries.size,
+                totalToolCalls = totalToolCalls,
+                progressPercent = progressPercent,
+                locale = locale,
+            )
 
         val useApi36 = apiLevel >= Build.VERSION_CODES.BAKLAVA
         val segments =
-            listOf(
-                AgentProgressSegmentSpec(AgentLiveStage.THINKING, 30, COLOR_STAGE_THINKING),
-                AgentProgressSegmentSpec(AgentLiveStage.TOOL, 40, COLOR_STAGE_TOOL),
-                AgentProgressSegmentSpec(AgentLiveStage.WRITING, 30, COLOR_STAGE_WRITING),
-            )
+            if (hasExplicitProgress) {
+                listOf(
+                    AgentProgressSegmentSpec(AgentLiveStage.THINKING, 30, COLOR_STAGE_THINKING),
+                    AgentProgressSegmentSpec(AgentLiveStage.TOOL, 40, COLOR_STAGE_TOOL),
+                    AgentProgressSegmentSpec(AgentLiveStage.WRITING, 30, COLOR_STAGE_WRITING),
+                )
+            } else {
+                emptyList()
+            }
+        val milestonePoints = if (hasExplicitProgress) listOf(30, 70) else emptyList()
 
         val totalActiveCount = maxOf(activeEntries.size, entries.size, reportedTotalActiveRunCount)
         val canStopSingleRun = totalActiveCount <= 1 && entries.size == 1 && entries.single().stoppable
 
         return AgentProgressNotificationSpec(
             title = title,
-            text = textParts.joinToString(" · "),
+            text = text,
             shortCriticalText = shortCriticalText,
             activeCount = activeEntries.size,
+            runningOnlyCount = runningOnlyEntries.size,
             totalToolCalls = totalToolCalls,
             attentionCount = attentionEntries.size,
             leadStage = lead.stage,
             progressPercent = progressPercent,
-            indeterminate = !hasExplicitProgress && lead.stage != AgentLiveStage.WAITING,
+            indeterminate = indeterminate,
             segments = segments,
-            milestonePoints = listOf(30, 70),
+            milestonePoints = milestonePoints,
             jumpTarget =
                 AgentProgressJumpTarget(
                     serverOrigin = lead.serverOrigin,
@@ -1059,6 +1447,8 @@ internal class AgentProgressProjector(
             canStop = canStopSingleRun,
             useApi36ProgressStyle = useApi36,
             requestPromotedLiveUpdate = useApi36 && enablePromotedLiveUpdates,
+            locale = locale,
+            showProgress = showProgress,
         )
     }
 
@@ -1098,6 +1488,7 @@ internal class AgentProgressProjector(
  */
 internal class AgentProgressNotificationPublisher(
     context: Context,
+    private val notificationsAllowedOverride: (() -> Boolean)? = null,
 ) {
     private val appContext = context.applicationContext
     private val routeTracker = AgentProgressRouteTracker()
@@ -1107,12 +1498,20 @@ internal class AgentProgressNotificationPublisher(
 
     fun isRouteDismissedOrSuperseded(route: AgentProgressJumpRoute): Boolean = routeTracker.isDismissedOrSuperseded(route)
 
-    fun ensureChannel() {
+    fun ensureChannel(locale: HermesLocale = HermesLocale.ZH_CN) {
         val manager = appContext.getSystemService(NotificationManager::class.java) ?: return
-        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
+        val channelName = AgentProgressCopy.channelName(locale)
+        val channelDescription = AgentProgressCopy.channelDescription(locale)
+        val existing = manager.getNotificationChannel(CHANNEL_ID)
+        if (existing != null &&
+            existing.name?.toString() == channelName &&
+            existing.description == channelDescription
+        ) {
+            return
+        }
         val channel =
-            NotificationChannel(CHANNEL_ID, "任务实时进度", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "显示正在运行的 Hermes Agent 阶段、工具调用计数和待处理状态"
+            NotificationChannel(CHANNEL_ID, channelName, NotificationManager.IMPORTANCE_LOW).apply {
+                description = channelDescription
                 setShowBadge(false)
                 lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             }
@@ -1128,18 +1527,27 @@ internal class AgentProgressNotificationPublisher(
             dismiss()
             return false
         }
-        val postGranted =
-            appContext.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
-                PackageManager.PERMISSION_GRANTED
         val manager = appContext.getSystemService(NotificationManager::class.java) ?: return false
-        if (!postGranted || !manager.areNotificationsEnabled()) {
+        val allowed =
+            notificationsAllowedOverride?.invoke() ?: run {
+                val postGranted =
+                    appContext.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                        PackageManager.PERMISSION_GRANTED
+                postGranted && manager.areNotificationsEnabled()
+            }
+        if (!allowed) {
             dismiss()
             runCatching { jumpIntent?.cancel() }
             return false
         }
 
         val nextRoute = buildAgentProgressJumpRoute(spec.jumpTarget)
-        ensureChannel()
+        ensureChannel(spec.locale)
+        if (manager.getNotificationChannel(CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE) {
+            dismiss()
+            runCatching { jumpIntent?.cancel() }
+            return false
+        }
         val notification = buildNotification(spec, jumpIntent, stopIntent)
         manager.notify(NOTIFICATION_ID, notification)
         val prevRoute: AgentProgressJumpRoute?
@@ -1221,15 +1629,19 @@ internal class AgentProgressNotificationPublisher(
         if (spec.canStop && spec.activeCount <= 1 && stopIntent != null) {
             builder.addAction(
                 Notification.Action
-                    .Builder(null, "停止", stopIntent)
+                    .Builder(null, AgentProgressCopy.stopLabel(spec.locale), stopIntent)
                     .build(),
             )
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA && spec.useApi36ProgressStyle) {
             applyApi36ProgressStyle(builder, spec)
-        } else {
-            builder.setProgress(100, spec.progressPercent, spec.indeterminate)
+        } else if (spec.showProgress) {
+            if (spec.progressPercent != null) {
+                builder.setProgress(100, spec.progressPercent, false)
+            } else if (spec.indeterminate) {
+                builder.setProgress(0, 0, true)
+            }
         }
 
         return builder.build()
@@ -1240,21 +1652,31 @@ internal class AgentProgressNotificationPublisher(
         builder: Notification.Builder,
         spec: AgentProgressNotificationSpec,
     ) {
-        val style =
-            Notification
-                .ProgressStyle()
-                .setStyledByProgress(true)
-                .setProgressIndeterminate(spec.indeterminate)
-                .setProgress(spec.progressPercent)
-        spec.segments.forEach { segment ->
-            style.addProgressSegment(
-                Notification.ProgressStyle.Segment(segment.length).setColor(segment.colorArgb),
-            )
+        if (spec.showProgress) {
+            val style =
+                if (spec.progressPercent != null) {
+                    Notification
+                        .ProgressStyle()
+                        .setStyledByProgress(true)
+                        .setProgressIndeterminate(false)
+                        .setProgress(spec.progressPercent)
+                        .apply {
+                            spec.segments.forEach { segment ->
+                                addProgressSegment(
+                                    Notification.ProgressStyle.Segment(segment.length).setColor(segment.colorArgb),
+                                )
+                            }
+                            spec.milestonePoints.forEach { pos ->
+                                addProgressPoint(Notification.ProgressStyle.Point(pos))
+                            }
+                        }
+                } else {
+                    Notification
+                        .ProgressStyle()
+                        .setProgressIndeterminate(true)
+                }
+            builder.setStyle(style)
         }
-        spec.milestonePoints.forEach { pos ->
-            style.addProgressPoint(Notification.ProgressStyle.Point(pos))
-        }
-        builder.setStyle(style)
         builder.setShortCriticalText(spec.shortCriticalText)
         if (spec.requestPromotedLiveUpdate) {
             if (Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1) {

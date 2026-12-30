@@ -992,12 +992,14 @@ internal fun ParityRootOverlaysHost(
             },
         )
     var trackedKeepAwakeKeys by remember(accountKey) { mutableStateOf(emptySet<String>()) }
+    val progressLocale = LocalHermesLocale.current
     LaunchedEffect(
         localAgentRuns,
         activeRunCount,
         allowedProgressProfiles,
         accountKey,
         activeServerOrigin,
+        progressLocale,
     ) {
         val desiredKeepAwakeKeys =
             buildSet {
@@ -1025,6 +1027,7 @@ internal fun ParityRootOverlaysHost(
                 activeServerOrigin = activeServerOrigin,
                 activeAccountId = accountKey,
                 reportedTotalActiveRunCount = activeRunCount,
+                locale = progressLocale,
             )
         val jumpIntent =
             spec?.let {

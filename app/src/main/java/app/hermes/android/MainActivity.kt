@@ -3074,7 +3074,8 @@ class MainActivity : ComponentActivity() {
         if (matchesActiveAccount) {
             pendingAgentProgressJump = route
         } else {
-            Toast.makeText(this, "原任务通知已失效或不属于当前账号。", Toast.LENGTH_LONG).show()
+            val message = AgentProgressCopy.staleJumpNoAccount(localeManager.effectiveLocale.value)
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -9437,6 +9438,7 @@ internal fun Root(
             }
         }
     }
+    val currentProgressJumpLocale by rememberUpdatedState(LocalHermesLocale.current)
     LaunchedEffect(
         activity.pendingAgentProgressJump,
         profiles.directoryVerified,
@@ -9448,13 +9450,13 @@ internal fun Root(
         val route = activity.pendingAgentProgressJump ?: return@LaunchedEffect
         if (!state.logged) {
             if (activity.consumeAgentProgressJump(route)) {
-                Toast.makeText(ctx, "原任务通知已失效或不属于当前账号。", Toast.LENGTH_LONG).show()
+                Toast.makeText(ctx, AgentProgressCopy.staleJumpNoAccount(currentProgressJumpLocale), Toast.LENGTH_LONG).show()
             }
             return@LaunchedEffect
         }
         if (profiles.directoryDenied) {
             if (activity.consumeAgentProgressJump(route)) {
-                Toast.makeText(ctx, "原任务通知已失效或无权访问。", Toast.LENGTH_LONG).show()
+                Toast.makeText(ctx, AgentProgressCopy.staleJumpDenied(currentProgressJumpLocale), Toast.LENGTH_LONG).show()
             }
             return@LaunchedEffect
         }
@@ -9530,11 +9532,11 @@ internal fun Root(
                 },
             )
         if (validation !is AgentProgressJumpValidation.Valid) {
-            Toast.makeText(ctx, "原任务通知已失效或无权访问。", Toast.LENGTH_LONG).show()
+            Toast.makeText(ctx, AgentProgressCopy.staleJumpDenied(currentProgressJumpLocale), Toast.LENGTH_LONG).show()
             return@LaunchedEffect
         }
         if (!scheduleNavigation.canLeaveWorkspace() || !scheduleNavigation.canLeavePane()) {
-            Toast.makeText(ctx, "请先完成当前编辑，再打开原对话。", Toast.LENGTH_LONG).show()
+            Toast.makeText(ctx, AgentProgressCopy.staleJumpFinishEdit(currentProgressJumpLocale), Toast.LENGTH_LONG).show()
             return@LaunchedEffect
         }
         val opened =
@@ -9562,7 +9564,7 @@ internal fun Root(
                 else -> false
             }
         if (!opened) {
-            Toast.makeText(ctx, "未能打开原对话，请刷新列表后重试。", Toast.LENGTH_LONG).show()
+            Toast.makeText(ctx, AgentProgressCopy.staleJumpOpenFailed(currentProgressJumpLocale), Toast.LENGTH_LONG).show()
         }
     }
 

@@ -446,7 +446,11 @@ class SystemIntegrationExtrasTest {
         assertNotNull(api36Spec)
         assertTrue(api36Spec!!.useApi36ProgressStyle)
         assertTrue(api36Spec.requestPromotedLiveUpdate)
-        assertEquals(3, api36Spec.segments.size)
+        // Relay snapshot leads (earlier startedAtEpochSec) with no explicit progress -> indeterminate, no fake segments.
+        assertNull(api36Spec.progressPercent)
+        assertTrue(api36Spec.indeterminate)
+        assertTrue(api36Spec.showProgress)
+        assertTrue(api36Spec.segments.isEmpty())
         assertTrue(api36Spec.shortCriticalText.length <= 20)
 
         // Explicitly IDLE local state for "sess-remote" suppresses stale relay snapshot immediately
