@@ -2,6 +2,7 @@ package app.hermes.android
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -22,6 +23,7 @@ class AgentProgressNotificationTest {
         toolCalls: Int = 0,
         attentionNeeded: Boolean = false,
         attentionLabel: String? = null,
+        startedAtEpochSec: Long = 0L,
         stoppable: Boolean = true,
         runKey: String? = "run-1",
         serverOrigin: String = origin,
@@ -36,8 +38,86 @@ class AgentProgressNotificationTest {
         toolCalls = toolCalls,
         attentionNeeded = attentionNeeded,
         attentionLabel = attentionLabel,
+        startedAtEpochSec = startedAtEpochSec,
         stoppable = stoppable,
         runKey = runKey,
+    )
+
+    private fun toolPart(
+        callId: String = "call-1",
+        status: String = "running",
+        durationMs: Long = 0L,
+        failed: Boolean = false,
+    ) = Part.Tool(
+        callId = callId,
+        name = "terminal",
+        status = status,
+        preview = "",
+        result = "",
+        durationMs = durationMs,
+        failed = failed,
+    )
+
+    private fun subagentPart(
+        id: String = "sub-1",
+        status: String = "running",
+    ) = Part.Subagent(
+        subagentId = id,
+        childSessionId = "child-1",
+        goal = "Inspect",
+        taskIndex = 0,
+        taskCount = 1,
+        model = null,
+        status = status,
+        summary = "",
+        preview = "",
+        durationSeconds = 0.0,
+        filesRead = emptyList(),
+        filesWritten = emptyList(),
+        inputTokens = 0,
+        outputTokens = 0,
+        costUsd = 0.0,
+        outputTail = "",
+    )
+
+    private fun candidate(
+        profileKey: String = bot,
+        agentDisplayName: String = "Hermes",
+        sessionKey: String = sessionA,
+        runKey: String = "1766380000000",
+        startedAtEpochSec: Long = 1_766_380_000L,
+        parts: List<Part> = emptyList(),
+        hasOpenApproval: Boolean = false,
+        hasOpenClarification: Boolean = false,
+        hostedRoomKey: String? = null,
+        placeholderSid: Boolean = false,
+        previewUnavailable: Boolean = false,
+        stale: Boolean = false,
+        archivedKnown: Boolean = false,
+        sessionDenied: Boolean = false,
+        liveFinished: Boolean = false,
+        ownerAccountId: String = account,
+        ownerServerOrigin: String = origin,
+        stoppable: Boolean = false,
+    ) = LocalSessionProgressCandidate(
+        profileKey = profileKey,
+        agentDisplayName = agentDisplayName,
+        sessionKey = sessionKey,
+        runKey = runKey,
+        startedAtEpochSec = startedAtEpochSec,
+        parts = parts,
+        hasOpenApproval = hasOpenApproval,
+        hasOpenClarification = hasOpenClarification,
+        hostedRoomKey = hostedRoomKey,
+        placeholderSid = placeholderSid,
+        previewUnavailable = previewUnavailable,
+        stale = stale,
+        archivedKnown = archivedKnown,
+        sessionDenied = sessionDenied,
+        liveFinished = liveFinished,
+        ownerAccountId = ownerAccountId,
+        ownerServerOrigin = ownerServerOrigin,
+        stoppable = stoppable,
     )
 
     @Test
@@ -112,6 +192,44 @@ class AgentProgressNotificationTest {
                     profileKey = bot,
                     sessionKey = "",
                 ),
+            ),
+        )
+
+        // Valid matching opaque URI passes; mismatched or blank URI fails.
+        assertNotNull(
+            parseAgentProgressJumpRoute(
+                action = ACTION_OPEN_AGENT_PROGRESS,
+                launchedFromHistory = false,
+                serverOrigin = origin,
+                accountId = account,
+                profileKey = bot,
+                sessionKey = sessionA,
+                runKey = "run-1",
+                dataUri = route.toIntentUriString(),
+            ),
+        )
+        assertNull(
+            parseAgentProgressJumpRoute(
+                action = ACTION_OPEN_AGENT_PROGRESS,
+                launchedFromHistory = false,
+                serverOrigin = origin,
+                accountId = account,
+                profileKey = bot,
+                sessionKey = sessionA,
+                runKey = "run-1",
+                dataUri = "hermes-progress://jump/deadbeef",
+            ),
+        )
+        assertNull(
+            parseAgentProgressJumpRoute(
+                action = ACTION_OPEN_AGENT_PROGRESS,
+                launchedFromHistory = false,
+                serverOrigin = origin,
+                accountId = account,
+                profileKey = bot,
+                sessionKey = sessionA,
+                runKey = "run-1",
+                dataUri = "",
             ),
         )
 
@@ -225,11 +343,44 @@ class AgentProgressNotificationTest {
         tracker.onPublished(routeB)
         assertTrue(tracker.isDismissedOrSuperseded(routeA))
         assertFalse(tracker.isDismissedOrSuperseded(routeB))
+        assertEquals(
+            AgentProgressJumpValidation.Rejected("expired_or_dismissed"),
+            validateAgentProgressJumpRoute(
+                route = routeA,
+                activeAccountId = account,
+                activeServerOrigin = origin,
+                authorizedProfiles = setOf(bot),
+                isSessionValid = { _, _, _ -> true },
+                isExpiredOrDismissed = tracker.isDismissedOrSuperseded(routeA),
+            ),
+        )
+        assertEquals(
+            AgentProgressJumpValidation.Valid(routeB, sessionB),
+            validateAgentProgressJumpRoute(
+                route = routeB,
+                activeAccountId = account,
+                activeServerOrigin = origin,
+                authorizedProfiles = setOf(bot),
+                isSessionValid = { _, _, _ -> true },
+                isExpiredOrDismissed = tracker.isDismissedOrSuperseded(routeB),
+            ),
+        )
 
         // Explicit dismiss marks the current route dismissed so late taps fail.
         tracker.onDismissed()
         assertNull(tracker.currentActiveRoute())
         assertTrue(tracker.isDismissedOrSuperseded(routeB))
+        assertEquals(
+            AgentProgressJumpValidation.Rejected("expired_or_dismissed"),
+            validateAgentProgressJumpRoute(
+                route = routeB,
+                activeAccountId = account,
+                activeServerOrigin = origin,
+                authorizedProfiles = setOf(bot),
+                isSessionValid = { _, _, _ -> true },
+                isExpiredOrDismissed = tracker.isDismissedOrSuperseded(routeB),
+            ),
+        )
 
         // Bounded eviction drops the oldest dismissed entry.
         val routeC = AgentProgressJumpRoute(origin, account, bot, "sess-c", "run-3")
@@ -241,11 +392,26 @@ class AgentProgressNotificationTest {
     }
 
     @Test
-    fun dynamicStageTransitionsProgressFromWritingToToolToWaitingAndDismiss() {
+    fun dynamicStageTransitionsUseActiveToolOrSubagentNotCumulativeCount() {
         val projector = AgentProgressProjector(nowEpochSecProvider = { 1_766_380_000L })
 
+        // Empty parts with no prompt -> THINKING.
+        assertEquals(
+            AgentLiveStage.THINKING,
+            deriveLocalAgentLiveStage(
+                parts = emptyList(),
+                hasOpenApproval = false,
+                hasOpenClarification = false,
+            ),
+        )
+
+        // Streaming text with no active tool -> WRITING.
         val writingStage =
-            deriveLocalAgentLiveStage(toolCalls = 0, hasOpenApproval = false, hasOpenClarification = false)
+            deriveLocalAgentLiveStage(
+                parts = listOf(Part.Text("Streaming reply")),
+                hasOpenApproval = false,
+                hasOpenClarification = false,
+            )
         assertEquals(AgentLiveStage.WRITING, writingStage)
         val writingSpec =
             projector.project(
@@ -262,27 +428,106 @@ class AgentProgressNotificationTest {
         assertTrue(writingSpec.indeterminate)
         assertEquals("run-42", writingSpec.jumpTarget.runKey)
 
-        val toolStage = deriveLocalAgentLiveStage(toolCalls = 2, hasOpenApproval = false, hasOpenClarification = false)
+        // Running tool overrides streaming text -> TOOL.
+        val runningToolParts = listOf(Part.Text("Earlier text"), toolPart(callId = "t1", status = "running", durationMs = 0L))
+        val toolStage =
+            deriveLocalAgentLiveStage(
+                parts = runningToolParts,
+                hasOpenApproval = false,
+                hasOpenClarification = false,
+            )
         assertEquals(AgentLiveStage.TOOL, toolStage)
-        val toolSpec =
+
+        // Completed tool with no text (or empty text) transitions back to THINKING while keeping cumulative count.
+        val completedToolOnly = listOf(toolPart(callId = "t1", status = "completed", durationMs = 120L))
+        assertEquals(
+            AgentLiveStage.THINKING,
+            deriveLocalAgentLiveStage(
+                parts = completedToolOnly,
+                hasOpenApproval = false,
+                hasOpenClarification = false,
+            ),
+        )
+        assertEquals(
+            AgentLiveStage.THINKING,
+            deriveLocalAgentLiveStage(
+                parts = completedToolOnly + Part.Text(""),
+                hasOpenApproval = false,
+                hasOpenClarification = false,
+            ),
+        )
+
+        // Failed tool with no text transitions back to THINKING.
+        assertEquals(
+            AgentLiveStage.THINKING,
+            deriveLocalAgentLiveStage(
+                parts = listOf(toolPart(callId = "t-fail", status = "failed", durationMs = 0L, failed = true)),
+                hasOpenApproval = false,
+                hasOpenClarification = false,
+            ),
+        )
+
+        // Completed tool followed by streaming text -> WRITING while keeping cumulative toolCalls count.
+        val completedThenText =
+            listOf(
+                toolPart(callId = "t1", status = "done", durationMs = 80L),
+                toolPart(callId = "t2", status = "completed", durationMs = 45L),
+                Part.Text("Here is what I found"),
+            )
+        val afterToolsStage =
+            deriveLocalAgentLiveStage(
+                parts = completedThenText,
+                hasOpenApproval = false,
+                hasOpenClarification = false,
+            )
+        assertEquals(AgentLiveStage.WRITING, afterToolsStage)
+        val afterToolsSpec =
             projector.project(
-                localRuns = listOf(localRun(stage = toolStage, toolCalls = 2, runKey = "run-42")),
+                localRuns = listOf(localRun(stage = afterToolsStage, toolCalls = 2, runKey = "run-42")),
                 allowedProfiles = setOf(bot),
                 activeServerOrigin = origin,
                 activeAccountId = account,
                 apiLevel = 34,
             )
-        assertNotNull(toolSpec)
-        assertEquals(AgentLiveStage.TOOL, toolSpec!!.leadStage)
-        assertEquals(2, toolSpec.totalToolCalls)
-        assertEquals(0, toolSpec.attentionCount)
-        assertTrue(toolSpec.text.contains("2"))
+        assertNotNull(afterToolsSpec)
+        assertEquals(AgentLiveStage.WRITING, afterToolsSpec!!.leadStage)
+        assertEquals(2, afterToolsSpec.totalToolCalls)
+        assertTrue(afterToolsSpec.text.contains("2"))
 
+        // Active subagent statuses (case-insensitive) -> TOOL; completed subagent -> WRITING.
+        for (activeStatus in listOf("running", "active", "PENDING")) {
+            assertEquals(
+                AgentLiveStage.TOOL,
+                deriveLocalAgentLiveStage(
+                    parts = listOf(subagentPart(status = activeStatus), Part.Text("old")),
+                    hasOpenApproval = false,
+                    hasOpenClarification = false,
+                ),
+            )
+        }
+        assertEquals(
+            AgentLiveStage.WRITING,
+            deriveLocalAgentLiveStage(
+                parts = listOf(subagentPart(status = "completed"), Part.Text("Done")),
+                hasOpenApproval = false,
+                hasOpenClarification = false,
+            ),
+        )
+
+        // Approval or clarification always takes precedence -> WAITING.
         val waitingApproval =
-            deriveLocalAgentLiveStage(toolCalls = 2, hasOpenApproval = true, hasOpenClarification = false)
+            deriveLocalAgentLiveStage(
+                parts = runningToolParts,
+                hasOpenApproval = true,
+                hasOpenClarification = false,
+            )
         assertEquals(AgentLiveStage.WAITING, waitingApproval)
         val waitingClarify =
-            deriveLocalAgentLiveStage(toolCalls = 0, hasOpenApproval = false, hasOpenClarification = true)
+            deriveLocalAgentLiveStage(
+                parts = emptyList(),
+                hasOpenApproval = false,
+                hasOpenClarification = true,
+            )
         assertEquals(AgentLiveStage.WAITING, waitingClarify)
         val waitingSpec =
             projector.project(
@@ -326,6 +571,204 @@ class AgentProgressNotificationTest {
                 apiLevel = 34,
             ),
         )
+    }
+
+    @Test
+    fun multiSessionProjectionRetainsBackgroundRunPrioritizesWaitingOrdersDeterministicallyAndBlocksLeaks() {
+        val projector = AgentProgressProjector(nowEpochSecProvider = { 1_766_380_000L })
+
+        // Background running session A remains projected while viewing idle session B (no candidate for B).
+        val runningA =
+            candidate(
+                profileKey = bot,
+                agentDisplayName = "Main Bot",
+                sessionKey = sessionA,
+                runKey = "1000",
+                startedAtEpochSec = 100L,
+                parts = listOf(toolPart(callId = "c1", status = "completed", durationMs = 50L), Part.Text("draft")),
+            )
+        val finishedB =
+            candidate(
+                profileKey = bot,
+                agentDisplayName = "Main Bot",
+                sessionKey = sessionB,
+                runKey = "2000",
+                startedAtEpochSec = 200L,
+                parts = listOf(Part.Text("done")),
+                liveFinished = true,
+            )
+        val hostedRoom = candidate(sessionKey = "room-1", hostedRoomKey = "group-1")
+        val placeholder = candidate(sessionKey = "archive-1", placeholderSid = true)
+        val unavailable = candidate(sessionKey = "unavail-1", previewUnavailable = true)
+        val stale = candidate(sessionKey = "stale-1", stale = true)
+        val archived = candidate(sessionKey = "arch-1", archivedKnown = true)
+        val deniedSession = candidate(sessionKey = "denied-1", sessionDenied = true)
+        val unauthorizedBot = candidate(profileKey = "secret-bot", sessionKey = "sec-1")
+        val foreignAccount = candidate(sessionKey = "foreign-acct", ownerAccountId = "account-foreign")
+        val foreignServer = candidate(sessionKey = "foreign-srv", ownerServerOrigin = "https://other.example.com")
+
+        val projectedLocal =
+            buildLocalAgentRunProgressList(
+                candidates =
+                    listOf(
+                        runningA,
+                        finishedB,
+                        hostedRoom,
+                        placeholder,
+                        unavailable,
+                        stale,
+                        archived,
+                        deniedSession,
+                        unauthorizedBot,
+                        foreignAccount,
+                        foreignServer,
+                    ),
+                allowedProfiles = setOf(bot, otherBot),
+                activeServerOrigin = "$origin/",
+                activeAccountId = account,
+            )
+        assertEquals(1, projectedLocal.size)
+        assertEquals(sessionA, projectedLocal.single().sessionKey)
+        assertEquals(AgentLiveStage.WRITING, projectedLocal.single().stage)
+        assertEquals(1, projectedLocal.single().toolCalls)
+        assertEquals("Main Bot", projectedLocal.single().agentDisplayName)
+
+        val specA =
+            projector.project(
+                localRuns = projectedLocal,
+                allowedProfiles = setOf(bot, otherBot),
+                activeServerOrigin = origin,
+                activeAccountId = account,
+                apiLevel = 34,
+            )
+        assertNotNull(specA)
+        assertEquals(sessionA, specA!!.jumpTarget.sessionKey)
+        assertEquals("1000", specA.jumpTarget.runKey)
+
+        // Session A (TOOL, started earlier) + Session B (WAITING, started later) prioritizes B regardless of order.
+        val toolA =
+            candidate(
+                profileKey = bot,
+                sessionKey = sessionA,
+                runKey = "1000",
+                startedAtEpochSec = 100L,
+                parts = listOf(toolPart(callId = "c1", status = "running")),
+            )
+        val waitingB =
+            candidate(
+                profileKey = otherBot,
+                agentDisplayName = "Coder",
+                sessionKey = sessionB,
+                runKey = "2000",
+                startedAtEpochSec = 200L,
+                parts = listOf(toolPart(callId = "c2", status = "done", durationMs = 25L)),
+                hasOpenApproval = true,
+            )
+        val orderedAB =
+            buildLocalAgentRunProgressList(
+                candidates = listOf(toolA, waitingB),
+                allowedProfiles = setOf(bot, otherBot),
+                activeServerOrigin = origin,
+                activeAccountId = account,
+            )
+        val orderedBA =
+            buildLocalAgentRunProgressList(
+                candidates = listOf(waitingB, toolA),
+                allowedProfiles = setOf(bot, otherBot),
+                activeServerOrigin = origin,
+                activeAccountId = account,
+            )
+        assertEquals(orderedAB, orderedBA)
+        assertEquals(sessionB, orderedAB.first().sessionKey)
+        assertEquals(AgentLiveStage.WAITING, orderedAB.first().stage)
+
+        val specWaitingLead =
+            projector.project(
+                localRuns = listOf(orderedAB[1], orderedAB[0]),
+                allowedProfiles = setOf(bot, otherBot),
+                activeServerOrigin = origin,
+                activeAccountId = account,
+                apiLevel = 34,
+            )
+        assertNotNull(specWaitingLead)
+        assertEquals(sessionB, specWaitingLead!!.jumpTarget.sessionKey)
+        assertEquals(otherBot, specWaitingLead.jumpTarget.profileKey)
+        assertEquals(AgentLiveStage.WAITING, specWaitingLead.leadStage)
+        assertEquals(1, specWaitingLead.attentionCount)
+        assertEquals(2, specWaitingLead.totalToolCalls)
+
+        // Deterministic tie-breaking: earlier startedAt wins; equal startedAt breaks by profile/session/runKey.
+        val earlyRun = localRun(profileKey = otherBot, sessionKey = "sess-z", startedAtEpochSec = 50L, runKey = "r-z")
+        val sameTimeA = localRun(profileKey = bot, sessionKey = "sess-a", startedAtEpochSec = 90L, runKey = "r-1")
+        val sameTimeB = localRun(profileKey = bot, sessionKey = "sess-b", startedAtEpochSec = 90L, runKey = "r-2")
+        val unknownTime = localRun(profileKey = bot, sessionKey = "sess-0", startedAtEpochSec = 0L, runKey = "r-0")
+        val tieSpec1 =
+            projector.project(
+                localRuns = listOf(unknownTime, sameTimeB, sameTimeA, earlyRun),
+                allowedProfiles = setOf(bot, otherBot),
+                activeServerOrigin = origin,
+                activeAccountId = account,
+                apiLevel = 34,
+            )
+        val tieSpec2 =
+            projector.project(
+                localRuns = listOf(earlyRun, sameTimeA, sameTimeB, unknownTime),
+                allowedProfiles = setOf(bot, otherBot),
+                activeServerOrigin = origin,
+                activeAccountId = account,
+                apiLevel = 34,
+            )
+        assertEquals("sess-z", tieSpec1!!.jumpTarget.sessionKey)
+        assertEquals(tieSpec1.jumpTarget, tieSpec2!!.jumpTarget)
+
+        val sameTimeSpec =
+            projector.project(
+                localRuns = listOf(sameTimeB, unknownTime, sameTimeA),
+                allowedProfiles = setOf(bot, otherBot),
+                activeServerOrigin = origin,
+                activeAccountId = account,
+                apiLevel = 34,
+            )
+        assertEquals("sess-a", sameTimeSpec!!.jumpTarget.sessionKey)
+    }
+
+    @Test
+    fun routeUriAndRequestCodeAreOpaqueDeterministicAndUniquePerRoute() {
+        val routeA = AgentProgressJumpRoute(origin, account, bot, sessionA, "run-1")
+        val routeANorm = AgentProgressJumpRoute("$origin/", " $account ", " $bot ", " $sessionA ", " run-1 ")
+        val routeB = AgentProgressJumpRoute(origin, account, bot, sessionB, "run-1")
+        val routeDiffRun = AgentProgressJumpRoute(origin, account, bot, sessionA, "run-2")
+        val routeDiffProfile = AgentProgressJumpRoute(origin, account, otherBot, sessionA, "run-1")
+        val routeDiffAccount = AgentProgressJumpRoute(origin, "account-2", bot, sessionA, "run-1")
+        val routeDiffOrigin = AgentProgressJumpRoute("https://other.example.com", account, bot, sessionA, "run-1")
+        val routeNoRun = AgentProgressJumpRoute(origin, account, bot, sessionA, null)
+        val routeBlankRun = AgentProgressJumpRoute(origin, account, bot, sessionA, "   ")
+
+        val uriA = routeA.toIntentUriString()
+        assertTrue(uriA.startsWith("$AGENT_PROGRESS_JUMP_URI_SCHEME://$AGENT_PROGRESS_JUMP_URI_HOST/"))
+        val hashA = uriA.substringAfterLast('/')
+        assertTrue(hashA.matches(Regex("[0-9a-f]{64}")))
+        // Never leak raw server URLs, hosts, account IDs, bot keys, session IDs, or run keys in Intent.data.
+        assertFalse(uriA.contains("example.com"))
+        assertFalse(uriA.contains(account))
+        assertFalse(uriA.contains(bot))
+        assertFalse(uriA.contains(sessionA))
+        assertFalse(uriA.contains("run-1"))
+        assertFalse(uriA.contains('?'))
+
+        // Normalization yields identical opaque URI and requestCode.
+        assertEquals(uriA, routeANorm.toIntentUriString())
+        assertEquals(routeA.requestCode(), routeANorm.requestCode())
+        assertEquals(routeNoRun.toIntentUriString(), routeBlankRun.toIntentUriString())
+        assertEquals(routeNoRun.requestCode(), routeBlankRun.requestCode())
+
+        // Distinct route components yield distinct hashes, URIs, and positive non-zero request codes.
+        val distinct = listOf(routeA, routeB, routeDiffRun, routeDiffProfile, routeDiffAccount, routeDiffOrigin, routeNoRun)
+        assertEquals(distinct.size, distinct.map { it.routeHash() }.toSet().size)
+        assertEquals(distinct.size, distinct.map { it.toIntentUriString() }.toSet().size)
+        assertEquals(distinct.size, distinct.map { it.requestCode() }.toSet().size)
+        distinct.forEach { route -> assertTrue(route.requestCode() > 0) }
+        assertNotEquals(routeA.requestCode(), routeB.requestCode())
     }
 
     @Test

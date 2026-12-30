@@ -793,6 +793,7 @@ internal fun ParityRootOverlaysHost(
     onSwitchServer: () -> Unit,
     onSignOut: () -> Unit,
     onUnauthorized: (Int) -> Unit,
+    localAgentRuns: List<LocalAgentRunProgress>,
     suppressCommandPaletteOverlay: Boolean = false,
 ) {
     val context = LocalContext.current
@@ -974,14 +975,7 @@ internal fun ParityRootOverlaysHost(
         )
     }
 
-    // Keep-Awake & Agent Live Progress notifications bound strictly to active runs & account scope.
-    val currentTurnRunning = session.live != null && session.live?.finished == false
-    val activeRunKey = session.live?.startedAt?.toString() ?: session.sessionId ?: session.key
-    val liveToolCallCount = session.live?.parts?.count { it is Part.Tool } ?: 0
-    val liveHasOpenApproval = session.live?.hasOpenApproval == true
-    val liveHasOpenClarification = session.live?.hasOpenClarification == true
-    val activeSessionKey = session.sessionId ?: session.key
-    val runProfileKey = session.botProfile ?: activeProfile
+    // Keep-Awake & Agent Live Progress notifications bound strictly to all authorized active runs & account scope.
     val activeRunCount = commandCenterSnapshot.counts.activeRuns
     val activeServerOrigin = normalizeProgressOrigin(api.origin.toString())
     val allowedProgressProfiles =
@@ -997,61 +991,36 @@ internal fun ParityRootOverlaysHost(
                     sprint.isDirectoryDenied(prof)
             },
         )
+    var trackedKeepAwakeKeys by remember(accountKey) { mutableStateOf(emptySet<String>()) }
     LaunchedEffect(
-        currentTurnRunning,
-        activeRunKey,
+        localAgentRuns,
         activeRunCount,
-        liveToolCallCount,
-        liveHasOpenApproval,
-        liveHasOpenClarification,
-        activeProfile,
-        activeProfileLabel,
-        runProfileKey,
-        session.sessionId,
-        activeSessionKey,
-        authorizedBots,
         allowedProgressProfiles,
         accountKey,
         activeServerOrigin,
     ) {
-        if (currentTurnRunning || activeRunCount > 0) {
-            parity.keepAwakeController.onRunStarted(activeRunKey)
-        } else {
-            parity.keepAwakeController.onRunStopped(null)
-        }
-        val localRuns =
-            buildList {
-                if (currentTurnRunning) {
-                    val needsAttention = liveHasOpenApproval || liveHasOpenClarification
-                    val stage =
-                        deriveLocalAgentLiveStage(
-                            toolCalls = liveToolCallCount,
-                            hasOpenApproval = liveHasOpenApproval,
-                            hasOpenClarification = liveHasOpenClarification,
-                        )
-                    add(
-                        LocalAgentRunProgress(
-                            serverOrigin = activeServerOrigin,
-                            accountId = accountKey,
-                            profileKey = runProfileKey,
-                            agentDisplayName =
-                                if (runProfileKey == activeProfile) activeProfileLabel else runProfileKey,
-                            sessionKey = activeSessionKey,
-                            stage = stage,
-                            toolCalls = liveToolCallCount,
-                            attentionNeeded = needsAttention,
-                            attentionLabel = if (needsAttention) "待确认" else null,
-                            // Notification stop stays disabled until a verified per-run stop receiver exists;
-                            // users tap the notification to return to the exact session and use in-app stop controls.
-                            stoppable = false,
-                            runKey = activeRunKey,
-                        ),
-                    )
+        val desiredKeepAwakeKeys =
+            buildSet {
+                localAgentRuns.forEach { run ->
+                    add("${run.profileKey}\u0000${run.sessionKey}\u0000${run.runKey.orEmpty()}")
+                }
+                if (isEmpty() && activeRunCount > 0) {
+                    add(ACTIVE_RUN_AGGREGATE_KEEP_AWAKE_KEY)
                 }
             }
+        (trackedKeepAwakeKeys - desiredKeepAwakeKeys).forEach { runKey ->
+            parity.keepAwakeController.onRunStopped(runKey)
+        }
+        (desiredKeepAwakeKeys - trackedKeepAwakeKeys).forEach { runKey ->
+            parity.keepAwakeController.onRunStarted(runKey)
+        }
+        if (desiredKeepAwakeKeys.isEmpty()) {
+            parity.keepAwakeController.onRunStopped(null)
+        }
+        trackedKeepAwakeKeys = desiredKeepAwakeKeys
         val spec =
             parity.agentProgressProjector.project(
-                localRuns = localRuns,
+                localRuns = localAgentRuns,
                 allowedProfiles = allowedProgressProfiles,
                 activeServerOrigin = activeServerOrigin,
                 activeAccountId = accountKey,
@@ -1070,6 +1039,7 @@ internal fun ParityRootOverlaysHost(
 
     DisposableEffect(accountKey) {
         onDispose {
+            trackedKeepAwakeKeys = emptySet()
             parity.serverRequestRouter.clearForAccountBoundary()
             parity.keepAwakeController.onRunStopped(null)
             parity.agentProgressPublisher.dismiss()

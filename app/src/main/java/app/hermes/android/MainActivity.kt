@@ -16808,8 +16808,40 @@ internal fun Root(
                 grantCreatedAtWallMs = syncedRecord?.createdAtWallMs,
             )
         }
+        val localAgentProgressRuns by
+            remember(state, taskAccess, sprint, profiles, verifiedRoutes, accountKey, api.origin) {
+                derivedStateOf(structuralEqualityPolicy()) {
+                    val botLabels =
+                        verifiedRoutes.associateWith { prof ->
+                            profiles.summaries[prof]?.label?.takeIf(String::isNotBlank) ?: prof
+                        }
+                    val allowedProfiles =
+                        filterAuthorizedProgressProfiles(
+                            profiles = verifiedRoutes,
+                            isDirectoryDenied = { prof ->
+                                !canDisplayBotProfile(
+                                    prof,
+                                    profiles.directory,
+                                    profiles.directoryVerified,
+                                    profiles.directoryDenied,
+                                ) ||
+                                    sprint.isDirectoryDenied(prof)
+                            },
+                        )
+                    collectLocalAgentRunProgress(
+                        sessions = (state.sessions.values + state.composer).distinctBy { it.key },
+                        allowedProfiles = allowedProfiles,
+                        activeServerOrigin = normalizeProgressOrigin(api.origin.toString()),
+                        activeAccountId = accountKey,
+                        botLabels = botLabels,
+                        locateSession = taskAccess::locate,
+                        isSessionDenied = ::isSessionDenied,
+                    )
+                }
+            }
         ParityRootOverlaysHost(
             parity = parity,
+            localAgentRuns = localAgentProgressRuns,
             suppressCommandPaletteOverlay = (navigation.page == HomePage.Chat && workspace == null),
             agentActions = agentActions,
             api = api,
