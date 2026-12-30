@@ -74,9 +74,13 @@ private data class UsageInFlightKey(
 )
 
 private sealed interface UsageFlightOutcome {
-    data class Success(val payload: JSONObject) : UsageFlightOutcome
+    data class Success(
+        val payload: JSONObject,
+    ) : UsageFlightOutcome
 
-    data class Failure(val error: Exception) : UsageFlightOutcome
+    data class Failure(
+        val error: Exception,
+    ) : UsageFlightOutcome
 }
 
 private class UsageFlight(

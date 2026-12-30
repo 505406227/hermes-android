@@ -540,7 +540,10 @@ class AnalyticsColdStartDedupTest {
                             caller2.cancel()
                             caller2.join()
                             assertTrue(upstreamCanceled.await(5, TimeUnit.SECONDS))
-                            flightScope.coroutineContext[Job]?.children?.toList()?.forEach { it.join() }
+                            flightScope.coroutineContext[Job]
+                                ?.children
+                                ?.toList()
+                                ?.forEach { it.join() }
                         } finally {
                             releaseFirst.countDown()
                         }
