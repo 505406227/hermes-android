@@ -1,4 +1,5 @@
 """Bridge Android's private pipes to the two documented Hermes gateway commands."""
+import contextlib
 import fcntl
 import hashlib
 import io
@@ -242,11 +243,37 @@ def _seed_phone_calendar_on_upgrade(cfg, seeded_plugins, ledger_corrupt=False):
 
 def _atomic_write_bytes(path, data):
     tmp = path.with_suffix(".partial")
-    with tmp.open("wb") as output:
-        output.write(data)
-        output.flush()
-        os.fsync(output.fileno())
-    tmp.replace(path)
+    opened = False
+    try:
+        if os.name != "nt":
+            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(tmp, flags, 0o600)
+            opened = True
+            try:
+                os.fchmod(fd, 0o600)
+                output = os.fdopen(fd, "wb")
+            except BaseException:
+                os.close(fd)
+                raise
+        else:
+            output = tmp.open("wb")
+            opened = True
+        with output:
+            output.write(data)
+            output.flush()
+            os.fsync(output.fileno())
+        tmp.replace(path)
+    except BaseException:
+        if opened:
+            with contextlib.suppress(OSError):
+                tmp.unlink()
+        raise
+    if os.name != "nt":
+        dir_fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
 
 
 def _build_retained_providers(managed_providers, owned_entries, app_profiles):

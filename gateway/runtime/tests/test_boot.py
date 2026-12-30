@@ -879,7 +879,6 @@ class ConfigTests(unittest.TestCase):
 
     def test_crash_after_step_b_respects_manual_plugin_removal_and_finalizes_ledger(self):
         a = dict(port=42680, grant="a"*64, model="model-a", id="1"*32, label="A")
-        b0 = dict(port=42681, grant="b"*64, model="model-b", id="2"*32, label="B")
         user_u = {"provider_key": "phone-" + "8"*32, "base_url": "https://user.example/v1", "api_key": "user-key"}
         key_b = "phone-" + "2"*32
 
@@ -958,7 +957,6 @@ class ConfigTests(unittest.TestCase):
 
     def test_multi_crash_chain_retains_all_prior_app_keys_until_step_c_succeeds(self):
         a = dict(port=42680, grant="a"*64, model="model-a", id="1"*32, label="A")
-        b0 = dict(port=42681, grant="0"*64, model="model-b", id="2"*32, label="B")
         b1 = dict(port=42682, grant="1"*64, model="model-b", id="2"*32, label="B")
         b2 = dict(port=42683, grant="2"*64, model="model-b", id="2"*32, label="B", api_mode="anthropic_messages")
         key_b = "phone-" + "2"*32
@@ -1123,6 +1121,75 @@ class ConfigTests(unittest.TestCase):
                         boot.configure({**a, "profiles": [a], "apply_model": False})
                 self.assertEqual(cfg.read_bytes(), raw_cfg)
                 self.assertEqual(ledger.read_bytes(), raw_ledger)
+
+    def test_atomic_write_bytes_fsyncs_cleans_partial_and_enforces_posix_guards(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "config.yaml"
+            partial = target.with_suffix(".partial")
+
+            # Real filesystem write calls os.fsync before replacing target.
+            real_fsync = os.fsync
+            fsynced = []
+            with patch.object(boot.os, "fsync", side_effect=lambda fd: (fsynced.append(fd), real_fsync(fd))):
+                boot._atomic_write_bytes(target, b"ok: true\n")
+            self.assertEqual(len(fsynced), 1 if os.name == "nt" else 2)
+            self.assertEqual(target.read_bytes(), b"ok: true\n")
+            self.assertFalse(partial.exists())
+
+            # Write/fsync failure removes the .partial file and preserves the original target.
+            with patch.object(boot.os, "fsync", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    boot._atomic_write_bytes(target, b"bad: true\n")
+            self.assertEqual(target.read_bytes(), b"ok: true\n")
+            self.assertFalse(partial.exists())
+
+            # Simulated POSIX call sequence verifies O_NOFOLLOW, 0o600 mode/fchmod, file fsync, replace, dir fsync.
+            events = []
+            stream = Mock()
+            stream.fileno.return_value = 11
+            stream.__enter__ = Mock(return_value=stream)
+            stream.__exit__ = Mock(return_value=False)
+            stream.write.side_effect = lambda data: events.append(("write", data))
+            stream.flush.side_effect = lambda: events.append(("flush",))
+
+            def fake_open(path, flags, mode=None):
+                events.append(("open", path, flags, mode))
+                return 11 if path == partial else 22
+
+            with patch.object(boot.os, "name", "posix"), \
+                    patch.object(boot.os, "O_NOFOLLOW", 0x20000, create=True), \
+                    patch.object(boot.os, "O_DIRECTORY", 0x10000, create=True), \
+                    patch.object(boot.os, "open", side_effect=fake_open), \
+                    patch.object(boot.os, "fchmod", side_effect=lambda fd, mode: events.append(("fchmod", fd, mode)), create=True), \
+                    patch.object(boot.os, "fdopen", side_effect=lambda fd, mode: (events.append(("fdopen", fd, mode)), stream)[1]), \
+                    patch.object(boot.os, "fsync", side_effect=lambda fd: events.append(("fsync", fd))), \
+                    patch.object(boot.os, "close", side_effect=lambda fd: events.append(("close", fd))), \
+                    patch.object(Path, "replace", side_effect=lambda dst: events.append(("replace", dst))):
+                boot._atomic_write_bytes(target, b"secret: 1\n")
+
+            self.assertEqual(events[0][0:2], ("open", partial))
+            self.assertTrue(events[0][2] & 0x20000)
+            self.assertEqual(events[0][3], 0o600)
+            self.assertEqual(events[1:], [
+                ("fchmod", 11, 0o600),
+                ("fdopen", 11, "wb"),
+                ("write", b"secret: 1\n"),
+                ("flush",),
+                ("fsync", 11),
+                ("replace", target),
+                ("open", target.parent, os.O_RDONLY | 0x10000, None),
+                ("fsync", 22),
+                ("close", 22),
+            ])
+
+            # Pre-existing .partial is not unlinked if os.open itself fails (e.g. O_NOFOLLOW ELOOP).
+            partial.write_bytes(b"preexisting")
+            with patch.object(boot.os, "name", "posix"), \
+                    patch.object(boot.os, "open", side_effect=OSError("symlink")):
+                with self.assertRaises(OSError):
+                    boot._atomic_write_bytes(target, b"secret: 2\n")
+            self.assertTrue(partial.exists())
+            partial.unlink()
 
 
 if __name__ == "__main__":
