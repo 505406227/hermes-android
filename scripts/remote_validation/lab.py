@@ -681,12 +681,26 @@ def main():
     test.add_argument("--night", choices=["yes", "no"], default="no")
     test.add_argument("--timeout", type=int, default=600)
     test.add_argument("classes", nargs="+")
+    cold_start = commands.add_parser("cold-start")
+    cold_start.add_argument("--runs", type=int, default=3)
+    cold_start.add_argument("--width", type=int, default=390)
+    cold_start.add_argument("--font-scale", type=float, default=1)
+    cold_start.add_argument("--night", choices=["yes", "no"], default="no")
+    cold_start.add_argument("--timeout", type=int, default=120)
     args = parser.parse_args()
     lab = Lab(args)
     if args.action == "test":
         check(10 <= args.timeout <= 940, "split longer test groups")
         payload = {key: getattr(args, key) for key in ("width", "font_scale", "night", "timeout", "classes")}
         report = lab.worker("test", payload, timeout=args.timeout + 230)
+    elif args.action == "cold-start":
+        check(1 <= args.runs <= 10, "runs must be between 1 and 10")
+        check(10 <= args.timeout <= 600, "timeout must be between 10 and 600 seconds")
+        check(280 <= args.width <= 1200 and 0.85 <= args.font_scale <= 2,
+              "unsupported display settings")
+        payload = {key: getattr(args, key) for key in ("runs", "width", "font_scale", "night", "timeout")}
+        # Per-run budget covers cold start + clear/seed reset while staying under worker RuntimeMaxSec=1200.
+        report = lab.worker("cold-start", payload, timeout=min(1180, args.runs * (args.timeout + 30) + 240))
     elif args.action == "start":
         validate_start_options(args.profile, args.cpu, args.cores, args.memory_mb)
         report = lab.start(args.cpu, args.gpu, args.cores, args.memory_mb)
