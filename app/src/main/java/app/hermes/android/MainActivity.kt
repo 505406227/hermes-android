@@ -4665,10 +4665,6 @@ internal fun Root(
                     object : SessionNavigationPersistence {
                         override fun persist(): Boolean = persistence.persist()
 
-                        override fun clearDraft(slot: String) {
-                            persistence.clearDraft(slot)
-                        }
-
                         override fun quarantineForkSession(session: SessionState) = persistence.quarantineForkSession(session)
                     },
                 groups =
@@ -5052,6 +5048,7 @@ internal fun Root(
     }
     val coldStartRestore =
         remember(prefs, accountKey, state, scope, persistence, historyLoader, observationCoordinator, groups, sprint) {
+            val chatStateAdapter = ChatStateColdStartAdapter(state, prefs)
             ColdStartRestoreCoordinator(
                 prefs = prefs,
                 accountKey = accountKey,
@@ -5059,95 +5056,8 @@ internal fun Root(
                 persistence = persistence,
                 historyLoader = historyLoader,
                 observationCoordinator = observationCoordinator,
-                sessionHost =
-                    object : ColdStartSessionHost {
-                        override fun isLogged(): Boolean = state.logged
-
-                        override fun authGeneration(): Int = state.authGeneration
-
-                        override fun isRestored(): Boolean = state.restored
-
-                        override fun setRestored(restored: Boolean) {
-                            state.restored = restored
-                        }
-
-                        override fun isRestoring(): Boolean = state.restoring
-
-                        override fun setRestoring(restoring: Boolean) {
-                            state.restoring = restoring
-                        }
-
-                        override fun setQueueRestoreReady(ready: Boolean) {
-                            state.queueRestoreReady = ready
-                        }
-
-                        override fun currentSession(): SessionState = state.current
-
-                        override fun composerSession(): SessionState = state.composer
-
-                        override fun setCurrentKey(key: String) {
-                            state.currentKey = key
-                        }
-
-                        override fun setNextBot(profile: String?) {
-                            state.nextBot = profile
-                        }
-
-                        override fun sessions(): Map<String, SessionState> = state.sessions
-                    },
-                recovery =
-                    object : ColdStartRecoveryActions {
-                        override fun newChatFor(
-                            profile: String?,
-                            bindInitial: Boolean,
-                        ): SessionState = state.newChatFor(profile, bindInitial = bindInitial)
-
-                        override fun restoreSubmission(
-                            requestId: String,
-                            profile: String?,
-                        ): SessionState = state.restoreSubmission(requestId, profile)
-
-                        override fun restoreSavedSession(
-                            item: SavedSession,
-                            deferUnmovedMerge: Boolean,
-                        ): SessionState = state.restoreSavedSession(item, deferUnmovedMerge = deferUnmovedMerge)
-
-                        override fun checkedReceiptEditor(
-                            session: SessionState,
-                            unavailable: (SessionState) -> Boolean,
-                        ): SessionState? = state.checkedReceiptEditor(session, unavailable)
-
-                        override fun returnUnsubmittedExisting(
-                            session: SessionState,
-                            unavailable: (SessionState) -> Boolean,
-                        ): Boolean = state.returnUnsubmittedExisting(session, unavailable)
-
-                        override fun returnUnsubmittedNewSession(
-                            session: SessionState,
-                            submissionId: String,
-                            queue: ComposerQueue,
-                            draft: String,
-                            files: List<ComposerAttachment>,
-                            notice: String,
-                            unsentTurn: QueuedPrompt,
-                            unsentFromQueue: Boolean,
-                        ): Boolean =
-                            state.returnUnsubmittedNewSession(
-                                session,
-                                submissionId,
-                                queue,
-                                draft,
-                                files,
-                                notice,
-                                prefs,
-                                unsentTurn = unsentTurn,
-                                unsentFromQueue = unsentFromQueue,
-                            )
-
-                        override fun warnReturnedDrafts() {
-                            state.returnedDrafts.warn()
-                        }
-                    },
+                sessionHost = chatStateAdapter,
+                recovery = chatStateAdapter,
                 access =
                     object : ColdStartAccessAndRooms {
                         override fun prepareSavedRoom(draftKey: String): (() -> String)? =

@@ -118,6 +118,102 @@ internal interface ColdStartRecoveryActions {
     fun warnReturnedDrafts()
 }
 
+/**
+ * 生产与隔离测试共用的 [ChatState] 冷启动宿主/恢复适配器。
+ * 保持方法 `open` 仅便于测试按需注入故障，避免在生产与测试间重复实现委派样板。
+ */
+internal open class ChatStateColdStartAdapter(
+    private val state: ChatState,
+    private val prefs: SharedPreferences,
+    private val warnReturnedDraft: () -> Unit = { state.returnedDrafts.warn() },
+) : ColdStartSessionHost,
+    ColdStartRecoveryActions {
+    override fun isLogged(): Boolean = state.logged
+
+    override fun authGeneration(): Int = state.authGeneration
+
+    override fun isRestored(): Boolean = state.restored
+
+    override fun setRestored(restored: Boolean) {
+        state.restored = restored
+    }
+
+    override fun isRestoring(): Boolean = state.restoring
+
+    override fun setRestoring(restoring: Boolean) {
+        state.restoring = restoring
+    }
+
+    override fun setQueueRestoreReady(ready: Boolean) {
+        state.queueRestoreReady = ready
+    }
+
+    override fun currentSession(): SessionState = state.current
+
+    override fun composerSession(): SessionState = state.composer
+
+    override fun setCurrentKey(key: String) {
+        state.currentKey = key
+    }
+
+    override fun setNextBot(profile: String?) {
+        state.nextBot = profile
+    }
+
+    override fun sessions(): Map<String, SessionState> = state.sessions
+
+    override fun newChatFor(
+        profile: String?,
+        bindInitial: Boolean,
+    ): SessionState = state.newChatFor(profile, bindInitial = bindInitial)
+
+    override fun restoreSubmission(
+        requestId: String,
+        profile: String?,
+    ): SessionState = state.restoreSubmission(requestId, profile)
+
+    override fun restoreSavedSession(
+        item: SavedSession,
+        deferUnmovedMerge: Boolean,
+    ): SessionState = state.restoreSavedSession(item, deferUnmovedMerge = deferUnmovedMerge)
+
+    override fun checkedReceiptEditor(
+        session: SessionState,
+        unavailable: (SessionState) -> Boolean,
+    ): SessionState? = state.checkedReceiptEditor(session, unavailable)
+
+    override fun returnUnsubmittedExisting(
+        session: SessionState,
+        unavailable: (SessionState) -> Boolean,
+    ): Boolean = state.returnUnsubmittedExisting(session, unavailable)
+
+    override fun returnUnsubmittedNewSession(
+        session: SessionState,
+        submissionId: String,
+        queue: ComposerQueue,
+        draft: String,
+        files: List<ComposerAttachment>,
+        notice: String,
+        unsentTurn: QueuedPrompt,
+        unsentFromQueue: Boolean,
+    ): Boolean =
+        state.returnUnsubmittedNewSession(
+            session,
+            submissionId,
+            queue,
+            draft,
+            files,
+            notice,
+            prefs,
+            unsentTurn = unsentTurn,
+            unsentFromQueue = unsentFromQueue,
+        )
+
+    override fun warnReturnedDrafts() {
+        warnReturnedDraft()
+    }
+}
+
 /** 冷启动恢复所需的权限、分叉边界、路由与群组房间草稿查询。 */
 internal interface ColdStartAccessAndRooms {
     fun prepareSavedRoom(draftKey: String): (() -> String)?

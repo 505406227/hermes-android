@@ -27,8 +27,6 @@ internal interface SessionNavigationAccess {
 internal interface SessionNavigationPersistence {
     fun persist(): Boolean
 
-    fun clearDraft(slot: String)
-
     fun quarantineForkSession(session: SessionState)
 }
 
@@ -164,10 +162,8 @@ internal class SessionNavigationCoordinator(
         if (key.isBlank()) return false
         if (key == state.currentKey) return true
         val target = state.sessions[key] ?: state.composer.takeIf { it.key == key } ?: return false
-        // 离开的会话：建会话窗口留下的 s:<key> 槽位不再对应当前输入语境，清掉（P1-3）。
         val leaving = state.sessions[state.currentKey]
         leaving?.let(reading::saveNow)
-        persistence.clearDraft("s:" + state.currentKey)
         // 已入库的历史直接可读，尚在运行的回合从上次阅读的字位继续。
         target.updatedAt = nowMs()
         state.currentKey = key
