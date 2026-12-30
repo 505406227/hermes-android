@@ -126,6 +126,7 @@ private fun validateCommonArgs(
     if (args.has("mode") && args.opt("mode") !in views) return false
     if (!isStep && args.opt("mode") == "vision" && indexKeys.any(args::has)) return false
     if (args.has("capture_after") && args.opt("capture_after") !is Boolean) return false
+    if (args.has("raise_window") && (action != "focus_app" || args.opt("raise_window") !is Boolean)) return false
     if (args.has("modifiers") && args.optJSONArray("modifiers")?.length() != 0) return false
     if (args.has("delivery_mode") && args.opt("delivery_mode") !in allowedDeliveryModes) return false
     if (!isStep && action == "set_value" && args.has("delivery_mode")) return false
@@ -259,7 +260,8 @@ private class PhoneComputerProtocol(
     private var batchStopped = false
     private var captured = false
     private var driver: String? = null
-    private var discovered = false
+    private var listWindowsCount = 0
+    private var broughtToFront = false
 
     override suspend fun execute(
         command: String,
@@ -317,19 +319,26 @@ private class PhoneComputerProtocol(
             val payload = encoded.drop(1).dropLast(1).replace("'\"'\"'", "'")
             if ("'" in encoded.drop(1).dropLast(1).replace("'\"'\"'", "")) return@withLock refused()
             val params = computerObject(payload) ?: return@withLock refused()
-            val id = params.opt("session") as? String ?: return@withLock refused()
-            if (!sessionId.matches(id) || driver?.let { it != id } == true) return@withLock refused()
-            driver = id
+            if (name != "bring_to_front" || params.has("session")) {
+                val id = params.opt("session") as? String ?: return@withLock refused()
+                if (!sessionId.matches(id) || driver?.let { it != id } == true) return@withLock refused()
+                driver = id
+            }
             val matchedStep: JSONObject
             var isPreReadCall = false
             when (name) {
                 "start_session", "end_session", "set_config" -> return@withLock ok("""{"ok":true}""")
                 "get_config" -> return@withLock ok("""{"capture_scope":"window"}""")
                 "list_apps", "list_windows" -> {
-                    if (action == "wait" || action == "run_steps" || discovered && name == "list_windows" || action !in readerActions) {
+                    if (
+                        action == "wait" ||
+                        action == "run_steps" ||
+                        (listWindowsCount >= 2 && name == "list_windows") ||
+                        action !in readerActions
+                    ) {
                         return@withLock refused()
                     }
-                    if (name == "list_windows") discovered = true
+                    if (name == "list_windows") listWindowsCount++
                     if (name == "list_apps" && action != "list_apps" && request.optString("app").isBlank()) return@withLock refused()
                     matchedStep = request
                 }
@@ -369,12 +378,28 @@ private class PhoneComputerProtocol(
                 }
                 else -> {
                     if (name == "bring_to_front") {
-                        if (stepCursor > 0 || action != "focus_app" || request.opt("bring_to_front") != true) {
+                        if (
+                            stepCursor == 0 &&
+                            action == "focus_app" &&
+                            (request.opt("raise_window") == true || request.opt("bring_to_front") == true)
+                        ) {
+                            matchedStep = request
+                            stepCursor = expectedSteps.size + 1
+                            broughtToFront = true
+                        } else if (
+                            !batchStopped &&
+                            stepCursor == 0 &&
+                            action in controlActions &&
+                            request.opt("bring_to_front") == true &&
+                            request.opt("delivery_mode") == "foreground" &&
+                            !broughtToFront
+                        ) {
+                            matchedStep = request
+                            broughtToFront = true
+                        } else {
                             if (action == "run_steps" || lastPreReadStep >= 0) batchStopped = true
                             return@withLock refused()
                         }
-                        matchedStep = request
-                        stepCursor = expectedSteps.size + 1
                     } else {
                         if (batchStopped || stepCursor >= expectedSteps.size) return@withLock refused()
                         val expected = expectedSteps[stepCursor]
@@ -395,7 +420,8 @@ private class PhoneComputerProtocol(
                 return@withLock ok(failure.toString())
             }
             val mutating = name !in setOf("list_apps", "list_windows", "get_window_state", "get_desktop_state")
-            val sealsSubsequentWrites = isPreReadCall || (action == "run_steps" && mutating)
+            val sealsSubsequentWrites =
+                isPreReadCall || (name == "bring_to_front" && action in controlActions) || (action == "run_steps" && mutating)
             val isFollowUp = action == "run_steps" && mutating && stepCursor > 1
             val mode =
                 when {

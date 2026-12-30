@@ -465,7 +465,9 @@ internal class ScreenGuideSession(
         val list = JSONArray()
         val available = allowedApps()
         val app = call.request.optString("app")
-        val focus = call.request.opt("action") == "focus_app" && call.request.opt("bring_to_front") == true
+        val focus =
+            call.request.opt("action") == "focus_app" &&
+                (call.request.opt("raise_window") == true || call.request.opt("bring_to_front") == true)
         val launch = available.singleOrNull { it.label.equals(app, true) && grant.canControl(it.pkg) }
         if (page != null) {
             list.put(
