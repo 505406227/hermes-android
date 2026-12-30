@@ -1,6 +1,13 @@
 package app.hermes.android
 
 import android.content.SharedPreferences
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -16,6 +23,14 @@ class WorkspacePersistenceAndRollbackTest {
         var editCount = 0
         var commitCount = 0
         var applyCount = 0
+        val mutatedKeys = mutableListOf<String>()
+
+        fun resetCounters() {
+            editCount = 0
+            commitCount = 0
+            applyCount = 0
+            mutatedKeys.clear()
+        }
 
         fun seedString(
             key: String,
@@ -157,9 +172,18 @@ class WorkspacePersistenceAndRollbackTest {
                     }
 
                 private fun flushToMemory() {
-                    if (cleared) data.clear()
-                    removed.forEach(data::remove)
-                    data.putAll(pending)
+                    if (cleared) {
+                        data.clear()
+                        mutatedKeys += "<clear>"
+                    }
+                    removed.forEach { key ->
+                        data.remove(key)
+                        mutatedKeys += key
+                    }
+                    pending.forEach { (key, value) ->
+                        data[key] = value
+                        mutatedKeys += key
+                    }
                 }
 
                 override fun commit(): Boolean {
@@ -675,5 +699,272 @@ class WorkspacePersistenceAndRollbackTest {
         assertFalse(cleanSession.queue.paused)
         assertEquals("独立草稿", cleanDraftStore.read(cleanSlot))
         assertEquals(listOf(doc), cleanDraftStore.readAttachments(cleanSlot))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun switchBetweenSessionsWithPendingDraftAndRestartPreservesAllDraftsWithoutDraftTableMutationOrAutoResend() {
+        val dispatcher = UnconfinedTestDispatcher()
+        Dispatchers.setMain(dispatcher)
+        val scope = TestScope(dispatcher)
+        val prefsA = FaultInjectingSharedPrefs()
+        val prefsB = FaultInjectingSharedPrefs()
+        val draftStoreA = ComposerDraftStore(prefsA)
+        val draftStoreB = ComposerDraftStore(prefsB)
+        val stateA =
+            ChatState(draftStoreA).apply {
+                logged = true
+                authGeneration = 1
+            }
+        val stateB =
+            ChatState(draftStoreB).apply {
+                logged = true
+                authGeneration = 2
+            }
+        var autoSendCalls = 0
+        try {
+            val sessionA = stateA.trackSession("sess-a", "alpha")
+            val sessionB = stateA.trackSession("sess-b", "beta")
+            val pendingFile = sampleAttachment(id = "att-pending", name = "pending.txt", size = 19L)
+            val draftFileA = sampleAttachment(id = "att-draft-a", name = "draft-a.png", mime = "image/png", size = 55L)
+            val draftFileB = sampleAttachment(id = "att-draft-b", name = "draft-b.pdf", mime = "application/pdf", size = 88L)
+            val pendingUuid = "11111111-2222-3333-4444-555555555555"
+
+            val persistenceA =
+                coordinatorFor(
+                    prefs = prefsA,
+                    accountKey = "acct-a",
+                    current = sessionA,
+                    order = { stateA.order },
+                    sessions = { stateA.sessions },
+                )
+            val persistenceB =
+                coordinatorFor(
+                    prefs = prefsB,
+                    accountKey = "acct-b",
+                    current = stateB.composer,
+                    order = { stateB.order },
+                    sessions = { stateB.sessions },
+                )
+            assertTrue(
+                persistenceA.persistDraft(
+                    slot = pendingUuid,
+                    text = "待确认指令",
+                    key = pendingUuid,
+                    native = true,
+                    attachments = listOf(pendingFile),
+                    profile = "alpha",
+                    separateDraft = true,
+                ),
+            )
+            assertTrue(sessionA.saveComposer(ComposerQueue(), "新草稿A", listOf(draftFileA)))
+            assertTrue(sessionB.saveComposer(ComposerQueue(), "草稿B", listOf(draftFileB)))
+            stateA.currentKey = sessionA.key
+
+            val router =
+                DirectorySessionRouter(
+                    state = stateA,
+                    archivedEntries = { emptyList() },
+                    forkLinks = { emptyList() },
+                    routinesSnapshots = { emptyMap() },
+                    isProfileActive = { false },
+                    canListSessions = { true },
+                    isSessionDenied = { false },
+                    isPhysicalDenied = { _, _ -> false },
+                )
+            val navA =
+                SessionNavigationCoordinator(
+                    state = stateA,
+                    scope = scope,
+                    directoryRouter = router,
+                    access =
+                        object : SessionNavigationAccess {
+                            override fun nextRoute(): String? = "alpha"
+
+                            override fun canStartChat(profile: String?): Boolean = true
+
+                            override fun canDisplayProfile(profile: String?): Boolean = true
+
+                            override fun canListSessions(profile: String?): Boolean = true
+
+                            override fun isSessionDenied(session: SessionState): Boolean = false
+
+                            override fun isPhysicalDenied(
+                                profile: String?,
+                                sessionId: String?,
+                            ): Boolean = false
+
+                            override fun crossesForkBoundary(session: SessionState): Boolean = false
+                        },
+                    persistence =
+                        object : SessionNavigationPersistence {
+                            override fun persist(): Boolean = persistenceA.persist(sync = true)
+
+                            override fun quarantineForkSession(session: SessionState) {
+                                persistenceA.quarantineForkSession(session)
+                            }
+                        },
+                    groups =
+                        object : SessionNavigationGroups {
+                            override fun bind(
+                                draftKey: String,
+                                room: HostedGroupRoom,
+                            ) = Unit
+
+                            override fun roomForDraft(draftKey: String): HostedGroupRoom? = null
+                        },
+                    reading =
+                        object : SessionNavigationReading {
+                            override fun hydrate(
+                                session: SessionState,
+                                touch: Boolean,
+                            ) = Unit
+
+                            override fun touch(session: SessionState) = Unit
+
+                            override fun saveNow(session: SessionState) = Unit
+
+                            override fun enteringRead(entry: ConversationReads.Entry) = Unit
+                        },
+                    sync =
+                        object : SessionNavigationSync {
+                            override fun requestHistory(session: SessionState) {
+                                autoSendCalls++
+                            }
+
+                            override fun watchSubagents(session: SessionState) = Unit
+
+                            override fun observeDirectorySession(session: SessionState) {
+                                autoSendCalls++
+                            }
+
+                            override suspend fun reconcileObservedCheckpoint(
+                                session: SessionState,
+                                profile: String,
+                                authGen: Int,
+                                current: () -> Boolean,
+                            ): ObservationReconcileOutcome = ObservationReconcileOutcome.Unconfirmed
+                        },
+                    destination =
+                        object : SessionNavigationDestination {
+                            override fun selectBotProfile(profile: String) = Unit
+
+                            override fun setNextProfile(profile: String?) = Unit
+
+                            override fun setRequestedLocation(location: TimelineLocation?) = Unit
+
+                            override fun setBotReturn(returnTo: HermesWorkspace.Settings?) = Unit
+
+                            override fun revealDestinationChat() = Unit
+                        },
+                )
+
+            val rawDraftTableBefore = prefsA.getString(KEY_DRAFT, null)
+            prefsA.resetCounters()
+
+            assertTrue(navA.switchTo(sessionB.key))
+            assertEquals(sessionB.key, stateA.currentKey)
+            assertFalse(KEY_DRAFT in prefsA.mutatedKeys)
+            assertEquals(rawDraftTableBefore, prefsA.getString(KEY_DRAFT, null))
+            assertEquals(0, autoSendCalls)
+
+            // Simulate process restart against the same persisted stores for account A and isolated account B.
+            val restartedDraftStoreA = ComposerDraftStore(prefsA)
+            val restartedStateA = ChatState(restartedDraftStoreA)
+            val restartedPersistenceA =
+                coordinatorFor(
+                    prefs = prefsA,
+                    accountKey = "acct-a",
+                    current = restartedStateA.composer,
+                    order = { restartedStateA.order },
+                    sessions = { restartedStateA.sessions },
+                )
+            try {
+                val pending = restartedPersistenceA.loadDrafts().single()
+                assertEquals(pendingUuid, pending.slot)
+                assertEquals(pendingUuid, pending.createKey)
+                assertEquals("待确认指令", pending.text)
+                assertTrue(pending.native)
+                assertTrue(pending.separateDraft)
+                assertEquals("alpha", pending.botProfile)
+                assertEquals(listOf(pendingFile), pending.attachments)
+
+                val slotA = localSessionSlot("alpha", "sess-a", false)
+                val slotB = localSessionSlot("beta", "sess-b", false)
+                assertEquals("新草稿A", restartedDraftStoreA.read(slotA))
+                assertEquals(listOf(draftFileA), restartedDraftStoreA.readAttachments(slotA))
+                assertEquals("草稿B", restartedDraftStoreA.read(slotB))
+                assertEquals(listOf(draftFileB), restartedDraftStoreA.readAttachments(slotB))
+                assertTrue(persistenceB.loadDrafts().isEmpty())
+                assertEquals(0, autoSendCalls)
+            } finally {
+                restartedStateA.appScope.cancel()
+            }
+        } finally {
+            stateA.appScope.cancel()
+            stateB.appScope.cancel()
+            scope.cancel()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun clearDraftMissingSlotIsNoOpWithZeroEditsAndPreservesRawBytes() {
+        val host = SessionState("host").apply { botProfile = "alpha" }
+
+        // Empty prefs
+        val emptyPrefs = FaultInjectingSharedPrefs()
+        val emptyCoordinator = coordinatorFor(prefs = emptyPrefs, current = host)
+        emptyCoordinator.clearDraft("missing-slot")
+        assertEquals(0, emptyPrefs.editCount)
+        assertEquals(0, emptyPrefs.commitCount)
+        assertEquals(0, emptyPrefs.applyCount)
+        assertFalse(emptyPrefs.contains(KEY_DRAFT))
+
+        // Missing slot in populated v2 table
+        val populatedPrefs = FaultInjectingSharedPrefs()
+        val populatedCoordinator = coordinatorFor(prefs = populatedPrefs, current = host)
+        assertTrue(populatedCoordinator.persistDraft(slot = "slot-a", text = "保留草稿", key = "k-a", profile = "alpha"))
+        val populatedRaw = requireNotNull(populatedPrefs.getString(KEY_DRAFT, null))
+        populatedPrefs.resetCounters()
+        populatedCoordinator.clearDraft("missing-slot")
+        assertEquals(0, populatedPrefs.editCount)
+        assertEquals(0, populatedPrefs.commitCount)
+        assertEquals(0, populatedPrefs.applyCount)
+        assertEquals(populatedRaw, populatedPrefs.getString(KEY_DRAFT, null))
+
+        // Legacy single-object mo_draft_v1
+        val legacyPrefs = FaultInjectingSharedPrefs()
+        val legacyRaw = """{"text":"legacy draft","ck":"legacy-uuid","updatedAt":12345}"""
+        legacyPrefs.seedString(KEY_DRAFT, legacyRaw)
+        val legacyCoordinator = coordinatorFor(prefs = legacyPrefs, current = host)
+        legacyCoordinator.clearDraft("missing-slot")
+        legacyCoordinator.clearDraft("legacy-uuid")
+        assertEquals(0, legacyPrefs.editCount)
+        assertEquals(0, legacyPrefs.commitCount)
+        assertEquals(0, legacyPrefs.applyCount)
+        assertEquals(legacyRaw, legacyPrefs.getString(KEY_DRAFT, null))
+
+        // Corrupt JSON mo_draft_v1
+        val corruptPrefs = FaultInjectingSharedPrefs()
+        val corruptRaw = """{"v":2,"slots":{corrupt"""
+        corruptPrefs.seedString(KEY_DRAFT, corruptRaw)
+        val corruptCoordinator = coordinatorFor(prefs = corruptPrefs, current = host)
+        corruptCoordinator.clearDraft("missing-slot")
+        assertEquals(0, corruptPrefs.editCount)
+        assertEquals(0, corruptPrefs.commitCount)
+        assertEquals(0, corruptPrefs.applyCount)
+        assertEquals(corruptRaw, corruptPrefs.getString(KEY_DRAFT, null))
+
+        // Malformed v2 slots field
+        val malformedPrefs = FaultInjectingSharedPrefs()
+        val malformedRaw = """{"v":2,"slots":"not-an-object"}"""
+        malformedPrefs.seedString(KEY_DRAFT, malformedRaw)
+        val malformedCoordinator = coordinatorFor(prefs = malformedPrefs, current = host)
+        malformedCoordinator.clearDraft("missing-slot")
+        assertEquals(0, malformedPrefs.editCount)
+        assertEquals(0, malformedPrefs.commitCount)
+        assertEquals(0, malformedPrefs.applyCount)
+        assertEquals(malformedRaw, malformedPrefs.getString(KEY_DRAFT, null))
     }
 }

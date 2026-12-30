@@ -67,18 +67,12 @@ class SessionNavigationCoordinatorTest {
     private inner class FakePersistence : SessionNavigationPersistence {
         var persistResult = true
         var persistCalls = 0
-        val clearedSlots = mutableListOf<String>()
         val quarantined = mutableListOf<SessionState>()
 
         override fun persist(): Boolean {
             persistCalls++
             events += "persist"
             return persistResult
-        }
-
-        override fun clearDraft(slot: String) {
-            clearedSlots += slot
-            events += "clearDraft:$slot"
         }
 
         override fun quarantineForkSession(session: SessionState) {
@@ -406,22 +400,38 @@ class SessionNavigationCoordinatorTest {
     }
 
     @Test
-    fun switchToPreservesDraftsClearsLeavingSlotBeforeSwapAndRefusesInvalidTargets() {
+    fun switchToPreservesDraftsAndPendingDraftTableWithoutClearingLeavingSlot() {
         val first = state.trackSession("s1", "alpha")
         val second = state.trackSession("s2", "alpha")
         assertTrue(first.saveComposer(ComposerQueue(), "draft one", emptyList()))
         assertTrue(second.saveComposer(ComposerQueue(), "draft two", emptyList()))
+        val pendingSlot = "00000000-0000-4000-8000-000000000001"
+        val pendingRaw =
+            encodeDraftTable(
+                listOf(
+                    PendingDraft(
+                        text = "unacked prompt",
+                        createKey = pendingSlot,
+                        updatedAt = 1_000L,
+                        slot = pendingSlot,
+                        native = true,
+                        botProfile = "alpha",
+                    ),
+                ),
+            ).toString()
+        prefs.edit().putString(KEY_DRAFT, pendingRaw).commit()
         state.currentKey = first.key
 
         assertFalse(coordinator.switchTo("   "))
         assertFalse(coordinator.switchTo("missing"))
         assertEquals(first.key, state.currentKey)
-        assertTrue(persistence.clearedSlots.isEmpty())
+        assertEquals(pendingRaw, prefs.getString(KEY_DRAFT, null))
         assertEquals(0, persistence.persistCalls)
 
         assertTrue(coordinator.switchTo(first.key))
         assertEquals(0, persistence.persistCalls)
         assertTrue(reading.saved.isEmpty())
+        assertEquals(pendingRaw, prefs.getString(KEY_DRAFT, null))
 
         now = 42_000L
         events.clear()
@@ -431,10 +441,10 @@ class SessionNavigationCoordinatorTest {
         assertEquals(42_000L, second.updatedAt)
         assertEquals("draft one", first.input)
         assertEquals("draft two", second.input)
+        assertEquals(pendingRaw, prefs.getString(KEY_DRAFT, null))
         assertEquals(
             listOf(
                 "save:${first.key}",
-                "clearDraft:s:${first.key}",
                 "touch:${second.key}",
                 "watch:${second.key}",
                 "persist",
@@ -443,11 +453,11 @@ class SessionNavigationCoordinatorTest {
         )
 
         state.currentKey = state.composer.key
-        val composerKey = state.composer.key
         events.clear()
         assertTrue(coordinator.switchTo(first.key))
         assertTrue(events.none { it.startsWith("save:") })
-        assertTrue("clearDraft:s:$composerKey" in events)
+        assertTrue(events.none { it.startsWith("clearDraft:") })
+        assertEquals(pendingRaw, prefs.getString(KEY_DRAFT, null))
     }
 
     @Test

@@ -96,8 +96,7 @@ internal class WorkspacePersistenceCoordinator(
      * 草稿落盘（P2-8/P1-8）：createSession 还没有 sid 时 persist() 写不进任何会话条目，
      * 所以这条窗口单独用一个槽位，且用 commit() 同步落盘 —— 紧接着就是网络请求，
      * apply() 的异步窗口正好覆盖“请求发出后立刻被杀”的情形。
-     * [slot] 唯一定位本次发送（用幂等键）或本会话的第二次输入（"s:<key>"），
-     * clear 只清自己的槽位。
+     * [slot] 唯一定位本次发送（用幂等键），clear 只清自己的槽位。
      */
     fun persistDraft(
         slot: String,
@@ -142,9 +141,12 @@ internal class WorkspacePersistenceCoordinator(
         }
     }
 
-    fun clearDraft(slot: String) =
-        prefs.withPreferenceWriter {
-            val next = draftTableRemove(loadDrafts(), slot)
+    fun clearDraft(slot: String): Unit =
+        prefs.withPreferenceWriter<Unit> {
+            if (!prefs.contains(KEY_DRAFT)) return@withPreferenceWriter
+            val drafts = loadDrafts()
+            if (drafts.none { it.slot == slot }) return@withPreferenceWriter
+            val next = draftTableRemove(drafts, slot)
             if (next.isEmpty()) {
                 clearDraftBlocking(prefs)
             } else {
@@ -153,8 +155,8 @@ internal class WorkspacePersistenceCoordinator(
         }
 
     /**
-     * 只清“该槽位存的确实是这条文本”的槽位（P2）：建会话窗口里 B 的文本写进 s:<key> 后，
-     * A 被采纳/发送成功不能把 B 的唯一持久副本删掉。
+     * 只清“该槽位存的确实是这条文本”的槽位（P2）：防止同槽位已被新文本覆盖后，
+     * 旧发送完成把新编辑的唯一持久副本删掉。
      */
     fun clearDraftIfText(
         slot: String,
