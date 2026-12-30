@@ -1096,7 +1096,10 @@ internal fun MobileSharingControls(
                         val result = session.switchBackgroundToCurrentBot(switchTarget)
                         bgRevision++
                         pairRevision++
-                        status = formatBackgroundSwitchResultStatus(result, switchTarget?.botProfile)
+                        val prevProfile =
+                            result.previousHolderProfile
+                                ?: if (result.stoppedPrevious) switchTarget?.botProfile else null
+                        status = formatBackgroundSwitchResultStatus(result, prevProfile)
                         return@launch
                     }
                     if (action == SharingOperation.ResetCorrupted) {

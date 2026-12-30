@@ -104,13 +104,13 @@ internal fun invalidateConnectorBgStartIfRejected(
 ) {
     if (intentStartSequence <= 0L) return
     val target =
-        bindingSubject
-            ?: resolveConnectorBgStartIntentSubject(
-                intentOrigin = intentOrigin,
-                intentAccountIdentity = intentAccountIdentity,
-                intentDeviceId = intentDeviceId,
-                intentBotProfile = intentBotProfile,
-            )
+        resolveConnectorBgStartIntentSubject(
+            intentOrigin = intentOrigin,
+            intentAccountIdentity = intentAccountIdentity,
+            intentDeviceId = intentDeviceId,
+            intentBotProfile = intentBotProfile,
+        )
+            ?: bindingSubject
             ?: return
     MobileConnectorBackgroundRegistry.invalidateStartIntentsIfLatest(target, intentStartSequence)
 }
@@ -1996,10 +1996,11 @@ internal object MobileConnectorBackgroundRegistry {
             if (subject == null || current?.subject?.matches(subject) == true) {
                 current?.let { it.store.bumpSessionEpoch(it.subject) }
                 bindingRef.set(null)
-                runtimeRef.getAndSet(null)?.close()
+                val oldRuntime = runtimeRef.getAndSet(null)
                 if (current != null) {
                     onBindingCleared()
                 }
+                oldRuntime?.close()
             }
             invalidateStartIntents(subject)
             val cleared = clearForegroundHandoff(subject)

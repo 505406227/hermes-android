@@ -1,6 +1,10 @@
 package app.hermes.android
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -1346,6 +1350,71 @@ class MultiBotBackgroundRegistryTest {
                 assertTrue(fenceMsg.contains("fence write failed"))
                 assertFalse(fenceMsg.contains("未停止"))
                 assertFalse(fenceMsg.contains("未受影响"))
+
+                // 3. oldRuntime.close() throws during fenceRemainingBatch after bindingRef & runtimeRef are cleared.
+                failFenceWrite.set(false)
+                val gate = CompletableDeferred<Unit>()
+                val inFlightTransport =
+                    object : ConnectorBackgroundTransport {
+                        override suspend fun syncRegistration(registration: ConnectorWireRegistration) = Unit
+
+                        override suspend fun claimPending(): List<MobileClaimedRequest> =
+                            listOf(claimedRequestFor(botA, "req-close-1", "reminders.list"))
+
+                        override suspend fun executeAndSubmit(
+                            request: MobileClaimedRequest,
+                            screenUnlocked: Boolean,
+                        ): ConnectorBackgroundExecResult {
+                            gate.await()
+                            return ConnectorBackgroundExecResult.Completed
+                        }
+                    }
+                val inFlightBindingA =
+                    newBinding(
+                        subject = botA,
+                        store = store,
+                        coordinator = coordinator,
+                        lock = lock,
+                        transport = inFlightTransport,
+                    )
+                val runtimeA3 = ConnectorBackgroundRuntime(inFlightBindingA, backgroundScope, clockWallMs = { baseWallMs })
+                var pollJob: Job? = null
+                var closeCallbackSeen = false
+                try {
+                    assertTrue(MobileConnectorBackgroundRegistry.attachBindingIfSlotAvailable(inFlightBindingA, metadataStore = metaStore))
+                    assertTrue(runtimeA3.start())
+                    MobileConnectorBackgroundRegistry.attachRuntime(runtimeA3)
+                    pollJob = launch { runtimeA3.pollOnce() }
+                    runCurrent()
+                    assertEquals(1, runtimeA3.inFlightCount)
+                    failFenceWrite.set(true)
+                    val closeThrowRes =
+                        switchBackgroundReceiverSlot(
+                            targetBinding = bindingB,
+                            expectedPreviousHolder = botA,
+                            screenUnlocked = true,
+                            metadataStore = metaStore,
+                            onPreviousStopped = { closeCallbackSeen = true },
+                            startTarget = { true },
+                            nowWallMs = baseWallMs,
+                        )
+                    assertEquals(BackgroundSlotOutcome.START_REFUSED, closeThrowRes.outcome)
+                    assertTrue(closeThrowRes.stoppedPrevious)
+                    assertTrue(closeCallbackSeen)
+                    assertFalse(closeThrowRes.attached)
+                    assertFalse(closeThrowRes.startRequested)
+                    assertFalse(closeThrowRes.saveFailed)
+                    assertEquals("bot-a", closeThrowRes.previousHolderProfile)
+                    assertEquals("fence write failed", closeThrowRes.failureReason)
+                    assertFalse(runtimeA3.isRunning)
+                    assertNull(MobileConnectorBackgroundRegistry.currentBinding())
+                    assertNull(MobileConnectorBackgroundRegistry.activeRuntimeSubject.value)
+                } finally {
+                    failFenceWrite.set(false)
+                    gate.complete(Unit)
+                    pollJob?.cancel()
+                    runtimeA3.close()
+                }
             } finally {
                 failFenceWrite.set(false)
                 runtimeA.close()
@@ -1381,8 +1450,17 @@ class MultiBotBackgroundRegistryTest {
             )
             assertNull(MobileConnectorBackgroundRegistry.pendingStartSubject.value)
 
-            // H1: !startAllowed with binding ignores stale seq and clears matching seq.
+            // H1/L2: mismatched intent identity extras do not wipe bindingSubject's start intent.
             val seq2 = MobileConnectorBackgroundRegistry.beginStartIntent(botA)
+            invalidateConnectorBgStartIfRejected(
+                intentOrigin = botB.normalizedOrigin,
+                intentAccountIdentity = botB.accountIdentity,
+                intentDeviceId = botB.deviceId,
+                intentBotProfile = botB.botProfile,
+                intentStartSequence = seq2,
+                bindingSubject = botA,
+            )
+            assertEquals(botA, MobileConnectorBackgroundRegistry.pendingStartSubject.value)
             invalidateConnectorBgStartIfRejected(
                 intentOrigin = botA.normalizedOrigin,
                 intentAccountIdentity = botA.accountIdentity,
