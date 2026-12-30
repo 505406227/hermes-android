@@ -218,7 +218,9 @@ class PromptNoticeQueueTest {
         markers.read(readSession.messageRequests().map { it.key })
         resolvedSession.live = null
         expiredSession.live = null
-        permSession.accessRevision += 1
+        val permLive = permSession.live
+        permSession.holdForAccessLoss()
+        permSession.live = permLive
         routes.retain(emptyList())
         routes.retain(listOf("lab"))
         val afterEvents =
