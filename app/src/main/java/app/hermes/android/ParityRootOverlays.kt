@@ -681,7 +681,6 @@ internal fun ParityChatInlineBanners(
     onRequestStop: (CommandCenterItem) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (minimal) return
     val context = LocalContext.current
     val registrationRevision by MobileRegistration.revision.collectAsState()
     val subject =

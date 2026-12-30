@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.annotation.SuppressLint
+import android.app.LocaleManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -9,6 +10,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Resources
+import android.os.LocaleList
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -16,18 +19,56 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.app.NotificationCompat
+import java.util.Locale
 import java.util.UUID
 
 private const val GUIDE_NOTICE_CHANNEL = "screen_guide_controls"
 private const val GUIDE_NOTICE_ID = 710282
 
+internal fun resolveTakeoverLocale(context: Context): HermesLocale {
+    val manager = context.getSystemService(LocaleManager::class.java)
+    val appLocales = manager?.applicationLocales?.toNonEmptyLocales().orEmpty()
+    val managerSystem = manager?.systemLocales?.toNonEmptyLocales().orEmpty()
+    val systemLocales =
+        if (managerSystem.isNotEmpty()) {
+            managerSystem
+        } else {
+            val resourcesLocales =
+                Resources
+                    .getSystem()
+                    .configuration
+                    .locales
+                    .toNonEmptyLocales()
+            resourcesLocales.ifEmpty { listOf(Locale.getDefault()) }
+        }
+    val selected =
+        appLocales
+            .firstOrNull()
+            ?.toLanguageTag()
+            ?.let(::resolveHermesLocale)
+            ?: HermesLocale.SYSTEM
+    return resolveEffectiveLocale(selected, systemLocales)
+}
+
+private fun LocaleList.toNonEmptyLocales(): List<Locale> =
+    buildList {
+        for (i in 0 until size()) {
+            val locale = get(i) ?: continue
+            val tag = locale.toLanguageTag().trim()
+            if (tag.isNotEmpty() && tag != "und") add(locale)
+        }
+    }
+
 internal enum class GuideNoticeStatus(
-    val title: String,
+    val titleStringKey: AppStringKey,
 ) {
-    Ready("已允许操作手机"),
-    Watching("正在查看屏幕"),
-    Operating("正在帮你操作"),
-    Paused("手机操作已暂停"),
+    Ready(AppStringKey.GUIDE_NOTICE_READY),
+    Watching(AppStringKey.GUIDE_NOTICE_WATCHING),
+    Operating(AppStringKey.GUIDE_NOTICE_OPERATING),
+    Paused(AppStringKey.PHONE_CONTROL_PAUSED_TITLE),
+    ;
+
+    fun localizedTitle(locale: HermesLocale): String = AppStrings.resolve(locale, titleStringKey)
 }
 
 internal enum class GuideNoticeCommand { Pause, Resume, Stop }
@@ -94,6 +135,7 @@ internal class GuideNotice(
     private val pause: () -> Unit,
     private val resume: () -> Unit,
     private val stop: () -> Unit,
+    private val resolveLocale: () -> HermesLocale = { resolveTakeoverLocale(context) },
 ) {
     private val app = context.applicationContext
     private val manager = app.getSystemService(NotificationManager::class.java)
@@ -102,6 +144,7 @@ internal class GuideNotice(
     private var primaryButton: PendingIntent? = null
     private var stopButton: PendingIntent? = null
     private var registered = false
+    private var lastChannelName: String? = null
     private val receiver =
         object : BroadcastReceiver() {
             override fun onReceive(
@@ -138,9 +181,11 @@ internal class GuideNotice(
         clearPrimary()
         try {
             if (!notificationAvailable(app, GUIDE_NOTICE_CHANNEL)) return hide()
-            if (!registered) {
+            val locale = resolveLocale()
+            val channelName = AppStrings.resolve(locale, AppStringKey.GUIDE_NOTICE_CHANNEL_NAME)
+            if (!registered || lastChannelName != channelName) {
                 notifications.createNotificationChannel(
-                    NotificationChannel(GUIDE_NOTICE_CHANNEL, "手机操作", NotificationManager.IMPORTANCE_LOW).apply {
+                    NotificationChannel(GUIDE_NOTICE_CHANNEL, channelName, NotificationManager.IMPORTANCE_LOW).apply {
                         lockscreenVisibility = Notification.VISIBILITY_SECRET
                         setShowBadge(false)
                         enableLights(false)
@@ -148,6 +193,9 @@ internal class GuideNotice(
                         setSound(null, null)
                     },
                 )
+                lastChannelName = channelName
+            }
+            if (!registered) {
                 app.registerReceiver(receiver, IntentFilter(action), Context.RECEIVER_NOT_EXPORTED)
                 registered = true
             }
@@ -155,14 +203,16 @@ internal class GuideNotice(
             val primary = control(ticket.id, ticket.primary).also { primaryButton = it }
             // Opening the shade can replace Watching with Ready while a finger is already on End.
             val end = stopButton ?: control(tickets.stopId, GuideNoticeCommand.Stop).also { stopButton = it }
+            val pauseReasonText =
+                ticket.pauseReason?.takeIf { ticket.status == GuideNoticeStatus.Paused }?.localizedLabel(locale)
             val notification =
                 NotificationCompat
                     .Builder(app, GUIDE_NOTICE_CHANNEL)
                     .setSmallIcon(R.drawable.ic_phone_assist_page)
-                    .setContentTitle(ticket.status.title)
+                    .setContentTitle(ticket.status.localizedTitle(locale))
                     .apply {
-                        if (ticket.status == GuideNoticeStatus.Paused && ticket.pauseReason != null) {
-                            setContentText(ticket.pauseReason.label)
+                        if (pauseReasonText != null) {
+                            setContentText(pauseReasonText)
                         }
                     }.setSilent(true)
                     .setOnlyAlertOnce(true)
@@ -174,9 +224,12 @@ internal class GuideNotice(
                     .setAllowSystemGeneratedContextualActions(false)
                     .addAction(
                         if (continuing) R.drawable.ic_play else R.drawable.workspace_guide_pause,
-                        if (continuing) "继续操作" else "暂停",
+                        AppStrings.resolve(
+                            locale,
+                            if (continuing) AppStringKey.PHONE_CONTROL_RESUME else AppStringKey.PHONE_CONTROL_PAUSE,
+                        ),
                         primary,
-                    ).addAction(R.drawable.ic_stop, "结束", end)
+                    ).addAction(R.drawable.ic_stop, AppStrings.resolve(locale, AppStringKey.GUIDE_NOTICE_END), end)
                     .build()
             notifications.notify(GUIDE_NOTICE_CHANNEL, GUIDE_NOTICE_ID, notification)
         } catch (_: RuntimeException) {
@@ -214,6 +267,7 @@ internal class GuideNotice(
         hide()
         runCatching { stopButton?.cancel() }
         stopButton = null
+        lastChannelName = null
         if (registered) {
             registered = false
             runCatching { app.unregisterReceiver(receiver) }
@@ -234,6 +288,11 @@ internal fun GuideNoticeOption() {
     val request = rememberNotificationRequest(GUIDE_NOTICE_CHANNEL) { revision++ }
     val available = remember(context, resumed, revision) { notificationAvailable(context, GUIDE_NOTICE_CHANNEL) }
     if (!available) {
-        ProfileSettingsRow("在通知栏暂停或结束", "开启", iconRes = R.drawable.ic_phone_assist_page, onClick = request)
+        ProfileSettingsRow(
+            hermesString(AppStringKey.GUIDE_NOTICE_OPTION_TITLE),
+            hermesString(AppStringKey.GUIDE_NOTICE_OPTION_ENABLE),
+            iconRes = R.drawable.ic_phone_assist_page,
+            onClick = request,
+        )
     }
 }

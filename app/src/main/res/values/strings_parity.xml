@@ -743,4 +743,17 @@
     <string name="parity_phone_control_pause_reason_user_touch">检测到你的触碰</string>
     <string name="parity_phone_control_pause_reason_user_interaction">检测到你的操作</string>
     <string name="parity_phone_control_pause_reason_gesture_cancelled">手势已被打断</string>
+    <string name="parity_phone_control_pause">暂停</string>
+    <string name="parity_guide_notice_channel_name">手机操作</string>
+    <string name="parity_guide_notice_ready">已允许操作手机</string>
+    <string name="parity_guide_notice_watching">正在查看屏幕</string>
+    <string name="parity_guide_notice_operating">正在帮你操作</string>
+    <string name="parity_guide_notice_end">结束</string>
+    <string name="parity_guide_notice_option_title">在通知栏暂停或结束</string>
+    <string name="parity_guide_notice_option_enable">开启</string>
+    <string name="parity_phone_assist_move_handle">长按移动协助按钮</string>
+    <string name="parity_phone_assist_fill_here">填入此处</string>
+    <string name="parity_phone_assist_read_page">读取本页</string>
+    <string name="parity_phone_assist_collect">连读</string>
+    <string name="parity_phone_assist_collect_done">完成 · %1$d</string>
 </resources>

@@ -10175,8 +10175,7 @@ internal fun Root(
                                                     }
                                                 val liveBannerEntries by parity.mobileCoordinator.ledgerFlow.collectAsState()
                                                 val liveExecutionBannerActive =
-                                                    !minimal &&
-                                                        liveBannerSubject != null &&
+                                                    liveBannerSubject != null &&
                                                         liveBannerEntries.any {
                                                             it.subject.matches(
                                                                 liveBannerSubject,

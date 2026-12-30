@@ -743,4 +743,17 @@
     <string name="parity_phone_control_pause_reason_user_touch">Touch detected</string>
     <string name="parity_phone_control_pause_reason_user_interaction">Interaction detected</string>
     <string name="parity_phone_control_pause_reason_gesture_cancelled">Gesture interrupted</string>
+    <string name="parity_phone_control_pause">Pause</string>
+    <string name="parity_guide_notice_channel_name">Phone control</string>
+    <string name="parity_guide_notice_ready">Phone control allowed</string>
+    <string name="parity_guide_notice_watching">Viewing screen</string>
+    <string name="parity_guide_notice_operating">Performing actions for you</string>
+    <string name="parity_guide_notice_end">End</string>
+    <string name="parity_guide_notice_option_title">Pause or end from notifications</string>
+    <string name="parity_guide_notice_option_enable">Turn on</string>
+    <string name="parity_phone_assist_move_handle">Hold to move assist button</string>
+    <string name="parity_phone_assist_fill_here">Fill here</string>
+    <string name="parity_phone_assist_read_page">Read page</string>
+    <string name="parity_phone_assist_collect">Keep reading</string>
+    <string name="parity_phone_assist_collect_done">Done · %1$d</string>
 </resources>

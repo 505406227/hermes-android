@@ -13,9 +13,11 @@ import kotlin.math.roundToInt
 
 internal class PhoneAssistOverlay(
     private val context: Context,
+    private val resolveLocale: () -> HermesLocale = { resolveTakeoverLocale(context) },
 ) {
     private var progress: Button? = null
     private var window: AssistOverlayWindow? = null
+    private var activeLocale: HermesLocale? = null
 
     fun show(
         fill: Boolean,
@@ -67,26 +69,38 @@ internal class PhoneAssistOverlay(
                     }
                 }
             }
-        grip.contentDescription = "长按移动协助按钮"
+        val locale = resolveLocale()
+        activeLocale = locale
+        grip.contentDescription = AppStrings.resolve(locale, AppStringKey.PHONE_ASSIST_MOVE_HANDLE)
         column.addView(grip, LinearLayout.LayoutParams(dp(36), dp(48)))
         display.handle(grip)
-        button(if (fill) "填入此处" else "读取本页", onApply)
+        button(
+            AppStrings.resolve(
+                locale,
+                if (fill) AppStringKey.PHONE_ASSIST_FILL_HERE else AppStringKey.PHONE_ASSIST_READ_PAGE,
+            ),
+            onApply,
+        )
         if (onCollect != null) {
-            button("连读", onCollect)
+            button(AppStrings.resolve(locale, AppStringKey.PHONE_ASSIST_COLLECT), onCollect)
             progress = column.getChildAt(column.childCount - 1) as Button
         }
-        button("停止", onStop)
-        if (!display.attach()) return false
+        button(AppStrings.resolve(locale, AppStringKey.PHONE_CONTROL_STOP), onStop)
+        if (!display.attach()) {
+            activeLocale = null
+            return false
+        }
         window = display
         return true
     }
 
     fun collecting(count: Int) {
-        progress?.text = "完成 · $count"
+        progress?.text = AppStrings.resolve(activeLocale ?: resolveLocale(), AppStringKey.PHONE_ASSIST_COLLECT_DONE, count)
         window?.root?.getChildAt(1)?.visibility = View.GONE
     }
 
     fun remove() {
+        activeLocale = null
         val old = window ?: return
         window = null
         old.close()
