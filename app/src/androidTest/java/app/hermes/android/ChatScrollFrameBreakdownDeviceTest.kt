@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.app.Instrumentation
 import android.content.Context
 import android.os.Bundle
 import android.os.Debug
@@ -8,8 +9,6 @@ import android.os.HandlerThread
 import android.os.SystemClock
 import android.util.Log
 import android.view.FrameMetrics
-import android.view.InputDevice
-import android.view.MotionEvent
 import android.view.Window
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.ScrollState
@@ -20,7 +19,6 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -57,9 +55,8 @@ import kotlin.math.round
  * transcript) followed by `4 × swipeUp` (scrolling back down) at `180 ms` so paired comparisons stay
  * apples-to-apples, while scenario 4 disables `SelectionContainer` (`selectableTranscript = false`)
  * and scenario 5 executes sustained `8 × swipeDown` + `8 × swipeUp` at `500 ms` so `p95` separates
- * cleanly from `max`. Scenarios 6–8 repeat the 64-turn comparisons using real-pace external
- * `UiAutomation.injectInputEvent` drags (`4 × 500 ms`, `50` steps, no `waitForIdle()` mid-drag)
- * so Choreographer/Compose produce continuous frames matching user touch pacing.
+ * cleanly from `max`. Real-pace external drags run on a real `ActivityScenario` (no Compose test
+ * dispatcher) in `ChatScrollRealPaceDeviceTest`.
  *
  * Emits one structured JSON line per scenario via:
  * 1. `Log.i("HermesScrollBreakdown", json)`
@@ -126,45 +123,6 @@ class ChatScrollFrameBreakdownDeviceTest {
         )
     }
 
-    @Test
-    fun scenario6_baselineFull64_realPaceExternalDrag() {
-        runBreakdownScenario(
-            scenario = "baseline_full_64_real_pace",
-            turnCount = 64,
-            tablesEnabled = true,
-            selectableTranscript = true,
-            swipesPerDirection = SWIPES_PER_DIRECTION,
-            swipeDurationMs = REAL_PACE_SWIPE_DURATION_MS,
-            inputDriver = InputDriver.UIAUTOMATION_REAL_PACE_DRAG,
-        )
-    }
-
-    @Test
-    fun scenario7_noTables64_realPaceExternalDrag() {
-        runBreakdownScenario(
-            scenario = "no_tables_64_real_pace",
-            turnCount = 64,
-            tablesEnabled = false,
-            selectableTranscript = true,
-            swipesPerDirection = SWIPES_PER_DIRECTION,
-            swipeDurationMs = REAL_PACE_SWIPE_DURATION_MS,
-            inputDriver = InputDriver.UIAUTOMATION_REAL_PACE_DRAG,
-        )
-    }
-
-    @Test
-    fun scenario8_baselineFull64_noSelection_realPaceExternalDrag() {
-        runBreakdownScenario(
-            scenario = "baseline_full_64_no_selection_real_pace",
-            turnCount = 64,
-            tablesEnabled = true,
-            selectableTranscript = false,
-            swipesPerDirection = SWIPES_PER_DIRECTION,
-            swipeDurationMs = REAL_PACE_SWIPE_DURATION_MS,
-            inputDriver = InputDriver.UIAUTOMATION_REAL_PACE_DRAG,
-        )
-    }
-
     private fun runBreakdownScenario(
         scenario: String,
         turnCount: Int,
@@ -172,7 +130,6 @@ class ChatScrollFrameBreakdownDeviceTest {
         selectableTranscript: Boolean = true,
         swipesPerDirection: Int = SWIPES_PER_DIRECTION,
         swipeDurationMs: Long = SWIPE_DURATION_MS,
-        inputDriver: InputDriver = InputDriver.COMPOSE_TOUCH_INPUT,
     ) {
         val owner = "perf-scroll-breakdown-$scenario-" + UUID.randomUUID()
         val ownerUuid = UUID.nameUUIDFromBytes(owner.encodeToByteArray())
@@ -203,13 +160,13 @@ class ChatScrollFrameBreakdownDeviceTest {
             )
         val queue = ComposerQueueActions({}, { _, _ -> }, {}, { _, _ -> }, { _, _ -> }, {}, {}, { _, _ -> }, {})
         chat.noMore = true
-        chat.messages = buildRichHistory(count = turnCount, tablesEnabled = tablesEnabled)
+        chat.messages = buildScrollBenchmarkRichHistory(count = turnCount, tablesEnabled = tablesEnabled)
         chat.live = null
 
         val open = mutableStateOf(true)
         var scrollStateRef: ScrollState? = null
         val transcriptRecompositions = AtomicInteger(0)
-        val collector = FrameBreakdownCollector()
+        val collector = ScrollFrameBreakdownCollector()
         val metricsThread = HandlerThread("HermesFrameMetrics").apply { start() }
         val metricsHandler = Handler(metricsThread.looper)
         val listener =
@@ -309,107 +266,41 @@ class ChatScrollFrameBreakdownDeviceTest {
             }
             collector.reset()
             val recompositionsBefore = transcriptRecompositions.get()
-            val gcBefore = readGcRuntimeStats()
+            val gcBefore = readScrollGcRuntimeStats()
 
             // ChatScreen opens at the bottom (OpeningReply); swipeDown first to scroll up through
             // history, then swipeUp to scroll back down so both legs measure real content travel.
-            var windowLocation: IntArray? = null
-            var boundsInWindow: Rect? = null
-            var swipeCenterX = 0f
-            var swipeTopY = 0f
-            var swipeBottomY = 0f
-            if (inputDriver == InputDriver.UIAUTOMATION_REAL_PACE_DRAG) {
-                val nodeBounds = transcript.fetchSemanticsNode().boundsInWindow
-                boundsInWindow = nodeBounds
-                val loc = IntArray(2)
-                val activeWindow = requireNotNull(windowRef) { "Activity window unavailable for $scenario" }
-                runOnMain { activeWindow.decorView.getLocationOnScreen(loc) }
-                windowLocation = loc
-                val left = loc[0] + nodeBounds.left
-                val top = loc[1] + nodeBounds.top
-                val right = loc[0] + nodeBounds.right
-                val bottom = loc[1] + nodeBounds.bottom
-                val width = right - left
-                val height = bottom - top
-                check(width > 0f && height > 0f && width.isFinite() && height.isFinite()) {
-                    "Expected positive chat-transcript bounds for $scenario, " +
-                        "windowLoc=(${loc[0]}, ${loc[1]}) bounds=$nodeBounds"
-                }
-                swipeCenterX = (left + right) * 0.5f
-                swipeTopY = top + height * 0.18f
-                swipeBottomY = top + height * 0.82f
-            }
-
             val totalLegStartWallMs = SystemClock.elapsedRealtime()
             var swipeWallMs = 0L
-            val scrollAfterDownPx: Int
-            val scrollAfterUpPx: Int
-            when (inputDriver) {
-                InputDriver.COMPOSE_TOUCH_INPUT -> {
-                    repeat(swipesPerDirection) {
-                        val dragStartMs = SystemClock.elapsedRealtime()
-                        transcript.performTouchInput {
-                            swipeDown(
-                                startY = top + height * 0.15f,
-                                endY = top + height * 0.85f,
-                                durationMillis = swipeDurationMs,
-                            )
-                        }
-                        swipeWallMs += (SystemClock.elapsedRealtime() - dragStartMs).coerceAtLeast(0L)
-                        ui.waitForIdle()
-                        sampleScroll()
-                    }
-                    scrollAfterDownPx = sampleScroll()
-
-                    repeat(swipesPerDirection) {
-                        val dragStartMs = SystemClock.elapsedRealtime()
-                        transcript.performTouchInput {
-                            swipeUp(
-                                startY = top + height * 0.85f,
-                                endY = top + height * 0.15f,
-                                durationMillis = swipeDurationMs,
-                            )
-                        }
-                        swipeWallMs += (SystemClock.elapsedRealtime() - dragStartMs).coerceAtLeast(0L)
-                        ui.waitForIdle()
-                        sampleScroll()
-                    }
-                    scrollAfterUpPx = sampleScroll()
+            repeat(swipesPerDirection) {
+                val dragStartMs = SystemClock.elapsedRealtime()
+                transcript.performTouchInput {
+                    swipeDown(
+                        startY = top + height * 0.15f,
+                        endY = top + height * 0.85f,
+                        durationMillis = swipeDurationMs,
+                    )
                 }
-                InputDriver.UIAUTOMATION_REAL_PACE_DRAG -> {
-                    repeat(swipesPerDirection) {
-                        val dragStartMs = SystemClock.elapsedRealtime()
-                        injectRealPaceSwipe(
-                            startX = swipeCenterX,
-                            startY = swipeTopY,
-                            endX = swipeCenterX,
-                            endY = swipeBottomY,
-                            durationMs = swipeDurationMs,
-                            steps = REAL_PACE_SWIPE_STEPS,
-                        )
-                        swipeWallMs += (SystemClock.elapsedRealtime() - dragStartMs).coerceAtLeast(0L)
-                        SystemClock.sleep(REAL_PACE_POST_SWIPE_SETTLE_MS)
-                        sampleScroll()
-                    }
-                    scrollAfterDownPx = sampleScroll()
-
-                    repeat(swipesPerDirection) {
-                        val dragStartMs = SystemClock.elapsedRealtime()
-                        injectRealPaceSwipe(
-                            startX = swipeCenterX,
-                            startY = swipeBottomY,
-                            endX = swipeCenterX,
-                            endY = swipeTopY,
-                            durationMs = swipeDurationMs,
-                            steps = REAL_PACE_SWIPE_STEPS,
-                        )
-                        swipeWallMs += (SystemClock.elapsedRealtime() - dragStartMs).coerceAtLeast(0L)
-                        SystemClock.sleep(REAL_PACE_POST_SWIPE_SETTLE_MS)
-                        sampleScroll()
-                    }
-                    scrollAfterUpPx = sampleScroll()
-                }
+                swipeWallMs += (SystemClock.elapsedRealtime() - dragStartMs).coerceAtLeast(0L)
+                ui.waitForIdle()
+                sampleScroll()
             }
+            val scrollAfterDownPx = sampleScroll()
+
+            repeat(swipesPerDirection) {
+                val dragStartMs = SystemClock.elapsedRealtime()
+                transcript.performTouchInput {
+                    swipeUp(
+                        startY = top + height * 0.85f,
+                        endY = top + height * 0.15f,
+                        durationMillis = swipeDurationMs,
+                    )
+                }
+                swipeWallMs += (SystemClock.elapsedRealtime() - dragStartMs).coerceAtLeast(0L)
+                ui.waitForIdle()
+                sampleScroll()
+            }
+            val scrollAfterUpPx = sampleScroll()
             val totalLegWallMs = (SystemClock.elapsedRealtime() - totalLegStartWallMs).coerceAtLeast(0L)
 
             assertTrue(
@@ -428,30 +319,12 @@ class ChatScrollFrameBreakdownDeviceTest {
                     "upLeg=$scrollUpwardLegPx downLeg=$scrollDownwardLegPx)",
                 scrollDeltaPx > 0,
             )
-            if (inputDriver == InputDriver.UIAUTOMATION_REAL_PACE_DRAG) {
-                val locLabel = windowLocation?.let { "(${it[0]}, ${it[1]})" } ?: "null"
-                assertTrue(
-                    "Expected both scroll legs to move for $scenario " +
-                        "(start=$scrollStartPx afterDown=$scrollAfterDownPx afterUp=$scrollAfterUpPx " +
-                        "upLeg=$scrollUpwardLegPx downLeg=$scrollDownwardLegPx " +
-                        "maxValue=$maxObservedScrollRange " +
-                        "windowLoc=$locLabel bounds=$boundsInWindow)",
-                    scrollUpwardLegPx > 0 && scrollDownwardLegPx > 0,
-                )
-                val minExpectedSwipeWallMs = swipesPerDirection * 2L * swipeDurationMs * 3L / 4L
-                assertTrue(
-                    "Expected real-pace swipe wall time >= ${minExpectedSwipeWallMs}ms for $scenario, " +
-                        "got ${swipeWallMs}ms (totalLegWallMs=${totalLegWallMs}ms " +
-                        "swipesPerDirection=$swipesPerDirection durationMs=$swipeDurationMs)",
-                    swipeWallMs >= minExpectedSwipeWallMs,
-                )
-            }
 
             awaitCondition(timeoutMs = METRICS_DRAIN_TIMEOUT_MS, pollMs = 50L) {
                 collector.hasFrames()
             }
             SystemClock.sleep(METRICS_SETTLE_MS)
-            val gcAfter = readGcRuntimeStats()
+            val gcAfter = readScrollGcRuntimeStats()
             val transcriptRecompositionDelta =
                 (transcriptRecompositions.get() - recompositionsBefore).coerceAtLeast(0)
             val snapshot = collector.snapshot()
@@ -497,7 +370,7 @@ class ChatScrollFrameBreakdownDeviceTest {
             val payload =
                 JSONObject()
                     .put("scenario", scenario)
-                    .put("inputDriver", inputDriver.wireName)
+                    .put("inputDriver", COMPOSE_TOUCH_INPUT_DRIVER)
                     .put("turns", turnCount)
                     .put("tablesEnabled", tablesEnabled)
                     .put("selectableTranscript", selectableTranscript)
@@ -524,7 +397,7 @@ class ChatScrollFrameBreakdownDeviceTest {
                     .put("blockingGcCountDelta", blockingGcCountDelta)
                     .put("blockingGcTimeMsDelta", blockingGcTimeMsDelta)
                     .put("phases", phasesJson)
-            emitBreakdown(scenario, payload.toString())
+            emitScrollBreakdown(context, instrumentation, scenario, payload.toString())
         } catch (failure: Throwable) {
             testError = failure
             throw failure
@@ -532,195 +405,31 @@ class ChatScrollFrameBreakdownDeviceTest {
             val cleanupErrors = mutableListOf<Throwable>()
             val window = windowRef
             if (window != null) {
-                runCleanupStep(cleanupErrors, "remove OnFrameMetricsAvailableListener") {
+                runScrollCleanupStep(cleanupErrors, "remove OnFrameMetricsAvailableListener") {
                     runOnMain { window.removeOnFrameMetricsAvailableListener(listener) }
                 }
             }
-            runCleanupStep(cleanupErrors, "quit metricsThread") {
+            runScrollCleanupStep(cleanupErrors, "quit metricsThread") {
                 metricsThread.quitSafely()
                 metricsThread.join(2_000L)
             }
-            runCleanupStep(cleanupErrors, "unmount ChatScreen") {
+            runScrollCleanupStep(cleanupErrors, "unmount ChatScreen") {
                 ui.runOnIdle { open.value = false }
                 ui.waitForIdle()
             }
-            runCleanupStep(cleanupErrors, "dispose ChatState") {
+            runScrollCleanupStep(cleanupErrors, "dispose ChatState") {
                 state.dispose()
             }
-            runCleanupStep(cleanupErrors, "delete scroll breakdown SharedPreferences") {
+            runScrollCleanupStep(cleanupErrors, "delete scroll breakdown SharedPreferences") {
                 context.deleteSharedPreferences(owner)
-                for (feature in SCROLL_CLEANUP_FEATURES) {
+                for (feature in SCROLL_BREAKDOWN_CLEANUP_FEATURES) {
                     context.deleteSharedPreferences(accountPreferenceName(feature, ownerUuid))
                 }
             }
-            runCleanupStep(cleanupErrors, "delete scroll breakdown delivery-evidence dir") {
+            runScrollCleanupStep(cleanupErrors, "delete scroll breakdown delivery-evidence dir") {
                 File(context.filesDir, "delivery-evidence/${phoneTextDigest(owner)}").deleteRecursively()
             }
-            finalizeCleanup(testError, cleanupErrors)
-        }
-    }
-
-    private fun emitBreakdown(
-        scenario: String,
-        json: String,
-    ) {
-        Log.i(TAG, json)
-        File(context.cacheDir, "scroll_breakdown_$scenario.json").writeText(json + "\n")
-        // Code 2 is a non-terminal status frame ignored by scripts/remote_validation/device.py;
-        // never use Activity.RESULT_OK (-1) or 0, which device.py treats as test outcomes.
-        instrumentation.sendStatus(
-            STATUS_STREAM,
-            Bundle().apply { putString(TAG, json) },
-        )
-    }
-
-    private fun buildRichHistory(
-        count: Int,
-        tablesEnabled: Boolean,
-    ): List<ChatMsg> =
-        (1L..count.toLong()).map { id ->
-            val mine = id % 2L == 1L
-            if (mine) {
-                ChatMsg(
-                    role = "user",
-                    parts =
-                        listOf(
-                            Part.Text("Perf turn $id: review rendering throughput and scroll stability across rich blocks."),
-                        ),
-                    serverId = id,
-                )
-            } else {
-                val parts =
-                    when ((id / 2L).toInt() % 4) {
-                        0 ->
-                            listOf(
-                                Part.Text(
-                                    buildString {
-                                        append("Turn $id fenced code analysis.\n\n")
-                                        append("```kotlin\n")
-                                        append("fun frameBudget$id(samples: List<Double>): Double =\n")
-                                        append("    samples.sorted().getOrElse(samples.size / 2) { 0.0 }\n")
-                                        append("```\n\n")
-                                        append("Following paragraph verifies stable block spacing after code.")
-                                    },
-                                ),
-                            )
-                        1 ->
-                            listOf(
-                                Part.Text(
-                                    if (tablesEnabled) {
-                                        buildString {
-                                            append("Turn $id benchmark summary table.\n\n")
-                                            append("| Stage | Metric | Status |\n")
-                                            append("| --- | ---: | --- |\n")
-                                            append("| Layout | ${12 + (id % 7)} ms | ok |\n")
-                                            append("| Draw | ${8 + (id % 5)} ms | ok |\n")
-                                            append("| Total | ${20 + (id % 11)} ms | ok |\n")
-                                        }
-                                    } else {
-                                        buildString {
-                                            append("Turn $id benchmark summary prose.\n\n")
-                                            append("Stage Layout reported metric ${12 + (id % 7)} ms with status ok.\n\n")
-                                            append("Stage Draw reported metric ${8 + (id % 5)} ms with status ok.\n\n")
-                                            append("Stage Total reported metric ${20 + (id % 11)} ms with status ok.")
-                                        }
-                                    },
-                                ),
-                            )
-                        2 ->
-                            listOf(
-                                Part.Tool(
-                                    callId = "perf-tool-$id",
-                                    name = "read_file",
-                                    status = "done",
-                                    preview = "Read benchmark_notes_$id.md",
-                                    result = "row=$id\nstatus=ok\nnotes=synthetic tool output payload for scroll measurement",
-                                    durationMs = 15L + (id % 12L),
-                                    failed = false,
-                                ),
-                                Part.Text("Turn $id synthesized findings from the attached tool output without network I/O."),
-                            )
-                        else ->
-                            listOf(
-                                Part.Text(
-                                    buildString {
-                                        append("Turn $id multi-paragraph narrative.\n\n")
-                                        append("First paragraph covers viewport sizing, lazy item reuse, and text layout caching.\n\n")
-                                        append("Second paragraph confirms **bold emphasis**, `inline_token_$id`, and _italic notes_.\n\n")
-                                        append("Third paragraph closes the turn cleanly with predictable wrapping.")
-                                    },
-                                ),
-                            )
-                    }
-                ChatMsg(
-                    role = "assistant",
-                    parts = parts,
-                    serverId = id,
-                )
-            }
-        }
-
-    private fun injectRealPaceSwipe(
-        startX: Float,
-        startY: Float,
-        endX: Float,
-        endY: Float,
-        durationMs: Long,
-        steps: Int,
-    ) {
-        require(steps > 0) { "steps must be positive, got $steps" }
-        require(durationMs >= 0L) { "durationMs must be non-negative, got $durationMs" }
-        val uiAutomation = checkNotNull(instrumentation.uiAutomation) { "UiAutomation is unavailable" }
-        val downTime = SystemClock.uptimeMillis()
-        val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, startX, startY, 0)
-        val downInjected =
-            try {
-                down.source = InputDevice.SOURCE_TOUCHSCREEN
-                uiAutomation.injectInputEvent(down, false)
-            } finally {
-                down.recycle()
-            }
-        check(downInjected) {
-            "uiAutomation.injectInputEvent(ACTION_DOWN) returned false at ($startX, $startY)"
-        }
-        for (step in 1..steps) {
-            val targetUptimeMs = downTime + (durationMs * step) / steps
-            val remainingMs = targetUptimeMs - SystemClock.uptimeMillis()
-            if (remainingMs > 0L) {
-                SystemClock.sleep(remainingMs)
-            }
-            val fraction = step.toFloat() / steps.toFloat()
-            val mx = startX + (endX - startX) * fraction
-            val my = startY + (endY - startY) * fraction
-            val moveTime = SystemClock.uptimeMillis()
-            val move = MotionEvent.obtain(downTime, moveTime, MotionEvent.ACTION_MOVE, mx, my, 0)
-            val moveInjected =
-                try {
-                    move.source = InputDevice.SOURCE_TOUCHSCREEN
-                    uiAutomation.injectInputEvent(move, false)
-                } finally {
-                    move.recycle()
-                }
-            if (!moveInjected) {
-                Log.w(TAG, "uiAutomation.injectInputEvent(ACTION_MOVE) returned false at step $step/$steps ($mx, $my)")
-            }
-        }
-        val endTargetUptimeMs = downTime + durationMs
-        val remainingBeforeUpMs = endTargetUptimeMs - SystemClock.uptimeMillis()
-        if (remainingBeforeUpMs > 0L) {
-            SystemClock.sleep(remainingBeforeUpMs)
-        }
-        val upTime = SystemClock.uptimeMillis()
-        val up = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, endX, endY, 0)
-        val upInjected =
-            try {
-                up.source = InputDevice.SOURCE_TOUCHSCREEN
-                uiAutomation.injectInputEvent(up, false)
-            } finally {
-                up.recycle()
-            }
-        check(upInjected) {
-            "uiAutomation.injectInputEvent(ACTION_UP) returned false at ($endX, $endY)"
+            finalizeScrollCleanup(testError, cleanupErrors)
         }
     }
 
@@ -737,14 +446,6 @@ class ChatScrollFrameBreakdownDeviceTest {
             previous = current
         }
     }
-
-    private fun readGcRuntimeStats(): GcRuntimeStats =
-        GcRuntimeStats(
-            gcCount = Debug.getRuntimeStat("art.gc.gc-count").orEmpty().toLongOrNull() ?: 0L,
-            gcTimeMs = Debug.getRuntimeStat("art.gc.gc-time").orEmpty().toLongOrNull() ?: 0L,
-            blockingGcCount = Debug.getRuntimeStat("art.gc.blocking-gc-count").orEmpty().toLongOrNull() ?: 0L,
-            blockingGcTimeMs = Debug.getRuntimeStat("art.gc.blocking-gc-time").orEmpty().toLongOrNull() ?: 0L,
-        )
 
     private fun <T> runOnMain(block: () -> T): T {
         val task = FutureTask<T> { block() }
@@ -765,248 +466,350 @@ class ChatScrollFrameBreakdownDeviceTest {
         return condition()
     }
 
-    private fun runCleanupStep(
-        errors: MutableList<Throwable>,
-        label: String,
-        block: () -> Unit,
-    ) {
-        try {
-            block()
-        } catch (failure: Throwable) {
-            Log.w(TAG, "Cleanup step failed: $label", failure)
-            errors += failure
-        }
-    }
-
-    private fun finalizeCleanup(
-        testError: Throwable?,
-        cleanupErrors: List<Throwable>,
-    ) {
-        if (testError != null) {
-            cleanupErrors.forEach(testError::addSuppressed)
-            return
-        }
-        if (cleanupErrors.isNotEmpty()) {
-            val first = cleanupErrors.first()
-            cleanupErrors.drop(1).forEach(first::addSuppressed)
-            throw first
-        }
-    }
-
-    private enum class InputDriver(
-        val wireName: String,
-    ) {
-        COMPOSE_TOUCH_INPUT("compose_performTouchInput"),
-        UIAUTOMATION_REAL_PACE_DRAG("uiautomation_real_pace_drag"),
-    }
-
-    private class LongSeries(
-        initialCapacity: Int = 256,
-    ) {
-        private var values = LongArray(initialCapacity)
-        var size: Int = 0
-            private set
-
-        fun add(value: Long) {
-            if (size == values.size) {
-                values = values.copyOf(values.size * 2)
-            }
-            values[size++] = value
-        }
-
-        fun clear() {
-            size = 0
-        }
-
-        fun sortedMs(): List<Double> {
-            if (size == 0) return emptyList()
-            val copy = values.copyOf(size)
-            copy.sort()
-            return List(size) { index -> copy[index] / NS_PER_MS }
-        }
-    }
-
-    private class FrameBreakdownCollector {
-        private val lock = Any()
-        private val total = LongSeries()
-        private val inputHandling = LongSeries()
-        private val animation = LongSeries()
-        private val layoutMeasure = LongSeries()
-        private val draw = LongSeries()
-        private val sync = LongSeries()
-        private val commandIssue = LongSeries()
-        private val swapBuffers = LongSeries()
-        private val unknownDelay = LongSeries()
-        private val gpuDuration = LongSeries()
-        private var overDeadlineCount = 0
-        private var deadlineMissingCount = 0
-        private var callbackDroppedFrames = 0
-
-        fun record(
-            frameMetrics: FrameMetrics,
-            dropCountSinceLastInvocation: Int,
-        ) {
-            val totalNs = frameMetrics.getMetric(FrameMetrics.TOTAL_DURATION)
-            val deadlineNs = frameMetrics.getMetric(FrameMetrics.DEADLINE)
-            val inputHandlingNs = frameMetrics.getMetric(FrameMetrics.INPUT_HANDLING_DURATION)
-            val animationNs = frameMetrics.getMetric(FrameMetrics.ANIMATION_DURATION)
-            val layoutMeasureNs = frameMetrics.getMetric(FrameMetrics.LAYOUT_MEASURE_DURATION)
-            val drawNs = frameMetrics.getMetric(FrameMetrics.DRAW_DURATION)
-            val syncNs = frameMetrics.getMetric(FrameMetrics.SYNC_DURATION)
-            val commandIssueNs = frameMetrics.getMetric(FrameMetrics.COMMAND_ISSUE_DURATION)
-            val swapBuffersNs = frameMetrics.getMetric(FrameMetrics.SWAP_BUFFERS_DURATION)
-            val unknownDelayNs = frameMetrics.getMetric(FrameMetrics.UNKNOWN_DELAY_DURATION)
-            val gpuDurationNs = frameMetrics.getMetric(FrameMetrics.GPU_DURATION)
-            val dropped = dropCountSinceLastInvocation.coerceAtLeast(0)
-            synchronized(lock) {
-                callbackDroppedFrames += dropped
-                if (totalNs >= 0L) {
-                    val totalMs = totalNs / NS_PER_MS
-                    if (totalMs.isFinite()) {
-                        total.add(totalNs)
-                        if (deadlineNs > 0L) {
-                            if (totalNs > deadlineNs) overDeadlineCount++
-                        } else {
-                            deadlineMissingCount++
-                            if (totalMs > FALLBACK_DEADLINE_MS) overDeadlineCount++
-                        }
-                        if (inputHandlingNs >= 0L) inputHandling.add(inputHandlingNs)
-                        if (animationNs >= 0L) animation.add(animationNs)
-                        if (layoutMeasureNs >= 0L) layoutMeasure.add(layoutMeasureNs)
-                        if (drawNs >= 0L) draw.add(drawNs)
-                        if (syncNs >= 0L) sync.add(syncNs)
-                        if (commandIssueNs >= 0L) commandIssue.add(commandIssueNs)
-                        if (swapBuffersNs >= 0L) swapBuffers.add(swapBuffersNs)
-                        if (unknownDelayNs >= 0L) unknownDelay.add(unknownDelayNs)
-                        if (gpuDurationNs >= 0L) gpuDuration.add(gpuDurationNs)
-                    }
-                }
-            }
-        }
-
-        fun reset() {
-            synchronized(lock) {
-                total.clear()
-                inputHandling.clear()
-                animation.clear()
-                layoutMeasure.clear()
-                draw.clear()
-                sync.clear()
-                commandIssue.clear()
-                swapBuffers.clear()
-                unknownDelay.clear()
-                gpuDuration.clear()
-                overDeadlineCount = 0
-                deadlineMissingCount = 0
-                callbackDroppedFrames = 0
-            }
-        }
-
-        fun hasFrames(): Boolean = synchronized(lock) { total.size > 0 }
-
-        fun snapshot(): BreakdownSnapshot =
-            synchronized(lock) {
-                val phases = linkedMapOf<String, PhaseStats>()
-                phases["total"] = statsOf(total.sortedMs())
-                phases["inputHandling"] = statsOf(inputHandling.sortedMs())
-                phases["animation"] = statsOf(animation.sortedMs())
-                phases["layoutMeasure"] = statsOf(layoutMeasure.sortedMs())
-                phases["draw"] = statsOf(draw.sortedMs())
-                phases["sync"] = statsOf(sync.sortedMs())
-                phases["commandIssue"] = statsOf(commandIssue.sortedMs())
-                phases["swapBuffers"] = statsOf(swapBuffers.sortedMs())
-                phases["unknownDelay"] = statsOf(unknownDelay.sortedMs())
-                phases["gpuDuration"] = statsOf(gpuDuration.sortedMs())
-                BreakdownSnapshot(
-                    frameCount = total.size,
-                    gpuAvailableCount = gpuDuration.size,
-                    overDeadlineCount = overDeadlineCount,
-                    deadlineMissingCount = deadlineMissingCount,
-                    callbackDroppedFrames = callbackDroppedFrames,
-                    phases = phases,
-                )
-            }
-    }
-
-    private data class GcRuntimeStats(
-        val gcCount: Long,
-        val gcTimeMs: Long,
-        val blockingGcCount: Long,
-        val blockingGcTimeMs: Long,
-    )
-
-    private data class PhaseStats(
-        val p50: Double,
-        val p90: Double,
-        val p95: Double,
-        val max: Double,
-    ) {
-        fun toJson(): JSONObject =
-            JSONObject()
-                .put("p50", roundMs(p50))
-                .put("p90", roundMs(p90))
-                .put("p95", roundMs(p95))
-                .put("max", roundMs(max))
-    }
-
-    private data class BreakdownSnapshot(
-        val frameCount: Int,
-        val gpuAvailableCount: Int,
-        val overDeadlineCount: Int,
-        val deadlineMissingCount: Int,
-        val callbackDroppedFrames: Int,
-        val phases: Map<String, PhaseStats>,
-    )
-
     companion object {
-        private const val TAG = "HermesScrollBreakdown"
-        private const val STATUS_STREAM = 2
-        private const val NS_PER_MS = 1_000_000.0
-        private const val FALLBACK_DEADLINE_MS = 16.67
+        private const val COMPOSE_TOUCH_INPUT_DRIVER = "compose_performTouchInput"
         private const val SWIPES_PER_DIRECTION = 4
         private const val SWIPE_DURATION_MS = 180L
         private const val SUSTAINED_SWIPES_PER_DIRECTION = 8
         private const val SUSTAINED_SWIPE_DURATION_MS = 500L
-        private const val REAL_PACE_SWIPE_DURATION_MS = 500L
-        private const val REAL_PACE_SWIPE_STEPS = 50
-        private const val REAL_PACE_POST_SWIPE_SETTLE_MS = 150L
         private const val WINDOW_EXPAND_TIMEOUT_MS = 15_000L
         private const val SCROLL_READY_TIMEOUT_MS = 5_000L
         private const val SCROLL_STABLE_TIMEOUT_MS = 1_500L
         private const val METRICS_DRAIN_TIMEOUT_MS = 2_000L
         private const val METRICS_SETTLE_MS = 150L
-
-        private val SCROLL_CLEANUP_FEATURES =
-            listOf(
-                "routineReplyDrafts",
-                "subagentScrollAnchors",
-                "deniedPhysicalSessions",
-                "sessionDirectoryAccess",
-                "delivery_versions",
-                "library_reports",
-            )
-
-        private fun statsOf(sorted: List<Double>): PhaseStats =
-            if (sorted.isEmpty()) {
-                PhaseStats(0.0, 0.0, 0.0, 0.0)
-            } else {
-                PhaseStats(
-                    p50 = percentile(sorted, 50.0),
-                    p90 = percentile(sorted, 90.0),
-                    p95 = percentile(sorted, 95.0),
-                    max = sorted.last(),
-                )
-            }
-
-        private fun percentile(
-            sorted: List<Double>,
-            pct: Double,
-        ): Double {
-            if (sorted.isEmpty()) return 0.0
-            val index = (ceil((pct / 100.0) * sorted.size).toInt() - 1).coerceIn(0, sorted.lastIndex)
-            return sorted[index]
-        }
-
-        private fun roundMs(value: Double): Double = round(value * 100.0) / 100.0
     }
 }
+
+internal const val SCROLL_BREAKDOWN_TAG = "HermesScrollBreakdown"
+private const val SCROLL_BREAKDOWN_STATUS_STREAM = 2
+private const val SCROLL_NS_PER_MS = 1_000_000.0
+private const val SCROLL_FALLBACK_DEADLINE_MS = 16.67
+
+internal val SCROLL_BREAKDOWN_CLEANUP_FEATURES =
+    listOf(
+        "routineReplyDrafts",
+        "subagentScrollAnchors",
+        "deniedPhysicalSessions",
+        "sessionDirectoryAccess",
+        "delivery_versions",
+        "library_reports",
+    )
+
+internal fun emitScrollBreakdown(
+    context: Context,
+    instrumentation: Instrumentation,
+    scenario: String,
+    json: String,
+) {
+    Log.i(SCROLL_BREAKDOWN_TAG, json)
+    File(context.cacheDir, "scroll_breakdown_$scenario.json").writeText(json + "\n")
+    // Code 2 is a non-terminal status frame ignored by scripts/remote_validation/device.py;
+    // never use Activity.RESULT_OK (-1) or 0, which device.py treats as test outcomes.
+    instrumentation.sendStatus(
+        SCROLL_BREAKDOWN_STATUS_STREAM,
+        Bundle().apply { putString(SCROLL_BREAKDOWN_TAG, json) },
+    )
+}
+
+internal fun readScrollGcRuntimeStats(): ScrollGcRuntimeStats =
+    ScrollGcRuntimeStats(
+        gcCount = Debug.getRuntimeStat("art.gc.gc-count").orEmpty().toLongOrNull() ?: 0L,
+        gcTimeMs = Debug.getRuntimeStat("art.gc.gc-time").orEmpty().toLongOrNull() ?: 0L,
+        blockingGcCount = Debug.getRuntimeStat("art.gc.blocking-gc-count").orEmpty().toLongOrNull() ?: 0L,
+        blockingGcTimeMs = Debug.getRuntimeStat("art.gc.blocking-gc-time").orEmpty().toLongOrNull() ?: 0L,
+    )
+
+internal fun runScrollCleanupStep(
+    errors: MutableList<Throwable>,
+    label: String,
+    block: () -> Unit,
+) {
+    try {
+        block()
+    } catch (failure: Throwable) {
+        Log.w(SCROLL_BREAKDOWN_TAG, "Cleanup step failed: $label", failure)
+        errors += failure
+    }
+}
+
+internal fun finalizeScrollCleanup(
+    testError: Throwable?,
+    cleanupErrors: List<Throwable>,
+) {
+    if (testError != null) {
+        cleanupErrors.forEach(testError::addSuppressed)
+        return
+    }
+    if (cleanupErrors.isNotEmpty()) {
+        val first = cleanupErrors.first()
+        cleanupErrors.drop(1).forEach(first::addSuppressed)
+        throw first
+    }
+}
+
+internal data class ScrollGcRuntimeStats(
+    val gcCount: Long,
+    val gcTimeMs: Long,
+    val blockingGcCount: Long,
+    val blockingGcTimeMs: Long,
+)
+
+internal data class ScrollPhaseStats(
+    val p50: Double,
+    val p90: Double,
+    val p95: Double,
+    val max: Double,
+) {
+    fun toJson(): JSONObject =
+        JSONObject()
+            .put("p50", roundScrollMs(p50))
+            .put("p90", roundScrollMs(p90))
+            .put("p95", roundScrollMs(p95))
+            .put("max", roundScrollMs(max))
+}
+
+internal data class ScrollBreakdownSnapshot(
+    val frameCount: Int,
+    val gpuAvailableCount: Int,
+    val overDeadlineCount: Int,
+    val deadlineMissingCount: Int,
+    val callbackDroppedFrames: Int,
+    val phases: Map<String, ScrollPhaseStats>,
+)
+
+private class ScrollLongSeries(
+    initialCapacity: Int = 256,
+) {
+    private var values = LongArray(initialCapacity)
+    var size: Int = 0
+        private set
+
+    fun add(value: Long) {
+        if (size == values.size) {
+            values = values.copyOf(values.size * 2)
+        }
+        values[size++] = value
+    }
+
+    fun clear() {
+        size = 0
+    }
+
+    fun sortedMs(): List<Double> {
+        if (size == 0) return emptyList()
+        val copy = values.copyOf(size)
+        copy.sort()
+        return List(size) { index -> copy[index] / SCROLL_NS_PER_MS }
+    }
+}
+
+internal class ScrollFrameBreakdownCollector {
+    private val lock = Any()
+    private val total = ScrollLongSeries()
+    private val inputHandling = ScrollLongSeries()
+    private val animation = ScrollLongSeries()
+    private val layoutMeasure = ScrollLongSeries()
+    private val draw = ScrollLongSeries()
+    private val sync = ScrollLongSeries()
+    private val commandIssue = ScrollLongSeries()
+    private val swapBuffers = ScrollLongSeries()
+    private val unknownDelay = ScrollLongSeries()
+    private val gpuDuration = ScrollLongSeries()
+    private var overDeadlineCount = 0
+    private var deadlineMissingCount = 0
+    private var callbackDroppedFrames = 0
+
+    fun record(
+        frameMetrics: FrameMetrics,
+        dropCountSinceLastInvocation: Int,
+    ) {
+        val totalNs = frameMetrics.getMetric(FrameMetrics.TOTAL_DURATION)
+        val deadlineNs = frameMetrics.getMetric(FrameMetrics.DEADLINE)
+        val inputHandlingNs = frameMetrics.getMetric(FrameMetrics.INPUT_HANDLING_DURATION)
+        val animationNs = frameMetrics.getMetric(FrameMetrics.ANIMATION_DURATION)
+        val layoutMeasureNs = frameMetrics.getMetric(FrameMetrics.LAYOUT_MEASURE_DURATION)
+        val drawNs = frameMetrics.getMetric(FrameMetrics.DRAW_DURATION)
+        val syncNs = frameMetrics.getMetric(FrameMetrics.SYNC_DURATION)
+        val commandIssueNs = frameMetrics.getMetric(FrameMetrics.COMMAND_ISSUE_DURATION)
+        val swapBuffersNs = frameMetrics.getMetric(FrameMetrics.SWAP_BUFFERS_DURATION)
+        val unknownDelayNs = frameMetrics.getMetric(FrameMetrics.UNKNOWN_DELAY_DURATION)
+        val gpuDurationNs = frameMetrics.getMetric(FrameMetrics.GPU_DURATION)
+        val dropped = dropCountSinceLastInvocation.coerceAtLeast(0)
+        synchronized(lock) {
+            callbackDroppedFrames += dropped
+            if (totalNs >= 0L) {
+                val totalMs = totalNs / SCROLL_NS_PER_MS
+                if (totalMs.isFinite()) {
+                    total.add(totalNs)
+                    if (deadlineNs > 0L) {
+                        if (totalNs > deadlineNs) overDeadlineCount++
+                    } else {
+                        deadlineMissingCount++
+                        if (totalMs > SCROLL_FALLBACK_DEADLINE_MS) overDeadlineCount++
+                    }
+                    if (inputHandlingNs >= 0L) inputHandling.add(inputHandlingNs)
+                    if (animationNs >= 0L) animation.add(animationNs)
+                    if (layoutMeasureNs >= 0L) layoutMeasure.add(layoutMeasureNs)
+                    if (drawNs >= 0L) draw.add(drawNs)
+                    if (syncNs >= 0L) sync.add(syncNs)
+                    if (commandIssueNs >= 0L) commandIssue.add(commandIssueNs)
+                    if (swapBuffersNs >= 0L) swapBuffers.add(swapBuffersNs)
+                    if (unknownDelayNs >= 0L) unknownDelay.add(unknownDelayNs)
+                    if (gpuDurationNs >= 0L) gpuDuration.add(gpuDurationNs)
+                }
+            }
+        }
+    }
+
+    fun reset() {
+        synchronized(lock) {
+            total.clear()
+            inputHandling.clear()
+            animation.clear()
+            layoutMeasure.clear()
+            draw.clear()
+            sync.clear()
+            commandIssue.clear()
+            swapBuffers.clear()
+            unknownDelay.clear()
+            gpuDuration.clear()
+            overDeadlineCount = 0
+            deadlineMissingCount = 0
+            callbackDroppedFrames = 0
+        }
+    }
+
+    fun hasFrames(): Boolean = synchronized(lock) { total.size > 0 }
+
+    fun snapshot(): ScrollBreakdownSnapshot =
+        synchronized(lock) {
+            val phases = linkedMapOf<String, ScrollPhaseStats>()
+            phases["total"] = scrollStatsOf(total.sortedMs())
+            phases["inputHandling"] = scrollStatsOf(inputHandling.sortedMs())
+            phases["animation"] = scrollStatsOf(animation.sortedMs())
+            phases["layoutMeasure"] = scrollStatsOf(layoutMeasure.sortedMs())
+            phases["draw"] = scrollStatsOf(draw.sortedMs())
+            phases["sync"] = scrollStatsOf(sync.sortedMs())
+            phases["commandIssue"] = scrollStatsOf(commandIssue.sortedMs())
+            phases["swapBuffers"] = scrollStatsOf(swapBuffers.sortedMs())
+            phases["unknownDelay"] = scrollStatsOf(unknownDelay.sortedMs())
+            phases["gpuDuration"] = scrollStatsOf(gpuDuration.sortedMs())
+            ScrollBreakdownSnapshot(
+                frameCount = total.size,
+                gpuAvailableCount = gpuDuration.size,
+                overDeadlineCount = overDeadlineCount,
+                deadlineMissingCount = deadlineMissingCount,
+                callbackDroppedFrames = callbackDroppedFrames,
+                phases = phases,
+            )
+        }
+}
+
+private fun scrollStatsOf(sorted: List<Double>): ScrollPhaseStats =
+    if (sorted.isEmpty()) {
+        ScrollPhaseStats(0.0, 0.0, 0.0, 0.0)
+    } else {
+        ScrollPhaseStats(
+            p50 = scrollPercentile(sorted, 50.0),
+            p90 = scrollPercentile(sorted, 90.0),
+            p95 = scrollPercentile(sorted, 95.0),
+            max = sorted.last(),
+        )
+    }
+
+private fun scrollPercentile(
+    sorted: List<Double>,
+    pct: Double,
+): Double {
+    if (sorted.isEmpty()) return 0.0
+    val index = (ceil((pct / 100.0) * sorted.size).toInt() - 1).coerceIn(0, sorted.lastIndex)
+    return sorted[index]
+}
+
+private fun roundScrollMs(value: Double): Double = round(value * 100.0) / 100.0
+
+internal fun buildScrollBenchmarkRichHistory(
+    count: Int,
+    tablesEnabled: Boolean,
+): List<ChatMsg> =
+    (1L..count.toLong()).map { id ->
+        val mine = id % 2L == 1L
+        if (mine) {
+            ChatMsg(
+                role = "user",
+                parts =
+                    listOf(
+                        Part.Text("Perf turn $id: review rendering throughput and scroll stability across rich blocks."),
+                    ),
+                serverId = id,
+            )
+        } else {
+            val parts =
+                when ((id / 2L).toInt() % 4) {
+                    0 ->
+                        listOf(
+                            Part.Text(
+                                buildString {
+                                    append("Turn $id fenced code analysis.\n\n")
+                                    append("```kotlin\n")
+                                    append("fun frameBudget$id(samples: List<Double>): Double =\n")
+                                    append("    samples.sorted().getOrElse(samples.size / 2) { 0.0 }\n")
+                                    append("```\n\n")
+                                    append("Following paragraph verifies stable block spacing after code.")
+                                },
+                            ),
+                        )
+                    1 ->
+                        listOf(
+                            Part.Text(
+                                if (tablesEnabled) {
+                                    buildString {
+                                        append("Turn $id benchmark summary table.\n\n")
+                                        append("| Stage | Metric | Status |\n")
+                                        append("| --- | ---: | --- |\n")
+                                        append("| Layout | ${12 + (id % 7)} ms | ok |\n")
+                                        append("| Draw | ${8 + (id % 5)} ms | ok |\n")
+                                        append("| Total | ${20 + (id % 11)} ms | ok |\n")
+                                    }
+                                } else {
+                                    buildString {
+                                        append("Turn $id benchmark summary prose.\n\n")
+                                        append("Stage Layout reported metric ${12 + (id % 7)} ms with status ok.\n\n")
+                                        append("Stage Draw reported metric ${8 + (id % 5)} ms with status ok.\n\n")
+                                        append("Stage Total reported metric ${20 + (id % 11)} ms with status ok.")
+                                    }
+                                },
+                            ),
+                        )
+                    2 ->
+                        listOf(
+                            Part.Tool(
+                                callId = "perf-tool-$id",
+                                name = "read_file",
+                                status = "done",
+                                preview = "Read benchmark_notes_$id.md",
+                                result = "row=$id\nstatus=ok\nnotes=synthetic tool output payload for scroll measurement",
+                                durationMs = 15L + (id % 12L),
+                                failed = false,
+                            ),
+                            Part.Text("Turn $id synthesized findings from the attached tool output without network I/O."),
+                        )
+                    else ->
+                        listOf(
+                            Part.Text(
+                                buildString {
+                                    append("Turn $id multi-paragraph narrative.\n\n")
+                                    append("First paragraph covers viewport sizing, lazy item reuse, and text layout.\n\n")
+                                    append("Second paragraph confirms **bold**, `inline_token_$id`, and _italic_.\n\n")
+                                    append("Third paragraph closes the turn cleanly with predictable wrapping.")
+                                },
+                            ),
+                        )
+                }
+            ChatMsg(
+                role = "assistant",
+                parts = parts,
+                serverId = id,
+            )
+        }
+    }
