@@ -492,11 +492,6 @@ internal fun ChatComposer(
     val activePromptPart = if (activePromptIndex >= 0) pendingPromptRequests[activePromptIndex] else null
     var promptMinimized by remember(promptMorph?.live, activePromptPart?.promptSection()) { mutableStateOf(false) }
     val isPromptMorphed = promptMorph != null && activePromptPart != null && !promptMinimized
-    DisposableEffect(isPromptMorphed) {
-        if (!isPromptMorphed) return@DisposableEffect onDispose {}
-        val token = PhoneAssistService.enterInAppPromptInteraction()
-        onDispose { token.close() }
-    }
     LaunchedEffect(isPromptMorphed, activePromptPart?.promptSection()) {
         if (isPromptMorphed && activePromptPart is Part.Approval) {
             keyboard?.hide()

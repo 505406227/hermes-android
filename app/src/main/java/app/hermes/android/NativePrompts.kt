@@ -763,7 +763,6 @@ internal fun desktopApproval(payload: JSONObject): ApprovalInfo? {
 internal suspend fun NativeGatewayConnection.pollDesktopApprovals(
     sessionId: String,
     turn: LiveTurn,
-    onApproval: (ApprovalInfo) -> Unit = { approval -> turn.addApproval(approval) },
 ) {
     val params = JSONObject().put("session_id", sessionId)
     while (true) {
@@ -772,7 +771,7 @@ internal suspend fun NativeGatewayConnection.pollDesktopApprovals(
             for (index in 0 until rows.length()) {
                 val approval = rows.optJSONObject(index)?.let(::desktopApproval) ?: continue
                 if (turn.finished || turn.native?.connection !== this || subscription?.sessionId != sessionId) return
-                onApproval(approval)
+                turn.addApproval(approval)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
