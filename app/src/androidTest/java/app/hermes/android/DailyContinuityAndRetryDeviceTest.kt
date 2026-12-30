@@ -245,7 +245,7 @@ class DailyContinuityAndRetryDeviceTest {
             } finally {
                 unregisterWake?.invoke()
                 uniqueWorkName?.let { workName ->
-                    runCatching { workManager.cancelUniqueWork(workName).result.get(5, TimeUnit.SECONDS) }
+                    runCatching { workManager.cancelUniqueWork(workName).result.get(5, TimeUnit.SECONDS) }.let { Unit }
                 }
                 context.deleteSharedPreferences(prefName)
             }
@@ -334,7 +334,7 @@ class DailyContinuityAndRetryDeviceTest {
             assertTrue(rearm is ArmRetryOutcome.Rejected)
             assertEquals(RetryInvalidationReason.ALREADY_APPLIED_SIDE_EFFECTS, (rearm as ArmRetryOutcome.Rejected).reason)
         } finally {
-            runCatching { workManager.cancelUniqueWork(workName).result.get(5, TimeUnit.SECONDS) }
+            runCatching { workManager.cancelUniqueWork(workName).result.get(5, TimeUnit.SECONDS) }.let { Unit }
             context.deleteSharedPreferences(prefName)
         }
     }
