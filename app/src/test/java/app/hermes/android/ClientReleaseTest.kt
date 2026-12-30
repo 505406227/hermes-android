@@ -390,10 +390,20 @@ class ClientReleaseTest {
     fun sameUpstreamRevisionUsesDistinctLocalizedCopyWhileNewVersionStaysUnchanged() {
         assertTrue(isSameUpstreamRevision("1.1.2", 53L, "1.1.2", 54L))
         assertTrue(isSameUpstreamRevision("v1.1.2", 53L, " 1.1.2 ", 54L))
+        assertTrue(isSameUpstreamRevision("V1.1.2", 53L, "1.1.2", 54L))
+        assertTrue(isSameUpstreamRevision("1.1.2-debug", 53L, "1.1.2", 54L))
+        assertTrue(isSameUpstreamRevision("1.1.2-preview", 53L, "1.1.2", 54L))
+        assertTrue(isSameUpstreamRevision("V1.1.2-PREVIEW", 53L, "v1.1.2-debug", 54L))
         assertFalse(isSameUpstreamRevision("1.1.2", 53L, "1.2.0", 60L))
         assertFalse(isSameUpstreamRevision("1.1.2", 53L, "1.1.2", 53L))
         assertFalse(isSameUpstreamRevision("1.1.2", 54L, "1.1.2", 53L))
+        assertFalse(isSameUpstreamRevision("-debug", 53L, "-preview", 54L))
         assertFalse(isSameUpstreamRevision("", 53L, "", 54L))
+
+        val debugRevision = resolveUpdateVersionLabels("1.1.2-debug", 53L, "1.1.2", 54L, HermesLocale.ZH_CN)
+        assertTrue(debugRevision.isSameUpstreamRevision)
+        assertEquals("当前 v1.1.2-debug（构建 53）", debugRevision.currentLabel)
+        assertEquals("1.1.2 修订版 · 构建 53 → 54", debugRevision.offerDetail)
 
         val zhRevision = resolveUpdateVersionLabels("1.1.2", 53L, "1.1.2", 54L, HermesLocale.ZH_CN)
         assertTrue(zhRevision.isSameUpstreamRevision)
@@ -420,8 +430,10 @@ class ClientReleaseTest {
         assertEquals("مراجعة 1.1.2 · تحديث", arRevision.bannerAvailableLabel)
         assertEquals("مراجعة 1.1.2 جاهزة · تثبيت", arRevision.bannerReadyLabel)
         assertTrue(arRevision.currentLabel.contains("53") || arRevision.currentLabel.contains("٥٣"))
-        assertTrue(arRevision.offerDetail.orEmpty().contains("53") || arRevision.offerDetail.orEmpty().contains("٥٣"))
-        assertTrue(arRevision.offerDetail.orEmpty().contains("54") || arRevision.offerDetail.orEmpty().contains("٥٤"))
+        assertTrue(
+            arRevision.offerDetail.orEmpty().contains("\u206653 → 54\u2069") ||
+                arRevision.offerDetail.orEmpty().contains("\u2066٥٣ → ٥٤\u2069"),
+        )
         val localizedSamples =
             listOf(
                 enRevision.currentLabel,

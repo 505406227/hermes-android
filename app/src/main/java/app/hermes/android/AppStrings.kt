@@ -2892,7 +2892,7 @@ internal object AppStrings {
             AppStringKey.UPDATE_AVAILABLE_TITLE to "تحديث متاح",
             AppStringKey.UPDATE_CURRENT_WITH_BUILD to "الحالي v%1\$s (البناء %2\$d)",
             AppStringKey.UPDATE_REVISION_LABEL to "مراجعة %1\$s",
-            AppStringKey.UPDATE_REVISION_DETAIL to "%1\$s · البناء %2\$d → %3\$d",
+            AppStringKey.UPDATE_REVISION_DETAIL to "%1\$s · البناء \u2066%2\$d → %3\$d\u2069",
             AppStringKey.UPDATE_BANNER_REVISION to "%1\$s · تحديث",
             AppStringKey.UPDATE_BANNER_REVISION_READY to "%1\$s جاهزة · تثبيت",
         )

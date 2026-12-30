@@ -727,7 +727,7 @@
     <string name="parity_update_available_title">تحديث متاح</string>
     <string name="parity_update_current_with_build">الحالي v%1$s (البناء %2$d)</string>
     <string name="parity_update_revision_label">مراجعة %1$s</string>
-    <string name="parity_update_revision_detail">%1$s · البناء %2$d → %3$d</string>
+    <string name="parity_update_revision_detail">%1$s · البناء &#x2066;%2$d → %3$d&#x2069;</string>
     <string name="parity_update_banner_revision">%1$s · تحديث</string>
     <string name="parity_update_banner_revision_ready">%1$s جاهزة · تثبيت</string>
 </resources>

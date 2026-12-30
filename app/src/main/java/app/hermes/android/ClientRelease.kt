@@ -113,14 +113,23 @@ internal data class UpdateVersionLabels(
     val overviewBadge: String,
 )
 
+private val leadingVersionPrefix = Regex("^[vV]")
+private val prereleaseBuildSuffix = Regex("-(debug|preview)$", RegexOption.IGNORE_CASE)
+
+private fun normalizeUpstreamVersion(versionName: String): String =
+    versionName
+        .trim()
+        .replace(leadingVersionPrefix, "")
+        .replace(prereleaseBuildSuffix, "")
+
 internal fun isSameUpstreamRevision(
     currentVersionName: String,
     currentVersionCode: Long,
     latestVersionName: String,
     latestVersionCode: Long,
 ): Boolean {
-    val currentNormalized = currentVersionName.trim().removePrefix("v")
-    val latestNormalized = latestVersionName.trim().removePrefix("v")
+    val currentNormalized = normalizeUpstreamVersion(currentVersionName)
+    val latestNormalized = normalizeUpstreamVersion(latestVersionName)
     return currentNormalized.isNotEmpty() &&
         currentNormalized == latestNormalized &&
         latestVersionCode > currentVersionCode
@@ -133,30 +142,30 @@ internal fun resolveUpdateVersionLabels(
     latestVersionCode: Long,
     locale: HermesLocale = HermesLocale.ZH_CN,
 ): UpdateVersionLabels {
-    val currentClean = currentVersionName.trim().removePrefix("v")
-    val latestClean = latestVersionName.trim().removePrefix("v")
+    val currentDisplay = currentVersionName.trim().replace(leadingVersionPrefix, "")
+    val latestDisplay = latestVersionName.trim().replace(leadingVersionPrefix, "")
     val sameRevision =
         isSameUpstreamRevision(
-            currentVersionName = currentClean,
+            currentVersionName = currentVersionName,
             currentVersionCode = currentVersionCode,
-            latestVersionName = latestClean,
+            latestVersionName = latestVersionName,
             latestVersionCode = latestVersionCode,
         )
     if (!sameRevision) {
         return UpdateVersionLabels(
             isSameUpstreamRevision = false,
-            currentLabel = "当前 v$currentClean",
-            offerTitle = "新版本 v$latestClean",
+            currentLabel = "当前 v$currentDisplay",
+            offerTitle = "新版本 v$latestDisplay",
             offerDetail = null,
-            bannerAvailableLabel = "新版本 v$latestClean · 更新",
-            bannerReadyLabel = "v$latestClean 已就绪 · 安装",
-            overviewBadge = "v$latestClean",
+            bannerAvailableLabel = "新版本 v$latestDisplay · 更新",
+            bannerReadyLabel = "v$latestDisplay 已就绪 · 安装",
+            overviewBadge = "v$latestDisplay",
         )
     }
-    val revisionName = AppStrings.resolve(locale, AppStringKey.UPDATE_REVISION_LABEL, latestClean)
+    val revisionName = AppStrings.resolve(locale, AppStringKey.UPDATE_REVISION_LABEL, latestDisplay)
     return UpdateVersionLabels(
         isSameUpstreamRevision = true,
-        currentLabel = AppStrings.resolve(locale, AppStringKey.UPDATE_CURRENT_WITH_BUILD, currentClean, currentVersionCode),
+        currentLabel = AppStrings.resolve(locale, AppStringKey.UPDATE_CURRENT_WITH_BUILD, currentDisplay, currentVersionCode),
         offerTitle = AppStrings.resolve(locale, AppStringKey.UPDATE_AVAILABLE_TITLE),
         offerDetail =
             AppStrings.resolve(
