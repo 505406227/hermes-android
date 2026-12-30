@@ -50,35 +50,61 @@ internal suspend fun runRestoreAttempts(
     return started
 }
 
-/**
- * 冷启动恢复协调器：拥有待恢复回合、冷启动单次恢复与历史重试。
- * 只持有显式不可变参数、最小状态读写与动作回调，不持有 Compose、`Activity`、`ChatState`、`HostedGroups` 或 `SprintWorkspaceController`。
- */
-internal class ColdStartRestoreCoordinator(
-    private val prefs: SharedPreferences,
-    private val accountKey: String,
-    private val scope: CoroutineScope,
-    private val persistence: WorkspacePersistenceCoordinator,
-    private val historyLoader: SessionHistoryLoader,
-    private val observationCoordinator: SessionObservationCoordinator,
-    private val isLogged: () -> Boolean,
-    private val authGeneration: () -> Int,
-    private val isRestored: () -> Boolean,
-    private val setRestored: (Boolean) -> Unit,
-    private val isRestoring: () -> Boolean,
-    private val setRestoring: (Boolean) -> Unit,
-    private val setQueueRestoreReady: (Boolean) -> Unit,
-    private val currentSession: () -> SessionState,
-    private val composerSession: () -> SessionState,
-    private val setCurrentKey: (String) -> Unit,
-    private val setNextBot: (String?) -> Unit,
-    private val sessions: () -> Map<String, SessionState>,
-    private val newChatFor: (profile: String?, bindInitial: Boolean) -> SessionState,
-    private val restoreSubmission: (requestId: String, profile: String?) -> SessionState,
-    private val restoreSavedSession: (item: SavedSession, deferUnmovedMerge: Boolean) -> SessionState,
-    private val checkedReceiptEditor: (session: SessionState, unavailable: (SessionState) -> Boolean) -> SessionState?,
-    private val returnUnsubmittedExisting: (session: SessionState, unavailable: (SessionState) -> Boolean) -> Boolean,
-    private val returnUnsubmittedNewSession: (
+/** 冷启动恢复所需的认证代际、恢复标志与当前会话状态宿主。 */
+internal interface ColdStartSessionHost {
+    fun isLogged(): Boolean
+
+    fun authGeneration(): Int
+
+    fun isRestored(): Boolean
+
+    fun setRestored(restored: Boolean)
+
+    fun isRestoring(): Boolean
+
+    fun setRestoring(restoring: Boolean)
+
+    fun setQueueRestoreReady(ready: Boolean)
+
+    fun currentSession(): SessionState
+
+    fun composerSession(): SessionState
+
+    fun setCurrentKey(key: String)
+
+    fun setNextBot(profile: String?)
+
+    fun sessions(): Map<String, SessionState>
+}
+
+/** 冷启动恢复所需的会话创建、记录重建与未提交草稿退回动作。 */
+internal interface ColdStartRecoveryActions {
+    fun newChatFor(
+        profile: String?,
+        bindInitial: Boolean,
+    ): SessionState
+
+    fun restoreSubmission(
+        requestId: String,
+        profile: String?,
+    ): SessionState
+
+    fun restoreSavedSession(
+        item: SavedSession,
+        deferUnmovedMerge: Boolean,
+    ): SessionState
+
+    fun checkedReceiptEditor(
+        session: SessionState,
+        unavailable: (SessionState) -> Boolean,
+    ): SessionState?
+
+    fun returnUnsubmittedExisting(
+        session: SessionState,
+        unavailable: (SessionState) -> Boolean,
+    ): Boolean
+
+    fun returnUnsubmittedNewSession(
         session: SessionState,
         submissionId: String,
         queue: ComposerQueue,
@@ -87,23 +113,70 @@ internal class ColdStartRestoreCoordinator(
         notice: String,
         unsentTurn: QueuedPrompt,
         unsentFromQueue: Boolean,
-    ) -> Boolean,
-    private val warnReturnedDrafts: () -> Unit,
-    private val prepareSavedRoom: (draftKey: String) -> (() -> String)?,
-    private val hasRoomForDraft: (draftKey: String) -> Boolean,
-    private val isPhysicalSessionDenied: (profile: String?, sessionId: String?) -> Boolean,
-    private val isSessionDenied: (SessionState) -> Boolean,
-    private val crossesForkBoundary: (SessionState) -> Boolean,
-    private val canDisplayProfile: (String?) -> Boolean,
-    private val nextRoute: () -> String?,
-    private val hydrateReadingPosition: (SessionState, Boolean) -> Unit,
-    private val touchReadingPosition: (SessionState) -> Unit,
-    private val watchSubagents: (SessionState) -> Unit,
-    private val holdDesktopDelivery: (SessionState) -> Unit,
-    private val startNativeRestoring: suspend (SessionState, String, String) -> Boolean,
+    ): Boolean
+
+    fun warnReturnedDrafts()
+}
+
+/** 冷启动恢复所需的权限、分叉边界、路由与群组房间草稿查询。 */
+internal interface ColdStartAccessAndRooms {
+    fun prepareSavedRoom(draftKey: String): (() -> String)?
+
+    fun hasRoomForDraft(draftKey: String): Boolean
+
+    fun isPhysicalSessionDenied(
+        profile: String?,
+        sessionId: String?,
+    ): Boolean
+
+    fun isSessionDenied(session: SessionState): Boolean
+
+    fun crossesForkBoundary(session: SessionState): Boolean
+
+    fun canDisplayProfile(profile: String?): Boolean
+
+    fun nextRoute(): String?
+}
+
+/** 冷启动恢复所需的阅读位置、子代理监听、桌面投递挂起与原生恢复副作用。 */
+internal interface ColdStartSideEffects {
+    fun hydrateReadingPosition(
+        session: SessionState,
+        touch: Boolean,
+    )
+
+    fun touchReadingPosition(session: SessionState)
+
+    fun watchSubagents(session: SessionState)
+
+    fun holdDesktopDelivery(session: SessionState)
+
+    suspend fun startNativeRestoring(
+        session: SessionState,
+        text: String,
+        key: String,
+    ): Boolean
+}
+
+/**
+ * 冷启动恢复协调器：拥有待恢复回合、冷启动单次恢复与历史重试。
+ * 只持有显式不可变参数、最小状态宿主与按职责分组的协作者接口，
+ * 不持有 Compose、`Activity`、`ChatState`、`HostedGroups` 或 `SprintWorkspaceController`。
+ */
+internal class ColdStartRestoreCoordinator(
+    private val prefs: SharedPreferences,
+    private val accountKey: String,
+    private val scope: CoroutineScope,
+    private val persistence: WorkspacePersistenceCoordinator,
+    private val historyLoader: SessionHistoryLoader,
+    private val observationCoordinator: SessionObservationCoordinator,
+    private val sessionHost: ColdStartSessionHost,
+    private val recovery: ColdStartRecoveryActions,
+    private val access: ColdStartAccessAndRooms,
+    private val effects: ColdStartSideEffects,
 ) {
     fun restorePending(s: SessionState) {
-        if (s.holdPendingIfDenied(isSessionDenied(s))) return
+        if (s.holdPendingIfDenied(access.isSessionDenied(s))) return
         val pending = s.nativePending
         if (pending != null &&
             !pending.hasSubmissionRisk &&
@@ -115,7 +188,7 @@ internal class ColdStartRestoreCoordinator(
             val original = s.pendingText
             val key = s.lastCreateKey
             if (s.sessionId == null) {
-                returnUnsubmittedNewSession(
+                recovery.returnUnsubmittedNewSession(
                     s,
                     key,
                     s.queue.copy(firstTurn = pending.firstTurn),
@@ -133,24 +206,27 @@ internal class ColdStartRestoreCoordinator(
                     pending.fromQueue,
                 )
             } else {
-                val returned = returnUnsubmittedExisting(s) { isSessionDenied(it) || crossesForkBoundary(it) }
-                if (returned && !persistence.persist(sync = true)) warnReturnedDrafts()
+                val returned = recovery.returnUnsubmittedExisting(s) { access.isSessionDenied(it) || access.crossesForkBoundary(it) }
+                if (returned && !persistence.persist(sync = true)) recovery.warnReturnedDrafts()
             }
             return
         }
-        if (s.forkQuarantined || crossesForkBoundary(s)) return
+        if (s.forkQuarantined || access.crossesForkBoundary(s)) return
         if (pending?.plainDesktop == true && pending.maybeAccepted && s.live == null) {
-            holdDesktopDelivery(s)
+            effects.holdDesktopDelivery(s)
             return
         }
         if (s.observedNative != null && pending == null && s.botProfile != null && !s.placeholderSid) {
             // Read-only receipt check clears stale checkpoints without calling session.resume.
             historyLoader.requestSessionHistory(s)
             val bot = s.botProfile!!
-            val auth = authGeneration()
+            val auth = sessionHost.authGeneration()
             scope.launch {
                 observationCoordinator.reconcileObservedCheckpoint(s, bot, auth) {
-                    isLogged() && authGeneration() == auth && sessions()[s.key] === s && !isSessionDenied(s)
+                    sessionHost.isLogged() &&
+                        sessionHost.authGeneration() == auth &&
+                        sessionHost.sessions()[s.key] === s &&
+                        !access.isSessionDenied(s)
                 }
             }
         } else if (pending == null || s.botProfile == null || s.placeholderSid) {
@@ -159,7 +235,7 @@ internal class ColdStartRestoreCoordinator(
             val key = s.lastCreateKey
             val notice = "旧发送结果待核对，原稿已保留"
             if (s.sessionId == null) {
-                returnUnsubmittedNewSession(
+                recovery.returnUnsubmittedNewSession(
                     s,
                     key,
                     s.queue,
@@ -178,7 +254,7 @@ internal class ColdStartRestoreCoordinator(
                 )
                 return
             }
-            val editor = checkedReceiptEditor(s) { isSessionDenied(it) || crossesForkBoundary(it) } ?: return
+            val editor = recovery.checkedReceiptEditor(s) { access.isSessionDenied(it) || access.crossesForkBoundary(it) } ?: return
             val keep =
                 recoverDesktopDraft(
                     pending ?: NativeCheckpoint(),
@@ -200,42 +276,42 @@ internal class ColdStartRestoreCoordinator(
                 s.nativePending = pending
             }
         } else {
-            scope.launch(start = CoroutineStart.UNDISPATCHED) { startNativeRestoring(s, s.pendingText, s.lastCreateKey) }
+            scope.launch(start = CoroutineStart.UNDISPATCHED) { effects.startNativeRestoring(s, s.pendingText, s.lastCreateKey) }
         }
     }
 
     /** 恢复本账号的本地记录。只有绑定了 Bot 的原生提交可以重新查询。 */
     fun restoreOnce(): Job? {
-        if (isRestored() || isRestoring()) return null
-        setRestoring(true)
-        val startGen = authGeneration()
+        if (sessionHost.isRestored() || sessionHost.isRestoring()) return null
+        sessionHost.setRestoring(true)
+        val startGen = sessionHost.authGeneration()
         var launchedJob: Job? = null
         try {
             val saved = readSavedSessionIndex(prefs).entries
             val curSid = prefs.readStringOrQuarantine(KEY_CURRENT, null)?.takeIf { it.isNotBlank() }
-            val savedRoom = prefs.readStringOrQuarantine("mo_current_room:$accountKey", null)?.let(prepareSavedRoom)
+            val savedRoom = prefs.readStringOrQuarantine("mo_current_room:$accountKey", null)?.let(access::prepareSavedRoom)
             val savedEditor = prefs.readStringOrQuarantine("mo_current_editor:$accountKey", null)
 
             fun restoreDestination() {
                 if (savedRoom != null) {
-                    setCurrentKey(savedRoom())
+                    sessionHost.setCurrentKey(savedRoom())
                 } else if (savedEditor != null) {
-                    newChatFor(
-                        savedEditor.sessionProfile() ?: composerSession().botProfile,
-                        !hasRoomForDraft(composerSession().composerSlot),
+                    recovery.newChatFor(
+                        savedEditor.sessionProfile() ?: sessionHost.composerSession().botProfile,
+                        !access.hasRoomForDraft(sessionHost.composerSession().composerSlot),
                     )
-                    setNextBot(nextRoute())
+                    sessionHost.setNextBot(access.nextRoute())
                 }
             }
             if (saved.isEmpty()) {
-                setRestoring(false)
-                setRestored(true)
+                sessionHost.setRestoring(false)
+                sessionHost.setRestored(true)
                 // 建会话期间退出时，分别恢复每条提交的草稿和协议检查点。
                 // 没有提交编号的历史编辑由原账号新建页单独取回，不能绑定到当前会话。
                 val drafts = persistence.loadDrafts()
                 val sendDrafts = drafts.filter { it.createKey.isNotBlank() }
                 sendDrafts.forEach { draft ->
-                    val s = restoreSubmission(draft.createKey, draft.botProfile)
+                    val s = recovery.restoreSubmission(draft.createKey, draft.botProfile)
                     s.pendingText = draft.text
                     s.lastCreateKey = draft.createKey
                     s.updatedAt = draft.updatedAt.takeIf { it > 0L } ?: System.currentTimeMillis()
@@ -255,7 +331,7 @@ internal class ColdStartRestoreCoordinator(
                     restorePending(s)
                 }
                 restoreDestination()
-                setQueueRestoreReady(true)
+                sessionHost.setQueueRestoreReady(true)
                 return null
             }
             // 先按最近活动排序把所有会话建出来（避免拉历史期间列表还缺项），再并行补内容
@@ -263,11 +339,11 @@ internal class ColdStartRestoreCoordinator(
             val restoredBySlot = LinkedHashMap<String, SessionState>(saved.size)
             val pendingTaskGroups = pendingTaskRestoreGroups(saved)
             var collisionQuarantined = false
-            val quarantinedByKey = HashMap<String, Boolean>(sessions().size + saved.size)
-            sessions().forEach { (k, v) -> quarantinedByKey[k] = v.forkQuarantined }
+            val quarantinedByKey = HashMap<String, Boolean>(sessionHost.sessions().size + saved.size)
+            sessionHost.sessions().forEach { (k, v) -> quarantinedByKey[k] = v.forkQuarantined }
             saved.sortedByDescending { it.updatedAt }.forEach { item ->
                 val s =
-                    restoreSavedSession(
+                    recovery.restoreSavedSession(
                         item,
                         Triple(item.botProfile, item.sid, item.localArchive) in pendingTaskGroups,
                     )
@@ -277,9 +353,9 @@ internal class ColdStartRestoreCoordinator(
                 if (targets.any { it.second === s }) {
                     val mergedChanged = mergeColdStartCollisionPolicy(s, item, accountKey, prevQuarantined = prevQuarantined)
                     val deniedCollision =
-                        isPhysicalSessionDenied(item.botProfile, item.sid) ||
-                            isPhysicalSessionDenied(item.botProfile, item.historySid) ||
-                            isPhysicalSessionDenied(item.botProfile, item.confirmedSid)
+                        access.isPhysicalSessionDenied(item.botProfile, item.sid) ||
+                            access.isPhysicalSessionDenied(item.botProfile, item.historySid) ||
+                            access.isPhysicalSessionDenied(item.botProfile, item.confirmedSid)
                     val heldDenied = s.holdPendingIfDenied(deniedCollision)
                     quarantinedByKey[s.key] = s.forkQuarantined
                     if (mergedChanged || (!prevQuarantined && s.forkQuarantined) || heldDenied) {
@@ -305,7 +381,7 @@ internal class ColdStartRestoreCoordinator(
                     s.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.LocalArchiveOnly)
                     s.historyError = "此旧任务已保存在本机，无法核对发送结果"
                 } else {
-                    if (!item.forkQuarantined && !s.forkQuarantined) hydrateReadingPosition(s, false)
+                    if (!item.forkQuarantined && !s.forkQuarantined) effects.hydrateReadingPosition(s, false)
                 }
                 if (item.desktopUnconfirmed) {
                     if (s.queue.entries.isNotEmpty() && !s.queue.paused) s.saveComposer(s.queue.copy(paused = true))
@@ -354,9 +430,9 @@ internal class ColdStartRestoreCoordinator(
                         else -> SessionWritePolicy.PendingSourceVerification
                     }
                 val deniedOnColdStart =
-                    isPhysicalSessionDenied(item.botProfile, item.sid) ||
-                        isPhysicalSessionDenied(item.botProfile, item.historySid) ||
-                        isPhysicalSessionDenied(item.botProfile, item.confirmedSid)
+                    access.isPhysicalSessionDenied(item.botProfile, item.sid) ||
+                        access.isPhysicalSessionDenied(item.botProfile, item.historySid) ||
+                        access.isPhysicalSessionDenied(item.botProfile, item.confirmedSid)
                 if (s.live == null && s.nativePending == null) {
                     s.lastCreateKey = item.createKey.orEmpty()
                     s.pendingText = item.pendingText.orEmpty()
@@ -374,7 +450,7 @@ internal class ColdStartRestoreCoordinator(
                             s.subagentCursor = it.cursor
                         }
                     }
-                    if (!item.forkQuarantined && !s.forkQuarantined) watchSubagents(s)
+                    if (!item.forkQuarantined && !s.forkQuarantined) effects.watchSubagents(s)
                 }
                 quarantinedByKey[s.key] = s.forkQuarantined
                 targets.add(item to s)
@@ -386,8 +462,8 @@ internal class ColdStartRestoreCoordinator(
             val sendDrafts = drafts.filter { it.createKey.isNotBlank() }
             val draftSessions = ArrayList<SessionState>()
             sendDrafts.forEach { draft ->
-                if (!draftAlreadySaved(draft, restoredSaved) && !draftAlreadyShown(draft, sessions().values)) {
-                    val s = restoreSubmission(draft.createKey, draft.botProfile)
+                if (!draftAlreadySaved(draft, restoredSaved) && !draftAlreadyShown(draft, sessionHost.sessions().values)) {
+                    val s = recovery.restoreSubmission(draft.createKey, draft.botProfile)
                     s.pendingText = draft.text
                     s.lastCreateKey = draft.createKey
                     s.updatedAt = draft.updatedAt.takeIf { it > 0L } ?: System.currentTimeMillis()
@@ -413,9 +489,9 @@ internal class ColdStartRestoreCoordinator(
             // 当前会话指针：上次显示的那个，找不到就取最近活动的；草稿更新则显示草稿
             val curSession = resolveRestoredCurrentSession(targets, restoredBySlot, curSid)
             val latestDraft = draftSessions.maxByOrNull { it.updatedAt }
-            val activeComposer = composerSession()
+            val activeComposer = sessionHost.composerSession()
             val hasComposerDraft = activeComposer.hasComposerDraft
-            setCurrentKey(
+            sessionHost.setCurrentKey(
                 if (latestDraft != null && latestDraft.updatedAt > curSession.updatedAt) {
                     latestDraft.key
                 } else if (curSid == null && hasComposerDraft) {
@@ -424,16 +500,16 @@ internal class ColdStartRestoreCoordinator(
                     curSession.key
                 },
             )
-            touchReadingPosition(currentSession())
+            effects.touchReadingPosition(sessionHost.currentSession())
 
             restoreDestination()
-            val gen = authGeneration()
+            val gen = sessionHost.authGeneration()
             // A slow history page must not hold up prompts or replay of an already admitted turn.
             targets.forEach { (_, session) ->
-                if (!isSessionDenied(session)) restorePending(session)
+                if (!access.isSessionDenied(session)) restorePending(session)
             }
             draftSessions.forEach(::restorePending)
-            setQueueRestoreReady(true)
+            sessionHost.setQueueRestoreReady(true)
             val job =
                 scope.launch {
                     var completedNormally = false
@@ -442,14 +518,14 @@ internal class ColdStartRestoreCoordinator(
                         coroutineScope {
                             // 长期未打开的会话只恢复标识和草稿，正文交给前台预取；已拒权的物理会话在入队前过滤。
                             targets.forEach { (item, s) ->
-                                if (isSessionDenied(s) ||
+                                if (access.isSessionDenied(s) ||
                                     s.forkQuarantined ||
                                     s.permanentReadOnlyPolicy() != null ||
                                     historyLoader.crossesForkBoundary(s)
                                 ) {
                                     return@forEach
                                 }
-                                if (s !== currentSession() &&
+                                if (s !== sessionHost.currentSession() &&
                                     !item.running &&
                                     item.createKey.isNullOrBlank() &&
                                     item.nativePending == null &&
@@ -463,7 +539,7 @@ internal class ColdStartRestoreCoordinator(
                                         s.permanentReadOnlyPolicy() != null ||
                                         s.forkQuarantined ||
                                         historyLoader.crossesForkBoundary(s) ||
-                                        isSessionDenied(s) ||
+                                        access.isSessionDenied(s) ||
                                         !historyLoader.isProfileAllowed(s.botProfile)
                                     ) {
                                         return@history
@@ -473,11 +549,11 @@ internal class ColdStartRestoreCoordinator(
                                     val request = s.historyRequestToken
                                     val version = historyLoader.fingerprint(profileSessionKey(s.botProfile, historySid))
                                     val res = historyLoader.transcripts.load(version)
-                                    if (gen != authGeneration() ||
-                                        sessions()[s.key] !== s ||
+                                    if (gen != sessionHost.authGeneration() ||
+                                        sessionHost.sessions()[s.key] !== s ||
                                         s.historyEpoch != epoch ||
                                         s.historyRequestToken != request ||
-                                        isSessionDenied(s) ||
+                                        access.isSessionDenied(s) ||
                                         s.historySessionId != historySid
                                     ) {
                                         return@history
@@ -499,17 +575,20 @@ internal class ColdStartRestoreCoordinator(
                                         val failure = res as? SessionMessagesOutcome.Failure
                                         val code = failure?.httpCode ?: 0
                                         allOk = false
-                                        if (sessions()[s.key] === s && gen == authGeneration() && s.historySessionId == historySid) {
+                                        if (sessionHost.sessions()[s.key] === s &&
+                                            gen == sessionHost.authGeneration() &&
+                                            s.historySessionId == historySid
+                                        ) {
                                             s.historyError = historyErrorMessage(code, failure?.message)
                                         }
                                         return@history
                                     }
                                     withContext(Dispatchers.Main) {
-                                        if (sessions()[s.key] !== s || isSessionDenied(s)) return@withContext
+                                        if (sessionHost.sessions()[s.key] !== s || access.isSessionDenied(s)) return@withContext
                                         // 不再按“已有内容”整段跳过：恢复期间用户可能已经发了新消息，
                                         // 历史要合并进来，否则这条会话本次进程内永远看不到旧消息（P2-4）
                                         if (s.historySessionId != historySid ||
-                                            gen != authGeneration() ||
+                                            gen != sessionHost.authGeneration() ||
                                             s.historyEpoch != epoch ||
                                             s.historyRequestToken != request
                                         ) {
@@ -525,23 +604,23 @@ internal class ColdStartRestoreCoordinator(
                         withContext(Dispatchers.Main) {
                             // 登录代际变了（期间发生过 401）：这次 restore 的所有结果作废，
                             // 绝不能把 handle401 设的 restored=false 再盖回 true（P0-1）。
-                            if (gen != authGeneration()) return@withContext
-                            setRestoring(false)
-                            if (restoreSucceeded(allOk, isLogged())) setRestored(true)
+                            if (gen != sessionHost.authGeneration()) return@withContext
+                            sessionHost.setRestoring(false)
+                            if (restoreSucceeded(allOk, sessionHost.isLogged())) sessionHost.setRestored(true)
                             persistence.persist()
                             completedNormally = true
                         }
                     } finally {
-                        if (!completedNormally && gen == authGeneration()) {
-                            setRestoring(false)
+                        if (!completedNormally && gen == sessionHost.authGeneration()) {
+                            sessionHost.setRestoring(false)
                         }
                     }
                 }
             launchedJob = job
             return job
         } finally {
-            if (launchedJob == null && startGen == authGeneration()) {
-                setRestoring(false)
+            if (launchedJob == null && startGen == sessionHost.authGeneration()) {
+                sessionHost.setRestoring(false)
             }
         }
     }
@@ -551,8 +630,8 @@ internal class ColdStartRestoreCoordinator(
      * 成功后清错误；失败刷新错误文案。没有 sid 的纯草稿不走这里（交给重发入口建会话）。
      */
     fun retryHistory(s: SessionState) {
-        if (!canDisplayProfile(s.botProfile)) {
-            clearRevokedProfileHistory(listOf(s), canDisplayProfile)
+        if (!access.canDisplayProfile(s.botProfile)) {
+            clearRevokedProfileHistory(listOf(s), access::canDisplayProfile)
             return
         }
         historyLoader.requestSessionHistory(s, force = true, manual = true)

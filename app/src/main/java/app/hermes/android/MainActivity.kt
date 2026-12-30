@@ -5059,58 +5059,147 @@ internal fun Root(
                 persistence = persistence,
                 historyLoader = historyLoader,
                 observationCoordinator = observationCoordinator,
-                isLogged = { state.logged },
-                authGeneration = { state.authGeneration },
-                isRestored = { state.restored },
-                setRestored = { state.restored = it },
-                isRestoring = { state.restoring },
-                setRestoring = { state.restoring = it },
-                setQueueRestoreReady = { state.queueRestoreReady = it },
-                currentSession = { state.current },
-                composerSession = { state.composer },
-                setCurrentKey = { state.currentKey = it },
-                setNextBot = { state.nextBot = it },
-                sessions = { state.sessions },
-                newChatFor = { profile, bindInitial -> state.newChatFor(profile, bindInitial = bindInitial) },
-                restoreSubmission = { requestId, profile -> state.restoreSubmission(requestId, profile) },
-                restoreSavedSession = { item, deferUnmovedMerge ->
-                    state.restoreSavedSession(item, deferUnmovedMerge = deferUnmovedMerge)
-                },
-                checkedReceiptEditor = { s, unavailable -> state.checkedReceiptEditor(s, unavailable) },
-                returnUnsubmittedExisting = { s, unavailable -> state.returnUnsubmittedExisting(s, unavailable) },
-                returnUnsubmittedNewSession = { s, key, queue, draft, files, notice, unsentTurn, unsentFromQueue ->
-                    state.returnUnsubmittedNewSession(
-                        s,
-                        key,
-                        queue,
-                        draft,
-                        files,
-                        notice,
-                        prefs,
-                        unsentTurn = unsentTurn,
-                        unsentFromQueue = unsentFromQueue,
-                    )
-                },
-                warnReturnedDrafts = { state.returnedDrafts.warn() },
-                prepareSavedRoom = { draftKey ->
-                    groups.roomForDraft(draftKey)?.let { room ->
-                        {
-                            groups.bind(room.key, room)
-                            state.groupSession(room.key, room.profile).key
+                sessionHost =
+                    object : ColdStartSessionHost {
+                        override fun isLogged(): Boolean = state.logged
+
+                        override fun authGeneration(): Int = state.authGeneration
+
+                        override fun isRestored(): Boolean = state.restored
+
+                        override fun setRestored(restored: Boolean) {
+                            state.restored = restored
                         }
-                    }
-                },
-                hasRoomForDraft = { draftKey -> groups.roomForDraft(draftKey) != null },
-                isPhysicalSessionDenied = sprint::isPhysicalSessionDenied,
-                isSessionDenied = { latestIsSessionDenied(it) },
-                crossesForkBoundary = { latestCrossesForkBoundary(it) },
-                canDisplayProfile = { latestCanDisplayProfile(it) },
-                nextRoute = { latestNextRoute() },
-                hydrateReadingPosition = { s, touch -> latestHydrateReadingPosition(s, touch) },
-                touchReadingPosition = { latestTouchReadingPosition(it) },
-                watchSubagents = { latestWatchSubagents(it) },
-                holdDesktopDelivery = { latestHoldDesktopDelivery(it) },
-                startNativeRestoring = { s, text, key -> latestStartNativeRestoring(s, text, key) },
+
+                        override fun isRestoring(): Boolean = state.restoring
+
+                        override fun setRestoring(restoring: Boolean) {
+                            state.restoring = restoring
+                        }
+
+                        override fun setQueueRestoreReady(ready: Boolean) {
+                            state.queueRestoreReady = ready
+                        }
+
+                        override fun currentSession(): SessionState = state.current
+
+                        override fun composerSession(): SessionState = state.composer
+
+                        override fun setCurrentKey(key: String) {
+                            state.currentKey = key
+                        }
+
+                        override fun setNextBot(profile: String?) {
+                            state.nextBot = profile
+                        }
+
+                        override fun sessions(): Map<String, SessionState> = state.sessions
+                    },
+                recovery =
+                    object : ColdStartRecoveryActions {
+                        override fun newChatFor(
+                            profile: String?,
+                            bindInitial: Boolean,
+                        ): SessionState = state.newChatFor(profile, bindInitial = bindInitial)
+
+                        override fun restoreSubmission(
+                            requestId: String,
+                            profile: String?,
+                        ): SessionState = state.restoreSubmission(requestId, profile)
+
+                        override fun restoreSavedSession(
+                            item: SavedSession,
+                            deferUnmovedMerge: Boolean,
+                        ): SessionState = state.restoreSavedSession(item, deferUnmovedMerge = deferUnmovedMerge)
+
+                        override fun checkedReceiptEditor(
+                            session: SessionState,
+                            unavailable: (SessionState) -> Boolean,
+                        ): SessionState? = state.checkedReceiptEditor(session, unavailable)
+
+                        override fun returnUnsubmittedExisting(
+                            session: SessionState,
+                            unavailable: (SessionState) -> Boolean,
+                        ): Boolean = state.returnUnsubmittedExisting(session, unavailable)
+
+                        override fun returnUnsubmittedNewSession(
+                            session: SessionState,
+                            submissionId: String,
+                            queue: ComposerQueue,
+                            draft: String,
+                            files: List<ComposerAttachment>,
+                            notice: String,
+                            unsentTurn: QueuedPrompt,
+                            unsentFromQueue: Boolean,
+                        ): Boolean =
+                            state.returnUnsubmittedNewSession(
+                                session,
+                                submissionId,
+                                queue,
+                                draft,
+                                files,
+                                notice,
+                                prefs,
+                                unsentTurn = unsentTurn,
+                                unsentFromQueue = unsentFromQueue,
+                            )
+
+                        override fun warnReturnedDrafts() {
+                            state.returnedDrafts.warn()
+                        }
+                    },
+                access =
+                    object : ColdStartAccessAndRooms {
+                        override fun prepareSavedRoom(draftKey: String): (() -> String)? =
+                            groups.roomForDraft(draftKey)?.let { room ->
+                                {
+                                    groups.bind(room.key, room)
+                                    state.groupSession(room.key, room.profile).key
+                                }
+                            }
+
+                        override fun hasRoomForDraft(draftKey: String): Boolean = groups.roomForDraft(draftKey) != null
+
+                        override fun isPhysicalSessionDenied(
+                            profile: String?,
+                            sessionId: String?,
+                        ): Boolean = sprint.isPhysicalSessionDenied(profile, sessionId)
+
+                        override fun isSessionDenied(session: SessionState): Boolean = latestIsSessionDenied(session)
+
+                        override fun crossesForkBoundary(session: SessionState): Boolean = latestCrossesForkBoundary(session)
+
+                        override fun canDisplayProfile(profile: String?): Boolean = latestCanDisplayProfile(profile)
+
+                        override fun nextRoute(): String? = latestNextRoute()
+                    },
+                effects =
+                    object : ColdStartSideEffects {
+                        override fun hydrateReadingPosition(
+                            session: SessionState,
+                            touch: Boolean,
+                        ) {
+                            latestHydrateReadingPosition(session, touch)
+                        }
+
+                        override fun touchReadingPosition(session: SessionState) {
+                            latestTouchReadingPosition(session)
+                        }
+
+                        override fun watchSubagents(session: SessionState) {
+                            latestWatchSubagents(session)
+                        }
+
+                        override fun holdDesktopDelivery(session: SessionState) {
+                            latestHoldDesktopDelivery(session)
+                        }
+
+                        override suspend fun startNativeRestoring(
+                            session: SessionState,
+                            text: String,
+                            key: String,
+                        ): Boolean = latestStartNativeRestoring(session, text, key)
+                    },
             )
         }
 
