@@ -313,7 +313,7 @@ class SessionNavigationCoordinatorTest {
 
         assertEquals("beta", state.current.botProfile)
         assertEquals("", state.current.input)
-        assertEquals("group draft", drafts.read("new:alpha"))
+        assertEquals("group draft", drafts.read(newComposerSlot("alpha")))
         assertEquals(2, persistence.persistCalls)
 
         val unboundPrefs = ComposerDraftStore(ChatReadingPositionStoreTest.InMemoryReadingPrefs())

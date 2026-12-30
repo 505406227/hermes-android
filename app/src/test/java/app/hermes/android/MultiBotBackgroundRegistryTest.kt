@@ -612,8 +612,10 @@ class MultiBotBackgroundRegistryTest {
                         otherBgState = BackgroundHolderRuntimeState.RUNNING,
                     )
                 assertTrue(stateB.contains("bot-a"))
-                assertTrue(stateB.contains("未接管后台"))
+                assertTrue(stateB.contains("当前未接收"))
                 assertTrue(stateB.contains("正在后台接收"))
+                assertFalse(stateB.contains("槽位"))
+                assertFalse(stateB.contains("确认运行"))
 
                 val capsB =
                     formatMobileCapabilitiesSummary(
@@ -623,16 +625,17 @@ class MultiBotBackgroundRegistryTest {
                         awareness = awarenessB,
                     )
                 assertTrue(capsB.contains("已保存规则"))
-                assertTrue(capsB.contains("当前未接管后台"))
+                assertTrue(capsB.contains("当前未接收"))
 
                 val noticeBWithSwitch = formatPersistentBackgroundNotice(awarenessB, canSwitchBackground = true)
                 assertTrue(noticeBWithSwitch.contains("bot-a"))
-                assertTrue(noticeBWithSwitch.contains("不会接管后台"))
-                assertTrue(noticeBWithSwitch.contains("切换到当前 Bot 接收"))
+                assertTrue(noticeBWithSwitch.contains("不会自动接管"))
+                assertFalse(noticeBWithSwitch.contains("请返回手机共享页"))
                 assertFalse(noticeBWithSwitch.contains("离开当前私聊后仍"))
 
                 val noticeBWithoutSwitch = formatPersistentBackgroundNotice(awarenessB, canSwitchBackground = false)
-                assertFalse(noticeBWithoutSwitch.contains("切换到当前 Bot 接收"))
+                assertTrue(noticeBWithoutSwitch.contains("不会自动接管"))
+                assertFalse(noticeBWithoutSwitch.contains("请返回手机共享页"))
                 assertFalse(noticeBWithoutSwitch.contains("离开当前私聊后仍"))
 
                 val resumeWithBtn =
@@ -641,20 +644,21 @@ class MultiBotBackgroundRegistryTest {
                         switchButtonVisible = true,
                         otherState = BackgroundHolderRuntimeState.RUNNING,
                     )
-                assertTrue(resumeWithBtn.contains("切换到当前 Bot 接收"))
                 assertTrue(resumeWithBtn.contains("正在后台接收"))
+                assertTrue(resumeWithBtn.contains("尚未开始接收"))
+                assertFalse(resumeWithBtn.contains("下方按钮"))
                 val resumeWithoutBtn =
                     formatResumeWhileOtherRunningStatus(
                         "bot-a",
                         switchButtonVisible = false,
                         otherState = BackgroundHolderRuntimeState.RUNNING,
                     )
-                assertFalse(resumeWithoutBtn.contains("切换到当前 Bot 接收"))
+                assertTrue(resumeWithoutBtn.contains("正在后台接收"))
                 assertFalse(resumeWithoutBtn.contains("下方按钮"))
 
                 val refusedResume = formatBackgroundStartRefusedStatus()
-                assertTrue(refusedResume.contains("未能启动"))
-                assertTrue(refusedResume.contains("未在后台运行"))
+                assertTrue(refusedResume.contains("启动失败"))
+                assertTrue(refusedResume.contains("未在后台接收"))
 
                 val activeSelfNotice =
                     formatPersistentBackgroundNotice(
@@ -741,8 +745,9 @@ class MultiBotBackgroundRegistryTest {
                 assertEquals(listOf("ga-cal"), store.activeGrantsFor(botA).map { it.grantId })
                 assertEquals(listOf("gb-rem"), store.activeGrantsFor(botB).map { it.grantId })
                 val refusedSwitchText = formatBackgroundSwitchResultStatus(refusedStart, "bot-a")
-                assertTrue(refusedSwitchText.contains("未能启动"))
-                assertTrue(refusedSwitchText.contains("未在后台运行"))
+                assertTrue(refusedSwitchText.contains("已停止「bot-a」"))
+                assertTrue(refusedSwitchText.contains("启动失败"))
+                assertTrue(refusedSwitchText.contains("未在后台接收"))
 
                 // Restore Bot A runtime, then execute a successful explicit switch A -> B -> A.
                 MobileConnectorBackgroundRegistry.clearBinding(subject = botB, metadataStore = metaStore, clearPersisted = false)
@@ -774,9 +779,10 @@ class MultiBotBackgroundRegistryTest {
                     assertEquals(listOf("gb-rem"), store.activeGrantsFor(botB).map { it.grantId })
                     val switchToBText = formatBackgroundSwitchResultStatus(switchedToB, "bot-a")
                     assertTrue(switchToBText.contains("已停止「bot-a」"))
-                    assertTrue(switchToBText.contains("已向系统发起本 Bot 后台启动请求"))
-                    assertTrue(switchToBText.contains("尚未确认运行"))
+                    assertTrue(switchToBText.contains("正在启动本 Bot"))
                     assertFalse(switchToBText.contains("已切换到本 Bot 后台接收"))
+                    assertFalse(switchToBText.contains("槽位"))
+                    assertFalse(switchToBText.contains("确认运行"))
 
                     assertTrue(runtimeB.start())
                     MobileConnectorBackgroundRegistry.attachRuntime(runtimeB)
@@ -844,7 +850,7 @@ class MultiBotBackgroundRegistryTest {
                 assertEquals(0, stopServiceCalls)
                 assertSame(bindingB, MobileConnectorBackgroundRegistry.currentBinding())
                 assertEquals(
-                    "已接入本 Bot，但后台接收未能启动，当前未在后台运行。",
+                    "本 Bot 启动失败，当前未在后台接收。",
                     formatBackgroundSwitchResultStatus(result, null),
                 )
             } finally {
@@ -899,10 +905,11 @@ class MultiBotBackgroundRegistryTest {
                         availability = SharingAvailability.Ready,
                         bgBoundIdle = true,
                     )
-                assertTrue(selfIdleSummary.contains("已绑定后台槽位"))
-                assertTrue(selfIdleSummary.contains("当前未运行"))
+                assertTrue(selfIdleSummary.contains("已保存，尚未开始接收"))
                 assertFalse(selfIdleSummary.contains("正在接收"))
                 assertFalse(selfIdleSummary.contains("后台运行中"))
+                assertFalse(selfIdleSummary.contains("后台接收中"))
+                assertFalse(selfIdleSummary.contains("槽位"))
 
                 val otherIdleSummary =
                     formatMobileStateSummary(
@@ -915,9 +922,10 @@ class MultiBotBackgroundRegistryTest {
                         otherBgState = BackgroundHolderRuntimeState.BOUND_IDLE,
                     )
                 assertTrue(otherIdleSummary.contains("bot-a"))
-                assertTrue(otherIdleSummary.contains("未运行"))
+                assertTrue(otherIdleSummary.contains("尚未开始接收"))
                 assertFalse(otherIdleSummary.contains("正在接收"))
-                assertFalse(otherIdleSummary.contains("后台运行中"))
+                assertFalse(otherIdleSummary.contains("后台接收中"))
+                assertFalse(otherIdleSummary.contains("槽位"))
 
                 // Fail-closed default when caller omits otherBgState.
                 val defaultOtherSummary =
@@ -930,12 +938,12 @@ class MultiBotBackgroundRegistryTest {
                         availability = SharingAvailability.Ready,
                     )
                 assertFalse(defaultOtherSummary.contains("正在接收"))
-                assertFalse(defaultOtherSummary.contains("后台运行中"))
+                assertFalse(defaultOtherSummary.contains("后台接收中"))
 
                 val otherIdleResume = formatResumeWhileOtherRunningStatus("bot-a", switchButtonVisible = true)
-                assertTrue(otherIdleResume.contains("未运行"))
+                assertTrue(otherIdleResume.contains("尚未开始接收"))
                 assertFalse(otherIdleResume.contains("正在接收"))
-                assertFalse(otherIdleResume.contains("后台运行中"))
+                assertFalse(otherIdleResume.contains("后台接收中"))
 
                 // Requested start (startForegroundService accepted): START_REQUESTED, NOT RUNNING.
                 MobileConnectorBackgroundRegistry.beginStartIntent(botA)
@@ -962,9 +970,10 @@ class MultiBotBackgroundRegistryTest {
                         availability = SharingAvailability.Ready,
                         bgStartPending = true,
                     )
-                assertTrue(selfPendingSummary.contains("尚未确认运行"))
-                assertFalse(selfPendingSummary.contains("后台运行中"))
-                assertTrue(formatBackgroundStartRequestedStatus().contains("尚未确认运行"))
+                assertTrue(selfPendingSummary.contains("正在启动后台…"))
+                assertFalse(selfPendingSummary.contains("后台接收中"))
+                assertFalse(selfPendingSummary.contains("确认运行"))
+                assertTrue(formatBackgroundStartRequestedStatus().contains("正在启动后台…"))
                 assertFalse(formatBackgroundStartRequestedStatus().contains("已恢复后台接收"))
 
                 // Caps and persistent notice reflect starting vs bound-idle honestly.
@@ -984,11 +993,11 @@ class MultiBotBackgroundRegistryTest {
                         activeCapabilityLabels = listOf("提醒"),
                         grantedFolderCount = 0,
                         awareness = boundIdleAwareness,
-                    ).contains("当前未运行"),
+                    ).contains("尚未开始接收"),
                 )
                 assertTrue(
                     formatPersistentBackgroundNotice(selfPendingAwareness, canSwitchBackground = false)
-                        .contains("尚未确认运行"),
+                        .contains("正在启动后台…"),
                 )
                 val otherIdleAwareness =
                     resolveMobileBackgroundAwareness(
@@ -1000,7 +1009,7 @@ class MultiBotBackgroundRegistryTest {
                         otherBgState = BackgroundHolderRuntimeState.BOUND_IDLE,
                     )
                 val otherIdleNotice = formatPersistentBackgroundNotice(otherIdleAwareness, canSwitchBackground = true)
-                assertTrue(otherIdleNotice.contains("未运行"))
+                assertTrue(otherIdleNotice.contains("尚未开始接收"))
                 assertFalse(otherIdleNotice.contains("正在接收"))
 
                 // Only confirmed running runtime transitions to RUNNING and clears pendingStartSubject.
@@ -1135,7 +1144,7 @@ class MultiBotBackgroundRegistryTest {
                 assertFalse(beforeStopSaveFail.startRequested)
                 assertTrue(beforeStopSaveFail.saveFailed)
                 assertEquals(0, stopCalls)
-                assertTrue(formatBackgroundSwitchResultStatus(beforeStopSaveFail, null).contains("保存本 Bot 后台绑定失败"))
+                assertTrue(formatBackgroundSwitchResultStatus(beforeStopSaveFail, null).contains("本 Bot 保存失败"))
                 assertTrue(
                     formatBackgroundSwitchFailureStatus(
                         availability = SharingAvailability.Offline,
@@ -1174,7 +1183,7 @@ class MultiBotBackgroundRegistryTest {
                 assertNull(MobileConnectorBackgroundRegistry.activeRuntimeSubject.value)
                 val saveFalseMsg = formatBackgroundSwitchResultStatus(afterStopSaveFalse, "bot-a")
                 assertTrue(saveFalseMsg.contains("已停止「bot-a」"))
-                assertTrue(saveFalseMsg.contains("保存本 Bot 后台绑定失败"))
+                assertTrue(saveFalseMsg.contains("本 Bot 保存失败"))
                 assertFalse(saveFalseMsg.contains("未受影响"))
                 val saveFalseCatchMsg =
                     formatBackgroundSwitchFailureStatus(
@@ -1182,9 +1191,10 @@ class MultiBotBackgroundRegistryTest {
                         previousProfile = "bot-a",
                         lastResult = afterStopSaveFalse,
                         stoppedPrevious = true,
-                        errorMessage = "save failed",
+                        errorMessage = "raw save exception text",
                     )
                 assertTrue(saveFalseCatchMsg.contains("已停止「bot-a」"))
+                assertFalse(saveFalseCatchMsg.contains("raw save exception text"))
                 assertFalse(saveFalseCatchMsg.contains("未受影响"))
 
                 // 3. Failure AFTER stopping A (save throws exception): caught cleanly, stoppedPrevious = true, saveFailed = true.
@@ -1239,8 +1249,9 @@ class MultiBotBackgroundRegistryTest {
                 assertNull(MobileConnectorBackgroundRegistry.activeRuntimeSubject.value)
                 val startThrowMsg = formatBackgroundSwitchResultStatus(afterStopStartThrow, "bot-a")
                 assertTrue(startThrowMsg.contains("已停止「bot-a」"))
-                assertTrue(startThrowMsg.contains("fgs blocked"))
-                assertTrue(startThrowMsg.contains("未在后台运行"))
+                assertTrue(startThrowMsg.contains("本 Bot 启动失败"))
+                assertTrue(startThrowMsg.contains("未在后台接收"))
+                assertFalse(startThrowMsg.contains("fgs blocked"))
                 assertFalse(startThrowMsg.contains("未受影响"))
             } finally {
                 runtimeA.close()
@@ -1347,7 +1358,8 @@ class MultiBotBackgroundRegistryTest {
                 assertNull(MobileConnectorBackgroundRegistry.activeRuntimeSubject.value)
                 val fenceMsg = formatBackgroundSwitchResultStatus(fenceThrowRes, "bot-a")
                 assertTrue(fenceMsg.contains("已停止「bot-a」"))
-                assertTrue(fenceMsg.contains("fence write failed"))
+                assertTrue(fenceMsg.contains("本 Bot 启动失败"))
+                assertFalse(fenceMsg.contains("fence write failed"))
                 assertFalse(fenceMsg.contains("未停止"))
                 assertFalse(fenceMsg.contains("未受影响"))
 
@@ -1561,7 +1573,8 @@ class MultiBotBackgroundRegistryTest {
                 assertNull(attachFail.previousHolderProfile)
                 assertEquals("原 Bot 的本机授权已停用", attachFail.failureReason)
                 val attachFailMsg = formatBackgroundSwitchResultStatus(attachFail, null)
-                assertTrue(attachFailMsg.contains("原 Bot 的本机授权已停用"))
+                assertTrue(attachFailMsg.contains("本 Bot 启动失败"))
+                assertFalse(attachFailMsg.contains("原 Bot 的本机授权已停用"))
                 assertFalse(attachFailMsg.contains("未停止「bot-a」"))
 
                 // resolveOtherBackgroundHolder reports START_REQUESTED when pendingStartSubject is set.
@@ -1599,9 +1612,11 @@ class MultiBotBackgroundRegistryTest {
                         bgStartPending = true,
                         otherBgState = BackgroundHolderRuntimeState.RUNNING,
                     )
-                assertTrue(summary.contains("未接管后台"))
+                assertTrue(summary.contains("当前未接收"))
                 assertTrue(summary.contains("正在后台接收"))
                 assertFalse(summary.contains("正在启动后台"))
+                assertFalse(summary.contains("槽位"))
+                assertFalse(summary.contains("确认运行"))
             } finally {
                 MobileConnectorBackgroundRegistry.clearBinding(metadataStore = metaStore)
                 MobileConnectorBackgroundRegistry.clearForegroundHandoff()

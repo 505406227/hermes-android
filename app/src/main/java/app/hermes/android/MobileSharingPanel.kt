@@ -141,9 +141,9 @@ private fun formatOtherBotSlotPhrase(
 ): String =
     when (otherState) {
         BackgroundHolderRuntimeState.RUNNING -> "「$otherProfile」正在后台接收"
-        BackgroundHolderRuntimeState.START_REQUESTED -> "「$otherProfile」已发起后台启动（待确认运行）"
+        BackgroundHolderRuntimeState.START_REQUESTED -> "「$otherProfile」正在启动后台…"
         BackgroundHolderRuntimeState.BOUND_IDLE, BackgroundHolderRuntimeState.NONE ->
-            "「$otherProfile」占用后台槽位（未运行）"
+            "「$otherProfile」已保存，尚未开始接收"
     }
 
 internal fun resolveMobileBackgroundAwareness(
@@ -199,18 +199,18 @@ internal fun formatMobileStateSummary(
     return when {
         paired && paused && otherNote != null -> "已配对 · 已暂停接收（$otherNote）"
         paired && paused -> "已配对 · 已暂停接收（授权设置已保留）"
-        bgServiceRunning -> "已配对 · 后台运行中"
+        bgServiceRunning -> "已配对 · 后台接收中"
         paired && bgStartPending && !(otherBgState == BackgroundHolderRuntimeState.RUNNING && otherNote != null) ->
-            "已配对 · 正在启动后台（已发起请求，尚未确认运行）"
+            "已配对 · 正在启动后台…"
         paired && otherNote != null && hasPersistentBgGrant -> {
-            val detail = if (conditionPrefix != null) "$conditionPrefix，未接管后台" else "未接管后台"
+            val detail = if (conditionPrefix != null) "$conditionPrefix，当前未接收" else "当前未接收"
             "已配对 · $detail（$otherNote）"
         }
         paired && conditionPrefix == "暂时离线" -> "已配对 · 暂时离线（已保留授权，联网后手动重连）"
         paired && conditionPrefix == "登录已失效" -> "已配对 · 登录已失效（重新登录后恢复）"
         paired && otherNote != null -> "已配对 · 待命（$otherNote）"
-        paired && hasPersistentBgGrant && bgBoundIdle -> "已配对 · 已绑定后台槽位，当前未运行"
-        paired && hasPersistentBgGrant -> "已配对 · 授权已保存，后台未运行"
+        paired && hasPersistentBgGrant && bgBoundIdle -> "已配对 · 已保存，尚未开始接收"
+        paired && hasPersistentBgGrant -> "已配对 · 已保存，尚未开始接收"
         paired -> "已配对 · 待命"
         availability == SharingAvailability.Offline -> "未配对 · 暂时离线"
         else -> "未配对"
@@ -231,12 +231,12 @@ internal fun formatMobileCapabilitiesSummary(
                 if (activeCapabilityLabels.isNotEmpty()) {
                     val bgTag =
                         when (awareness.slotState) {
-                            BotBackgroundSlotState.ACTIVE_SELF -> "（后台运行中）"
-                            BotBackgroundSlotState.STARTING_SELF -> "（已发起后台启动，待确认运行）"
-                            BotBackgroundSlotState.BOUND_IDLE_SELF -> "（已绑定后台槽位，当前未运行）"
-                            BotBackgroundSlotState.HELD_BY_OTHER -> "（已允许后台，当前未接管后台）"
-                            BotBackgroundSlotState.PAUSED_SELF -> "（已允许后台，当前已暂停）"
-                            BotBackgroundSlotState.READY_NOT_RUNNING -> "（已允许后台，当前未运行）"
+                            BotBackgroundSlotState.ACTIVE_SELF -> "（后台接收中）"
+                            BotBackgroundSlotState.STARTING_SELF -> "（正在启动…）"
+                            BotBackgroundSlotState.BOUND_IDLE_SELF -> "（已保存，尚未开始接收）"
+                            BotBackgroundSlotState.HELD_BY_OTHER -> "（已保存，当前未接收）"
+                            BotBackgroundSlotState.PAUSED_SELF -> "（已暂停）"
+                            BotBackgroundSlotState.READY_NOT_RUNNING -> "（已保存，尚未开始接收）"
                             BotBackgroundSlotState.NONE -> ""
                         }
                     val prefix = if (awareness.slotState == BotBackgroundSlotState.HELD_BY_OTHER) "已保存规则：" else "已允许："
@@ -255,87 +255,58 @@ internal fun formatPersistentBackgroundNotice(
 ): String =
     when (awareness.slotState) {
         BotBackgroundSlotState.ACTIVE_SELF ->
-            "已启用持续后台授权，当前由本 Bot 在后台运行。离开当前私聊后仍按已授权范围接收请求，可随时暂停或永久撤销。"
+            "已开启持续后台授权，当前由本 Bot 在后台接收，可随时暂停或撤销。"
         BotBackgroundSlotState.STARTING_SELF ->
-            "已保存持续后台授权，已发起后台启动请求，尚未确认运行。若系统允许将转入后台接收，否则不会在后台响应。可随时暂停或永久撤销。"
+            "已保存持续后台授权，正在启动后台…"
         BotBackgroundSlotState.HELD_BY_OTHER -> {
             val holder = awareness.otherBgProfile ?: "其他 Bot"
             val holderPhrase = formatOtherBotSlotPhrase(holder, awareness.otherBgState)
-            val nextStep =
-                if (canSwitchBackground) {
-                    "如需切换，请返回手机共享页点击「切换到当前 Bot 接收」。"
-                } else {
-                    "如需切换，请先确认本 Bot 连接就绪后在手机共享页手动切换。"
-                }
-            "已保存此 Bot 的持续后台规则，当前$holderPhrase。离开当前私聊后本 Bot 不会接管后台；$nextStep"
+            "已保存持续后台授权，当前$holderPhrase，本 Bot 不会自动接管。"
         }
         BotBackgroundSlotState.PAUSED_SELF ->
-            "已保存此 Bot 的持续后台规则，但当前已暂停接收。离开当前私聊后不会在后台响应，恢复接收前保持暂停。"
-        BotBackgroundSlotState.BOUND_IDLE_SELF ->
-            "已保存此 Bot 的持续后台规则，已绑定后台槽位但当前未运行。离开私聊后将按系统允许情况尝试启动；受限时不会在后台响应。可随时暂停或永久撤销。"
-        BotBackgroundSlotState.READY_NOT_RUNNING, BotBackgroundSlotState.NONE ->
-            "已保存此 Bot 的持续后台规则，当前后台接收未运行。离开当前私聊后将按系统允许情况尝试启动；受限时不会在后台响应。可随时暂停或永久撤销。"
+            "已保存持续后台授权，当前已暂停接收。"
+        BotBackgroundSlotState.BOUND_IDLE_SELF, BotBackgroundSlotState.READY_NOT_RUNNING, BotBackgroundSlotState.NONE ->
+            "已保存持续后台授权，当前尚未开始接收。"
     }
 
 internal fun formatResumeWhileOtherRunningStatus(
     otherProfile: String,
-    switchButtonVisible: Boolean,
+    @Suppress("UNUSED_PARAMETER") switchButtonVisible: Boolean,
     otherState: BackgroundHolderRuntimeState = BackgroundHolderRuntimeState.BOUND_IDLE,
-): String {
-    val holderPhrase = formatOtherBotSlotPhrase(otherProfile, otherState)
-    val nextStep =
-        if (switchButtonVisible) {
-            "可点击「切换到当前 Bot 接收」。"
-        } else {
-            "如需切换，请先为本 Bot 配置后台授权并确认连接就绪。"
-        }
-    return "已取消暂停；当前$holderPhrase，本 Bot 尚未接管后台。$nextStep"
-}
+): String = "已取消暂停；${formatOtherBotSlotPhrase(otherProfile, otherState)}，本 Bot 尚未开始接收。"
 
-internal fun formatBackgroundStartRequestedStatus(): String = "已取消暂停，已向系统发起后台启动请求，尚未确认运行。"
+internal fun formatBackgroundStartRequestedStatus(): String = "已取消暂停，正在启动后台…"
 
-internal fun formatBackgroundStartRefusedStatus(): String = "已取消暂停，但后台接收未能启动，当前未在后台运行。请检查系统限制或稍后重试。"
+internal fun formatBackgroundStartRefusedStatus(): String = "已取消暂停，后台启动失败，当前未在后台接收。"
 
 internal fun formatBackgroundSwitchResultStatus(
     result: BackgroundSwitchResult,
     previousProfile: String?,
 ): String {
     val prev = previousProfile ?: result.previousHolderProfile
-    val prevStoppedNote = "已停止「${prev ?: "原 Bot"}」的后台接收（其授权设置已保留）"
-    val detailSuffix =
-        result.failureReason
-            ?.takeIf(String::isNotBlank)
-            ?.let { "（$it）" }
-            .orEmpty()
+    val prevName = prev ?: "原 Bot"
+    val holderName = result.previousHolderProfile ?: prev ?: "其他 Bot"
     return when {
         result.outcome == BackgroundSlotOutcome.ACQUIRED && result.startRequested && result.stoppedPrevious ->
-            "$prevStoppedNote，已向系统发起本 Bot 后台启动请求，尚未确认运行。"
+            "已停止「$prevName」（授权已保留），正在启动本 Bot…"
         result.outcome == BackgroundSlotOutcome.ACQUIRED && result.startRequested ->
-            "已向系统发起本 Bot 后台启动请求，尚未确认运行。"
+            "正在启动本 Bot 后台接收…"
+        result.outcome == BackgroundSlotOutcome.ACQUIRED && result.stoppedPrevious ->
+            "已停止「$prevName」（授权已保留），但本 Bot 启动失败，当前未在后台接收。"
         result.outcome == BackgroundSlotOutcome.ACQUIRED ->
-            "已接入本 Bot，但未能发起后台启动请求，当前未在后台运行。$detailSuffix"
+            "本 Bot 启动失败，当前未在后台接收。"
         result.outcome == BackgroundSlotOutcome.HELD_BY_OTHER_BOT && result.stoppedPrevious ->
-            "$prevStoppedNote，但后台槽位现由「${result.previousHolderProfile ?: "其他 Bot"}」占用，本 Bot 未接管后台。$detailSuffix"
+            "已停止「$prevName」（授权已保留），当前由「${result.previousHolderProfile ?: "其他 Bot"}」占用后台，本 Bot 未接管。"
         result.outcome == BackgroundSlotOutcome.HELD_BY_OTHER_BOT ->
-            "后台槽位当前由「${result.previousHolderProfile ?: prev ?: "其他 Bot"}」占用，未完成切换。"
+            "当前由「$holderName」占用后台，未切换。"
         result.stoppedPrevious && result.saveFailed ->
-            "$prevStoppedNote，但保存本 Bot 后台绑定失败，未接入且未启动后台接收。$detailSuffix"
-        result.stoppedPrevious && result.attached && !result.startRequested ->
-            "$prevStoppedNote，已接入本 Bot，但后台接收未能启动，当前未在后台运行。$detailSuffix"
+            "已停止「$prevName」（授权已保留），但本 Bot 保存失败，双方均未在后台接收。"
         result.stoppedPrevious ->
-            "$prevStoppedNote，但本 Bot 未能接入或启动，当前未在后台运行。$detailSuffix"
+            "已停止「$prevName」（授权已保留），但本 Bot 启动失败，当前未在后台接收。"
         result.saveFailed ->
-            "保存本 Bot 后台绑定失败，未启动后台接收${if (prev != null) "，未停止「$prev」" else ""}。$detailSuffix"
-        result.attached && !result.startRequested ->
-            "已接入本 Bot，但后台接收未能启动，当前未在后台运行。$detailSuffix"
-        prev != null && !result.failureReason.isNullOrBlank() && result.failureReason != "当前不满足后台接收条件" ->
-            "未完成后台接收切换，未停止「$prev」。$detailSuffix"
-        prev != null ->
-            "本 Bot 当前不满足后台接收条件，未停止「$prev」。"
-        !result.failureReason.isNullOrBlank() && result.failureReason != "当前不满足后台接收条件" ->
-            "未完成后台接收切换，后台接收未启动。$detailSuffix"
+            "本 Bot 保存失败${prev?.let { "，未停止「$it」" }.orEmpty()}。"
         else ->
-            "本 Bot 当前不满足后台接收条件，后台接收未启动。"
+            "本 Bot 启动失败${prev?.let { "，未停止「$it」" }.orEmpty()}。"
     }
 }
 
@@ -344,28 +315,33 @@ internal fun formatBackgroundSwitchFailureStatus(
     previousProfile: String?,
     lastResult: BackgroundSwitchResult?,
     stoppedPrevious: Boolean,
-    errorMessage: String?,
+    @Suppress("UNUSED_PARAMETER") errorMessage: String?,
 ): String {
-    val detail = errorMessage?.takeIf(String::isNotBlank)
     if (lastResult?.stoppedPrevious == true || stoppedPrevious) {
         return if (lastResult != null && lastResult.stoppedPrevious) {
             formatBackgroundSwitchResultStatus(lastResult, previousProfile)
         } else {
-            val suffix = detail?.let { "（$it）" }.orEmpty()
-            "已停止「${previousProfile ?: "原 Bot"}」的后台接收（其授权设置已保留），但切换未能完成，本 Bot 未确认运行。$suffix"
+            val reason =
+                when (availability) {
+                    SharingAvailability.Offline -> "（网络未连接或服务器未响应）"
+                    SharingAvailability.LoginRequired -> "（登录已失效，请重新登录）"
+                    SharingAvailability.Denied -> "（当前账号无权使用此 Bot）"
+                    else -> ""
+                }
+            "已停止「${previousProfile ?: "原 Bot"}」（授权已保留），本 Bot 切换失败，当前未在后台接收$reason。"
         }
     }
     val untouched = if (previousProfile != null) "未停止「$previousProfile」" else "未改动原有后台接收"
     return when (availability) {
         SharingAvailability.Offline ->
-            "网络未连接或服务器未响应，未完成后台接收切换；$untouched。"
+            "网络未连接或服务器未响应，未切换；$untouched。"
         SharingAvailability.LoginRequired ->
-            "登录已失效，请重新登录；未完成后台接收切换；$untouched。"
+            "登录已失效，请重新登录，未切换；$untouched。"
         SharingAvailability.Denied ->
-            "当前账号无权使用此 Bot 或授权已失效，未完成后台接收切换；$untouched。"
+            "当前账号无权使用此 Bot，未切换；$untouched。"
         else ->
             availability.problem?.let { "$it；$untouched。" }
-                ?: (detail?.let { "$it；$untouched。" } ?: "未完成后台接收切换；$untouched。")
+                ?: "切换失败；$untouched。"
     }
 }
 
@@ -700,6 +676,11 @@ internal fun MobileSharingControls(
                 otherBgState = otherBgState,
             )
         }
+    LaunchedEffect(bgServiceRunning, bgStartPending, otherBgSubject, otherBgState) {
+        if ((bgServiceRunning || !bgStartPending) && status.contains("正在启动")) {
+            status = idleStatus()
+        }
+    }
     val recoverySubject =
         remember(account, profile, pairRevision, regRevision) {
             val regPrefs = context.applicationContext.accountPreferences("calendar_registration", account.storage.identity)
@@ -1089,7 +1070,7 @@ internal fun MobileSharingControls(
                         bgRevision++
                         status =
                             if (session.lastBackgroundSlotOutcome == BackgroundSlotOutcome.HELD_BY_OTHER_BOT) {
-                                "本机已配对，当前权限为空。后台槽位仍由「${session.lastBackgroundSlotHolderProfile ?: "其他 Bot"}」占用。"
+                                "本机已配对，当前权限为空。当前由「${session.lastBackgroundSlotHolderProfile ?: "其他 Bot"}」占用后台。"
                             } else {
                                 "本机已配对，当前权限为空。可按需开启日历、提醒、位置或文件夹权限。"
                             }
@@ -1243,7 +1224,7 @@ internal fun MobileSharingControls(
                                     SharingAvailability.Offline -> "已尝试停用损坏授权；网络未连接或服务器未响应，空权限配对未完成，联网后可重试。"
                                     SharingAvailability.LoginRequired -> "已尝试停用损坏授权；登录已失效，请重新登录后重试空权限配对。"
                                     SharingAvailability.Denied -> "已尝试停用损坏授权；当前账号无权操作服务器登记，请检查权限后重试。"
-                                    else -> fail.problem ?: (error.message ?: "重置或配对未完成，请检查网络和状态后重试。")
+                                    else -> fail.problem ?: "重置或配对未完成，请检查网络和状态后重试。"
                                 }
                             action == SharingOperation.SwitchBackground ->
                                 formatBackgroundSwitchFailureStatus(
@@ -1553,7 +1534,7 @@ internal fun MobileSharingControls(
                                 if (bgServiceRunning) {
                                     "已暂停后台接收，授权设置已保留，可随时恢复。"
                                 } else {
-                                    "已取消后台启动请求并暂停接收，授权设置已保留，可随时恢复。"
+                                    "已取消启动并暂停接收，授权已保留，可随时恢复。"
                                 }
                         }) { Text(if (bgServiceRunning) "暂停后台接收" else "取消启动并暂停") }
                     } else {
@@ -1959,17 +1940,17 @@ internal fun MobileSharingControls(
                     val stopLine =
                         when (targetState) {
                             BackgroundHolderRuntimeState.RUNNING ->
-                                "• 将停止「${target.botProfile}」的当前后台接收与进行中任务\n"
+                                "• 将停止「${target.botProfile}」当前的后台接收与进行中任务\n"
                             BackgroundHolderRuntimeState.START_REQUESTED ->
-                                "• 将取消「${target.botProfile}」已发起的后台启动请求并释放后台槽位\n"
+                                "• 将取消「${target.botProfile}」正在进行的后台启动\n"
                             BackgroundHolderRuntimeState.BOUND_IDLE, BackgroundHolderRuntimeState.NONE ->
-                                "• 将释放「${target.botProfile}」当前占用（未运行）的后台槽位\n"
+                                "• 将替换「${target.botProfile}」当前的后台绑定（当前尚未运行）\n"
                         }
                     Text(
                         "${account.api.origin.host} · $profile\n\n" +
                             stopLine +
-                            "• 不会删除「${target.botProfile}」已保存的授权规则，也不会合并两个 Bot 的权限\n" +
-                            "• 切换后将按「$profile」自己已保存的后台授权规则发起后台启动请求",
+                            "• 不会删除「${target.botProfile}」已保存的授权规则，也不会合并权限\n" +
+                            "• 确认后将尝试启动「$profile」的后台接收",
                     )
                 }
             },
