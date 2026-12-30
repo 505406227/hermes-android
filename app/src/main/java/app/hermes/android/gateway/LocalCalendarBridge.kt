@@ -226,9 +226,22 @@ internal data class LocalCalendarOwnership(
     fun scopedIdempotencyKey(): String = "${subject.storageKey()}\u0000$sessionId\u0000$taskId\u0000$idempotencyKey"
 }
 
+internal const val IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE =
+    "Hermes Android in-app calendar authorization has been revoked. " +
+        "Manage it in Hermes Android Phone Data Permissions."
+
+internal const val IN_APP_CALENDAR_ONCE_CONSUMED_MESSAGE =
+    "Hermes Android one-time in-app calendar authorization has already been consumed. " +
+        "Grant it again in Hermes Android Phone Data Permissions."
+
+internal const val IN_APP_CALENDAR_AUTH_CHANGED_MESSAGE =
+    "Hermes Android in-app calendar authorization changed before execution. " +
+        "Review it in Hermes Android Phone Data Permissions."
+
 internal data class LocalCalendarResponse(
     val status: Int,
     val body: JSONObject,
+    val committed: Boolean = false,
 )
 
 internal sealed interface LocalCalendarClaimResult {
@@ -1054,7 +1067,7 @@ internal class PhoneCalendarTaskHandler(
                 .put("call_id", ownership.callId)
                 .put("idempotency_key", ownership.idempotencyKey)
                 .put("replayed", false)
-            val response = LocalCalendarResponse(200, result)
+            val response = LocalCalendarResponse(200, result, committed = committed.get())
             if (isMutating) ledger.complete(scopedKey, response, wallClock())
             response
         } catch (err: LocalCalendarTaskException) {
@@ -1292,7 +1305,7 @@ internal class PhoneCalendarTaskHandler(
         val authorizedIds: Set<String>
         if (requestedCalId == null) {
             if (grantEvaluator.isRetired(ownership.subject) || !activeScopeCheck(ownership)) {
-                throw LocalCalendarTaskException(403, "authorization_revoked", "Calendar authorization has been revoked.")
+                throw LocalCalendarTaskException(403, "authorization_revoked", IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE)
             }
             val createGrants =
                 grantEvaluator
@@ -1408,7 +1421,7 @@ internal class PhoneCalendarTaskHandler(
                 }
                 val matchingGrant =
                     createGrants.firstOrNull { it.dataScope.allCalendars || pickedCalId in it.dataScope.calendarIds }
-                        ?: throw LocalCalendarTaskException(403, "authorization_revoked", "Calendar authorization has been revoked.")
+                        ?: throw LocalCalendarTaskException(403, "authorization_revoked", IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE)
                 val approval = ApprovedConfirmation(grantId = matchingGrant.grantId, selectedCalendarId = pickedCalId)
                 val rechecked =
                     requireAuthorizedAfterDecision(
@@ -1535,7 +1548,7 @@ internal class PhoneCalendarTaskHandler(
                     val stillAllowed =
                         rechecked.dataScope.allCalendars || chosenCalId in rechecked.dataScope.calendarIds
                     if (!stillAllowed) {
-                        throw LocalCalendarTaskException(403, "authorization_revoked", "Calendar authorization has been revoked.")
+                        throw LocalCalendarTaskException(403, "authorization_revoked", IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE)
                     }
                     consumeOnceIfNeeded(ownership, rechecked)
                     commitAttempted.set(true)
@@ -2034,7 +2047,7 @@ internal class PhoneCalendarTaskHandler(
             )
         val stillAllowed = rechecked.dataScope.allCalendars || requested.all { it in rechecked.dataScope.calendarIds }
         if (!stillAllowed) {
-            throw LocalCalendarTaskException(403, "authorization_revoked", "Calendar authorization has been revoked.")
+            throw LocalCalendarTaskException(403, "authorization_revoked", IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE)
         }
         val live =
             backend.getEventById(expected.id)
@@ -2065,7 +2078,7 @@ internal class PhoneCalendarTaskHandler(
             throw LocalCalendarTaskException(
                 403,
                 "authorization_revoked",
-                "One-time calendar grant has already been consumed.",
+                IN_APP_CALENDAR_ONCE_CONSUMED_MESSAGE,
             )
         }
     }
@@ -2187,7 +2200,7 @@ internal class PhoneCalendarTaskHandler(
         val matched =
             if (eventId != null) {
                 if (grantEvaluator.isRetired(ownership.subject) || !activeScopeCheck(ownership)) {
-                    throw LocalCalendarTaskException(403, "authorization_revoked", "Calendar authorization has been revoked.")
+                    throw LocalCalendarTaskException(403, "authorization_revoked", IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE)
                 }
                 val opGrants =
                     grantEvaluator
@@ -2456,7 +2469,7 @@ internal class PhoneCalendarTaskHandler(
         isCancelled: () -> Boolean = { false },
     ): AuthorizedGrant {
         if (grantEvaluator.isRetired(ownership.subject) || !activeScopeCheck(ownership)) {
-            throw LocalCalendarTaskException(403, "authorization_revoked", "Calendar authorization has been revoked.")
+            throw LocalCalendarTaskException(403, "authorization_revoked", IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE)
         }
         val request =
             buildAccessRequest(
@@ -2482,7 +2495,7 @@ internal class PhoneCalendarTaskHandler(
                         throw LocalCalendarTaskException(
                             403,
                             "authorization_revoked",
-                            "Calendar authorization changed before execution.",
+                            IN_APP_CALENDAR_AUTH_CHANGED_MESSAGE,
                         )
                     }
                     return AuthorizedGrant(grant, approved)
@@ -2585,7 +2598,7 @@ internal class PhoneCalendarTaskHandler(
         approved: ApprovedConfirmation?,
     ): MobileCapabilityGrant {
         if (grantEvaluator.isRetired(ownership.subject) || !activeScopeCheck(ownership)) {
-            throw LocalCalendarTaskException(403, "authorization_revoked", "Calendar authorization has been revoked.")
+            throw LocalCalendarTaskException(403, "authorization_revoked", IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE)
         }
         val request =
             buildAccessRequest(
@@ -2616,7 +2629,7 @@ internal class PhoneCalendarTaskHandler(
                     throw LocalCalendarTaskException(
                         403,
                         "authorization_revoked",
-                        "Calendar authorization changed before execution.",
+                        IN_APP_CALENDAR_AUTH_CHANGED_MESSAGE,
                     )
                 }
             }

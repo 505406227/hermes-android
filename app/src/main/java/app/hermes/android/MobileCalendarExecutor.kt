@@ -1298,7 +1298,7 @@ internal class AndroidCalendarProviderBackend(
                                 accountName = cursor.getString(2).orEmpty(),
                                 accountType = cursor.getString(3).orEmpty(),
                                 writable = access >= Calendars.CAL_ACCESS_CONTRIBUTOR,
-                                primary = cursor.getInt(5) == 1,
+                                primary = !cursor.isNull(5) && cursor.getInt(5) == 1,
                                 color = if (cursor.isNull(6)) null else cursor.getInt(6),
                             ),
                         )

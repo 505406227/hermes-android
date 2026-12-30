@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.os.SystemClock
 import android.system.Os
+import app.hermes.android.gateway.IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE
 import app.hermes.android.gateway.LocalCalendarBridgeProtocol
 import app.hermes.android.gateway.LocalCalendarOwnership
 import app.hermes.android.gateway.LocalCalendarResponse
@@ -389,6 +390,9 @@ internal class PhoneEndpoint(
     private val inForegroundProvider: () -> Boolean = { AndroidUpdates.isAppProcessForeground(context) },
 ) {
     val folders = PhoneFolders(context)
+
+    internal val hasCalendarSupport: Boolean
+        get() = calendarHandler != null
 
     fun access(): PhoneBridgeAccess? {
         val period = profileAccess()
@@ -898,10 +902,12 @@ internal class PhoneBridge(
         val params = frame.optJSONObject("params") ?: return error(id, 4403)
         if (params.opt("plugin") != LocalCalendarBridgeProtocol.PLUGIN_ID ||
             params.opt("name") != LocalCalendarBridgeProtocol.CLIENT_REQUEST_NAME ||
-            !calendarEnabled ||
             calendarHandler == null
         ) {
             return error(id, -32601)
+        }
+        if (!calendarEnabled) {
+            return sendCalendarAuthError(id, "authorization_revoked", IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE)
         }
         val sid = (params.opt("session_id") as? String)?.takeIf { it.isNotBlank() } ?: return error(id, 4403)
         if (seen.size >= 32768 || !seen.add(id)) return error(id, 4403)
@@ -924,19 +930,25 @@ internal class PhoneBridge(
                         !protocol.acceptsCalendarRequest(profile, params.opt("profile")) ||
                         !calendarLive()
                     ) {
-                        sendCalendarAuthError(id, "authorization_revoked", "Calendar authorization is no longer active.")
+                        sendCalendarAuthError(id, "authorization_revoked", IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE)
                         return@launch
                     }
-                    val body = executeCalendar(owner, payload)
-                    currentCoroutineContext().ensureActive()
-                    if (!calendarLive()) throw SecurityException()
-                    val reply = JSONObject().put("ok", true).put("value", body)
+                    val response = executeCalendar(owner, payload)
+                    if (!response.committed) {
+                        currentCoroutineContext().ensureActive()
+                        if (!calendarLive()) throw SecurityException()
+                    }
+                    val reply = JSONObject().put("ok", true).put("value", response.body)
                     synchronized(replyLock) {
                         val valid =
-                            pending[id]?.job?.isActive == true &&
-                                profileAccess.current &&
-                                current() &&
-                                scope(sid) == owner
+                            if (response.committed) {
+                                current() && scope(sid) == owner
+                            } else {
+                                pending[id]?.job?.isActive == true &&
+                                    profileAccess.current &&
+                                    current() &&
+                                    scope(sid) == owner
+                            }
                         if (!valid) throw SecurityException()
                         send(envelope(id).put("result", reply))
                     }
@@ -963,13 +975,13 @@ internal class PhoneBridge(
     private suspend fun executeCalendar(
         owner: PhoneCallScope,
         envelope: JSONObject,
-    ): JSONObject {
+    ): LocalCalendarResponse {
         val handler =
             calendarHandler
-                ?: throw CalendarPreDispatchAuthException("authorization_revoked", "Calendar authorization is unavailable.")
+                ?: throw CalendarPreDispatchAuthException("authorization_revoked", IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE)
         val subject =
             calendarSubject?.invoke()
-                ?: throw CalendarPreDispatchAuthException("authorization_revoked", "Calendar authorization is unavailable.")
+                ?: throw CalendarPreDispatchAuthException("authorization_revoked", IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE)
         if (subject.botProfile != profile) {
             throw CalendarPreDispatchAuthException("authorization_revoked", "Calendar authorization does not match this Bot.")
         }
@@ -991,7 +1003,7 @@ internal class PhoneBridge(
             )
         return handler(ownership, requestJson) {
             !calendarLive() || scope(owner.session) != owner
-        }.body
+        }
     }
 
     private fun sendCalendarAuthError(

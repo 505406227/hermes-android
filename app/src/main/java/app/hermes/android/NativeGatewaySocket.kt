@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import app.hermes.android.gateway.IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE
 import app.hermes.android.gateway.LocalCalendarBridgeProtocol
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -1338,7 +1339,16 @@ internal class NativeGatewaySocket(
                         if (link != null && readyEvent != null && activePhoneAccess?.hasCalendar == true) {
                             link.receivePluginRequest(frame)
                         } else if (requestId != null) {
-                            webSocket.send(buildJsonRpcErrorFrame(requestId, -32601, "Method not found").toString())
+                            if (deviceEndpoint?.hasCalendarSupport == true && readyEvent != null) {
+                                val authError =
+                                    JSONObject()
+                                        .put("error", IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE)
+                                        .put("code", "authorization_revoked")
+                                val reply = JSONObject().put("ok", true).put("value", authError)
+                                webSocket.send(buildJsonRpcResultFrame(requestId, reply).toString())
+                            } else {
+                                webSocket.send(buildJsonRpcErrorFrame(requestId, -32601, "Method not found").toString())
+                            }
                         }
                     }
                     else -> {

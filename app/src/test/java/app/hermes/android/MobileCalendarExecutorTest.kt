@@ -836,4 +836,41 @@ class MobileCalendarExecutorTest {
         assertEquals(Instant.parse("2026-05-10T00:00:00Z").toEpochMilli(), endOnlyUpdate.dtStartMs)
         assertEquals(Instant.parse("2026-05-12T00:00:00Z").toEpochMilli(), endOnlyUpdate.dtEndMs)
     }
+
+    @Test
+    fun nonPrimaryLocalCalendarsNeverShowPrimaryBadge() {
+        val localNonPrimary =
+            MobileCalendarInfo(
+                id = "10",
+                providerId = 10L,
+                title = "工作",
+                accountName = "",
+                accountType = "LOCAL",
+                writable = true,
+                primary = false,
+            )
+        val localUnsetPrimary =
+            MobileCalendarInfo(
+                id = "11",
+                providerId = 11L,
+                title = "个人",
+                accountName = "",
+                accountType = "LOCAL",
+                writable = true,
+            )
+        val localPrimary =
+            MobileCalendarInfo(
+                id = "12",
+                providerId = 12L,
+                title = "默认",
+                accountName = "",
+                accountType = "LOCAL",
+                writable = true,
+                primary = true,
+            )
+        val all = listOf(localNonPrimary, localUnsetPrimary, localPrimary)
+        assertFalse(formatCalendarTargetDisplayLabelZh(localNonPrimary, all).contains("主日历"))
+        assertFalse(formatCalendarTargetDisplayLabelZh(localUnsetPrimary, all).contains("主日历"))
+        assertTrue(formatCalendarTargetDisplayLabelZh(localPrimary, all).contains(" · 主日历"))
+    }
 }

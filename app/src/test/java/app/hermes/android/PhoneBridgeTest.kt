@@ -1,8 +1,10 @@
 package app.hermes.android
 
+import app.hermes.android.gateway.InMemoryLocalCalendarIdempotencyLedger
 import app.hermes.android.gateway.LocalCalendarBridgeProtocol
 import app.hermes.android.gateway.LocalCalendarOwnership
 import app.hermes.android.gateway.LocalCalendarResponse
+import app.hermes.android.gateway.PhoneCalendarTaskHandler
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -23,6 +25,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Instant
+import java.time.ZoneId
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -1187,6 +1191,7 @@ class PhoneBridgeTest {
                 hasFolder: Boolean,
                 hasCalendar: Boolean,
                 unlocked: Boolean = true,
+                hasCalendarSupport: Boolean = hasCalendar,
             ): PhoneBridge =
                 PhoneBridge(
                     device = "cal-dev-1",
@@ -1221,7 +1226,7 @@ class PhoneBridgeTest {
                     send = { outputs.trySend(it) },
                     deviceBridgeEnabled = hasFolder,
                     calendarEnabled = hasCalendar,
-                    calendarHandler = if (hasCalendar) calendarHandler else null,
+                    calendarHandler = if (hasCalendarSupport) calendarHandler else null,
                     calendarSubject = { if (calendarOn) subject else null },
                     inForegroundProvider = { inForeground },
                 )
@@ -1345,14 +1350,27 @@ class PhoneBridgeTest {
                 afterFolderRevoked.close()
             }
 
-            // (c) Folder + calendar -> revoke calendar only: calendar declines (-32601) for multi-client fallback,
-            // existing event remains intact, legacy device.calendar returns -32601 (removed), and folder access works.
+            // (c) Folder + calendar -> revoke calendar only: calendar-capable bridge returns explicit authorization_revoked
+            // (with in-app Hermes Android copy), non-calendar bridge declines (-32601), existing event remains intact,
+            // legacy device.calendar returns -32601 (removed), and folder access works.
             events["e-keep"] = "Keep Me"
             calendarOn = false
-            val folderOnly = makeBridge(hasFolder = true, hasCalendar = false)
+            val noCalendarSupport = makeBridge(hasFolder = true, hasCalendar = false, hasCalendarSupport = false)
+            try {
+                noCalendarSupport.receivePluginRequest(pluginFrame("srq-cal-unsupported", "delete"))
+                assertEquals(-32601, withTimeout(4000) { outputs.receive() }.getJSONObject("error").getInt("code"))
+            } finally {
+                noCalendarSupport.close()
+            }
+            val folderOnly = makeBridge(hasFolder = true, hasCalendar = false, hasCalendarSupport = true)
             try {
                 folderOnly.receivePluginRequest(pluginFrame("srq-cal-off", "delete"))
-                assertEquals(-32601, withTimeout(4000) { outputs.receive() }.getJSONObject("error").getInt("code"))
+                val revokedVal =
+                    withTimeout(4000) { outputs.receive() }
+                        .getJSONObject("result")
+                        .getJSONObject("value")
+                assertEquals("authorization_revoked", revokedVal.getString("code"))
+                assertTrue(revokedVal.getString("error").contains("in-app calendar authorization"))
                 folderOnly.receive(
                     JSONObject()
                         .put("jsonrpc", "2.0")
@@ -1403,6 +1421,221 @@ class PhoneBridgeTest {
                 assertEquals("Keep Me", events["e-keep"])
             } finally {
                 folderOnly.close()
+            }
+        }
+
+    @Test
+    fun committedOnceUpdateSurvivesSelfConsumptionCloseAndSecondCallIsRevoked() =
+        runBlocking {
+            val nowMs = 1_767_000_000_000L
+            val subject = MobileGrantSubject("https://phone.local", "acct-once", "cal-once-dev", "rose")
+            val store = MobileGrantStore(InMemoryMobileGrantStorage(), clockWallMs = { nowMs })
+            store.upsert(
+                MobileCapabilityGrant(
+                    grantId = "once-update-1",
+                    subject = subject,
+                    capability = MobileCapability.CALENDAR,
+                    allowedOperations = setOf(MobileOperationType.READ, MobileOperationType.UPDATE),
+                    dataScope = MobileDataScope(calendarIds = setOf("1"), calendarDetailLevel = CalendarDetailLevel.FULL_DETAILS),
+                    confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                    duration = MobileGrantDuration.ONCE,
+                    createdAtWallMs = nowMs - 1_000L,
+                    localCalendarMutationsGranted = true,
+                ),
+            )
+            val cal = MobileCalendarInfo("1", 1L, "工作", "", "LOCAL", writable = true, primary = false)
+            val start = Instant.parse("2026-12-30T01:00:00Z")
+            val end = Instant.parse("2026-12-30T02:00:00Z")
+            var storedEvent =
+                MobileCalendarEventRecord(
+                    id = "e-1",
+                    calendarId = "1",
+                    title = "Old Meet",
+                    start = start,
+                    end = end,
+                    timezone = "Asia/Shanghai",
+                )
+            val backend =
+                object : CalendarProviderBackend {
+                    override fun hasReadPermission() = true
+
+                    override fun hasWritePermission() = true
+
+                    override fun listCalendars(includeReadOnly: Boolean) = listOf(cal)
+
+                    override fun queryEvents(
+                        calendarIds: Set<String>,
+                        start: Instant,
+                        end: Instant,
+                        zone: ZoneId,
+                    ) = listOf(storedEvent)
+
+                    override fun getEventById(eventId: String) = storedEvent.takeIf { it.id == eventId }
+
+                    override fun createEvent(input: MobileCalendarCreateInput) = throw UnsupportedOperationException()
+
+                    override fun updateEvent(input: MobileCalendarUpdateInput): MobileCalendarEventRecord {
+                        storedEvent = storedEvent.copy(title = input.title ?: storedEvent.title)
+                        return storedEvent
+                    }
+
+                    override fun deleteEvent(eventId: String) = false
+                }
+            val handler =
+                PhoneCalendarTaskHandler(
+                    backend = backend,
+                    grantStore = store,
+                    policyEngine = MobileGrantPolicyEngine(store),
+                    ledger = InMemoryLocalCalendarIdempotencyLedger(),
+                    wallClock = { nowMs },
+                    zoneProvider = { ZoneId.of("Asia/Shanghai") },
+                )
+            val roster = PhoneProfileGrants().apply { retain(listOf("rose")) }
+            val period = roster.capture("rose")
+            val outputs = Channel<JSONObject>(8)
+            val bridge =
+                PhoneBridge(
+                    device = "cal-once-dev",
+                    profile = "rose",
+                    protocol = PhoneProtocol(false, false, false, allowlist = false),
+                    parent = this,
+                    phoneLock =
+                        object : PhoneLock {
+                            override fun unlocked() = true
+
+                            override fun observe(onLock: () -> Unit) = AutoCloseable {}
+                        },
+                    profileAccess = period,
+                    current = { true },
+                    scope = { if (it == "c") PhoneCallScope(it, "epoch", NativeAdmission("A", 1)) else null },
+                    canWrite = false,
+                    approve = { _, _ -> true },
+                    onPhone = { _, _, _ -> {} },
+                    clock = { nowMs },
+                    create = { _, _, _ -> throw AssertionError("no shell exec") },
+                    send = { outputs.trySend(it) },
+                    deviceBridgeEnabled = false,
+                    calendarEnabled = true,
+                    calendarHandler = handler::handleSuspending,
+                    calendarSubject = {
+                        resolveActiveCalendarSubject(
+                            subject.accountIdentity,
+                            subject.botProfile,
+                            subject.normalizedOrigin,
+                            store,
+                            nowMs,
+                            localCalendarHandlerEnabled = true,
+                            preferredDeviceId = subject.deviceId,
+                        )
+                    },
+                    inForegroundProvider = { true },
+                )
+            val sub =
+                store.addListener { changed ->
+                    if (changed == null || changed.matches(subject)) {
+                        // Mirror live MainActivity -> updatePhoneAccess -> syncPhoneAccess -> revokePhoneAccess race.
+                        roster.retain(emptyList())
+                        bridge.close()
+                    }
+                }
+            try {
+                val frame =
+                    JSONObject()
+                        .put("jsonrpc", "2.0")
+                        .put("id", "srq-once-update")
+                        .put("method", "plugin.request")
+                        .put(
+                            "params",
+                            JSONObject()
+                                .put("session_id", "c")
+                                .put("plugin", LocalCalendarBridgeProtocol.PLUGIN_ID)
+                                .put("name", LocalCalendarBridgeProtocol.CLIENT_REQUEST_NAME)
+                                .put(
+                                    "payload",
+                                    JSONObject()
+                                        .put("channel", LocalCalendarBridgeProtocol.CHANNEL)
+                                        .put("call_id", "call-once-1")
+                                        .put("idempotency_key", "idem-once-1")
+                                        .put(
+                                            "request",
+                                            JSONObject()
+                                                .put("action", "update")
+                                                .put("event_id", "e-1")
+                                                .put("title", "Updated Meet"),
+                                        ),
+                                ),
+                        )
+                bridge.receivePluginRequest(frame)
+                val first = withTimeout(4000) { outputs.receive() }
+                assertTrue("Expected result frame, got $first", first.has("result"))
+                val firstVal = first.getJSONObject("result").getJSONObject("value")
+                assertTrue(firstVal.getBoolean("updated"))
+                assertFalse(firstVal.optBoolean("outcome_unknown", false))
+                assertEquals("Updated Meet", storedEvent.title)
+                assertTrue(store.activeGrantsFor(subject, nowMs).isEmpty())
+
+                // Subsequent call after ONCE consumption fails with explicit in-app authorization_revoked.
+                val roster2 = PhoneProfileGrants().apply { retain(listOf("rose")) }
+                val afterBridge =
+                    PhoneBridge(
+                        device = "cal-once-dev",
+                        profile = "rose",
+                        protocol = PhoneProtocol(false, false, false, allowlist = false),
+                        parent = this,
+                        phoneLock =
+                            object : PhoneLock {
+                                override fun unlocked() = true
+
+                                override fun observe(onLock: () -> Unit) = AutoCloseable {}
+                            },
+                        profileAccess = roster2.capture("rose"),
+                        current = { true },
+                        scope = { if (it == "c") PhoneCallScope(it, "epoch", NativeAdmission("A", 1)) else null },
+                        canWrite = false,
+                        approve = { _, _ -> true },
+                        onPhone = { _, _, _ -> {} },
+                        clock = { nowMs },
+                        create = { _, _, _ -> throw AssertionError("no shell exec") },
+                        send = { outputs.trySend(it) },
+                        deviceBridgeEnabled = false,
+                        calendarEnabled = true,
+                        calendarHandler = handler::handleSuspending,
+                        calendarSubject = {
+                            resolveActiveCalendarSubject(
+                                subject.accountIdentity,
+                                subject.botProfile,
+                                subject.normalizedOrigin,
+                                store,
+                                nowMs,
+                                localCalendarHandlerEnabled = true,
+                                preferredDeviceId = subject.deviceId,
+                            )
+                        },
+                        inForegroundProvider = { true },
+                    )
+                try {
+                    val secondFrame =
+                        JSONObject(frame.toString())
+                            .put("id", "srq-once-update-2")
+                            .apply {
+                                getJSONObject("params")
+                                    .getJSONObject("payload")
+                                    .put("call_id", "call-once-2")
+                                    .put("idempotency_key", "idem-once-2")
+                            }
+                    afterBridge.receivePluginRequest(secondFrame)
+                    val secondVal =
+                        withTimeout(4000) { outputs.receive() }
+                            .getJSONObject("result")
+                            .getJSONObject("value")
+                    assertEquals("authorization_revoked", secondVal.getString("code"))
+                    assertTrue(secondVal.getString("error").contains("in-app calendar authorization"))
+                } finally {
+                    afterBridge.close()
+                }
+            } finally {
+                sub.close()
+                bridge.close()
             }
         }
 }
