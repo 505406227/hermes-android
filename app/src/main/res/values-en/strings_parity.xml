@@ -735,6 +735,7 @@
     <string name="parity_update_banner_new_version">New version v%1$s · Update</string>
     <string name="parity_update_banner_new_version_ready">v%1$s ready · Install</string>
     <!-- Phone-control pause & resume banner -->
+    <string name="parity_phone_control_paused_title">Phone control paused</string>
     <string name="parity_phone_control_paused_banner">Phone control paused · %1$s</string>
     <string name="parity_phone_control_resume">Resume</string>
     <string name="parity_phone_control_stop">Stop</string>

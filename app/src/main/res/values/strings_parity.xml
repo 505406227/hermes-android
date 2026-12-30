@@ -735,6 +735,7 @@
     <string name="parity_update_banner_new_version">新版本 v%1$s · 更新</string>
     <string name="parity_update_banner_new_version_ready">v%1$s 已就绪 · 安装</string>
     <!-- Phone-control pause & resume banner -->
+    <string name="parity_phone_control_paused_title">手机操作已暂停</string>
     <string name="parity_phone_control_paused_banner">手机操作已暂停 · %1$s</string>
     <string name="parity_phone_control_resume">继续操作</string>
     <string name="parity_phone_control_stop">停止</string>
