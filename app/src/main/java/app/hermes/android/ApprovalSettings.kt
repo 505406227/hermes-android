@@ -164,6 +164,12 @@ private fun BotApprovalChoices(
             }
         }
     }
+    Text(
+        text = "仅更改默认审批模式，切回人工审批会保留已保存的始终允许规则，撤销需在该 Bot 的 Hermes 配置里移除。",
+        modifier = Modifier.padding(horizontal = 8.dp),
+        color = scheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodySmall,
+    )
     pending?.let { next ->
         SettingsConfirmDialog(
             title = "为 @$profile 启用${next.label}？",
