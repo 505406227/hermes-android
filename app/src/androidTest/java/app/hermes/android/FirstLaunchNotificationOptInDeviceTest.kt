@@ -613,7 +613,9 @@ class FirstLaunchNotificationOptInDeviceTest {
                 assertEquals(FirstLaunchNotificationOptInState.DECLINED, cancelledIntro.notificationOptInState)
                 assertEquals(listOf(false), cancelledChoices)
             }
-            cancelledHarness.completeHeldRuntimeBatch()
+            ui.runOnIdle {
+                cancelledHarness.completeHeldRuntimeBatch()
+            }
             ui.runOnIdle {
                 assertEquals(FirstLaunchNotificationOptInState.DECLINED, cancelledIntro.notificationOptInState)
                 assertEquals(listOf(false), cancelledChoices)
@@ -790,6 +792,73 @@ class FirstLaunchNotificationOptInDeviceTest {
             }
         } finally {
             context.deleteSharedPreferences(onbPrefsName)
+        }
+    }
+
+    @Test
+    fun directStartQueueAndSkipTapStayOnWelcomeWhenTargetLocalDefaultIsNull() {
+        val startPrefsName = "${prefsName}_direct_start"
+        val skipPrefsName = "${prefsName}_direct_skip"
+        val startPrefs = context.getSharedPreferences(startPrefsName, Context.MODE_PRIVATE)
+        val skipPrefs = context.getSharedPreferences(skipPrefsName, Context.MODE_PRIVATE)
+        try {
+            var activeMode by mutableIntStateOf(0)
+            val startIntro = ProjectIntroduction(startPrefs, upgraded = false)
+            val startHarness = Harness(mapOf(Manifest.permission.POST_NOTIFICATIONS to true))
+            val startChoices = mutableListOf<Boolean>()
+
+            val skipIntro = ProjectIntroduction(skipPrefs, upgraded = false)
+            val skipHarness = Harness(mapOf(Manifest.permission.POST_NOTIFICATIONS to true))
+            val skipChoices = mutableListOf<Boolean>()
+
+            ui.setContent {
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = HermesLocale.ZH_CN) {
+                    HermesTheme(darkTheme = false) {
+                        if (activeMode == 0) {
+                            ProjectWelcome(
+                                sharedCount = 0,
+                                onContinue = { startChoices += it },
+                                links = testLinks(),
+                                introduction = startIntro,
+                                permissionHarness = startHarness,
+                            )
+                        } else {
+                            ProjectWelcome(
+                                sharedCount = 0,
+                                onContinue = { skipChoices += it },
+                                links = testLinks(),
+                                introduction = skipIntro,
+                                permissionHarness = skipHarness,
+                            )
+                        }
+                    }
+                }
+            }
+
+            ui.onNodeWithTag("first-launch-cap-notifications").performScrollTo().performClick()
+            ui.onNodeWithTag("first-launch-start-queue").performScrollTo().performClick()
+            ui.runOnIdle {
+                assertEquals(1, startHarness.runtimeCalls.size)
+                assertTrue(startIntro.permissionsSetupDone)
+                assertEquals(FirstLaunchNotificationOptInState.PENDING, startIntro.notificationOptInState)
+                assertTrue(startChoices.isEmpty())
+            }
+            ui.onNodeWithTag("first-launch-queue-summary").performScrollTo().assertIsDisplayed()
+
+            ui.runOnIdle { activeMode = 1 }
+            ui.onNodeWithTag("first-launch-cap-notifications").performScrollTo().performClick()
+            ui.onNodeWithTag("first-launch-skip-permissions").performScrollTo().performClick()
+            ui.runOnIdle {
+                assertTrue(skipHarness.runtimeCalls.isEmpty())
+                assertTrue(skipIntro.permissionsSetupDone)
+                assertTrue(skipIntro.permissionsSkipped)
+                assertEquals(FirstLaunchNotificationOptInState.DECLINED, skipIntro.notificationOptInState)
+                assertTrue(skipChoices.isEmpty())
+            }
+            ui.onNodeWithTag("first-launch-queue-summary").performScrollTo().assertIsDisplayed()
+        } finally {
+            context.deleteSharedPreferences(startPrefsName)
+            context.deleteSharedPreferences(skipPrefsName)
         }
     }
 }

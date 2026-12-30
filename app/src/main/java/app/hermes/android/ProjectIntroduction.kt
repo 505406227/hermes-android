@@ -750,6 +750,12 @@ private fun WelcomeConnection(
     }
 }
 
+private enum class ContinueQueueResult {
+    STARTED,
+    ALREADY_STARTING,
+    NOT_STARTED,
+}
+
 /** Choosing a mode opens its form. Only an explicit link tap leaves the app. */
 @Composable
 internal fun ProjectWelcome(
@@ -772,15 +778,26 @@ internal fun ProjectWelcome(
     var lastScrolledExpandToken by rememberSaveable { mutableIntStateOf(0) }
     var pendingLocalTarget by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var cancelActiveQueue by remember { mutableStateOf<(() -> Unit)?>(null) }
-    var startContinueQueue by remember { mutableStateOf<(() -> Boolean)?>(null) }
+    var startContinueQueue by remember { mutableStateOf<(() -> ContinueQueueResult)?>(null) }
     val handleContinue: (Boolean) -> Unit = { local ->
         val launcher = startContinueQueue
+        val hadPendingTarget = pendingLocalTarget != null
         if (introduction != null && !introduction.permissionsSetupDone && launcher != null) {
             pendingLocalTarget = local
-            if (!launcher()) {
-                pendingLocalTarget = null
-                cancelActiveQueue?.invoke()
-                onContinue(local)
+            when (launcher()) {
+                ContinueQueueResult.STARTED -> Unit
+                ContinueQueueResult.ALREADY_STARTING -> {
+                    if (!hadPendingTarget) {
+                        pendingLocalTarget = null
+                        cancelActiveQueue?.invoke()
+                        onContinue(local)
+                    }
+                }
+                ContinueQueueResult.NOT_STARTED -> {
+                    pendingLocalTarget = null
+                    cancelActiveQueue?.invoke()
+                    onContinue(local)
+                }
             }
         } else {
             pendingLocalTarget = null
@@ -859,6 +876,7 @@ internal fun ProjectWelcome(
                     },
                     onRegisterCancel = { cancelActiveQueue = it },
                     onRegisterContinueQueue = { startContinueQueue = it },
+                    onClearPendingContinueTarget = { pendingLocalTarget = null },
                     onQueueFinished = {
                         val target = pendingLocalTarget ?: targetLocalDefault
                         if (target != null) {
@@ -964,7 +982,8 @@ private fun FirstLaunchCapabilitiesSection(
     lastScrolledExpandToken: Int,
     onExpandTokenHandled: (Int) -> Unit,
     onRegisterCancel: ((() -> Unit)?) -> Unit,
-    onRegisterContinueQueue: ((() -> Boolean)?) -> Unit,
+    onRegisterContinueQueue: ((() -> ContinueQueueResult)?) -> Unit,
+    onClearPendingContinueTarget: () -> Unit,
     onQueueFinished: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -1386,19 +1405,26 @@ private fun FirstLaunchCapabilitiesSection(
 
     SideEffect {
         onRegisterContinueQueue {
-            if (selectedIds.isEmpty() || introduction.permissionsSetupDone || queue.isActive) {
-                false
-            } else {
-                startAuthorizationQueue()
-                true
+            when {
+                selectedIds.isEmpty() || introduction.permissionsSetupDone || queue.isActive ->
+                    ContinueQueueResult.NOT_STARTED
+                startingQueue || stepInFlight ->
+                    ContinueQueueResult.ALREADY_STARTING
+                else -> {
+                    startAuthorizationQueue()
+                    ContinueQueueResult.STARTED
+                }
             }
         }
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(introduction) {
         onDispose {
             onRegisterCancel(null)
             onRegisterContinueQueue(null)
+            if (!introduction.queueActive) {
+                onClearPendingContinueTarget()
+            }
         }
     }
 
@@ -1557,7 +1583,10 @@ private fun FirstLaunchCapabilitiesSection(
                     Column(verticalArrangement = Arrangement.spacedBy(space.xs)) {
                         HermesButton(
                             text = strings.startSelected(selectedSet.size),
-                            onClick = ::startAuthorizationQueue,
+                            onClick = {
+                                onClearPendingContinueTarget()
+                                startAuthorizationQueue()
+                            },
                             enabled = selectedSet.isNotEmpty() && !queue.isActive && !startingQueue,
                             modifier = Modifier.fillMaxWidth().testTag("first-launch-start-queue"),
                             maxLines = Int.MAX_VALUE,
@@ -1565,7 +1594,10 @@ private fun FirstLaunchCapabilitiesSection(
                         )
                         HermesButton(
                             text = strings.skipForNow,
-                            onClick = ::skipPermissionsSetup,
+                            onClick = {
+                                onClearPendingContinueTarget()
+                                skipPermissionsSetup()
+                            },
                             style = HermesButtonStyle.Text,
                             modifier = Modifier.fillMaxWidth().testTag("first-launch-skip-permissions"),
                             maxLines = Int.MAX_VALUE,
@@ -1580,13 +1612,19 @@ private fun FirstLaunchCapabilitiesSection(
                     ) {
                         HermesButton(
                             text = strings.skipForNow,
-                            onClick = ::skipPermissionsSetup,
+                            onClick = {
+                                onClearPendingContinueTarget()
+                                skipPermissionsSetup()
+                            },
                             style = HermesButtonStyle.Text,
                             modifier = Modifier.testTag("first-launch-skip-permissions"),
                         )
                         HermesButton(
                             text = strings.startSelected(selectedSet.size),
-                            onClick = ::startAuthorizationQueue,
+                            onClick = {
+                                onClearPendingContinueTarget()
+                                startAuthorizationQueue()
+                            },
                             enabled = selectedSet.isNotEmpty() && !queue.isActive && !startingQueue,
                             modifier = Modifier.testTag("first-launch-start-queue"),
                         )
