@@ -39,6 +39,50 @@ internal enum class ScreenActionKind(
     Focus(semanticEchoWindowMs = 300L),
     Gesture(semanticEchoWindowMs = 550L, outsideTouchEchoWindowMs = 150L),
     GlobalAction(semanticEchoWindowMs = 350L),
+    AppLaunch(semanticEchoWindowMs = 1_200L),
+}
+
+internal data class ScreenActionSnapshot(
+    val kind: ScreenActionKind,
+    val packageName: String?,
+    val updatedAtMs: Long,
+)
+
+internal data class TouchYieldPauseDiagnostic(
+    val reason: String,
+    val interactionKind: String,
+    val eventType: Int,
+    val eventPackage: String?,
+    val sourceClassSimpleName: String?,
+    val hasBounds: Boolean,
+    val sentinelAttached: Boolean,
+    val ledgerActiveCount: Int,
+    val msSinceWindowChange: Long?,
+    val windowChangePackage: String?,
+    val msSinceResume: Long?,
+    val msSinceSelfInteraction: Long?,
+    val msSinceLastAction: Long?,
+    val lastActionKind: String?,
+    val lastActionPackage: String?,
+) {
+    fun toLogJson(): String =
+        JSONObject()
+            .put("reason", reason)
+            .put("interactionKind", interactionKind)
+            .put("eventType", eventType)
+            .put("eventPackage", eventPackage ?: JSONObject.NULL)
+            .put("sourceClassSimpleName", sourceClassSimpleName ?: JSONObject.NULL)
+            .put("hasBounds", hasBounds)
+            .put("sentinelAttached", sentinelAttached)
+            .put("ledgerActiveCount", ledgerActiveCount)
+            .put("msSinceWindowChange", msSinceWindowChange ?: JSONObject.NULL)
+            .put("windowChangePackage", windowChangePackage ?: JSONObject.NULL)
+            .put("msSinceResume", msSinceResume ?: JSONObject.NULL)
+            .put("msSinceSelfInteraction", msSinceSelfInteraction ?: JSONObject.NULL)
+            .put("msSinceLastAction", msSinceLastAction ?: JSONObject.NULL)
+            .put("lastActionKind", lastActionKind ?: JSONObject.NULL)
+            .put("lastActionPackage", lastActionPackage ?: JSONObject.NULL)
+            .toString()
 }
 
 internal enum class SemanticInteractionKind {
@@ -263,6 +307,9 @@ internal class ScreenActionLedger(
     private val lock = Any()
     private val entries = ArrayDeque<Entry>()
     private var nextToken = 1L
+    private var lastActionKind: ScreenActionKind? = null
+    private var lastActionPackage: String? = null
+    private var lastActionUpdatedAtMs: Long = 0L
 
     fun begin(
         kind: ScreenActionKind,
@@ -277,6 +324,10 @@ internal class ScreenActionLedger(
                 entries.removeFirst()
             }
             val token = nextToken++
+            val normalizedPackage = packageName?.takeIf(String::isNotBlank)
+            lastActionKind = kind
+            lastActionPackage = normalizedPackage
+            lastActionUpdatedAtMs = now
             val remainingOutsideEchoes =
                 if (kind == ScreenActionKind.Gesture) {
                     (outsidePlan?.expectedDownCount ?: 1).coerceAtLeast(0)
@@ -294,7 +345,7 @@ internal class ScreenActionLedger(
                 Entry(
                     token = token,
                     kind = kind,
-                    packageName = packageName?.takeIf(String::isNotBlank),
+                    packageName = normalizedPackage,
                     bounds = bounds?.takeIf(TouchYieldBounds::valid),
                     inFlight = true,
                     semanticExpiresAtMs = now + DEFAULT_IN_FLIGHT_MAX_MS,
@@ -315,6 +366,9 @@ internal class ScreenActionLedger(
             val entry = entries.firstOrNull { it.token == token } ?: return
             if (!entry.inFlight) return
             entry.inFlight = false
+            lastActionKind = entry.kind
+            lastActionPackage = entry.packageName
+            lastActionUpdatedAtMs = now
             val semWindow = (semanticEchoWindowMs ?: entry.kind.semanticEchoWindowMs).coerceAtLeast(0L)
             entry.semanticExpiresAtMs = now + semWindow
             when {
@@ -352,6 +406,24 @@ internal class ScreenActionLedger(
             entries.clear()
         }
     }
+
+    fun resetHistory() {
+        synchronized(lock) {
+            lastActionKind = null
+            lastActionPackage = null
+            lastActionUpdatedAtMs = 0L
+        }
+    }
+
+    fun lastActionSnapshot(): ScreenActionSnapshot? =
+        synchronized(lock) {
+            val kind = lastActionKind ?: return@synchronized null
+            ScreenActionSnapshot(
+                kind = kind,
+                packageName = lastActionPackage,
+                updatedAtMs = lastActionUpdatedAtMs,
+            )
+        }
 
     fun activeCount(): Int =
         synchronized(lock) {
@@ -394,9 +466,14 @@ internal class ScreenActionLedger(
             val eventPkg = packageName?.takeIf(String::isNotBlank)
             val eventBounds = bounds?.takeIf(TouchYieldBounds::valid)
             entries.any { entry ->
+                val packageMatches =
+                    entry.kind == ScreenActionKind.GlobalAction ||
+                        entry.packageName == null ||
+                        eventPkg == null ||
+                        entry.packageName == eventPkg
                 now <= entry.semanticExpiresAtMs &&
                     matchesSemantic(entry.kind, interaction) &&
-                    (entry.packageName == null || eventPkg == null || entry.packageName == eventPkg) &&
+                    packageMatches &&
                     (entry.bounds == null || eventBounds == null || entry.bounds.intersects(eventBounds))
             }
         }
@@ -412,9 +489,14 @@ internal class ScreenActionLedger(
                     actionKind == ScreenActionKind.Gesture
             SemanticInteractionKind.Scroll ->
                 actionKind == ScreenActionKind.Scroll ||
-                    actionKind == ScreenActionKind.Gesture
+                    actionKind == ScreenActionKind.Gesture ||
+                    actionKind == ScreenActionKind.AppLaunch ||
+                    actionKind == ScreenActionKind.Focus ||
+                    actionKind == ScreenActionKind.GlobalAction
             SemanticInteractionKind.TextChange ->
-                actionKind == ScreenActionKind.TextInput
+                actionKind == ScreenActionKind.TextInput ||
+                    actionKind == ScreenActionKind.AppLaunch ||
+                    actionKind == ScreenActionKind.Focus
         }
 
     private fun pruneExpiredLocked(now: Long) {
@@ -451,6 +533,10 @@ internal class TouchYieldController(
     @Volatile
     private var current = TouchYieldState()
 
+    @Volatile
+    var lastPauseDiagnostic: TouchYieldPauseDiagnostic? = null
+        private set
+
     val state: TouchYieldState get() = current
     val isGuiding: Boolean get() = current.active
     val isPaused: Boolean get() = current.paused
@@ -458,13 +544,25 @@ internal class TouchYieldController(
     val pauseReason: GuidePauseReason? get() = current.pauseReason
     val isMonitorEnabled: Boolean get() = current.monitorEnabled
 
+    fun recordPauseDiagnostic(diag: TouchYieldPauseDiagnostic) {
+        lastPauseDiagnostic = diag
+    }
+
+    fun activeLedgerCount(): Int = ledger.activeCount()
+
+    fun lastActionSnapshot(): ScreenActionSnapshot? = ledger.lastActionSnapshot()
+
     fun onSessionStarted(standby: Boolean = false) {
+        lastPauseDiagnostic = null
         ledger.clear()
+        ledger.resetHistory()
         update(TouchYieldState(active = true, paused = false, pauseReason = null, standby = standby))
     }
 
     fun onSessionStopped() {
+        lastPauseDiagnostic = null
         ledger.clear()
+        ledger.resetHistory()
         update(TouchYieldState(active = false, paused = false, pauseReason = null, standby = false))
     }
 
@@ -491,6 +589,7 @@ internal class TouchYieldController(
 
     fun resume(standby: Boolean = false): Boolean {
         if (!current.active || !current.paused) return false
+        lastPauseDiagnostic = null
         ledger.clear()
         update(TouchYieldState(active = true, paused = false, pauseReason = null, standby = standby))
         return true

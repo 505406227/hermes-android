@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.view.accessibility.AccessibilityEvent
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -806,5 +807,246 @@ class TouchYieldMonitorTest {
                 leaseActive = false,
             ),
         )
+    }
+
+    @Test
+    fun appLaunchSuppressesTargetScrollAndTextChangeWithinWindowOnly() {
+        val clock = FakeClock(1_000L)
+        val controller = TouchYieldController(ScreenActionLedger(clockMs = clock::read))
+        controller.onSessionStarted()
+
+        val token = controller.beginAction(ScreenActionKind.AppLaunch, "com.example.target")
+        controller.finishAction(token)
+
+        // Target-package Scroll and TextChange are suppressed during the 1_200L window.
+        clock.nowMs += ScreenActionKind.AppLaunch.semanticEchoWindowMs
+        assertFalse(controller.onSemanticInteraction(SemanticInteractionKind.Scroll, "com.example.target"))
+        assertFalse(controller.onSemanticInteraction(SemanticInteractionKind.TextChange, "com.example.target"))
+        assertFalse(controller.isPaused)
+
+        // Click is NEVER suppressed by AppLaunch.
+        assertTrue(controller.onSemanticInteraction(SemanticInteractionKind.Click, "com.example.target"))
+        assertEquals(GuidePauseReason.UserInteraction, controller.pauseReason)
+        assertTrue(controller.resume())
+
+        // Other-package Scroll and TextChange are NEVER suppressed by AppLaunch.
+        val token2 = controller.beginAction(ScreenActionKind.AppLaunch, "com.example.target")
+        controller.finishAction(token2)
+        assertTrue(controller.onSemanticInteraction(SemanticInteractionKind.Scroll, "com.example.other"))
+        assertEquals(GuidePauseReason.UserInteraction, controller.pauseReason)
+        assertTrue(controller.resume())
+
+        val token3 = controller.beginAction(ScreenActionKind.AppLaunch, "com.example.target")
+        controller.finishAction(token3)
+        assertTrue(controller.onSemanticInteraction(SemanticInteractionKind.TextChange, "com.example.other"))
+        assertEquals(GuidePauseReason.UserInteraction, controller.pauseReason)
+        assertTrue(controller.resume())
+
+        // Outside touch always yields immediately during AppLaunch.
+        val token4 = controller.beginAction(ScreenActionKind.AppLaunch, "com.example.target")
+        controller.finishAction(token4)
+        assertTrue(controller.onOutsideTouch())
+        assertEquals(GuidePauseReason.UserTouch, controller.pauseReason)
+        assertTrue(controller.resume())
+
+        // Expired AppLaunch window (> 1_200L) pauses on Scroll and TextChange.
+        val token5 = controller.beginAction(ScreenActionKind.AppLaunch, "com.example.target")
+        controller.finishAction(token5)
+        clock.nowMs += ScreenActionKind.AppLaunch.semanticEchoWindowMs + 1L
+        assertTrue(controller.onSemanticInteraction(SemanticInteractionKind.Scroll, "com.example.target"))
+        assertEquals(GuidePauseReason.UserInteraction, controller.pauseReason)
+        assertTrue(controller.resume())
+
+        val token6 = controller.beginAction(ScreenActionKind.AppLaunch, "com.example.target")
+        controller.finishAction(token6)
+        clock.nowMs += ScreenActionKind.AppLaunch.semanticEchoWindowMs + 1L
+        assertTrue(controller.onSemanticInteraction(SemanticInteractionKind.TextChange, "com.example.target"))
+        assertEquals(GuidePauseReason.UserInteraction, controller.pauseReason)
+    }
+
+    @Test
+    fun focusSuppressesSamePackageIntersectingTextChangeAndScrollOnly() {
+        val clock = FakeClock(2_000L)
+        val controller = TouchYieldController(ScreenActionLedger(clockMs = clock::read))
+        val focusBounds = TouchYieldBounds(10, 20, 300, 120)
+        val intersecting = TouchYieldBounds(50, 40, 200, 160)
+        val disjoint = TouchYieldBounds(500, 600, 800, 720)
+        controller.onSessionStarted()
+
+        val token = controller.beginAction(ScreenActionKind.Focus, "com.example.target", focusBounds)
+        controller.finishAction(token)
+        clock.nowMs += ScreenActionKind.Focus.semanticEchoWindowMs
+        assertFalse(controller.onSemanticInteraction(SemanticInteractionKind.TextChange, "com.example.target", intersecting))
+        assertFalse(controller.onSemanticInteraction(SemanticInteractionKind.TextChange, "com.example.target", null))
+        assertFalse(controller.onSemanticInteraction(SemanticInteractionKind.Scroll, "com.example.target", intersecting))
+        assertFalse(controller.onSemanticInteraction(SemanticInteractionKind.Scroll, "com.example.target", null))
+        assertFalse(controller.isPaused)
+
+        // Click is NEVER suppressed by Focus.
+        assertTrue(controller.onSemanticInteraction(SemanticInteractionKind.Click, "com.example.target", intersecting))
+        assertEquals(GuidePauseReason.UserInteraction, controller.pauseReason)
+        assertTrue(controller.resume())
+
+        // Non-intersecting bounds pause immediately.
+        val token2 = controller.beginAction(ScreenActionKind.Focus, "com.example.target", focusBounds)
+        controller.finishAction(token2)
+        assertTrue(controller.onSemanticInteraction(SemanticInteractionKind.TextChange, "com.example.target", disjoint))
+        assertEquals(GuidePauseReason.UserInteraction, controller.pauseReason)
+        assertTrue(controller.resume())
+
+        val token3 = controller.beginAction(ScreenActionKind.Focus, "com.example.target", focusBounds)
+        controller.finishAction(token3)
+        assertTrue(controller.onSemanticInteraction(SemanticInteractionKind.Scroll, "com.example.target", disjoint))
+        assertEquals(GuidePauseReason.UserInteraction, controller.pauseReason)
+        assertTrue(controller.resume())
+
+        // Other-package events pause immediately.
+        val token4 = controller.beginAction(ScreenActionKind.Focus, "com.example.target", focusBounds)
+        controller.finishAction(token4)
+        assertTrue(controller.onSemanticInteraction(SemanticInteractionKind.TextChange, "com.example.other", intersecting))
+        assertEquals(GuidePauseReason.UserInteraction, controller.pauseReason)
+        assertTrue(controller.resume())
+
+        // Outside touch always yields immediately during Focus.
+        val token5 = controller.beginAction(ScreenActionKind.Focus, "com.example.target", focusBounds)
+        controller.finishAction(token5)
+        assertTrue(controller.onOutsideTouch())
+        assertEquals(GuidePauseReason.UserTouch, controller.pauseReason)
+        assertTrue(controller.resume())
+
+        // Expired Focus window (> 300L) pauses immediately.
+        val token6 = controller.beginAction(ScreenActionKind.Focus, "com.example.target", focusBounds)
+        controller.finishAction(token6)
+        clock.nowMs += ScreenActionKind.Focus.semanticEchoWindowMs + 1L
+        assertTrue(controller.onSemanticInteraction(SemanticInteractionKind.TextChange, "com.example.target", intersecting))
+        assertEquals(GuidePauseReason.UserInteraction, controller.pauseReason)
+    }
+
+    @Test
+    fun globalActionSuppressesScrollAcrossPackagesWithinWindowOnly() {
+        val clock = FakeClock(3_000L)
+        val controller = TouchYieldController(ScreenActionLedger(clockMs = clock::read))
+        controller.onSessionStarted()
+
+        val token = controller.beginAction(ScreenActionKind.GlobalAction, "com.example.source")
+        controller.finishAction(token)
+        clock.nowMs += ScreenActionKind.GlobalAction.semanticEchoWindowMs
+        assertFalse(controller.onSemanticInteraction(SemanticInteractionKind.Scroll, "com.example.source"))
+        assertFalse(controller.onSemanticInteraction(SemanticInteractionKind.Scroll, "com.example.launcher"))
+        assertFalse(controller.isPaused)
+
+        // Click and TextChange are NEVER suppressed by GlobalAction.
+        assertTrue(controller.onSemanticInteraction(SemanticInteractionKind.Click, "com.example.launcher"))
+        assertEquals(GuidePauseReason.UserInteraction, controller.pauseReason)
+        assertTrue(controller.resume())
+
+        val token2 = controller.beginAction(ScreenActionKind.GlobalAction, "com.example.source")
+        controller.finishAction(token2)
+        assertTrue(controller.onSemanticInteraction(SemanticInteractionKind.TextChange, "com.example.source"))
+        assertEquals(GuidePauseReason.UserInteraction, controller.pauseReason)
+        assertTrue(controller.resume())
+
+        // Outside touch always yields immediately during GlobalAction.
+        val token3 = controller.beginAction(ScreenActionKind.GlobalAction, "com.example.source")
+        controller.finishAction(token3)
+        assertTrue(controller.onOutsideTouch())
+        assertEquals(GuidePauseReason.UserTouch, controller.pauseReason)
+        assertTrue(controller.resume())
+
+        // Expired GlobalAction window (> 350L) pauses immediately on Scroll.
+        val token4 = controller.beginAction(ScreenActionKind.GlobalAction, "com.example.source")
+        controller.finishAction(token4)
+        clock.nowMs += ScreenActionKind.GlobalAction.semanticEchoWindowMs + 1L
+        assertTrue(controller.onSemanticInteraction(SemanticInteractionKind.Scroll, "com.example.launcher"))
+        assertEquals(GuidePauseReason.UserInteraction, controller.pauseReason)
+    }
+
+    @Test
+    fun pauseDiagnosticSnapshotSurvivesClearAndFormatsMetadataOnlyJson() {
+        val clock = FakeClock(4_000L)
+        val controller = TouchYieldController(ScreenActionLedger(clockMs = clock::read))
+        controller.onSessionStarted()
+        assertNull(controller.lastActionSnapshot())
+        assertNull(controller.lastPauseDiagnostic)
+
+        val token = controller.beginAction(ScreenActionKind.AppLaunch, "com.example.target")
+        clock.nowMs += 40L
+        controller.finishAction(token)
+        clock.nowMs += 120L
+
+        val activeCountBefore = controller.activeLedgerCount()
+        val lastActionBefore = controller.lastActionSnapshot()
+        assertEquals(1, activeCountBefore)
+        assertEquals(ScreenActionSnapshot(ScreenActionKind.AppLaunch, "com.example.target", 4_040L), lastActionBefore)
+
+        assertTrue(controller.onSemanticInteraction(SemanticInteractionKind.Click, "com.example.target"))
+        // Ledger active entries are cleared on pause, while lastActionSnapshot remains available for diagnostics.
+        assertEquals(0, controller.activeLedgerCount())
+        assertEquals(lastActionBefore, controller.lastActionSnapshot())
+
+        val diag =
+            TouchYieldPauseDiagnostic(
+                reason = GuidePauseReason.UserInteraction.wireName,
+                interactionKind = SemanticInteractionKind.Click.name,
+                eventType = AccessibilityEvent.TYPE_VIEW_CLICKED,
+                eventPackage = "com.example.target",
+                sourceClassSimpleName = "Button",
+                hasBounds = true,
+                sentinelAttached = true,
+                ledgerActiveCount = activeCountBefore,
+                msSinceWindowChange = 80L,
+                windowChangePackage = "com.example.target",
+                msSinceResume = 500L,
+                msSinceSelfInteraction = null,
+                msSinceLastAction = lastActionBefore?.let { clock.nowMs - it.updatedAtMs },
+                lastActionKind = lastActionBefore?.kind?.name,
+                lastActionPackage = lastActionBefore?.packageName,
+            )
+        controller.recordPauseDiagnostic(diag)
+        assertEquals(diag, controller.lastPauseDiagnostic)
+
+        val json = JSONObject(diag.toLogJson())
+        val expectedKeys =
+            setOf(
+                "reason",
+                "interactionKind",
+                "eventType",
+                "eventPackage",
+                "sourceClassSimpleName",
+                "hasBounds",
+                "sentinelAttached",
+                "ledgerActiveCount",
+                "msSinceWindowChange",
+                "windowChangePackage",
+                "msSinceResume",
+                "msSinceSelfInteraction",
+                "msSinceLastAction",
+                "lastActionKind",
+                "lastActionPackage",
+            )
+        assertEquals(expectedKeys, json.keys().asSequence().toSet())
+        assertEquals("user_interaction", json.getString("reason"))
+        assertEquals("Click", json.getString("interactionKind"))
+        assertEquals(AccessibilityEvent.TYPE_VIEW_CLICKED, json.getInt("eventType"))
+        assertEquals("com.example.target", json.getString("eventPackage"))
+        assertEquals("Button", json.getString("sourceClassSimpleName"))
+        assertTrue(json.getBoolean("hasBounds"))
+        assertTrue(json.getBoolean("sentinelAttached"))
+        assertEquals(1, json.getInt("ledgerActiveCount"))
+        assertEquals(80L, json.getLong("msSinceWindowChange"))
+        assertEquals("com.example.target", json.getString("windowChangePackage"))
+        assertEquals(500L, json.getLong("msSinceResume"))
+        assertTrue(json.isNull("msSinceSelfInteraction"))
+        assertEquals(120L, json.getLong("msSinceLastAction"))
+        assertEquals("AppLaunch", json.getString("lastActionKind"))
+        assertEquals("com.example.target", json.getString("lastActionPackage"))
+
+        assertTrue(controller.resume())
+        assertNull(controller.lastPauseDiagnostic)
+        assertEquals(lastActionBefore, controller.lastActionSnapshot())
+
+        controller.onSessionStopped()
+        assertNull(controller.lastActionSnapshot())
+        assertNull(controller.lastPauseDiagnostic)
     }
 }
