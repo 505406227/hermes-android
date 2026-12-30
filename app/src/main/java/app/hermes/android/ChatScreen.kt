@@ -293,6 +293,8 @@ internal fun ChatScreen(
     readingLayout: ChatReadingLayout = remember(session) { ChatReadingLayout() },
     debugScrollObserver: ((ChatScrollEvent) -> Unit)? = null,
     progressiveLongerApproval: Boolean = false,
+    selectableTranscript: Boolean = true,
+    debugTranscriptRecompositionCounter: (() -> Unit)? = null,
 ) {
     val editing = session.rewrite?.takeIf { allowHistory && !session.previewUnavailable }
     val savedRewrite =
@@ -1222,7 +1224,11 @@ internal fun ChatScreen(
                                 },
                         ),
                 ) {
-                    TranscriptSelection("追问这段", quote) { ReadingDensity { groupTimeline(Modifier.fillMaxSize()) } }
+                    if (selectableTranscript) {
+                        TranscriptSelection("追问这段", quote) { ReadingDensity { groupTimeline(Modifier.fillMaxSize()) } }
+                    } else {
+                        ReadingDensity { groupTimeline(Modifier.fillMaxSize()) }
+                    }
                 }
             }
         } else if (timeline.isEmpty() && editing != null) {
@@ -1349,7 +1355,7 @@ internal fun ChatScreen(
                         remember(canSend, session.running, onSend) {
                             CardActions(canSend && !session.running) { onSend(it) }
                         }
-                    TranscriptSelection("追问这段", quote) {
+                    val transcriptBody: @Composable () -> Unit = {
                         val completedLive = live?.takeIf { it.finished }
                         val liveReply =
                             completedLive?.let { verifiedLiveReply?.invoke(it, projection.value.parts) }
@@ -1391,6 +1397,9 @@ internal fun ChatScreen(
                                 projectedTools,
                             ),
                         ) {
+                            debugTranscriptRecompositionCounter?.let { onRecompose ->
+                                SideEffect { onRecompose() }
+                            }
                             // When a reply is followed by background notices, measure its subagent row inside the same reading anchor.
                             val subagentReply =
                                 remember(timeline, live, bottomRoundSubagentState.visible) {
@@ -1793,6 +1802,11 @@ internal fun ChatScreen(
                                 }
                             }
                         }
+                    }
+                    if (selectableTranscript) {
+                        TranscriptSelection("追问这段", quote, transcriptBody)
+                    } else {
+                        transcriptBody()
                     }
                 }
                 if (showTimelineRail && timelineJump != null) {

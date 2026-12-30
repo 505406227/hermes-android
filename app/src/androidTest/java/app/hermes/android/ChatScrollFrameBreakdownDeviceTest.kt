@@ -37,18 +37,24 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.FutureTask
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.round
 
 /**
- * Paired API 34+ `FrameMetrics` scroll breakdown harness isolating per-phase frame cost and ART GC
- * runtime stat deltas on `ChatScreen` (`chat-transcript`) using the same fixture shape as
- * `PerformanceEvidenceDeviceTest.longHistoryScrollFrameMetricsAndGfxinfo`.
+ * Paired API 34+ `FrameMetrics` scroll breakdown harness isolating per-phase frame cost (including
+ * `FrameMetrics.GPU_DURATION` when supported by the driver), transcript recomposition delta, and
+ * ART GC runtime stat deltas on `ChatScreen` (`chat-transcript`) using the same fixture shape as
+ * `PerformanceEvidenceDeviceTest.longHistoryScrollFrameMetricsAndGfxinfo` (64 alternating messages =
+ * 32 Q&A turns in the full scenarios; 16 alternating messages = 8 Q&A turns in the short scenario).
  *
  * Because `ChatScreen` opens pinned to the bottom of the transcript (`OpeningReply` /
- * `scrollStartPx ≈ maxValue`), each scenario executes `4 × swipeDown` (scrolling up through the
- * transcript) followed by `4 × swipeUp` (scrolling back down) so both legs traverse real content.
+ * `scrollStartPx ≈ maxValue`), scenarios 1–4 execute `4 × swipeDown` (scrolling up through the
+ * transcript) followed by `4 × swipeUp` (scrolling back down) at `180 ms` so paired comparisons stay
+ * apples-to-apples, while scenario 4 disables `SelectionContainer` (`selectableTranscript = false`)
+ * and scenario 5 executes sustained `8 × swipeDown` + `8 × swipeUp` at `500 ms` so `p95` separates
+ * cleanly from `max`.
  *
  * Emits one structured JSON line per scenario via:
  * 1. `Log.i("HermesScrollBreakdown", json)`
@@ -93,10 +99,35 @@ class ChatScrollFrameBreakdownDeviceTest {
         )
     }
 
+    @Test
+    fun scenario4_baselineFull64_noSelection() {
+        runBreakdownScenario(
+            scenario = "baseline_full_64_no_selection",
+            turnCount = 64,
+            tablesEnabled = true,
+            selectableTranscript = false,
+        )
+    }
+
+    @Test
+    fun scenario5_baselineFull64_sustainedScroll() {
+        runBreakdownScenario(
+            scenario = "baseline_full_64_sustained",
+            turnCount = 64,
+            tablesEnabled = true,
+            selectableTranscript = true,
+            swipesPerDirection = SUSTAINED_SWIPES_PER_DIRECTION,
+            swipeDurationMs = SUSTAINED_SWIPE_DURATION_MS,
+        )
+    }
+
     private fun runBreakdownScenario(
         scenario: String,
         turnCount: Int,
         tablesEnabled: Boolean,
+        selectableTranscript: Boolean = true,
+        swipesPerDirection: Int = SWIPES_PER_DIRECTION,
+        swipeDurationMs: Long = SWIPE_DURATION_MS,
     ) {
         val owner = "perf-scroll-breakdown-$scenario-" + UUID.randomUUID()
         val ownerUuid = UUID.nameUUIDFromBytes(owner.encodeToByteArray())
@@ -132,6 +163,7 @@ class ChatScrollFrameBreakdownDeviceTest {
 
         val open = mutableStateOf(true)
         var scrollStateRef: ScrollState? = null
+        val transcriptRecompositions = AtomicInteger(0)
         val collector = FrameBreakdownCollector()
         val metricsThread = HandlerThread("HermesFrameMetrics").apply { start() }
         val metricsHandler = Handler(metricsThread.looper)
@@ -174,6 +206,8 @@ class ChatScrollFrameBreakdownDeviceTest {
                                 onSettled = {},
                                 toolFullOutputs = rememberToolFullOutputMap(chat.displayHistory, chat.live, emptyMap()),
                                 scrollState = scrollState,
+                                selectableTranscript = selectableTranscript,
+                                debugTranscriptRecompositionCounter = { transcriptRecompositions.incrementAndGet() },
                             )
                         }
                     }
@@ -229,16 +263,17 @@ class ChatScrollFrameBreakdownDeviceTest {
                 windowRef = window
             }
             collector.reset()
+            val recompositionsBefore = transcriptRecompositions.get()
             val gcBefore = readGcRuntimeStats()
 
             // ChatScreen opens at the bottom (OpeningReply); swipeDown first to scroll up through
             // history, then swipeUp to scroll back down so both legs measure real content travel.
-            repeat(SWIPES_PER_DIRECTION) {
+            repeat(swipesPerDirection) {
                 transcript.performTouchInput {
                     swipeDown(
                         startY = top + height * 0.15f,
                         endY = top + height * 0.85f,
-                        durationMillis = SWIPE_DURATION_MS,
+                        durationMillis = swipeDurationMs,
                     )
                 }
                 ui.waitForIdle()
@@ -246,12 +281,12 @@ class ChatScrollFrameBreakdownDeviceTest {
             }
             val scrollAfterDownPx = sampleScroll()
 
-            repeat(SWIPES_PER_DIRECTION) {
+            repeat(swipesPerDirection) {
                 transcript.performTouchInput {
                     swipeUp(
                         startY = top + height * 0.85f,
                         endY = top + height * 0.15f,
-                        durationMillis = SWIPE_DURATION_MS,
+                        durationMillis = swipeDurationMs,
                     )
                 }
                 ui.waitForIdle()
@@ -281,9 +316,15 @@ class ChatScrollFrameBreakdownDeviceTest {
             }
             SystemClock.sleep(METRICS_SETTLE_MS)
             val gcAfter = readGcRuntimeStats()
+            val transcriptRecompositionDelta =
+                (transcriptRecompositions.get() - recompositionsBefore).coerceAtLeast(0)
             val snapshot = collector.snapshot()
 
             assertTrue("Expected at least one FrameMetrics sample for $scenario", snapshot.frameCount > 0)
+            assertTrue(
+                "gpuAvailableCount out of range for $scenario: ${snapshot.gpuAvailableCount}/${snapshot.frameCount}",
+                snapshot.gpuAvailableCount in 0..snapshot.frameCount,
+            )
             assertTrue(
                 "overDeadlineCount out of range for $scenario: ${snapshot.overDeadlineCount}/${snapshot.frameCount}",
                 snapshot.overDeadlineCount in 0..snapshot.frameCount,
@@ -322,10 +363,15 @@ class ChatScrollFrameBreakdownDeviceTest {
                     .put("scenario", scenario)
                     .put("turns", turnCount)
                     .put("tablesEnabled", tablesEnabled)
+                    .put("selectableTranscript", selectableTranscript)
+                    .put("swipesPerDirection", swipesPerDirection)
+                    .put("swipeDurationMs", swipeDurationMs)
                     .put("frameCount", snapshot.frameCount)
+                    .put("gpuAvailableCount", snapshot.gpuAvailableCount)
                     .put("overDeadlineCount", snapshot.overDeadlineCount)
                     .put("deadlineMissingCount", snapshot.deadlineMissingCount)
                     .put("callbackDroppedFrames", snapshot.callbackDroppedFrames)
+                    .put("transcriptRecompositionDelta", transcriptRecompositionDelta)
                     .put("scrollStartPx", scrollStartPx)
                     .put("scrollAfterDownPx", scrollAfterDownPx)
                     .put("scrollAfterUpPx", scrollAfterUpPx)
@@ -581,6 +627,7 @@ class ChatScrollFrameBreakdownDeviceTest {
         private val commandIssue = LongSeries()
         private val swapBuffers = LongSeries()
         private val unknownDelay = LongSeries()
+        private val gpuDuration = LongSeries()
         private var overDeadlineCount = 0
         private var deadlineMissingCount = 0
         private var callbackDroppedFrames = 0
@@ -599,6 +646,7 @@ class ChatScrollFrameBreakdownDeviceTest {
             val commandIssueNs = frameMetrics.getMetric(FrameMetrics.COMMAND_ISSUE_DURATION)
             val swapBuffersNs = frameMetrics.getMetric(FrameMetrics.SWAP_BUFFERS_DURATION)
             val unknownDelayNs = frameMetrics.getMetric(FrameMetrics.UNKNOWN_DELAY_DURATION)
+            val gpuDurationNs = frameMetrics.getMetric(FrameMetrics.GPU_DURATION)
             val dropped = dropCountSinceLastInvocation.coerceAtLeast(0)
             synchronized(lock) {
                 callbackDroppedFrames += dropped
@@ -620,6 +668,7 @@ class ChatScrollFrameBreakdownDeviceTest {
                         if (commandIssueNs >= 0L) commandIssue.add(commandIssueNs)
                         if (swapBuffersNs >= 0L) swapBuffers.add(swapBuffersNs)
                         if (unknownDelayNs >= 0L) unknownDelay.add(unknownDelayNs)
+                        if (gpuDurationNs >= 0L) gpuDuration.add(gpuDurationNs)
                     }
                 }
             }
@@ -636,6 +685,7 @@ class ChatScrollFrameBreakdownDeviceTest {
                 commandIssue.clear()
                 swapBuffers.clear()
                 unknownDelay.clear()
+                gpuDuration.clear()
                 overDeadlineCount = 0
                 deadlineMissingCount = 0
                 callbackDroppedFrames = 0
@@ -656,8 +706,10 @@ class ChatScrollFrameBreakdownDeviceTest {
                 phases["commandIssue"] = statsOf(commandIssue.sortedMs())
                 phases["swapBuffers"] = statsOf(swapBuffers.sortedMs())
                 phases["unknownDelay"] = statsOf(unknownDelay.sortedMs())
+                phases["gpuDuration"] = statsOf(gpuDuration.sortedMs())
                 BreakdownSnapshot(
                     frameCount = total.size,
+                    gpuAvailableCount = gpuDuration.size,
                     overDeadlineCount = overDeadlineCount,
                     deadlineMissingCount = deadlineMissingCount,
                     callbackDroppedFrames = callbackDroppedFrames,
@@ -689,6 +741,7 @@ class ChatScrollFrameBreakdownDeviceTest {
 
     private data class BreakdownSnapshot(
         val frameCount: Int,
+        val gpuAvailableCount: Int,
         val overDeadlineCount: Int,
         val deadlineMissingCount: Int,
         val callbackDroppedFrames: Int,
@@ -702,6 +755,8 @@ class ChatScrollFrameBreakdownDeviceTest {
         private const val FALLBACK_DEADLINE_MS = 16.67
         private const val SWIPES_PER_DIRECTION = 4
         private const val SWIPE_DURATION_MS = 180L
+        private const val SUSTAINED_SWIPES_PER_DIRECTION = 8
+        private const val SUSTAINED_SWIPE_DURATION_MS = 500L
         private const val WINDOW_EXPAND_TIMEOUT_MS = 15_000L
         private const val SCROLL_READY_TIMEOUT_MS = 5_000L
         private const val SCROLL_STABLE_TIMEOUT_MS = 1_500L
