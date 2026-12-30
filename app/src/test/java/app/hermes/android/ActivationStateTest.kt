@@ -20,6 +20,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.InetAddress
+import java.util.concurrent.TimeUnit
 
 class ActivationStateTest {
     @Test
@@ -383,33 +384,43 @@ class ActivationStateTest {
                     .build()
             val untrustedClient = OkHttpClient()
             val seenOrigins = mutableListOf<HttpUrl>()
-            MockWebServer().use { mockServer ->
-                mockServer.useHttps(serverKeys.sslSocketFactory(), false)
-                val body = """{"providers":[{"name":"local","display_name":"Local","supports_password":true}]}"""
-                mockServer.enqueue(
-                    MockResponse()
-                        .setResponseCode(200)
-                        .setHeader("Content-Type", "application/json")
-                        .setBody(body),
-                )
-                mockServer.start(loopback, 0)
-                val target = DashboardServer("https://127.0.0.1:${mockServer.port}/".toHttpUrl())
-                val login =
-                    LoginRequests(
-                        transportForOrigin = { origin ->
-                            seenOrigins.add(origin)
-                            if (origin == target.origin) trustedClient else untrustedClient
-                        },
-                        services = ServiceAvailability(routes = MutableStateFlow(NetworkEnvironment(RouteKind.NONE))),
+            try {
+                MockWebServer().use { mockServer ->
+                    mockServer.useHttps(serverKeys.sslSocketFactory(), false)
+                    val body = """{"providers":[{"name":"local","display_name":"Local","supports_password":true}]}"""
+                    mockServer.enqueue(
+                        MockResponse()
+                            .setResponseCode(200)
+                            .setHeader("Content-Type", "application/json")
+                            .setBody(body),
                     )
-                try {
-                    val providers = login.discover(target)
-                    assertEquals(listOf(target.origin), seenOrigins)
-                    assertEquals(listOf(DashboardAuthProviderOption("local", "Local", true)), providers)
-                    assertEquals("/api/auth/providers", mockServer.takeRequest().path)
-                } finally {
-                    login.close()
+                    mockServer.start(loopback, 0)
+                    val target = DashboardServer("https://127.0.0.1:${mockServer.port}/".toHttpUrl())
+                    val login =
+                        LoginRequests(
+                            transportForOrigin = { origin ->
+                                seenOrigins.add(origin)
+                                if (origin == target.origin) trustedClient else untrustedClient
+                            },
+                            services =
+                                ServiceAvailability(
+                                    routes = MutableStateFlow(NetworkEnvironment(RouteKind.NONE)),
+                                ),
+                        )
+                    try {
+                        val providers = login.discover(target)
+                        assertEquals(listOf(target.origin), seenOrigins)
+                        assertEquals(listOf(DashboardAuthProviderOption("local", "Local", true)), providers)
+                        assertEquals("/api/auth/providers", mockServer.takeRequest(5, TimeUnit.SECONDS)?.path)
+                    } finally {
+                        login.close()
+                    }
                 }
+            } finally {
+                trustedClient.dispatcher.executorService.shutdown()
+                trustedClient.connectionPool.evictAll()
+                untrustedClient.dispatcher.executorService.shutdown()
+                untrustedClient.connectionPool.evictAll()
             }
         }
 }
