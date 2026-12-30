@@ -16,7 +16,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import org.json.JSONObject
 import java.io.File
 
@@ -405,7 +404,7 @@ internal class Wave2WorkspaceController(
     recorder: VoiceAudioRecorderBackend? = null,
 ) {
     private val appContext = context.applicationContext
-    private val probeTransport = OkHttpClient.Builder().build()
+    private val probeTransport = api.baseTransport
 
     val voiceAudio: VoiceAudioClient = api.voiceAudio()
     val kanban: KanbanClient = api.kanban(accountKey, sprint.capabilityCache)
