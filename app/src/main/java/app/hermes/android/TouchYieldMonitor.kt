@@ -134,6 +134,37 @@ internal fun computeGestureOutsidePlanFromTimings(strokes: List<GestureStrokeTim
     return GestureOutsidePlan(expectedDownCount = expectedDownCount, maxDownStartDelayMs = maxDownStartDelayMs)
 }
 
+internal data class AutonomousTurnEndDecision(
+    val clearEngagedTurn: Boolean,
+    val enterStandby: Boolean,
+)
+
+internal fun decideAutonomousTurnEnd(
+    closed: Boolean,
+    autonomous: Boolean,
+    paused: Boolean,
+    currentTurn: PhoneCallScope?,
+    sessionId: String?,
+    completedScope: PhoneCallScope?,
+    leaseActive: Boolean,
+): AutonomousTurnEndDecision {
+    if (closed || !autonomous || currentTurn == null) {
+        return AutonomousTurnEndDecision(clearEngagedTurn = false, enterStandby = false)
+    }
+    val matches =
+        when {
+            completedScope != null -> currentTurn == completedScope
+            sessionId != null -> currentTurn.session == sessionId && !leaseActive
+            else -> !leaseActive
+        }
+    if (!matches) {
+        return AutonomousTurnEndDecision(clearEngagedTurn = false, enterStandby = false)
+    }
+    val clearEngaged = !paused || completedScope != null
+    val enterStandby = !paused
+    return AutonomousTurnEndDecision(clearEngagedTurn = clearEngaged, enterStandby = enterStandby)
+}
+
 internal fun shouldForwardGestureCancelled(
     didSettle: Boolean,
     paused: Boolean,

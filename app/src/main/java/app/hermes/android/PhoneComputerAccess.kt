@@ -35,7 +35,11 @@ internal class PhoneComputerAccess(
         }
     }
 
-    fun execution(scope: PhoneCallScope, detail: String, valid: () -> Boolean): PhoneExecution? {
+    fun execution(
+        scope: PhoneCallScope,
+        detail: String,
+        valid: () -> Boolean,
+    ): PhoneExecution? {
         if (current !== this || !access.current) return null
 
         fun live() = current === this && access.current && valid()

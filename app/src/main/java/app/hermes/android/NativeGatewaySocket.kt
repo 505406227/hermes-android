@@ -264,7 +264,7 @@ internal class NativeGatewaySocket(
                 record.submission == route.executionInput &&
                 stoppedPhoneWork.bind(accountIdentity, target, route.executionInput)
             ) {
-                bridge?.detach(target.sessionId)
+                bridge?.detach(target.sessionId, PhoneCallScope(target.sessionId, target.epoch, target.admission))
             }
         }
     }
@@ -533,7 +533,7 @@ internal class NativeGatewaySocket(
                                         }
                                     }
                                 if (!installed) {
-                                    instance.close()
+                                    instance.close(notifyTurnEnded = false)
                                 }
                                 val stillValidAfterLock =
                                     installed && !isClosed && access.profileAccess.current && endpoint.access() == access
@@ -1114,7 +1114,15 @@ internal class NativeGatewaySocket(
         val subscription =
             synchronized(lock) {
                 if (handles.any { it.subscription?.sessionId == sessionId }) return
-                bridge?.detach(sessionId)
+                val endedScope =
+                    sessions[sessionId]?.let { route ->
+                        route.execution?.let { PhoneCallScope(sessionId, route.epoch, it) }
+                    }
+                bridge?.detach(
+                    sessionId,
+                    completedScope = endedScope,
+                    notifyComputerTurnEnded = endedScope != null,
+                )
                 sessions.remove(sessionId)?.subscriptionId
             }.orEmpty()
         if (subscription.isEmpty()) return

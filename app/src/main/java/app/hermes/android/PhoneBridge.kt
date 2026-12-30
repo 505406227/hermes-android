@@ -761,19 +761,20 @@ internal class PhoneBridge(
         }
     }
 
-    fun close() {
+    fun close(notifyTurnEnded: Boolean = true) {
         supervisor.cancel()
         grants.values.toList().forEach { it.revoke() }
-        onComputerTurnEnded?.invoke(null, null)
+        if (notifyTurnEnded) onComputerTurnEnded?.invoke(null, null)
     }
 
     fun detach(
         sid: String,
         completedScope: PhoneCallScope? = null,
+        notifyComputerTurnEnded: Boolean = true,
     ) {
         pending.values.filter { it.session == sid }.forEach { it.job.cancel() }
         grants.values.filter { it.owner.session == sid }.forEach { it.revoke() }
-        onComputerTurnEnded?.invoke(sid, completedScope)
+        if (notifyComputerTurnEnded) onComputerTurnEnded?.invoke(sid, completedScope)
     }
 
     fun withdraw(

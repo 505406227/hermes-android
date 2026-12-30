@@ -2111,6 +2111,7 @@ class PhoneBridgeTest {
             val completedScope = PhoneCallScope("c", "epoch", client.run)
             try {
                 client.link.detach("c", completedScope)
+                client.link.detach("c", null, notifyComputerTurnEnded = false)
                 client.link.detach("c")
             } finally {
                 client.link.close()
@@ -2123,5 +2124,15 @@ class PhoneBridgeTest {
                 ),
                 events,
             )
+
+            val suppressedEvents = mutableListOf<Pair<String?, PhoneCallScope?>>()
+            val suppressedClient =
+                Client(
+                    this,
+                    onComputerTurnEnded = { sid, completed -> suppressedEvents += sid to completed },
+                )
+            suppressedClient.link.detach("c", null, notifyComputerTurnEnded = false)
+            suppressedClient.link.close(notifyTurnEnded = false)
+            assertTrue(suppressedEvents.isEmpty())
         }
 }

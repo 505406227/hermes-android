@@ -262,18 +262,21 @@ internal class ScreenGuideSession(
         sessionId: String?,
         completedScope: PhoneCallScope?,
     ) {
-        scope.launch {
-            if (closed || !autonomous) return@launch
-            val currentTurn = engagedTurn ?: return@launch
-            val matches =
-                when {
-                    completedScope != null -> currentTurn == completedScope
-                    sessionId != null -> currentTurn.session == sessionId && lease?.invoke() != true
-                    else -> lease?.invoke() != true
-                }
-            if (!matches) return@launch
-            engagedTurn = null
-            if (!paused) {
+        scope.launch(Dispatchers.Main) {
+            val decision =
+                decideAutonomousTurnEnd(
+                    closed = closed,
+                    autonomous = autonomous,
+                    paused = paused,
+                    currentTurn = engagedTurn,
+                    sessionId = sessionId,
+                    completedScope = completedScope,
+                    leaseActive = lease?.invoke() == true,
+                )
+            if (decision.clearEngagedTurn) {
+                engagedTurn = null
+            }
+            if (decision.enterStandby) {
                 service.touchYield.enterStandby()
             }
         }

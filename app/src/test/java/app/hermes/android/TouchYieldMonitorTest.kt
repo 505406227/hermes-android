@@ -604,4 +604,33 @@ class TouchYieldMonitorTest {
             withoutReason.getString("tree_markdown"),
         )
     }
+
+    @Test
+    fun decideAutonomousTurnEndHandlesExactUnscopedPausedAndLifecycleStates() {
+        val turnA = PhoneCallScope("s-1", "e-1", NativeAdmission("r-1", 1))
+        val turnB = PhoneCallScope("s-1", "e-1", NativeAdmission("r-2", 2))
+        val noop = AutonomousTurnEndDecision(clearEngagedTurn = false, enterStandby = false)
+        val clearAndStandby = AutonomousTurnEndDecision(clearEngagedTurn = true, enterStandby = true)
+        val clearOnly = AutonomousTurnEndDecision(clearEngagedTurn = true, enterStandby = false)
+
+        // Exact match while unpaused clears turn and enters standby (even if lease is active).
+        assertEquals(clearAndStandby, decideAutonomousTurnEnd(false, true, false, turnA, "s-1", turnA, leaseActive = true))
+        // Exact mismatch is a no-op.
+        assertEquals(noop, decideAutonomousTurnEnd(false, true, false, turnA, "s-1", turnB, leaseActive = false))
+        // Unscoped session match unpaused: enters standby only when lease is inactive.
+        assertEquals(clearAndStandby, decideAutonomousTurnEnd(false, true, false, turnA, "s-1", null, leaseActive = false))
+        assertEquals(noop, decideAutonomousTurnEnd(false, true, false, turnA, "s-1", null, leaseActive = true))
+        assertEquals(noop, decideAutonomousTurnEnd(false, true, false, turnA, "s-other", null, leaseActive = false))
+        // Exact match while paused clears engagedTurn without leaving paused state.
+        assertEquals(clearOnly, decideAutonomousTurnEnd(false, true, true, turnA, "s-1", turnA, leaseActive = false))
+        // Unscoped session match while paused is a complete no-op.
+        assertEquals(noop, decideAutonomousTurnEnd(false, true, true, turnA, "s-1", null, leaseActive = false))
+        // Global null/null close: active vs inactive vs paused vs closed vs non-autonomous vs idle.
+        assertEquals(noop, decideAutonomousTurnEnd(false, true, false, turnA, null, null, leaseActive = true))
+        assertEquals(clearAndStandby, decideAutonomousTurnEnd(false, true, false, turnA, null, null, leaseActive = false))
+        assertEquals(noop, decideAutonomousTurnEnd(false, true, true, turnA, null, null, leaseActive = false))
+        assertEquals(noop, decideAutonomousTurnEnd(true, true, false, turnA, null, null, leaseActive = false))
+        assertEquals(noop, decideAutonomousTurnEnd(false, false, false, turnA, null, null, leaseActive = false))
+        assertEquals(noop, decideAutonomousTurnEnd(false, true, false, null, null, null, leaseActive = false))
+    }
 }

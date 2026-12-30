@@ -1767,6 +1767,32 @@ class PhoneComputerTest {
     }
 
     @Test
+    fun phoneComputerExecutionPreservesTreeMarkdownForRefusedAndHandlerErrors() =
+        runBlocking {
+            val driver =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"capture","mode":"ax"}""", { true }) {
+                        pausedByUserFailure(GuidePauseReason.Manual)
+                    },
+                )
+            val refused = driver.run("other")
+            assertEquals(1, refused.getInt("exit_code"))
+            val refusedJson = JSONObject(refused.getString("output"))
+            assertEquals("unavailable", refusedJson.getString("code"))
+            assertEquals("unavailable: This phone cannot perform this request.", refusedJson.getString("tree_markdown"))
+
+            val handlerError = driver.run(get)
+            assertEquals(0, handlerError.getInt("exit_code"))
+            val handlerJson = JSONObject(handlerError.getString("output"))
+            assertEquals("paused_by_user", handlerJson.getString("code"))
+            assertEquals("manual", handlerJson.getString("reason"))
+            assertEquals(
+                "paused_by_user (manual): Screen control is paused. Resume explicitly to continue.",
+                handlerJson.getString("tree_markdown"),
+            )
+        }
+
+    @Test
     fun notifyTurnEndedForwardsOnlyWhileRegisteredAndAccessCurrent() {
         val events = mutableListOf<Pair<String?, PhoneCallScope?>>()
         val grants = PhoneProfileGrants()
