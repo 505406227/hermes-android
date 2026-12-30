@@ -37,13 +37,18 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.FutureTask
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.round
 
 /**
  * Paired API 34+ `FrameMetrics` scroll breakdown harness isolating per-phase frame cost and ART GC
- * runtime stat deltas on `ChatScreen` (`chat-transcript`) using the same fixture shape and swipe
- * cadence as `PerformanceEvidenceDeviceTest.longHistoryScrollFrameMetricsAndGfxinfo`.
+ * runtime stat deltas on `ChatScreen` (`chat-transcript`) using the same fixture shape as
+ * `PerformanceEvidenceDeviceTest.longHistoryScrollFrameMetricsAndGfxinfo`.
+ *
+ * Because `ChatScreen` opens pinned to the bottom of the transcript (`OpeningReply` /
+ * `scrollStartPx ≈ maxValue`), each scenario executes `4 × swipeDown` (scrolling up through the
+ * transcript) followed by `4 × swipeUp` (scrolling back down) so both legs traverse real content.
  *
  * Emits one structured JSON line per scenario via:
  * 1. `Log.i("HermesScrollBreakdown", json)`
@@ -226,19 +231,8 @@ class ChatScrollFrameBreakdownDeviceTest {
             collector.reset()
             val gcBefore = readGcRuntimeStats()
 
-            repeat(SWIPES_PER_DIRECTION) {
-                transcript.performTouchInput {
-                    swipeUp(
-                        startY = top + height * 0.85f,
-                        endY = top + height * 0.15f,
-                        durationMillis = SWIPE_DURATION_MS,
-                    )
-                }
-                ui.waitForIdle()
-                sampleScroll()
-            }
-            val scrollAfterUpPx = sampleScroll()
-
+            // ChatScreen opens at the bottom (OpeningReply); swipeDown first to scroll up through
+            // history, then swipeUp to scroll back down so both legs measure real content travel.
             repeat(SWIPES_PER_DIRECTION) {
                 transcript.performTouchInput {
                     swipeDown(
@@ -252,14 +246,33 @@ class ChatScrollFrameBreakdownDeviceTest {
             }
             val scrollAfterDownPx = sampleScroll()
 
+            repeat(SWIPES_PER_DIRECTION) {
+                transcript.performTouchInput {
+                    swipeUp(
+                        startY = top + height * 0.85f,
+                        endY = top + height * 0.15f,
+                        durationMillis = SWIPE_DURATION_MS,
+                    )
+                }
+                ui.waitForIdle()
+                sampleScroll()
+            }
+            val scrollAfterUpPx = sampleScroll()
+
             assertTrue(
                 "Expected scrollable $turnCount-turn transcript, maxValue=$maxObservedScrollRange",
                 maxObservedScrollRange > 0 && maxObservedScrollRange != Int.MAX_VALUE,
             )
-            val scrollDeltaPx = (maxScrollPx - minScrollPx).coerceAtLeast(0)
+            val scrollSpanPx = (maxScrollPx - minScrollPx).coerceAtLeast(0)
+            val scrollUpwardLegPx =
+                if (scrollStartPx >= 0 && scrollAfterDownPx >= 0) abs(scrollAfterDownPx - scrollStartPx) else 0
+            val scrollDownwardLegPx =
+                if (scrollAfterDownPx >= 0 && scrollAfterUpPx >= 0) abs(scrollAfterUpPx - scrollAfterDownPx) else 0
+            val scrollDeltaPx = scrollUpwardLegPx + scrollDownwardLegPx
             assertTrue(
                 "Expected transcript scroll offset to change (start=$scrollStartPx " +
-                    "afterUp=$scrollAfterUpPx afterDown=$scrollAfterDownPx)",
+                    "afterDown=$scrollAfterDownPx afterUp=$scrollAfterUpPx " +
+                    "upLeg=$scrollUpwardLegPx downLeg=$scrollDownwardLegPx)",
                 scrollDeltaPx > 0,
             )
 
@@ -314,9 +327,12 @@ class ChatScrollFrameBreakdownDeviceTest {
                     .put("deadlineMissingCount", snapshot.deadlineMissingCount)
                     .put("callbackDroppedFrames", snapshot.callbackDroppedFrames)
                     .put("scrollStartPx", scrollStartPx)
-                    .put("scrollAfterUpPx", scrollAfterUpPx)
                     .put("scrollAfterDownPx", scrollAfterDownPx)
+                    .put("scrollAfterUpPx", scrollAfterUpPx)
                     .put("scrollMaxValuePx", maxObservedScrollRange)
+                    .put("scrollSpanPx", scrollSpanPx)
+                    .put("scrollUpwardLegPx", scrollUpwardLegPx)
+                    .put("scrollDownwardLegPx", scrollDownwardLegPx)
                     .put("scrollDeltaPx", scrollDeltaPx)
                     .put("gcCountDelta", gcCountDelta)
                     .put("gcTimeMsDelta", gcTimeMsDelta)
