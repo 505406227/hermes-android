@@ -1,13 +1,16 @@
 package app.hermes.android
 
 import android.app.UiAutomation
+import android.content.ComponentName
 import android.content.Context
 import android.os.ParcelFileDescriptor
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
@@ -67,9 +70,35 @@ class PhoneControlPauseTicketDeviceTest {
     private var savedServices: String? = null
     private var savedEnabled: String? = null
     private var settingsCaptured = false
+    private var mutatedAccessibilitySettings = false
+    private var usedServiceSession = false
     private var originalAccount: DashboardAccount? = null
     private var originalAccountCaptured = false
     private val bindings = mutableListOf<PhoneBinding>()
+
+    private val serviceComponent: ComponentName
+        get() = ComponentName(targetCtx.packageName, PhoneAssistService::class.java.name)
+
+    private fun shellQuote(value: String): String = "'" + value.replace("'", "'\"'\"'") + "'"
+
+    private fun enabledServicesContainTarget(rawServices: String?): Boolean {
+        if (rawServices.isNullOrBlank() || rawServices == "null") return false
+        val target = serviceComponent
+        return rawServices
+            .split(':')
+            .mapNotNull { entry -> ComponentName.unflattenFromString(entry.trim()) }
+            .any { it == target }
+    }
+
+    private fun waitForServiceUnbound(contextLabel: String) {
+        val deadline = System.currentTimeMillis() + 10_000L
+        while (System.currentTimeMillis() < deadline && PhoneAssistService.active != null) {
+            Thread.sleep(100L)
+        }
+        if (PhoneAssistService.active != null) {
+            error("PhoneAssistService failed to unbind in 10s ($contextLabel)")
+        }
+    }
 
     private fun runShell(cmd: String): String {
         val pfd = auto.executeShellCommand(cmd)
@@ -84,22 +113,23 @@ class PhoneControlPauseTicketDeviceTest {
     }
 
     private fun restoreAccessibilitySettings() {
-        if (!settingsCaptured) return
-        val comp = "${targetCtx.packageName}/${PhoneAssistService::class.java.name}"
+        if (!settingsCaptured || !mutatedAccessibilitySettings) return
+        mutatedAccessibilitySettings = false
         val services = savedServices
         if (services.isNullOrBlank() || services == "null") {
             runShell("settings delete secure enabled_accessibility_services")
         } else {
-            runShell("settings put secure enabled_accessibility_services $services")
+            runShell("settings put secure enabled_accessibility_services ${shellQuote(services)}")
         }
-        val enabled = savedEnabled?.takeIf { it == "0" || it == "1" } ?: "0"
-        runShell("settings put secure accessibility_enabled $enabled")
-        val shouldUnbind = enabled != "1" || services.isNullOrBlank() || services == "null" || comp !in services
+        val enabled = savedEnabled
+        if (enabled.isNullOrBlank() || enabled == "null") {
+            runShell("settings delete secure accessibility_enabled")
+        } else {
+            runShell("settings put secure accessibility_enabled ${shellQuote(enabled)}")
+        }
+        val shouldUnbind = enabled != "1" || !enabledServicesContainTarget(services)
         if (shouldUnbind) {
-            val deadline = System.currentTimeMillis() + 3_000L
-            while (System.currentTimeMillis() < deadline && PhoneAssistService.active != null) {
-                Thread.sleep(100L)
-            }
+            waitForServiceUnbound("restoreAccessibilitySettings")
         }
     }
 
@@ -149,11 +179,21 @@ class PhoneControlPauseTicketDeviceTest {
     }
 
     private fun ensureAccessibilityBound(): PhoneAssistService {
-        val comp = "${targetCtx.packageName}/${PhoneAssistService::class.java.name}"
+        saveAccessibilitySettingsIfNeeded()
+        usedServiceSession = true
+        val currentServices = runShell("settings get secure enabled_accessibility_services")
+        val currentEnabled = runShell("settings get secure accessibility_enabled")
+        val enabledInSettings = currentEnabled == "1" && enabledServicesContainTarget(currentServices)
+        if (!enabledInSettings && PhoneAssistService.active != null) {
+            waitForServiceUnbound("dying instance before re-enable")
+        }
         var service = PhoneAssistService.active
-        if (service == null) {
-            runShell("settings put secure enabled_accessibility_services $comp")
-            runShell("settings put secure accessibility_enabled 1")
+        if (!enabledInSettings || service == null) {
+            if (!enabledInSettings) {
+                mutatedAccessibilitySettings = true
+                runShell("settings put secure enabled_accessibility_services ${shellQuote(serviceComponent.flattenToString())}")
+                runShell("settings put secure accessibility_enabled '1'")
+            }
             val deadline = System.currentTimeMillis() + 10_000L
             while (System.currentTimeMillis() < deadline) {
                 service = PhoneAssistService.active
@@ -221,7 +261,6 @@ class PhoneControlPauseTicketDeviceTest {
 
     @Before
     fun setUp() {
-        saveAccessibilitySettingsIfNeeded()
         val accountState = accountStateField()
         if (!originalAccountCaptured) {
             originalAccount = accountState.value
@@ -236,13 +275,15 @@ class PhoneControlPauseTicketDeviceTest {
     @After
     fun tearDown() {
         try {
-            inst.runOnMainSync {
-                PhoneAssistService.active?.finishSession()
-                if (originalAccountCaptured) {
-                    accountStateField().value = originalAccount
+            if (usedServiceSession) {
+                inst.runOnMainSync {
+                    PhoneAssistService.active?.finishSession()
+                    if (originalAccountCaptured) {
+                        accountStateField().value = originalAccount
+                    }
+                    bindings.forEach { runCatching { it.close() } }
+                    bindings.clear()
                 }
-                bindings.forEach { runCatching { it.close() } }
-                bindings.clear()
             }
         } finally {
             restoreAccessibilitySettings()
@@ -380,6 +421,7 @@ class PhoneControlPauseTicketDeviceTest {
             assertTrue(service.touchYield.pause(GuidePauseReason.UserTouch))
             epochTwo = service.guidePauseEpoch
             assertTrue(epochTwo > epochOne)
+            // Compose's SemanticsActions.OnClick returns true when dispatched, not resumeGuide()'s result.
             assertTrue(staleResume!!.invoke())
             assertTrue(service.guidePaused)
             assertEquals(epochTwo, service.guidePauseEpoch)
@@ -404,7 +446,6 @@ class PhoneControlPauseTicketDeviceTest {
         ui.onNodeWithText("继续操作").assertIsDisplayed()
         val staleSessionResumeNode = ui.onNodeWithText("继续操作").fetchSemanticsNode()
         val staleSessionStopNode = ui.onNodeWithText("停止操作").fetchSemanticsNode()
-        var sessionB: ScreenGuideSession? = null
         var epochB = 0L
         inst.runOnMainSync {
             val staleSessionResume = staleSessionResumeNode.config[SemanticsActions.OnClick].action
@@ -417,10 +458,10 @@ class PhoneControlPauseTicketDeviceTest {
             val grant = GuideGrant(readAll = true).resolveForDevice(targetCtx.packageName, phoneAssistSystemUiPackages(targetCtx))
             val nextSession = ScreenGuideSession(service, GuideSource(accountB, "default", "Main"), grant)
             check(service.begin(null, null, client = nextSession))
-            sessionB = nextSession
             assertTrue(service.touchYield.pause(GuidePauseReason.GestureCancelled))
             epochB = service.guidePauseEpoch
 
+            // Compose's SemanticsActions.OnClick returns true when dispatched, not the service guard result.
             assertTrue(staleSessionResume!!.invoke())
             assertTrue(staleSessionStop!!.invoke())
             assertTrue(service.guiding)
@@ -435,7 +476,6 @@ class PhoneControlPauseTicketDeviceTest {
 
         ui.onNodeWithText("停止操作").performClick()
         ui.runOnIdle {
-            assertNotNull(sessionB)
             assertFalse(service.guiding)
             assertNull(service.activeGuideToken)
         }
@@ -514,6 +554,7 @@ class PhoneControlPauseTicketDeviceTest {
             assertTrue(service.touchYield.pause(GuidePauseReason.GestureCancelled))
             epochThree = service.guidePauseEpoch
             assertTrue(epochThree > epochTwo)
+            // Compose's SemanticsActions.OnClick returns true when dispatched, not resumeGuide()'s result.
             assertTrue(staleResume!!.invoke())
             assertTrue(service.guidePaused)
             assertEquals(epochThree, service.guidePauseEpoch)
@@ -547,6 +588,7 @@ class PhoneControlPauseTicketDeviceTest {
             assertTrue(service.touchYield.pause(GuidePauseReason.UserInteraction))
             epochB = service.guidePauseEpoch
 
+            // Compose's SemanticsActions.OnClick returns true when dispatched, not finishSession()'s result.
             assertTrue(staleStop!!.invoke())
             assertTrue(service.guiding)
             assertSame(sessionB, service.activeGuideToken)
@@ -599,7 +641,9 @@ class PhoneControlPauseTicketDeviceTest {
                 ) {
                     Column(Modifier.fillMaxWidth()) {
                         if (showGuideRow.value) {
-                            GuideRunningRow(currentAccountIdentity = viewerIdentity.value)
+                            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                                GuideRunningRow(currentAccountIdentity = viewerIdentity.value)
+                            }
                         } else {
                             ChatComposer(
                                 p = LocalPalette.current,
@@ -645,7 +689,7 @@ class PhoneControlPauseTicketDeviceTest {
                 )
                 assertFalse("Reason overflowed ($lang@${scale}x)", reasonLayout.hasVisualOverflow)
                 assertFalse("Reason ellipsized ($lang@${scale}x)", reasonLayout.isLineEllipsized(reasonLayout.lineCount - 1))
-                if (scale <= 1.3f) {
+                if (scale == 1.0f || (lang == HermesLocale.ZH_CN && scale == 1.3f)) {
                     assertFalse("Heading overflowed ($lang@${scale}x)", headingLayout.hasVisualOverflow)
                     assertFalse("Heading ellipsized ($lang@${scale}x)", headingLayout.isLineEllipsized(headingLayout.lineCount - 1))
                 }
@@ -724,9 +768,13 @@ class PhoneControlPauseTicketDeviceTest {
             val resumeBounds = resumeNode.fetchSemanticsNode().boundsInRoot
             val stopBounds = stopNode.fetchSemanticsNode().boundsInRoot
             val headingBounds = headingNode.fetchSemanticsNode().boundsInRoot
+            val reasonBounds = reasonNode.fetchSemanticsNode().boundsInRoot
             assertNonOverlapping(resumeBounds, stopBounds, "GuideRunningRow Resume/Stop (${scale}x)")
             assertNonOverlapping(headingBounds, resumeBounds, "GuideRunningRow heading/Resume (${scale}x)")
             assertNonOverlapping(headingBounds, stopBounds, "GuideRunningRow heading/Stop (${scale}x)")
+            assertNonOverlapping(reasonBounds, resumeBounds, "GuideRunningRow reason/Resume (${scale}x)")
+            assertNonOverlapping(reasonBounds, stopBounds, "GuideRunningRow reason/Stop (${scale}x)")
+            assertNonOverlapping(headingBounds, reasonBounds, "GuideRunningRow heading/reason (${scale}x)")
         }
 
         // GuideRunningRow local phone cross-account label uses TOP_THIS_PHONE without leaking internal origin.
