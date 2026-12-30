@@ -4,22 +4,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.ConcurrentHashMap
 
 private val uncertainSubmitRpcCodes = setOf(408, 500, 502, 503, 504, 5001, -32603)
 private val uncertainSubmitRpcReasons =
@@ -573,10 +567,6 @@ internal class NativeTurnStream(
 
     var stopping by mutableStateOf(false)
     var stopCheckedOn by mutableStateOf<NativeGatewayConnection?>(null)
-    var autoApprovePhoneControl: ((LiveTurn, Part.Approval, NativeGatewayConnection) -> Boolean)? = null
-    private val autoApprovedIds = ConcurrentHashMap.newKeySet<String>()
-    private val settledApprovalIds = ConcurrentHashMap.newKeySet<String>()
-    private var activeApprovalScope: CoroutineScope? = null
 
     var receiptHint by mutableStateOf<String?>(null)
         private set
@@ -884,137 +874,130 @@ internal class NativeTurnStream(
             return completeFromReceipt(turn, attached.sessionId, getReceipt(includeResult = true), receiptEpoch)
         }
         if (held == null) bindKnownClarifications(connection, attached.sessionId, turn)
-        val approvalScope = CoroutineScope(currentCoroutineContext() + SupervisorJob(currentCoroutineContext()[Job]))
-        activeApprovalScope = approvalScope
-        try {
-            this.connection = connection
-            notice = pendingHold?.notice
-            onReceipt(receipt)
-            recoveryAction = if (pendingHold == null) null else NativeRecoveryAction.Reconnect
-            val budget = NativeReconnectBudget.startLive(onLive)
-            var silentCheckAttempt = 0
-            var lastSilentBaselineMs = silentClockMs()
-            while (true) {
-                val intervalMs = nextSilentLivenessDelayMs(silentCheckAttempt)
-                val remainingMs = (lastSilentBaselineMs + intervalMs - silentClockMs()).coerceAtLeast(1L)
-                val signal =
-                    select<LoopSignal> {
-                        connection.events.onReceiveCatching {
-                            LoopSignal.Frame(it.getOrNull() ?: throw NativeReconnectNeeded())
-                        }
-                        checkReceipt.onReceive { manual ->
-                            if (manual && pendingHold != null) notice = pendingHold.recheck(connection)
-                            LoopSignal.CheckReceipt(manual = manual, silent = false)
-                        }
-                        onTimeout(remainingMs) {
-                            LoopSignal.CheckReceipt(manual = false, silent = true)
-                        }
+        this.connection = connection
+        notice = pendingHold?.notice
+        onReceipt(receipt)
+        recoveryAction = if (pendingHold == null) null else NativeRecoveryAction.Reconnect
+        val budget = NativeReconnectBudget.startLive(onLive)
+        var silentCheckAttempt = 0
+        var lastSilentBaselineMs = silentClockMs()
+        while (true) {
+            val intervalMs = nextSilentLivenessDelayMs(silentCheckAttempt)
+            val remainingMs = (lastSilentBaselineMs + intervalMs - silentClockMs()).coerceAtLeast(1L)
+            val signal =
+                select<LoopSignal> {
+                    connection.events.onReceiveCatching {
+                        LoopSignal.Frame(it.getOrNull() ?: throw NativeReconnectNeeded())
                     }
-                if (signal is LoopSignal.CheckReceipt) {
-                    if (signal.silent) {
-                        lastReceiptCheck = System.currentTimeMillis()
+                    checkReceipt.onReceive { manual ->
+                        if (manual && pendingHold != null) notice = pendingHold.recheck(connection)
+                        LoopSignal.CheckReceipt(manual = manual, silent = false)
                     }
-                    // active_list can be idle while a completion is in transit. Only the matching receipt settles this turn.
-                    budget?.checkingReceipt()
-                    val confirmed = getReceipt(includeResult = true)
-                    onReceipt(confirmed)
-                    val status = confirmed.clean("status")
-                    val validTerminal =
-                        status == "terminal" &&
-                            !confirmed.hasReceiptError() &&
-                            confirmed.clean("admission_id") == admissionId &&
-                            confirmed.optJSONObject("ref")?.clean("session_id") == attached.sessionId &&
-                            (generation == null || !confirmed.has("execution_generation") || confirmed.executionGeneration() == generation)
-                    if ((receiptHint != null || (signal.silent && pendingHold == null)) && !validTerminal) {
-                        receiptHint =
-                            when {
-                                confirmed.hasReceiptError() ||
-                                    confirmed.clean("admission_id") != admissionId ||
-                                    confirmed.optJSONObject("ref")?.clean("session_id") != attached.sessionId ||
-                                    confirmed.has("execution_generation") &&
-                                    confirmed.executionGeneration() != generation ||
-                                    status == "unknown" ->
-                                    "进度暂未确认。请稍后核对。"
-                                status == "queued" -> "消息仍在排队。"
-                                status == "started" || status == "running" ->
-                                    if (signal.silent) {
-                                        "仍在执行，暂未收到新输出。"
-                                    } else {
-                                        "Hermes 已开始执行。还没有最终结果。"
-                                    }
-                                else -> "还没有最终结果。"
-                            }
+                    onTimeout(remainingMs) {
+                        LoopSignal.CheckReceipt(manual = false, silent = true)
                     }
-                    if (pendingHold != null) {
-                        if (confirmed.hasReceiptError() ||
-                            confirmed.clean("admission_id") != admissionId ||
-                            confirmed.optJSONObject("ref")?.clean("session_id") != attached.sessionId ||
-                            confirmed.has("execution_generation") &&
-                            confirmed.executionGeneration() != pendingHold.generation
-                        ) {
-                            throw NativeTurnUnconfirmed()
-                        }
-                        if (status in setOf("started", "queued")) throw NativeReconnectNeeded()
-                    }
-                    if (validTerminal) {
-                        receiptHint = null
-                        val completion =
-                            if (pendingHold == null) {
-                                replay(connection, attached, turn, onSubagentEvent, onReplayTruncated)
-                            } else {
-                                null
-                            }
-                        budget?.receiptChecked()
-                        if (completion != null) return completion
-                        markGap(turn)
-                        return completeFromReceipt(turn, attached.sessionId, confirmed, receiptEpoch)
-                    }
-                    budget?.receiptChecked()
-                    lastSilentBaselineMs = silentClockMs()
-                    if (signal.silent) {
-                        silentCheckAttempt = (silentCheckAttempt + 1).coerceAtMost(silentRunningLivenessScheduleMs.lastIndex)
-                    }
-                    continue
                 }
-                val params = (signal as LoopSignal.Frame).params
-                if (params.opt("method") == "clarify") {
-                    if (held == null) {
-                        params.nativeReverseClarification()?.let { request ->
-                            acceptClarification(connection, attached.sessionId, turn, request)
-                            if (request.sessionId == attached.sessionId) {
-                                silentCheckAttempt = 0
-                                lastSilentBaselineMs = silentClockMs()
-                            }
+            if (signal is LoopSignal.CheckReceipt) {
+                if (signal.silent) {
+                    lastReceiptCheck = System.currentTimeMillis()
+                }
+                // active_list can be idle while a completion is in transit. Only the matching receipt settles this turn.
+                budget?.checkingReceipt()
+                val confirmed = getReceipt(includeResult = true)
+                onReceipt(confirmed)
+                val status = confirmed.clean("status")
+                val validTerminal =
+                    status == "terminal" &&
+                        !confirmed.hasReceiptError() &&
+                        confirmed.clean("admission_id") == admissionId &&
+                        confirmed.optJSONObject("ref")?.clean("session_id") == attached.sessionId &&
+                        (generation == null || !confirmed.has("execution_generation") || confirmed.executionGeneration() == generation)
+                if ((receiptHint != null || (signal.silent && pendingHold == null)) && !validTerminal) {
+                    receiptHint =
+                        when {
+                            confirmed.hasReceiptError() ||
+                                confirmed.clean("admission_id") != admissionId ||
+                                confirmed.optJSONObject("ref")?.clean("session_id") != attached.sessionId ||
+                                confirmed.has("execution_generation") &&
+                                confirmed.executionGeneration() != generation ||
+                                status == "unknown" ->
+                                "进度暂未确认。请稍后核对。"
+                            status == "queued" -> "消息仍在排队。"
+                            status == "started" || status == "running" ->
+                                if (signal.silent) {
+                                    "仍在执行，暂未收到新输出。"
+                                } else {
+                                    "Hermes 已开始执行。还没有最终结果。"
+                                }
+                            else -> "还没有最终结果。"
                         }
+                }
+                if (pendingHold != null) {
+                    if (confirmed.hasReceiptError() ||
+                        confirmed.clean("admission_id") != admissionId ||
+                        confirmed.optJSONObject("ref")?.clean("session_id") != attached.sessionId ||
+                        confirmed.has("execution_generation") &&
+                        confirmed.executionGeneration() != pendingHold.generation
+                    ) {
+                        throw NativeTurnUnconfirmed()
                     }
-                    continue
+                    if (status in setOf("started", "queued")) throw NativeReconnectNeeded()
                 }
-                val event = NativeEvent.read(params)
-                if (event.sessionId == attached.sessionId &&
-                    (event.type == "session.replay_gap" || (event.seq >= 0L && event.epoch != epoch))
-                ) {
-                    throw NativeReconnectNeeded()
-                }
-                val previousSeq = sequence
-                apply(turn, attached.sessionId, event, onSubagentEvent)?.let {
+                if (validTerminal) {
                     receiptHint = null
-                    return it
+                    val completion =
+                        if (pendingHold == null) {
+                            replay(connection, attached, turn, onSubagentEvent, onReplayTruncated)
+                        } else {
+                            null
+                        }
+                    budget?.receiptChecked()
+                    if (completion != null) return completion
+                    markGap(turn)
+                    return completeFromReceipt(turn, attached.sessionId, confirmed, receiptEpoch)
                 }
-                val progressedThisTurn =
-                    event.sessionId == attached.sessionId &&
-                        sequence > previousSeq &&
-                        (
-                            event.admissionId == admissionId ||
-                                (event.type in nativePromptEventTypes && event.payload.executionGeneration() == generation)
-                        )
-                if (progressedThisTurn) {
-                    silentCheckAttempt = 0
-                    lastSilentBaselineMs = silentClockMs()
+                budget?.receiptChecked()
+                lastSilentBaselineMs = silentClockMs()
+                if (signal.silent) {
+                    silentCheckAttempt = (silentCheckAttempt + 1).coerceAtMost(silentRunningLivenessScheduleMs.lastIndex)
                 }
+                continue
             }
-        } finally {
-            if (activeApprovalScope === approvalScope) activeApprovalScope = null
-            approvalScope.cancel()
+            val params = (signal as LoopSignal.Frame).params
+            if (params.opt("method") == "clarify") {
+                if (held == null) {
+                    params.nativeReverseClarification()?.let { request ->
+                        acceptClarification(connection, attached.sessionId, turn, request)
+                        if (request.sessionId == attached.sessionId) {
+                            silentCheckAttempt = 0
+                            lastSilentBaselineMs = silentClockMs()
+                        }
+                    }
+                }
+                continue
+            }
+            val event = NativeEvent.read(params)
+            if (event.sessionId == attached.sessionId &&
+                (event.type == "session.replay_gap" || (event.seq >= 0L && event.epoch != epoch))
+            ) {
+                throw NativeReconnectNeeded()
+            }
+            val previousSeq = sequence
+            apply(turn, attached.sessionId, event, onSubagentEvent)?.let {
+                receiptHint = null
+                return it
+            }
+            val progressedThisTurn =
+                event.sessionId == attached.sessionId &&
+                    sequence > previousSeq &&
+                    (
+                        event.admissionId == admissionId ||
+                            (event.type in nativePromptEventTypes && event.payload.executionGeneration() == generation)
+                    )
+            if (progressedThisTurn) {
+                silentCheckAttempt = 0
+                lastSilentBaselineMs = silentClockMs()
+            }
         }
     }
 
@@ -1064,21 +1047,12 @@ internal class NativeTurnStream(
         connection = link
         notice = null
         return coroutineScope {
-            val approvalScope = CoroutineScope(coroutineContext + SupervisorJob(coroutineContext[Job]))
-            activeApprovalScope = approvalScope
-            val polling =
-                launch {
-                    link.pollDesktopApprovals(attached.sessionId, turn) { approval ->
-                        handleIncomingApproval(turn, approval, approvalScope)
-                    }
-                }
+            val polling = launch { link.pollDesktopApprovals(attached.sessionId, turn) }
             try {
                 onLive()
-                readDesktopEvents(link, attached, turn, approvalScope)
+                readDesktopEvents(link, attached, turn)
             } finally {
                 polling.cancel()
-                if (activeApprovalScope === approvalScope) activeApprovalScope = null
-                approvalScope.cancel()
             }
         }
     }
@@ -1087,21 +1061,20 @@ internal class NativeTurnStream(
         link: NativeGatewayConnection,
         attached: NativeAttachment,
         turn: LiveTurn,
-        approvalScope: CoroutineScope,
     ): NativeCompletion {
         while (true) {
             val frame = link.events.receiveCatching().getOrNull() ?: throw DesktopDeliveryUnknown()
             if (frame.optString("method") == "approval") {
                 val params = frame.optJSONObject("params") ?: continue
                 if (params.nativeText("session_id") == attached.sessionId) {
-                    desktopApproval(params)?.let { handleIncomingApproval(turn, it, approvalScope) }
+                    desktopApproval(params)?.let(turn::addApproval)
                 }
                 continue
             }
             val event = NativeEvent.read(frame)
             if (event.sessionId != attached.sessionId) continue
             when (event.type) {
-                "approval.request" -> desktopApproval(event.payload)?.let { handleIncomingApproval(turn, it, approvalScope) }
+                "approval.request" -> desktopApproval(event.payload)?.let(turn::addApproval)
                 "error" -> throw DesktopDeliveryUnknown()
                 "message.delta", "message.interim", "reasoning.delta", "tool.start", "tool.complete", "tool.progress", "status.update",
                 "message.complete",
@@ -1328,7 +1301,6 @@ internal class NativeTurnStream(
             "approval.request" -> showApproval(turn, payload)
             "approval.settled" -> {
                 val promptId = payload.clean("prompt_id")
-                if (promptId.isNotBlank()) settledApprovalIds.add(promptId)
                 if (turn.parts.any { it is Part.Approval && it.requestId == promptId && it.resolved == null }) {
                     turn.resolveApproval(promptId, "已处理")
                 }
@@ -1468,7 +1440,6 @@ internal class NativeTurnStream(
             }
         }
         for (row in prompts) {
-            // Replayed approvals intentionally stay manual (fail-closed) after reconnect.
             approvals[row]?.takeIf { it.requestId in openApprovals }?.let(turn::addApproval)
             questions[row]?.let(turn::showClarification)
         }
@@ -1481,92 +1452,8 @@ internal class NativeTurnStream(
         payload: JSONObject,
     ) {
         if (payload.executionGeneration() != generation) return
-        val info = nativeApproval(payload)
-        if (info != null) {
-            handleIncomingApproval(turn, info, activeApprovalScope)
-        } else {
-            turn.waitingApproval = turn.parts.any { it is Part.Approval && it.resolved == null }
-        }
-    }
-
-    private fun handleIncomingApproval(
-        turn: LiveTurn,
-        info: ApprovalInfo,
-        approvalScope: CoroutineScope?,
-    ) {
-        val activeConn = connection
-        val part = info.toPart()
-        val requestId = part.requestId
-        if (requestId in settledApprovalIds) return
-        val sid = activeConn?.subscription?.sessionId
-        if (approvalScope != null &&
-            activeConn != null &&
-            !sid.isNullOrBlank() &&
-            requestId !in autoApprovedIds &&
-            !turn.finished &&
-            !stopping &&
-            canAnswer(part) &&
-            autoApprovePhoneControl?.invoke(turn, part, activeConn) == true &&
-            autoApprovedIds.add(requestId)
-        ) {
-            val capturedGeneration = generation
-            approvalScope.launch {
-                try {
-                    val status =
-                        activeConn.respondNativeApproval(
-                            sessionId = sid,
-                            generation = capturedGeneration,
-                            prompt = part,
-                            choice = "once",
-                            reason = null,
-                            include = null,
-                        ) {
-                            check(
-                                canAnswer(part) &&
-                                    !turn.finished &&
-                                    !stopping &&
-                                    connection === activeConn &&
-                                    activeConn.subscription?.sessionId == sid &&
-                                    requestId !in settledApprovalIds &&
-                                    autoApprovePhoneControl?.invoke(turn, part, activeConn) == true,
-                            )
-                        }
-                    when (status) {
-                        NativePromptStatus.Resolved,
-                        NativePromptStatus.AlreadyResolved,
-                        NativePromptStatus.Expired,
-                        -> {
-                            settledApprovalIds.add(requestId)
-                            if (turn.parts.any { it is Part.Approval && it.requestId == requestId && it.resolved == null }) {
-                                val label = if (status == NativePromptStatus.Expired) "已过期" else "已处理"
-                                turn.resolveApproval(requestId, label)
-                            }
-                            turn.waitingApproval = turn.parts.any { it is Part.Approval && it.resolved == null }
-                        }
-                        else -> fallbackManualApproval(turn, info, requestId)
-                    }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    fallbackManualApproval(turn, info, requestId)
-                }
-            }
-            return
-        }
-        if (requestId in autoApprovedIds) return
-        turn.addApproval(info)
+        nativeApproval(payload)?.let(turn::addApproval)
         turn.waitingApproval = turn.parts.any { it is Part.Approval && it.resolved == null }
-    }
-
-    private fun fallbackManualApproval(
-        turn: LiveTurn,
-        info: ApprovalInfo,
-        requestId: String,
-    ) {
-        if (!turn.finished && requestId !in settledApprovalIds) {
-            turn.addApproval(info)
-            turn.waitingApproval = turn.parts.any { it is Part.Approval && it.resolved == null }
-        }
     }
 
     private fun complete(
