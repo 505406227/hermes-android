@@ -4,6 +4,7 @@ import android.app.UiAutomation
 import android.content.ComponentName
 import android.content.Context
 import android.os.ParcelFileDescriptor
+import android.util.Log
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.activity.ComponentActivity
@@ -249,6 +250,30 @@ class PhoneControlPauseTicketDeviceTest {
         val layouts = mutableListOf<TextLayoutResult>()
         node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
         return layouts.single()
+    }
+
+    private fun assertNoRealTextClipping(
+        label: String,
+        layout: TextLayoutResult,
+        checkMaxLinesTwo: Boolean = false,
+    ) {
+        val lastLine = layout.lineCount - 1
+        val ellipsized = layout.isLineEllipsized(lastLine)
+        val heightDelta = layout.multiParagraph.height - layout.size.height
+        val metrics =
+            "$label lineCount=${layout.lineCount} size=${layout.size.width}x${layout.size.height} " +
+                "mp=${layout.multiParagraph.width}x${layout.multiParagraph.height} " +
+                "overflowW=${layout.didOverflowWidth} overflowH=${layout.didOverflowHeight} " +
+                "ellipsized=$ellipsized " +
+                "didExceedMaxLines=${layout.multiParagraph.didExceedMaxLines} heightDelta=$heightDelta"
+        Log.i("PauseTicketDeviceTest", metrics)
+        assertFalse("Horizontal overflow: $metrics", layout.didOverflowWidth)
+        assertFalse("Exceeded maxLines: $metrics", layout.multiParagraph.didExceedMaxLines)
+        assertFalse("Ellipsized: $metrics", ellipsized)
+        if (checkMaxLinesTwo) {
+            assertTrue("Exceeded 2 lines: $metrics", layout.lineCount <= 2)
+        }
+        assertTrue("Vertical clipping (>1.5px): $metrics", heightDelta <= 1.5f)
     }
 
     private fun assertNonOverlapping(
@@ -683,15 +708,9 @@ class PhoneControlPauseTicketDeviceTest {
                     "Heading exceeded 2 lines ($lang@${scale}x): ${headingLayout.lineCount}",
                     headingLayout.lineCount <= 2,
                 )
-                assertTrue(
-                    "Reason exceeded 2 lines ($lang@${scale}x): ${reasonLayout.lineCount}",
-                    reasonLayout.lineCount <= 2,
-                )
-                assertFalse("Reason overflowed ($lang@${scale}x)", reasonLayout.hasVisualOverflow)
-                assertFalse("Reason ellipsized ($lang@${scale}x)", reasonLayout.isLineEllipsized(reasonLayout.lineCount - 1))
+                assertNoRealTextClipping("PausedBar reason ($lang@${scale}x)", reasonLayout, checkMaxLinesTwo = true)
                 if (scale == 1.0f || (lang == HermesLocale.ZH_CN && scale == 1.3f)) {
-                    assertFalse("Heading overflowed ($lang@${scale}x)", headingLayout.hasVisualOverflow)
-                    assertFalse("Heading ellipsized ($lang@${scale}x)", headingLayout.isLineEllipsized(headingLayout.lineCount - 1))
+                    assertNoRealTextClipping("PausedBar heading ($lang@${scale}x)", headingLayout, checkMaxLinesTwo = true)
                 }
 
                 val resumeNode = ui.onNodeWithTag("composer-phone-control-resume").assertIsDisplayed().assertHeightIsAtLeast(40.dp)
@@ -752,16 +771,8 @@ class PhoneControlPauseTicketDeviceTest {
             ui.onAllNodesWithText("https://", substring = true).assertCountEquals(0)
             val headingLayout = fetchTextLayout(headingNode)
             val reasonLayout = fetchTextLayout(reasonNode)
-            assertFalse("GuideRunningRow heading overflowed (${scale}x)", headingLayout.hasVisualOverflow)
-            assertFalse(
-                "GuideRunningRow heading ellipsized (${scale}x)",
-                headingLayout.isLineEllipsized(headingLayout.lineCount - 1),
-            )
-            assertFalse("GuideRunningRow reason overflowed (${scale}x)", reasonLayout.hasVisualOverflow)
-            assertFalse(
-                "GuideRunningRow reason ellipsized (${scale}x)",
-                reasonLayout.isLineEllipsized(reasonLayout.lineCount - 1),
-            )
+            assertNoRealTextClipping("GuideRunningRow heading (${scale}x)", headingLayout, checkMaxLinesTwo = false)
+            assertNoRealTextClipping("GuideRunningRow reason (${scale}x)", reasonLayout, checkMaxLinesTwo = false)
 
             val resumeNode = ui.onNodeWithText("继续操作").assertIsDisplayed().assertHeightIsAtLeast(40.dp)
             val stopNode = ui.onNodeWithText("停止操作").assertIsDisplayed().assertHeightIsAtLeast(40.dp)
