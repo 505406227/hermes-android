@@ -79,8 +79,6 @@ class PhoneControlPauseTicketDeviceTest {
     private val serviceComponent: ComponentName
         get() = ComponentName(targetCtx.packageName, PhoneAssistService::class.java.name)
 
-    private fun shellQuote(value: String): String = "'" + value.replace("'", "'\"'\"'") + "'"
-
     private fun enabledServicesContainTarget(rawServices: String?): Boolean {
         if (rawServices.isNullOrBlank() || rawServices == "null") return false
         val target = serviceComponent
@@ -119,13 +117,15 @@ class PhoneControlPauseTicketDeviceTest {
         if (services.isNullOrBlank() || services == "null") {
             runShell("settings delete secure enabled_accessibility_services")
         } else {
-            runShell("settings put secure enabled_accessibility_services ${shellQuote(services)}")
+            require(services.none(Char::isWhitespace)) { "Unexpected whitespace in enabled_accessibility_services: $services" }
+            runShell("settings put secure enabled_accessibility_services $services")
         }
         val enabled = savedEnabled
         if (enabled.isNullOrBlank() || enabled == "null") {
             runShell("settings delete secure accessibility_enabled")
         } else {
-            runShell("settings put secure accessibility_enabled ${shellQuote(enabled)}")
+            require(enabled == "0" || enabled == "1") { "Unexpected accessibility_enabled value: $enabled" }
+            runShell("settings put secure accessibility_enabled $enabled")
         }
         val shouldUnbind = enabled != "1" || !enabledServicesContainTarget(services)
         if (shouldUnbind) {
@@ -191,8 +191,8 @@ class PhoneControlPauseTicketDeviceTest {
         if (!enabledInSettings || service == null) {
             if (!enabledInSettings) {
                 mutatedAccessibilitySettings = true
-                runShell("settings put secure enabled_accessibility_services ${shellQuote(serviceComponent.flattenToString())}")
-                runShell("settings put secure accessibility_enabled '1'")
+                runShell("settings put secure enabled_accessibility_services ${serviceComponent.flattenToString()}")
+                runShell("settings put secure accessibility_enabled 1")
             }
             val deadline = System.currentTimeMillis() + 10_000L
             while (System.currentTimeMillis() < deadline) {
@@ -201,7 +201,7 @@ class PhoneControlPauseTicketDeviceTest {
                 Thread.sleep(150L)
             }
             if (service == null) {
-                val dump = runShell("dumpsys accessibility | head -n 50")
+                val dump = runShell("dumpsys accessibility").lineSequence().take(50).joinToString("\n")
                 error("PhoneAssistService failed to bind in 10s. dumpsys=$dump")
             }
         }
