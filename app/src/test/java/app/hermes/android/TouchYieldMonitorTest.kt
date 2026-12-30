@@ -1061,7 +1061,8 @@ class TouchYieldMonitorTest {
         val activeCountBefore = controller.activeLedgerCount()
         val lastActionBefore = controller.lastActionSnapshot()
         assertTrue(sentinelAttachedBefore)
-        assertEquals(1, activeCountBefore)
+        // AppLaunch uses a 0ms semantic echo window so it prunes immediately after finish(), while history remains.
+        assertEquals(0, activeCountBefore)
         assertEquals(ScreenActionSnapshot(ScreenActionKind.AppLaunch, "com.example.target", 4_040L), lastActionBefore)
 
         assertTrue(controller.onSemanticInteraction(SemanticInteractionKind.Click, "com.example.target"))
@@ -1145,7 +1146,7 @@ class TouchYieldMonitorTest {
         assertEquals("target", json.getString("eventOrigin"))
         assertTrue(json.getBoolean("hasBounds"))
         assertTrue(json.getBoolean("sentinelAttached"))
-        assertEquals(1, json.getInt("ledgerActiveCount"))
+        assertEquals(0, json.getInt("ledgerActiveCount"))
         assertEquals(80L, json.getLong("msSinceWindowChange"))
         assertEquals("system_ui", json.getString("windowChangeOrigin"))
         assertEquals("different_from_event", json.getString("windowChangeRelation"))
