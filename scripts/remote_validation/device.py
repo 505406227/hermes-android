@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import xml.etree.ElementTree as ET
 
 
 ROOT = Path.cwd()
@@ -19,6 +20,13 @@ MARKER = ROOT / ".hermes-android-verification-v1"
 INSTANCE = ROOT / ".hermes-avd-instance"
 PACKAGE = "app.hermes.android.debug"
 TEST_PACKAGE = PACKAGE + ".test"
+COLD_START_SEED_METHOD = "ColdStartSeedHelperTest#seedOfflineAccount"
+COLD_START_CLEAR_METHOD = "ColdStartSeedHelperTest#clearOfflineAccount"
+COLD_START_UI_XML = "/data/local/tmp/cold_ui.xml"
+COLD_START_PROBE_TEXT = "perf-probe"
+COMPOSER_PLACEHOLDERS = ("发消息", "输入下一条消息", "保存草稿", "发消息，@ 成员")
+EXCLUDED_COMPOSER_LABELS = ("输入草稿",)
+BOUNDS_RE = re.compile(r"^\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]$")
 PROJECT_MOUNT = "/srv/hermes-android"
 PROJECT_LAB_ROOT = "/srv/hermes-android/lab"
 
@@ -659,10 +667,191 @@ def check_selection(report, targets):
     report["complete"] = report["complete"] and not missing and not extra
 
 
-def test(inputs):
+def parse_am_start(output):
+    """Parse `am start -W -S` stdout fields into normalized metrics."""
+    fields = {}
+    for raw_line in output.splitlines():
+        line = raw_line.strip()
+        key, sep, value = line.partition(":")
+        if sep and key in ("Status", "LaunchState", "Activity", "TotalTime", "WaitTime", "ThisTime"):
+            fields[key] = value.strip()
+    for required in ("Status", "LaunchState", "TotalTime", "WaitTime"):
+        require(required in fields, f"incomplete am start output: missing {required}")
+    for numeric in ("TotalTime", "WaitTime", "ThisTime"):
+        if numeric in fields:
+            require(re.fullmatch(r"[0-9]+", fields[numeric]) is not None,
+                    f"invalid am start {numeric}: {fields[numeric]}")
+    return {
+        "status": fields["Status"],
+        "launch_state": fields["LaunchState"],
+        "activity": fields.get("Activity"),
+        "total_time_ms": int(fields["TotalTime"]),
+        "wait_time_ms": int(fields["WaitTime"]),
+        "this_time_ms": int(fields["ThisTime"]) if "ThisTime" in fields else None,
+    }
+
+
+def _parse_bounds(raw):
+    match = BOUNDS_RE.fullmatch((raw or "").strip())
+    if not match:
+        return None
+    x1, y1, x2, y2 = (int(value) for value in match.groups())
+    if x2 <= x1 or y2 <= y1:
+        return None
+    return (x1, y1, x2, y2)
+
+
+def _parse_ui_xml(xml_text):
+    raw_upper = xml_text.upper()
+    require("<!DOCTYPE" not in raw_upper and "<!ENTITY" not in raw_upper, "unsafe XML construct in UI dump")
+    start = xml_text.find("<?xml")
+    if start < 0:
+        start = xml_text.find("<hierarchy")
+    require(start >= 0, "missing UI hierarchy XML")
+    end = xml_text.rfind("</hierarchy>")
+    require(end >= start, "truncated UI hierarchy XML")
+    snippet = xml_text[start:end + len("</hierarchy>")]
+    try:
+        return ET.fromstring(snippet)
+    except ET.ParseError as exc:
+        raise RuntimeError(f"invalid UI hierarchy XML: {exc}") from exc
+
+
+def _collect_node_metadata(node):
+    labels = []
+    resource_ids = []
+    for elem in node.iter():
+        res_id = (elem.attrib.get("resource-id") or "").strip()
+        if res_id:
+            resource_ids.append(res_id)
+        for attr in ("text", "content-desc", "hint"):
+            value = (elem.attrib.get(attr) or "").strip()
+            if value:
+                labels.append(value)
+    return labels, resource_ids
+
+
+def _is_eligible_composer_node(node, package):
+    if node.attrib.get("class") != "android.widget.EditText":
+        return None
+    if node.attrib.get("enabled") != "true" or node.attrib.get("password") == "true":
+        return None
+    if node.attrib.get("package") != package:
+        return None
+    bounds = _parse_bounds(node.attrib.get("bounds"))
+    if bounds is None:
+        return None
+    labels, resource_ids = _collect_node_metadata(node)
+    if any(res_id == "local-cached-draft" or res_id.endswith(":id/local-cached-draft") for res_id in resource_ids):
+        return None
+    if any(excluded in label for excluded in EXCLUDED_COMPOSER_LABELS for label in labels):
+        return None
+    x1, y1, x2, y2 = bounds
+    return {
+        "bounds": bounds,
+        "center": ((x1 + x2) // 2, (y1 + y2) // 2),
+        "focused": node.attrib.get("focused") == "true",
+        "text": node.attrib.get("text") or "",
+        "labels": labels,
+    }
+
+
+def find_composer_node(xml_text, package=PACKAGE):
+    """Return the unique enabled chat composer EditText matching known placeholders."""
+    root = _parse_ui_xml(xml_text)
+    matches = []
+    for node in root.iter():
+        candidate = _is_eligible_composer_node(node, package)
+        if candidate is None:
+            continue
+        matched = next((label for label in candidate["labels"] if label in COMPOSER_PLACEHOLDERS), None)
+        if matched is not None:
+            matches.append({
+                "bounds": candidate["bounds"],
+                "center": candidate["center"],
+                "focused": candidate["focused"],
+                "text": candidate["text"],
+                "matched_placeholder": matched,
+            })
+    return matches[0] if len(matches) == 1 else None
+
+
+def find_focused_composer_node(xml_text, target_bounds=None, package=PACKAGE):
+    """Return the unique focused non-excluded EditText matching placeholder or x-bounds."""
+    root = _parse_ui_xml(xml_text)
+    matches = []
+    for node in root.iter():
+        candidate = _is_eligible_composer_node(node, package)
+        if candidate is None or not candidate["focused"]:
+            continue
+        placeholder_match = any(label in COMPOSER_PLACEHOLDERS for label in candidate["labels"])
+        bounds_match = False
+        if target_bounds is not None:
+            x1, _, x2, _ = candidate["bounds"]
+            tx1, _, tx2, _ = target_bounds
+            bounds_match = abs(x1 - tx1) <= 24 and abs(x2 - tx2) <= 24
+        if placeholder_match or bounds_match:
+            matches.append({
+                "bounds": candidate["bounds"],
+                "center": candidate["center"],
+                "focused": True,
+                "text": candidate["text"],
+            })
+    return matches[0] if len(matches) == 1 else None
+
+
+def find_composer_with_text(xml_text, expected_text=COLD_START_PROBE_TEXT, package=PACKAGE):
+    """Return the unique enabled non-excluded EditText whose own text contains expected_text."""
+    root = _parse_ui_xml(xml_text)
+    matches = []
+    for node in root.iter():
+        candidate = _is_eligible_composer_node(node, package)
+        if candidate is None:
+            continue
+        if expected_text in candidate["text"]:
+            matches.append({
+                "bounds": candidate["bounds"],
+                "center": candidate["center"],
+                "focused": candidate["focused"],
+                "text": candidate["text"],
+            })
+    return matches[0] if len(matches) == 1 else None
+
+
+def _pids_for_package(pkg=PACKAGE):
+    out = adb("shell", "-n", "pidof", pkg, check=False, timeout=15)
+    if not out:
+        return []
+    tokens = out.split()
+    require(all(re.fullmatch(r"[0-9]+", token) is not None for token in tokens),
+            f"unexpected pidof output for {pkg}")
+    return [int(token) for token in tokens]
+
+
+def _run_instrumentation_method(method, timeout=120):
+    output = shell(
+        "am", "instrument", "-w", "-r", "-e", "class", "app.hermes.android." + method,
+        TEST_PACKAGE + "/androidx.test.runner.AndroidJUnitRunner",
+        timeout=timeout,
+    )
+    report = parse(output)
+    check_selection(report, [method])
+    require(
+        report["complete"] and report["counts"].get("pass") == 1 and report["expected"] == 1,
+        f"instrumentation {method} failed (counts={report['counts']}, status={report['runner_status']})",
+    )
+    return report
+
+
+def _verify_installed_apks():
     report = json.loads((ROOT / "installed.json").read_text())
     for package, expected in zip((PACKAGE, TEST_PACKAGE), report["apks"], strict=True):
         require(installed_digest(package) == expected, "test target changed")
+    return report
+
+
+def test(inputs):
+    report = _verify_installed_apks()
     targets = inputs["classes"]
     require(targets and len(targets) == len(set(targets)) and all(re.fullmatch(r"[A-Za-z0-9_]+(?:#[A-Za-z0-9_]+)?", x)
                             for x in targets), "specify explicit test classes or methods")
@@ -705,6 +894,134 @@ def test(inputs):
     report["elapsed"] = round(time.monotonic() - old["time"], 3)
     report["exit_code"] = p.returncode
     return report
+
+
+def cold_start(inputs):
+    """Measure offline-seeded out-of-process cold start from dead PID to verified composer input."""
+    _verify_installed_apks()
+    runs = inputs.get("runs", 3)
+    timeout = inputs.get("timeout", 120)
+    require(type(runs) is int and 1 <= runs <= 10, "runs must be between 1 and 10")
+    require(type(timeout) is int and 10 <= timeout <= 600, "timeout must be between 10 and 600")
+    screen = offline_display(inputs["width"], inputs["font_scale"], inputs["night"])
+    profile, cores, memory_mb = _load_avd_resources()
+    resources = effective_resources(profile, cores, memory_mb)
+    started_utc = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    run_results = []
+    seed_attempted = False
+    primary_error = None
+    try:
+        seed_attempted = True
+        _run_instrumentation_method(COLD_START_SEED_METHOD, timeout=120)
+        for run_index in range(1, runs + 1):
+            shell("am", "force-stop", PACKAGE, timeout=30)
+            stop_deadline = time.monotonic() + 5.0
+            while _pids_for_package(PACKAGE):
+                require(time.monotonic() < stop_deadline, "process still alive before cold start")
+                time.sleep(0.1)
+            process_was_dead_before_start = True
+
+            dump_count = 0
+            dump_overhead_ms = 0.0
+
+            def dump_ui(deadline):
+                nonlocal dump_count, dump_overhead_ms
+                remaining = max(5.0, min(30.0, deadline - time.monotonic()))
+                dt0 = time.monotonic()
+                xml_text = shell(
+                    f"rm -f {COLD_START_UI_XML} && uiautomator dump {COLD_START_UI_XML} >/dev/null && cat {COLD_START_UI_XML}",
+                    timeout=remaining,
+                )
+                dump_overhead_ms += (time.monotonic() - dt0) * 1000.0
+                dump_count += 1
+                return xml_text
+
+            t0 = time.monotonic()
+            deadline = t0 + timeout
+            am_out = shell(
+                "am", "start", "-W", "-S", "-n", f"{PACKAGE}/app.hermes.android.MainActivity",
+                timeout=min(timeout, 90),
+            )
+            am_start = parse_am_start(am_out)
+            require(am_start["status"] == "ok", f"am start failed with status {am_start['status']}")
+            require(am_start["launch_state"] == "COLD",
+                    f"expected LaunchState=COLD, got {am_start['launch_state']}")
+            require(bool(_pids_for_package(PACKAGE)), "app process not running after am start")
+
+            composer = None
+            while True:
+                composer = find_composer_node(dump_ui(deadline))
+                if composer is not None:
+                    break
+                require(time.monotonic() < deadline, "timed out waiting for visible chat composer")
+                time.sleep(0.25)
+            cold_to_composer_visible_ms = round((time.monotonic() - t0) * 1000.0, 2)
+
+            cx, cy = composer["center"]
+            shell("input", "tap", str(cx), str(cy), timeout=15)
+            while True:
+                if find_focused_composer_node(dump_ui(deadline), target_bounds=composer["bounds"]) is not None:
+                    break
+                require(time.monotonic() < deadline, "timed out waiting for focused chat composer")
+                time.sleep(0.25)
+            cold_to_composer_focused_ms = round((time.monotonic() - t0) * 1000.0, 2)
+
+            shell("input", "text", COLD_START_PROBE_TEXT, timeout=15)
+            while True:
+                if find_composer_with_text(dump_ui(deadline), COLD_START_PROBE_TEXT) is not None:
+                    break
+                require(time.monotonic() < deadline, "timed out verifying synthetic composer input")
+                time.sleep(0.25)
+            cold_to_composer_input_verified_ms = round((time.monotonic() - t0) * 1000.0, 2)
+
+            run_results.append({
+                "run_index": run_index,
+                "process_was_dead_before_start": process_was_dead_before_start,
+                "am_start": am_start,
+                "cold_to_composer_visible_ms": cold_to_composer_visible_ms,
+                "cold_to_composer_focused_ms": cold_to_composer_focused_ms,
+                "cold_to_composer_input_verified_ms": cold_to_composer_input_verified_ms,
+                "uiautomator_dump_count": dump_count,
+                "uiautomator_overhead_ms": round(dump_overhead_ms, 2),
+                "gateway_ready_ms": None,
+                "offline_mode": True,
+            })
+    except BaseException as exc:
+        primary_error = exc
+        raise
+    finally:
+        cleanup_errors = []
+        try:
+            shell("am", "force-stop", PACKAGE, check=False, timeout=30)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            cleanup_errors.append(f"force-stop: {exc}")
+        try:
+            shell("rm", "-f", COLD_START_UI_XML, check=False, timeout=15)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            cleanup_errors.append(f"rm xml: {exc}")
+        if seed_attempted:
+            try:
+                _run_instrumentation_method(COLD_START_CLEAR_METHOD, timeout=120)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                cleanup_errors.append(f"clear seed: {exc}")
+        if cleanup_errors:
+            detail = "; ".join(cleanup_errors)
+            if primary_error is None:
+                raise RuntimeError(f"cold-start cleanup failed: {detail}")
+            if hasattr(primary_error, "add_note"):
+                primary_error.add_note(f"cold-start cleanup failed: {detail}")
+
+    return {
+        "mode": "out_of_process_cold_start_offline_synthetic",
+        **resources,
+        "api": 34,
+        "abi": "x86_64",
+        "display": screen,
+        "session": ROOT.name,
+        "serial": SERIAL,
+        "started_utc": started_utc,
+        "runs": run_results,
+    }
 
 
 def stop_supervisor(pid, generation):
@@ -763,6 +1080,9 @@ def destination(action, inputs):
     if action == "test":
         check_device()
         return test(inputs)
+    if action == "cold-start":
+        check_device()
+        return cold_start(inputs)
     if action == "clean":
         require(not GROUP.exists(), "stop the lab first")
         require(not GROUP.with_name(ROOT.name + "-gradle.service").exists(), "stop the lab build first")

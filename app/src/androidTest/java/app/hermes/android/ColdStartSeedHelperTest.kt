@@ -1,0 +1,386 @@
+package app.hermes.android
+
+import android.content.Context
+import android.util.Log
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import org.json.JSONObject
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.util.UUID
+
+/**
+ * Out-of-process cold-start fixture helper invoked in separate `am instrument` processes:
+ * 1. `seedOfflineAccount` persists a deterministic offline synthetic `.invalid` HTTPS account
+ *    plus one cached session/message and saves prior shared preferences in a local marker file.
+ * 2. `clearOfflineAccount` removes the synthetic account artifacts, restores saved preferences
+ *    from the marker file when present, and deletes the marker idempotently.
+ */
+@RunWith(AndroidJUnit4::class)
+class ColdStartSeedHelperTest {
+    private val context: Context
+        get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+    private fun runCleanupStep(
+        errors: MutableList<Throwable>,
+        label: String,
+        block: () -> Unit,
+    ) {
+        try {
+            block()
+        } catch (failure: Throwable) {
+            Log.w(TAG, "Cleanup step failed: $label", failure)
+            errors += failure
+        }
+    }
+
+    private fun finalizeCleanup(cleanupErrors: List<Throwable>) {
+        if (cleanupErrors.isNotEmpty()) {
+            val first = cleanupErrors.first()
+            cleanupErrors.drop(1).forEach(first::addSuppressed)
+            throw first
+        }
+    }
+
+    @Test
+    fun seedOfflineAccount() {
+        // Restore and purge any leftover state from an interrupted run before capturing baselines.
+        clearOfflineAccount()
+
+        val origin = ORIGIN.toHttpUrl()
+        val server = DashboardServer(origin)
+        val identity = NativeAccountIdentity(USER_ID, PROVIDER)
+        val storage = AccountStorageScope.forAccount(origin, identity)
+        val cache = BotProfileCache(context, storage.key)
+        val search = LocalSessionSearch(context, storage.searchDatabaseName)
+        val serverPrefs = context.getSharedPreferences(PREFS_DASHBOARD_SERVERS, Context.MODE_PRIVATE)
+        val introPrefs = context.getSharedPreferences(ProjectIntroduction.PREFS_NAME, Context.MODE_PRIVATE)
+        val phonePrefs = context.getSharedPreferences(PREFS_PHONE_ENTRY, Context.MODE_PRIVATE)
+        val markerPrefs = context.getSharedPreferences(MARKER_PREFS, Context.MODE_PRIVATE)
+        val credentialStore = KeystoreNativeCredentialStore(context, origin.toString())
+        val serverStore = DashboardServerStore(context)
+
+        val prevServers = serverPrefs.getString(KEY_SERVERS, null)
+        val prevActive = serverPrefs.getString(KEY_ACTIVE, null)
+        val prevConfirmedHttp = serverPrefs.getString(KEY_CONFIRMED_HTTP, null)
+        val hasPrevContinued = introPrefs.contains(ProjectIntroduction.KEY_CONTINUED)
+        val prevContinued = introPrefs.getBoolean(ProjectIntroduction.KEY_CONTINUED, false)
+        val hasPrevPhoneActive = phonePrefs.contains(KEY_ACTIVE)
+        val prevPhoneActive = phonePrefs.getString(KEY_ACTIVE, null)
+        val hasPrevSetupLocal = phonePrefs.contains(KEY_SETUP_LOCAL)
+        val prevSetupLocal = phonePrefs.getBoolean(KEY_SETUP_LOCAL, false)
+
+        check(
+            markerPrefs
+                .edit()
+                .putBoolean(KEY_MARKER_PRESENT, true)
+                .putBoolean(KEY_HAS_PREV_SERVERS, prevServers != null)
+                .apply {
+                    if (prevServers != null) putString(KEY_PREV_SERVERS, prevServers) else remove(KEY_PREV_SERVERS)
+                }.putBoolean(KEY_HAS_PREV_ACTIVE, prevActive != null)
+                .apply {
+                    if (prevActive != null) putString(KEY_PREV_ACTIVE, prevActive) else remove(KEY_PREV_ACTIVE)
+                }.putBoolean(KEY_HAS_PREV_CONFIRMED_HTTP, prevConfirmedHttp != null)
+                .apply {
+                    if (prevConfirmedHttp != null) {
+                        putString(KEY_PREV_CONFIRMED_HTTP, prevConfirmedHttp)
+                    } else {
+                        remove(KEY_PREV_CONFIRMED_HTTP)
+                    }
+                }.putBoolean(KEY_HAS_PREV_CONTINUED, hasPrevContinued)
+                .putBoolean(KEY_PREV_CONTINUED, prevContinued)
+                .putBoolean(KEY_HAS_PREV_PHONE_ACTIVE, hasPrevPhoneActive && prevPhoneActive != null)
+                .apply {
+                    if (hasPrevPhoneActive && prevPhoneActive != null) {
+                        putString(KEY_PREV_PHONE_ACTIVE, prevPhoneActive)
+                    } else {
+                        remove(KEY_PREV_PHONE_ACTIVE)
+                    }
+                }.putBoolean(KEY_HAS_PREV_SETUP_LOCAL, hasPrevSetupLocal)
+                .putBoolean(KEY_PREV_SETUP_LOCAL, prevSetupLocal)
+                .commit(),
+        ) { "Failed to persist cold-start seed marker" }
+
+        try {
+            check(
+                introPrefs
+                    .edit()
+                    .putBoolean(ProjectIntroduction.KEY_CONTINUED, true)
+                    .commit(),
+            ) { "Failed to commit project_introduction prefs" }
+            check(
+                storage
+                    .chatPreferences(context)
+                    .edit()
+                    .putBoolean(KEY_DEFER_LEGACY_CLAIM, true)
+                    .commit(),
+            ) { "Failed to commit deferred legacy claim flag" }
+            cache.saveDirectory(NativeProfileDirectory(DEFAULT_PROFILE, listOf(DEFAULT_PROFILE)))
+            val previewKey = profileSessionKey(DEFAULT_PROFILE, SESSION_ID)
+            val nowMs = System.currentTimeMillis()
+            runBlocking {
+                search.recordDirectory(
+                    entries =
+                        listOf(
+                            DirectorySession(
+                                sessionId = SESSION_ID,
+                                aliases = setOf(SESSION_ID),
+                                title = "Synthetic Cold Start Session",
+                                startedAt = nowMs - 60_000L,
+                                running = false,
+                                lastActiveAt = nowMs,
+                                storedSessionId = previewKey,
+                                lineageRootId = previewKey,
+                                messageCount = 1,
+                            ),
+                        ),
+                    snapshot = true,
+                )
+                val read = search.beginHistoryRead(previewKey, 0)
+                search.recordHistory(
+                    storedSessionId = previewKey,
+                    messages = listOf(SessionMessage("assistant", CACHED_REPLY, serverId = 1L)),
+                    latestPageHasMore = false,
+                    read = read,
+                )
+            }
+            credentialStore.write(
+                NativeCredentials(
+                    accessToken = SYNTHETIC_ACCESS_TOKEN,
+                    refreshToken = SYNTHETIC_REFRESH_TOKEN,
+                    expiresAtSeconds = (System.currentTimeMillis() / 1000L) + 86_400L,
+                    userId = identity.userId,
+                    provider = identity.provider,
+                    loginId = LOGIN_ID,
+                ),
+            )
+            serverStore.select(server)
+            // DashboardServerStore.select() uses apply(); commit synchronously before process exit.
+            val savedServers = serverPrefs.getString(KEY_SERVERS, null)
+            val savedActive = serverPrefs.getString(KEY_ACTIVE, null)
+            val savedConfirmedHttp = serverPrefs.getString(KEY_CONFIRMED_HTTP, null)
+            check(
+                serverPrefs
+                    .edit()
+                    .apply {
+                        if (savedServers != null) putString(KEY_SERVERS, savedServers) else remove(KEY_SERVERS)
+                        if (savedActive != null) putString(KEY_ACTIVE, savedActive) else remove(KEY_ACTIVE)
+                        if (savedConfirmedHttp != null) {
+                            putString(KEY_CONFIRMED_HTTP, savedConfirmedHttp)
+                        } else {
+                            remove(KEY_CONFIRMED_HTTP)
+                        }
+                    }.commit(),
+            ) { "Failed to commit dashboard_servers prefs" }
+            Log.i(
+                TAG,
+                JSONObject()
+                    .put("action", "seed")
+                    .put("origin", ORIGIN)
+                    .put("ok", true)
+                    .toString(),
+            )
+        } catch (failure: Throwable) {
+            runCatching { clearOfflineAccount() }.onFailure(failure::addSuppressed)
+            throw failure
+        }
+    }
+
+    @Test
+    fun clearOfflineAccount() {
+        val origin = ORIGIN.toHttpUrl()
+        val server = DashboardServer(origin)
+        val identity = NativeAccountIdentity(USER_ID, PROVIDER)
+        val storage = AccountStorageScope.forAccount(origin, identity)
+        val profileAccountUuid = UUID.nameUUIDFromBytes(storage.key.trimEnd('/').toByteArray(Charsets.UTF_8))
+        val storageKeyUuid = UUID.nameUUIDFromBytes(storage.key.encodeToByteArray())
+        val cache = BotProfileCache(context, storage.key)
+        val search = LocalSessionSearch(context, storage.searchDatabaseName)
+        val serverPrefs = context.getSharedPreferences(PREFS_DASHBOARD_SERVERS, Context.MODE_PRIVATE)
+        val introPrefs = context.getSharedPreferences(ProjectIntroduction.PREFS_NAME, Context.MODE_PRIVATE)
+        val phonePrefs = context.getSharedPreferences(PREFS_PHONE_ENTRY, Context.MODE_PRIVATE)
+        val spacesPrefs = context.getSharedPreferences(PREFS_LOCAL_SPACES, Context.MODE_PRIVATE)
+        val markerPrefs = context.getSharedPreferences(MARKER_PREFS, Context.MODE_PRIVATE)
+        val credentialStore = KeystoreNativeCredentialStore(context, origin.toString())
+        val serverStore = DashboardServerStore(context)
+
+        val hasMarker = markerPrefs.getBoolean(KEY_MARKER_PRESENT, false)
+        val hasPrevServers = markerPrefs.getBoolean(KEY_HAS_PREV_SERVERS, false)
+        val prevServers = if (hasPrevServers) markerPrefs.getString(KEY_PREV_SERVERS, null) else null
+        val hasPrevActive = markerPrefs.getBoolean(KEY_HAS_PREV_ACTIVE, false)
+        val prevActive = if (hasPrevActive) markerPrefs.getString(KEY_PREV_ACTIVE, null) else null
+        val hasPrevConfirmedHttp = markerPrefs.getBoolean(KEY_HAS_PREV_CONFIRMED_HTTP, false)
+        val prevConfirmedHttp = if (hasPrevConfirmedHttp) markerPrefs.getString(KEY_PREV_CONFIRMED_HTTP, null) else null
+        val hasPrevContinued = markerPrefs.getBoolean(KEY_HAS_PREV_CONTINUED, false)
+        val prevContinued = markerPrefs.getBoolean(KEY_PREV_CONTINUED, false)
+        val hasPrevPhoneActive = markerPrefs.getBoolean(KEY_HAS_PREV_PHONE_ACTIVE, false)
+        val prevPhoneActive = if (hasPrevPhoneActive) markerPrefs.getString(KEY_PREV_PHONE_ACTIVE, null) else null
+        val hasPrevSetupLocal = markerPrefs.getBoolean(KEY_HAS_PREV_SETUP_LOCAL, false)
+        val prevSetupLocal = markerPrefs.getBoolean(KEY_PREV_SETUP_LOCAL, false)
+
+        val cleanupErrors = mutableListOf<Throwable>()
+        runCleanupStep(cleanupErrors, "clear credentialStore") {
+            credentialStore.write(null)
+        }
+        runCleanupStep(cleanupErrors, "remove synthetic server") {
+            serverStore.remove(server)
+        }
+        if (hasMarker) {
+            runCleanupStep(cleanupErrors, "restore dashboard_servers prefs") {
+                check(
+                    serverPrefs
+                        .edit()
+                        .apply {
+                            if (prevServers != null) putString(KEY_SERVERS, prevServers) else remove(KEY_SERVERS)
+                            if (prevActive != null) putString(KEY_ACTIVE, prevActive) else remove(KEY_ACTIVE)
+                            if (prevConfirmedHttp != null) {
+                                putString(KEY_CONFIRMED_HTTP, prevConfirmedHttp)
+                            } else {
+                                remove(KEY_CONFIRMED_HTTP)
+                            }
+                        }.commit(),
+                ) { "Failed to restore dashboard_servers prefs" }
+            }
+            runCleanupStep(cleanupErrors, "restore project_introduction prefs") {
+                check(
+                    introPrefs
+                        .edit()
+                        .apply {
+                            if (hasPrevContinued) {
+                                putBoolean(ProjectIntroduction.KEY_CONTINUED, prevContinued)
+                            } else {
+                                remove(ProjectIntroduction.KEY_CONTINUED)
+                            }
+                        }.commit(),
+                ) { "Failed to restore project_introduction prefs" }
+            }
+            runCleanupStep(cleanupErrors, "restore phone_entry prefs") {
+                check(
+                    phonePrefs
+                        .edit()
+                        .apply {
+                            if (hasPrevPhoneActive && prevPhoneActive != null) {
+                                putString(KEY_ACTIVE, prevPhoneActive)
+                            } else {
+                                remove(KEY_ACTIVE)
+                            }
+                            if (hasPrevSetupLocal) {
+                                putBoolean(KEY_SETUP_LOCAL, prevSetupLocal)
+                            } else {
+                                remove(KEY_SETUP_LOCAL)
+                            }
+                        }.commit(),
+                ) { "Failed to restore phone_entry prefs" }
+            }
+        }
+        runCleanupStep(cleanupErrors, "remove mo_dashboard_local_spaces entry") {
+            check(
+                spacesPrefs
+                    .edit()
+                    .remove(storage.identity)
+                    .commit(),
+            ) { "Failed to remove mo_dashboard_local_spaces entry" }
+        }
+        runCleanupStep(cleanupErrors, "clear BotProfileCache") {
+            cache.forgetDirectory(denied = false)
+            cache.clear()
+        }
+        runCleanupStep(cleanupErrors, "delete synthetic SharedPreferences") {
+            context.deleteSharedPreferences(storage.chatFile)
+            context.deleteSharedPreferences(storage.avatarFile)
+            context.deleteSharedPreferences("mo.bot-profiles.$profileAccountUuid")
+            for (feature in ACCOUNT_CLEANUP_FEATURES) {
+                context.deleteSharedPreferences(accountPreferenceName(feature, storageKeyUuid))
+            }
+        }
+        runCleanupStep(cleanupErrors, "delete synthetic LocalSessionSearch artifacts") {
+            context.deleteDatabase("${storage.searchDatabaseName}.${search.databaseOwner}.db")
+            context.deleteDatabase(storage.searchDatabaseName)
+            context.deleteSharedPreferences(storage.searchDatabaseName)
+        }
+        runCleanupStep(cleanupErrors, "delete synthetic filesDir artifacts") {
+            File(context.filesDir, "bot-avatars/$profileAccountUuid").deleteRecursively()
+            File(context.filesDir, "delivery-evidence/${phoneTextDigest(storage.key)}").deleteRecursively()
+        }
+        if (cleanupErrors.isEmpty()) {
+            runCleanupStep(cleanupErrors, "delete cold-start seed marker") {
+                context.deleteSharedPreferences(MARKER_PREFS)
+            }
+        }
+        finalizeCleanup(cleanupErrors)
+        Log.i(
+            TAG,
+            JSONObject()
+                .put("action", "clear")
+                .put("origin", ORIGIN)
+                .put("ok", true)
+                .toString(),
+        )
+    }
+
+    companion object {
+        private const val TAG = "ColdStartSeedHelperTest"
+        private const val ORIGIN = "https://coldstart-synthetic.example.invalid/"
+        private const val USER_ID = "coldstart-synthetic-user"
+        private const val PROVIDER = "local"
+        private const val DEFAULT_PROFILE = "default"
+        private const val SESSION_ID = "sess-coldstart-synthetic"
+        private const val LOGIN_ID = "login-coldstart-synthetic"
+        private const val CACHED_REPLY = "cached-offline-reply"
+        private const val SYNTHETIC_ACCESS_TOKEN = "tok_coldstart_synthetic_access"
+        private const val SYNTHETIC_REFRESH_TOKEN = "tok_coldstart_synthetic_refresh"
+
+        private const val PREFS_DASHBOARD_SERVERS = "dashboard_servers"
+        private const val PREFS_PHONE_ENTRY = "phone_entry"
+        private const val PREFS_LOCAL_SPACES = "mo_dashboard_local_spaces"
+        private const val MARKER_PREFS = "cold_start_seed_marker"
+
+        private const val KEY_SERVERS = "servers"
+        private const val KEY_ACTIVE = "active"
+        private const val KEY_CONFIRMED_HTTP = "confirmed_http"
+        private const val KEY_SETUP_LOCAL = "setup_local"
+        private const val KEY_DEFER_LEGACY_CLAIM = "dashboard_defer_legacy_claim"
+
+        private const val KEY_MARKER_PRESENT = "marker_present"
+        private const val KEY_HAS_PREV_SERVERS = "has_prev_servers"
+        private const val KEY_PREV_SERVERS = "prev_servers"
+        private const val KEY_HAS_PREV_ACTIVE = "has_prev_active"
+        private const val KEY_PREV_ACTIVE = "prev_active"
+        private const val KEY_HAS_PREV_CONFIRMED_HTTP = "has_prev_confirmed_http"
+        private const val KEY_PREV_CONFIRMED_HTTP = "prev_confirmed_http"
+        private const val KEY_HAS_PREV_CONTINUED = "has_prev_continued"
+        private const val KEY_PREV_CONTINUED = "prev_continued"
+        private const val KEY_HAS_PREV_PHONE_ACTIVE = "has_prev_phone_active"
+        private const val KEY_PREV_PHONE_ACTIVE = "prev_phone_active"
+        private const val KEY_HAS_PREV_SETUP_LOCAL = "has_prev_setup_local"
+        private const val KEY_PREV_SETUP_LOCAL = "prev_setup_local"
+
+        private val ACCOUNT_CLEANUP_FEATURES =
+            listOf(
+                "groups",
+                "groups.index",
+                "groups.history",
+                "workrooms",
+                "results",
+                "workspaces",
+                "listening",
+                "shelves",
+                "templates",
+                "personalAccess",
+                "readingPositions",
+                "routineReplyDrafts",
+                "subagentScrollAnchors",
+                "deniedPhysicalSessions",
+                "library_artifacts",
+                "sessionDirectoryAccess",
+                "sessionChoiceReviews",
+                "scheduledDrafts",
+                "rewind_recovery",
+                "delivery_versions",
+                "library_reports",
+            )
+    }
+}
