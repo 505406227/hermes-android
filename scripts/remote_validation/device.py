@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -59,16 +60,17 @@ def configure(session, serial, adb_port, storage="cache"):
         lab_root = Path(PROJECT_LAB_ROOT)
         require(ROOT == lab_root / session and ROOT == Path.home().resolve(),
                 "unexpected home")
-        for checked in (mount_path, lab_root, ROOT):
-            require(not checked.is_symlink(), "symlinked project storage path")
+        mount_stat = mount_path.lstat()
+        lab_stat = lab_root.lstat()
+        root_stat = ROOT.lstat()
+        for checked_stat in (mount_stat, lab_stat, root_stat):
+            require(not stat.S_ISLNK(checked_stat.st_mode), "symlinked project storage path")
+            require(stat.S_ISDIR(checked_stat.st_mode), "project storage path is not a directory")
         require(is_mountpoint_in_mountinfo(PROJECT_MOUNT), "project storage mount missing")
-        mount_stat = mount_path.stat()
-        lab_stat = lab_root.stat()
-        root_stat = ROOT.stat()
         require(lab_stat.st_dev == mount_stat.st_dev and root_stat.st_dev == mount_stat.st_dev,
                 "project storage crosses mount boundary")
         require(root_stat.st_uid == os.getuid() and root_stat.st_gid == os.getgid()
-                and (root_stat.st_mode & 0o777) == 0o700,
+                and stat.S_IMODE(root_stat.st_mode) == 0o700,
                 "unexpected project storage ownership or mode")
         expected_marker = f"v1 {session} {serial} {adb_port} project\n"
     links = command("ip", "-o", "link").splitlines()
@@ -622,8 +624,8 @@ def destination(action, inputs):
         require(not GROUP.with_name(ROOT.name + "-gradle.service").exists(), "stop the lab build first")
         # No privileged recursion. Delete just this lab's direct entries as its own UID.
         require(shutil.rmtree.avoids_symlink_attacks, "safe traversal required")
-        require(not any(line.split()[4].startswith(str(ROOT) + "/")
-                        for line in Path("/proc/self/mountinfo").read_text().splitlines()),
+        require(not any(len(parts) > 4 and parts[4].startswith(str(ROOT) + "/")
+                        for parts in (line.split() for line in Path("/proc/self/mountinfo").read_text().splitlines())),
                 "mounted directory in project")
         for entry in ROOT.iterdir():
             if entry == MARKER:

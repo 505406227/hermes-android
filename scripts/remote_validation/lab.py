@@ -105,14 +105,22 @@ class Lab:
     def project_parent_checks(self):
         return f"""mountpoint -q {PROJECT_MOUNT}
 test ! -L {PROJECT_MOUNT}
+test -d {PROJECT_MOUNT}
 test ! -L {PROJECT_LAB_ROOT}
 test -d {PROJECT_LAB_ROOT}
-test "$(realpath -e {PROJECT_MOUNT})" = "{PROJECT_MOUNT}"
-test "$(realpath -e {PROJECT_LAB_ROOT})" = "{PROJECT_LAB_ROOT}"
-test "$(findmnt -n -o TARGET --target {PROJECT_LAB_ROOT})" = "{PROJECT_MOUNT}"
-test "$(stat -c %u {PROJECT_MOUNT})" = 0
+mount_real=$(realpath -e {PROJECT_MOUNT})
+test "$mount_real" = "{PROJECT_MOUNT}"
+lab_real=$(realpath -e {PROJECT_LAB_ROOT})
+test "$lab_real" = "{PROJECT_LAB_ROOT}"
+lab_target=$(findmnt -n -o TARGET --target {PROJECT_LAB_ROOT})
+test "$lab_target" = "{PROJECT_MOUNT}"
+mount_uid=$(stat -c %u {PROJECT_MOUNT})
+test "$mount_uid" = 0
+mount_mode=$(stat -c %a {PROJECT_MOUNT})
+test "$mount_mode" = 755 -o "$mount_mode" = 711
 lab_uid=$(stat -c %u {PROJECT_LAB_ROOT})
-test "$lab_uid" = 0 -o "$lab_uid" = "$(id -u)"
+invoker_uid=$(id -u)
+test "$lab_uid" = 0 -o "$lab_uid" = "$invoker_uid"
 lab_mode=$(stat -c %a {PROJECT_LAB_ROOT})
 test "$lab_mode" = 755 -o "$lab_mode" = 711
 """
@@ -120,10 +128,15 @@ test "$lab_mode" = 755 -o "$lab_mode" = 711
     def project_dir_checks(self):
         return f"""test ! -L {self.private}
 test -d {self.private}
-test "$(realpath -e {self.private})" = "{self.private}"
-test "$(findmnt -n -o TARGET --target {self.private})" = "{PROJECT_MOUNT}"
-test -z "$(awk -v p={self.private} '$5 == p || index($5, p "/") == 1 {{print $5; exit}}' /proc/self/mountinfo)"
-! mountpoint -q {self.private}
+dir_real=$(realpath -e {self.private})
+test "$dir_real" = "{self.private}"
+dir_target=$(findmnt -n -o TARGET --target {self.private})
+test "$dir_target" = "{PROJECT_MOUNT}"
+mounts=$(awk -v p={self.private} '$5 == p || index($5, p "/") == 1 {{print $5; exit}}' /proc/self/mountinfo)
+test -z "$mounts"
+mp=0
+mountpoint -q {self.private} || mp=$?
+test "$mp" = 32
 """
 
     def call(self, script, data=b"", timeout=120):
@@ -138,22 +151,33 @@ test -z "$(awk -v p={self.private} '$5 == p || index($5, p "/") == 1 {{print $5;
         tail = (
             self.project_parent_checks()
             + self.project_dir_checks()
-            + f'test "$({self.priv}stat -c %u:%g:%a {self.private})" = "$(id -u "$n"):$(id -g "$n"):700"\n'
+            + f'dir_owner=$({self.priv}stat -c %u:%g:%a {self.private})\n'
+            + 'target_gid=$(id -g "$n")\n'
+            + 'test "$dir_owner" = "$target_uid:$target_gid:700"\n'
             if self.storage == "project"
-            else f'test "$({self.priv}realpath -e {self.base})" = "{self.private}"\n'
+            else f'base_real=$({self.priv}realpath -e {self.base})\ntest "$base_real" = "{self.private}"\n'
         )
         return f"""
 a={self.anchor}
 n={self.name}
-test "$(systemctl is-active "$a")" = active
-test "$(systemctl show "$a" -p Transient --value)" = yes
-test "$(systemctl show "$a" -p DynamicUser --value)" = yes
-test "$(systemctl show "$a" -p User --value)" = "$n"
-test "$(systemctl show "$a" -p PrivateNetwork --value)" = yes
+active_state=$(systemctl is-active "$a")
+test "$active_state" = active
+transient=$(systemctl show "$a" -p Transient --value)
+test "$transient" = yes
+dynamic_user=$(systemctl show "$a" -p DynamicUser --value)
+test "$dynamic_user" = yes
+unit_user=$(systemctl show "$a" -p User --value)
+test "$unit_user" = "$n"
+private_net=$(systemctl show "$a" -p PrivateNetwork --value)
+test "$private_net" = yes
 pid=$(systemctl show "$a" -p MainPID --value)
 test "$pid" -gt 1
-test "$(stat -c %u /proc/$pid)" = "$(id -u "$n")"
-test "$({self.priv}readlink /proc/$pid/ns/net)" != "$({self.priv}readlink /proc/1/ns/net)"
+proc_uid=$(stat -c %u /proc/$pid)
+target_uid=$(id -u "$n")
+test "$proc_uid" = "$target_uid"
+ns_pid=$({self.priv}readlink /proc/$pid/ns/net)
+ns_init=$({self.priv}readlink /proc/1/ns/net)
+test -n "$ns_pid" && test -n "$ns_init" && test "$ns_pid" != "$ns_init"
 {tail}"""
 
     def unit(self, role="worker", cpu=60):
@@ -260,8 +284,10 @@ test ! -e {self.base}
 test ! -L {self.base}
 {self.priv}test ! -e {self.private}
 {self.priv}test ! -L {self.private}
-test "$(systemctl show {self.anchor} -p LoadState --value)" = not-found
-test "$(systemctl show {self.avd} -p LoadState --value)" = not-found
+anchor_state=$(systemctl show {self.anchor} -p LoadState --value)
+test "$anchor_state" = not-found
+avd_state=$(systemctl show {self.avd} -p LoadState --value)
+test "$avd_state" = not-found
 if getent passwd {self.name} >/dev/null; then exit 3; fi
 {self.unit("anchor", 10)} /usr/bin/sleep infinity
 """)
@@ -271,17 +297,28 @@ test -c /dev/kvm
 test -f {SDK}/system-images/android-34/google_apis/x86_64/system.img
 {self.project_parent_checks()}test ! -e {self.private}
 test ! -L {self.private}
-test "$(systemctl show {self.anchor} -p LoadState --value)" = not-found
-test "$(systemctl show {self.avd} -p LoadState --value)" = not-found
+anchor_state=$(systemctl show {self.anchor} -p LoadState --value)
+test "$anchor_state" = not-found
+avd_state=$(systemctl show {self.avd} -p LoadState --value)
+test "$avd_state" = not-found
 if getent passwd {self.name} >/dev/null; then exit 3; fi
 {self.unit("anchor", 10)} /usr/bin/sleep infinity
+setup_ok=0
+cleanup_anchor() {{
+  if [ "$setup_ok" != 1 ]; then
+    {self.priv}systemctl stop {self.anchor} >/dev/null 2>&1 || true
+  fi
+}}
+trap cleanup_anchor EXIT
 uid=$(id -u {self.name})
 gid=$(id -g {self.name})
 case "$uid" in ''|*[!0-9]*) exit 1;; esac
 case "$gid" in ''|*[!0-9]*) exit 1;; esac
-test "$uid" -gt 0 -a "$uid" -ne 65534
+test "$uid" -ge 61184 -a "$uid" -le 65519 -a "$uid" -eq "$gid"
 {self.priv}mkdir -m 0700 -- {self.private}
 {self.priv}chown -h -- "$uid:$gid" {self.private}
+setup_ok=1
+trap - EXIT
 """)
         self.worker("init")
         return self.worker("status")
@@ -295,20 +332,24 @@ test "$uid" -gt 0 -a "$uid" -ne 65534
 test -c /dev/kvm
 test -f {SDK}/system-images/android-34/google_apis/x86_64/system.img
 for unit in {self.anchor} {self.avd} {self.name}-gradle.service; do
-  test "$(systemctl show "$unit" -p LoadState --value)" = not-found
+  unit_state=$(systemctl show "$unit" -p LoadState --value)
+  test "$unit_state" = not-found
 done
 result=0
 getent passwd {self.name} >/dev/null || result=$?
 test "$result" = 2
 test -L {self.base}
-test "$({self.priv}realpath -e {self.base})" = "{self.private}"
+base_real=$({self.priv}realpath -e {self.base})
+test "$base_real" = "{self.private}"
 {self.priv}test ! -L {self.private}
 {self.priv}test -d {self.private}
-test "$({self.priv}stat -c %u:%g:%a {self.private})" = 65534:65534:700
+dir_meta=$({self.priv}stat -c %u:%g:%a {self.private})
+test "$dir_meta" = 65534:65534:700
 marker={self.private}/.hermes-android-verification-v1
 {self.priv}test -f "$marker"
 {self.priv}test ! -L "$marker"
-test "$({self.priv}stat -c %u:%g:%h "$marker")" = 65534:65534:1
+marker_meta=$({self.priv}stat -c %u:%g:%h "$marker")
+test "$marker_meta" = 65534:65534:1
 printf '%s\\n' '{self.marker_line}' | {self.priv}cmp -s - "$marker"
 listeners=$(ss -ltnH '( sport = :{port} or sport = :{int(port) + 1} or sport = :{adb} )')
 test -z "$listeners"
@@ -319,7 +360,8 @@ test -z "$listeners"
 test -c /dev/kvm
 test -f {SDK}/system-images/android-34/google_apis/x86_64/system.img
 {self.project_parent_checks()}for unit in {self.anchor} {self.avd} {self.name}-gradle.service; do
-  test "$(systemctl show "$unit" -p LoadState --value)" = not-found
+  unit_state=$(systemctl show "$unit" -p LoadState --value)
+  test "$unit_state" = not-found
 done
 result=0
 getent passwd {self.name} >/dev/null || result=$?
@@ -330,22 +372,21 @@ old_mode=$({self.priv}stat -c %a {self.private})
 case "$old_uid" in ''|*[!0-9]*) exit 1;; esac
 case "$old_gid" in ''|*[!0-9]*) exit 1;; esac
 test "$old_mode" = 700
-test "$old_uid" -eq "$old_gid"
-if [ "$old_uid" -eq 65534 ]; then
-  :
-elif [ "$old_uid" -ge 61184 ] && [ "$old_uid" -le 65519 ]; then
-  r=0
-  getent passwd "$old_uid" >/dev/null || r=$?
-  test "$r" = 2
-else
-  exit 1
-fi
+test "$old_uid" -ge 61184 -a "$old_uid" -le 65519 -a "$old_uid" -eq "$old_gid"
+r_pw=0
+getent passwd "$old_uid" >/dev/null || r_pw=$?
+test "$r_pw" = 2
+r_gr=0
+getent group "$old_gid" >/dev/null || r_gr=$?
+test "$r_gr" = 2
 marker={self.private}/.hermes-android-verification-v1
 {self.priv}test -f "$marker"
 {self.priv}test ! -L "$marker"
-test "$({self.priv}stat -c %u:%g:%h "$marker")" = "$old_uid:$old_gid:1"
+marker_meta=$({self.priv}stat -c %u:%g:%h "$marker")
+test "$marker_meta" = "$old_uid:$old_gid:1"
 printf '%s\\n' '{self.marker_line}' | {self.priv}cmp -s - "$marker"
-test -z "$({self.priv}find {self.private} -xdev \\( ! -uid "$old_uid" -o ! -gid "$old_gid" \\) -print -quit)"
+bad_owner=$({self.priv}find {self.private} -xdev \\( ! -uid "$old_uid" -o ! -gid "$old_gid" \\) -print -quit)
+test -z "$bad_owner"
 listeners=$(ss -ltnH '( sport = :{port} or sport = :{int(port) + 1} or sport = :{adb} )')
 test -z "$listeners"
 {self.unit("anchor", 10)} /usr/bin/sleep infinity
@@ -353,7 +394,7 @@ uid=$(id -u {self.name})
 gid=$(id -g {self.name})
 case "$uid" in ''|*[!0-9]*) exit 1;; esac
 case "$gid" in ''|*[!0-9]*) exit 1;; esac
-test "$uid" -gt 0 -a "$uid" -ne 65534
+test "$uid" -ge 61184 -a "$uid" -le 65519 -a "$uid" -eq "$gid"
 {self.priv}chown -hR --from="$old_uid:$old_gid" -- "$uid:$gid" {self.private}
 """)
         return self.worker("status")
@@ -365,7 +406,8 @@ test "$uid" -gt 0 -a "$uid" -ne 65534
         code = source("device.py") + "\nmain()\n"
         args = shlex.join(self.device_args("emulator", {"gpu": gpu}))
         launch = self.ownership() + f"""
-test "$(systemctl show {self.avd} -p LoadState --value)" = not-found
+avd_state=$(systemctl show {self.avd} -p LoadState --value)
+test "$avd_state" = not-found
 {self.unit("avd", cpu)} /usr/bin/python3 -I -B -c {quoted(code)} {args}
 """
         self.call(launch)
@@ -378,9 +420,11 @@ test "$(systemctl show {self.avd} -p LoadState --value)" = not-found
 {link_check}marker={self.private}/.hermes-android-verification-v1
 {self.priv}test -f "$marker"
 {self.priv}test ! -L "$marker"
-test "$({self.priv}stat -c %h "$marker")" = 1
+marker_nlink=$({self.priv}stat -c %h "$marker")
+test "$marker_nlink" = 1
 printf '%s\\n' '{self.marker_line}' | {self.priv}cmp -s - "$marker"
-if test "$(systemctl show {self.avd} -p LoadState --value)" = not-found; then
+avd_state=$(systemctl show {self.avd} -p LoadState --value)
+if test "$avd_state" = not-found; then
   test ! -e /sys/fs/cgroup/system.slice/{self.avd}
   echo absent
 else
@@ -416,17 +460,20 @@ test ! -d /sys/fs/cgroup/system.slice/{self.avd}
 
     def clean(self):
         self.call(self.ownership() + """
-test "$(ps -U "$n" -o pid= | awk '{print $1}')" = "$pid"
+lab_pids=$(ps -U "$n" -o pid= | awk '{print $1}')
+test "$lab_pids" = "$pid"
 """)
         check(self.worker("clean")["empty"], "directory still in use")
         if self.storage == "cache":
             self.call(self.ownership() + f"""
 test ! -d /sys/fs/cgroup/system.slice/{self.avd}
 test -L {self.base}
-test -z "$({self.priv}find {self.private} -mindepth 1 -maxdepth 1 -print -quit)"
+leftover=$({self.priv}find {self.private} -mindepth 1 -maxdepth 1 -print -quit)
+test -z "$leftover"
 {self.priv}systemctl stop {self.anchor}
 test ! -e "/proc/$pid"
-test "$({self.priv}realpath -e {self.base})" = "{self.private}"
+base_real=$({self.priv}realpath -e {self.base})
+test "$base_real" = "{self.private}"
 {self.priv}unlink -- {self.base}
 {self.priv}rmdir -- {self.private}
 test ! -e {self.base}
@@ -435,10 +482,12 @@ test ! -e {self.base}
         else:
             self.call(self.ownership() + f"""
 test ! -d /sys/fs/cgroup/system.slice/{self.avd}
-test -z "$({self.priv}find {self.private} -mindepth 1 -maxdepth 1 -print -quit)"
+leftover=$({self.priv}find {self.private} -mindepth 1 -maxdepth 1 -print -quit)
+test -z "$leftover"
 {self.priv}systemctl stop {self.anchor}
 test ! -e "/proc/$pid"
-{self.project_parent_checks()}{self.project_dir_checks()}test -z "$({self.priv}find {self.private} -mindepth 1 -maxdepth 1 -print -quit)"
+{self.project_parent_checks()}{self.project_dir_checks()}leftover=$({self.priv}find {self.private} -mindepth 1 -maxdepth 1 -print -quit)
+test -z "$leftover"
 {self.priv}rmdir -- {self.private}
 test ! -e {self.private}
 """)
