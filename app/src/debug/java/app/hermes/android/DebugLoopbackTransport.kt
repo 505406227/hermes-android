@@ -9,6 +9,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.security.KeyStore
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
@@ -158,7 +159,7 @@ internal object DebugLoopbackTransport {
         maxBytes: Long,
     ): Boolean {
         val path = file.toPath()
-        if (Files.isSymbolicLink(path) || !file.isFile) return false
+        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) return false
         if (file.canonicalFile.parentFile != canonicalCacheDir) return false
         val size = file.length()
         return size in 1L..maxBytes

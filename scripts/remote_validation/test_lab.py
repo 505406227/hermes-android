@@ -1,4 +1,5 @@
 """Offline checks for APK identity and instrumentation result accounting."""
+import datetime
 import http.client
 import io
 import json
@@ -2597,10 +2598,30 @@ class LoopbackColdStartTests(unittest.TestCase):
         token = "ephemeral_loopback_token_for_unit_test_123456"
         with tempfile.TemporaryDirectory() as directory:
             cert_path, key_path = self._create_loopback_cert(directory)
-            pem_text = cert_path.read_text(encoding="utf-8").strip()
-            self.assertTrue(pem_text.startswith("-----BEGIN CERTIFICATE-----"))
-            self.assertTrue(pem_text.endswith("-----END CERTIFICATE-----"))
+            # Only cert.pem and key.pem remain after intermediate CA files are cleaned up.
+            self.assertEqual({"cert.pem", "key.pem"}, {p.name for p in Path(directory).iterdir()})
+            raw_pem = cert_path.read_text(encoding="utf-8")
+            self.assertTrue(raw_pem.startswith("-----BEGIN CERTIFICATE-----"))
+            self.assertTrue(raw_pem.strip().endswith("-----END CERTIFICATE-----"))
             self.assertLessEqual(cert_path.stat().st_size, device.MAX_LOOPBACK_CERT_BYTES)
+
+            openssl = self._find_openssl()
+            cert_dump = device.command(
+                openssl, "x509", "-in", str(cert_path), "-noout", "-startdate", "-enddate", "-text",
+                timeout=15,
+            )
+            self.assertIn("IP Address:127.0.0.1", cert_dump)
+            dates = {}
+            for line in cert_dump.splitlines():
+                if line.startswith(("notBefore=", "notAfter=")):
+                    key, val = line.split("=", 1)
+                    dates[key] = datetime.datetime.strptime(
+                        val.strip(), "%b %d %H:%M:%S %Y GMT"
+                    ).replace(tzinfo=datetime.timezone.utc)
+            now_utc = datetime.datetime.now(datetime.timezone.utc)
+            self.assertLess(dates["notBefore"], now_utc)
+            self.assertLess(datetime.timedelta(0), dates["notAfter"] - dates["notBefore"])
+            self.assertLessEqual(dates["notAfter"] - dates["notBefore"], datetime.timedelta(hours=23))
 
             ssl_ctx = ssl.create_default_context(cafile=str(cert_path))
             server = device.LoopbackGatewayServer(cert_path, key_path, token)

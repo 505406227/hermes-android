@@ -1,6 +1,7 @@
 """Runs inside the short-lived unprivileged service. Only loopback is allowed."""
 import base64
 import collections
+import datetime
 import hashlib
 import hmac
 import http.server
@@ -921,24 +922,90 @@ def test(inputs):
 
 
 def generate_loopback_certificate(cert_dir):
-    """Generate a short-lived (1-day) RSA-2048 self-signed cert with IP SAN 127.0.0.1."""
+    """Generate a short-lived (~22h, backdated 120s) RSA-2048 self-signed cert with IP SAN 127.0.0.1."""
     openssl = shutil.which("openssl")
     require(openssl is not None, "openssl is required for loopback HTTPS cold start")
-    cert_path = Path(cert_dir) / "cert.pem"
-    key_path = Path(cert_dir) / "key.pem"
-    command(
-        openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-        "-keyout", str(key_path),
-        "-out", str(cert_path),
-        "-days", "1",
-        "-subj", "/CN=127.0.0.1",
-        "-addext", "subjectAltName=IP:127.0.0.1",
-        timeout=30,
+    cert_dir_path = Path(cert_dir)
+    cert_path = cert_dir_path / "cert.pem"
+    key_path = cert_dir_path / "key.pem"
+    ca_work = Path(tempfile.mkdtemp(prefix="ca-", dir=cert_dir_path))
+    try:
+        csr_path = ca_work / "req.csr"
+        cnf_path = ca_work / "openssl.cnf"
+        ext_path = ca_work / "ext.cnf"
+        index_path = ca_work / "index.txt"
+        serial_path = ca_work / "serial"
+        newcerts_dir = ca_work / "newcerts"
+        newcerts_dir.mkdir(mode=0o700)
+        index_path.write_text("", encoding="utf-8")
+        serial_path.write_text("01\n", encoding="utf-8")
+        cnf_path.write_text(
+            "\n".join([
+                "[ca]",
+                "default_ca = CA_default",
+                "",
+                "[CA_default]",
+                f"dir = {ca_work.as_posix()}",
+                f"new_certs_dir = {newcerts_dir.as_posix()}",
+                f"database = {index_path.as_posix()}",
+                f"serial = {serial_path.as_posix()}",
+                "default_md = sha256",
+                "policy = policy_any",
+                "email_in_dn = no",
+                "preserve = no",
+                "rand_serial = no",
+                "unique_subject = no",
+                "",
+                "[policy_any]",
+                "commonName = supplied",
+                "",
+            ]),
+            encoding="utf-8",
+        )
+        ext_path.write_text(
+            "\n".join([
+                "basicConstraints = critical,CA:TRUE,pathlen:0",
+                "keyUsage = critical,keyCertSign,digitalSignature,keyEncipherment",
+                "extendedKeyUsage = serverAuth",
+                "subjectAltName = IP:127.0.0.1",
+                "",
+            ]),
+            encoding="utf-8",
+        )
+        command(
+            openssl, "req", "-newkey", "rsa:2048", "-nodes",
+            "-keyout", str(key_path),
+            "-out", str(csr_path),
+            "-subj", "/CN=127.0.0.1",
+            timeout=30,
+        )
+        if os.name == "posix":
+            os.chmod(key_path, 0o600)
+        now_utc = datetime.datetime.now(datetime.timezone.utc)
+        start_utc = (now_utc - datetime.timedelta(seconds=120)).strftime("%Y%m%d%H%M%SZ")
+        end_utc = (now_utc + datetime.timedelta(hours=22)).strftime("%Y%m%d%H%M%SZ")
+        command(
+            openssl, "ca", "-batch", "-selfsign", "-notext",
+            "-config", str(cnf_path),
+            "-keyfile", str(key_path),
+            "-in", str(csr_path),
+            "-out", str(cert_path),
+            "-startdate", start_utc,
+            "-enddate", end_utc,
+            "-extfile", str(ext_path),
+            "-md", "sha256",
+            timeout=30,
+        )
+    finally:
+        shutil.rmtree(ca_work, ignore_errors=True)
+    cert_bytes = cert_path.read_bytes()
+    require(1 <= len(cert_bytes) <= MAX_LOOPBACK_CERT_BYTES, "generated loopback certificate size out of bounds")
+    cert_text = cert_bytes.decode("utf-8").strip()
+    require(
+        cert_text.startswith("-----BEGIN CERTIFICATE-----")
+        and cert_text.endswith("-----END CERTIFICATE-----"),
+        "generated loopback certificate must be pure PEM",
     )
-    if os.name == "posix":
-        os.chmod(key_path, 0o600)
-    size = cert_path.stat().st_size
-    require(1 <= size <= MAX_LOOPBACK_CERT_BYTES, "generated loopback certificate size out of bounds")
     return cert_path, key_path
 
 
