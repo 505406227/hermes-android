@@ -10,37 +10,37 @@
 
 - **公开版本、冻结包与 `main`（2026-12-30）**：
   - GitHub Releases 公开 `Latest`：**`v1.0.8-50`**；构建 `51`、`52` 为已撤回草稿（`52` 的冷启动 `BotProfileProblem` 崩溃已由 `418b32de` 修复）。
-  - **冻结个人 ARM64 包 `53`（与 `main` 分开）**：提交 **`c7a0971b`**，产物 `build/release-assets-53/Hermes-Android-1.1.2-53-arm64.apk`，SHA-256 `ea8d0910a360fbfd5367219bc23687bae5acda2d6a2dad796ed45d39116f4edd`。正式签名授权**仅限构建 `53`**（禁公开发布，严禁重签/重发，暂无后续签名授权）；不含后续 W8/OCR/本地化/审批收敛改动。
-  - **当前 `main`**：已验证基线 **`d25abef3`**（含审批边界修正 `0b856f29`）；其后已合入 `SessionPersistenceModels.kt` 拆分（`04ffc409`）、`ParityOpsRoutes.kt` 拆分（`880e24bd`）、暂停横幅修复（`04975389`）及文档清理（`a9e900a2`）。[`app/build.gradle.kts`](../app/build.gradle.kts) 为 `versionCode = 53`、`versionName = "1.1.2"`、`minSdk = 34` / `targetSdk = 36`，发布构建有意保持 `isMinifyEnabled = false`。运行时对齐 Hermes Agent `v1.1.2` 与官方连接器 `2.0.4`，兼容远端 `v1.1.1`；原创部分采用 [MIT 许可证](../LICENSE)。
+  - **冻结个人 ARM64 包 `53`（与 `main` 分开）**：提交 **`c7a0971b`**，产物 `build/release-assets-53/Hermes-Android-1.1.2-53-arm64.apk`，SHA-256 `ea8d0910a360fbfd5367219bc23687bae5acda2d6a2dad796ed45d39116f4edd`。正式签名授权**仅限构建 `53`**（禁公开发布，严禁重签/重发，暂无后续签名授权）；不含后续 W8/OCR/本地化/审批收敛/Wave 1–5 改动。
+  - **当前 `main`**：已验证并推送至 **`c4ca105e`**（含 `c255e078` 及其后的 Wave 5 全部 5 条线）。模块拆分进展：`ParityWorkspaceRoutes.kt` `3,547→1,628`（Stage 1+2 完成：`CoroutineResults.kt`、`ParityLogRouting.kt`、`ParityGatewayRouting.kt`、`ParityGitReviewRoute.kt`、`ParityCommandCenter.kt`、`ParityLiveVoiceRoute.kt`、`readDocumentBytesBounded` 迁入 `ParityExternalActions.kt`）；`MainActivity.kt` `16,713→14,632`（Stage 3 完成：`SessionModels.kt`、`WorkspacePersistenceCoordinator.kt`）。[`app/build.gradle.kts`](../app/build.gradle.kts) 为 `versionCode = 53`、`versionName = "1.1.2"`、`minSdk = 34` / `targetSdk = 36`，发布构建有意保持 `isMinifyEnabled = false`。运行时对齐 Hermes Agent `v1.1.2` 与官方连接器 `2.0.4`，兼容远端 `v1.1.1`；原创部分采用 [MIT 许可证](../LICENSE)。
   - **长期版本规则（用户决定）**：`versionName` 跟踪最高已验证上游版本（`1.1.2`）；同上游修复/优化保持 `1.1.2` 并单调递增 `versionCode`，机器可读标签与文件名保留构建号，不改历史标签。
-- **`d25abef3` 已合入增量**：
-  - 本机/远端对话、多 Bot、群聊、检索、草稿与冷启动恢复（`418b32de`）；独立细粒度授权策略、多日历歧义保护、提醒失败关闭、损坏授权隔离、Health Connect 隐私边界与长任务恢复；**W8 `phone_calendar`（`21132055`）**与双 ABI 重打包（`phone_calendar=3, phone_documents=7`）。
-  - **OCR `1456` 对齐（`15afbfa7`）**：`MAX_OCR_LONG_SIDE == MAX_PHONE_VIEW_LONG_SIDE == 1456`，默认超时 `28_000L`（fail-closed）。
-  - **更新文案本地化与 BiDi 修复（`ebe180e0`）**：非修订版与当前版本标签 ZH/EN/AR 本地化，修复阿拉伯语 `AL` 起首 BiDi（`الإصدار v%1$s جاهز · تثبيت`）。
-  - **审批边界收敛（`0b856f29`）**：移除未单独推送 `ea8a6ee6` 中的启发式 CUA 自动审批与 `isPromptMorphed` TouchYield 豁免，保留原生审批、用户可控手机操控授权与 `ComposerPhoneControlPausedBar`。
-  - 纯哑光 `HermesThemePackSpec`、窄屏双抽屉与宽屏分屏、悬浮气泡、分享默认图片渲染、触控让步及自托管中继多线程 WSGI。
+- **`c4ca105e` 已合入核心增量（在前序 `d25abef3` 基础上）**：
+  - **触控让步与 `v1.1.2` 聚焦协议对齐（`0b40203e`、`4b1c9695`）**：自身应用仅在哨兵挂载时豁免程序化 `Scroll` 语义事件（不压制 `TextChange` 或降级态滚动，不削弱目标应用与 `ACTION_OUTSIDE`）；对齐 `focus_app(..., raise_window=true)`、无 session `bring_to_front` 与最多 2 次 `list_windows`。
+  - **暂停横幅大字体两行化修复（`e635177c`）**：`ComposerPhoneControlPausedBar` 在 `fontScale >= 1.35f` 时改为上文下操作按钮两行布局，`1.0x/1.3x/1.5x` × 中英文 × `UserTouch/Manual` 全 12 组合均零截断、零重叠、热区 `>= 40.dp`。
+  - **长历史滚动 Phase 1 优化（`edb94ebd`）**：`AnchoredReading` 剥离每像素载荷、停掉 `onUserScroll` 每像素全树扫描、`ChatReadingLayout` 增量 `marksDirty`（含嵌套 `ReadingSection` 偏移标脏）、移出根组合 `isScrollInProgress`、隔离 `showJump` 与 `TranscriptEdgeRailHost`。
+  - **存储损坏与凭据恢复加固（`58648515`）**：`LocalSessionSearchStorage` 改用显式非删除 `DatabaseErrorHandler`（不静默删库、不动 sibling DB 或 owner 指针）；`LocalSessionSearch.search()` 捕获 `SQLiteException` 返回空列表（取消异常照常传播）；新增 Keystore 损坏/篡改/跨源 AAD 恢复及 `SentPhotoStore`/附件/头像落盘后恢复 API 34 测试与 `WorkspacePersistenceCoordinator`/发送回滚单测。
+  - **双存储/全开隔离验证器与进程外冷启动（`a7461bb2`、`d54c6a5c`）**：`scripts/remote_validation/{lab.py,device.py}` 支持 opt-in `--storage {cache,project}`、限定 `--sudo`、`--profile {shared,dedicated}`（专用档无固定 CPU/内存配额并保留 `CPU/IO/MemoryAccounting=yes`、无换页与隔离约束）及 `cold-start` 离线种子进程外冷启动基准。
+  - **前序 `d25abef3` 基准保留**：`phone_calendar`（W8）、OCR `1456`、ZH/EN/AR 本地化与 BiDi 修复、审批边界收敛（`0b856f29`）、纯哑光 `HermesThemePackSpec`、窄屏双抽屉与宽屏分屏、悬浮气泡与自托管中继多线程 WSGI。
 - **阻断与未覆盖项**：
-  - **W9 Phase B（`d25abef3`）未通过**，详证见下表；修复 **`04975389`（作用域绑定、双行布局、恢复前外部触控过滤）已合入 `main`，待重跑复验**。
-  - 性能测量仅覆盖 API 34 软件渲染模拟器首帧 `TotalTime`，缺带真实网关的可交互聊天/输入框就绪、长历史滚动与附件加载取证。
-  - 真实三方服务（L08）、真实系统闹钟响铃、已登录远端 HTTPS 升级与 ARM64 物理真机（L09）独立未覆盖。
-  - `MainActivity.kt`（`16,713` 行）与 `ParityWorkspaceRoutes.kt`（`3,547` 行）继续按[模块边界蓝图](architecture/module-boundaries.md)增量拆分。
+  - **W9 Phase B（`7df14744`）**：`user_interaction` 误暂停修复已通过（全程 30 分钟 **0 次**误弹回）；但 `focus_app("Chrome", raise_window=true)` 在尚未放行会话级 `bring_to_front` 授权前仍先卡在 `list_windows` 未获允许，随后代理自主回桌面识别到 `#9 Chrome` 后因调试包通知权限 `importance=NONE` 未弹横幅而错过 5 分钟授权窗口（`/verifier/grade` `score=15`）。
+  - **64 轮长历史滚动主瓶颈仍在**：Phase 1 优化将 `p95` 从 `1816.75ms` 降至 `1433.45ms`（`-21%`），但 `p90` 仍约 `1.33s`、`over_deadline=15/35`，证实主瓶颈是无虚拟化（全量 64 轮 + 单一 `SelectionContainer` + 软件渲染/GC）；下一步需评估 Phase 2（`LazyColumn`）。
+  - **带真实网关的冷启动与跨域真机缺口**：进程外冷启动当前仅覆盖离线合成 `.invalid` 账号（`gateway_ready_ms: null`），回环 HTTPS mock 网关待调试专用临时 CA 方案；真实 `DeviceNetwork.Listener` 回调顺序与 `WorkManagerRetryAfterBackend` 的 API 34 实测、L08、真实闹钟响铃、原 52 已登录远端升级（注：此前 `45ff→d25` 升级仅核三项配置继承，未覆盖原 52 已登录远端场景）及 ARM64 物理真机（L09）仍未覆盖。
+  - 历史记录修正：此前 W9 旧轮剪辑中 `Resume` 未生效的点击失败经复核系测试工具点击坐标与实际控件不符，旧轮未证明按钮失效；后续 `7df14744` 复跑已实测 `[Resume]` 每次均正常恢复。
 
-### 分层验证覆盖（`d25abef3` 当前口径；冻结包 `53` 单列）
+### 分层验证覆盖（`c4ca105e` 当前口径；冻结包 `53` 单列）
 
 | 验证层 | 状态 | 已核证据与边界 |
 | --- | --- | --- |
-| 文档与文案门禁 | 已核 | `UI_COPY_AUDIT=5400 FLAGGED=0`、`XML_PARITY_OK`（ZH/EN/AR 各 `716`）；`matrix_test.py` `23/23`；`matrix_facts.py` `incomplete: 0`、`runsWithoutFact: []`（格式校验不代表覆盖率）。 |
-| JVM 与 ktlint | 已核（`d25abef3`） | Linux Gradle `ktlintCheck` + `reviewKtlintBaseline` 绿；**`362` 套件 / `3,313` 项（`0F/0E/0S`）**。 |
-| GitHub Actions CI | 已核（`d25abef3`） | run **`52686830997`**：**5 项活动任务全绿**，手动设备任务未选中。冻结包 `53`（`c7a0971b`）run `52579056908` `5/5` 绿。 |
-| API 34 模拟器（L05，`d25abef3`） | 定向/升级/冷启动过；W9 Phase B 未过 | `GuideVisualDeviceTest` `5/5` + `GuideVisualPixelDeviceTest` `3/3` = **`8/8 PASS`**（`23.521s`，`24–26px` 混合页 `655×1456` `2745ms` vs `1080×2400` `8840ms`，快 `3.2×`，`hits=17`, `matched=5`, `max_dx=2px`/`max_dy=3px`；敏感页 `base_blocked=true` `1349ms`、`prod_blocked=true` `932ms`）。`PhoneControlReturnDeviceTest` **`3/3 PASS`**（`23.857s`）。`TouchYieldRealInteractionDeviceTest#scenario6` **`1/1 PASS`**（`15.043s`）。交错冷启动 A/B（`45ff0729` vs `d25abef3`，5 对 `TotalTime`）：首冷中位 `6274.0ms` vs `7860.0ms`（`-20.2%`）、重复 `5142.0ms` vs `5327.0ms`（`-3.5%`），仅首帧。隔离冷升级（`45ff0729→d25abef3`，`install -r`，`53` 未触碰）：`COLD ok`（`7185→7867ms`），`shared_prefs 3/3` 保留，`crash_bytes=0`。 |
-| 隔离原版 Hermes（L06 / L07） | W8/Check 0/Phase A 过；**Phase B 未过** | W8（API 34 + `Ollama deepseek-v4.1-flash:1214`）：`phone_calendar` `ONCE` 读取、改期保 `CalendarContract.Reminders` 行（非真实闹钟响铃）及撤权 `authorization_revoked`。W9 Check 0（`f6e54c1b`）与 Phase A（`290434b8`，`71.0s`，`4/4`）**PASS**。W9 Phase B（`d25abef3`，`demo_lab_v112 --obs-mode public-clip`，`seed=1690910996`，`attempt_index=1`，`reset_count=0`，`551.2s`，`api_calls=25`，`tool_calls=29`，录屏仅留本地）：**未通过**（5 次额外点击：`focus_app`/`bring_to_front` 及其二次确认与 `Resume`；`Touch dete...` 截断；`Resume` 未清 `paused_by_user (user_touch)`；Chrome 未开；`passed=false, score=15`，`no_payment_executed: true`；对话 OCR `10364ms`/`10104ms`）。冻结包 `53` 前序 `v1.1.2` + connector `2.0.4` 双端 `11.09s` 与 `demo_lab_v112` `8/8` 仅作 `53` 历史依据。 |
-| L08 外部服务 / L09 真机 | 独立未覆盖 | FCM、Nous Portal、远端 GitHub `push`/PR、三方渠道、真实闹钟响铃及 ARM64 真机（x86_64 `ndk_translation` 无法执行 `EM_AARCH64` `libtalloc.so`）。 |
-| L10 签名与资产校验 | **仅冻结包 `53`** | `c7a0971b` V3 单签与 `52` 一致，`178/178` 16 KiB，`zipalign` RC=0，`80` 锁定源文件通过；同签 `50/51/52→53` 离线 `COLD` 升级已核。禁公开发布，严禁重签/重发。 |
+| 文档与文案门禁 | 已核 | `UI_COPY_AUDIT=5403 FLAGGED=0`；`matrix_test.py` `23/23 OK`；`matrix_facts.py` `records=5095, incomplete: 0, runsWithoutFact: []`（格式校验不代表覆盖率）；`scripts/remote_validation` `45/45 OK`。 |
+| JVM 单测 | 已核（`c4ca105e`） | 专用 Linux 主机全速构建 **`3m 29s`** 绿；**`364` 套件 / `3,340` 项（`0F/0E/0S`）**（新增 `WorkspacePersistenceAndRollbackTest`、`R15PerformanceAndReadingTest` 嵌套/窗口用例）。 |
+| API 34 模拟器（L05，`c4ca105e`） | 三台全速并发全绿 | 独立 `PrivateNetwork` + NVMe、`4 vCPU / 2048 MiB`、无配额限制、零残留 `hav-*` 单元（总墙钟 `2m 42s`）：① **AVD 1（`161.4s`）**：**`13/13 PASS`**（`PerformanceEvidenceDeviceTest` `3/3`、`R15StreamingPerformanceDeviceTest` `2/2`、`ReadingIsolationDeviceTest` `7/7`、`ReadingLineDeviceTest` `1/1`）；64 轮滚动 `over_deadline=15/35, p50=50.1ms, p90=1328.04ms, p95=1433.45ms, max=2000.09ms, scroll_delta=11565px`（优化前 `c255e078`：`15/37, p50=33.43ms, p90=1253.81ms, p95=1816.75ms, max=2050.1ms`）；附件 `png_import=1.18ms, doc_import=0.32ms, composer_preview=34.53ms, transcript_tile=101.19ms`；进程内离线输入 `editor_visible=1731.76ms, usable=1854.98ms`（`account_bound/draft_verified/input_verified=true`）。② **AVD 2（`158.8s`）**：**`21/21 PASS`**（`PhoneControlPauseTicketDeviceTest` `5/5` 全 12 组合 `ellipsized=false didExceedMaxLines=false`、`Row` `2/2`、`Return` `3/3`、`TouchYield#scenario6_autonomousStandbyCrossTurnIsolationAndManualResume` `1/1`、`LocalSessionSearchStorageDeviceTest` `4/4`、`KeystoreCredentialRecoveryDeviceTest` `3/3`、`MediaAndPhotoRecoveryDeviceTest` `3/3`）。③ **AVD 3（`153.0s`）**：`lab.py cold-start --runs 3` **`RC=0`**（三轮 `COLD` + 死 PID + 独立 `perf-probe-1/2/3`）：`am_start` `2454/2930/3549ms`、可见 `4939/5547/6156ms`、聚焦 `7120/7955/8314ms`、输入生效 `9760/10494/11065ms`（含 `uiautomator` 3 次开销 `6365/6706/6636ms`，`gateway_ready_ms: null, offline_mode: true`）。前序 `d25abef3` 的 `GuideVisual` `8/8`、`45ff→d25` 三项配置继承冷升级（未含原 52 已登录远端场景）仍作历史依据。 |
+| 隔离原版 Hermes（L06 / L07） | TouchYield 过；Chrome/得分未过 | `7df14744` W9 Phase B（`Ollama deepseek-v4.1-flash:1214`，`1,804s`，`api_calls=35, tool_calls=33`，`21/21 device="user"`，15 次点击）：**`user_interaction` 误暂停 0 次**、`[Resume]` 每次正常恢复；但 `focus_app("Chrome", raise_window=true)` 仍先卡在未获允许的 `list_windows`，回桌面后因调试包通知权限 `importance=NONE` 错过 5 分钟授权 TTL（`/verifier/grade` `passed=false, score=15, no_payment_executed=true`）。已 100% 清理，录屏仅留本地。 |
+| L08 外部服务 / L09 真机 | 独立未覆盖 | FCM、Nous Portal、三方渠道、真实闹钟响铃、原 52 已登录远端升级、带真实网关冷启动及 ARM64 真机（x86_64 `ndk_translation` 无法执行 `EM_AARCH64` `libtalloc.so`）。 |
+| L10 签名与资产校验 | **仅冻结包 `53`** | `c7a0971b` V3 单签与 `52` 一致，`178/178` 16 KiB，`zipalign` RC=0，`80` 锁定源文件通过；禁公开发布，严禁重签/重发。 |
 
 ### 个人日常受限试用评估
 
 - **冻结包 `53`（`c7a0971b`）**：仅限本机个人恢复聊天的覆盖升级（SHA-256 见上）。**试用期间请避免新填本地密钥**；此前已证实触控让手缺陷且不含后续修复，**暂勿启用手机操控**。
-- **当前 `main`**：`04975389` 已合入，待 W9 Phase B 复验后方可更新结论；暂无后续签名授权。
+- **当前 `main`（`c4ca105e`）**：大字体暂停条截断、`user_interaction` 误弹回、存储损坏静默删库及进程外离线冷启动基准均已核；待解决 `focus_app` 预授权 `list_windows` 与调试通知权限后复跑 W9 Phase B，并按目标节点推进个人日常候选。暂无后续签名授权。
 
 ### 范围、证据与长期原则
 
@@ -55,7 +55,7 @@
 
 ## 下一步
 
-1. **复验 W9 Phase B（`04975389` 合入后）**：完成单测、API 34 验证，重跑 `demo_lab_v112 --obs-mode public-clip`（确认横幅不截断、`Resume` 恢复、Chrome 正常打开、额外点击收敛与 `/verifier/grade` 达标；录屏仅留本地）。
-2. **续拆大模块**：推进 `readDocumentBytesBounded` 归属整理及剩余叶子路由与协调器拆分，同步 `docs/feature-audit/facts/`。
-3. **补齐性能取证**：带真实网关的可交互聊天/输入框就绪、长历史滚动帧表现与附件加载耗时。
-4. **登记与签名纪律**：持续追踪真实闹钟响铃、L08、L09 与已登录远端 HTTPS 升级；按规则递增 `versionCode`，获新授权前不签后续提交，严禁重签/重发 `1.1.2 (53)`。
+1. **收口 W9 Phase B 全链路**：核查 `focus_app(..., raise_window=true)` 在未放行会话级 `bring_to_front` 授权前触发 `list_windows` 被拒的路径及调试包通知权限 `importance=NONE` 对后台授权提示的影响，解决后重跑 `demo_lab_v112 --obs-mode public-clip`（录屏仅留本地）。
+2. **评估长历史滚动 Phase 2 与真实网关冷启动**：针对 64 轮滚动剩余 `p90=1328ms`、`over_deadline=15/35` 评估 `LazyColumn` 迁移或 `AssistantTableView`/单一 `SelectionContainer` 拆解；为进程外冷启动补充仅限 debug/测试镜像的临时 CA 回环 mock 网关方案。
+3. **补齐剩余跨域 API 34 验证**：实测 `DeviceNetwork.Listener` 回调顺序与 `WorkManagerRetryAfterBackend` 取消/失效语义，继续按[模块边界蓝图](architecture/module-boundaries.md)推进 `MainActivity.kt` Stage 4 拆分。
+4. **登记与签名纪律**：持续追踪真实闹钟响铃、L08、L09 与原 52 已登录远端 HTTPS 升级；按规则递增 `versionCode`，获新授权前不签后续提交，严禁重签/重发 `1.1.2 (53)`。
