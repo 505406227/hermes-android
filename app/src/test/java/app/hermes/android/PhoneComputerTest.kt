@@ -1972,10 +1972,11 @@ class PhoneComputerTest {
             assertFalse(matchExec.run(bringSameSession).getString("output").contains("isError"))
             assertEquals(listOf("list_windows", "bring_to_front"), matchSeen)
 
-            // 3. focus_app(raise_window=false) and omitted raise_window refuse bring_to_front.
+            // 3. focus_app(raise_window=false), omitted raise_window, and explicit raise_window=false overriding bring_to_front=true refuse.
             for (spec in listOf(
                 """{"action":"focus_app","app":"Chrome","raise_window":false}""",
                 """{"action":"focus_app","app":"Chrome"}""",
+                """{"action":"focus_app","app":"Chrome","raise_window":false,"bring_to_front":true}""",
             )) {
                 val seen = mutableListOf<String>()
                 val exec =
@@ -2044,6 +2045,29 @@ class PhoneComputerTest {
             assertTrue(failedFgExec.run(bringNoSession).getString("output").contains("isError"))
             assertTrue(failedFgExec.run(fgClick).getString("output").contains("isError"))
             assertEquals(listOf("bring_to_front"), failedFgSeen)
+
+            // Case 2 bring_to_front after a pre-read is refused and seals subsequent click.
+            val afterPreReadSeen = mutableListOf<String>()
+            val afterPreReadExec =
+                requireNotNull(
+                    phoneComputerExecution(
+                        """{"action":"click","element":1,"delivery_mode":"foreground","bring_to_front":true}""",
+                        { true },
+                    ) {
+                        afterPreReadSeen += it.name
+                        JSONObject().put("ok", true)
+                    },
+                )
+            assertFalse(afterPreReadExec.run(get).getString("output").contains("isError"))
+            assertTrue(afterPreReadExec.run(bringNoSession).getString("output").contains("isError"))
+            assertTrue(afterPreReadExec.run(fgClick).getString("output").contains("isError"))
+            assertEquals(listOf("get_window_state"), afterPreReadSeen)
+
+            // requestsRaiseWindow precedence: explicit raise_window overrides legacy bring_to_front.
+            assertTrue(requestsRaiseWindow(JSONObject("""{"action":"focus_app","raise_window":true,"bring_to_front":false}""")))
+            assertFalse(requestsRaiseWindow(JSONObject("""{"action":"focus_app","raise_window":false,"bring_to_front":true}""")))
+            assertTrue(requestsRaiseWindow(JSONObject("""{"action":"focus_app","bring_to_front":true}""")))
+            assertFalse(requestsRaiseWindow(JSONObject("""{"action":"focus_app"}""")))
 
             // Background click with bring_to_front=true still refuses bring_to_front.
             val bgSeen = mutableListOf<String>()

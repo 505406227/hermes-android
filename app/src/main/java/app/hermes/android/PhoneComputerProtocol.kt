@@ -95,6 +95,9 @@ private fun isValidWaitSeconds(
     }
 }
 
+internal fun requestsRaiseWindow(request: JSONObject): Boolean =
+    if (request.has("raise_window")) request.opt("raise_window") == true else request.opt("bring_to_front") == true
+
 internal fun JSONObject.hasDragElements(): Boolean = has("from_element") || has("to_element") || has("from_token") || has("to_token")
 
 internal fun JSONObject.hasDragCoordinates(): Boolean =
@@ -381,7 +384,7 @@ private class PhoneComputerProtocol(
                         if (
                             stepCursor == 0 &&
                             action == "focus_app" &&
-                            (request.opt("raise_window") == true || request.opt("bring_to_front") == true)
+                            requestsRaiseWindow(request)
                         ) {
                             matchedStep = request
                             stepCursor = expectedSteps.size + 1
@@ -389,6 +392,7 @@ private class PhoneComputerProtocol(
                         } else if (
                             !batchStopped &&
                             stepCursor == 0 &&
+                            lastPreReadStep < 0 &&
                             action in controlActions &&
                             request.opt("bring_to_front") == true &&
                             request.opt("delivery_mode") == "foreground" &&
