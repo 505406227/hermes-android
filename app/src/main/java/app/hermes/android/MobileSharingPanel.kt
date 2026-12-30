@@ -72,6 +72,7 @@ private enum class SharingOperation(
 ) {
     Pair("取消配对"),
     ResetCorrupted("取消重置"),
+    SwitchBackground("取消切换"),
     ListenGrants("暂停接收"),
     ListCalendars("取消读取"),
     Verify("取消核对"),
@@ -80,6 +81,152 @@ private enum class SharingOperation(
     RetryWithdrawal("停止等待"),
     Withdraw("停止等待"),
     WithdrawLegacy("停止等待"),
+}
+
+internal enum class BotBackgroundSlotState {
+    NONE,
+    ACTIVE_SELF,
+    READY_NOT_RUNNING,
+    HELD_BY_OTHER,
+    PAUSED_SELF,
+}
+
+internal data class MobileBackgroundAwareness(
+    val slotState: BotBackgroundSlotState,
+    val otherBgProfile: String? = null,
+)
+
+internal fun resolveMobileBackgroundAwareness(
+    paired: Boolean,
+    paused: Boolean,
+    hasPersistentBgGrant: Boolean,
+    bgServiceRunning: Boolean,
+    otherBgProfile: String?,
+): MobileBackgroundAwareness {
+    val state =
+        when {
+            !paired || !hasPersistentBgGrant -> BotBackgroundSlotState.NONE
+            paused -> BotBackgroundSlotState.PAUSED_SELF
+            bgServiceRunning -> BotBackgroundSlotState.ACTIVE_SELF
+            otherBgProfile != null -> BotBackgroundSlotState.HELD_BY_OTHER
+            else -> BotBackgroundSlotState.READY_NOT_RUNNING
+        }
+    return MobileBackgroundAwareness(slotState = state, otherBgProfile = otherBgProfile)
+}
+
+internal fun formatMobileStateSummary(
+    paired: Boolean,
+    paused: Boolean,
+    hasPersistentBgGrant: Boolean,
+    bgServiceRunning: Boolean,
+    otherBgProfile: String?,
+    availability: SharingAvailability?,
+): String =
+    when {
+        paired && paused && otherBgProfile != null -> "已配对 · 已暂停接收（当前由「$otherBgProfile」在后台接收）"
+        paired && paused -> "已配对 · 已暂停接收（授权设置已保留）"
+        bgServiceRunning -> "已配对 · 后台运行中"
+        paired && otherBgProfile != null && hasPersistentBgGrant && availability == SharingAvailability.Offline ->
+            "已配对 · 暂时离线，未接管后台（当前由「$otherBgProfile」接收）"
+        paired && otherBgProfile != null && hasPersistentBgGrant && availability == SharingAvailability.LoginRequired ->
+            "已配对 · 登录已失效，未接管后台（当前由「$otherBgProfile」接收）"
+        paired && otherBgProfile != null && hasPersistentBgGrant ->
+            "已配对 · 未接管后台（当前由「$otherBgProfile」接收）"
+        paired && availability == SharingAvailability.Offline -> "已配对 · 暂时离线（已保留授权，联网后手动重连）"
+        paired && availability == SharingAvailability.LoginRequired -> "已配对 · 登录已失效（重新登录后恢复）"
+        paired && otherBgProfile != null -> "已配对 · 待命（当前由「$otherBgProfile」在后台接收）"
+        paired && hasPersistentBgGrant -> "已配对 · 待命（后台未运行）"
+        paired -> "已配对 · 待命"
+        availability == SharingAvailability.Offline -> "未配对 · 暂时离线"
+        else -> "未配对"
+    }
+
+internal fun formatMobileCapabilitiesSummary(
+    paired: Boolean,
+    activeCapabilityLabels: List<String>,
+    grantedFolderCount: Int,
+    awareness: MobileBackgroundAwareness,
+): String =
+    if (!paired) {
+        if (grantedFolderCount == 0) "当前未开启任何手机能力" else "仅保留 $grantedFolderCount 个共享文件夹，未配对手机能力"
+    } else {
+        val parts =
+            buildList {
+                if (activeCapabilityLabels.isNotEmpty()) {
+                    val bgTag =
+                        when (awareness.slotState) {
+                            BotBackgroundSlotState.ACTIVE_SELF -> "（后台运行中）"
+                            BotBackgroundSlotState.HELD_BY_OTHER -> "（已允许后台，当前未接管后台）"
+                            BotBackgroundSlotState.PAUSED_SELF -> "（已允许后台，当前已暂停）"
+                            BotBackgroundSlotState.READY_NOT_RUNNING -> "（已允许后台，当前未运行）"
+                            BotBackgroundSlotState.NONE -> ""
+                        }
+                    val prefix = if (awareness.slotState == BotBackgroundSlotState.HELD_BY_OTHER) "已保存规则：" else "已允许："
+                    add("$prefix${activeCapabilityLabels.joinToString("、")}$bgTag")
+                } else {
+                    add("当前能力权限为空，可按需开启")
+                }
+                if (grantedFolderCount > 0) add("共享文件夹 $grantedFolderCount 个")
+            }
+        parts.joinToString(" · ")
+    }
+
+internal fun formatPersistentBackgroundNotice(
+    awareness: MobileBackgroundAwareness,
+    canSwitchBackground: Boolean,
+): String =
+    when (awareness.slotState) {
+        BotBackgroundSlotState.ACTIVE_SELF ->
+            "已启用持续后台授权登记，当前由本 Bot 在后台接收。离开当前私聊后仍按已配置范围在后台接收申请，可随时暂停接收或永久撤销。"
+        BotBackgroundSlotState.HELD_BY_OTHER -> {
+            val holder = awareness.otherBgProfile ?: "其他 Bot"
+            val nextStep =
+                if (canSwitchBackground) {
+                    "如需切换，请返回手机共享页点击「切换到当前 Bot 接收」。"
+                } else {
+                    "如需切换，请先确认本 Bot 连接就绪后在手机共享页手动切换。"
+                }
+            "已保存此 Bot 的持续后台规则，但当前由「$holder」占用后台接收。离开当前私聊后本 Bot 不会接管后台；$nextStep"
+        }
+        BotBackgroundSlotState.PAUSED_SELF ->
+            "已保存此 Bot 的持续后台规则，但当前已暂停接收。离开当前私聊后不会在后台响应，恢复接收前保持暂停。"
+        BotBackgroundSlotState.READY_NOT_RUNNING, BotBackgroundSlotState.NONE ->
+            "已保存此 Bot 的持续后台规则，当前后台接收未运行。离开当前私聊后将按系统允许情况尝试启动后台接收；若受系统限制则不会在后台响应。可随时暂停或永久撤销。"
+    }
+
+internal fun formatResumeWhileOtherRunningStatus(
+    otherProfile: String,
+    switchButtonVisible: Boolean,
+): String =
+    if (switchButtonVisible) {
+        "已取消暂停；当前由「$otherProfile」在后台接收，本 Bot 尚未接管后台。可点击「切换到当前 Bot 接收」。"
+    } else {
+        "已取消暂停；当前由「$otherProfile」在后台接收，本 Bot 尚未接管后台。如需切换，请先为本 Bot 配置后台授权并确认连接就绪。"
+    }
+
+internal fun formatBackgroundStartRefusedStatus(): String = "已取消暂停，但后台接收未能启动，当前未在后台运行。请检查系统限制或稍后重试。"
+
+internal fun formatBackgroundSwitchResultStatus(
+    result: BackgroundSwitchResult,
+    previousProfile: String?,
+): String {
+    val prev = previousProfile ?: result.previousHolderProfile
+    return when {
+        result.outcome == BackgroundSlotOutcome.ACQUIRED && result.started && result.stoppedPrevious ->
+            "已停止「${prev ?: "原 Bot"}」的后台接收（其授权设置已保留），已切换到本 Bot 后台接收。"
+        result.outcome == BackgroundSlotOutcome.ACQUIRED && result.started ->
+            "已启动本 Bot 后台接收。"
+        result.outcome == BackgroundSlotOutcome.ACQUIRED ->
+            "已接入本 Bot，但后台接收未能启动，当前未在后台运行。"
+        result.outcome == BackgroundSlotOutcome.HELD_BY_OTHER_BOT ->
+            "后台接收当前由「${result.previousHolderProfile ?: prev ?: "其他 Bot"}」占用，未完成切换。"
+        result.stoppedPrevious ->
+            "已停止「${prev ?: "原 Bot"}」的后台接收（其授权设置已保留），但本 Bot 后台接收未能启动，当前未在后台运行。"
+        prev != null ->
+            "本 Bot 当前不满足后台接收条件，未停止「$prev」。"
+        else ->
+            "本 Bot 当前不满足后台接收条件，后台接收未启动。"
+    }
 }
 
 internal enum class SharingAvailability(
@@ -240,6 +387,7 @@ internal fun MobileSharingControls(
     var showPrevious by remember { mutableStateOf(false) }
     var confirmWithdraw by remember(account, profile) { mutableStateOf(false) }
     var confirmResetCorrupted by remember(account, profile) { mutableStateOf(false) }
+    var confirmSwitchBgTarget by remember(account, profile) { mutableStateOf<MobileGrantSubject?>(null) }
     var dismissReceiptTarget by remember(account, profile) { mutableStateOf<PendingReceiptDismissTarget?>(null) }
     var unverifiableReceipts by remember(account, profile) { mutableStateOf<Map<String, Pair<String, String>>>(emptyMap()) }
     var calendars by remember { mutableStateOf(emptyList<DeviceCalendar>()) }
@@ -268,6 +416,7 @@ internal fun MobileSharingControls(
     var userStopped by remember(account, profile) { mutableStateOf(false) }
     var pairRevision by remember(account, profile) { mutableStateOf(0) }
     var grantRevision by remember(account, profile) { mutableIntStateOf(0) }
+    var bgRevision by remember(account, profile) { mutableIntStateOf(0) }
     var folderRefreshRevision by remember(account, profile) { mutableIntStateOf(0) }
 
     LaunchedEffect(account, profile, folderRefreshRevision) {
@@ -341,6 +490,7 @@ internal fun MobileSharingControls(
         showPrevious = false
         confirmWithdraw = false
         confirmResetCorrupted = false
+        confirmSwitchBgTarget = null
         dismissReceiptTarget = null
         if (hadJob) includeLocation = false
         calendars = emptyList()
@@ -365,6 +515,25 @@ internal fun MobileSharingControls(
     val bgServiceRunning =
         remember(pairedSubject, activeBgSubject) {
             pairedSubject != null && activeBgSubject?.matches(pairedSubject) == true
+        }
+    val currentBgBindingSubject =
+        remember(pairedSubject, activeBgSubject, pairRevision, regRevision, grantRevision, bgRevision) {
+            MobileConnectorBackgroundRegistry.currentBinding()?.takeIf { it.current }?.subject
+        }
+    val otherBgSubject =
+        remember(pairedSubject, activeBgSubject, currentBgBindingSubject) {
+            val activeOther = activeBgSubject?.takeIf { pairedSubject == null || !it.matches(pairedSubject) }
+            activeOther ?: currentBgBindingSubject?.takeIf { pairedSubject == null || !it.matches(pairedSubject) }
+        }
+    val bgAwareness =
+        remember(pairedSubject, registration.paused, hasPersistentBgGrant, bgServiceRunning, otherBgSubject) {
+            resolveMobileBackgroundAwareness(
+                paired = pairedSubject != null,
+                paused = registration.paused,
+                hasPersistentBgGrant = hasPersistentBgGrant,
+                bgServiceRunning = bgServiceRunning,
+                otherBgProfile = otherBgSubject?.botProfile,
+            )
         }
     val recoverySubject =
         remember(account, profile, pairRevision, regRevision) {
@@ -647,6 +816,7 @@ internal fun MobileSharingControls(
     fun start(
         action: SharingOperation,
         selection: SharingScope? = null,
+        switchTarget: MobileGrantSubject? = null,
     ) {
         if (job != null || lifecycle.currentState != Lifecycle.State.RESUMED) return
         require((action == SharingOperation.Listen) == (selection != null))
@@ -691,6 +861,7 @@ internal fun MobileSharingControls(
             when (action) {
                 SharingOperation.Pair -> "正在与服务器配对本机…"
                 SharingOperation.ResetCorrupted -> "正在重置已损坏的授权记录并重新配对…"
+                SharingOperation.SwitchBackground -> "正在切换到当前 Bot 后台接收…"
                 SharingOperation.CleanupTemporary -> "正在确认临时登记撤销…"
                 SharingOperation.RetryWithdrawal -> "正在确认服务器撤销…"
                 SharingOperation.Withdraw, SharingOperation.WithdrawLegacy -> "正在撤销此 Bot 的手机授权…"
@@ -749,7 +920,20 @@ internal fun MobileSharingControls(
                     if (action == SharingOperation.Pair) {
                         session.pairDeviceForGrants()
                         pairRevision++
-                        status = "本机已配对，当前权限为空。可按需开启日历、提醒、位置或文件夹权限。"
+                        bgRevision++
+                        status =
+                            if (session.lastBackgroundSlotOutcome == BackgroundSlotOutcome.HELD_BY_OTHER_BOT) {
+                                "本机已配对，当前权限为空。后台接收仍由「${session.lastBackgroundSlotHolderProfile ?: "其他 Bot"}」占用。"
+                            } else {
+                                "本机已配对，当前权限为空。可按需开启日历、提醒、位置或文件夹权限。"
+                            }
+                        return@launch
+                    }
+                    if (action == SharingOperation.SwitchBackground) {
+                        val result = session.switchBackgroundToCurrentBot(switchTarget)
+                        bgRevision++
+                        pairRevision++
+                        status = formatBackgroundSwitchResultStatus(result, switchTarget?.botProfile)
                         return@launch
                     }
                     if (action == SharingOperation.ResetCorrupted) {
@@ -807,10 +991,16 @@ internal fun MobileSharingControls(
                         }
                     }
                     pairRevision++
+                    bgRevision++
                     if (action == SharingOperation.Withdraw) {
                         includeLocation = false
                         calendars = emptyList()
                         status = "已永久撤销此 Bot 的手机授权与共享目录。如需再次使用，请手动重新配对。"
+                    } else if (session.lastBackgroundSlotOutcome == BackgroundSlotOutcome.HELD_BY_OTHER_BOT) {
+                        val holder = session.lastBackgroundSlotHolderProfile ?: "其他 Bot"
+                        status = "已结束本次前台接收；当前由「$holder」在后台接收，本 Bot 尚未接管后台。"
+                    } else if (session.lastBackgroundSlotOutcome == BackgroundSlotOutcome.START_REFUSED) {
+                        status = "已结束本次前台接收；本 Bot 的后台接收未能启动，当前未在后台运行。"
                     } else {
                         status = idleStatus()
                     }
@@ -863,6 +1053,16 @@ internal fun MobileSharingControls(
                                     SharingAvailability.Denied -> "已尝试停用损坏授权；当前账号无权操作服务器登记，请检查权限后重试。"
                                     else -> fail.problem ?: (error.message ?: "重置或配对未完成，请检查网络和状态后重试。")
                                 }
+                            action == SharingOperation.SwitchBackground ->
+                                when (val fail = sharingAvailabilityFailure(error)) {
+                                    SharingAvailability.Offline ->
+                                        "网络未连接或服务器未响应，未完成后台接收切换；原有后台接收未受影响。"
+                                    SharingAvailability.LoginRequired ->
+                                        "登录已失效，请重新登录；未完成后台接收切换。"
+                                    SharingAvailability.Denied ->
+                                        "当前账号无权使用此 Bot 或授权已失效，未完成后台接收切换。"
+                                    else -> fail.problem ?: (error.message ?: "未完成后台接收切换，原有后台接收未受影响。")
+                                }
                             action == SharingOperation.Pair ->
                                 when (val fail = sharingAvailabilityFailure(error)) {
                                     SharingAvailability.Offline -> "网络未连接或服务器未响应，配对状态未知。请检查网络后手动重新配对。"
@@ -887,6 +1087,9 @@ internal fun MobileSharingControls(
                     if (action == SharingOperation.ResetCorrupted) {
                         pairRevision++
                         grantRevision++
+                    }
+                    if (action == SharingOperation.SwitchBackground) {
+                        bgRevision++
                     }
                     if (job === launchedJob) {
                         activeScope = null
@@ -927,6 +1130,12 @@ internal fun MobileSharingControls(
         }
     }
 
+    val canSwitchBackground =
+        pairedSubject != null &&
+            !registration.paused &&
+            otherBgSubject != null &&
+            hasPersistentBgGrant &&
+            availability == SharingAvailability.Ready
     val stateSummary =
         when {
             registration.temporaryCleanupPending -> "临时登记待确认撤销 · 原有共享文件夹未受影响"
@@ -937,30 +1146,23 @@ internal fun MobileSharingControls(
             registration.withdrawn -> "已永久撤销 · 需手动重新配对（权限从空开始）"
             registration.incompletePairing -> "配对未完成 · 服务器状态未确认"
             job != null -> "本页正在处理：${operation.stopLabel.removePrefix("取消").removePrefix("暂停").removePrefix("停止")}"
-            pairedSubject != null && registration.paused -> "已配对 · 已暂停接收（授权设置已保留）"
-            bgServiceRunning -> "已配对 · 后台运行中"
-            pairedSubject != null && availability == SharingAvailability.Offline -> "已配对 · 暂时离线（已保留授权，联网后手动重连）"
-            pairedSubject != null && availability == SharingAvailability.LoginRequired -> "已配对 · 登录已失效（重新登录后恢复）"
-            pairedSubject != null -> "已配对 · 待命"
-            availability == SharingAvailability.Offline -> "未配对 · 暂时离线"
-            else -> "未配对"
+            else ->
+                formatMobileStateSummary(
+                    paired = pairedSubject != null,
+                    paused = registration.paused,
+                    hasPersistentBgGrant = hasPersistentBgGrant,
+                    bgServiceRunning = bgServiceRunning,
+                    otherBgProfile = otherBgSubject?.botProfile,
+                    availability = availability,
+                )
         }
     val capabilitiesSummary =
-        if (pairedSubject == null) {
-            if (grantedFolders.isEmpty()) "当前未开启任何手机能力" else "仅保留 ${grantedFolders.size} 个共享文件夹，未配对手机能力"
-        } else {
-            val parts =
-                buildList {
-                    if (activeCapabilities.isNotEmpty()) {
-                        val bgTag = if (hasPersistentBgGrant) "（含后台）" else ""
-                        add("已允许：${activeCapabilities.joinToString("、") { it.label }}$bgTag")
-                    } else {
-                        add("当前能力权限为空，可按需开启")
-                    }
-                    if (grantedFolders.isNotEmpty()) add("共享文件夹 ${grantedFolders.size} 个")
-                }
-            parts.joinToString(" · ")
-        }
+        formatMobileCapabilitiesSummary(
+            paired = pairedSubject != null,
+            activeCapabilityLabels = activeCapabilities.map { it.label },
+            grantedFolderCount = grantedFolders.size,
+            awareness = bgAwareness,
+        )
     val cardTone =
         when {
             registration.withdrawalPending ||
@@ -1114,8 +1316,16 @@ internal fun MobileSharingControls(
                                     screenUnlocked = phoneLock.unlocked(),
                                     writableCalendarIds = readAndroidWritableCalendarIds(context),
                                 )
-                            val currentOtherBg = activeBgSubject
-                            val otherBgRunning = currentOtherBg != null && !currentOtherBg.matches(pairedSubject)
+                            val currentOtherBg =
+                                MobileConnectorBackgroundRegistry.activeRuntimeSubject.value
+                                    ?.takeIf { !it.matches(pairedSubject) }
+                                    ?: MobileConnectorBackgroundRegistry
+                                        .currentBinding()
+                                        ?.takeIf { it.current && !it.subject.matches(pairedSubject) }
+                                        ?.subject
+                            val otherBgRunning = currentOtherBg != null
+                            val switchButtonVisible =
+                                otherBgRunning && hasPersistentBgGrant && availability == SharingAvailability.Ready
                             val bgStarted =
                                 if (bgEligibility.canRunNow && !otherBgRunning) {
                                     runCatching {
@@ -1124,10 +1334,16 @@ internal fun MobileSharingControls(
                                 } else {
                                     false
                                 }
+                            bgRevision++
                             when {
                                 bgStarted -> status = "已恢复后台接收。"
-                                otherBgRunning ->
-                                    status = "已取消暂停；当前「${currentOtherBg?.botProfile}」正在后台运行，可点击下方按钮切换到本 Bot。"
+                                currentOtherBg != null ->
+                                    status =
+                                        formatResumeWhileOtherRunningStatus(
+                                            currentOtherBg.botProfile,
+                                            switchButtonVisible,
+                                        )
+                                bgEligibility.canRunNow -> status = formatBackgroundStartRefusedStatus()
                                 hasActiveV2Grants && availability == SharingAvailability.Ready ->
                                     start(SharingOperation.ListenGrants)
                                 else -> status = "已恢复授权状态，可按需开启权限并开始接收。"
@@ -1137,11 +1353,19 @@ internal fun MobileSharingControls(
                         OutlinedButton(onClick = {
                             registration.setPaused(true)
                             context.stopMobileProfile(account, profile, clearPersisted = false)
+                            bgRevision++
                             status = "已暂停后台接收，授权设置已保留，可随时恢复。"
                         }) { Text("暂停后台接收") }
-                    } else if (hasActiveV2Grants && availability == SharingAvailability.Ready) {
-                        OutlinedButton(onClick = { start(SharingOperation.ListenGrants) }) {
-                            Text("按当前授权开始接收")
+                    } else {
+                        if (canSwitchBackground) {
+                            OutlinedButton(onClick = { confirmSwitchBgTarget = otherBgSubject }) {
+                                Text("切换到当前 Bot 接收")
+                            }
+                        }
+                        if (hasActiveV2Grants && availability == SharingAvailability.Ready) {
+                            OutlinedButton(onClick = { start(SharingOperation.ListenGrants) }) {
+                                Text("按当前授权开始接收")
+                            }
                         }
                     }
                 }
@@ -1390,7 +1614,10 @@ internal fun MobileSharingControls(
                     Text(
                         when {
                             choiceHasPersistentBgGrant ->
-                                "已启用持续后台授权登记。离开当前私聊后仍按已配置范围在后台接收申请，可随时暂停接收或永久撤销。"
+                                formatPersistentBackgroundNotice(
+                                    awareness = bgAwareness,
+                                    canSwitchBackground = canSwitchBackground,
+                                )
                             choiceHasPersistentGrant ->
                                 "已启用持续前台授权登记。当前仅在应用前台接收申请，离开或锁屏后会暂停接收，随时可恢复或永久撤销。"
                             else ->
@@ -1512,6 +1739,29 @@ internal fun MobileSharingControls(
             },
             onConfirm = { prompt.choice.complete(ResultDeliveryChoice.RESUBMIT) },
             onDismiss = { prompt.choice.complete(ResultDeliveryChoice.CANCEL) },
+        )
+    }
+    confirmSwitchBgTarget?.let { target ->
+        SettingsConfirmDialog(
+            title = "切换到 $profile 后台接收？",
+            confirmLabel = "确认切换",
+            cancelLabel = "取消",
+            properties = secureProps,
+            body = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        "${account.api.origin.host} · $profile\n\n" +
+                            "• 将停止「${target.botProfile}」的当前后台接收与进行中任务\n" +
+                            "• 不会删除「${target.botProfile}」已保存的授权规则，也不会合并两个 Bot 的权限\n" +
+                            "• 切换后将按「$profile」自己已保存的后台授权规则尝试启动后台接收",
+                    )
+                }
+            },
+            onConfirm = {
+                confirmSwitchBgTarget = null
+                start(SharingOperation.SwitchBackground, switchTarget = target)
+            },
+            onDismiss = { confirmSwitchBgTarget = null },
         )
     }
     if (confirmResetCorrupted) {

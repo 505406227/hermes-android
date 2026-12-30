@@ -366,7 +366,7 @@ class StartupBadPrefRecoveryDeviceTest {
             assertEquals("draft-ok", raw.getString("mo_composer_draft:new", null))
         }
 
-        // Wrong-typed last_run_id fails safe to localArchive=true while preserving session_id.
+        // Wrong-typed last_run_id fails safe to localArchive=true without deleting the key on read.
         withIsolatedPrefFile { _, _, raw ->
             assertTrue(
                 raw
@@ -380,7 +380,12 @@ class StartupBadPrefRecoveryDeviceTest {
             assertNotNull(entry)
             assertEquals("legacy-safe", entry?.sid)
             assertTrue(entry?.localArchive == true)
-            assertFalse(raw.contains("last_run_id"))
+            assertTrue(raw.contains("last_run_id"))
+            val secondEntry = LegacySessionData.readSingleSlot(raw, now = 701L)
+            assertNotNull(secondEntry)
+            assertEquals("legacy-safe", secondEntry?.sid)
+            assertTrue(secondEntry?.localArchive == true)
+            assertTrue(raw.contains("last_run_id"))
             assertEquals("legacy-safe", raw.getString("session_id", null))
             assertEquals("draft-safe", raw.getString("mo_composer_draft:new", null))
         }
@@ -806,4 +811,178 @@ class StartupBadPrefRecoveryDeviceTest {
                 }
             }
         }
+
+    @Test
+    fun wrongTypedLastRunIdStaysLocalArchiveAcrossTwoReadsAndRestart() {
+        val lock = FakePhoneLock(true)
+
+        // Subcase A: ChatPreferences wrapper + Boolean last_run_id + ComposerDraftStore/PhoneStartupCache/
+        // ColdStartRestoreCoordinator/WorkspacePersistenceCoordinator + simulated restart before & after persist.
+        withIsolatedAccount { context, home, storage ->
+            runBlocking {
+                val raw = context.getSharedPreferences(storage.chatFile, Context.MODE_PRIVATE)
+                val prefs = storage.chatPreferences(context)
+                val dir = NativeProfileDirectory("default", listOf("default"), activeProfile = "default")
+                BotProfileCache(context, storage.key).saveDirectory(dir, complete = true)
+                val archiveSlot = localSessionSlot(null, "legacy-1372", true)
+                val writableSlot = localSessionSlot(null, "legacy-1372", false)
+                assertTrue(
+                    raw
+                        .edit()
+                        .putString("session_id", "legacy-1372")
+                        .putBoolean("last_run_id", true)
+                        .putString("mo_composer_draft:$archiveSlot", "keep-archive-draft")
+                        .putString("mo_composer_draft:new", "keep-new-draft")
+                        .commit(),
+                )
+
+                // Two consecutive reads without re-seeding must both keep last_run_id and report localArchive=true.
+                val read1 = readSavedSessionIndex(prefs, now = 100L)
+                assertEquals(SavedSessionSource.LEGACY, read1.source)
+                assertEquals("legacy-1372", read1.entries.single().sid)
+                assertTrue("Read 1 must keep localArchive=true", read1.entries.single().localArchive)
+                assertTrue("Read 1 must not delete wrong-typed last_run_id", raw.contains("last_run_id"))
+
+                val read2 = readSavedSessionIndex(prefs, now = 101L)
+                assertEquals(SavedSessionSource.LEGACY, read2.source)
+                assertEquals("legacy-1372", read2.entries.single().sid)
+                assertTrue("Read 2 must stay localArchive=true", read2.entries.single().localArchive)
+                assertTrue("Read 2 must not delete wrong-typed last_run_id", raw.contains("last_run_id"))
+
+                // Open via ComposerDraftStore + PhoneStartupCache + ColdStartRestoreCoordinator.
+                val drafts = ComposerDraftStore(context, storage)
+                assertTrue("ComposerDraftStore must not delete wrong-typed last_run_id", raw.contains("last_run_id"))
+                assertEquals("keep-archive-draft", raw.getString("mo_composer_draft:$archiveSlot", null))
+                assertEquals("keep-new-draft", raw.getString("mo_composer_draft:new", null))
+                assertNull(raw.getString("mo_composer_draft:$writableSlot", null))
+
+                val startup = PhoneStartupCache(context, home, lock)
+                assertTrue(startup.resolution is PhoneStartupResolution.Unavailable || startup.resolution is PhoneStartupResolution.Ready)
+                assertTrue("PhoneStartupCache must not delete wrong-typed last_run_id", raw.contains("last_run_id"))
+                assertTrue(readSavedSessionIndex(prefs, now = 102L).entries.single().localArchive)
+
+                val scope1 = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+                val state1 = ChatState(drafts).apply { logged = true }
+                try {
+                    val coordinator1 = newCoordinator(prefs, storage, context, state1, scope1, canDisplayProfile = { true })
+                    coordinator1.restoreOnce()?.join()
+                    assertFalse(state1.restoring)
+                    val session1 = state1.sessions.values.single { it.sessionId == "legacy-1372" }
+                    assertTrue("First cold-start restore must keep placeholderSid=true", session1.placeholderSid)
+                    assertEquals(SessionWritePolicy.ReadOnly(ReadOnlyReason.LocalArchiveOnly), session1.writePolicy)
+                    assertEquals(archiveSlot, session1.composerSlot)
+                    assertTrue("ColdStartRestoreCoordinator must not delete last_run_id", raw.contains("last_run_id"))
+                    assertEquals("keep-archive-draft", raw.getString("mo_composer_draft:$archiveSlot", null))
+                    assertEquals("keep-new-draft", raw.getString("mo_composer_draft:new", null))
+                } finally {
+                    state1.dispose()
+                    scope1.cancel()
+                }
+
+                // Simulate restart BEFORE persist: must still read localArchive=true with draft in original slot.
+                val drafts2 = ComposerDraftStore(context, storage)
+                val startup2 = PhoneStartupCache(context, home, lock)
+                assertTrue(startup2.resolution is PhoneStartupResolution.Unavailable || startup2.resolution is PhoneStartupResolution.Ready)
+                assertTrue("Restart before persist must preserve last_run_id", raw.contains("last_run_id"))
+                assertTrue(readSavedSessionIndex(prefs, now = 103L).entries.single().localArchive)
+
+                val scope2 = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+                val state2 = ChatState(drafts2).apply { logged = true }
+                try {
+                    val coordinator2 = newCoordinator(prefs, storage, context, state2, scope2, canDisplayProfile = { true })
+                    coordinator2.restoreOnce()?.join()
+                    val session2 = state2.sessions.values.single { it.sessionId == "legacy-1372" }
+                    assertTrue("Restart restore must remain localArchive", session2.placeholderSid)
+                    assertEquals(SessionWritePolicy.ReadOnly(ReadOnlyReason.LocalArchiveOnly), session2.writePolicy)
+                    assertEquals(archiveSlot, session2.composerSlot)
+                    assertEquals("keep-archive-draft", raw.getString("mo_composer_draft:$archiveSlot", null))
+
+                    val persistence =
+                        WorkspacePersistenceCoordinator(
+                            prefs = prefs,
+                            accountKey = storage.key,
+                            isLogged = { state2.logged },
+                            isRestored = { state2.restored },
+                            currentSession = { state2.current },
+                            composerSession = { state2.composer },
+                            sessionOrder = { state2.order },
+                            sessions = { state2.sessions },
+                            saveReadingPosition = {},
+                            commitReturnedDraftsIfWaiting = { null },
+                        )
+                    assertTrue(persistence.persist(sync = true))
+                    val afterPersist = readSavedSessionIndex(prefs, now = 104L)
+                    assertEquals(SavedSessionSource.V2, afterPersist.source)
+                    assertTrue("Persisted V2 row must retain localArchive=true", afterPersist.entries.single().localArchive)
+                    assertFalse(raw.contains("last_run_id"))
+                    assertEquals("keep-archive-draft", raw.getString("mo_composer_draft:$archiveSlot", null))
+                    assertEquals("keep-new-draft", raw.getString("mo_composer_draft:new", null))
+                } finally {
+                    state2.dispose()
+                    scope2.cancel()
+                }
+
+                // Simulate restart AFTER persist: V2 row must stay read-only localArchive with draft intact.
+                val drafts3 = ComposerDraftStore(context, storage)
+                val scope3 = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+                val state3 = ChatState(drafts3).apply { logged = true }
+                try {
+                    val coordinator3 = newCoordinator(prefs, storage, context, state3, scope3, canDisplayProfile = { true })
+                    coordinator3.restoreOnce()?.join()
+                    val session3 = state3.sessions.values.single { it.sessionId == "legacy-1372" }
+                    assertTrue("Post-persist restart must remain localArchive", session3.placeholderSid)
+                    assertEquals(SessionWritePolicy.ReadOnly(ReadOnlyReason.LocalArchiveOnly), session3.writePolicy)
+                    assertEquals(archiveSlot, session3.composerSlot)
+                    assertEquals("keep-archive-draft", raw.getString("mo_composer_draft:$archiveSlot", null))
+                } finally {
+                    state3.dispose()
+                    scope3.cancel()
+                }
+            }
+        }
+
+        // Subcase B: raw SharedPreferences + Int last_run_id + unsplit draft never flips to writable.
+        withIsolatedAccount { context, _, storage ->
+            runBlocking {
+                val raw = context.getSharedPreferences(storage.chatFile, Context.MODE_PRIVATE)
+                val writableSlot = localSessionSlot(null, "legacy-raw", false)
+                val archiveSlot = localSessionSlot(null, "legacy-raw", true)
+                assertTrue(
+                    raw
+                        .edit()
+                        .putString("session_id", "legacy-raw")
+                        .putInt("last_run_id", 42)
+                        .putString("mo_composer_draft:$writableSlot", "unsplit-raw-draft")
+                        .commit(),
+                )
+
+                val read1 = readSavedSessionIndex(raw, now = 200L)
+                val read2 = readSavedSessionIndex(raw, now = 201L)
+                assertTrue(read1.entries.single().localArchive)
+                assertTrue(read2.entries.single().localArchive)
+                assertTrue("Raw SharedPreferences must not delete wrong-typed last_run_id", raw.contains("last_run_id"))
+
+                val drafts = ComposerDraftStore(raw)
+                assertTrue("ComposerDraftStore(raw) must keep wrong-typed last_run_id", raw.contains("last_run_id"))
+                assertEquals("unsplit-raw-draft", raw.getString("mo_composer_draft:$archiveSlot", null))
+                assertNull(raw.getString("mo_composer_draft:$writableSlot", null))
+
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+                val state = ChatState(drafts).apply { logged = true }
+                try {
+                    val coordinator = newCoordinator(raw, storage, context, state, scope, canDisplayProfile = { true })
+                    coordinator.restoreOnce()?.join()
+                    val session = state.sessions.values.single { it.sessionId == "legacy-raw" }
+                    assertTrue(session.placeholderSid)
+                    assertEquals(SessionWritePolicy.ReadOnly(ReadOnlyReason.LocalArchiveOnly), session.writePolicy)
+                    assertEquals(archiveSlot, session.composerSlot)
+                    assertEquals("unsplit-raw-draft", drafts.read(archiveSlot))
+                    assertTrue(raw.contains("last_run_id"))
+                } finally {
+                    state.dispose()
+                    scope.cancel()
+                }
+            }
+        }
+    }
 }
