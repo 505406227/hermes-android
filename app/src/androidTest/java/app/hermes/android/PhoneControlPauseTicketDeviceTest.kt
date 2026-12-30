@@ -252,33 +252,48 @@ class PhoneControlPauseTicketDeviceTest {
         return layouts.single()
     }
 
-    private fun assertNoRealTextClipping(
+    private data class TextLayoutMetrics(
+        val maxLineWidth: Float,
+        val ellipsized: Boolean,
+        val heightDelta: Float,
+        val summary: String,
+    )
+
+    private fun logTextLayoutMetrics(
         label: String,
         layout: TextLayoutResult,
-        checkMaxLinesTwo: Boolean = false,
-    ) {
+    ): TextLayoutMetrics {
         val ellipsized = layout.lineCount > 0 && layout.isLineEllipsized(layout.lineCount - 1)
         val maxLineWidth =
             if (layout.lineCount == 0) 0f else (0 until layout.lineCount).maxOf { layout.getLineRight(it) - layout.getLineLeft(it) }
         val heightDelta = layout.multiParagraph.height - layout.size.height
-        val metrics =
+        val summary =
             "$label lineCount=${layout.lineCount} size=${layout.size.width}x${layout.size.height} " +
                 "mp=${layout.multiParagraph.width}x${layout.multiParagraph.height} " +
                 "maxLineW=$maxLineWidth " +
                 "overflowW=${layout.didOverflowWidth} overflowH=${layout.didOverflowHeight} " +
                 "ellipsized=$ellipsized " +
                 "didExceedMaxLines=${layout.multiParagraph.didExceedMaxLines} heightDelta=$heightDelta"
-        Log.i("PauseTicketDeviceTest", metrics)
+        Log.i("PauseTicketDeviceTest", summary)
+        return TextLayoutMetrics(maxLineWidth, ellipsized, heightDelta, summary)
+    }
+
+    private fun assertNoRealTextClipping(
+        label: String,
+        layout: TextLayoutResult,
+        checkMaxLinesTwo: Boolean = false,
+    ) {
+        val m = logTextLayoutMetrics(label, layout)
         assertTrue(
-            "$label clipped horizontally ($metrics)",
-            maxLineWidth <= layout.size.width + 1.5f,
+            "$label clipped horizontally (${m.summary})",
+            m.maxLineWidth <= layout.size.width + 1.5f,
         )
-        assertFalse("Exceeded maxLines: $metrics", layout.multiParagraph.didExceedMaxLines)
-        assertFalse("Ellipsized: $metrics", ellipsized)
+        assertFalse("Exceeded maxLines: ${m.summary}", layout.multiParagraph.didExceedMaxLines)
+        assertFalse("Ellipsized: ${m.summary}", m.ellipsized)
         if (checkMaxLinesTwo) {
-            assertTrue("Exceeded 2 lines: $metrics", layout.lineCount <= 2)
+            assertTrue("Exceeded 2 lines: ${m.summary}", layout.lineCount <= 2)
         }
-        assertTrue("Vertical clipping (>1.5px): $metrics", heightDelta <= 1.5f)
+        assertTrue("Vertical clipping (>1.5px): ${m.summary}", m.heightDelta <= 1.5f)
     }
 
     private fun assertNonOverlapping(
@@ -311,7 +326,13 @@ class PhoneControlPauseTicketDeviceTest {
                     if (originalAccountCaptured) {
                         accountStateField().value = originalAccount
                     }
-                    bindings.forEach { runCatching { it.close() } }
+                    for (binding in bindings) {
+                        try {
+                            binding.close()
+                        } catch (_: Throwable) {
+                            // Best-effort cleanup during test teardown.
+                        }
+                    }
                     bindings.clear()
                 }
             }
@@ -656,9 +677,9 @@ class PhoneControlPauseTicketDeviceTest {
         val showGuideRow = mutableStateOf(false)
         val chatSession = SessionState("origin-disambiguation-test").apply { botProfile = "default" }
 
-        startGuideSession(service, accountA, profile = "default", displayName = "Main")
+        val sessionA = startGuideSession(service, accountA, profile = "default", displayName = "Main")
         inst.runOnMainSync {
-            assertTrue(service.touchYield.pause(GuidePauseReason.Manual))
+            assertTrue(service.touchYield.pause(GuidePauseReason.UserTouch))
         }
 
         ui.setContent {
@@ -692,44 +713,66 @@ class PhoneControlPauseTicketDeviceTest {
         }
 
         // ComposerPhoneControlPausedBar: remote A, remote B, and local phone same-name Bot.
-        for (scale in listOf(1.0f, 1.3f, 1.5f)) {
-            for (lang in listOf(HermesLocale.ZH_CN, HermesLocale.EN)) {
-                ui.runOnIdle {
-                    fontScale.value = scale
-                    locale.value = lang
-                    showGuideRow.value = false
-                    viewerIdentity.value = accountB.storage.identity
+        for (reason in listOf(GuidePauseReason.UserTouch, GuidePauseReason.Manual)) {
+            inst.runOnMainSync {
+                if (service.guidePaused && service.guidePauseReason != reason) {
+                    assertTrue(service.resumeGuide(sessionA, service.guidePauseEpoch))
                 }
-                val expectedHeading =
-                    AppStrings.resolve(lang, AppStringKey.PHONE_CONTROL_PAUSED_BANNER, "Main · alpha.invalid")
-                val expectedReason = GuidePauseReason.Manual.localizedLabel(lang)
-                val headingNode = ui.onNodeWithText(expectedHeading, useUnmergedTree = true).assertIsDisplayed()
-                val reasonNode = ui.onNodeWithText(expectedReason, useUnmergedTree = true).assertIsDisplayed()
-                ui.onAllNodesWithText("https://", substring = true, useUnmergedTree = true).assertCountEquals(0)
-
-                val headingLayout = fetchTextLayout(headingNode)
-                val reasonLayout = fetchTextLayout(reasonNode)
-                assertTrue(
-                    "Heading exceeded 2 lines ($lang@${scale}x): ${headingLayout.lineCount}",
-                    headingLayout.lineCount <= 2,
-                )
-                assertNoRealTextClipping("PausedBar reason ($lang@${scale}x)", reasonLayout, checkMaxLinesTwo = true)
-                if (scale == 1.0f || (lang == HermesLocale.ZH_CN && scale == 1.3f)) {
-                    assertNoRealTextClipping("PausedBar heading ($lang@${scale}x)", headingLayout, checkMaxLinesTwo = true)
+                if (!service.guidePaused) {
+                    assertTrue(service.touchYield.pause(reason))
                 }
+                assertTrue(service.guidePaused)
+                assertEquals(reason, service.guidePauseReason)
+            }
+            for (scale in listOf(1.0f, 1.3f, 1.5f)) {
+                for (lang in listOf(HermesLocale.ZH_CN, HermesLocale.EN)) {
+                    ui.runOnIdle {
+                        fontScale.value = scale
+                        locale.value = lang
+                        showGuideRow.value = false
+                        viewerIdentity.value = accountB.storage.identity
+                    }
+                    val expectedHeading =
+                        AppStrings.resolve(lang, AppStringKey.PHONE_CONTROL_PAUSED_BANNER, "Main · alpha.invalid")
+                    val expectedReason = reason.localizedLabel(lang)
+                    val headingNode = ui.onNodeWithText(expectedHeading, useUnmergedTree = true).assertIsDisplayed()
+                    val reasonNode = ui.onNodeWithText(expectedReason, useUnmergedTree = true).assertIsDisplayed()
+                    ui.onAllNodesWithText("https://", substring = true, useUnmergedTree = true).assertCountEquals(0)
 
-                val resumeNode = ui.onNodeWithTag("composer-phone-control-resume").assertIsDisplayed().assertHeightIsAtLeast(40.dp)
-                val stopNode = ui.onNodeWithTag("composer-phone-control-stop").assertIsDisplayed().assertHeightIsAtLeast(40.dp)
-                val resumeBounds = resumeNode.fetchSemanticsNode().boundsInRoot
-                val stopBounds = stopNode.fetchSemanticsNode().boundsInRoot
-                val headingBounds = headingNode.fetchSemanticsNode().boundsInRoot
-                val reasonBounds = reasonNode.fetchSemanticsNode().boundsInRoot
-                assertNonOverlapping(resumeBounds, stopBounds, "Paused bar Resume/Stop ($lang@${scale}x)")
-                assertNonOverlapping(headingBounds, resumeBounds, "Paused bar heading/Resume ($lang@${scale}x)")
-                assertNonOverlapping(headingBounds, stopBounds, "Paused bar heading/Stop ($lang@${scale}x)")
-                assertNonOverlapping(reasonBounds, resumeBounds, "Paused bar reason/Resume ($lang@${scale}x)")
-                assertNonOverlapping(reasonBounds, stopBounds, "Paused bar reason/Stop ($lang@${scale}x)")
-                assertNonOverlapping(headingBounds, reasonBounds, "Paused bar heading/reason ($lang@${scale}x)")
+                    val headingLayout = fetchTextLayout(headingNode)
+                    val reasonLayout = fetchTextLayout(reasonNode)
+                    assertTrue(
+                        "Heading exceeded 2 lines ($reason $lang@${scale}x): ${headingLayout.lineCount}",
+                        headingLayout.lineCount <= 2,
+                    )
+                    assertNoRealTextClipping(
+                        "PausedBar reason ($reason $lang@${scale}x)",
+                        reasonLayout,
+                        checkMaxLinesTwo = true,
+                    )
+                    if (scale == 1.0f || (lang == HermesLocale.ZH_CN && scale == 1.3f)) {
+                        assertNoRealTextClipping(
+                            "PausedBar heading ($reason $lang@${scale}x)",
+                            headingLayout,
+                            checkMaxLinesTwo = true,
+                        )
+                    } else {
+                        logTextLayoutMetrics("PausedBar heading ($reason $lang@${scale}x)", headingLayout)
+                    }
+
+                    val resumeNode = ui.onNodeWithTag("composer-phone-control-resume").assertIsDisplayed().assertHeightIsAtLeast(40.dp)
+                    val stopNode = ui.onNodeWithTag("composer-phone-control-stop").assertIsDisplayed().assertHeightIsAtLeast(40.dp)
+                    val resumeBounds = resumeNode.fetchSemanticsNode().boundsInRoot
+                    val stopBounds = stopNode.fetchSemanticsNode().boundsInRoot
+                    val headingBounds = headingNode.fetchSemanticsNode().boundsInRoot
+                    val reasonBounds = reasonNode.fetchSemanticsNode().boundsInRoot
+                    assertNonOverlapping(resumeBounds, stopBounds, "Paused bar Resume/Stop ($reason $lang@${scale}x)")
+                    assertNonOverlapping(headingBounds, resumeBounds, "Paused bar heading/Resume ($reason $lang@${scale}x)")
+                    assertNonOverlapping(headingBounds, stopBounds, "Paused bar heading/Stop ($reason $lang@${scale}x)")
+                    assertNonOverlapping(reasonBounds, resumeBounds, "Paused bar reason/Resume ($reason $lang@${scale}x)")
+                    assertNonOverlapping(reasonBounds, stopBounds, "Paused bar reason/Stop ($reason $lang@${scale}x)")
+                    assertNonOverlapping(headingBounds, reasonBounds, "Paused bar heading/reason ($reason $lang@${scale}x)")
+                }
             }
         }
 
@@ -762,35 +805,52 @@ class PhoneControlPauseTicketDeviceTest {
         }
 
         // GuideRunningRow: verify non-overflowing heading/reason and non-overlapping >= 40.dp actions up to 1.5f.
-        startGuideSession(service, accountA, profile = "default", displayName = "Main")
-        inst.runOnMainSync { assertTrue(service.touchYield.pause(GuidePauseReason.Manual)) }
-        for (scale in listOf(1.0f, 1.3f, 1.5f)) {
-            ui.runOnIdle {
-                fontScale.value = scale
-                locale.value = HermesLocale.ZH_CN
-                showGuideRow.value = true
-                viewerIdentity.value = accountB.storage.identity
+        val guideRowSessionA = startGuideSession(service, accountA, profile = "default", displayName = "Main")
+        for (reason in listOf(GuidePauseReason.UserTouch, GuidePauseReason.Manual)) {
+            inst.runOnMainSync {
+                if (service.guidePaused) {
+                    assertTrue(service.resumeGuide(guideRowSessionA, service.guidePauseEpoch))
+                }
+                assertTrue(service.touchYield.pause(reason))
+                assertTrue(service.guidePaused)
+                assertEquals(reason, service.guidePauseReason)
             }
-            val headingNode = ui.onNodeWithText("Main · alpha.invalid · 已暂停").assertIsDisplayed()
-            val reasonNode = ui.onNodeWithText(GuidePauseReason.Manual.label).assertIsDisplayed()
-            ui.onAllNodesWithText("https://", substring = true).assertCountEquals(0)
-            val headingLayout = fetchTextLayout(headingNode)
-            val reasonLayout = fetchTextLayout(reasonNode)
-            assertNoRealTextClipping("GuideRunningRow heading (${scale}x)", headingLayout, checkMaxLinesTwo = false)
-            assertNoRealTextClipping("GuideRunningRow reason (${scale}x)", reasonLayout, checkMaxLinesTwo = false)
+            for (scale in listOf(1.0f, 1.3f, 1.5f)) {
+                ui.runOnIdle {
+                    fontScale.value = scale
+                    locale.value = HermesLocale.ZH_CN
+                    showGuideRow.value = true
+                    viewerIdentity.value = accountB.storage.identity
+                }
+                val headingNode = ui.onNodeWithText("Main · alpha.invalid · 已暂停").assertIsDisplayed()
+                val reasonNode = ui.onNodeWithText(reason.label).assertIsDisplayed()
+                ui.onAllNodesWithText("https://", substring = true).assertCountEquals(0)
+                val headingLayout = fetchTextLayout(headingNode)
+                val reasonLayout = fetchTextLayout(reasonNode)
+                assertNoRealTextClipping(
+                    "GuideRunningRow heading ($reason ${scale}x)",
+                    headingLayout,
+                    checkMaxLinesTwo = false,
+                )
+                assertNoRealTextClipping(
+                    "GuideRunningRow reason ($reason ${scale}x)",
+                    reasonLayout,
+                    checkMaxLinesTwo = false,
+                )
 
-            val resumeNode = ui.onNodeWithText("继续操作").assertIsDisplayed().assertHeightIsAtLeast(40.dp)
-            val stopNode = ui.onNodeWithText("停止操作").assertIsDisplayed().assertHeightIsAtLeast(40.dp)
-            val resumeBounds = resumeNode.fetchSemanticsNode().boundsInRoot
-            val stopBounds = stopNode.fetchSemanticsNode().boundsInRoot
-            val headingBounds = headingNode.fetchSemanticsNode().boundsInRoot
-            val reasonBounds = reasonNode.fetchSemanticsNode().boundsInRoot
-            assertNonOverlapping(resumeBounds, stopBounds, "GuideRunningRow Resume/Stop (${scale}x)")
-            assertNonOverlapping(headingBounds, resumeBounds, "GuideRunningRow heading/Resume (${scale}x)")
-            assertNonOverlapping(headingBounds, stopBounds, "GuideRunningRow heading/Stop (${scale}x)")
-            assertNonOverlapping(reasonBounds, resumeBounds, "GuideRunningRow reason/Resume (${scale}x)")
-            assertNonOverlapping(reasonBounds, stopBounds, "GuideRunningRow reason/Stop (${scale}x)")
-            assertNonOverlapping(headingBounds, reasonBounds, "GuideRunningRow heading/reason (${scale}x)")
+                val resumeNode = ui.onNodeWithText("继续操作").assertIsDisplayed().assertHeightIsAtLeast(40.dp)
+                val stopNode = ui.onNodeWithText("停止操作").assertIsDisplayed().assertHeightIsAtLeast(40.dp)
+                val resumeBounds = resumeNode.fetchSemanticsNode().boundsInRoot
+                val stopBounds = stopNode.fetchSemanticsNode().boundsInRoot
+                val headingBounds = headingNode.fetchSemanticsNode().boundsInRoot
+                val reasonBounds = reasonNode.fetchSemanticsNode().boundsInRoot
+                assertNonOverlapping(resumeBounds, stopBounds, "GuideRunningRow Resume/Stop ($reason ${scale}x)")
+                assertNonOverlapping(headingBounds, resumeBounds, "GuideRunningRow heading/Resume ($reason ${scale}x)")
+                assertNonOverlapping(headingBounds, stopBounds, "GuideRunningRow heading/Stop ($reason ${scale}x)")
+                assertNonOverlapping(reasonBounds, resumeBounds, "GuideRunningRow reason/Resume ($reason ${scale}x)")
+                assertNonOverlapping(reasonBounds, stopBounds, "GuideRunningRow reason/Stop ($reason ${scale}x)")
+                assertNonOverlapping(headingBounds, reasonBounds, "GuideRunningRow heading/reason ($reason ${scale}x)")
+            }
         }
 
         // GuideRunningRow local phone cross-account label uses TOP_THIS_PHONE without leaking internal origin.
