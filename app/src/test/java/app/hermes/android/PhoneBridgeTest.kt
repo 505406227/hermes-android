@@ -27,6 +27,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
 import java.time.ZoneId
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -38,6 +39,9 @@ class PhoneBridgeTest {
         val profiles: Boolean = true,
         dispatcher: CoroutineDispatcher = Dispatchers.IO,
         onComputerTurnEnded: ((String?, PhoneCallScope?, Long) -> Unit)? = null,
+        computerEnabled: Boolean = false,
+        clockOverride: (() -> Long)? = null,
+        onDiagnostic: ((PhoneBridgeDiagnosticEvent) -> Unit)? = null,
     ) {
         var enabled = true
         var allow = true
@@ -85,36 +89,40 @@ class PhoneBridgeTest {
                     decision?.await() ?: allow
                 },
                 onPhone = { _, _, _ -> { completed -> if (completed) receipts.incrementAndGet() } },
-                clock = { now },
-                create = { _, _, valid ->
-                    canContinue = valid
-                    object : PhoneExecution {
-                        override suspend fun execute(
-                            command: String,
-                            cwd: String?,
-                            input: String?,
-                            seconds: Int,
-                        ): JSONObject {
-                            check(valid())
-                            actions.incrementAndGet()
-                            began.complete(Unit)
-                            if (command == "blocked") {
-                                withContext(NonCancellable) { wait?.await() }
-                            } else {
-                                wait?.await()
-                            }
-                            return deviceOutput("ok", 0, false)
-                        }
-
-                        override suspend fun dispose() {
-                            closed.complete(Unit)
-                        }
-                    }
-                },
+                clock = clockOverride ?: { now },
+                create = { _, _, valid -> makeExecution(valid) },
                 send = { outputs.trySend(it) },
+                computer = if (computerEnabled) ({ _, _, valid -> makeExecution(valid) }) else null,
                 dispatcher = dispatcher,
                 onComputerTurnEnded = onComputerTurnEnded,
+                onDiagnostic = onDiagnostic,
             )
+
+        private fun makeExecution(valid: () -> Boolean): PhoneExecution {
+            canContinue = valid
+            return object : PhoneExecution {
+                override suspend fun execute(
+                    command: String,
+                    cwd: String?,
+                    input: String?,
+                    seconds: Int,
+                ): JSONObject {
+                    check(valid())
+                    actions.incrementAndGet()
+                    began.complete(Unit)
+                    if (command == "blocked") {
+                        withContext(NonCancellable) { wait?.await() }
+                    } else {
+                        wait?.await()
+                    }
+                    return deviceOutput("ok", 0, false)
+                }
+
+                override suspend fun dispose() {
+                    closed.complete(Unit)
+                }
+            }
+        }
 
         private var serial = 0
 
@@ -2135,5 +2143,205 @@ class PhoneBridgeTest {
             suppressedClient.link.close(notifyTurnEnded = false)
             assertTrue(suppressedEvents.isEmpty())
             assertTrue(suppressedClient.link.bridgeId > client.link.bridgeId)
+        }
+
+    @Test
+    fun computerUseGrantHas420sTtlSurvives210sAndExpiresWithDiagnostics() =
+        runBlocking {
+            val execDiagnostics = CopyOnWriteArrayList<PhoneBridgeDiagnosticEvent>()
+            val client = Client(this, computerEnabled = true, onDiagnostic = { execDiagnostics.add(it) })
+            try {
+                with(client) {
+                    request("authorize", auth("cu-1").put("tool", "computer_use").put("detail", "tap"))
+                    val granted = result()
+                    assertEquals("once", granted.getString("scope"))
+                    assertEquals(420, granted.getInt("expires_in_s"))
+                    val token = granted.getString("grant")
+
+                    now = 210_000L
+                    request("exec", command(token, "cu-exec-1"))
+                    assertEquals("ok", result().getString("output"))
+                    assertEquals(1, actions.get())
+
+                    now = 420_000L
+                    request("exec", command(token, "cu-exec-2"))
+                    assertEquals(4403, error())
+                    assertEquals(1, actions.get())
+                    assertTrue(PhoneBridgeDiagnosticEvent.GRANT_INVALID_AT_EXEC in execDiagnostics)
+                }
+            } finally {
+                client.link.close()
+            }
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun computerUseGrantTimerRevokesAt420sWithDiagnostics() =
+        runTest {
+            val timerDiagnostics = CopyOnWriteArrayList<PhoneBridgeDiagnosticEvent>()
+            val timedClient =
+                Client(
+                    this,
+                    dispatcher = StandardTestDispatcher(testScheduler),
+                    computerEnabled = true,
+                    clockOverride = { testScheduler.currentTime },
+                    onDiagnostic = { timerDiagnostics.add(it) },
+                )
+            try {
+                with(timedClient) {
+                    request("authorize", auth("cu-timer").put("tool", "computer_use").put("detail", "tap"))
+                    runCurrent()
+                    val granted = outputs.tryReceive().getOrThrow().getJSONObject("result")
+                    assertEquals(420, granted.getInt("expires_in_s"))
+                    val token = granted.getString("grant")
+
+                    testScheduler.advanceTimeBy(210_000L)
+                    runCurrent()
+                    assertTrue(checkNotNull(canContinue).invoke())
+                    assertFalse(PhoneBridgeDiagnosticEvent.GRANT_TTL_REVOKED in timerDiagnostics)
+
+                    testScheduler.advanceTimeBy(210_000L)
+                    runCurrent()
+                    assertTrue(PhoneBridgeDiagnosticEvent.GRANT_TTL_REVOKED in timerDiagnostics)
+                    assertFalse(checkNotNull(canContinue).invoke())
+
+                    request("exec", command(token, "cu-after-timer"))
+                    runCurrent()
+                    val errCode =
+                        outputs
+                            .tryReceive()
+                            .getOrThrow()
+                            .getJSONObject("error")
+                            .getInt("code")
+                    assertEquals(4403, errCode)
+                    assertTrue(PhoneBridgeDiagnosticEvent.GRANT_NOT_FOUND_OR_MISMATCH in timerDiagnostics)
+                }
+            } finally {
+                timedClient.link.close()
+                runCurrent()
+            }
+        }
+
+    @Test
+    fun computerUseGrantStillRevokesImmediatelyOnLockProfileRevokeCancelAndRelease() =
+        runBlocking {
+            for (reason in listOf("lock", "profile", "cancel", "release")) {
+                val diagnostics = CopyOnWriteArrayList<PhoneBridgeDiagnosticEvent>()
+                val client = Client(this, computerEnabled = true, onDiagnostic = { diagnostics.add(it) })
+                try {
+                    with(client) {
+                        request("authorize", auth("cu-$reason").put("tool", "computer_use").put("detail", "tap"))
+                        val token = result().getString("grant")
+                        when (reason) {
+                            "lock" -> checkNotNull(locked).invoke()
+                            "profile" -> roster.restrict(listOf("lily"))
+                            "cancel" -> {
+                                wait = CompletableDeferred()
+                                request("exec", command(token, "cu-step"))
+                                withTimeout(2000) { began.await() }
+                                request("cancel", JSONObject().put("exec_id", "cu-step"))
+                                val replies = listOf(response(), response())
+                                assertTrue(replies.any { it.optJSONObject("result")?.optBoolean("cancelled") == true })
+                                assertTrue(replies.any { it.optJSONObject("error")?.optInt("code") == 4403 })
+                            }
+                            "release" -> {
+                                request("release", JSONObject().put("grant", token))
+                                assertTrue(result().getBoolean("released"))
+                            }
+                        }
+                        withTimeout(2000) { closed.await() }
+                        assertFalse(checkNotNull(canContinue).invoke())
+                        request("exec", command(token, "cu-after"))
+                        assertEquals(4403, error())
+                        assertTrue(PhoneBridgeDiagnosticEvent.GRANT_NOT_FOUND_OR_MISMATCH in diagnostics)
+                        assertFalse(PhoneBridgeDiagnosticEvent.GRANT_TTL_REVOKED in diagnostics)
+                    }
+                } finally {
+                    client.link.close()
+                }
+            }
+        }
+
+    @Test
+    fun computerUseEnforcesStartedReplayGuardAndGrantLimitDiagnostics() =
+        runBlocking {
+            val diagnostics = CopyOnWriteArrayList<PhoneBridgeDiagnosticEvent>()
+            val client = Client(this, computerEnabled = true, onDiagnostic = { diagnostics.add(it) })
+            try {
+                with(client) {
+                    request("authorize", auth("cu-dup").put("tool", "computer_use").put("detail", "tap"))
+                    assertEquals(420, result().getInt("expires_in_s"))
+
+                    request("authorize", auth("cu-dup").put("tool", "computer_use").put("detail", "tap"))
+                    assertTrue(result().getBoolean("denied"))
+                    assertTrue(PhoneBridgeDiagnosticEvent.CALL_ID_REPLAY in diagnostics)
+
+                    for (index in 2..8) {
+                        request("authorize", auth("cu-$index").put("tool", "computer_use").put("detail", "tap"))
+                        assertTrue(result().has("grant"))
+                    }
+
+                    request("authorize", auth("cu-9").put("tool", "computer_use").put("detail", "tap"))
+                    assertTrue(result().getBoolean("denied"))
+                    assertTrue(PhoneBridgeDiagnosticEvent.GRANT_LIMIT_EXCEEDED in diagnostics)
+                }
+            } finally {
+                client.link.close()
+            }
+        }
+
+    @Test
+    fun fileAndTerminalGrantsRetain180sTtl() =
+        runBlocking {
+            val waitedDiagnostics = CopyOnWriteArrayList<PhoneBridgeDiagnosticEvent>()
+            val waitedClient = Client(this, onDiagnostic = { waitedDiagnostics.add(it) })
+            try {
+                with(waitedClient) {
+                    decision = CompletableDeferred()
+                    request("authorize", auth("read-wait"))
+                    withTimeout(2000) { asked.await() }
+                    now = 50_500L
+                    decision?.complete(true)
+                    val readWaited = result()
+                    assertEquals(129, readWaited.getInt("expires_in_s"))
+
+                    now = 230_500L
+                    request("exec", command(readWaited.getString("grant"), "read-expired"))
+                    assertEquals(4403, error())
+                    assertTrue(PhoneBridgeDiagnosticEvent.GRANT_INVALID_AT_EXEC in waitedDiagnostics)
+                }
+            } finally {
+                waitedClient.link.close()
+            }
+
+            val diagnostics = CopyOnWriteArrayList<PhoneBridgeDiagnosticEvent>()
+            val client = Client(this, onDiagnostic = { diagnostics.add(it) })
+            try {
+                with(client) {
+                    request("authorize", auth("read-full"))
+                    assertEquals(180, result().getInt("expires_in_s"))
+
+                    now = 1_000L
+                    request(
+                        "authorize",
+                        auth("bash-1").put("tool", "terminal").put("summary", "pwd").put("detail", "pwd"),
+                    )
+                    val bashGranted = result()
+                    assertEquals(180, bashGranted.getInt("expires_in_s"))
+                    val bashToken = bashGranted.getString("grant")
+
+                    now = 180_999L
+                    request("exec", command(bashToken, "bash-ok"))
+                    assertEquals("ok", result().getString("output"))
+
+                    now = 181_000L
+                    request("exec", command(bashToken, "bash-expired"))
+                    assertEquals(4403, error())
+                    assertEquals(1, actions.get())
+                    assertTrue(PhoneBridgeDiagnosticEvent.GRANT_INVALID_AT_EXEC in diagnostics)
+                }
+            } finally {
+                client.link.close()
+            }
         }
 }
