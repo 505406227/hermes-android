@@ -315,7 +315,7 @@ internal class LocalSessionSearchStorage(
     ) {
         val io = Mutex()
         val revision = MutableStateFlow(0L)
-        val ownerPointer = SearchOwnerPointer(prefs, this) { revision.update { it + 1 } }
+        val ownerPointer = SearchOwnerPointer(prefs, this, onRevisionBump = { revision.update { it + 1 } })
     }
 
     private companion object {
