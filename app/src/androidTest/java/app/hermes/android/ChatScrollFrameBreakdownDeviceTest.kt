@@ -313,7 +313,7 @@ class ChatScrollFrameBreakdownDeviceTest {
 
             // ChatScreen opens at the bottom (OpeningReply); swipeDown first to scroll up through
             // history, then swipeUp to scroll back down so both legs measure real content travel.
-            var windowLocation = IntArray(2)
+            var windowLocation: IntArray? = null
             var boundsInWindow: Rect? = null
             var swipeCenterX = 0f
             var swipeTopY = 0f
@@ -340,12 +340,14 @@ class ChatScrollFrameBreakdownDeviceTest {
                 swipeBottomY = top + height * 0.82f
             }
 
-            val swipeStartWallMs = SystemClock.elapsedRealtime()
+            val totalLegStartWallMs = SystemClock.elapsedRealtime()
+            var swipeWallMs = 0L
             val scrollAfterDownPx: Int
             val scrollAfterUpPx: Int
             when (inputDriver) {
                 InputDriver.COMPOSE_TOUCH_INPUT -> {
                     repeat(swipesPerDirection) {
+                        val dragStartMs = SystemClock.elapsedRealtime()
                         transcript.performTouchInput {
                             swipeDown(
                                 startY = top + height * 0.15f,
@@ -353,12 +355,14 @@ class ChatScrollFrameBreakdownDeviceTest {
                                 durationMillis = swipeDurationMs,
                             )
                         }
+                        swipeWallMs += (SystemClock.elapsedRealtime() - dragStartMs).coerceAtLeast(0L)
                         ui.waitForIdle()
                         sampleScroll()
                     }
                     scrollAfterDownPx = sampleScroll()
 
                     repeat(swipesPerDirection) {
+                        val dragStartMs = SystemClock.elapsedRealtime()
                         transcript.performTouchInput {
                             swipeUp(
                                 startY = top + height * 0.85f,
@@ -366,6 +370,7 @@ class ChatScrollFrameBreakdownDeviceTest {
                                 durationMillis = swipeDurationMs,
                             )
                         }
+                        swipeWallMs += (SystemClock.elapsedRealtime() - dragStartMs).coerceAtLeast(0L)
                         ui.waitForIdle()
                         sampleScroll()
                     }
@@ -373,6 +378,7 @@ class ChatScrollFrameBreakdownDeviceTest {
                 }
                 InputDriver.UIAUTOMATION_REAL_PACE_DRAG -> {
                     repeat(swipesPerDirection) {
+                        val dragStartMs = SystemClock.elapsedRealtime()
                         injectRealPaceSwipe(
                             startX = swipeCenterX,
                             startY = swipeTopY,
@@ -381,12 +387,14 @@ class ChatScrollFrameBreakdownDeviceTest {
                             durationMs = swipeDurationMs,
                             steps = REAL_PACE_SWIPE_STEPS,
                         )
+                        swipeWallMs += (SystemClock.elapsedRealtime() - dragStartMs).coerceAtLeast(0L)
                         SystemClock.sleep(REAL_PACE_POST_SWIPE_SETTLE_MS)
                         sampleScroll()
                     }
                     scrollAfterDownPx = sampleScroll()
 
                     repeat(swipesPerDirection) {
+                        val dragStartMs = SystemClock.elapsedRealtime()
                         injectRealPaceSwipe(
                             startX = swipeCenterX,
                             startY = swipeBottomY,
@@ -395,13 +403,14 @@ class ChatScrollFrameBreakdownDeviceTest {
                             durationMs = swipeDurationMs,
                             steps = REAL_PACE_SWIPE_STEPS,
                         )
+                        swipeWallMs += (SystemClock.elapsedRealtime() - dragStartMs).coerceAtLeast(0L)
                         SystemClock.sleep(REAL_PACE_POST_SWIPE_SETTLE_MS)
                         sampleScroll()
                     }
                     scrollAfterUpPx = sampleScroll()
                 }
             }
-            val swipeWallMs = (SystemClock.elapsedRealtime() - swipeStartWallMs).coerceAtLeast(0L)
+            val totalLegWallMs = (SystemClock.elapsedRealtime() - totalLegStartWallMs).coerceAtLeast(0L)
 
             assertTrue(
                 "Expected scrollable $turnCount-turn transcript, maxValue=$maxObservedScrollRange",
@@ -420,18 +429,20 @@ class ChatScrollFrameBreakdownDeviceTest {
                 scrollDeltaPx > 0,
             )
             if (inputDriver == InputDriver.UIAUTOMATION_REAL_PACE_DRAG) {
+                val locLabel = windowLocation?.let { "(${it[0]}, ${it[1]})" } ?: "null"
                 assertTrue(
                     "Expected both scroll legs to move for $scenario " +
                         "(start=$scrollStartPx afterDown=$scrollAfterDownPx afterUp=$scrollAfterUpPx " +
                         "upLeg=$scrollUpwardLegPx downLeg=$scrollDownwardLegPx " +
                         "maxValue=$maxObservedScrollRange " +
-                        "windowLoc=(${windowLocation[0]}, ${windowLocation[1]}) bounds=$boundsInWindow)",
+                        "windowLoc=$locLabel bounds=$boundsInWindow)",
                     scrollUpwardLegPx > 0 && scrollDownwardLegPx > 0,
                 )
                 val minExpectedSwipeWallMs = swipesPerDirection * 2L * swipeDurationMs * 3L / 4L
                 assertTrue(
                     "Expected real-pace swipe wall time >= ${minExpectedSwipeWallMs}ms for $scenario, " +
-                        "got ${swipeWallMs}ms (swipesPerDirection=$swipesPerDirection durationMs=$swipeDurationMs)",
+                        "got ${swipeWallMs}ms (totalLegWallMs=${totalLegWallMs}ms " +
+                        "swipesPerDirection=$swipesPerDirection durationMs=$swipeDurationMs)",
                     swipeWallMs >= minExpectedSwipeWallMs,
                 )
             }
@@ -493,6 +504,7 @@ class ChatScrollFrameBreakdownDeviceTest {
                     .put("swipesPerDirection", swipesPerDirection)
                     .put("swipeDurationMs", swipeDurationMs)
                     .put("swipeWallMs", swipeWallMs)
+                    .put("totalLegWallMs", totalLegWallMs)
                     .put("frameCount", snapshot.frameCount)
                     .put("gpuAvailableCount", snapshot.gpuAvailableCount)
                     .put("overDeadlineCount", snapshot.overDeadlineCount)
