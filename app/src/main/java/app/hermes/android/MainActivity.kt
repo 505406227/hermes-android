@@ -3066,7 +3066,10 @@ class MainActivity : ComponentActivity() {
             active != null &&
                 active.state.logged &&
                 active.account.storage.key == route.accountId &&
-                normalizeProgressOrigin(active.account.api.origin.toString()) == route.serverOrigin
+                normalizeProgressOrigin(
+                    active.account.api.origin
+                        .toString(),
+                ) == route.serverOrigin
         if (matchesActiveAccount) {
             pendingAgentProgressJump = route
         } else {

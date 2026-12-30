@@ -993,7 +993,8 @@ internal fun ParityRootOverlaysHost(
                     profiles.directory,
                     profiles.directoryVerified,
                     profiles.directoryDenied,
-                ) || sprint.isDirectoryDenied(prof)
+                ) ||
+                    sprint.isDirectoryDenied(prof)
             },
         )
     LaunchedEffect(

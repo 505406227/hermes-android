@@ -854,8 +854,7 @@ internal class AgentProgressNotificationPublisher(
     private val appContext = context.applicationContext
     private val routeTracker = AgentProgressRouteTracker()
 
-    fun isRouteDismissedOrSuperseded(route: AgentProgressJumpRoute): Boolean =
-        routeTracker.isDismissedOrSuperseded(route)
+    fun isRouteDismissedOrSuperseded(route: AgentProgressJumpRoute): Boolean = routeTracker.isDismissedOrSuperseded(route)
 
     fun ensureChannel() {
         val manager = appContext.getSystemService(NotificationManager::class.java) ?: return
