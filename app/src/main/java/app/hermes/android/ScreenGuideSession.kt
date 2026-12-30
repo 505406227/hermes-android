@@ -130,6 +130,9 @@ internal fun shouldCaptureVisualSafetyPixels(
     canCapture: Boolean,
 ): Boolean = canCapture && mode != "ax"
 
+internal fun shouldRetryEmptyAxCapture(frame: PhoneFrame): Boolean =
+    frame.elements.isEmpty() && frame.redactedBoxes.isEmpty() && !frame.hasVisibleEditable
+
 internal fun shouldIncludeWireScreenshot(
     mode: String,
     includeScreenshotArg: Any?,
@@ -587,18 +590,20 @@ internal class ScreenGuideSession(
             }
         val includeWireScreenshot = shouldIncludeWireScreenshot(mode, call.args.opt("include_screenshot"))
         val needSafetyPixels = shouldCaptureVisualSafetyPixels(mode, canCapture)
-        if (mode == "ax" && !needSafetyPixels && activeCount == 0) {
-            for (attempt in 0 until 5) {
-                delay(300L)
-                if (paused) return pausedError()
-                if (!live()) return stale()
-                val refreshed = reader.read() ?: return pausedOr(::stale)
-                if (!refreshed.sameWindow(activeFrame)) return stale()
-                val refreshedCount = minOf(refreshed.elements.size, maxElements)
-                if (refreshedCount > 0) {
-                    activeFrame = refreshed
-                    activeCount = refreshedCount
-                    break
+        if (mode == "ax" && !needSafetyPixels && activeCount == 0 && shouldRetryEmptyAxCapture(activeFrame)) {
+            run poll@{
+                repeat(5) {
+                    delay(300L)
+                    if (paused) return pausedError()
+                    if (!live()) return stale()
+                    val refreshed = reader.read() ?: return pausedOr(::stale)
+                    if (!refreshed.sameWindow(activeFrame)) return pausedOr(::stale)
+                    val refreshedCount = minOf(refreshed.elements.size, maxElements)
+                    if (refreshedCount > 0 || refreshed.redactedBoxes.isNotEmpty() || refreshed.hasVisibleEditable) {
+                        activeFrame = refreshed
+                        activeCount = refreshedCount
+                        return@poll
+                    }
                 }
             }
         }
@@ -626,6 +631,15 @@ internal class ScreenGuideSession(
         if (!live() || latest == null || !latest.sameWindow(activeFrame)) return stale()
         if (captured == null && activeCount == 0) {
             if (mode == "ax") {
+                val sensitive =
+                    activeFrame.redactedBoxes.isNotEmpty() ||
+                        activeFrame.hasVisibleEditable ||
+                        latest.redactedBoxes.isNotEmpty() ||
+                        latest.hasVisibleEditable
+                if (sensitive) {
+                    Log.w(CAPTURE_LOG_TAG, "capture_restricted reason=sensitive_empty_ax_tree elapsedMs=0 size=0x0")
+                    return restricted()
+                }
                 Log.w(CAPTURE_LOG_TAG, "capture_empty_ax_tree elapsedMs=0 size=0x0")
                 return computerFailure(
                     "view_not_ready",
@@ -941,6 +955,7 @@ internal class ScreenGuideSession(
             if (defaultCandidates.isNotEmpty()) {
                 var currentFrame = frame
                 var fallbackOutcome: JSONObject? = null
+                val triedTargets = mutableSetOf<Pair<String, String>>()
                 for (candIdx in defaultCandidates.indices) {
                     val originalCand = defaultCandidates[candIdx]
                     val stepFrame = currentFrame
@@ -960,12 +975,14 @@ internal class ScreenGuideSession(
                             ) {
                                 continue
                             }
+                            if ((matched.path to matched.bounds) in triedTargets) continue
                             matched
                         }
                     if (paused) return pausedError()
                     if (!live() || !service.permitsControl(this, step, stepFrame.packageName, stepFrame.window)) {
                         return pausedOr(::restricted)
                     }
+                    triedTargets.add(stepTarget.path to stepTarget.bounds)
                     val firstRes = submit(stepFrame, stepTarget, step, null)
                     if (firstRes.optBoolean("isError", false)) return firstRes
                     val hasMoreCandidates = candIdx < defaultCandidates.lastIndex
@@ -973,7 +990,7 @@ internal class ScreenGuideSession(
                         return accepted().put("steps_executed", 1)
                     }
                     delay(160L)
-                    if (paused) return pausedError()
+                    if (paused) return pausedError().put("steps_executed", 1)
                     val refreshed = reader.read()
                     val permitted = service.permitsControl(this, step, stepFrame.packageName, stepFrame.window)
                     when (val next = decideNextScrollStep(stepFrame, stepTarget, step, refreshed, live(), permitted)) {
@@ -1060,13 +1077,15 @@ internal class ScreenGuideSession(
                             val reachedEdge = accepted().put("steps_executed", 1).put("reached_edge", true)
                             if (hasMoreCandidates && !didProgress) {
                                 currentFrame = nextFrame
-                                fallbackOutcome = reachedEdge
+                                if (fallbackOutcome == null || !fallbackOutcome.optBoolean("no_progress_observed")) {
+                                    fallbackOutcome = reachedEdge
+                                }
                                 continue
                             }
                             return reachedEdge
                         }
-                        NextScrollDecision.Stale -> return pausedOr(::stale)
-                        NextScrollDecision.Restricted -> return pausedOr(::restricted)
+                        NextScrollDecision.Stale -> return pausedOr(::stale).put("steps_executed", 1)
+                        NextScrollDecision.Restricted -> return pausedOr(::restricted).put("steps_executed", 1)
                     }
                 }
                 if (fallbackOutcome != null) return fallbackOutcome

@@ -2174,10 +2174,29 @@ class PhoneComputerTest {
             resolve(actionDown, actionUp, actionForward),
         )
         assertEquals(
+            setOf(PhoneStep.Forward),
+            resolve(actionDown, actionForward),
+        )
+        assertEquals(
             setOf(PhoneStep.Forward, PhoneStep.Backward),
             resolve(actionForward, actionBackward),
         )
         assertEquals(emptySet<PhoneStep>(), resolve())
+    }
+
+    @Test
+    fun shouldRetryEmptyAxCaptureSkipsSensitiveAndNonEmptyFrames() {
+        val emptyClear = PhoneFrame(1, 0, 0, emptyList(), packageName = "com.example.app")
+        val emptyRedacted =
+            emptyClear.copy(redactedBoxes = listOf(GuideVisualBox(0, 0, 100, 100)))
+        val emptyEditable = emptyClear.copy(hasVisibleEditable = true)
+        val nonEmpty =
+            emptyClear.copy(elements = listOf(PhoneElement("0.1", PhoneRole.Button, "Open", "0 0 100 80")))
+
+        assertTrue(shouldRetryEmptyAxCapture(emptyClear))
+        assertFalse(shouldRetryEmptyAxCapture(emptyRedacted))
+        assertFalse(shouldRetryEmptyAxCapture(emptyEditable))
+        assertFalse(shouldRetryEmptyAxCapture(nonEmpty))
     }
 
     @Test
