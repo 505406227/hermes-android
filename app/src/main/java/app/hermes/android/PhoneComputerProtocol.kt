@@ -446,7 +446,12 @@ private class PhoneComputerProtocol(
                             isPreRead = isPreReadCall,
                         ),
                     ).also {
-                        stepSucceeded = !it.optBoolean("isError") && it.opt("ok") != false
+                        val effect = it.opt("effect") as? String
+                        stepSucceeded =
+                            !it.optBoolean("isError") &&
+                            it.opt("ok") != false &&
+                            effect != "suspected_noop" &&
+                            effect != "unverifiable"
                     }
                 } finally {
                     if (sealsSubsequentWrites && !stepSucceeded) batchStopped = true

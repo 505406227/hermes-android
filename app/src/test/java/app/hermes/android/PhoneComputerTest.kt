@@ -1148,11 +1148,63 @@ class PhoneComputerTest {
                 decideNextScrollStep(initial, primary, PhoneStep.Forward, initial, live = true, permitted = false),
             )
 
-            // Any scroll error code seals subsequent steps in run_steps.
+            // Any scroll failure, suspected_noop, or unverifiable outcome seals subsequent writes in run_steps.
             val scrollCmd =
                 script("scroll", """{"session":"hermes-0123456789ab","direction":"down","amount":2}""")
             val typeCmd = script("type_text", """{"session":"hermes-0123456789ab","text":"hi"}""")
-            for (errCode in listOf("stale_element", "not_allowed", "timeout_outcome_unknown")) {
+            val sealingOutcomes =
+                listOf(
+                    "stale_element" to
+                        JSONObject().put("isError", true).put("ok", false).put("code", "stale_element"),
+                    "not_allowed" to
+                        JSONObject()
+                            .put("isError", true)
+                            .put("ok", false)
+                            .put("code", "not_allowed")
+                            .put("effect", "unverifiable")
+                            .put("steps_executed", 1),
+                    "timeout_outcome_unknown" to
+                        JSONObject()
+                            .put("isError", true)
+                            .put("ok", false)
+                            .put("code", "timeout_outcome_unknown")
+                            .put("steps_executed", 1),
+                    "already_at_edge" to
+                        JSONObject()
+                            .put("isError", true)
+                            .put("ok", false)
+                            .put("code", "already_at_edge")
+                            .put("steps_executed", 0)
+                            .put("reached_edge", true),
+                    "no_scroll_target" to
+                        JSONObject()
+                            .put("isError", true)
+                            .put("ok", false)
+                            .put("code", "no_scroll_target")
+                            .put("steps_executed", 0),
+                    "scroll_outcome_unverifiable" to
+                        JSONObject()
+                            .put("isError", true)
+                            .put("ok", false)
+                            .put("code", "scroll_outcome_unverifiable")
+                            .put("effect", "unverifiable")
+                            .put("verified", false)
+                            .put("steps_executed", 1),
+                    "suspected_noop" to
+                        JSONObject()
+                            .put("ok", true)
+                            .put("effect", "suspected_noop")
+                            .put("verified", false)
+                            .put("steps_executed", 1)
+                            .put("no_progress_observed", true),
+                    "unverifiable_ok" to
+                        JSONObject()
+                            .put("ok", true)
+                            .put("effect", "unverifiable")
+                            .put("verified", false)
+                            .put("steps_executed", 1),
+                )
+            for ((label, payload) in sealingOutcomes) {
                 val calls = mutableListOf<String>()
                 val batch =
                     requireNotNull(
@@ -1162,17 +1214,35 @@ class PhoneComputerTest {
                             { true },
                         ) {
                             calls += it.name
-                            JSONObject()
-                                .put("isError", true)
-                                .put("ok", false)
-                                .put("code", errCode)
-                                .put("steps_executed", 1)
+                            JSONObject(payload.toString())
                         },
                     )
-                assertTrue(errCode, batch.run(scrollCmd).getString("output").contains(errCode))
-                assertTrue(errCode, batch.run(typeCmd).getString("output").contains("isError"))
-                assertEquals(errCode, listOf("scroll"), calls)
+                val out = batch.run(scrollCmd).getString("output")
+                assertTrue(label, out.contains(payload.optString("code", payload.optString("effect"))))
+                assertTrue(label, batch.run(typeCmd).getString("output").contains("isError"))
+                assertEquals(label, listOf("scroll"), calls)
             }
+
+            // Positive confirmed scroll allows subsequent step in run_steps.
+            val positiveCalls = mutableListOf<String>()
+            val positiveBatch =
+                requireNotNull(
+                    phoneComputerExecution(
+                        """{"action":"run_steps","steps":[{"action":"scroll","direction":"down","amount":2},""" +
+                            """{"action":"type","text":"hi"}]}""",
+                        { true },
+                    ) {
+                        positiveCalls += it.name
+                        JSONObject()
+                            .put("ok", true)
+                            .put("effect", "confirmed")
+                            .put("verified", true)
+                            .put("steps_executed", 1)
+                    },
+                )
+            assertTrue(positiveBatch.run(scrollCmd).getString("output").contains("confirmed"))
+            assertFalse(positiveBatch.run(typeCmd).getString("output").contains("isError"))
+            assertEquals(listOf("scroll", "type_text"), positiveCalls)
         }
 
     private val refreshButton =
@@ -2331,13 +2401,14 @@ class PhoneComputerTest {
                     },
                     settle = { oneMovedSettles++ },
                     pausedError = ::pausedErr,
-                    staleError = ::staleErr,
                     restrictedError = ::restrictedErr,
                     acceptedResult = ::ok,
                 )
             assertEquals(listOf("0.1"), oneMovedTargets)
             assertEquals(1, oneMovedSettles)
             assertTrue(oneMoved.getBoolean("ok"))
+            assertEquals("confirmed", oneMoved.getString("effect"))
+            assertTrue(oneMoved.getBoolean("verified"))
             assertEquals(1, oneMoved.getInt("steps_executed"))
             assertFalse(oneMoved.optBoolean("no_progress_observed", false))
 
@@ -2361,12 +2432,13 @@ class PhoneComputerTest {
                     },
                     settle = {},
                     pausedError = ::pausedErr,
-                    staleError = ::staleErr,
                     restrictedError = ::restrictedErr,
                     acceptedResult = ::ok,
                 )
             assertEquals(listOf("0.1"), oneStuckTargets)
             assertTrue(oneStuck.getBoolean("ok"))
+            assertEquals("suspected_noop", oneStuck.getString("effect"))
+            assertFalse(oneStuck.getBoolean("verified"))
             assertEquals(1, oneStuck.getInt("steps_executed"))
             assertTrue(oneStuck.getBoolean("no_progress_observed"))
 
@@ -2390,13 +2462,14 @@ class PhoneComputerTest {
                     },
                     settle = { threeMovedSettles++ },
                     pausedError = ::pausedErr,
-                    staleError = ::staleErr,
                     restrictedError = ::restrictedErr,
                     acceptedResult = ::ok,
                 )
             assertEquals(listOf("0.1", "0.1", "0.1"), threeMovedTargets)
             assertEquals(3, threeMovedSettles)
             assertTrue(threeMoved.getBoolean("ok"))
+            assertEquals("confirmed", threeMoved.getString("effect"))
+            assertTrue(threeMoved.getBoolean("verified"))
             assertEquals(3, threeMoved.getInt("steps_executed"))
             assertFalse(threeMoved.optBoolean("no_progress_observed", false))
 
@@ -2418,16 +2491,37 @@ class PhoneComputerTest {
                     },
                     settle = {},
                     pausedError = ::pausedErr,
-                    staleError = ::staleErr,
                     restrictedError = ::restrictedErr,
                     acceptedResult = ::ok,
                 )
             assertEquals(listOf("0.1"), threeStuckTargets)
             assertTrue(threeStuck.getBoolean("ok"))
+            assertEquals("suspected_noop", threeStuck.getString("effect"))
+            assertFalse(threeStuck.getBoolean("verified"))
             assertEquals(1, threeStuck.getInt("steps_executed"))
             assertTrue(threeStuck.getBoolean("no_progress_observed"))
 
-            // 5. amount = 3 where step 2 submitStep returns an error reports steps_executed=1 after 2 attempts.
+            // 5. step 1 stale_element preserves stale_element (0 sent); step 2 stale converts to scroll_outcome_unverifiable.
+            val step1Err =
+                executeAxScroll(
+                    initialFrame = f0,
+                    initialTarget = primary,
+                    step = PhoneStep.Forward,
+                    amount = 3,
+                    isPaused = { false },
+                    isLive = { true },
+                    isPermitted = { true },
+                    readFrame = { f1 },
+                    submitStep = { _, _ -> staleErr() },
+                    settle = {},
+                    pausedError = ::pausedErr,
+                    restrictedError = ::restrictedErr,
+                    acceptedResult = ::ok,
+                )
+            assertTrue(step1Err.getBoolean("isError"))
+            assertEquals("stale_element", step1Err.getString("code"))
+            assertFalse(step1Err.has("steps_executed"))
+
             var step2ErrAttempts = 0
             val step2Err =
                 executeAxScroll(
@@ -2445,16 +2539,17 @@ class PhoneComputerTest {
                     },
                     settle = {},
                     pausedError = ::pausedErr,
-                    staleError = ::staleErr,
                     restrictedError = ::restrictedErr,
                     acceptedResult = ::ok,
                 )
             assertEquals(2, step2ErrAttempts)
             assertTrue(step2Err.getBoolean("isError"))
-            assertEquals("stale_element", step2Err.getString("code"))
+            assertEquals("scroll_outcome_unverifiable", step2Err.getString("code"))
+            assertEquals("unverifiable", step2Err.getString("effect"))
+            assertFalse(step2Err.getBoolean("verified"))
             assertEquals(1, step2Err.getInt("steps_executed"))
 
-            // 6. amount = 3 interrupted after step 1 by pause, permission revoke, or window change never emits step 2.
+            // 6. amount = 3 interrupted after step 1 by pause, revoke, or window change never emits step 2.
             var pausedAfterOne = false
             var pausedAttempts = 0
             val pausedResult =
@@ -2474,13 +2569,14 @@ class PhoneComputerTest {
                     },
                     settle = {},
                     pausedError = ::pausedErr,
-                    staleError = ::staleErr,
                     restrictedError = ::restrictedErr,
                     acceptedResult = ::ok,
                 )
             assertEquals(1, pausedAttempts)
             assertTrue(pausedResult.getBoolean("isError"))
             assertEquals("paused_by_user", pausedResult.getString("code"))
+            assertEquals("unverifiable", pausedResult.getString("effect"))
+            assertFalse(pausedResult.getBoolean("verified"))
             assertEquals(1, pausedResult.getInt("steps_executed"))
 
             var permittedAfterOne = true
@@ -2502,13 +2598,14 @@ class PhoneComputerTest {
                     },
                     settle = {},
                     pausedError = ::pausedErr,
-                    staleError = ::staleErr,
                     restrictedError = ::restrictedErr,
                     acceptedResult = ::ok,
                 )
             assertEquals(1, revokedAttempts)
             assertTrue(revokedResult.getBoolean("isError"))
             assertEquals("not_allowed", revokedResult.getString("code"))
+            assertEquals("unverifiable", revokedResult.getString("effect"))
+            assertFalse(revokedResult.getBoolean("verified"))
             assertEquals(1, revokedResult.getInt("steps_executed"))
 
             var changedWindowAttempts = 0
@@ -2528,38 +2625,89 @@ class PhoneComputerTest {
                     },
                     settle = {},
                     pausedError = ::pausedErr,
-                    staleError = ::staleErr,
                     restrictedError = ::restrictedErr,
                     acceptedResult = ::ok,
                 )
             assertEquals(1, changedWindowAttempts)
             assertTrue(changedWindowResult.getBoolean("isError"))
-            assertEquals("stale_element", changedWindowResult.getString("code"))
+            assertEquals("scroll_outcome_unverifiable", changedWindowResult.getString("code"))
+            assertEquals("unverifiable", changedWindowResult.getString("effect"))
+            assertFalse(changedWindowResult.getBoolean("verified"))
             assertEquals(1, changedWindowResult.getInt("steps_executed"))
 
-            // 7. Post-final-step reached_edge distinguishes moved vs unmoved frames.
-            val edgeMoved =
-                executeAxScroll(
-                    initialFrame = f0,
-                    initialTarget = primary,
-                    step = PhoneStep.Forward,
-                    amount = 1,
-                    isPaused = { false },
-                    isLive = { true },
-                    isPermitted = { true },
-                    readFrame = { frameWith(110, primarySteps = setOf(PhoneStep.Backward)) },
-                    submitStep = { _, _ -> ok() },
-                    settle = {},
-                    pausedError = ::pausedErr,
-                    staleError = ::staleErr,
-                    restrictedError = ::restrictedErr,
-                    acceptedResult = ::ok,
-                )
-            assertTrue(edgeMoved.getBoolean("reached_edge"))
-            assertEquals(1, edgeMoved.getInt("steps_executed"))
-            assertFalse(edgeMoved.optBoolean("no_progress_observed", false))
+            // 7. ReachedEdge (both i > 0 and post-final) distinguishes confirmed vs suspected_noop.
+            for (reps in listOf(1, 3)) {
+                val movedEdge =
+                    executeAxScroll(
+                        initialFrame = f0,
+                        initialTarget = primary,
+                        step = PhoneStep.Forward,
+                        amount = reps,
+                        isPaused = { false },
+                        isLive = { true },
+                        isPermitted = { true },
+                        readFrame = { frameWith(110, primarySteps = setOf(PhoneStep.Backward)) },
+                        submitStep = { _, _ -> ok() },
+                        settle = {},
+                        pausedError = ::pausedErr,
+                        restrictedError = ::restrictedErr,
+                        acceptedResult = ::ok,
+                    )
+                assertTrue(movedEdge.getBoolean("reached_edge"))
+                assertEquals("confirmed", movedEdge.getString("effect"))
+                assertTrue(movedEdge.getBoolean("verified"))
+                assertEquals(1, movedEdge.getInt("steps_executed"))
+                assertFalse(movedEdge.optBoolean("no_progress_observed", false))
 
-            val edgeUnmoved =
+                val unmovedEdge =
+                    executeAxScroll(
+                        initialFrame = f0,
+                        initialTarget = primary,
+                        step = PhoneStep.Forward,
+                        amount = reps,
+                        isPaused = { false },
+                        isLive = { true },
+                        isPermitted = { true },
+                        readFrame = { frameWith(150, primarySteps = setOf(PhoneStep.Backward)) },
+                        submitStep = { _, _ -> ok() },
+                        settle = {},
+                        pausedError = ::pausedErr,
+                        restrictedError = ::restrictedErr,
+                        acceptedResult = ::ok,
+                    )
+                assertTrue(unmovedEdge.getBoolean("reached_edge"))
+                assertEquals("suspected_noop", unmovedEdge.getString("effect"))
+                assertFalse(unmovedEdge.getBoolean("verified"))
+                assertEquals(1, unmovedEdge.getInt("steps_executed"))
+                assertTrue(unmovedEdge.getBoolean("no_progress_observed"))
+            }
+
+            // 8. Post-final null or changed window returns scroll_outcome_unverifiable (never accepted/stale_element).
+            for (afterFrame in listOf(null, frameWith(110, window = 2))) {
+                val finalChanged =
+                    executeAxScroll(
+                        initialFrame = f0,
+                        initialTarget = primary,
+                        step = PhoneStep.Forward,
+                        amount = 1,
+                        isPaused = { false },
+                        isLive = { true },
+                        isPermitted = { true },
+                        readFrame = { afterFrame },
+                        submitStep = { _, _ -> ok() },
+                        settle = {},
+                        pausedError = ::pausedErr,
+                        restrictedError = ::restrictedErr,
+                        acceptedResult = ::ok,
+                    )
+                assertTrue(finalChanged.getBoolean("isError"))
+                assertEquals("scroll_outcome_unverifiable", finalChanged.getString("code"))
+                assertEquals("unverifiable", finalChanged.getString("effect"))
+                assertFalse(finalChanged.getBoolean("verified"))
+                assertEquals(1, finalChanged.getInt("steps_executed"))
+            }
+
+            val finalTargetMissing =
                 executeAxScroll(
                     initialFrame = f0,
                     initialTarget = primary,
@@ -2568,16 +2716,532 @@ class PhoneComputerTest {
                     isPaused = { false },
                     isLive = { true },
                     isPermitted = { true },
-                    readFrame = { frameWith(150, primarySteps = setOf(PhoneStep.Backward)) },
+                    readFrame = { f0.copy(elements = listOf(secondary)) },
                     submitStep = { _, _ -> ok() },
                     settle = {},
                     pausedError = ::pausedErr,
-                    staleError = ::staleErr,
                     restrictedError = ::restrictedErr,
                     acceptedResult = ::ok,
                 )
-            assertTrue(edgeUnmoved.getBoolean("reached_edge"))
-            assertEquals(1, edgeUnmoved.getInt("steps_executed"))
-            assertTrue(edgeUnmoved.getBoolean("no_progress_observed"))
+            assertTrue(finalTargetMissing.getBoolean("isError"))
+            assertEquals("scroll_outcome_unverifiable", finalTargetMissing.getString("code"))
+            assertEquals("unverifiable", finalTargetMissing.getString("effect"))
+            assertEquals(1, finalTargetMissing.getInt("steps_executed"))
+        }
+
+    @Test
+    fun decideNoAxScrollFallbackRejectsHomeTruncatedAndScrollContainersAndDetectsEdges() {
+        val launcherPkg = "com.google.android.apps.nexuslauncher"
+        val homePackages = setOf(launcherPkg)
+
+        fun frame(
+            pkg: String,
+            elements: List<PhoneElement>,
+            truncated: Boolean = false,
+        ) = PhoneFrame(
+            window = 1,
+            display = 0,
+            rotation = 0,
+            elements = elements,
+            packageName = pkg,
+            truncated = truncated,
+        )
+
+        val button =
+            PhoneElement(path = "0.0", role = PhoneRole.Button, label = "Open", bounds = "10 10 200 100")
+
+        // Home launcher never blind-swipes (even if only opposite-direction step is exposed).
+        assertEquals(
+            NoAxScrollFallback.NoTarget,
+            decideNoAxScrollFallback(frame(launcherPkg, listOf(button)), PhoneStep.Backward, homePackages),
+        )
+        assertEquals(
+            NoAxScrollFallback.NoTarget,
+            decideNoAxScrollFallback(frame(launcherPkg, listOf(button)), PhoneStep.Forward, homePackages),
+        )
+
+        val horizOnly =
+            PhoneElement(
+                path = "0.1",
+                role = PhoneRole.Scroll,
+                label = "Pages",
+                bounds = "0 0 1080 1800",
+                steps = setOf(PhoneStep.ScrollLeft, PhoneStep.ScrollRight),
+            )
+        assertEquals(
+            NoAxScrollFallback.NoTarget,
+            decideNoAxScrollFallback(frame(launcherPkg, listOf(horizOnly)), PhoneStep.Backward, homePackages),
+        )
+
+        val onlyForward =
+            PhoneElement(
+                path = "0.1",
+                role = PhoneRole.Scroll,
+                label = "List",
+                bounds = "0 0 1080 1800",
+                steps = setOf(PhoneStep.Forward),
+            )
+        assertEquals(
+            NoAxScrollFallback.NoTarget,
+            decideNoAxScrollFallback(frame(launcherPkg, listOf(onlyForward)), PhoneStep.Backward, homePackages),
+        )
+
+        // Truncated AX tree fails closed so dropped scroll containers cannot trigger blind swipes.
+        assertEquals(
+            NoAxScrollFallback.NoTarget,
+            decideNoAxScrollFallback(
+                frame("com.example.canvas", listOf(button), truncated = true),
+                PhoneStep.Forward,
+                homePackages,
+            ),
+        )
+
+        // Opposite direction on non-Home Scroll element -> already at edge across all four directions.
+        val onlyBackward = onlyForward.copy(steps = setOf(PhoneStep.Backward))
+        val onlyLeft = onlyForward.copy(bounds = "0 0 1080 400", steps = setOf(PhoneStep.ScrollLeft))
+        val onlyRight = onlyForward.copy(bounds = "0 0 1080 400", steps = setOf(PhoneStep.ScrollRight))
+        assertEquals(
+            NoAxScrollFallback.ReachedEdge,
+            decideNoAxScrollFallback(frame("com.example.app", listOf(onlyForward)), PhoneStep.Backward, homePackages),
+        )
+        assertEquals(
+            NoAxScrollFallback.ReachedEdge,
+            decideNoAxScrollFallback(frame("com.example.app", listOf(onlyBackward)), PhoneStep.Forward, homePackages),
+        )
+        assertEquals(
+            NoAxScrollFallback.ReachedEdge,
+            decideNoAxScrollFallback(frame("com.example.app", listOf(onlyLeft)), PhoneStep.ScrollRight, homePackages),
+        )
+        assertEquals(
+            NoAxScrollFallback.ReachedEdge,
+            decideNoAxScrollFallback(frame("com.example.app", listOf(onlyRight)), PhoneStep.ScrollLeft, homePackages),
+        )
+
+        // Non-Home screen with existing AX scroll container lacking the requested axis/steps returns NoTarget.
+        val emptyScroll = onlyForward.copy(label = "Locked", steps = emptySet())
+        assertEquals(
+            NoAxScrollFallback.NoTarget,
+            decideNoAxScrollFallback(frame("com.example.app", listOf(horizOnly)), PhoneStep.Forward, homePackages),
+        )
+        assertEquals(
+            NoAxScrollFallback.NoTarget,
+            decideNoAxScrollFallback(frame("com.example.app", listOf(emptyScroll)), PhoneStep.Forward, homePackages),
+        )
+
+        // Non-Home custom/canvas screen with zero AX scroll containers permits safe-area swipe fallback.
+        assertEquals(
+            NoAxScrollFallback.SwipeGesture,
+            decideNoAxScrollFallback(frame("com.example.canvas", listOf(button)), PhoneStep.Forward, homePackages),
+        )
+    }
+
+    @Test
+    fun executeFallbackSwipeScrollStopsOnWindowChangePauseRevocationAndSafetyFailure() =
+        runBlocking {
+            val baseFrame =
+                PhoneFrame(
+                    window = 1,
+                    display = 0,
+                    rotation = 0,
+                    elements = emptyList(),
+                    packageName = "com.example.canvas",
+                )
+            val otherWindowFrame = baseFrame.copy(window = 2)
+            val otherDisplayFrame = baseFrame.copy(display = 1)
+            val otherRotationFrame = baseFrame.copy(rotation = 1)
+            val otherAppFrame = baseFrame.copy(packageName = "com.android.systemui", window = 3)
+
+            fun ok(): JSONObject = JSONObject().put("ok", true)
+
+            fun pausedErr(): JSONObject = computerFailure("paused_by_user", "Paused.")
+
+            fun restrictedErr(): JSONObject = computerFailure("not_allowed", "Restricted.")
+
+            fun unknownErr(): JSONObject = computerFailure("timeout_outcome_unknown", "Unknown.")
+
+            // 1. repetitions=5 where window/display/rotation changes after swipe 1 dispatches only 1 swipe.
+            for (changed in listOf(null, otherWindowFrame, otherDisplayFrame, otherRotationFrame, otherAppFrame)) {
+                var dispatches = 0
+                val res =
+                    executeFallbackSwipeScroll(
+                        initialFrame = baseFrame,
+                        repetitions = 5,
+                        clampedFrom = 9,
+                        isPaused = { false },
+                        isLive = { true },
+                        isPermitted = { true },
+                        checkSafety = { true },
+                        readFrame = { changed },
+                        dispatchSwipe = {
+                            dispatches++
+                            true
+                        },
+                        settle = {},
+                        pausedError = ::pausedErr,
+                        restrictedError = ::restrictedErr,
+                        unknownError = ::unknownErr,
+                        acceptedResult = ::ok,
+                    )
+                assertEquals(1, dispatches)
+                assertEquals("scroll_outcome_unverifiable", res.getString("code"))
+                assertEquals("unverifiable", res.getString("effect"))
+                assertFalse(res.getBoolean("verified"))
+                assertEquals(1, res.getInt("steps_executed"))
+                assertFalse(res.optBoolean("ok", false))
+                assertFalse(res.has("clamped_from"))
+            }
+
+            // 2. repetitions=1 where swipe 1 changes window/app returns scroll_outcome_unverifiable (never ok/stale_element).
+            for (changed in listOf(null, otherWindowFrame, otherAppFrame)) {
+                var dispatches = 0
+                val res =
+                    executeFallbackSwipeScroll(
+                        initialFrame = baseFrame,
+                        repetitions = 1,
+                        isPaused = { false },
+                        isLive = { true },
+                        isPermitted = { true },
+                        checkSafety = { true },
+                        readFrame = { changed },
+                        dispatchSwipe = {
+                            dispatches++
+                            true
+                        },
+                        settle = {},
+                        pausedError = ::pausedErr,
+                        restrictedError = ::restrictedErr,
+                        unknownError = ::unknownErr,
+                        acceptedResult = ::ok,
+                    )
+                assertEquals(1, dispatches)
+                assertEquals("scroll_outcome_unverifiable", res.getString("code"))
+                assertEquals("unverifiable", res.getString("effect"))
+                assertFalse(res.getBoolean("verified"))
+                assertEquals(1, res.getInt("steps_executed"))
+                assertFalse(res.optBoolean("ok", false))
+            }
+
+            // 3. Initial pause or safety failure dispatches zero swipes and omits steps_executed/effect.
+            var zeroDispatches = 0
+            val initialPaused =
+                executeFallbackSwipeScroll(
+                    initialFrame = baseFrame,
+                    repetitions = 2,
+                    isPaused = { true },
+                    isLive = { true },
+                    isPermitted = { true },
+                    checkSafety = { true },
+                    readFrame = { baseFrame },
+                    dispatchSwipe = {
+                        zeroDispatches++
+                        true
+                    },
+                    settle = {},
+                    pausedError = ::pausedErr,
+                    restrictedError = ::restrictedErr,
+                    unknownError = ::unknownErr,
+                    acceptedResult = ::ok,
+                )
+            assertEquals(0, zeroDispatches)
+            assertEquals("paused_by_user", initialPaused.getString("code"))
+            assertFalse(initialPaused.has("steps_executed"))
+            assertFalse(initialPaused.has("effect"))
+
+            val initialUnsafe =
+                executeFallbackSwipeScroll(
+                    initialFrame = baseFrame,
+                    repetitions = 2,
+                    isPaused = { false },
+                    isLive = { true },
+                    isPermitted = { true },
+                    checkSafety = { false },
+                    readFrame = { baseFrame },
+                    dispatchSwipe = {
+                        zeroDispatches++
+                        true
+                    },
+                    settle = {},
+                    pausedError = ::pausedErr,
+                    restrictedError = ::restrictedErr,
+                    unknownError = ::unknownErr,
+                    acceptedResult = ::ok,
+                )
+            assertEquals(0, zeroDispatches)
+            assertEquals("not_allowed", initialUnsafe.getString("code"))
+            assertFalse(initialUnsafe.has("steps_executed"))
+            assertFalse(initialUnsafe.has("effect"))
+
+            // 4. Mid-swipe pause returns paused_by_user without executing step 2 or claiming steps_executed/ok.
+            var pausedNow = false
+            var pausedDispatches = 0
+            val midPause =
+                executeFallbackSwipeScroll(
+                    initialFrame = baseFrame,
+                    repetitions = 3,
+                    isPaused = { pausedNow },
+                    isLive = { true },
+                    isPermitted = { true },
+                    checkSafety = { true },
+                    readFrame = { baseFrame },
+                    dispatchSwipe = {
+                        pausedDispatches++
+                        pausedNow = true
+                        false
+                    },
+                    settle = {},
+                    pausedError = ::pausedErr,
+                    restrictedError = ::restrictedErr,
+                    unknownError = ::unknownErr,
+                    acceptedResult = ::ok,
+                )
+            assertEquals(1, pausedDispatches)
+            assertEquals("paused_by_user", midPause.getString("code"))
+            assertFalse(midPause.has("steps_executed"))
+            assertFalse(midPause.optBoolean("ok", false))
+
+            // 5. Pause during settle (both i > 0 and final step) returns paused_by_user with unverifiable effect.
+            for (reps in listOf(3, 1)) {
+                var settlePaused = false
+                var settleDispatches = 0
+                val res =
+                    executeFallbackSwipeScroll(
+                        initialFrame = baseFrame,
+                        repetitions = reps,
+                        isPaused = { settlePaused },
+                        isLive = { true },
+                        isPermitted = { true },
+                        checkSafety = { true },
+                        readFrame = { baseFrame },
+                        dispatchSwipe = {
+                            settleDispatches++
+                            true
+                        },
+                        settle = { settlePaused = true },
+                        pausedError = ::pausedErr,
+                        restrictedError = ::restrictedErr,
+                        unknownError = ::unknownErr,
+                        acceptedResult = ::ok,
+                    )
+                assertEquals(1, settleDispatches)
+                assertEquals("paused_by_user", res.getString("code"))
+                assertEquals("unverifiable", res.getString("effect"))
+                assertFalse(res.getBoolean("verified"))
+                assertEquals(1, res.getInt("steps_executed"))
+            }
+
+            // 6. Non-paused dispatch failure preserves timeout_outcome_unknown without overwriting code.
+            for (failAt in listOf(1, 2)) {
+                var count = 0
+                val res =
+                    executeFallbackSwipeScroll(
+                        initialFrame = baseFrame,
+                        repetitions = 3,
+                        isPaused = { false },
+                        isLive = { true },
+                        isPermitted = { true },
+                        checkSafety = { true },
+                        readFrame = { baseFrame },
+                        dispatchSwipe = {
+                            count++
+                            count < failAt
+                        },
+                        settle = {},
+                        pausedError = ::pausedErr,
+                        restrictedError = ::restrictedErr,
+                        unknownError = ::unknownErr,
+                        acceptedResult = ::ok,
+                    )
+                assertEquals(failAt, count)
+                assertEquals("timeout_outcome_unknown", res.getString("code"))
+                if (failAt == 1) {
+                    assertFalse(res.has("steps_executed"))
+                    assertFalse(res.has("effect"))
+                } else {
+                    assertEquals(1, res.getInt("steps_executed"))
+                    assertFalse(res.has("effect"))
+                }
+            }
+
+            // 7. Closure/revocation returning null frame classifies as not_allowed + unverifiable.
+            for (reps in listOf(3, 1)) {
+                var live = true
+                var dispatches = 0
+                val closedRes =
+                    executeFallbackSwipeScroll(
+                        initialFrame = baseFrame,
+                        repetitions = reps,
+                        isPaused = { false },
+                        isLive = { live },
+                        isPermitted = { true },
+                        checkSafety = { true },
+                        readFrame = {
+                            live = false
+                            null
+                        },
+                        dispatchSwipe = {
+                            dispatches++
+                            true
+                        },
+                        settle = {},
+                        pausedError = ::pausedErr,
+                        restrictedError = ::restrictedErr,
+                        unknownError = ::unknownErr,
+                        acceptedResult = ::ok,
+                    )
+                assertEquals(1, dispatches)
+                assertEquals("not_allowed", closedRes.getString("code"))
+                assertEquals("unverifiable", closedRes.getString("effect"))
+                assertFalse(closedRes.getBoolean("verified"))
+                assertEquals(1, closedRes.getInt("steps_executed"))
+
+                var perm = true
+                var permDispatches = 0
+                val permRes =
+                    executeFallbackSwipeScroll(
+                        initialFrame = baseFrame,
+                        repetitions = reps,
+                        isPaused = { false },
+                        isLive = { true },
+                        isPermitted = { perm },
+                        checkSafety = { true },
+                        readFrame = {
+                            perm = false
+                            null
+                        },
+                        dispatchSwipe = {
+                            permDispatches++
+                            true
+                        },
+                        settle = {},
+                        pausedError = ::pausedErr,
+                        restrictedError = ::restrictedErr,
+                        unknownError = ::unknownErr,
+                        acceptedResult = ::ok,
+                    )
+                assertEquals(1, permDispatches)
+                assertEquals("not_allowed", permRes.getString("code"))
+                assertEquals("unverifiable", permRes.getString("effect"))
+                assertFalse(permRes.getBoolean("verified"))
+                assertEquals(1, permRes.getInt("steps_executed"))
+            }
+
+            // 8. Final-step revocation on same-window frame and step-2 safety failure return not_allowed + unverifiable.
+            var finalPerm = true
+            var finalPermDispatches = 0
+            val finalRevoked =
+                executeFallbackSwipeScroll(
+                    initialFrame = baseFrame,
+                    repetitions = 1,
+                    isPaused = { false },
+                    isLive = { true },
+                    isPermitted = { finalPerm },
+                    checkSafety = { true },
+                    readFrame = {
+                        finalPerm = false
+                        baseFrame
+                    },
+                    dispatchSwipe = {
+                        finalPermDispatches++
+                        true
+                    },
+                    settle = {},
+                    pausedError = ::pausedErr,
+                    restrictedError = ::restrictedErr,
+                    unknownError = ::unknownErr,
+                    acceptedResult = ::ok,
+                )
+            assertEquals(1, finalPermDispatches)
+            assertEquals("not_allowed", finalRevoked.getString("code"))
+            assertEquals("unverifiable", finalRevoked.getString("effect"))
+            assertFalse(finalRevoked.getBoolean("verified"))
+            assertEquals(1, finalRevoked.getInt("steps_executed"))
+
+            var safe = true
+            var unsafeDispatches = 0
+            val unsafe =
+                executeFallbackSwipeScroll(
+                    initialFrame = baseFrame,
+                    repetitions = 3,
+                    isPaused = { false },
+                    isLive = { true },
+                    isPermitted = { true },
+                    checkSafety = { safe },
+                    readFrame = { baseFrame },
+                    dispatchSwipe = {
+                        unsafeDispatches++
+                        safe = false
+                        true
+                    },
+                    settle = {},
+                    pausedError = ::pausedErr,
+                    restrictedError = ::restrictedErr,
+                    unknownError = ::unknownErr,
+                    acceptedResult = ::ok,
+                )
+            assertEquals(1, unsafeDispatches)
+            assertEquals("not_allowed", unsafe.getString("code"))
+            assertEquals("unverifiable", unsafe.getString("effect"))
+            assertFalse(unsafe.getBoolean("verified"))
+            assertEquals(1, unsafe.getInt("steps_executed"))
+
+            // 9. Healthy blank-canvas same-window 2-step swipe reports effect=unverifiable honestly.
+            var healthyDispatches = 0
+            val healthy =
+                executeFallbackSwipeScroll(
+                    initialFrame = baseFrame,
+                    repetitions = 2,
+                    clampedFrom = 8,
+                    isPaused = { false },
+                    isLive = { true },
+                    isPermitted = { true },
+                    checkSafety = { true },
+                    readFrame = { baseFrame },
+                    dispatchSwipe = {
+                        healthyDispatches++
+                        true
+                    },
+                    settle = {},
+                    pausedError = ::pausedErr,
+                    restrictedError = ::restrictedErr,
+                    unknownError = ::unknownErr,
+                    acceptedResult = ::ok,
+                )
+            assertEquals(2, healthyDispatches)
+            assertTrue(healthy.getBoolean("ok"))
+            assertEquals("unverifiable", healthy.getString("effect"))
+            assertFalse(healthy.getBoolean("verified"))
+            assertEquals(2, healthy.getInt("steps_executed"))
+            assertEquals(8, healthy.getInt("clamped_from"))
+
+            // 10. Healthy 2-step swipe with observable AX movement reports effect=confirmed and verified=true.
+            val beforeEl = PhoneElement("0.0", PhoneRole.Button, "Card A", "10 400 200 500")
+            val afterEl = PhoneElement("0.0", PhoneRole.Button, "Card A", "10 120 200 220")
+            val canvasBefore = baseFrame.copy(elements = listOf(beforeEl))
+            val canvasAfter = baseFrame.copy(elements = listOf(afterEl))
+            var movedDispatches = 0
+            val movedHealthy =
+                executeFallbackSwipeScroll(
+                    initialFrame = canvasBefore,
+                    repetitions = 2,
+                    isPaused = { false },
+                    isLive = { true },
+                    isPermitted = { true },
+                    checkSafety = { true },
+                    readFrame = { canvasAfter },
+                    dispatchSwipe = {
+                        movedDispatches++
+                        true
+                    },
+                    settle = {},
+                    pausedError = ::pausedErr,
+                    restrictedError = ::restrictedErr,
+                    unknownError = ::unknownErr,
+                    acceptedResult = ::ok,
+                )
+            assertEquals(2, movedDispatches)
+            assertTrue(movedHealthy.getBoolean("ok"))
+            assertEquals("confirmed", movedHealthy.getString("effect"))
+            assertTrue(movedHealthy.getBoolean("verified"))
+            assertEquals(2, movedHealthy.getInt("steps_executed"))
         }
 }

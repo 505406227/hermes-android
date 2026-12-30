@@ -1167,4 +1167,112 @@ class TouchYieldMonitorTest {
         assertNull(controller.lastActionSnapshot())
         assertNull(controller.lastPauseDiagnostic)
     }
+
+    @Test
+    fun unattributedCanceledUnrelatedSystemDialogAndRealTakeoverEventsAlwaysPause() {
+        val clock = FakeClock(10_000L)
+        val controller = TouchYieldController(ScreenActionLedger(clockMs = clock::read))
+        val launcherPkg = "com.google.android.apps.nexuslauncher"
+        val appA = "com.example.shop"
+        val systemPkgs =
+            listOf(
+                "com.android.systemui",
+                "com.android.settings",
+                "android",
+                "com.google.android.permissioncontroller",
+            )
+
+        controller.onSessionStarted()
+
+        // 1. Canceled action: diagnostic snapshot stays populated, yet subsequent scrolls always pause.
+        val canceledToken = controller.beginAction(ScreenActionKind.Gesture, launcherPkg)
+        controller.cancelAction(canceledToken)
+        assertEquals(0, controller.activeLedgerCount())
+        assertEquals(ScreenActionSnapshot(ScreenActionKind.Gesture, launcherPkg, 10_000L), controller.lastActionSnapshot())
+        assertTrue(controller.onSemanticInteraction(SemanticInteractionKind.Scroll, launcherPkg))
+        assertTrue(controller.isPaused)
+        assertEquals(GuidePauseReason.UserInteraction, controller.pauseReason)
+
+        assertTrue(controller.resume())
+        assertTrue(controller.onSemanticInteraction(SemanticInteractionKind.Scroll, "com.android.systemui"))
+        assertTrue(controller.isPaused)
+        assertEquals(GuidePauseReason.UserInteraction, controller.pauseReason)
+
+        // 2. Unattributed transition (window change before any active matching action, or after unrelated action expires).
+        assertTrue(controller.resume())
+        val expiredToken = controller.beginAction(ScreenActionKind.Gesture, launcherPkg)
+        clock.nowMs += 50L
+        controller.finishAction(expiredToken)
+        clock.nowMs += ScreenActionKind.Gesture.semanticEchoWindowMs + 1L
+        assertEquals(0, controller.activeLedgerCount())
+        assertTrue(controller.onSemanticInteraction(SemanticInteractionKind.Scroll, "com.android.systemui"))
+        assertTrue(controller.isPaused)
+        assertEquals(GuidePauseReason.UserInteraction, controller.pauseReason)
+
+        // 3. Unrelated active action on launcher or appA never suppresses system_ui semantic events.
+        for (kind in SemanticInteractionKind.entries) {
+            assertTrue(controller.resume())
+            val launcherGesture = controller.beginAction(ScreenActionKind.Gesture, launcherPkg)
+            assertTrue(
+                "system_ui/$kind must pause during launcher Gesture",
+                controller.onSemanticInteraction(kind, "com.android.systemui"),
+            )
+            assertTrue(controller.isPaused)
+            assertEquals(GuidePauseReason.UserInteraction, controller.pauseReason)
+            controller.cancelAction(launcherGesture)
+
+            assertTrue(controller.resume())
+            val appAClick = controller.beginAction(ScreenActionKind.Click, appA)
+            assertTrue(
+                "system_ui/$kind must pause during appA Click",
+                controller.onSemanticInteraction(kind, "com.android.systemui"),
+            )
+            assertTrue(controller.isPaused)
+            assertEquals(GuidePauseReason.UserInteraction, controller.pauseReason)
+            controller.cancelAction(appAClick)
+        }
+        assertTrue(controller.resume())
+        val appAScroll = controller.beginAction(ScreenActionKind.Scroll, appA)
+        assertTrue(controller.onSemanticInteraction(SemanticInteractionKind.Scroll, "com.android.systemui"))
+        assertEquals(GuidePauseReason.UserInteraction, controller.pauseReason)
+        controller.cancelAction(appAScroll)
+
+        // 4. Settings, android framework dialogs, and permission controller always pause during active actions.
+        for (sysPkg in systemPkgs) {
+            for (kind in SemanticInteractionKind.entries) {
+                assertTrue(controller.resume())
+                val gToken = controller.beginAction(ScreenActionKind.Gesture, appA)
+                assertTrue("$sysPkg/$kind must pause during appA Gesture", controller.onSemanticInteraction(kind, sysPkg))
+                assertEquals(GuidePauseReason.UserInteraction, controller.pauseReason)
+                controller.cancelAction(gToken)
+
+                assertTrue(controller.resume())
+                val gaToken = controller.beginAction(ScreenActionKind.GlobalAction, appA)
+                controller.finishAction(gaToken)
+                clock.nowMs += 20L
+                assertTrue("$sysPkg/$kind must pause after GlobalAction", controller.onSemanticInteraction(kind, sysPkg))
+                assertEquals(GuidePauseReason.UserInteraction, controller.pauseReason)
+            }
+        }
+
+        // 5. Real user touch (idle or active Scroll) and non-touch takeover outside echo pause with distinct reasons.
+        assertTrue(controller.resume())
+        assertTrue(controller.onOutsideTouch())
+        assertTrue(controller.isPaused)
+        assertEquals(GuidePauseReason.UserTouch, controller.pauseReason)
+
+        assertTrue(controller.resume())
+        val activeScroll = controller.beginAction(ScreenActionKind.Scroll, appA)
+        assertTrue(controller.onOutsideTouch())
+        assertTrue(controller.isPaused)
+        assertEquals(GuidePauseReason.UserTouch, controller.pauseReason)
+        controller.cancelAction(activeScroll)
+
+        for (kind in SemanticInteractionKind.entries) {
+            assertTrue(controller.resume())
+            assertTrue("$kind outside echo must pause", controller.onSemanticInteraction(kind, appA))
+            assertTrue(controller.isPaused)
+            assertEquals(GuidePauseReason.UserInteraction, controller.pauseReason)
+        }
+    }
 }

@@ -17,93 +17,68 @@
   签名授权**仅限 `53`**（禁公开发布、严禁重签/重发、暂无新签名授权）。
   试用仅限本机恢复聊天覆盖升级：请避免新填本地密钥，暂勿启用手机操控。
 - **历史同树对照**：原包 53=`c7a0971b`（现主线同树 `428fd852`）、冷启动修复 `418b32de`（同树 `0b69cfdd`）、原 `756871f9`（同树 `4bec2bfe`）。
-- **当前 `main`**：**`0bd32e77`**（`0bd32e7722df5bae44c1ce9b2a31bc6347e53ce6`）。
-  作者/提交者署名校正已于 `5aba4d12`（`f777aace`）完成。
-  [`app/build.gradle.kts`](../app/build.gradle.kts) 配置为 `minSdk = 34` / `targetSdk = 36`、
-  `versionCode = 53`、`versionName = "1.1.2"`，发布构建有意保持 `isMinifyEnabled = false`。
-  内置运行时对齐 Hermes Agent `v1.1.2` 与官方连接器 `2.0.4`（兼容远端 `v1.1.1`）；
+- **当前 `main` 基线**：**`0ebf92d5`**（Actions CI `52808704700` 全绿，`3,452/3,452` 单测无失败）。
+  Wave 9 Batch 8 在 [`app/build.gradle.kts`](../app/build.gradle.kts) 保持 `minSdk = 34` / `targetSdk = 36`、
+  `versionName = "1.1.2"`，并将 `versionCode` 递增至 **`54`**（仅源码与调试验证，不动冻结包 `53`、密钥、标签或 Releases）。
+  发布构建有意保持 `isMinifyEnabled = false`。内置运行时对齐 Hermes Agent `v1.1.2` 与官方连接器 `2.0.4`（兼容远端 `v1.1.1`）；
   原创部分采用 [MIT 许可证](../LICENSE)。
 - **长期版本规则**：`versionName` 跟踪最高已验证上游（`1.1.2`）；
   同上游修复保持 `1.1.2` 并单调递增 `versionCode`，标签与文件名保留构建号，不改历史标签。
-- **模块拆分规模**：`MainActivity.kt` **14,119** 行（已抽离 `ColdStartRestoreCoordinator.kt`，
-  参数由 `37` 收敛至 `10`，并抽离 `SessionNavigationCoordinator.kt` 与共享
-  `ChatStateColdStartAdapter`）；`ParityWorkspaceRoutes.kt` **1,714** 行。
+- **模块拆分规模**：`MainActivity.kt` **14,119** 行（已抽离 `ColdStartRestoreCoordinator.kt`、`SessionNavigationCoordinator.kt` 与共享 `ChatStateColdStartAdapter`）；`ParityWorkspaceRoutes.kt` **1,714** 行。
 
 ### 自冻结包 `53` 以来的主要增量
 
 - **Wave 8**：收件箱“直接回复”保稿与失败关闭；多 Bot 后台槽位隔离；极简模式接管横幅；
   生命周期感知一次性提醒与 `PhoneBridge` 四态租约结果；启动链坏键隔离与首启引导衔接。
-- **Wave 9（Batch 1–3，`461afe9b` / `7a5aff00` / `0bd32e77`）**：
-  后台接收「启动中 vs 运行中」诚实状态与平实结果文案；
-  新增 39 条 ZH/EN/AR/JA 本地化 `AppStringKey`（含 `MobileLiveExecutionBanner`）；
-  `PreferenceChanges` Float/Set 回滚与 `BotAvatarBook` 防护；
-  `SessionNavigationCoordinator` 抽离、`ColdStartRestoreCoordinator` 收敛与 `ChatStateColdStartAdapter` 共享；
-  清理死路径 `clearDraft`；
-  仅限 `debug` 的六重门控回环 HTTPS 冷启动探针（测试迁入 `testDebug`，中性逐目标健康探测传输）；
-  极简模式较长授权渐进披露（`更多授权选项` → `本会话允许` / `始终允许`，均需二次确认且切换/失权重置）；
-  `AssistantTableView` 移除 `IntrinsicSize.Min`/`fillMaxHeight` 及 `AnalyticsAndPreviewClient` 用量在途去重。
+- **Wave 9 Batch 1–7（至 `0ebf92d5`）**：
+  后台接收「启动中 vs 运行中」诚实状态与平实结果文案；39 条 ZH/EN/AR/JA 本地化；
+  `PreferenceChanges` 回滚与 `BotAvatarBook` 防护；清理死路径 `clearDraft`；
+  仅限 `debug` 的六重门控回环 HTTPS 冷启动探针及按 origin 发现链路传输对齐；
+  极简模式较长授权渐进披露与 `LiveStreamingFoldCrashDeviceTest` 独立非内联观测边界；
+  `ApprovalReviewContent`、`UiBlocks`、`ApprovalSettings`、`BotManagementScreen` 永久授权范围与撤销边界白话提示；
+  `Window.Callback` 公开委托取代 `onUserInteraction()` 假触发（解决冷启动切应用假暂停）；
+  单目标嵌套 `AXScrollArea` 滚动、共享 `executeAxScroll` 回执及冷空 AX 树有界只读轮询（客观返回 `view_not_ready`）。
+- **Wave 9 Batch 8（`versionCode = 54`）**：
+  `versionCode` 由 `53` 递增至 `54`（`versionName = "1.1.2"`）；
+  撤回无法严谨归因的 `system_ui` 滚动过渡时间窗口例外（完整恢复 `PhoneAssistService.kt` 让手逻辑，保留真实触碰与非触碰接管）；
+  从根因收口 `ScreenGuideSession.scroll()`：`decideNoAxScrollFallback` 在截断 AX 树（`truncated`）、主屏幕或已存在不匹配 AX 滚动容器时拒绝盲滑并返回 `no_scroll_target`（`steps_executed=0`），存在反向滚动能力时返回 `already_at_edge`（`reached_edge=true`、`steps_executed=0`）；
+  抽取共享 `executeFallbackSwipeScroll` 在每步及末步后核对会话、授权与前台窗口，窗口或显示变化立即停止后续手势；
+  按内置 `v1.1.2` `computer_use` 回执语义对齐滚动结果：`already_at_edge` / `no_scroll_target` 不再误报已接收（注：未改动的上游 `tool.py:1485` 对非 `ok` 通用返回 `escalate` 提示，但 `_step_stops` 与 Android 协议层均会中止批次）；无可见进展返回 `effect=suspected_noop`；已发送输入后发生窗口或目标变化返回 `scroll_outcome_unverifiable` + `effect=unverifiable`（避免 `stale_element` 误导为未发送）；`PhoneComputerProtocol` 在 `suspected_noop` 与 `unverifiable`（含 `ok=true` 无障碍未证实的空白画布滑动，刻意比上游 `_step_stops` 更保守）时均封止后续 `run_steps` 写入，确认进展时放行；
+  精简 `ApprovalSettings` 确认按钮文案为 `确认启用`，消除 390dp 中文截断；
+  补齐取消动作、先切窗、无关动作、设置与系统弹窗及真实接管反证单测。
 
-### 分层验证覆盖（`0bd32e77`）
+### 分层验证覆盖
 
 | 验证层 | 状态 | 关键证据与边界 |
 | --- | --- | --- |
-| 静态门禁 | 全绿 | `ui_copy_audit 5597/0`、`matrix_test 23/23 OK`、`matrix_facts 5095/0`；`test_lab.py 50/50 OK`（Win OpenSSL 3.5.6 与 Linux OpenSSL 3.0.13 核于 `7a5aff00`，`0bd32e77` 未改） |
-| 专用主机 Gradle | 全绿 | `:app:ktlintCheck`（Main/Debug/Release/Test/TestDebug/AndroidTest 全 6 源集）、`:app:assembleDebug`、`:app:assembleDebugAndroidTest`、`:app:testDebugUnitTest` **`372` 套件 / `3,417` 项 / `0F/0E/0S`** |
-| API 34 会话 1（L05） | 全绿 | `hav-a9b3c001`（`23.589s`）**`14/14 PASS`**：`StartupBadPrefRecoveryDeviceTest 6/6`、`ApprovalProgressiveDisclosureDeviceTest 5/5`、`ChatScrollFrameBreakdownDeviceTest 3/3`；前序 `461afe9b` 已验 `25/25 PASS`（含极简接管 `4/4`、定时收件箱 `3/3`、首启通知 `12/12`） |
-| API 34 会话 2（合成探针） | 通过（非真实网关） | 与会话 1 并发执行 `hav-a9b3c002`：回环 HTTPS 模拟冷启动 `RC=0`（明细见下；与真实网关严格区分） |
-| L06 / L07 隔离 Hermes | 历史部分通过 | `756871f9` W9 Phase B：`focus_app("Chrome", raise_window=true)` 通过，`USER_INTERACTION_HITS=0`、`CODE_4403_HITS=0`；因 `ProjectWelcome` 通知勾选未弹系统框致第 3 次审批超时，待新版本复跑 |
-| L08 / L09 / 真实场景 | 未覆盖 | 真实网关冷启动、L08 外部服务（FCM、Nous Portal、三方渠道）、真实闹钟响铃、L09 ARM64 真机、原 `52` 已登录远端 HTTPS 升级 |
+| 静态门禁 | 全绿 | `0ebf92d5`：`ui_copy_audit 5603/0`、`matrix_test 23/23 OK`、`matrix_facts 5095/0`；`CR=0` |
+| 主机 Gradle / CI | 全绿 | `0ebf92d5` Actions CI `52808704700` 与专用构建机：全 6 源集 `:app:ktlintCheck`、`:app:reviewKtlintBaseline`、`:app:lintDebug`（`errors=0 warnings=268 hints=30`）、`:app:assembleDebug`、`:app:assembleDebugAndroidTest`、`:app:testDebugUnitTest` **`375` 套件 / `3,452` 项 / `0F/0E/0S`** |
+| API 34 隔离实测（`0ebf92d5`） | 全绿 | 4 个独立会话合计 **`283/283 PASS`**（51 类）：`hav-a9b70003` **`19/19`**（审批披露 `5`、让手事件源 `2`、暂停票据 `5`、真实交互 `7`）；`hav-a9b80001` **`40/40`**（11 类日常连续性/草稿/附件/快回/分栏）；`hav-a9b80002` **`90/90`**（15 类长历史/流式/折叠/唤醒/密钥库/通知/极简接管/手机权限）；`hav-a9b80003` **`134/134`**（21 类激活/编辑器/下载/路由/中继/审批/定时/日历/文档/启动缓存） |
+| 合成回环冷启动（`0ebf92d5`） | 通过（非真实网关） | `hav-a9b80004` `cold-start --runs 2 --loopback-gateway` `RC=0`：请求数由 `0bd32e77` 的 `13` 降至 **`9`**（移除冷启动未消费 `/api/analytics/usage ×3` 与重复 `/api/cron/jobs`）；Run 1 `am_start=2255ms` / `gateway_ready=2837.24ms` / `composer_visible=5126.65ms`；Run 2 `am_start=2257ms` / `gateway_ready=2866.57ms` / `composer_visible=5098.09ms`；`POST /api/auth/ws-ticket` 按预期 `405` |
+| 原 `v1.1.1-52` 离线升级复现 | 通过（合成离线） | `3b1e039d` 合成调试签名预置离线会话索引与草稿：旧 `52` 离线冷开精确复现 `BotProfileProblem` 崩溃；覆盖安装至 `a0674879`（保留 `firstInstallTime`）后连续 **`×2`** 离线冷开零崩溃，缓存消息与草稿完好。真实远端 HTTPS 登录升级因旧 `52` 无回环传输仍留未验 |
+| `53 -> 54` 升级验证 | 已通过（待修订提交复跑） | 独立于 `52` 升级路径：`hav-a9b90053` 以 `c7a0971b` (`53`) 的同调试签名调试包覆盖安装至前一调试包 (`54`)，保留 `firstInstallTime`；`×2` 离线冷开零崩溃、零自动重发，登录态、历史、草稿及未确定回执完好（两次冷开观测到 `sourceChannel` 为 `cli`，在 `53` 与 `54` 行为一致）；修订提交上复跑确认 |
+| L07 真实模型与端到端 | 部分进展 | `0ebf92d5` 短探针 A 冷启 Chrome/轻聊/橙子闪购零假暂停且真触摸即时暂停；真实模型默认 `manual` 审批卡片、用户主动切至 `跳过常规审批`（`approvals.mode="off"`）与现有 `本会话允许` 会话授权复用（session grants）三类分开记账（关闭常规审批不计入默认自主完成）。因旧版桌面 `scroll("up")` 盲滑拉出 `NotificationShade` 导致打断，待 `54` 修复后完整复跑四应用比价与同会话复用 |
+| L08 / L09 / 未覆盖 | 未覆盖 | 真实网关冷启动、L08 外部服务（FCM、Nous Portal、三方渠道）、真实闹钟响铃、L09 ARM64 真机 / OPPO 触控回声与功耗、原 `52` 真实远端 HTTPS 登录升级 |
 | L10 签名与资产 | 仅冻结包 `53` | `c7a0971b`：`V3` 单签、`178/178` 16 KiB 对齐、`zipalign` RC=0、`80` 锁定源文件通过 |
 
-- **成对 `HermesScrollBreakdown`（`7a5aff00` → `0bd32e77`）**：
-  样本 `buildRichHistory(64)`（64 条交替消息 / 32 轮问答）；因 `frames=16`，`p95 == max`：
-  - `baseline_full_64`（`scrollDeltaPx=23130`）：`16/16` 超帧，
-    `total p50/max 181.95/400.14 → 183.41/482.51 ms`，
-    `commandIssue p95(=max) 20.16 → 11.55 ms`，`swapBuffers p95(=max) 31.42 → 41.89 ms`，
-    `unknownDelay p50/max 160.03/358.50 → 161.50/441.33 ms`，`GC 1/17 → 1/21 ms`（`blocking 0`）。
-  - `no_tables_64`（`scrollDeltaPx=23130`）：`16/16` 超帧，
-    `total p50/max 58.66/166.79 → 66.83/144.48 ms`，
-    `commandIssue p95(=max) 2.69 → 2.52 ms`，
-    `unknownDelay p50/max 49.31/147.25 → 38.54/136.79 ms`。
-  - `short_16_baseline`（`scrollDeltaPx=9228`）：`overDeadline 16/79 → 16/78`，
-    `total p50/p95/max 33.42/81.84/407.43 → 28.28/101.01/433.44 ms`，
-    `commandIssue p95 12.72 → 9.65 ms`，`GC 0`。
-- **合成回环 HTTPS 冷启动探针（`hav-a9b3c002`，非真实网关）**：
-  `cold-start --runs 2 --loopback-gateway` `RC=0`。
-  Run 1：`am_start=3019ms`、`gateway_ready_ms=3665.12ms`、`composer_visible_ms=6230.92ms`；
-  Run 2：`am_start=2741ms`、`gateway_ready_ms=3407.61ms`、`composer_visible_ms=5849.86ms`。
-  `POST /api/auth/ws-ticket` 按预期返回 `405`；每轮 13 次请求，含
-  `/api/analytics/usage ×3`（`30/7/90` 冷启动预取）与 `/api/cron/jobs ×2`（`404` 后约 `3.05s` 重试）。
-  前序独立 `7a5aff00` 离线冷启动 `RC=0`、回环约 `2.8s`。
-
-### 范围、证据与长期原则
+### 范围、证据与已知问题
 
 - [全量任务书](desktop-feature-parity.md)划定范围，[覆盖矩阵](feature-coverage.md)是唯一进度台账，
   [审计索引](feature-audit/README.md)区分现行 `facts/` 与历史 `runs/`。
-  仅按负责域查阅 `feature-coverage.md` 对应章节与 `docs/feature-audit/facts/<domain>.jsonl`（36 份）：
-  - 对话与导航：`composer`、`navigation`、`routing`、`origins`、`targets`、`common-copy`、`common-menu`、
-    `common-refresh`、`guidance`、`activation`、`prompt-library`、`workspace-widget`
-  - 阅读、模型与消息：`reader`、`common-reader-actions`、`common-reader-export`、`common-reader-open`、
-    `common-reader-receipts`、`common-reader-state`、`models`、`ongoing-and-bubbles`、
-    `result-notifications`、`scheduled-tasks`
-  - Agent、文件与代码：`agent-delivery`、`agent-exchange`、`files`、`git-writes`、`network-core`、
-    `runtime`、`remaining-27-tasks`
-  - 授权与设备能力：`approval-policy`、`grant-controls`、`phone-calendar`、`phone-reminders`、
-    `device-contacts-location`、`device-health`、`device-storage`
-- 规范：[产品哲学](product-philosophy.md)、[验收模板](mobile-task-acceptance.md)、
-  [设计索引](design-system/README.md)、[移动界面](mobile-interface.md)、[兼容性](compatibility.md)、
-  [模块边界](architecture/module-boundaries.md)、[技术演进](technology-inventory.md)。
+- 已知待跟进问题：
+  1. **Chrome 地址栏 `Focus` 后 `Scroll 4096` 假暂停**（独立浏览器回归，`1044–1156ms` 后触发）；
+  2. **Compose 独立 `Dialog` / `ModalBottomSheet` 非触控滚动盲区**（触控仍由 sentinel 即时接管）；
+  3. **Chromium WebView 113 内层 CSS `overflow-y: auto` 滚动后 AX 坐标陈旧**（`PhoneAssistService` 多次 `clearCache()`/`refresh()` 仍返回旧坐标，而 `uiautomator dump` 即时读出新位置；待评估平台兼容方案）；
+  4. **敏感词整页拦截误伤普通群聊警示句**（含「验证码」的 27 字闲聊配合底部输入框返回 `no_window`，安全策略暂未放宽）；
+  5. **桌面手势与真实模型首跳体验**（`focus_app` 默认 `raise_window=false` 时未打开应用返回未找到窗口；主屏幕及无匹配滚动容器已拒绝盲滑返回 `no_scroll_target`，仅反向可滚的非主屏幕返回 `already_at_edge`（`steps_executed=0`、`reached_edge=true`）；`som` OCR 单帧耗时 `8s–26s`）；
+  6. **永久授权独立规则管理 UI** 与 **设置搜索中英文关键词互通**（搜 `approval` 未命中中文 `Bot 默认审批`）。
 - 长期红线：授权绑定用户、设备、Bot、能力、操作、范围与有效期，撤权即时生效；主题只用 `HermesThemePackSpec`；
   首启与关于页保留非官方身份、Nous Research 致谢与官方入口，关于页永久保留[项目缘起](design-system/plain-language.md#项目缘起)、
   许可原文与[第三方声明](../THIRD_PARTY_NOTICES.md)。
 
 ## 下一步
 
-1. **收敛冷启动与轮询请求**：移除未被消费的聊天冷启动用量预取（`/api/analytics/usage`）；
-   将单飞等待方的权限与代次语义对齐 `SharedReads`；在 `pollWorkspaceReads` 中对 `403/404/405` 增加退避；
-   为回环 HTTPS 探针补充无敏感信息的查询参数与分段耗时日志。
-2. **定位 64 条长历史 `unknownDelay` 主瓶颈**：拆测 `SelectionContainer`、`GPU_DURATION`、
-   重组次数与持续滚动样本数，拿到实测依据后再决定后续优化方向。
-3. **完成 W9 Phase B 复跑**：核对全新安装 `ProjectWelcome` 通知授权引导、补充单调时钟分段耗时并拉取最终评分。
-4. **持续跟踪跨域缺口与签名纪律**：跟进真实网关冷启动、真实闹钟响铃、L08、L09 ARM64 真机
-   与原 `52` 已登录远端 HTTPS 升级；严格遵守不重签、不重发 `1.1.2 (53)` 的签名边界。
+1. 完成 Wave 9 Batch 8（`versionCode = 54`）冷盲审、专用构建机全量校验、`hav-a9b90001` 回归与 `53 -> 54` 覆盖升级验证。
+2. 在 `54` 上完整复跑四应用真实模型主片（首用与同会话复用分开记录，输出干净演示片段与独立评分）。
+3. 推进 Chrome 地址栏 `Focus -> Scroll 4096` 独立浏览器回归、WebView 内层滚动 AX 陈旧排查及跨平台/真实设备缺口跟踪。
+4. 严格遵守签名边界：不重签、不重发 `1.1.2 (53)`，不触碰远端标签与 Releases。

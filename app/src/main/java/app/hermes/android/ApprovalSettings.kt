@@ -174,7 +174,7 @@ private fun BotApprovalChoices(
         SettingsConfirmDialog(
             title = "为 @$profile 启用${next.label}？",
             impact = next.riskWarning(multiple = false).orEmpty(),
-            confirmLabel = "启用${next.label}",
+            confirmLabel = "确认启用",
             destructive = next == BotApprovalMode.Off,
             confirmEnabled = enabled,
             onConfirm = {

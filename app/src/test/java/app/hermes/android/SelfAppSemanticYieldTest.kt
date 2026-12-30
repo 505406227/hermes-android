@@ -455,4 +455,94 @@ class SelfAppSemanticYieldTest {
         assertTrue(shouldNoteSelfAppKeyAction(KeyEvent.ACTION_DOWN))
         assertFalse(shouldNoteSelfAppKeyAction(KeyEvent.ACTION_UP))
     }
+
+    @Test
+    fun nonSelfSystemSettingsAndDialogSemanticEventsAreNeverIgnoredAndRealTakeoverStillYields() {
+        val nowMs = 50_000L
+        val nonSelfPackages =
+            listOf(
+                systemUiPkg,
+                "com.android.settings",
+                "android",
+                "com.google.android.permissioncontroller",
+                targetPkg,
+            )
+        for (pkg in nonSelfPackages) {
+            for (kind in SemanticInteractionKind.entries) {
+                // Past the explicit post-resume Click grace, no non-self event is ever suppressed.
+                assertFalse(
+                    "$pkg/$kind must never be ignored outside post-resume Click grace",
+                    shouldIgnoreSelfAppSemanticEvent(
+                        kind = kind,
+                        eventPkg = pkg,
+                        selfPkg = selfPkg,
+                        sentinelAttached = true,
+                        nowUptimeMs = nowMs,
+                        resumeClickGraceUntilMs = nowMs - 1L,
+                        lastResumeAtMs = nowMs - 1_000L,
+                        lastSelfAppInteractionAtMs = nowMs - 10L,
+                    ),
+                )
+            }
+            // Even during the 250ms post-resume Click grace, Scroll and TextChange are never ignored.
+            for (nonClick in listOf(SemanticInteractionKind.Scroll, SemanticInteractionKind.TextChange)) {
+                assertFalse(
+                    "$pkg/$nonClick must never be ignored during resume Click grace",
+                    shouldIgnoreSelfAppSemanticEvent(
+                        kind = nonClick,
+                        eventPkg = pkg,
+                        selfPkg = selfPkg,
+                        sentinelAttached = true,
+                        nowUptimeMs = nowMs,
+                        resumeClickGraceUntilMs = nowMs + 250L,
+                        lastResumeAtMs = nowMs,
+                        lastSelfAppInteractionAtMs = 0L,
+                    ),
+                )
+            }
+        }
+        // During post-resume Click grace, Settings, framework dialogs, permission resolvers, and target apps still yield.
+        for (pkg in listOf("com.android.settings", "android", "com.google.android.permissioncontroller", targetPkg)) {
+            assertFalse(
+                "$pkg Click must still yield during resume Click grace",
+                shouldIgnoreSelfAppSemanticEvent(
+                    kind = SemanticInteractionKind.Click,
+                    eventPkg = pkg,
+                    selfPkg = selfPkg,
+                    sentinelAttached = true,
+                    nowUptimeMs = nowMs,
+                    resumeClickGraceUntilMs = nowMs + 250L,
+                    lastResumeAtMs = nowMs,
+                    lastSelfAppInteractionAtMs = 0L,
+                ),
+            )
+        }
+        // Real self-app takeover (recent user interaction after monitor re-enable, or detached sentinel) is never ignored.
+        assertFalse(
+            shouldIgnoreSelfAppSemanticEvent(
+                kind = SemanticInteractionKind.Scroll,
+                eventPkg = selfPkg,
+                selfPkg = selfPkg,
+                sentinelAttached = true,
+                nowUptimeMs = nowMs,
+                resumeClickGraceUntilMs = 0L,
+                lastResumeAtMs = nowMs - 1_000L,
+                lastSelfAppInteractionAtMs = nowMs - 50L,
+                lastMonitorEnabledAtMs = nowMs - 200L,
+            ),
+        )
+        assertFalse(
+            shouldIgnoreSelfAppSemanticEvent(
+                kind = SemanticInteractionKind.Scroll,
+                eventPkg = selfPkg,
+                selfPkg = selfPkg,
+                sentinelAttached = false,
+                nowUptimeMs = nowMs,
+                resumeClickGraceUntilMs = 0L,
+                lastResumeAtMs = nowMs - 1_000L,
+                lastSelfAppInteractionAtMs = 0L,
+                lastMonitorEnabledAtMs = nowMs - 200L,
+            ),
+        )
+    }
 }
