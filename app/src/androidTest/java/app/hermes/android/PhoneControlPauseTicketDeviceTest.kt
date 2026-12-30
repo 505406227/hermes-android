@@ -11,7 +11,11 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
@@ -24,6 +28,9 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -31,6 +38,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
@@ -38,8 +46,27 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesTheme
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -51,7 +78,10 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.net.InetAddress
+import java.net.Proxy
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * API 34 instrumentation regression tests for pause-epoch ticket isolation,
@@ -861,5 +891,426 @@ class PhoneControlPauseTicketDeviceTest {
         val zhThisPhone = AppStrings.resolve(HermesLocale.ZH_CN, AppStringKey.TOP_THIS_PHONE)
         ui.onNodeWithText("Main · $zhThisPhone · 已暂停").assertIsDisplayed()
         ui.onAllNodesWithText("on-device.hermes.invalid", substring = true).assertCountEquals(0)
+    }
+
+    @Test
+    fun approvingUnrelatedCardNeverResumesPausedGuideUntilExplicitResumeClicked() {
+        val service = ensureAccessibilityBound()
+        val accountA = remoteAccount("https://alpha.invalid/")
+        val accountB = remoteAccount("https://beta.invalid/")
+        val enManual =
+            "Asked because approvals are set to Manual and no saved approval for this chat or profile covers this. " +
+                "A session approval covers only the chat it was given in."
+        val initialPrompt =
+            Part.Approval(
+                requestId = "unrelated-req-b",
+                command = "computer_use: focus '轻聊'",
+                description = "另一个会话的操作审批",
+                choices = listOf("deny", "once", "session", "always"),
+                allowPermanent = true,
+                toolName = "computer_use",
+                why = enManual,
+            )
+
+        val respondFrames = CopyOnWriteArrayList<JSONObject>()
+        val readySeen = CompletableDeferred<Unit>()
+        val cert = HeldCertificate.Builder().addSubjectAlternativeName("127.0.0.1").build()
+        val serverKeys = HandshakeCertificates.Builder().heldCertificate(cert).build()
+        val clientTrust = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+        val client =
+            OkHttpClient
+                .Builder()
+                .sslSocketFactory(clientTrust.sslSocketFactory(), clientTrust.trustManager)
+                .protocols(listOf(Protocol.HTTP_1_1))
+                .proxy(Proxy.NO_PROXY)
+                .build()
+        val server = MockWebServer()
+        server.useHttps(serverKeys.sslSocketFactory(), false)
+        server.dispatcher =
+            object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse =
+                    MockResponse()
+                        .addHeader("Sec-WebSocket-Protocol", "hermes-gateway-v1")
+                        .withWebSocketUpgrade(
+                            object : WebSocketListener() {
+                                override fun onOpen(
+                                    webSocket: WebSocket,
+                                    response: Response,
+                                ) {
+                                    val ready =
+                                        JSONObject()
+                                            .put("jsonrpc", "2.0")
+                                            .put("method", "event")
+                                            .put(
+                                                "params",
+                                                JSONObject()
+                                                    .put("type", "gateway.ready")
+                                                    .put("payload", JSONObject().put("session_authority", true)),
+                                            )
+                                    webSocket.send(ready.toString())
+                                }
+
+                                override fun onMessage(
+                                    webSocket: WebSocket,
+                                    text: String,
+                                ) {
+                                    val req = JSONObject(text)
+                                    val method = req.getString("method")
+                                    val result =
+                                        when (method) {
+                                            "approval.respond" -> {
+                                                val params = req.getJSONObject("params")
+                                                respondFrames.add(params)
+                                                JSONObject()
+                                                    .put("prompt_id", params.getString("prompt_id"))
+                                                    .put("status", "resolved")
+                                                    .put(
+                                                        "ref",
+                                                        JSONObject()
+                                                            .put("session_id", "session-b")
+                                                            .put("profile", "default")
+                                                            .put("choice", params.getString("choice"))
+                                                            .put("status", "resolved")
+                                                            .put("resolved", true),
+                                                    )
+                                            }
+                                            else -> JSONObject()
+                                        }
+                                    webSocket.send(
+                                        JSONObject()
+                                            .put("jsonrpc", "2.0")
+                                            .put("id", req.get("id"))
+                                            .put("result", result)
+                                            .toString(),
+                                    )
+                                }
+                            },
+                        )
+            }
+        server.start(InetAddress.getByName("127.0.0.1"), 0)
+        val transport = NativeGatewaySocket(10_000L, onUnused = NativeGatewaySocket::close, profile = "default")
+        val listener =
+            object : WebSocketListener() {
+                override fun onOpen(
+                    webSocket: WebSocket,
+                    response: Response,
+                ) = transport.onOpen(webSocket, response)
+
+                override fun onMessage(
+                    webSocket: WebSocket,
+                    text: String,
+                ) {
+                    transport.onMessage(webSocket, text)
+                    if (text.contains("gateway.ready")) readySeen.complete(Unit)
+                }
+
+                override fun onClosing(
+                    webSocket: WebSocket,
+                    code: Int,
+                    reason: String,
+                ) = transport.onClosing(webSocket, code, reason)
+
+                override fun onClosed(
+                    webSocket: WebSocket,
+                    code: Int,
+                    reason: String,
+                ) = transport.onClosed(webSocket, code, reason)
+
+                override fun onFailure(
+                    webSocket: WebSocket,
+                    t: Throwable,
+                    response: Response?,
+                ) {
+                    transport.onFailure(webSocket, t, response)
+                    if (!readySeen.isCompleted) readySeen.completeExceptionally(t)
+                }
+            }
+        val socketClient =
+            client.newWebSocket(
+                Request
+                    .Builder()
+                    .url("wss://127.0.0.1:${server.port}/api/ws")
+                    .header("Sec-WebSocket-Protocol", "hermes-gateway-v1")
+                    .build(),
+                listener,
+            )
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        var connection: NativeGatewayConnection? = null
+        try {
+            runBlocking { withTimeout(5_000L) { readySeen.await() } }
+            val conn =
+                transport.acquire(receivePrompts = true).also {
+                    it.subscription = NativeGatewaySubscription("session-b", "epoch-b")
+                    connection = it
+                }
+            val stream =
+                NativeTurnStream(NativeCheckpoint("epoch-b", 0L, "adm-b", maybeAccepted = true)).apply {
+                    bind("adm-b", 1L)
+                    this.connection = conn
+                }
+            val unrelatedTurn =
+                LiveTurn().apply {
+                    native = stream
+                    parts = listOf(initialPrompt)
+                    waitingApproval = true
+                }
+            val unrelatedSession =
+                SessionState("session-b").apply {
+                    sessionId = "session-b"
+                    botProfile = "default"
+                    live = unrelatedTurn
+                }
+
+            val sessionA = startGuideSession(service, accountA, profile = "default", displayName = "Main")
+            var epochBefore = 0L
+            inst.runOnMainSync {
+                assertTrue(service.touchYield.pause(GuidePauseReason.UserTouch))
+                epochBefore = service.guidePauseEpoch
+                assertTrue(epochBefore > 0L)
+            }
+
+            ui.setContent {
+                HermesTheme {
+                    CompositionLocalProvider(
+                        LocalHermesLocale provides HermesLocale.ZH_CN,
+                        LocalSoftwareKeyboardController provides null,
+                    ) {
+                        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                            val currentPart = unrelatedTurn.parts.single() as Part.Approval
+                            ApprovalMorphContent(
+                                p = LocalPalette.current,
+                                part = currentPart,
+                                busy = unrelatedSession.approvalBusy == currentPart.requestId,
+                                available = true,
+                                allowSession = true,
+                                allowPermanent = true,
+                                maxPanelHeight = 320.dp,
+                            ) { choice ->
+                                answerNativeApproval(
+                                    scope = testScope,
+                                    session = unrelatedSession,
+                                    turn = unrelatedTurn,
+                                    prompt = currentPart,
+                                    choice = choice,
+                                ) { true }
+                            }
+                            ChatComposer(
+                                p = LocalPalette.current,
+                                session = unrelatedSession,
+                                queue = ComposerQueue(),
+                                actions =
+                                    ComposerQueueActions(
+                                        {},
+                                        { _, _ -> },
+                                        {},
+                                        { _, _ -> },
+                                        { _, _ -> },
+                                        {},
+                                        {},
+                                        { _, _ -> },
+                                        {},
+                                    ),
+                                runningInput = RunningInput.Queue,
+                                onSend = {},
+                                onStop = {},
+                                phoneAssistAccountIdentity = accountB.storage.identity,
+                            )
+                        }
+                    }
+                }
+            }
+
+            ui.onNodeWithTag("composer-phone-control-paused-bar").performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText("本会话允许").performScrollTo().performClick()
+            ui.onNodeWithTag("approval-confirm-session").assertExists()
+            ui
+                .onNode(hasText("本会话允许") and hasAnyAncestor(hasTestTag("approval-confirm-session")))
+                .assertIsDisplayed()
+                .performClick()
+
+            ui.waitUntil(5_000L) {
+                (unrelatedTurn.parts.single() as Part.Approval).resolved == "session"
+            }
+            ui.runOnIdle {
+                assertEquals(1, respondFrames.size)
+                assertEquals("unrelated-req-b", respondFrames.single().getString("prompt_id"))
+                assertEquals("session", respondFrames.single().getString("choice"))
+                assertTrue("Unrelated approval must not resume paused guide", service.guidePaused)
+                assertEquals(epochBefore, service.guidePauseEpoch)
+                assertSame(sessionA, service.activeGuideToken)
+            }
+            ui.onNodeWithTag("composer-phone-control-paused-bar").performScrollTo().assertIsDisplayed()
+            ui
+                .onNodeWithTag("composer-phone-control-resume")
+                .performScrollTo()
+                .assertIsDisplayed()
+                .performClick()
+
+            ui.runOnIdle {
+                assertFalse(service.guidePaused)
+                assertEquals(0L, service.guidePauseEpoch)
+                assertTrue(service.guiding)
+                assertSame(sessionA, service.activeGuideToken)
+            }
+            ui.onAllNodesWithTag("composer-phone-control-paused-bar").assertCountEquals(0)
+        } finally {
+            testScope.cancel()
+            runCatching { connection?.close() }
+            runCatching { transport.close() }
+            runCatching { socketClient.cancel() }
+            runCatching { server.shutdown() }
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
+        }
+    }
+
+    @Test
+    fun chatComposerPromptMorphAndPausedBarCoexistAtTightAndLargeFontHeights() {
+        val service = ensureAccessibilityBound()
+        val accountA = remoteAccount("https://alpha.invalid/")
+        val accountB = remoteAccount("https://beta.invalid/")
+        val liveTurn =
+            LiveTurn().apply {
+                parts =
+                    listOf(
+                        Part.Approval(
+                            requestId = "morph-coexist-1",
+                            command = "computer_use: focus '轻聊'",
+                            description = "操作审批",
+                            choices = listOf("deny", "once", "session"),
+                            toolName = "computer_use",
+                        ),
+                    )
+            }
+        val chatSession =
+            SessionState("morph-coexist-chat").apply {
+                botProfile = "default"
+                live = liveTurn
+            }
+        val morph =
+            ComposerPromptMorph(
+                live = liveTurn,
+                readState = null,
+                allowSessionApproval = true,
+                notices = emptyList(),
+                busy = null,
+                selected = null,
+                onSelect = {},
+                onApproval = { _, _, _ -> },
+                onClarify = { _, _, _ -> },
+            )
+        val viewportHeight = mutableStateOf(360.dp)
+        val fontScale = mutableStateOf(1.0f)
+
+        val sessionA = startGuideSession(service, accountA, profile = "default", displayName = "Main")
+        inst.runOnMainSync { assertTrue(service.touchYield.pause(GuidePauseReason.UserTouch)) }
+
+        ui.setContent {
+            HermesTheme {
+                val baseDensity = LocalDensity.current.density
+                CompositionLocalProvider(
+                    LocalHermesLocale provides HermesLocale.ZH_CN,
+                    LocalDensity provides Density(baseDensity, fontScale.value),
+                    LocalSoftwareKeyboardController provides null,
+                ) {
+                    Box(Modifier.width(360.dp).height(viewportHeight.value)) {
+                        ChatComposer(
+                            p = LocalPalette.current,
+                            session = chatSession,
+                            queue = ComposerQueue(),
+                            actions =
+                                ComposerQueueActions(
+                                    {},
+                                    { _, _ -> },
+                                    {},
+                                    { _, _ -> },
+                                    { _, _ -> },
+                                    {},
+                                    {},
+                                    { _, _ -> },
+                                    {},
+                                ),
+                            runningInput = RunningInput.Queue,
+                            onSend = {},
+                            onStop = {},
+                            availableHeight = viewportHeight.value,
+                            phoneAssistAccountIdentity = accountB.storage.identity,
+                            promptMorph = morph,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Case 1: keyboard-tight 360dp @ 1.0f keeps both paused bar and prompt morph non-overlapping & visible.
+        val bar1 =
+            ui
+                .onNodeWithTag("composer-phone-control-paused-bar")
+                .assertIsDisplayed()
+                .fetchSemanticsNode()
+                .boundsInRoot
+        val resume1 =
+            ui
+                .onNodeWithTag("composer-phone-control-resume")
+                .assertIsDisplayed()
+                .fetchSemanticsNode()
+                .boundsInRoot
+        val prompt1 =
+            ui
+                .onNodeWithTag("chat-prompt-controls")
+                .assertIsDisplayed()
+                .fetchSemanticsNode()
+                .boundsInRoot
+        val stop1 =
+            ui
+                .onNodeWithTag("composer-phone-control-stop")
+                .assertIsDisplayed()
+                .fetchSemanticsNode()
+                .boundsInRoot
+        assertNonOverlapping(bar1, prompt1, "Paused bar vs prompt morph (360dp @ 1.0f)")
+        assertNonOverlapping(resume1, prompt1, "Resume pill vs prompt morph (360dp @ 1.0f)")
+        assertNonOverlapping(stop1, prompt1, "Stop pill vs prompt morph (360dp @ 1.0f)")
+
+        // Case 2: large font 1.75f @ 520dp keeps measured stacked paused bar and prompt morph non-overlapping.
+        ui.runOnIdle {
+            viewportHeight.value = 520.dp
+            fontScale.value = 1.75f
+        }
+        val bar2 =
+            ui
+                .onNodeWithTag("composer-phone-control-paused-bar")
+                .assertIsDisplayed()
+                .fetchSemanticsNode()
+                .boundsInRoot
+        val resume2 =
+            ui
+                .onNodeWithTag("composer-phone-control-resume")
+                .assertIsDisplayed()
+                .fetchSemanticsNode()
+                .boundsInRoot
+        val prompt2 =
+            ui
+                .onNodeWithTag("chat-prompt-controls")
+                .assertIsDisplayed()
+                .fetchSemanticsNode()
+                .boundsInRoot
+        val stop2 =
+            ui
+                .onNodeWithTag("composer-phone-control-stop")
+                .assertIsDisplayed()
+                .fetchSemanticsNode()
+                .boundsInRoot
+        assertNonOverlapping(bar2, prompt2, "Paused bar vs prompt morph (520dp @ 1.75f)")
+        assertNonOverlapping(resume2, prompt2, "Resume pill vs prompt morph (520dp @ 1.75f)")
+        assertNonOverlapping(stop2, prompt2, "Stop pill vs prompt morph (520dp @ 1.75f)")
+
+        // Explicit Resume click still resumes Bot A cleanly.
+        ui.onNodeWithTag("composer-phone-control-resume").performClick()
+        ui.runOnIdle {
+            assertFalse(service.guidePaused)
+            assertEquals(0L, service.guidePauseEpoch)
+            assertSame(sessionA, service.activeGuideToken)
+        }
+        ui.onAllNodesWithTag("composer-phone-control-paused-bar").assertCountEquals(0)
     }
 }

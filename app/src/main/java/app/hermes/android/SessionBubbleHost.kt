@@ -398,7 +398,18 @@ internal fun buildBubbleDirectApproval(
             }
             if (cleanRunsOn.isNotEmpty()) add("运行位置：$cleanRunsOn")
             boundaryLine?.let { add("执行边界：$it") }
-            if (cleanWhy.isNotEmpty()) add("触发原因：$cleanWhy")
+            if (cleanWhy.isNotEmpty()) {
+                val formatted = formatApprovalWhyReason(cleanWhy)
+                if (formatted != null) {
+                    val line =
+                        if (formatted.rawDetail != null) {
+                            "触发原因：${formatted.shortSummary}（原文：${formatted.rawDetail}）"
+                        } else {
+                            "触发原因：${formatted.shortSummary}"
+                        }
+                    add(line)
+                }
+            }
             effectLine?.let { add("操作影响：$it") }
             jobsLine?.let { add("关联任务：$it") }
             ruleProposalLine?.let { add("规则建议：$it") }

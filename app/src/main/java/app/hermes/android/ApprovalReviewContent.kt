@@ -49,6 +49,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hermes.android.designsystem.HermesIcon
@@ -224,7 +225,114 @@ internal data class ApprovalReviewFact(
     val label: String,
     val value: String,
     val monospace: Boolean = false,
+    val detail: String? = null,
 )
+
+internal data class ApprovalWhyDisplay(
+    val shortSummary: String,
+    val rawDetail: String?,
+)
+
+private val APPROVAL_WHY_LAYER_PREFIXES =
+    listOf(
+        "Asked because approvals are set to Manual and no saved approval for this chat or profile covers this. " +
+            "A session approval covers only the chat it was given in." to "当前为人工审批，且暂无匹配授权",
+        "之所以询问，是因为审批设为手动，且此聊天或配置文件没有已保存的审批涵盖此项。会话审批只适用于给出它的那个聊天。" to "当前为人工审批，且暂无匹配授权",
+        "Asked because smart review could not clear this on its own and no saved approval for this chat or profile covers it. " +
+            "A session approval covers only the chat it was given in." to "智能审批未能自动放行，且暂无匹配授权",
+        "之所以询问，是因为智能审查无法自行放行，且此聊天或配置文件没有已保存的审批涵盖它。会话审批只适用于给出它的那个聊天。" to "智能审批未能自动放行，且暂无匹配授权",
+        "Asked because smart review judged this risky, so only a one-time answer is offered." to "智能审批判定有风险，仅支持单次确认",
+        "之所以询问，是因为智能审查判定其有风险，因此只提供一次性回答。" to "智能审批判定有风险，仅支持单次确认",
+        "Asked because this kind of command is approved one run at a time, so saved approvals never cover it." to "此类操作每次均需单独确认",
+        "之所以询问，是因为此类命令每次运行都需单独审批，已保存的审批永远不会涵盖它。" to "此类操作每次均需单独确认",
+    )
+
+private val APPROVAL_WHY_CHAINED_EN =
+    Regex(
+        """(?:^|\s+)This profile's saved rule `([^`]+)` cannot match it: """ +
+            """saved command rules never apply to commands joined with shell operators\.$""",
+    )
+private val APPROVAL_WHY_CHAINED_ZH =
+    Regex(
+        """(?:^|\s+)此配置文件已保存的规则 `([^`]+)` 无法匹配：""" +
+            """已保存的命令规则从不适用于用 shell 运算符连接的命令。$""",
+    )
+private val APPROVAL_WHY_NEAR_EN =
+    Regex(
+        """(?:^|\s+)This profile's saved rule `([^`]+)` """ +
+            """does not match this exact command\.$""",
+    )
+private val APPROVAL_WHY_NEAR_ZH =
+    Regex("""(?:^|\s+)此配置文件已保存的规则 `([^`]+)` 与此命令不完全匹配。$""")
+private val APPROVAL_WHY_PARTIAL_EN_SCOPED =
+    Regex(
+        """^A saved approval already covers (.+?\((?:session approval, this chat only|""" +
+            """Always approval, this profile)\)), but not (.+)\.$""",
+        RegexOption.DOT_MATCHES_ALL,
+    )
+private val APPROVAL_WHY_PARTIAL_EN =
+    Regex("""^A saved approval already covers (.+?), but not (.+)\.$""", RegexOption.DOT_MATCHES_ALL)
+private val APPROVAL_WHY_PARTIAL_ZH_SCOPED =
+    Regex(
+        """^已保存的审批已涵盖 (.+?\s*[\(（](?:会话审批，仅限此聊天|始终允许审批，此配置文件)[\)）])，但不涵盖 (.+)。$""",
+        RegexOption.DOT_MATCHES_ALL,
+    )
+private val APPROVAL_WHY_PARTIAL_ZH =
+    Regex("""^已保存的审批已涵盖 (.+?)，但不涵盖 (.+)。$""", RegexOption.DOT_MATCHES_ALL)
+
+internal fun formatApprovalWhyReason(rawWhy: String?): ApprovalWhyDisplay? {
+    val clean =
+        rawWhy
+            ?.let(::sanitizeApprovalFreeText)
+            ?.trimApprovalSpaces()
+            ?.takeIf(String::isNotEmpty)
+            ?: return null
+    val matchSource = clean.replace(Regex("""[\r\n\t]+"""), " ")
+    val matchedLayer =
+        APPROVAL_WHY_LAYER_PREFIXES.firstOrNull { (prefix, _) ->
+            matchSource == prefix || matchSource.startsWith("$prefix ")
+        } ?: return ApprovalWhyDisplay(shortSummary = clean, rawDetail = null)
+    val parts = mutableListOf(matchedLayer.second)
+    var middle = matchSource.removePrefix(matchedLayer.first).trimApprovalSpaces()
+    var trailingClause: String? = null
+    if (middle.isNotEmpty()) {
+        val trailingMatchers =
+            listOf(
+                APPROVAL_WHY_CHAINED_EN to { rule: String -> "已保存规则 `$rule` 不适用于串联命令" },
+                APPROVAL_WHY_CHAINED_ZH to { rule: String -> "已保存规则 `$rule` 不适用于串联命令" },
+                APPROVAL_WHY_NEAR_EN to { rule: String -> "已保存规则 `$rule` 未完全匹配" },
+                APPROVAL_WHY_NEAR_ZH to { rule: String -> "已保存规则 `$rule` 未完全匹配" },
+            )
+        for ((regex, render) in trailingMatchers) {
+            val hit = regex.find(middle)
+            if (hit != null) {
+                trailingClause = render(hit.groupValues[1])
+                middle = middle.substring(0, hit.range.first).trimApprovalSpaces()
+                break
+            }
+        }
+    }
+    if (middle.isNotEmpty()) {
+        val partialHit =
+            APPROVAL_WHY_PARTIAL_EN_SCOPED.find(middle)
+                ?: APPROVAL_WHY_PARTIAL_EN.find(middle)
+                ?: APPROVAL_WHY_PARTIAL_ZH_SCOPED.find(middle)
+                ?: APPROVAL_WHY_PARTIAL_ZH.find(middle)
+        if (partialHit != null) {
+            parts.add("尚未涵盖：${partialHit.groupValues[2].trimApprovalSpaces()}")
+        } else {
+            parts.add(middle)
+        }
+    }
+    if (trailingClause != null) {
+        parts.add(trailingClause)
+    }
+    val shortSummary = parts.joinToString("；")
+    return ApprovalWhyDisplay(
+        shortSummary = shortSummary,
+        rawDetail = clean.takeIf { it != shortSummary },
+    )
+}
 
 internal data class ApprovalReviewModel(
     val title: String,
@@ -440,11 +548,9 @@ internal fun buildApprovalReviewModel(
                     } + "[$netSrc]"
                 add(ApprovalReviewFact("执行边界", "$hostLabel · $availLabel · $mountLabel · $netLabel"))
             }
-            part.why
-                ?.let(::sanitizeApprovalFreeText)
-                ?.trimApprovalSpaces()
-                ?.takeIf(String::isNotEmpty)
-                ?.let { add(ApprovalReviewFact("触发原因", it)) }
+            formatApprovalWhyReason(part.why)?.let { whyDisplay ->
+                add(ApprovalReviewFact("触发原因", whyDisplay.shortSummary, detail = whyDisplay.rawDetail))
+            }
             part.effect?.let { ef ->
                 val act =
                     when (ef.action) {
@@ -676,41 +782,79 @@ internal fun ApprovalFactList(
                 } else {
                     scheme.onSurface
                 }
-            if (stackVertically || fact.monospace) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
-                    verticalArrangement = Arrangement.spacedBy(1.dp),
-                ) {
-                    Text(
-                        text = fact.label,
-                        color = scheme.onSurfaceVariant,
-                        style = typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = fact.value,
-                        color = valueColor,
-                        style = valueStyle,
-                    )
+            val rawDetail = fact.detail
+            var showDetail by remember(rawDetail) { mutableStateOf(false) }
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                if (stackVertically || fact.monospace) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                    ) {
+                        Text(
+                            text = fact.label,
+                            color = scheme.onSurfaceVariant,
+                            style = typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = fact.value,
+                            color = valueColor,
+                            style = valueStyle,
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Text(
+                            text = "${fact.label}：",
+                            color = scheme.onSurfaceVariant,
+                            style = typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = fact.value,
+                            color = valueColor,
+                            style = valueStyle,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    Text(
-                        text = "${fact.label}：",
-                        color = scheme.onSurfaceVariant,
-                        style = typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = fact.value,
-                        color = valueColor,
-                        style = valueStyle,
-                        modifier = Modifier.weight(1f),
-                    )
+                if (rawDetail != null) {
+                    TextButton(
+                        onClick = { showDetail = !showDetail },
+                        modifier =
+                            Modifier
+                                .heightIn(min = HandTarget)
+                                .testTag("approval-fact-detail-toggle-${fact.label}"),
+                    ) {
+                        Text(
+                            text = if (showDetail) "收起原样" else "查看原样",
+                            style = typography.labelSmall,
+                        )
+                    }
+                    if (showDetail) {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(scheme.surfaceContainerHigh, RoundedCornerShape(8.dp))
+                                    .padding(8.dp)
+                                    .testTag("approval-fact-detail-raw-${fact.label}"),
+                        ) {
+                            Text(
+                                text = rawDetail,
+                                color = scheme.onSurfaceVariant,
+                                style = typography.bodySmall,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -724,10 +868,11 @@ internal fun ApprovalCommandPreview(
     compact: Boolean,
     testTag: String,
     embedded: Boolean = false,
+    scrollInternally: Boolean = true,
 ) {
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
-    val longCommand = command.length > 140 || command.count { it == '\n' } >= 4
+    val longCommand = scrollInternally && (command.length > 140 || command.count { it == '\n' } >= 4)
     var expanded by remember(command) { mutableStateOf(false) }
     val cmdShape = RoundedCornerShape(12.dp)
 
@@ -746,7 +891,7 @@ internal fun ApprovalCommandPreview(
                 Modifier
                     .fillMaxWidth()
                     .then(
-                        if (expanded) {
+                        if (!scrollInternally || expanded) {
                             Modifier
                         } else {
                             Modifier
@@ -930,6 +1075,7 @@ internal fun ApprovalExpansionConfirmPanel(
     enabled: Boolean,
     onCancel: () -> Unit,
     onConfirm: () -> Unit,
+    maxPanelHeight: Dp = Dp.Unspecified,
 ) {
     SelfAppControlGuard.ProtectScreen()
     BackHandler(enabled = true, onBack = onCancel)
@@ -944,15 +1090,16 @@ internal fun ApprovalExpansionConfirmPanel(
     val onContainerColor = if (isPermanent) semantic.onDangerContainer else semantic.onWarningContainer
     val accentBorder = if (isPermanent) semantic.danger else semantic.warning
 
-    val affectedFacts =
-        remember(scope, part, model) {
+    val scopeFact =
+        remember(isPermanent) {
+            ApprovalReviewFact(
+                label = "授权范围",
+                value = if (isPermanent) "当前 Bot 的后续同类操作" else "当前会话同类操作",
+            )
+        }
+    val secondaryFacts =
+        remember(part, model) {
             buildList {
-                add(
-                    ApprovalReviewFact(
-                        label = "授权范围",
-                        value = if (isPermanent) "当前 Bot 的后续同类操作" else "当前会话同类操作",
-                    ),
-                )
                 addAll(model.contextFacts)
                 part.toolName?.takeIf(String::isNotBlank)?.let {
                     add(ApprovalReviewFact("工具", redactApprovalCredentials(it), monospace = true))
@@ -972,45 +1119,37 @@ internal fun ApprovalExpansionConfirmPanel(
                 addAll(model.scopeFacts)
             }
         }
+    val headingText = if (isPermanent) "高风险：确认始终允许同类操作" else "确认本会话允许同类操作"
+    val impactText =
+        if (isPermanent) {
+            "当前 Bot 以后执行同类操作可能不再询问，也可能涉及其他应用；" +
+                "规则未能保存时，本次运行期间仍可能生效。" +
+                "切回人工审批会保留规则。撤销需在该 Bot 的 Hermes 配置里移除。"
+        } else {
+            "允许后，Hermes 在本会话中执行同类操作时将不再询问。设备操作按动作和前台或后台执行方式区分，可能涉及本会话中的其他设备。"
+        }
+    val spacing = if (compact) 8.dp else 10.dp
 
-    Column(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .clip(panelShape)
-                .background(containerColor, panelShape)
-                .border(1.5.dp, accentBorder, panelShape)
-                .padding(if (compact) 12.dp else 16.dp)
-                .testTag(if (isPermanent) "approval-confirm-always" else "approval-confirm-session"),
-        verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp),
+    @Composable
+    fun DetailsCard(
+        scrollInternally: Boolean,
+        modifier: Modifier = Modifier,
     ) {
-        Text(
-            text = if (isPermanent) "高风险：确认始终允许同类操作" else "确认本会话允许同类操作",
-            color = onContainerColor,
-            style = typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.semantics { heading() },
-        )
-        Text(
-            text =
-                if (isPermanent) {
-                    "当前 Bot 以后执行同类操作可能不再询问，也可能涉及其他应用；" +
-                        "规则未能保存时，本次运行期间仍可能生效。" +
-                        "切回人工审批会保留规则。撤销需在该 Bot 的 Hermes 配置里移除。"
-                } else {
-                    "允许后，Hermes 在本会话中执行同类操作时将不再询问。设备操作按动作和前台或后台执行方式区分，可能涉及本会话中的其他设备。"
-                },
-            color = onContainerColor,
-            style = typography.bodySmall,
-            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-        )
         Column(
             modifier =
-                Modifier
+                modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .background(scheme.surfaceContainerLow, RoundedCornerShape(12.dp))
-                    .padding(10.dp),
+                    .then(
+                        if (scrollInternally) {
+                            Modifier
+                                .heightIn(max = if (compact) 140.dp else 196.dp)
+                                .verticalScroll(rememberScrollState())
+                        } else {
+                            Modifier
+                        },
+                    ).padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
@@ -1019,69 +1158,160 @@ internal fun ApprovalExpansionConfirmPanel(
                 style = typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
             )
-            ApprovalFactList(facts = affectedFacts, compact = compact)
+            ApprovalFactList(facts = listOf(scopeFact), compact = compact)
             if (model.commandText.isNotBlank()) {
                 ApprovalCommandPreview(
                     label = "完整操作（请核对末尾）",
                     command = model.commandText,
                     compact = compact,
                     testTag = "approval-confirm-command",
+                    scrollInternally = false,
+                )
+            }
+            if (secondaryFacts.isNotEmpty()) {
+                ApprovalFactList(facts = secondaryFacts, compact = compact)
+            }
+        }
+    }
+
+    @Composable
+    fun ActionButtons(stackButtons: Boolean) {
+        val confirmLabel = if (isPermanent) "确认始终允许" else "本会话允许"
+        val confirmStyle = if (isPermanent) HermesButtonStyle.Danger else HermesButtonStyle.Primary
+        val triggerConfirm = {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            onConfirm()
+        }
+        if (stackButtons) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                HermesButton(
+                    text = "取消",
+                    style = HermesButtonStyle.Tonal,
+                    enabled = true,
+                    onClick = onCancel,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = HandTarget),
+                    maxLines = Int.MAX_VALUE,
+                )
+                HermesButton(
+                    text = confirmLabel,
+                    style = confirmStyle,
+                    enabled = enabled,
+                    onClick = triggerConfirm,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = HandTarget),
+                    maxLines = Int.MAX_VALUE,
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                HermesButton(
+                    text = "取消",
+                    style = HermesButtonStyle.Tonal,
+                    enabled = true,
+                    onClick = onCancel,
+                    modifier = Modifier.weight(1f).heightIn(min = HandTarget),
+                    maxLines = Int.MAX_VALUE,
+                )
+                HermesButton(
+                    text = confirmLabel,
+                    style = confirmStyle,
+                    enabled = enabled,
+                    onClick = triggerConfirm,
+                    modifier = Modifier.weight(1f).heightIn(min = HandTarget),
+                    maxLines = Int.MAX_VALUE,
                 )
             }
         }
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val stackButtons = fontScale >= 1.75f || (fontScale >= 1.4f && maxWidth < 260.dp)
-            val confirmLabel = if (isPermanent) "确认始终允许" else "本会话允许"
-            val confirmStyle = if (isPermanent) HermesButtonStyle.Danger else HermesButtonStyle.Primary
-            val triggerConfirm = {
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                onConfirm()
+    }
+
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val horizontalPad = if (compact) 24.dp else 32.dp
+        val innerWidth = (maxWidth - horizontalPad).coerceAtLeast(0.dp)
+        val effectiveScale = fontScale.coerceAtLeast(1f)
+        val stackButtons = fontScale >= 1.75f || (fontScale >= 1.3f && innerWidth < 292.dp)
+        val boundedMaxHeight: Dp? =
+            when {
+                maxPanelHeight != Dp.Unspecified && maxHeight != Dp.Infinity -> minOf(maxPanelHeight, maxHeight)
+                maxPanelHeight != Dp.Unspecified -> maxPanelHeight
+                maxHeight != Dp.Infinity -> maxHeight
+                else -> null
             }
+        // Only pin the button bar when enough font-scaled height remains for heading, scope and command text.
+        val minPinnedHeight =
             if (stackButtons) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    HermesButton(
-                        text = "取消",
-                        style = HermesButtonStyle.Tonal,
-                        enabled = true,
-                        onClick = onCancel,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = HandTarget),
-                        maxLines = Int.MAX_VALUE,
-                    )
-                    HermesButton(
-                        text = confirmLabel,
-                        style = confirmStyle,
-                        enabled = enabled,
-                        onClick = triggerConfirm,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = HandTarget),
-                        maxLines = Int.MAX_VALUE,
-                    )
-                }
+                112.dp + 128.dp * effectiveScale
             } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                92.dp + 72.dp * effectiveScale
+            }
+        val pinButtons = boundedMaxHeight != null && boundedMaxHeight >= minPinnedHeight
+        val panelModifier =
+            Modifier
+                .fillMaxWidth()
+                .then(if (boundedMaxHeight != null) Modifier.heightIn(max = boundedMaxHeight) else Modifier)
+                .clip(panelShape)
+                .background(containerColor, panelShape)
+                .border(1.5.dp, accentBorder, panelShape)
+                .padding(if (compact) 12.dp else 16.dp)
+                .testTag(if (isPermanent) "approval-confirm-always" else "approval-confirm-session")
+        if (pinButtons) {
+            Column(
+                modifier = panelModifier,
+                verticalArrangement = Arrangement.spacedBy(spacing),
+            ) {
+                Column(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(spacing),
                 ) {
-                    HermesButton(
-                        text = "取消",
-                        style = HermesButtonStyle.Tonal,
-                        enabled = true,
-                        onClick = onCancel,
-                        modifier = Modifier.weight(1f).heightIn(min = HandTarget),
-                        maxLines = Int.MAX_VALUE,
+                    Text(
+                        text = headingText,
+                        color = onContainerColor,
+                        style = typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.semantics { heading() },
                     )
-                    HermesButton(
-                        text = confirmLabel,
-                        style = confirmStyle,
-                        enabled = enabled,
-                        onClick = triggerConfirm,
-                        modifier = Modifier.weight(1f).heightIn(min = HandTarget),
-                        maxLines = Int.MAX_VALUE,
+                    Text(
+                        text = impactText,
+                        color = onContainerColor,
+                        style = typography.bodySmall,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     )
+                    DetailsCard(scrollInternally = false)
                 }
+                HorizontalDivider(color = accentBorder.copy(alpha = 0.25f))
+                ActionButtons(stackButtons = stackButtons)
+            }
+        } else {
+            val fallbackScroll =
+                if (boundedMaxHeight != null) Modifier.verticalScroll(rememberScrollState()) else Modifier
+            Column(
+                modifier = panelModifier.then(fallbackScroll),
+                verticalArrangement = Arrangement.spacedBy(spacing),
+            ) {
+                Text(
+                    text = headingText,
+                    color = onContainerColor,
+                    style = typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Text(
+                    text = impactText,
+                    color = onContainerColor,
+                    style = typography.bodySmall,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+                DetailsCard(scrollInternally = boundedMaxHeight == null)
+                ActionButtons(stackButtons = stackButtons)
             }
         }
     }
@@ -1264,6 +1494,7 @@ internal fun ApprovalMorphContent(
     showSessionContext: Boolean = false,
     headerTrailing: (@Composable () -> Unit)? = null,
     progressiveLongerApproval: Boolean = false,
+    maxPanelHeight: Dp = Dp.Unspecified,
     onSubmit: (choice: String) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -1394,6 +1625,7 @@ internal fun ApprovalMorphContent(
                 confirming = null
                 submitDecision(if (activeConfirmation == ApprovalExpansionScope.Always) "always" else "session")
             },
+            maxPanelHeight = maxPanelHeight,
         )
         return
     }

@@ -2,6 +2,7 @@ package app.hermes.android
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -11,6 +12,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
@@ -532,5 +534,123 @@ class SessionApprovalDeviceTest {
         ui.onNodeWithText("允许一次").assertDoesNotExist()
         ui.onNodeWithText("桌面端", substring = true).assertDoesNotExist()
         ui.onNodeWithText("任务清单数据不完整", substring = true).assertExists()
+    }
+
+    @Test fun expansionConfirmPanelKeepsButtonsReachableAndShowsLocalizedReasonAndRawDetailOnSmallKeyboardLargeFont() {
+        val enManual =
+            "Asked because approvals are set to Manual and no saved approval for this chat or profile covers this. " +
+                "A session approval covers only the chat it was given in."
+        val tail = "--focus-target-tail-check"
+        val longCommand =
+            "computer_use: focus '轻聊' --workspace=mobile-compare --batch=headphones " +
+                "--source=group-chat --check-price=true --keep-draft=true $tail"
+        val prompt =
+            Part.Approval(
+                requestId = "confirm-pin-1",
+                command = longCommand,
+                description = "切换到轻聊查看推荐",
+                choices = listOf("deny", "once", "session", "always"),
+                allowPermanent = true,
+                toolName = "computer_use",
+                why = enManual,
+            )
+        val choices = mutableListOf<String>()
+        val fontScale = mutableStateOf(1.0f)
+        val panelMaxHeight = mutableStateOf(250.dp)
+        ui.setContent {
+            HermesTheme {
+                CompositionLocalProvider(
+                    LocalDensity provides Density(LocalDensity.current.density, fontScale.value),
+                    LocalApprovalReviewContext provides
+                        ApprovalReviewContext(
+                            botName = "日常助手",
+                            botProfile = "default",
+                            sessionLabel = "耳机比价",
+                            sessionId = "sess-confirm-pin",
+                        ),
+                ) {
+                    Column(
+                        Modifier
+                            .width(320.dp)
+                            .heightIn(max = panelMaxHeight.value)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        ApprovalMorphContent(
+                            p = LocalPalette.current,
+                            part = prompt,
+                            busy = false,
+                            available = true,
+                            allowSession = true,
+                            allowPermanent = true,
+                            maxPanelHeight = panelMaxHeight.value,
+                        ) { choices.add(it) }
+                    }
+                }
+            }
+        }
+
+        // Case 1: keyboard-tight 320dp x 250dp panel pins Cancel + Confirm without outer scroll.
+        ui.onNodeWithText("本会话允许").performScrollTo().performClick()
+        ui.onNodeWithTag("approval-confirm-session").assertExists()
+        ui.onNodeWithText("取消").assertIsDisplayed()
+        ui
+            .onNode(hasText("本会话允许") and hasAnyAncestor(hasTestTag("approval-confirm-session")))
+            .assertIsDisplayed()
+        ui.onNodeWithText("当前会话同类操作").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText(tail, substring = true).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("当前为人工审批，且暂无匹配授权").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithTag("approval-fact-detail-toggle-触发原因").performScrollTo().performClick()
+        ui.onNodeWithTag("approval-fact-detail-raw-触发原因").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText(enManual, substring = true).assertExists()
+        ui.onNodeWithText("取消").performClick()
+        ui.onNodeWithTag("approval-confirm-session").assertDoesNotExist()
+        ui.runOnIdle { assertTrue(choices.isEmpty()) }
+
+        // Case 2: large font (1.75f) on 320dp x 360dp stacks and pins both buttons visibly.
+        ui.runOnIdle {
+            fontScale.value = 1.75f
+            panelMaxHeight.value = 360.dp
+        }
+        ui.onNodeWithText("始终允许").performScrollTo().performClick()
+        ui.onNodeWithTag("approval-confirm-always").assertExists()
+        ui.onNodeWithText("取消").assertIsDisplayed()
+        ui.onNodeWithText("确认始终允许").assertIsDisplayed()
+        ui.onNodeWithText("当前 Bot 的后续同类操作").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText(tail, substring = true).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("确认始终允许").performClick()
+        ui.runOnIdle { assertEquals(listOf("always"), choices) }
+
+        // Case 3: ultra-tight 136dp at 1.75f falls back to full-panel scroll so target, scope, risk & buttons remain reachable.
+        ui.runOnIdle { panelMaxHeight.value = 136.dp }
+        ui.onNodeWithText("始终允许").performScrollTo().performClick()
+        ui.onNodeWithTag("approval-confirm-always").assertExists()
+        ui.onNodeWithText("高风险：确认始终允许同类操作").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("当前 Bot 的后续同类操作").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText(tail, substring = true).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("取消").performScrollTo().assertIsDisplayed()
+        ui
+            .onNodeWithText("确认始终允许")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        ui.runOnIdle { assertEquals(listOf("always", "always"), choices) }
+
+        // Case 4: very large font (2.0f) at 240dp falls back cleanly without crushing content to 0.dp.
+        ui.runOnIdle {
+            fontScale.value = 2.0f
+            panelMaxHeight.value = 240.dp
+        }
+        ui.onNodeWithText("始终允许").performScrollTo().performClick()
+        ui.onNodeWithTag("approval-confirm-always").assertExists()
+        ui.onNodeWithText("高风险：确认始终允许同类操作").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("当前 Bot 的后续同类操作").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText(tail, substring = true).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("取消").performScrollTo().assertIsDisplayed()
+        ui
+            .onNodeWithText("确认始终允许")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        ui.runOnIdle { assertEquals(listOf("always", "always", "always"), choices) }
     }
 }

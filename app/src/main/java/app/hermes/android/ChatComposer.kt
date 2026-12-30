@@ -77,6 +77,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -749,6 +750,13 @@ internal fun ChatComposer(
         }
     }
 
+    val density = LocalDensity.current
+    val assistService = PhoneAssistService.active
+    val guideToken = assistService?.activeGuideToken
+    val pauseEpoch = assistService?.guidePauseEpoch
+    val showPhoneControlPausedBar =
+        assistService != null && assistService.guiding && assistService.guidePaused && guideToken != null
+    var measuredPausedBarHeight by remember(showPhoneControlPausedBar, density.fontScale) { mutableStateOf(0.dp) }
     val dragging = rememberQueueCardDrag(session, actions) { hovering = it }
     val visibleBlockedNotice = blockedNotice?.takeIf { it.isNotBlank() && !dismissedBlockedNotice }
     ComposerViewportLayout(
@@ -952,10 +960,7 @@ internal fun ChatComposer(
                 )
             }
 
-            val assistService = PhoneAssistService.active
-            val guideToken = assistService?.activeGuideToken
-            val pauseEpoch = assistService?.guidePauseEpoch
-            if (assistService != null && assistService.guiding && assistService.guidePaused && guideToken != null) {
+            if (showPhoneControlPausedBar && assistService != null && guideToken != null) {
                 val guideSource = assistService.activeGuideSource
                 val guideApi = guideSource?.account?.api
                 val guideOriginLabel =
@@ -978,6 +983,10 @@ internal fun ChatComposer(
                     scopeLabel = scopeLabel,
                     onResume = { assistService.resumeGuide(guideToken, pauseEpoch) },
                     onStop = { assistService.finishSession(guideToken) },
+                    modifier =
+                        Modifier.onSizeChanged { size ->
+                            measuredPausedBarHeight = with(density) { size.height.toDp() }
+                        },
                 )
             }
 
@@ -1596,11 +1605,24 @@ internal fun ChatComposer(
                                         } else {
                                             520.dp
                                         }
-                                    val morphHeightLimit =
-                                        minOf(
-                                            desiredMax,
-                                            (viewport.height - 8.dp).coerceAtLeast(160.dp),
-                                        )
+                                    val actualPausedBarReserve =
+                                        if (showPhoneControlPausedBar) {
+                                            val fallback = if (density.fontScale >= 1.35f) 168.dp else 72.dp
+                                            if (measuredPausedBarHeight > 0.dp) {
+                                                measuredPausedBarHeight + 4.dp
+                                            } else {
+                                                fallback
+                                            }
+                                        } else {
+                                            0.dp
+                                        }
+                                    val availableForPrompt =
+                                        if (showPhoneControlPausedBar) {
+                                            (viewport.height - 8.dp - actualPausedBarReserve).coerceAtLeast(0.dp)
+                                        } else {
+                                            (viewport.height - 8.dp).coerceAtLeast(0.dp)
+                                        }
+                                    val morphHeightLimit = minOf(desiredMax, availableForPrompt)
                                     ComposerPromptMorphBody(
                                         p = p,
                                         morph = promptMorph,

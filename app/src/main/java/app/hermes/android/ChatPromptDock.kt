@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -185,7 +184,6 @@ internal fun ComposerPromptMorphBody(
 ) {
     val part = requests[activeIndex]
     val live = morph.live
-    val header = if (requests.size > 1) 42.dp else 0.dp
     key(live, part.promptSection()) {
         val isClarify = part is Part.Clarify
         Column(
@@ -194,7 +192,6 @@ internal fun ComposerPromptMorphBody(
                     .fillMaxWidth()
                     .heightIn(max = maxHeight)
                     .testTag("chat-prompt-controls")
-                    .then(if (isClarify) Modifier else Modifier.verticalScroll(rememberScrollState()))
                     .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -204,42 +201,57 @@ internal fun ComposerPromptMorphBody(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    TextButton(
-                        modifier =
-                            Modifier
-                                .heightIn(min = 38.dp)
-                                .semantics {
-                                    contentDescription = "切换待处理请求，当前第 ${activeIndex + 1} 项，共 ${requests.size} 项"
-                                },
-                        enabled = morph.busy == null,
-                        onClick = { morph.onSelect(requests[(activeIndex + 1) % requests.size].promptSection()) },
-                    ) { Text("请求 ${activeIndex + 1} / ${requests.size} · 切换") }
-                    Spacer(Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        TextButton(
+                            modifier =
+                                Modifier
+                                    .heightIn(min = 38.dp)
+                                    .semantics {
+                                        contentDescription =
+                                            "切换待处理请求，当前第 ${activeIndex + 1} 项，共 ${requests.size} 项"
+                                    },
+                            enabled = morph.busy == null,
+                            onClick = { morph.onSelect(requests[(activeIndex + 1) % requests.size].promptSection()) },
+                        ) { Text("请求 ${activeIndex + 1} / ${requests.size} · 切换") }
+                    }
                     ComposerPromptMinimizePill(onClick = onMinimize)
                 }
             }
             val notice = morph.notices.singleOrNull { it.time == live.startedAt && it.section == part.promptSection() }
-            TargetPromptCard(
-                p = p,
-                live = live,
-                part = part,
-                readState = morph.readState,
-                notice = notice,
-                allowSessionApproval = morph.allowSessionApproval,
-                busy = morph.busy,
-                limit = maxHeight,
-                header = header,
-                onApproval = morph.onApproval,
-                onClarify = morph.onClarify,
-                embedded = true,
-                headerTrailing =
-                    if (requests.size <= 1) {
-                        { ComposerPromptMinimizePill(onClick = onMinimize) }
-                    } else {
-                        null
-                    },
-                progressiveLongerApproval = morph.progressiveLongerApproval,
-            )
+            BoxWithConstraints(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+                val bodyLimit = if (maxHeight != Dp.Infinity) this.maxHeight else maxHeight
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .then(if (isClarify) Modifier else Modifier.verticalScroll(rememberScrollState())),
+                ) {
+                    TargetPromptCard(
+                        p = p,
+                        live = live,
+                        part = part,
+                        readState = morph.readState,
+                        notice = notice,
+                        allowSessionApproval = morph.allowSessionApproval,
+                        busy = morph.busy,
+                        limit = bodyLimit,
+                        header = 0.dp,
+                        onApproval = morph.onApproval,
+                        onClarify = morph.onClarify,
+                        embedded = true,
+                        headerTrailing =
+                            if (requests.size <= 1) {
+                                { ComposerPromptMinimizePill(onClick = onMinimize) }
+                            } else {
+                                null
+                            },
+                        progressiveLongerApproval = morph.progressiveLongerApproval,
+                    )
+                }
+            }
         }
     }
 }
@@ -516,6 +528,12 @@ internal fun TargetPromptCard(
                                 onSubmitWithInclude = submitWithInclude,
                                 headerTrailing = headerTrailing,
                                 progressiveLongerApproval = progressiveLongerApproval,
+                                maxPanelHeight =
+                                    if (limit != Dp.Infinity) {
+                                        (limit - header).coerceAtLeast(0.dp)
+                                    } else {
+                                        Dp.Unspecified
+                                    },
                                 onSubmit = { choice ->
                                     if (sameQuestion()) {
                                         onApproval(live, part, choice)

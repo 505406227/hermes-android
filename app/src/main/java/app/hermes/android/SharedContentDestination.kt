@@ -93,6 +93,17 @@ internal data class ShareRecipient(
     val binding: HostedGroups.AttachmentScope? = null,
 )
 
+internal fun formatShareChoiceSubtitle(
+    profile: String,
+    rawId: String?,
+    disambiguate: Boolean,
+): String {
+    val cleanId = rawId?.trim()?.takeIf(String::isNotEmpty)
+    if (!disambiguate || cleanId == null) return profile
+    val suffix = if (cleanId.length > 10) "…${cleanId.takeLast(6)}" else cleanId
+    return "$profile · $suffix"
+}
+
 private class ShareChoice(
     val recipient: ShareRecipient,
     val title: String,
@@ -100,9 +111,13 @@ private class ShareChoice(
 ) {
     val key: String get() = recipient.key
     val profile: String get() = recipient.owner.profile
-    val subtitle: String get() {
-        val id =
-            recipient.entry?.storedSessionId?.rawSessionId() ?: recipient.editor?.session?.sessionId ?: recipient.group?.id
+    val rawId: String?
+        get() =
+            recipient.entry?.storedSessionId?.rawSessionId()
+                ?: recipient.editor?.session?.sessionId
+                ?: recipient.group?.id
+    val searchSubtitle: String get() {
+        val id = rawId
         return if (id.isNullOrBlank()) profile else "$profile · $id"
     }
 }
@@ -239,12 +254,18 @@ internal fun SharedContentDestination(
         mutableStateOf(if (library == null && !batch.isFirstQuestion) choices.singleOrNull { it.key == currentId }?.recipient else null)
     }
     var query by remember(inbox, batch.id) { mutableStateOf("") }
+    val duplicatePairs =
+        choices
+            .groupingBy { it.profile to it.title }
+            .eachCount()
+            .filterValues { it > 1 }
+            .keys
     val matches =
         if (query.isBlank()) {
             choices
         } else {
             val search = query.trim()
-            choices.filter { it.title.contains(search, true) || it.subtitle.contains(search, true) }
+            choices.filter { it.title.contains(search, true) || it.searchSubtitle.contains(search, true) }
         }
     // Removing a chosen row, changing the Bot for new conversations or filtering the list cannot retarget a share.
     var election by remember(inbox, batch) { mutableStateOf(0L) }
@@ -342,7 +363,8 @@ internal fun SharedContentDestination(
                     }
                 }
                 items(matches, key = { it.key }) { row ->
-                    ShareTargetRow(row, !revoked && chosen == row.recipient) {
+                    val disambiguate = (row.profile to row.title) in duplicatePairs
+                    ShareTargetRow(row, disambiguate, !revoked && chosen == row.recipient) {
                         if (library?.busy != true) {
                             chosen = row.recipient
                             election++
@@ -405,6 +427,7 @@ private fun SharedContentPreviews(
 @Composable
 private fun ShareTargetRow(
     choice: ShareChoice,
+    disambiguate: Boolean,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
@@ -416,7 +439,11 @@ private fun ShareTargetRow(
         RadioButton(selected, onClick = null)
         Column {
             Text(choice.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(choice.subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            Text(
+                formatShareChoiceSubtitle(choice.profile, choice.rawId, disambiguate),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
     }
 }

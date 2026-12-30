@@ -38,7 +38,13 @@
   `ApprovalReviewContent`、`UiBlocks`、`ApprovalSettings`、`BotManagementScreen` 永久授权范围与撤销边界白话提示；
   `Window.Callback` 公开委托取代 `onUserInteraction()` 假触发（解决冷启动切应用假暂停）；
   单目标嵌套 `AXScrollArea` 滚动、共享 `executeAxScroll` 回执及冷空 AX 树有界只读轮询（客观返回 `view_not_ready`）。
-- **Wave 9 Batch 9（基于 `ae28b962`，保持 `versionCode = 54`）**：
+- **Wave 9 Batch 10（基于 `2e03b69c`，保持 `versionCode = 54`）**：
+  按审批安全边界撤回跨任务隐式自动恢复路径，并修复真实模型 W9 验证中暴露的确认按钮可达性、原因本地化、分享标签与搜索体验问题（完整保留 [`PhoneAssistService.kt`](../app/src/main/java/app/hermes/android/PhoneAssistService.kt)、[`NativePromptActions.kt`](../app/src/main/java/app/hermes/android/NativePromptActions.kt)、[`UiBlocks.kt`](../app/src/main/java/app/hermes/android/UiBlocks.kt) 与 [`SelfAppSemanticYieldTest.kt`](../app/src/test/java/app/hermes/android/SelfAppSemanticYieldTest.kt) 原有自控保护与让手逻辑，无跨任务/跨请求自动恢复）：
+  [`ApprovalExpansionConfirmPanel`](../app/src/main/java/app/hermes/android/ApprovalReviewContent.kt) 在受限高度且足以容纳底部按钮与关键目标/影响区（按字号缩放：并排 `>= 92dp + 72dp * scale`，如 `1.0f` 为 `164dp`；堆叠 `>= 112dp + 128dp * scale`，并在 `fontScale >= 1.75f` 或窄屏 `fontScale >= 1.3f` 时提前竖排）时固定底部 `取消` / `本会话允许`（`确认始终允许`）按钮并将标题、影响说明、授权范围、完整操作与事实明细放入单一滚动区，在更矮或超大字号窗口下回退为整卡单向滚动以免压扁内容；[`ApprovalCommandPreview`](../app/src/main/java/app/hermes/android/ApprovalReviewContent.kt) 在确认面板详情卡内关闭内部滚动以减少嵌套滚动；[`ChatPromptDock.kt`](../app/src/main/java/app/hermes/android/ChatPromptDock.kt) 将多请求切换栏移出滚动区并传递实测剩余高度（不向上夹紧超过剩余空间）；[`ChatComposer.kt`](../app/src/main/java/app/hermes/android/ChatComposer.kt) 按暂停横幅与字号实测高度并在键盘紧凑与大字号下预留空间（不向上夹紧超过剩余空间）；
+  新增依据上游 `v1.1.2` `approval/provenance.py` 与 `locales/{en,zh}.yaml` 模板的 [`formatApprovalWhyReason`](../app/src/main/java/app/hermes/android/ApprovalReviewContent.kt)（覆盖四类策略层及 `partial` / `near_rule` / `chained`，锚定上游作用域后缀防截断），卡片与 [`SessionBubbleHost.kt`](../app/src/main/java/app/hermes/android/SessionBubbleHost.kt) 优先展示简明中文原因并保留原样详情（卡片提供按字段区分标签的「查看原样」/「收起原样」展开，未知原文与超长占位原样透传，密钥脱敏）；
+  [`SharedContentDestination.kt`](../app/src/main/java/app/hermes/android/SharedContentDestination.kt) 唯一会话仅展示 `profile`，同名重复会话才追加短后缀（保留 `searchSubtitle` 原始 ID 搜索匹配）；
+  [`ParitySettingsHub.kt`](../app/src/main/java/app/hermes/android/ParitySettingsHub.kt) 为 `bot`/`bots` 对称补齐 `approval` / `approvals` / `审批` / `默认审批` / `人工审批` / `智能审批` 等中英文搜索关键词。
+- **Wave 9 Batch 9（`2e03b69c`，保持 `versionCode = 54`）**：
   将滚动进展判定收敛为独立纯函数模块 [`ScrollProgressEvaluator.kt`](../app/src/main/java/app/hermes/android/ScrollProgressEvaluator.kt)（与读屏、输入派发及让手完全隔离）：
   优先复用 [`PhoneAssistService`](../app/src/main/java/app/hermes/android/PhoneAssistService.kt) 只读环形缓冲（容量 `64`，按 `event.eventTime` 记账，无有效值时回退 `now`）捕获的目标窗口与源区域匹配滚动事件事实（`TYPE_VIEW_SCROLLED` 的 `scrollDeltaX/Y`，严格排除 `UNDEFINED = -1`，不改变任何让手或真实用户接管逻辑）；匹配事件有有效主轴增量时直接裁决（横向主导或归零回弹不回退至元素启发式）；
   其次仅以受限于同键精确匹配及排序邻窗（小集合全对贪心，大集合 `O(N log N)`）的轴对齐元素位移判定，彻底移除大面积文字替换启发式（无法确认的同位文字替换在四个方向均返回 `effect=unverifiable` / `verified=false`），促销倒计时、横幅干扰、1:1 正反抵消、反向回弹、视口外延展与非锚定缩放均不误报进展；
@@ -77,14 +83,14 @@
   3. **Chromium WebView 113 内层 CSS `overflow-y: auto` 滚动后 AX 坐标陈旧**（`PhoneAssistService` 多次 `clearCache()`/`refresh()` 仍返回旧坐标，而 `uiautomator dump` 即时读出新位置；待评估平台兼容方案）；
   4. **敏感词整页拦截误伤普通群聊警示句**（含「验证码」的 27 字闲聊配合底部输入框返回 `no_window`，安全策略暂未放宽）；
   5. **桌面手势与真实模型首跳体验**（`focus_app` 默认 `raise_window=false` 时未打开应用返回未找到窗口；主屏幕及无匹配滚动容器已拒绝盲滑返回 `no_scroll_target`，仅反向可滚的非主屏幕返回 `already_at_edge`（`steps_executed=0`、`reached_edge=true`）；`som` OCR 单帧耗时 `8s–26s`）；
-  6. **永久授权独立规则管理 UI** 与 **设置搜索中英文关键词互通**（搜 `approval` 未命中中文 `Bot 默认审批`）。
+  6. **永久授权独立规则管理 UI**（设置搜索 `approval` 已于 Batch 10 修复命中 `bot`/`bots`）。
 - 长期红线：授权绑定用户、设备、Bot、能力、操作、范围与有效期，撤权即时生效；主题只用 `HermesThemePackSpec`；
   首启与关于页保留非官方身份、Nous Research 致谢与官方入口，关于页永久保留[项目缘起](design-system/plain-language.md#项目缘起)、
   许可原文与[第三方声明](../THIRD_PARTY_NOTICES.md)。
 
 ## 下一步
 
-1. 完成 Wave 9 Batch 9（滚动按轴位移判定与无建议客观回执）冷盲审、专用构建机全量校验与 `hav-a9b90001` 回归。
+1. 完成 Wave 9 Batch 10（撤回跨任务隐式恢复、有依据的中文 `触发原因` 与原样详情、确认面板按钮常显与暂停横幅同屏可达、分享标签精简及审批搜索词）冷盲审、专用构建机全量校验与隔离 API 34 回归（含「无关审批卡不能恢复暂停操控」独立反证）。
 2. 在 `54` 上完整复跑四应用真实模型主片（首用与同会话复用分开记录，输出干净演示片段与独立评分）。
 3. 推进 Chrome 地址栏 `Focus -> Scroll 4096` 独立浏览器回归、WebView 内层滚动 AX 陈旧排查及跨平台/真实设备缺口跟踪。
 4. 严格遵守签名边界：不重签、不重发 `1.1.2 (53)`，不触碰远端标签与 Releases。
