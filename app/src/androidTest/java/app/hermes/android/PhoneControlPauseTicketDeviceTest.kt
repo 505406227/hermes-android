@@ -741,24 +741,21 @@ class PhoneControlPauseTicketDeviceTest {
 
                     val headingLayout = fetchTextLayout(headingNode)
                     val reasonLayout = fetchTextLayout(reasonNode)
+                    val maxHeadingLines = if (scale < 1.35f) 2 else 3
                     assertTrue(
-                        "Heading exceeded 2 lines ($reason $lang@${scale}x): ${headingLayout.lineCount}",
-                        headingLayout.lineCount <= 2,
+                        "Heading exceeded $maxHeadingLines lines ($reason $lang@${scale}x): ${headingLayout.lineCount}",
+                        headingLayout.lineCount <= maxHeadingLines,
                     )
                     assertNoRealTextClipping(
                         "PausedBar reason ($reason $lang@${scale}x)",
                         reasonLayout,
                         checkMaxLinesTwo = true,
                     )
-                    if (scale == 1.0f || (lang == HermesLocale.ZH_CN && scale == 1.3f)) {
-                        assertNoRealTextClipping(
-                            "PausedBar heading ($reason $lang@${scale}x)",
-                            headingLayout,
-                            checkMaxLinesTwo = true,
-                        )
-                    } else {
-                        logTextLayoutMetrics("PausedBar heading ($reason $lang@${scale}x)", headingLayout)
-                    }
+                    assertNoRealTextClipping(
+                        "PausedBar heading ($reason $lang@${scale}x)",
+                        headingLayout,
+                        checkMaxLinesTwo = scale < 1.35f,
+                    )
 
                     val resumeNode = ui.onNodeWithTag("composer-phone-control-resume").assertIsDisplayed().assertHeightIsAtLeast(40.dp)
                     val stopNode = ui.onNodeWithTag("composer-phone-control-stop").assertIsDisplayed().assertHeightIsAtLeast(40.dp)

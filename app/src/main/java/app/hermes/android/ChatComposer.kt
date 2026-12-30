@@ -2288,7 +2288,7 @@ private fun VoiceFailedBanner(
     }
 }
 
-/** Two-line bar shown above the composer while autonomous phone control is paused. */
+/** Bar shown above the composer while autonomous phone control is paused, stacking actions at large font scales. */
 @Composable
 private fun ComposerPhoneControlPausedBar(
     reason: GuidePauseReason,
@@ -2300,7 +2300,7 @@ private fun ComposerPhoneControlPausedBar(
     val scheme = MaterialTheme.colorScheme
     val semantic = LocalHermesSemanticColors.current
     val shape = RoundedCornerShape(14.dp)
-    val pillShape = RoundedCornerShape(10.dp)
+    val stackActions = LocalDensity.current.fontScale >= 1.35f
     val headingText =
         if (scopeLabel != null) {
             hermesString(AppStringKey.PHONE_CONTROL_PAUSED_BANNER, scopeLabel)
@@ -2310,84 +2310,155 @@ private fun ComposerPhoneControlPausedBar(
     val reasonLabel = hermesString(reason.labelStringKey)
     val resumeLabel = hermesString(AppStringKey.PHONE_CONTROL_RESUME)
     val stopLabel = hermesString(AppStringKey.PHONE_CONTROL_STOP)
-    Row(
+    val containerModifier =
+        modifier
+            .fillMaxWidth()
+            .padding(bottom = 6.dp)
+            .heightIn(min = 52.dp)
+            .clip(shape)
+            .background(scheme.surfaceContainerLow, shape)
+            .border(0.75.dp, semantic.warning.copy(alpha = 0.45f), shape)
+            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
+            .testTag("composer-phone-control-paused-bar")
+    if (stackActions) {
+        Column(modifier = containerModifier) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                HermesIconGlyph(
+                    icon = HermesIcon.Pause,
+                    contentDescription = null,
+                    modifier = Modifier.padding(top = 2.dp),
+                    size = 16.dp,
+                    tint = semantic.warning,
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                ) {
+                    Text(
+                        text = headingText,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = scheme.onSurface,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = reasonLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ComposerPhoneControlPill(
+                    label = resumeLabel,
+                    contentColor = scheme.onPrimaryContainer,
+                    horizontalPadding = 12.dp,
+                    testTag = "composer-phone-control-resume",
+                    onClick = onResume,
+                    backgroundColor = scheme.primaryContainer,
+                )
+                ComposerPhoneControlPill(
+                    label = stopLabel,
+                    contentColor = semantic.danger,
+                    horizontalPadding = 10.dp,
+                    testTag = "composer-phone-control-stop",
+                    onClick = onStop,
+                )
+            }
+        }
+    } else {
+        Row(
+            modifier = containerModifier,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            HermesIconGlyph(
+                icon = HermesIcon.Pause,
+                contentDescription = null,
+                size = 16.dp,
+                tint = semantic.warning,
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
+            ) {
+                Text(
+                    text = headingText,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = scheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = reasonLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            ComposerPhoneControlPill(
+                label = resumeLabel,
+                contentColor = scheme.onPrimaryContainer,
+                horizontalPadding = 12.dp,
+                testTag = "composer-phone-control-resume",
+                onClick = onResume,
+                backgroundColor = scheme.primaryContainer,
+            )
+            ComposerPhoneControlPill(
+                label = stopLabel,
+                contentColor = semantic.danger,
+                horizontalPadding = 10.dp,
+                testTag = "composer-phone-control-stop",
+                onClick = onStop,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ComposerPhoneControlPill(
+    label: String,
+    contentColor: Color,
+    horizontalPadding: Dp,
+    testTag: String,
+    onClick: () -> Unit,
+    backgroundColor: Color? = null,
+) {
+    val pillShape = RoundedCornerShape(10.dp)
+    val baseModifier =
+        Modifier
+            .heightIn(min = 40.dp)
+            .clip(pillShape)
+    val surfaceModifier =
+        if (backgroundColor != null) baseModifier.background(backgroundColor, pillShape) else baseModifier
+    Box(
         modifier =
-            modifier
-                .fillMaxWidth()
-                .padding(bottom = 6.dp)
-                .heightIn(min = 52.dp)
-                .clip(shape)
-                .background(scheme.surfaceContainerLow, shape)
-                .border(0.75.dp, semantic.warning.copy(alpha = 0.45f), shape)
-                .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
-                .testTag("composer-phone-control-paused-bar"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            surfaceModifier
+                .clickable(role = Role.Button, onClick = onClick)
+                .semantics { contentDescription = label }
+                .padding(horizontal = horizontalPadding)
+                .testTag(testTag),
+        contentAlignment = Alignment.Center,
     ) {
-        HermesIconGlyph(
-            icon = HermesIcon.Pause,
-            contentDescription = null,
-            size = 16.dp,
-            tint = semantic.warning,
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Medium,
+            color = contentColor,
+            maxLines = 1,
         )
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(1.dp),
-        ) {
-            Text(
-                text = headingText,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Medium,
-                color = scheme.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = reasonLabel,
-                style = MaterialTheme.typography.bodySmall,
-                color = scheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Box(
-            modifier =
-                Modifier
-                    .heightIn(min = 40.dp)
-                    .clip(pillShape)
-                    .background(scheme.primaryContainer, pillShape)
-                    .clickable(role = Role.Button, onClick = onResume)
-                    .semantics { contentDescription = resumeLabel }
-                    .padding(horizontal = 12.dp)
-                    .testTag("composer-phone-control-resume"),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = resumeLabel,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Medium,
-                color = scheme.onPrimaryContainer,
-                maxLines = 1,
-            )
-        }
-        Box(
-            modifier =
-                Modifier
-                    .heightIn(min = 40.dp)
-                    .clip(pillShape)
-                    .clickable(role = Role.Button, onClick = onStop)
-                    .semantics { contentDescription = stopLabel }
-                    .padding(horizontal = 10.dp)
-                    .testTag("composer-phone-control-stop"),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = stopLabel,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Medium,
-                color = semantic.danger,
-                maxLines = 1,
-            )
-        }
     }
 }
