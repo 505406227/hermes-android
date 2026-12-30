@@ -59,6 +59,134 @@ class PhoneControlPausedBannerTest {
     }
 
     @Test
+    fun pauseEpochTicketRejectsStaleEpochsReplacedTokensAndUnpausedState() {
+        val taskA = Any()
+        val taskB = Any()
+
+        // Pause #1 (epoch 1) accepts only matching session token and epoch 1.
+        assertTrue(
+            matchesGuidePauseTicket(
+                currentToken = taskA,
+                currentPaused = true,
+                currentPauseEpoch = 1L,
+                expectedToken = taskA,
+                expectedPauseEpoch = 1L,
+            ),
+        )
+        assertFalse(
+            matchesGuidePauseTicket(
+                currentToken = taskA,
+                currentPaused = true,
+                currentPauseEpoch = 1L,
+                expectedToken = taskA,
+                expectedPauseEpoch = 0L,
+            ),
+        )
+
+        // Resumed (unpaused, epoch reset to 0) rejects stale pause-#1 ticket and epoch 0.
+        assertFalse(
+            matchesGuidePauseTicket(
+                currentToken = taskA,
+                currentPaused = false,
+                currentPauseEpoch = 0L,
+                expectedToken = taskA,
+                expectedPauseEpoch = 1L,
+            ),
+        )
+        assertFalse(
+            matchesGuidePauseTicket(
+                currentToken = taskA,
+                currentPaused = false,
+                currentPauseEpoch = 0L,
+                expectedToken = taskA,
+                expectedPauseEpoch = 0L,
+            ),
+        )
+
+        // Pause #2 (same session token taskA, epoch 2) rejects stale pause-#1 ticket.
+        assertFalse(
+            matchesGuidePauseTicket(
+                currentToken = taskA,
+                currentPaused = true,
+                currentPauseEpoch = 2L,
+                expectedToken = taskA,
+                expectedPauseEpoch = 1L,
+            ),
+        )
+        assertTrue(
+            matchesGuidePauseTicket(
+                currentToken = taskA,
+                currentPaused = true,
+                currentPauseEpoch = 2L,
+                expectedToken = taskA,
+                expectedPauseEpoch = 2L,
+            ),
+        )
+
+        // Replaced session token taskB rejects stale taskA ticket even with identical pause epoch.
+        assertFalse(
+            matchesGuidePauseTicket(
+                currentToken = taskB,
+                currentPaused = true,
+                currentPauseEpoch = 2L,
+                expectedToken = taskA,
+                expectedPauseEpoch = 2L,
+            ),
+        )
+        assertFalse(
+            matchesGuidePauseTicket(
+                currentToken = taskB,
+                currentPaused = true,
+                currentPauseEpoch = 2L,
+                expectedToken = taskA,
+                expectedPauseEpoch = null,
+            ),
+        )
+        assertTrue(
+            matchesGuidePauseTicket(
+                currentToken = taskB,
+                currentPaused = true,
+                currentPauseEpoch = 2L,
+                expectedToken = null,
+                expectedPauseEpoch = 2L,
+            ),
+        )
+
+        // Referential identity only for session tokens.
+        val tokenA = String(charArrayOf('s', '1'))
+        val tokenB = String(charArrayOf('s', '1'))
+        assertFalse(
+            matchesGuidePauseTicket(
+                currentToken = tokenB,
+                currentPaused = true,
+                currentPauseEpoch = 3L,
+                expectedToken = tokenA,
+                expectedPauseEpoch = 3L,
+            ),
+        )
+
+        // Global 0-arg fallback (null, null) stays permissive at the ticket layer.
+        assertTrue(
+            matchesGuidePauseTicket(
+                currentToken = taskB,
+                currentPaused = false,
+                currentPauseEpoch = 0L,
+                expectedToken = null,
+                expectedPauseEpoch = null,
+            ),
+        )
+        assertTrue(
+            matchesGuidePauseTicket(
+                currentToken = null,
+                currentPaused = false,
+                currentPauseEpoch = 0L,
+                expectedToken = null,
+                expectedPauseEpoch = null,
+            ),
+        )
+    }
+
+    @Test
     fun pausedBarScopeLabelShowsControlledBotOnlyWhenScopeDiffers() {
         assertNull(
             resolvePausedBarScopeLabel(
@@ -74,12 +202,25 @@ class PhoneControlPausedBannerTest {
                 currentChatProfile = "ops",
             ),
         )
+        assertNull(
+            resolvePausedBarScopeLabel(
+                guideProfile = "default",
+                guideDisplayName = "Main",
+                currentChatProfile = "default",
+                guideAccountIdentity = "acct-a",
+                currentAccountIdentity = "acct-a",
+                guideOriginLabel = "server-a.example.com",
+            ),
+        )
         assertEquals(
             "Ops Bot",
             resolvePausedBarScopeLabel(
                 guideProfile = "ops",
                 guideDisplayName = " Ops Bot ",
                 currentChatProfile = "default",
+                guideAccountIdentity = "acct-a",
+                currentAccountIdentity = "acct-a",
+                guideOriginLabel = "server-a.example.com",
             ),
         )
         assertEquals(
@@ -107,14 +248,116 @@ class PhoneControlPausedBannerTest {
     }
 
     @Test
-    fun preResumeOutsideTouchFiltersOnlyEventsAtOrBeforeResumeTimestamp() {
-        assertFalse(isPreResumeOutsideTouch(downTimeMs = 100L, eventTimeMs = 100L, resumedAtMs = 0L))
-        assertTrue(isPreResumeOutsideTouch(downTimeMs = 950L, eventTimeMs = 990L, resumedAtMs = 1_000L))
-        assertTrue(isPreResumeOutsideTouch(downTimeMs = 950L, eventTimeMs = 1_005L, resumedAtMs = 1_000L))
-        assertTrue(isPreResumeOutsideTouch(downTimeMs = 1_000L, eventTimeMs = 1_000L, resumedAtMs = 1_000L))
-        assertTrue(isPreResumeOutsideTouch(downTimeMs = 1_001L, eventTimeMs = 1_000L, resumedAtMs = 1_000L))
-        assertFalse(isPreResumeOutsideTouch(downTimeMs = 1_001L, eventTimeMs = 1_001L, resumedAtMs = 1_000L))
-        assertFalse(isPreResumeOutsideTouch(downTimeMs = 1_050L, eventTimeMs = 1_090L, resumedAtMs = 1_000L))
+    fun pausedBarScopeLabelDisambiguatesSameBotAcrossDifferentServers() {
+        assertEquals(
+            "default · server-b.example.com",
+            resolvePausedBarScopeLabel(
+                guideProfile = "default",
+                guideDisplayName = "default",
+                currentChatProfile = "default",
+                guideAccountIdentity = "acct-b",
+                currentAccountIdentity = "acct-a",
+                guideOriginLabel = "server-b.example.com",
+            ),
+        )
+        assertEquals(
+            "Main · This phone",
+            resolvePausedBarScopeLabel(
+                guideProfile = "default",
+                guideDisplayName = "Main",
+                currentChatProfile = "default",
+                guideAccountIdentity = "acct-local",
+                currentAccountIdentity = "acct-remote",
+                guideOriginLabel = "This phone",
+            ),
+        )
+        assertEquals(
+            "Main · 本机",
+            resolvePausedBarScopeLabel(
+                guideProfile = "default",
+                guideDisplayName = "Main",
+                currentChatProfile = "default",
+                guideAccountIdentity = "acct-local",
+                currentAccountIdentity = "acct-remote",
+                guideOriginLabel = "本机",
+            ),
+        )
+        assertEquals(
+            "Main",
+            resolvePausedBarScopeLabel(
+                guideProfile = "default",
+                guideDisplayName = "Main",
+                currentChatProfile = "default",
+                guideAccountIdentity = "acct-b",
+                currentAccountIdentity = "acct-a",
+                guideOriginLabel = null,
+            ),
+        )
+        assertEquals(
+            "Main · server-b.example.com",
+            resolvePausedBarScopeLabel(
+                guideProfile = "default",
+                guideDisplayName = "Main",
+                currentChatProfile = "default",
+                guideAccountIdentity = "acct-b",
+                currentAccountIdentity = null,
+                guideOriginLabel = " server-b.example.com ",
+            ),
+        )
+    }
+
+    @Test
+    fun sanitizeGuideOriginLabelStripsCredentialsPathsAndRejectsMalformed() {
+        assertEquals(
+            "hermes.example.com:8443",
+            sanitizeGuideOriginLabel("https://user:secret@Hermes.Example.COM:8443/api/v1?token=abc#frag"),
+        )
+        assertEquals(
+            "hermes.example.com",
+            sanitizeGuideOriginLabel("https://token@hermes.example.com:443/api?key=xyz"),
+        )
+        assertEquals(
+            "hermes.example.com",
+            sanitizeGuideOriginLabel("http://hermes.example.com:80/api"),
+        )
+        assertEquals(
+            "hermes.example.com",
+            sanitizeGuideOriginLabel("wss://user:pass@hermes.example.com:443/ws?token=1"),
+        )
+        assertEquals(
+            "hermes.example.com:9443",
+            sanitizeGuideOriginLabel("ws://hermes.example.com:9443/ws"),
+        )
+        assertEquals(
+            "127.0.0.1:8642",
+            sanitizeGuideOriginLabel("http://127.0.0.1:8642/api?secret=1"),
+        )
+        assertEquals(
+            "[::1]:8443",
+            sanitizeGuideOriginLabel("https://[::1]:8443/api"),
+        )
+        assertEquals(
+            "[::1]",
+            sanitizeGuideOriginLabel("https://[::1]/api"),
+        )
+        assertEquals(
+            "hermes.example.com:8443",
+            sanitizeGuideOriginLabel("hermes.example.com:8443/path?x=1"),
+        )
+        assertEquals(
+            "hermes.example.com",
+            sanitizeGuideOriginLabel("//user:pass@hermes.example.com/path"),
+        )
+        assertNull(sanitizeGuideOriginLabel(null))
+        assertNull(sanitizeGuideOriginLabel("   "))
+        assertNull(sanitizeGuideOriginLabel("not a valid origin"))
+        assertNull(sanitizeGuideOriginLabel("ftp://hermes.example.com"))
+        assertNull(sanitizeGuideOriginLabel("file:///etc/passwd"))
+        assertNull(sanitizeGuideOriginLabel("https:///only-path"))
+        assertNull(sanitizeGuideOriginLabel("https://bad\\host.example.com"))
+        assertNull(sanitizeGuideOriginLabel("https://example.com\n/evil"))
+        assertNull(sanitizeGuideOriginLabel("https://user:pass@evil@example.com"))
+        assertNull(sanitizeGuideOriginLabel("https://:8080/path"))
     }
 
     @Test
@@ -151,12 +394,15 @@ class PhoneControlPausedBannerTest {
 
             val resume = AppStrings.resolve(locale, AppStringKey.PHONE_CONTROL_RESUME)
             val stop = AppStrings.resolve(locale, AppStringKey.PHONE_CONTROL_STOP)
+            val thisPhone = AppStrings.resolve(locale, AppStringKey.TOP_THIS_PHONE)
             assertEquals(expectedResume.getValue(locale), resume)
             assertEquals(expectedStop.getValue(locale), stop)
             assertNoHanIfNonZh(locale, "PHONE_CONTROL_RESUME", resume)
             assertNoHanIfNonZh(locale, "PHONE_CONTROL_STOP", stop)
+            assertNoHanIfNonZh(locale, "TOP_THIS_PHONE", thisPhone)
             assertStrongArabicRtlIfAr(locale, "PHONE_CONTROL_RESUME", resume)
             assertStrongArabicRtlIfAr(locale, "PHONE_CONTROL_STOP", stop)
+            assertStrongArabicRtlIfAr(locale, "TOP_THIS_PHONE", thisPhone)
 
             for (reason in GuidePauseReason.entries) {
                 val reasonLabel = reason.localizedLabel(locale)

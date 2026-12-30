@@ -49,19 +49,36 @@ import app.hermes.android.designsystem.HermesSegmentedControl
 import java.util.Locale
 
 @Composable
-internal fun GuideRunningRow() {
+internal fun GuideRunningRow(currentAccountIdentity: String? = null) {
     val service = PhoneAssistService.active
+    val guideToken = service?.activeGuideToken
+    val pauseEpoch = service?.guidePauseEpoch
+    val source = service?.activeGuideSource
     val paused = service?.guidePaused == true
     val pauseReason = service?.guidePauseReason
+    val sourceApi = source?.account?.api
+    val isLocal = sourceApi?.phone != null
+    val sanitizedOrigin = sourceApi?.origin?.toString()?.let(::sanitizeGuideOriginLabel)
+    val accountDiffers =
+        currentAccountIdentity != null &&
+            source != null &&
+            source.account.storage.identity != currentAccountIdentity
+    val originHint =
+        when {
+            source == null -> null
+            !isLocal && sanitizedOrigin != null -> sanitizedOrigin
+            accountDiffers -> if (isLocal) hermesString(AppStringKey.TOP_THIS_PHONE) else sanitizedOrigin
+            else -> null
+        }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        val name = service?.activeGuideSource?.displayName.orEmpty()
+        val name = source?.displayName.orEmpty()
         Column(Modifier.weight(1f)) {
             val heading =
-                if (paused) {
-                    listOfNotNull(name.takeIf(String::isNotBlank), "已暂停").joinToString(" · ")
-                } else {
-                    name
-                }
+                listOfNotNull(
+                    name.takeIf(String::isNotBlank),
+                    originHint,
+                    "已暂停".takeIf { paused },
+                ).joinToString(" · ")
             Text(
                 heading,
                 color = if (paused) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
@@ -75,11 +92,23 @@ internal fun GuideRunningRow() {
             }
         }
         if (paused) {
-            TextButton(onClick = { service?.resumeGuide() }) {
+            TextButton(
+                onClick = {
+                    if (service != null && guideToken != null) {
+                        service.resumeGuide(guideToken, pauseEpoch)
+                    }
+                },
+            ) {
                 Text("继续操作")
             }
         }
-        TextButton(onClick = { PhoneAssistService.active?.takeIf { it.guiding }?.finishSession() }) {
+        TextButton(
+            onClick = {
+                if (service != null && guideToken != null) {
+                    service.finishSession(guideToken)
+                }
+            },
+        ) {
             Text("停止操作", color = MaterialTheme.colorScheme.error)
         }
     }
@@ -126,13 +155,14 @@ internal fun GuideSetup(
     openSettings: () -> Unit,
     loadTargets: suspend () -> List<PhoneAssistTarget>,
     autonomousActive: Boolean = false,
+    currentAccountIdentity: String? = null,
     start: (PhoneAssistTarget?, GuideGrant) -> Unit,
 ) {
     SelfAppControlGuard.ProtectScreen()
     if (PhoneAssistService.active?.guiding == true || autonomousActive) {
         ProfileSettingsLayout("操作手机", back) {
             if (PhoneAssistService.active?.guiding == true) {
-                GuideRunningRow()
+                GuideRunningRow(currentAccountIdentity = currentAccountIdentity)
             } else {
                 Text(
                     "已在「手机能力与权限」开启「允许操控手机」。",

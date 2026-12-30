@@ -98,6 +98,7 @@ class PhoneAssistActivity : ComponentActivity() {
                                 openSettings = { PhoneAssist.openSettings(this) },
                                 loadTargets = { withContext(Dispatchers.IO) { phoneAssistTargets(this@PhoneAssistActivity) } },
                                 autonomousActive = autonomousActive,
+                                currentAccountIdentity = source.account.storage.identity,
                             ) { target, goal ->
                                 if (!autonomousActive && route == GuideRouteStatus.Ready) openTarget(target, page, goal)
                             }
