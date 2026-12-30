@@ -1,5 +1,7 @@
 """Bridge Android's private pipes to the two documented Hermes gateway commands."""
 import fcntl
+import hashlib
+import io
 import json
 import os
 import re
@@ -70,6 +72,17 @@ def profile_yaml():
     return yaml
 
 
+def _append_provider_record(target, pk, api_key, base_url):
+    if (
+        isinstance(pk, str) and pk
+        and isinstance(api_key, str) and api_key
+        and isinstance(base_url, str) and base_url
+    ):
+        records = target.setdefault(pk, [])
+        if not any(rec["api_key"] == api_key and rec["base_url"] == base_url for rec in records):
+            records.append(dict(api_key=api_key, base_url=base_url))
+
+
 def _load_managed_providers():
     path = HOME / OWNERSHIP_FILE
     if not path.exists():
@@ -85,11 +98,15 @@ def _load_managed_providers():
         return {}, True
     cleaned = {}
     for key, record in providers.items():
-        if isinstance(key, str) and key and isinstance(record, dict):
-            api_key = record.get("api_key")
-            base_url = record.get("base_url")
-            if isinstance(api_key, str) and api_key and isinstance(base_url, str) and base_url:
-                cleaned[key] = dict(api_key=api_key, base_url=base_url)
+        if isinstance(record, dict):
+            _append_provider_record(cleaned, key, record.get("api_key"), record.get("base_url"))
+    retained = raw.get("retained_providers")
+    if isinstance(retained, dict):
+        for key, records in retained.items():
+            if isinstance(records, list):
+                for record in records:
+                    if isinstance(record, dict):
+                        _append_provider_record(cleaned, key, record.get("api_key"), record.get("base_url"))
     return cleaned, True
 
 
@@ -120,7 +137,24 @@ def _is_legacy_app_entry(entry):
     return 1024 <= port <= 65535
 
 
-def _load_seeded_plugins():
+_UNSET = object()
+
+
+def _is_sha256_hex(value):
+    return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) is not None
+
+
+def _current_config_sha256():
+    path = HOME / "config.yaml"
+    if not path.exists():
+        return None, False
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest(), False
+    except OSError:
+        return None, True
+
+
+def _load_seeded_plugins(current_config_sha256=_UNSET):
     path = HOME / OWNERSHIP_FILE
     if not path.exists():
         return set(), False
@@ -132,29 +166,69 @@ def _load_seeded_plugins():
         return set(), True
     seeded = raw.get("seeded_plugins")
     if seeded is None:
-        return set(), False
-    if not isinstance(seeded, list):
+        confirmed = set()
+    elif isinstance(seeded, list):
+        confirmed = {item for item in seeded if isinstance(item, str) and item}
+    else:
         return set(), True
-    return {item for item in seeded if isinstance(item, str) and item}, False
+    if "pending_seeded" not in raw:
+        return confirmed, False
+    pending = raw["pending_seeded"]
+    if not isinstance(pending, dict):
+        return confirmed, True
+    pending_plugins = pending.get("plugins")
+    valid_pending_plugins = (
+        {item for item in pending_plugins if isinstance(item, str) and item}
+        if isinstance(pending_plugins, list)
+        else set()
+    )
+    if (
+        not isinstance(pending_plugins, list)
+        or not pending_plugins
+        or not all(isinstance(item, str) and item for item in pending_plugins)
+        or "pre_config_sha256" not in pending
+        or "target_config_sha256" not in pending
+    ):
+        return confirmed | valid_pending_plugins, True
+    pre_sha = pending["pre_config_sha256"]
+    target_sha = pending["target_config_sha256"]
+    if (pre_sha is not None and not _is_sha256_hex(pre_sha)) or not _is_sha256_hex(target_sha):
+        return confirmed | valid_pending_plugins, True
+    if current_config_sha256 is _UNSET:
+        current_sha, read_failed = _current_config_sha256()
+        if read_failed:
+            return confirmed | valid_pending_plugins, True
+    else:
+        current_sha = current_config_sha256
+    if current_sha == pre_sha:
+        # Step B never replaced config.yaml (or config.yaml is still absent on first_init).
+        return confirmed, False
+    # Step B landed (matches target_config_sha256) or config.yaml was edited afterwards.
+    # Promoting pending_seeded guarantees a manual plugin removal/disable is never undone.
+    # If the user edited config.yaml after a failed Step B without Step B landing, we also
+    # promote rather than overwrite their edit (enabled/disabled checks already guard explicit choices).
+    return confirmed | valid_pending_plugins, False
 
 
 def _seed_phone_calendar_on_upgrade(cfg, seeded_plugins, ledger_corrupt=False):
-    if ledger_corrupt or CALENDAR_PLUGIN in seeded_plugins:
-        return seeded_plugins
+    if ledger_corrupt:
+        return seeded_plugins | {CALENDAR_PLUGIN}, set()
+    if CALENDAR_PLUGIN in seeded_plugins:
+        return seeded_plugins, set()
     plugins_cfg = cfg.get("plugins")
     if not isinstance(plugins_cfg, dict):
-        return seeded_plugins
+        return seeded_plugins, set()
     disabled = plugins_cfg.get("disabled")
     if disabled is not None and not isinstance(disabled, list):
-        return seeded_plugins
+        return seeded_plugins, set()
     disabled_set = {item for item in disabled if isinstance(item, str)} if isinstance(disabled, list) else set()
     if CALENDAR_PLUGIN in disabled_set:
-        return seeded_plugins | {CALENDAR_PLUGIN}
+        return seeded_plugins | {CALENDAR_PLUGIN}, set()
     enabled = plugins_cfg.get("enabled")
     if not isinstance(enabled, list):
-        return seeded_plugins
+        return seeded_plugins, set()
     if CALENDAR_PLUGIN in enabled:
-        return seeded_plugins | {CALENDAR_PLUGIN}
+        return seeded_plugins | {CALENDAR_PLUGIN}, set()
     if "phone_documents" in enabled or CONNECTOR_PLUGIN in enabled:
         enabled.append(CALENDAR_PLUGIN)
         toolsets_cfg = cfg.get("platform_toolsets")
@@ -162,11 +236,41 @@ def _seed_phone_calendar_on_upgrade(cfg, seeded_plugins, ledger_corrupt=False):
             cli_tools = toolsets_cfg["cli"]
             if CALENDAR_PLUGIN not in cli_tools:
                 cli_tools.append(CALENDAR_PLUGIN)
-        return seeded_plugins | {CALENDAR_PLUGIN}
-    return seeded_plugins
+        return seeded_plugins, {CALENDAR_PLUGIN}
+    return seeded_plugins, set()
 
 
-def _save_managed_providers(app_profiles, seeded_plugins=None):
+def _atomic_write_bytes(path, data):
+    tmp = path.with_suffix(".partial")
+    with tmp.open("wb") as output:
+        output.write(data)
+        output.flush()
+        os.fsync(output.fileno())
+    tmp.replace(path)
+
+
+def _build_retained_providers(managed_providers, owned_entries, app_profiles):
+    active = {
+        entry["provider_key"]: (entry["api_key"], entry["base_url"])
+        for entry in app_profiles
+    }
+    retained = {}
+    for pk, records in managed_providers.items():
+        for rec in records:
+            if active.get(pk) != (rec["api_key"], rec["base_url"]):
+                _append_provider_record(retained, pk, rec["api_key"], rec["base_url"])
+    for entry in owned_entries:
+        pk = entry.get("provider_key")
+        api_key = entry.get("api_key")
+        base_url = entry.get("base_url")
+        if active.get(pk) != (api_key, base_url):
+            _append_provider_record(retained, pk, api_key, base_url)
+    for pk in retained:
+        retained[pk].sort(key=lambda rec: (rec["api_key"], rec["base_url"]))
+    return retained
+
+
+def _save_managed_providers(app_profiles, seeded_plugins=None, retained_providers=None, pending_seeded=None):
     path = HOME / OWNERSHIP_FILE
     payload = {
         "version": 1,
@@ -175,11 +279,14 @@ def _save_managed_providers(app_profiles, seeded_plugins=None):
             for entry in app_profiles
         },
     }
+    if retained_providers:
+        payload["retained_providers"] = retained_providers
     if seeded_plugins:
         payload["seeded_plugins"] = sorted(seeded_plugins)
-    tmp = path.with_suffix(".partial")
-    tmp.write_text(json.dumps(payload, sort_keys=True, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    if pending_seeded:
+        payload["pending_seeded"] = pending_seeded
+    data = (json.dumps(payload, sort_keys=True, indent=2) + "\n").encode("utf-8")
+    _atomic_write_bytes(path, data)
 
 
 def _is_owned_provider_entry(entry, managed_providers, app_by_key, allow_legacy=False):
@@ -191,8 +298,8 @@ def _is_owned_provider_entry(entry, managed_providers, app_by_key, allow_legacy=
     api_key = entry.get("api_key")
     if not isinstance(api_key, str) or not api_key:
         return False
-    prior_rec = managed_providers.get(pk)
-    if prior_rec is not None and api_key == prior_rec["api_key"]:
+    prior_recs = managed_providers.get(pk)
+    if prior_recs and any(rec["api_key"] == api_key for rec in prior_recs):
         return True
     active = app_by_key.get(pk)
     if active is not None and api_key == active["api_key"]:
@@ -268,6 +375,9 @@ def configure(data):
     path = HOME / "config.yaml"
     first_init = not path.exists()
     if first_init:
+        pre_config_sha256 = None
+        managed_providers, _ = _load_managed_providers()
+        owned_entries = []
         # Leave tools.tool_search and auxiliary.title_generation at Hermes's native defaults.
         cfg = dict(
             platform_toolsets=dict(
@@ -279,18 +389,21 @@ def configure(data):
             custom_providers=app_profiles,
             model=initial_model,
         )
+        confirmed_seeded = set()
+        pending_plugins = {CALENDAR_PLUGIN}
         seeded_plugins = {CALENDAR_PLUGIN}
     else:
-        cfg = profile_yaml().load(path.read_text(encoding="utf-8"))
+        pre_config_bytes = path.read_bytes()
+        pre_config_sha256 = hashlib.sha256(pre_config_bytes).hexdigest()
+        cfg = profile_yaml().load(pre_config_bytes.decode("utf-8"))
         if not isinstance(cfg, dict):
             raise ValueError("config")
         # Preserve user edits to platform_toolsets, skills, and plugins across restarts.
-        prior_seeded, ledger_corrupt = _load_seeded_plugins()
-        seeded_plugins = (
-            prior_seeded | {CALENDAR_PLUGIN}
-            if ledger_corrupt
-            else _seed_phone_calendar_on_upgrade(cfg, prior_seeded, ledger_corrupt=False)
+        prior_seeded, ledger_corrupt = _load_seeded_plugins(pre_config_sha256)
+        confirmed_seeded, pending_plugins = _seed_phone_calendar_on_upgrade(
+            cfg, prior_seeded, ledger_corrupt=ledger_corrupt
         )
+        seeded_plugins = confirmed_seeded | pending_plugins
         managed_providers, has_ledger = _load_managed_providers()
         allow_legacy = not has_ledger
         existing_raw = cfg.get("custom_providers")
@@ -304,7 +417,11 @@ def configure(data):
         owned_provider_keys = {entry["provider_key"] for entry in owned_entries}
         legacy_by_key = {entry["provider_key"]: entry["api_key"] for entry in owned_entries} if allow_legacy else {}
         app_keys = {entry["api_key"] for entry in app_profiles if entry.get("api_key")}
-        managed_keys = {record["api_key"] for record in managed_providers.values()}
+        managed_keys = {
+            record["api_key"]
+            for records in managed_providers.values()
+            for record in records
+        }
         legacy_keys = set(legacy_by_key.values())
         known_app_keys = app_keys | managed_keys | legacy_keys
         cfg["custom_providers"] = _reconcile_custom_providers(
@@ -320,21 +437,20 @@ def configure(data):
         else:
             cur_provider = cur.get("provider")
             cur_key = cur.get("api_key")
-            prior_rec = managed_providers.get(cur_provider) if isinstance(cur_provider, str) else None
+            prior_recs = managed_providers.get(cur_provider, ()) if isinstance(cur_provider, str) else ()
+            matches_prior = isinstance(cur_key, str) and any(rec["api_key"] == cur_key for rec in prior_recs)
             active_rec = app_by_key.get(cur_provider) if isinstance(cur_provider, str) else None
+            matches_active = active_rec is not None and cur_key == active_rec["api_key"]
             is_app_model = (
-                (prior_rec is not None and cur_key == prior_rec["api_key"])
-                or (active_rec is not None and cur_key == active_rec["api_key"])
+                matches_prior
+                or matches_active
                 or (isinstance(cur_provider, str) and cur_provider in legacy_by_key and cur_key == legacy_by_key[cur_provider])
                 or (isinstance(cur_provider, str) and cur_provider in owned_provider_keys and not cur_key)
                 or (cur_provider == "custom" and isinstance(cur_key, str) and cur_key in known_app_keys)
             )
             if is_app_model:
                 model_owned_keys = set(owned_provider_keys)
-                if (
-                    (prior_rec is not None and cur_key == prior_rec["api_key"])
-                    or (active_rec is not None and cur_key == active_rec["api_key"])
-                ):
+                if matches_prior or matches_active:
                     model_owned_keys.add(cur_provider)
                 matched = _match_app_profile(cur, app_profiles, model_owned_keys)
                 if matched is not None:
@@ -353,12 +469,33 @@ def configure(data):
         webapp_cfg = {}
         cfg["webapp"] = webapp_cfg
     webapp_cfg["enabled"] = False
-    # Persist seeded_plugins before swapping config.yaml so a failed save never re-enables a user-removed plugin.
+    buf = io.StringIO()
+    profile_yaml().dump(cfg, buf)
+    new_cfg_bytes = buf.getvalue().encode("utf-8")
+    target_config_sha256 = hashlib.sha256(new_cfg_bytes).hexdigest()
+    retained_providers = _build_retained_providers(managed_providers, owned_entries, app_profiles)
+    pending_payload = (
+        {
+            "plugins": sorted(pending_plugins),
+            "pre_config_sha256": pre_config_sha256,
+            "target_config_sha256": target_config_sha256,
+        }
+        if pending_plugins
+        else None
+    )
+    # Two-phase commit so a crash around config.yaml replacement neither orphans prior
+    # app-managed providers nor records an upgrade-seeded plugin before config.yaml lands.
+    # Step A: pre-write active providers alongside retained prior ownership and pending seeds.
+    _save_managed_providers(
+        app_profiles,
+        confirmed_seeded,
+        retained_providers=retained_providers,
+        pending_seeded=pending_payload,
+    )
+    # Step B: atomically replace config.yaml with the exact bytes hashed above.
+    _atomic_write_bytes(path, new_cfg_bytes)
+    # Step C: finalize the ledger by dropping retained_providers and pending_seeded.
     _save_managed_providers(app_profiles, seeded_plugins)
-    tmp = path.with_suffix(".partial")
-    with tmp.open("w", encoding="utf-8") as output:
-        profile_yaml().dump(cfg, output)
-    tmp.replace(path)
 
 
 def connect(gateway, diagnostics):

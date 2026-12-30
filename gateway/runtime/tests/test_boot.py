@@ -1,4 +1,5 @@
 """Profile expressions seen after upstream model discovery and restart."""
+import hashlib
 import io
 import json
 import os
@@ -620,6 +621,508 @@ class ConfigTests(unittest.TestCase):
             saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
             self.assertEqual(saved["model"], {"default": "nous-model", "provider": "nous"})
             self.assertEqual(saved["custom_providers"], [])
+
+    def _fail_replace_for(self, target_name, message="simulated crash"):
+        real_replace = Path.replace
+
+        def guarded_replace(self_path, target):
+            if Path(target).name == target_name:
+                raise OSError(message)
+            return real_replace(self_path, target)
+
+        return patch.object(Path, "replace", guarded_replace)
+
+    def _fail_save_on_call(self, call_number, message="simulated finalize crash"):
+        real_save = boot._save_managed_providers
+        calls = {"count": 0}
+
+        def guarded_save(*args, **kwargs):
+            calls["count"] += 1
+            if calls["count"] == call_number:
+                raise OSError(message)
+            return real_save(*args, **kwargs)
+
+        return patch.object(boot, "_save_managed_providers", side_effect=guarded_save)
+
+    def test_two_phase_normal_lifecycle_reconfigure_delete_preserve_user_and_finalize_ledger(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
+                patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
+            cfg = Path(folder) / "config.yaml"
+            ledger = Path(folder) / boot.OWNERSHIP_FILE
+            a = dict(port=42680, grant="a"*64, model="model-a", id="1"*32, label="A")
+            b0 = dict(port=42681, grant="b"*64, model="model-b", id="2"*32, label="B")
+            b1 = dict(port=42691, grant="c"*64, model="model-b", id="2"*32, label="B", api_mode="anthropic_messages")
+            user_entries = [
+                {"provider_key": "phone-lab", "base_url": "http://127.0.0.1:11434/v1", "api_key": "lab-key"},
+                {"provider_key": "phone-" + "2"*32, "base_url": "https://user.example/v1", "api_key": "user-own-key"},
+                {"provider_key": "phone-" + "8"*32, "base_url": "https://selfhost.example/v1", "api_key": "user-key"},
+            ]
+            cfg.write_text(json.dumps({
+                "custom_providers": user_entries,
+                "platform_toolsets": {"cli": ["todo", "phone_documents"]},
+                "plugins": {"enabled": ["phone_documents", "hermes-mobile-app-connector"]},
+            }), encoding="utf8")
+
+            # Initial upgrade seeds phone_calendar and records A + B0 in a finalized v1 ledger.
+            boot.configure({**a, "profiles": [a, b0], "apply_model": False})
+            saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+            self.assertEqual(saved["custom_providers"][:3], user_entries)
+            self.assertEqual([p["provider_key"] for p in saved["custom_providers"][3:]], ["phone-" + "1"*32, "phone-" + "2"*32])
+            self.assertIn("phone_calendar", saved["plugins"]["enabled"])
+            raw_ledger = json.loads(ledger.read_text(encoding="utf8"))
+            self.assertEqual(raw_ledger["version"], 1)
+            self.assertEqual(raw_ledger["seeded_plugins"], ["phone_calendar"])
+            self.assertNotIn("retained_providers", raw_ledger)
+            self.assertNotIn("pending_seeded", raw_ledger)
+
+            # Reconfigure B (new api_key and base_url) keeps user entries (including same provider_key user entry).
+            boot.configure({**a, "profiles": [a, b1], "apply_model": False})
+            reconf = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+            self.assertEqual(reconf["custom_providers"][:3], user_entries)
+            b_matches = [p for p in reconf["custom_providers"] if p["provider_key"] == "phone-" + "2"*32]
+            self.assertEqual(len(b_matches), 2)
+            self.assertEqual(b_matches[0]["api_key"], "user-own-key")
+            self.assertEqual(b_matches[1]["api_key"], "c"*64)
+            self.assertEqual(b_matches[1]["base_url"], "http://127.0.0.1:42691/v1")
+            reconf_ledger = json.loads(ledger.read_text(encoding="utf8"))
+            self.assertNotIn("retained_providers", reconf_ledger)
+            self.assertNotIn("pending_seeded", reconf_ledger)
+
+            # Delete B removes only the app-managed B entry; user entry with same provider_key stays.
+            boot.configure({**a, "profiles": [a], "apply_model": False})
+            deleted = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+            self.assertEqual(deleted["custom_providers"][:3], user_entries)
+            self.assertEqual([p["provider_key"] for p in deleted["custom_providers"][3:]], ["phone-" + "1"*32])
+            deleted_ledger = json.loads(ledger.read_text(encoding="utf8"))
+            self.assertEqual(list(deleted_ledger["providers"].keys()), ["phone-" + "1"*32])
+            self.assertNotIn("retained_providers", deleted_ledger)
+            self.assertNotIn("pending_seeded", deleted_ledger)
+
+            # Explicit phone_calendar disable on a fresh upgrade stays disabled and finalizes cleanly.
+            ledger.unlink()
+            cfg.write_text(json.dumps({
+                "plugins": {"enabled": ["phone_documents"], "disabled": ["phone_calendar"]},
+                "platform_toolsets": {"cli": ["todo", "phone_documents"]},
+            }), encoding="utf8")
+            boot.configure({**a, "profiles": [a], "apply_model": False})
+            disabled = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+            self.assertNotIn("phone_calendar", disabled["plugins"]["enabled"])
+            self.assertEqual(disabled["plugins"]["disabled"], ["phone_calendar"])
+            disabled_ledger = json.loads(ledger.read_text(encoding="utf8"))
+            self.assertEqual(disabled_ledger["seeded_plugins"], ["phone_calendar"])
+            self.assertNotIn("pending_seeded", disabled_ledger)
+
+    def test_crash_after_step_a_preserves_old_b_ownership_and_retries_phone_calendar_seed(self):
+        a = dict(port=42680, grant="a"*64, model="model-a", id="1"*32, label="A")
+        b0 = dict(port=42681, grant="b"*64, model="model-b", id="2"*32, label="B")
+        b1 = dict(port=42691, grant="d"*64, model="model-b", id="2"*32, label="B", api_mode="anthropic_messages")
+        c_reused = dict(port=42681, grant="c"*64, model="model-c", id="3"*32, label="C")
+        user_u = {"provider_key": "phone-" + "8"*32, "base_url": "https://user.example/v1", "api_key": "user-key"}
+        key_b = "phone-" + "2"*32
+
+        # (a) Delete B (model points at deleted B or custom with B's key while C reuses B's port) + upgrade seed.
+        for orphan_model in (
+            {"provider": key_b, "base_url": "http://127.0.0.1:42681/v1", "api_key": "b"*64, "default": "b-secret"},
+            {"provider": "custom", "base_url": "http://127.0.0.1:42681/v1", "api_key": "b"*64, "default": "b-secret"},
+        ):
+            with self.subTest(case="delete_b", model_provider=orphan_model["provider"]):
+                with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
+                        patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
+                    cfg = Path(folder) / "config.yaml"
+                    ledger = Path(folder) / boot.OWNERSHIP_FILE
+                    initial_cfg = {
+                        "custom_providers": [
+                            user_u,
+                            {"name": "A", "provider_key": "phone-" + "1"*32, "base_url": "http://127.0.0.1:42680/v1",
+                             "api_key": "a"*64, "model": "model-a", "api_mode": "chat_completions", "discover_models": True},
+                            {"name": "B", "provider_key": key_b, "base_url": "http://127.0.0.1:42681/v1",
+                             "api_key": "b"*64, "model": "model-b", "api_mode": "chat_completions", "discover_models": True},
+                        ],
+                        "platform_toolsets": {"cli": ["todo", "phone_documents"]},
+                        "plugins": {"enabled": ["phone_documents", "hermes-mobile-app-connector"]},
+                        "model": orphan_model,
+                    }
+                    raw_before = json.dumps(initial_cfg).encode("utf8")
+                    pre_sha = hashlib.sha256(raw_before).hexdigest()
+                    cfg.write_bytes(raw_before)
+                    ledger.write_text(json.dumps({
+                        "version": 1,
+                        "providers": {
+                            "phone-" + "1"*32: {"api_key": "a"*64, "base_url": "http://127.0.0.1:42680/v1"},
+                            key_b: {"api_key": "b"*64, "base_url": "http://127.0.0.1:42681/v1"},
+                        },
+                    }), encoding="utf8")
+
+                    with self._fail_replace_for("config.yaml"):
+                        with self.assertRaises(OSError):
+                            boot.configure({**a, "profiles": [a, c_reused], "apply_model": False})
+
+                    self.assertEqual(cfg.read_bytes(), raw_before)
+                    step_a = json.loads(ledger.read_text(encoding="utf8"))
+                    self.assertNotIn("seeded_plugins", step_a)
+                    self.assertEqual(step_a["pending_seeded"]["plugins"], ["phone_calendar"])
+                    self.assertEqual(step_a["pending_seeded"]["pre_config_sha256"], pre_sha)
+                    self.assertNotEqual(step_a["pending_seeded"]["target_config_sha256"], pre_sha)
+                    self.assertEqual(step_a["retained_providers"], {
+                        key_b: [{"api_key": "b"*64, "base_url": "http://127.0.0.1:42681/v1"}],
+                    })
+
+                    # Restart recovers: old B is gone, user U preserved, model falls back to A (not C), phone_calendar seeded.
+                    boot.configure({**a, "profiles": [a, c_reused], "apply_model": False})
+                    recovered = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+                    self.assertEqual(recovered["custom_providers"][0], user_u)
+                    self.assertEqual([p["provider_key"] for p in recovered["custom_providers"][1:]],
+                                     ["phone-" + "1"*32, "phone-" + "3"*32])
+                    self.assertEqual(recovered["model"]["default"], "model-a")
+                    self.assertEqual(recovered["model"]["api_key"], "a"*64)
+                    self.assertIn("phone_calendar", recovered["plugins"]["enabled"])
+                    self.assertIn("phone_calendar", recovered["platform_toolsets"]["cli"])
+                    final_ledger = json.loads(ledger.read_text(encoding="utf8"))
+                    self.assertEqual(final_ledger["seeded_plugins"], ["phone_calendar"])
+                    self.assertNotIn("retained_providers", final_ledger)
+                    self.assertNotIn("pending_seeded", final_ledger)
+
+        # (b) Reconfigure B crashes after Step A / before Step B.
+        with self.subTest(case="reconfigure_b"):
+            with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
+                    patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
+                cfg = Path(folder) / "config.yaml"
+                ledger = Path(folder) / boot.OWNERSHIP_FILE
+                cfg.write_text(json.dumps({
+                    "custom_providers": [
+                        user_u,
+                        {"name": "B", "provider_key": key_b, "base_url": "http://127.0.0.1:42681/v1",
+                         "api_key": "b"*64, "model": "model-b", "api_mode": "chat_completions", "discover_models": True},
+                    ],
+                    "platform_toolsets": {"cli": ["todo", "phone_documents"]},
+                    "plugins": {"enabled": ["phone_documents"]},
+                    "model": {"provider": key_b, "base_url": "http://127.0.0.1:42681/v1",
+                              "api_key": "b"*64, "default": "b-custom"},
+                }), encoding="utf8")
+                ledger.write_text(json.dumps({
+                    "version": 1,
+                    "providers": {key_b: {"api_key": "b"*64, "base_url": "http://127.0.0.1:42681/v1"}},
+                }), encoding="utf8")
+                with self._fail_replace_for("config.yaml"):
+                    with self.assertRaises(OSError):
+                        boot.configure({**a, "profiles": [a, b1], "apply_model": False})
+                boot.configure({**a, "profiles": [a, b1], "apply_model": False})
+                saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+                self.assertEqual(saved["custom_providers"][0], user_u)
+                self.assertEqual([p["provider_key"] for p in saved["custom_providers"][1:]],
+                                 ["phone-" + "1"*32, key_b])
+                self.assertEqual(saved["custom_providers"][2]["api_key"], "d"*64)
+                self.assertEqual(saved["model"]["provider"], key_b)
+                self.assertEqual(saved["model"]["api_key"], "d"*64)
+                self.assertEqual(saved["model"]["base_url"], "http://127.0.0.1:42691/v1")
+                self.assertEqual(saved["model"]["api_mode"], "anthropic_messages")
+                self.assertIn("phone_calendar", saved["plugins"]["enabled"])
+                final_ledger = json.loads(ledger.read_text(encoding="utf8"))
+                self.assertNotIn("retained_providers", final_ledger)
+                self.assertNotIn("pending_seeded", final_ledger)
+
+        # (c) Ledgerless (allow_legacy) upgrade crashes after Step A / before Step B.
+        with self.subTest(case="allow_legacy"):
+            with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
+                    patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
+                cfg = Path(folder) / "config.yaml"
+                ledger = Path(folder) / boot.OWNERSHIP_FILE
+                cfg.write_text(json.dumps({
+                    "custom_providers": [
+                        user_u,
+                        {"name": "A", "provider_key": "phone-" + "1"*32, "base_url": "http://127.0.0.1:42680/v1",
+                         "api_key": "a"*64, "model": "model-a", "api_mode": "chat_completions", "discover_models": True},
+                        {"name": "B", "provider_key": key_b, "base_url": "http://127.0.0.1:42681/v1",
+                         "api_key": "b"*64, "model": "model-b", "api_mode": "chat_completions", "discover_models": True},
+                    ],
+                    "platform_toolsets": {"cli": ["todo", "phone_documents"]},
+                    "plugins": {"enabled": ["phone_documents"]},
+                    "model": {"provider": key_b, "base_url": "http://127.0.0.1:42681/v1",
+                              "api_key": "b"*64, "default": "b-legacy"},
+                }), encoding="utf8")
+                with self._fail_replace_for("config.yaml"):
+                    with self.assertRaises(OSError):
+                        boot.configure({**a, "profiles": [a], "apply_model": False})
+                self.assertTrue(ledger.exists())
+                step_a = json.loads(ledger.read_text(encoding="utf8"))
+                self.assertEqual(step_a["retained_providers"], {
+                    key_b: [{"api_key": "b"*64, "base_url": "http://127.0.0.1:42681/v1"}],
+                })
+                boot.configure({**a, "profiles": [a], "apply_model": False})
+                saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+                self.assertEqual(saved["custom_providers"][0], user_u)
+                self.assertEqual([p["provider_key"] for p in saved["custom_providers"][1:]], ["phone-" + "1"*32])
+                self.assertEqual(saved["model"]["default"], "model-a")
+                self.assertIn("phone_calendar", saved["plugins"]["enabled"])
+                self.assertNotIn("retained_providers", json.loads(ledger.read_text(encoding="utf8")))
+
+        # (d) first_init crashes after Step A / before Step B.
+        with self.subTest(case="first_init_crash_step_a"):
+            with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
+                    patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
+                cfg = Path(folder) / "config.yaml"
+                ledger = Path(folder) / boot.OWNERSHIP_FILE
+                with self._fail_replace_for("config.yaml"):
+                    with self.assertRaises(OSError):
+                        boot.configure({**a, "profiles": [a, b0]})
+                self.assertFalse(cfg.exists())
+                step_a = json.loads(ledger.read_text(encoding="utf8"))
+                self.assertIsNone(step_a["pending_seeded"]["pre_config_sha256"])
+                self.assertEqual(step_a["pending_seeded"]["plugins"], ["phone_calendar"])
+                self.assertNotIn("seeded_plugins", step_a)
+                boot.configure({**a, "profiles": [a, b0]})
+                saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+                self.assertIn("phone_calendar", saved["plugins"]["enabled"])
+                final_ledger = json.loads(ledger.read_text(encoding="utf8"))
+                self.assertEqual(final_ledger["seeded_plugins"], ["phone_calendar"])
+                self.assertNotIn("pending_seeded", final_ledger)
+
+    def test_crash_after_step_b_respects_manual_plugin_removal_and_finalizes_ledger(self):
+        a = dict(port=42680, grant="a"*64, model="model-a", id="1"*32, label="A")
+        b0 = dict(port=42681, grant="b"*64, model="model-b", id="2"*32, label="B")
+        user_u = {"provider_key": "phone-" + "8"*32, "base_url": "https://user.example/v1", "api_key": "user-key"}
+        key_b = "phone-" + "2"*32
+
+        for mode in ("unchanged", "removed", "disabled", "first_init_removed", "manual_edit_other"):
+            with self.subTest(mode=mode):
+                with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
+                        patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
+                    cfg = Path(folder) / "config.yaml"
+                    ledger = Path(folder) / boot.OWNERSHIP_FILE
+                    if mode != "first_init_removed":
+                        cfg.write_text(json.dumps({
+                            "custom_providers": [
+                                user_u,
+                                {"name": "B", "provider_key": key_b, "base_url": "http://127.0.0.1:42681/v1",
+                                 "api_key": "b"*64, "model": "model-b", "api_mode": "chat_completions", "discover_models": True},
+                            ],
+                            "platform_toolsets": {"cli": ["todo", "phone_documents"]},
+                            "plugins": {"enabled": ["phone_documents", "hermes-mobile-app-connector"]},
+                        }), encoding="utf8")
+                        ledger.write_text(json.dumps({
+                            "version": 1,
+                            "providers": {key_b: {"api_key": "b"*64, "base_url": "http://127.0.0.1:42681/v1"}},
+                        }), encoding="utf8")
+
+                    if mode == "manual_edit_other":
+                        # Step B failed, then user manually edited config.yaml to a third hash H2.
+                        with self._fail_replace_for("config.yaml"):
+                            with self.assertRaises(OSError):
+                                boot.configure({**a, "profiles": [a], "apply_model": False})
+                        edited = json.loads(cfg.read_text(encoding="utf8"))
+                        edited["agent"] = {"max_turns": 20}
+                        cfg.write_text(json.dumps(edited), encoding="utf8")
+                    else:
+                        # Step B succeeded, Step C failed.
+                        with self._fail_save_on_call(2):
+                            with self.assertRaises(OSError):
+                                boot.configure({**a, "profiles": [a], "apply_model": False})
+                        step_a = json.loads(ledger.read_text(encoding="utf8"))
+                        self.assertIn("pending_seeded", step_a)
+                        self.assertEqual(
+                            step_a["pending_seeded"]["target_config_sha256"],
+                            hashlib.sha256(cfg.read_bytes()).hexdigest(),
+                        )
+                        if mode in ("removed", "first_init_removed"):
+                            after_b = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+                            after_b["plugins"]["enabled"].remove("phone_calendar")
+                            after_b["platform_toolsets"]["cli"].remove("phone_calendar")
+                            with cfg.open("w", encoding="utf8") as out:
+                                boot.profile_yaml().dump(after_b, out)
+                        elif mode == "disabled":
+                            after_b = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+                            after_b["plugins"]["enabled"].remove("phone_calendar")
+                            after_b["plugins"]["disabled"] = ["phone_calendar"]
+                            after_b["platform_toolsets"]["cli"].remove("phone_calendar")
+                            with cfg.open("w", encoding="utf8") as out:
+                                boot.profile_yaml().dump(after_b, out)
+
+                    boot.configure({**a, "profiles": [a], "apply_model": False})
+                    recovered = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+                    if mode != "first_init_removed":
+                        self.assertEqual(recovered["custom_providers"][0], user_u)
+                        self.assertEqual([p["provider_key"] for p in recovered["custom_providers"][1:]],
+                                         ["phone-" + "1"*32])
+                    if mode == "unchanged":
+                        self.assertEqual(recovered["plugins"]["enabled"].count("phone_calendar"), 1)
+                        self.assertEqual(recovered["platform_toolsets"]["cli"].count("phone_calendar"), 1)
+                    else:
+                        self.assertNotIn("phone_calendar", recovered["plugins"]["enabled"])
+                        self.assertNotIn("phone_calendar", recovered["platform_toolsets"]["cli"])
+                        if mode == "disabled":
+                            self.assertEqual(recovered["plugins"]["disabled"], ["phone_calendar"])
+                    final_ledger = json.loads(ledger.read_text(encoding="utf8"))
+                    self.assertEqual(final_ledger["seeded_plugins"], ["phone_calendar"])
+                    self.assertNotIn("retained_providers", final_ledger)
+                    self.assertNotIn("pending_seeded", final_ledger)
+
+    def test_multi_crash_chain_retains_all_prior_app_keys_until_step_c_succeeds(self):
+        a = dict(port=42680, grant="a"*64, model="model-a", id="1"*32, label="A")
+        b0 = dict(port=42681, grant="0"*64, model="model-b", id="2"*32, label="B")
+        b1 = dict(port=42682, grant="1"*64, model="model-b", id="2"*32, label="B")
+        b2 = dict(port=42683, grant="2"*64, model="model-b", id="2"*32, label="B", api_mode="anthropic_messages")
+        key_b = "phone-" + "2"*32
+        user_same_pk = {"provider_key": key_b, "base_url": "https://user.example/v1", "api_key": "user-own-key"}
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
+                patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
+            cfg = Path(folder) / "config.yaml"
+            ledger = Path(folder) / boot.OWNERSHIP_FILE
+            cfg.write_text(json.dumps({
+                "custom_providers": [
+                    user_same_pk,
+                    {"name": "A", "provider_key": "phone-" + "1"*32, "base_url": "http://127.0.0.1:42680/v1",
+                     "api_key": "a"*64, "model": "model-a", "api_mode": "chat_completions", "discover_models": True},
+                    {"name": "B", "provider_key": key_b, "base_url": "http://127.0.0.1:42681/v1",
+                     "api_key": "0"*64, "model": "model-b", "api_mode": "chat_completions", "discover_models": True},
+                ],
+                "model": {"provider": key_b, "base_url": "http://127.0.0.1:42681/v1",
+                          "api_key": "0"*64, "default": "b-old"},
+            }), encoding="utf8")
+            ledger.write_text(json.dumps({
+                "version": 1,
+                "providers": {
+                    "phone-" + "1"*32: {"api_key": "a"*64, "base_url": "http://127.0.0.1:42680/v1"},
+                    key_b: {"api_key": "0"*64, "base_url": "http://127.0.0.1:42681/v1"},
+                },
+            }), encoding="utf8")
+
+            # Crash 1: B0 -> B1.
+            with self._fail_replace_for("config.yaml"):
+                with self.assertRaises(OSError):
+                    boot.configure({**a, "profiles": [a, b1], "apply_model": False})
+            snap1 = json.loads(ledger.read_text(encoding="utf8"))
+            self.assertEqual(snap1["providers"][key_b]["api_key"], "1"*64)
+            self.assertEqual([r["api_key"] for r in snap1["retained_providers"][key_b]], ["0"*64])
+
+            # Crash 2: B1 -> B2 (both B0 and B1 must stay retained).
+            with self._fail_replace_for("config.yaml"):
+                with self.assertRaises(OSError):
+                    boot.configure({**a, "profiles": [a, b2], "apply_model": False})
+            snap2 = json.loads(ledger.read_text(encoding="utf8"))
+            self.assertEqual(snap2["providers"][key_b]["api_key"], "2"*64)
+            self.assertEqual([r["api_key"] for r in snap2["retained_providers"][key_b]], ["0"*64, "1"*64])
+
+            # Crash 3: delete B (B0, B1, and B2 must all stay retained; user_same_pk never retained).
+            with self._fail_replace_for("config.yaml"):
+                with self.assertRaises(OSError):
+                    boot.configure({**a, "profiles": [a], "apply_model": False})
+            snap3 = json.loads(ledger.read_text(encoding="utf8"))
+            self.assertNotIn(key_b, snap3["providers"])
+            self.assertEqual([r["api_key"] for r in snap3["retained_providers"][key_b]], ["0"*64, "1"*64, "2"*64])
+
+            # Recovery boot succeeds: old B0 deleted, user_same_pk preserved, model falls back to A, ledger finalized.
+            boot.configure({**a, "profiles": [a], "apply_model": False})
+            final_cfg = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+            self.assertEqual(final_cfg["custom_providers"][0], user_same_pk)
+            self.assertEqual([p["provider_key"] for p in final_cfg["custom_providers"][1:]], ["phone-" + "1"*32])
+            self.assertEqual(final_cfg["model"]["default"], "model-a")
+            self.assertEqual(final_cfg["model"]["api_key"], "a"*64)
+            final_ledger = json.loads(ledger.read_text(encoding="utf8"))
+            self.assertEqual(list(final_ledger["providers"].keys()), ["phone-" + "1"*32])
+            self.assertNotIn("retained_providers", final_ledger)
+            self.assertNotIn("pending_seeded", final_ledger)
+
+        # Also verify model pointing at intermediate B1 updates cleanly when B2 succeeds.
+        with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
+                patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
+            cfg = Path(folder) / "config.yaml"
+            ledger = Path(folder) / boot.OWNERSHIP_FILE
+            cfg.write_text(json.dumps({
+                "custom_providers": [user_same_pk],
+                "model": {"provider": key_b, "base_url": "http://127.0.0.1:42682/v1",
+                          "api_key": "1"*64, "default": "b-mid"},
+            }), encoding="utf8")
+            ledger.write_text(json.dumps({
+                "version": 1,
+                "providers": {key_b: {"api_key": "2"*64, "base_url": "http://127.0.0.1:42683/v1"}},
+                "retained_providers": {key_b: [
+                    {"api_key": "0"*64, "base_url": "http://127.0.0.1:42681/v1"},
+                    {"api_key": "1"*64, "base_url": "http://127.0.0.1:42682/v1"},
+                ]},
+            }), encoding="utf8")
+            boot.configure({**a, "profiles": [a, b2], "apply_model": False})
+            recovered = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+            self.assertEqual(recovered["model"]["provider"], key_b)
+            self.assertEqual(recovered["model"]["api_key"], "2"*64)
+            self.assertEqual(recovered["model"]["base_url"], "http://127.0.0.1:42683/v1")
+            self.assertEqual(recovered["model"]["api_mode"], "anthropic_messages")
+            self.assertEqual(recovered["custom_providers"][0], user_same_pk)
+
+    def test_corrupt_pending_seeded_and_step_a_failure_fail_safe(self):
+        a = dict(port=42680, grant="a"*64, model="model-a", id="1"*32, label="A")
+        valid_hex = "a" * 64
+        malformed_pending_values = (
+            None,
+            "bad",
+            [],
+            {},
+            {"plugins": "phone_calendar", "pre_config_sha256": valid_hex, "target_config_sha256": valid_hex},
+            {"plugins": [], "pre_config_sha256": valid_hex, "target_config_sha256": valid_hex},
+            {"plugins": [123], "pre_config_sha256": valid_hex, "target_config_sha256": valid_hex},
+            {"plugins": ["phone_calendar"], "target_config_sha256": valid_hex},
+            {"plugins": ["phone_calendar"], "pre_config_sha256": "not-hex", "target_config_sha256": valid_hex},
+            {"plugins": ["phone_calendar"], "pre_config_sha256": "A" * 64, "target_config_sha256": valid_hex},
+            {"plugins": ["phone_calendar"], "pre_config_sha256": valid_hex},
+            {"plugins": ["phone_calendar"], "pre_config_sha256": valid_hex, "target_config_sha256": None},
+        )
+        for bad_pending in malformed_pending_values:
+            with self.subTest(pending_seeded=bad_pending):
+                with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
+                        patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
+                    cfg = Path(folder) / "config.yaml"
+                    ledger = Path(folder) / boot.OWNERSHIP_FILE
+                    cfg.write_text(json.dumps({
+                        "platform_toolsets": {"cli": ["todo", "phone_documents"]},
+                        "plugins": {"enabled": ["phone_documents", "hermes-mobile-app-connector"]},
+                    }), encoding="utf8")
+                    ledger.write_text(json.dumps({
+                        "version": 1,
+                        "providers": {"phone-" + "1"*32: {"api_key": "a"*64, "base_url": "http://127.0.0.1:42680/v1"}},
+                        "pending_seeded": bad_pending,
+                    }), encoding="utf8")
+                    for _ in range(2):
+                        boot.configure({**a, "profiles": [a], "apply_model": False})
+                        saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+                        self.assertNotIn("phone_calendar", saved["plugins"]["enabled"])
+                        self.assertNotIn("phone_calendar", saved["platform_toolsets"]["cli"])
+
+        # Corrupt JSON ledger followed by Step B crash still suppresses phone_calendar on next boot.
+        with self.subTest(case="corrupt_ledger_then_step_b_crash"):
+            with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
+                    patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
+                cfg = Path(folder) / "config.yaml"
+                ledger = Path(folder) / boot.OWNERSHIP_FILE
+                cfg.write_text(json.dumps({
+                    "platform_toolsets": {"cli": ["todo", "phone_documents"]},
+                    "plugins": {"enabled": ["phone_documents"]},
+                }), encoding="utf8")
+                ledger.write_text("{corrupt", encoding="utf8")
+                with self._fail_replace_for("config.yaml"):
+                    with self.assertRaises(OSError):
+                        boot.configure({**a, "profiles": [a], "apply_model": False})
+                step_a = json.loads(ledger.read_text(encoding="utf8"))
+                self.assertEqual(step_a["seeded_plugins"], ["phone_calendar"])
+                self.assertNotIn("pending_seeded", step_a)
+                boot.configure({**a, "profiles": [a], "apply_model": False})
+                saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+                self.assertNotIn("phone_calendar", saved["plugins"]["enabled"])
+
+        # Failure in Step A leaves both OWNERSHIP_FILE and config.yaml untouched.
+        with self.subTest(case="step_a_failure"):
+            with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
+                    patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
+                cfg = Path(folder) / "config.yaml"
+                ledger = Path(folder) / boot.OWNERSHIP_FILE
+                raw_cfg = json.dumps({"plugins": {"enabled": ["phone_documents"]}}).encode("utf8")
+                raw_ledger = json.dumps({"version": 1, "providers": {}}).encode("utf8")
+                cfg.write_bytes(raw_cfg)
+                ledger.write_bytes(raw_ledger)
+                with self._fail_replace_for(boot.OWNERSHIP_FILE):
+                    with self.assertRaises(OSError):
+                        boot.configure({**a, "profiles": [a], "apply_model": False})
+                self.assertEqual(cfg.read_bytes(), raw_cfg)
+                self.assertEqual(ledger.read_bytes(), raw_ledger)
 
 
 if __name__ == "__main__":
