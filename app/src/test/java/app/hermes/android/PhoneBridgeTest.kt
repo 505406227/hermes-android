@@ -3029,7 +3029,11 @@ class PhoneBridgeTest {
                         .put("detail", """{"action":"scroll","direction":"up","amount":15}"""),
                 )
                 runCurrent()
-                val unregRes = rejected.outputs.tryReceive().getOrThrow().getJSONObject("result")
+                val unregRes =
+                    rejected.outputs
+                        .tryReceive()
+                        .getOrThrow()
+                        .getJSONObject("result")
                 assertTrue(unregRes.getBoolean("denied"))
                 assertEquals(PHONE_OUTCOME_EXPLICIT_DENIED_CODE, unregRes.getString("code"))
                 assertEquals(PHONE_OUTCOME_EXPLICIT_DENIED_REASON, unregRes.getString("reason"))
@@ -3090,7 +3094,11 @@ class PhoneBridgeTest {
                         .put("detail", """{"action":"resume"}"""),
                 )
                 runCurrent()
-                val revokedRes = rejected.outputs.tryReceive().getOrThrow().getJSONObject("result")
+                val revokedRes =
+                    rejected.outputs
+                        .tryReceive()
+                        .getOrThrow()
+                        .getJSONObject("result")
                 assertTrue(revokedRes.getBoolean("denied"))
                 assertEquals(PHONE_OUTCOME_EXPLICIT_DENIED_CODE, revokedRes.getString("code"))
                 assertEquals(PHONE_OUTCOME_EXPLICIT_DENIED_REASON, revokedRes.getString("reason"))
@@ -3112,7 +3120,11 @@ class PhoneBridgeTest {
                         .put("detail", """{"action":"scroll","direction":"up","amount":15}"""),
                 )
                 runCurrent()
-                val deniedRes = denied.outputs.tryReceive().getOrThrow().getJSONObject("result")
+                val deniedRes =
+                    denied.outputs
+                        .tryReceive()
+                        .getOrThrow()
+                        .getJSONObject("result")
                 assertTrue(deniedRes.getBoolean("denied"))
                 assertEquals(PHONE_OUTCOME_EXPLICIT_DENIED_CODE, deniedRes.getString("code"))
                 assertEquals(PHONE_OUTCOME_EXPLICIT_DENIED_REASON, deniedRes.getString("reason"))
