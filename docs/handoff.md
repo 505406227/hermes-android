@@ -15,11 +15,17 @@
   `build/release-assets-53/Hermes-Android-1.1.2-53-arm64.apk`，SHA-256
   `ea8d0910a360fbfd5367219bc23687bae5acda2d6a2dad796ed45d39116f4edd`）；签名授权**仅限 `53`**，
   严禁公开发布、重签或重发，试用仅限本机恢复聊天覆盖升级。
-  当前 `main` 唯一现行应用基线为第 16l 批 **`b12af27a`**（附测试夹具对齐 **`18552297`**，基于 `5c8d5e9b` / `d878a0c6`；
+  当前 `main` 唯一现行应用基线为第 16m 批 **`dd001e2d`**（基于 `b12af27a` + `18552297` / `5c8d5e9b`；
   [`app/build.gradle.kts`](../app/build.gradle.kts)：`minSdk = 34`、`targetSdk = 36`、
   `versionName = "1.1.2"`、`versionCode = 54`，发布构建有意保持 `isMinifyEnabled = false`）。
   内置运行时对齐上游 Hermes Agent `v1.1.2` 与官方连接器 `2.0.4`（兼容远端 `v1.1.1`），原创部分采用 [MIT 许可证](../LICENSE)。
 - **当前基线关键用户可见变化（累计要点，明细可查 Git）**：
+  - **第 16m 批五条主线整合（`share16m`、`healthwords`、`importreview3`、`importstream`、`coldroster`）**：
+    分享与草稿双侧失败补偿并迁移其余 4 处 `WorkgroupDraftStore` 至 `commitOrRestore`（三语 `ShareText` 含 BiDi）；
+    首启与权限页绝不把不可用或未核实的 Health Connect 项充当已授（三语含阿语 BiDi）；
+    备份导入恢复新增线程安全 `NativeWriteGuard`（叶锁 `DeliveryRevocations` 与锁外主线程复核）、`onPollImportTask` 错误透传与有界流读取 `readDocumentBytesBounded`（含小堆关流回归，修复 `ParityOpsRoutes.kt` 13 处 `LocalResources.current` Lint 报错）；
+    `MobileReminderRoster` 重启严格本机归属仅用于定位取消清单（绝不据此投递，恢复未来排程、已过周项待本人登录续排零补发）；
+    补齐 `Wave4CCoordinatorEdgeTest` 无附件反例与 `WorkspacePersistenceAndRollbackTest` 同键覆盖失败及换键不损原槽断言。
   - **第 16l 批五条主线整合（`cloud16lf`、`share16l`、`draft16l`、`weekly16l`、`health16m`）**：
     云端 `404/405/501` 含等待保留并可回退设备列表、显式 `accountId` 冷却隔离与 `unknown_account` 区分；
     工作群与系统分享保存拒写/切账号隔离及显式加入草稿；草稿恢复隔离损坏 `heldEdit` 活检查点、防跨键覆盖、
@@ -50,30 +56,30 @@
 
 | 验证层 | 状态 | 当前结论与边界 |
 | --- | --- | --- |
-| 静态门禁 | 通过 | 运行时 Python 3.14 单测 **`125` 项**（`124` 通过 / `1` 跳过），Python 3.12 日历单测 **`9/9`**，CI 摘要单测 **`6/6`**；`ui_copy_audit 5829/0`、`matrix_test 23/23`、`matrix_facts 5095/0 (incomplete=0)`、`CR=0`、`DIFF_LINES_OVER_140=0`、`diff --check` 干净；第 16l 批五份整件及两份测试补丁全部冷盲审 `GO (0C/0H/0M)` |
-| 开发机构建与测试 | 通过 | 第 16l 批（`b12af27a` + `18552297`）`verifyPrebuiltRuntime`（`x86_64`）、全 6 源集 `ktlintCheck`、`reviewKtlintBaseline`、`lintDebug`（`0` 错、`290` 项：`260` Warning + `30` Hint）、`assembleDebug`/`assembleDebugAndroidTest` 与单测 **`402` 套件 / `3,979` 项 / `0F/0E/0S`** 全过（`app-debug.apk` `430,254,109` B `bd34db76e6a1f6c43fd4d597f3a7a5546374320d35fee01b41261b22b762af07`、`androidTest` `21,033,257` B `d0d113f85e73f14510e0c7880521a87f6e5d234410b86e3519d8008d64735557`） |
-| GitHub Actions | `b03ec1cc` 已绿（16l 待推） | 最新已完成 run 为 `b03ec1cc` 的 `52993124499`：`success`（单测 `3,728/3,728`、Lint `18m 38s`，API 34 按配置跳过）；第 16l 批推送后的 CI run 尚未运行，不预标通过 |
-| API 34 隔离回归 | 通过（16l `57/57` 复验齐） | 第 16l 批首跑 `a9b16c01`（`b12af27a`，`71.608s`）`54/57`（`OfflineDraftContinuityDeviceTest 1/1`、`RoutinesInboxDeviceTest 5/5`、`ComposerEditingDeviceTest 9/9`、`ResultNoticeDeviceTest 6/6`、`StartupBadPrefRecoveryDeviceTest 14/16`、`MobileActionDeviceTest 19/20`）；合入 `draftdevice`/`remdevice` 测试对齐后复跑 `a9b16c02`（`24.037s`）**`36/36 PASS`**（`StartupBadPrefRecoveryDeviceTest 16/16`、`MobileActionDeviceTest 20/20`，远端已清理） |
+| 静态门禁 | 通过 | 运行时 Python 3.14 单测 **`125` 项**（`124` 通过 / `1` 跳过），Python 3.12 日历单测 **`9/9`**，CI 摘要单测 **`6/6`**；`ui_copy_audit 5869/0`、`matrix_test 23/23`、`matrix_facts 5095/0 (incomplete=0)`、`CR=0`、`DIFF_LINES_OVER_140=0`、`diff --check` 干净；第 16m 批五份补丁及 `phonefire` 均已独立冷盲审 `GO (0C/0H)` |
+| 开发机构建与测试 | 通过 | 第 16m 批（`dd001e2d`）`verifyPrebuiltRuntime`（`x86_64`）、全 6 源集 `ktlintCheck`、`reviewKtlintBaseline`、`lintDebug`（XML **`0` 错、`287` 项：`257` Warning + `30` Hint**）、`assembleDebug`/`assembleDebugAndroidTest` 与单测 **`405` 套件 / `4,005` 项 / `0F/0E/0S`** 全过（`app-debug.apk` `430,254,109` B `6fcbb011d786df2dc51e3994b6d0025f6bf4048eba71c7bbdc9ad3b86603f75a`、`androidTest` `21,033,377` B `feba41f707208044239851810ec52aa99be3aa584ee77e4f3731c63b1bd29990`） |
+| GitHub Actions | `4c78b89f` 已绿（16m 待推） | 最新已完成 run 为 `4c78b89f` 的 `53001738713`：`success`（单测 `3,979/0`、ARM64 与 Lint `23m 43s` 通过，其中 `lintAnalyzeDebug 17m 24s`；API 34 按配置跳过）；前批 `b03ec1cc` `52993124499` 亦 `success`；第 16m 批推送后的 CI run 尚未运行，不预标通过 |
+| API 34 隔离回归 | 通过（16m `73/73`） | 第 16m 批 **`a9b16d01`**（`dd001e2d`，`complete=true`，`76.696s`）**`73/73 PASS`**（`FirstLaunchInstall 5/5`、`FirstLaunchNotificationOptIn 12/12`、`TranscriptShare 5/5`、`OfflineDraftContinuity 1/1`、`StartupBadPrefRecovery 16/16`、`MobileAction 20/20`、`RoutinesInbox 5/5`、`ResultNotice 6/6`、`WorkspaceDraft 3/3`，远端 `REMAIN_UNITS=0 REMAIN_LAB=0`）；前批 16l `a9b16c01`+`a9b16c02` 亦 `57/57` |
 | 同版 `54` 连续性 | 文本、HTTP、双 Bot 与原生 WS 通过 | 第 16k 批（`5c8d5e9b`）隔离模拟器 `cont54_ws`：真实原生 WS（`ws-ticket 200` + `/api/ws 101` 初连 `×6` / 重连 `×2`），`Default` 25 行草稿 A（`835` 字）+ 逐字节奏输入（`RHYTHM_OK`、`ANR=0`），`Alt Bot` 25 行草稿 B（`701` 字），断回环 + `force-stop` → 离线重开（`0` 崩溃/ANR、双回复与双草稿完好）→ 重连 `6` 个 `GET 200` 且 HTTP/WS 零写入零重发（仅只读 `runtime.describe`/`profiles.list`/`projects.list`，现场已清）；照片附件连续性待单独补验 |
 | Android `tar` 与覆盖升级 | `52 -> 54` 与 `53 -> 54` 均通过 | Android 14 `/system/bin/tar -xzf -` 合成归档验证通过；早期 `53 -> 54`（`a9b16b53`）与 `52 -> 54`（`a9b16e52`，`3b1e039d` `v1.1.1-52` → `68dc4aa4` `v1.1.2-54`，飞行模式）均通过（旧 `52` 复现崩溃，升级后冷开 `×2` 零崩溃/零重发、草稿与 SQLite 完好；真实远端 HTTPS 登录 `52` 升级仍未覆盖） |
 | 无模型触控实测 | 通过 | 第 16b 批 `emulator-5554` 零 `uiautomator dump` 实测：审批卡即时 `user_touch` 暂停且继续栏固定在卡片下方、二步允许不隐式恢复；零人工触控完成桌面搜索零误暂停（搜索浮层 `no_window`） |
 | 临近时刻日历提醒对照 | 对照 A/B 完成 | 真实本机 Hermes `deepseek-v4.1-flash:1214` 删 `35`、改 `36`、保 `34`，后台 CP1/CP2 均按新时刻触发 `1` 次（预装日历直投 `CpEventKey`，未回写 `calendar_alerts`）；现场已清 |
-| 真模型日历与多能力实测（`Ollama deepseek-v4.1-flash:1214`） | `V4-01..04`/`07` 写入通过；`V4-05` 已建 Cron、`V4-06` 日程写入通过但健康总量暂缓 | `V4-01`/`V4-02`（`readback=YES`）、`V4-03`（联系人+日历，`56s`/`8` 步/`readback=YES`）、`V4-04`（定位+日历+提醒，`40s`/`readback=false`）、`V4-05`（零追问创建 Hermes 定时任务 `d726fdd1cb91`，`21.53s`/`readback=false`，实际节假日触发跳过与通知实发待验；`2.0.4` `mobile_reminder_create` 无重复、`mobile_alarm_create` 有 `time+weekdays` 无节假日参数，Android `MobileActionFlow` 已有周重复跳假日；含 1 次中间 JSON 自恢复重试）、`V4-06`（`7554779f`，`342.89s`/`27` 工具/0 额外交互，`readback=YES`，新建 7 个下周运动日程，因无身高时 AOSP 14 Health Connect 默认 BMR 返 `32.4M kcal`，健康总量暂缓待防污染补修复验）、`V4-07`（16h 包，避开 6 场会议排 5 个 2 小时学习时段，`79.65s`/`OVERLAPS=0`/`readback=YES`）；现场已全清（`CALENDARS=No result found.`、`EVENTS=No result found.`、冻结 `53` 未动、`SCANNED=3951 REAL_KEY_HITS=0`） |
+| 真模型日历与多能力实测（`Ollama deepseek-v4.1-flash:1214`） | `V4-01..04`/`06`/`07` 写入/复验通过；`V4-05` 已建 Cron | `V4-01`/`V4-02`（`readback=YES`）、`V4-03`（联系人+日历，`56s`/`8` 步/`readback=YES`）、`V4-04`（定位+日历+提醒，`40s`/`readback=false`）、`V4-05`（零追问创建 Hermes 定时任务 `d726fdd1cb91`，`21.53s`/`readback=false`，实际节假日触发跳过与通知实发待验；`2.0.4` `mobile_reminder_create` 无重复、`mobile_alarm_create` 有 `time+weekdays` 无节假日参数，Android `MobileActionFlow` 已有周重复跳假日）、`V4-06`（第 16l 批 `b12af27a` 干净复验通过：`44.01s`/`17` 工具/0 额外交互，`readback=YES`，新建 7 个下周运动日程 `_id=57..63`，缺失指标返 `null` 非 `0`，体重精准 `72.1..72.6` kg；定向追问 `23s` 确认 `resting_energy` 全周 `null` / `total: null` 彻底阻断 AOSP 14 `32.4M kcal` 误算，膳食 `15,110 kcal`、饮水 `14,100 ml`、蛋白 `0 g` 如实标注无宏量字段）、`V4-07`（16h 包，避开 6 场会议排 5 个 2 小时学习时段，`79.65s`/`OVERLAPS=0`/`readback=YES`）；现场已全清（`REVERSE_LIST=''`、`CALENDARS=No result found.`、`EVENTS=No result found.`、`PM_CLEAR=Success`、冻结 `53` 未动、`SCANNED=2891 REAL_KEY_HITS=0`） |
 | 真模型手机操控实测 | 待新批复验 | 早期 `88ff5aec` 暴露审批自触与桌面搜索误暂停；第 16b/16f/16j 批已完成零位移收敛、暂停持久化与单次超时原子锁加固，待新批真模型复验 |
-| 未覆盖范围 | 未覆盖 | 真实网关冷启动、FCM 与第三方渠道、官方连接器 `2.0.4` 日历提醒/修改路径、ARM64 真机与厂商触控回声/功耗、`52` 真实远端 HTTPS 登录升级、同 `54` 照片附件连续性、`V4-05` 实际节假日触发跳过/通知实发与进程回收冷开（`am kill`）、`V4-06` 第 16l 批复验结果及四模拟 App 录屏现场 |
+| 未覆盖范围 | 未覆盖 | 真实网关冷启动、FCM 与第三方渠道、官方连接器 `2.0.4` 日历提醒/修改路径、ARM64 真机与厂商触控回声/功耗、`52` 真实远端 HTTPS 登录升级、同 `54` 照片附件连续性、`V4-05`「此手机」实际节假日触发跳过/通知实发与进程回收冷开（`am kill`）及四模拟 App 录屏现场 |
 
 ### 已知问题与长期红线
 
 - **已知待处理（后续批次）**：
-  1. **第 16m 批就绪与待审**：`share16m.patch`（`AEC07897`）与 `healthwords.patch`（`1F00BB22`）已冷盲审 `GO (0C/0H/0M)`；`importreview3.patch`（`E4AD0EFE`）+ `importstream.patch`（`B879FE9E`）正在独立冷盲审。
-  2. **本机提醒进程回收缺口（候选必解）**：进程被系统回收后 `DashboardSessions` 冷态仅存 `resumeHome`，`MobileReminderNotifications` 未激活账号会拒投通知并暂停续排，待独立补件修复并做模拟器 `am kill` 验证。
-  3. **既有低危与环境缺口**：API 34 模拟器 Health Connect（模块 `340818080`）经第 16l 批已正确识别并显示 `可用项已授权` 与 `Partly unavailable` 4 项及卡片角标 `部分不可用`；无身高记录时 AOSP 14 `DeriveBasalCaloriesBurnedHelper` 仍按 `Integer.MAX_VALUE` ms 算出约 `32.4M kcal`（客户端已加证明守卫）；`V4-05` 逐词输入期间模拟器高 CPU 曾触发调试包 `ChatComposer` 重组 ANR（第 16k 批逐字 `RHYTHM_OK` 零 ANR，待真机/发布包复核）；Chrome 地址栏聚焦 `Scroll 4096` 假暂停、WebView 113 内层滚动 AX 陈旧、敏感词整页拦截误伤与 `p3_capture_s4_r39` 搜索浮层 `no_window`。
+  1. **第 16n 批待合入**：`phonefire.patch`（`5D48F792`）已完成独立冷盲审 `GO (0C/0H/1M/5L)`，待按第 16n 批独立整合、构建并跑 API 34 回归（1 条中危注记为活进程非周项跳过 `scheduled()` 留作后续加固）。
+  2. **本次 `V4-06` 发现的体验待办与小项**：API 34 模拟器 Health Connect 不提供 `Background health read`，当时授权页显示后台已开启（初始来源待核；新规则与重置默认关闭），且当存在过期未确认回执且后台关闭时，聊天顶部横幅消失，需进入「手机能力授权与执行账本 → 管理本机配对与手机共享 → 核对共享结果 → 已自行核对，关闭此条提示」处理；`NutritionRecord` 无蛋白字段时聚合返 `0 g`（代理已如实提示）；`ParityOpsRoutes.kt` 第 `66`/`473` 行另有两个未使用的 `val resources = LocalResources.current`，下次动同文件时顺带清理。
+  3. **既有低危与环境缺口**：API 34 模拟器 Health Connect（模块 `340818080`）经第 16l 批已正确识别并显示 `可用项已授权`、`Partly unavailable` 及卡片角标 `部分不可用`；无身高记录时 AOSP 14 `DeriveBasalCaloriesBurnedHelper` 仍按 `Integer.MAX_VALUE` ms 算出约 `32.4M kcal`（客户端证明守卫已实测拦截返 `null`）；`V4-05` 逐词输入期间模拟器高 CPU 曾触发调试包 `ChatComposer` 重组 ANR（第 16k 批逐字 `RHYTHM_OK` 零 ANR，待真机/发布包复核）；Chrome 地址栏聚焦 `Scroll 4096` 假暂停、WebView 113 内层滚动 AX 陈旧、敏感词整页拦截误伤与 `p3_capture_s4_r39` 搜索浮层 `no_window`。
 - **长期红线**：授权绑定用户、设备、Bot、能力、操作、范围与有效期，撤权即时生效；主题只用 `HermesThemePackSpec`；
   首启与关于页保留非官方身份、Nous Research 致谢与官方入口，关于页永久保留[项目缘起](design-system/plain-language.md#项目缘起)、
   许可原文与[第三方声明](../THIRD_PARTY_NOTICES.md)。
 
 ## 下一步
 
-1. 完成本机第 16l 批 `V4-06` 复验（采集热量字段与零误报结果）并全量清场。
-2. 整合第 16m 批（`share16m`、`healthwords`，以及过审后的 `importreview3` + `importstream` 与本机提醒进程回收补件），同步补验 `V4-05`（「此手机」中国节假日周一 09:00 + 当周实发 + `am kill` 后台观察）。
+1. 整合第 16n 批 `phonefire.patch`（`5D48F792`），完成构建、API 34 回归与推送。
+2. 补验 `V4-05`（「此手机」中国节假日周一 09:00 + 当周实发 + `am kill` 后台观察）。
 3. 补验同 `54` 照片附件连续性及按拍摄脚本录制四模拟 App 主片；不重签、不重发 `1.1.2 (53)`，不触碰远端标签与 Releases。
