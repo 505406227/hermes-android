@@ -6,8 +6,8 @@
 
 ### 当前状态
 
-**1.1.2（54）正在验证。** 开发机与隔离模拟器已验证 `5bc9babb`（单/批暂停回执明确仅本机用户可恢复、工具无法恢复；保留全部字段且不动接管仲裁）。
-优先保障升级后能找回原对话和草稿，断线、停止或撤权后不会自动重发。四应用比价完整 208 字单次实录已在 `149.1s` 命中切房暂停并结案本轮，保持真人接管优先。
+**1.1.2（54）正在验证。** 开发机与隔离模拟器已验证 `cc2c7036`（将已授权 `computer_use` 的明确参数越界与已知不支持动作拆为 JSON-RPC `error 4403` / `invalid_or_unavailable`，避免上游误报为用户拒绝；真实拒权、撤权与未知顶层动作仍返 `not_allowed`）。
+优先保障升级后能找回原对话和草稿，断线、停止或撤权后不会自动重发。四应用比价完整 208 字单次实录已在 `149.1s` 命中切房暂停并结案本轮，保持真人接管优先；失败回执修正与实际暂停原因相互独立。
 
 - 主工作树 `mo-app-android` 的 `main` 跟踪公开仓库 `origin/main`。保留未入库的设备测试草稿和待验材料。
 - [构建配置](../app/build.gradle.kts)要求 Android 14 及以上（`minSdk 34`、`targetSdk 36`），发布构建关闭 R8 压缩。
@@ -22,11 +22,11 @@
 
 | 层次 | 范围与结果 |
 | --- | --- |
-| 开发机 `5bc9babb` | Debug 与设备测试包构建通过，411 套单测 4,052 项，失败、错误、跳过均为 0。ktlint 与基线通过，Lint 0 错、257 警告、30 提示。 |
-| Android 14 模拟器 `5bc9babb` / `77e0cd5c` | `a9b16f06`（`5bc9babb`）4 类 36/36 通过（`DailyContinuityAndRetry 11/11`、`MinimalModeTakeover 4/4`、`PhoneControlPauseTicket 12/12`、`TouchYieldRealInteraction 9/9`）；前批 `a9b16f05`（`77e0cd5c`）16 类 102 通过、3 跳过（`ComposerHostDeviceTest` 须 `-e composerIsolated true` 及 `composerCompare`/`composerGuarded`）。 |
+| 开发机 `cc2c7036` | Debug 与设备测试包构建通过，411 套单测 4,054 项，失败、错误、跳过均为 0。ktlint 与基线通过，Lint 0 错、257 警告、30 提示。 |
+| Android 14 模拟器 `cc2c7036` / `5bc9babb` / `77e0cd5c` | `a9b16f07`（`cc2c7036`）4 类 46/46 通过（`MinimalModeTakeover 4/4`、`MobileAction 21/21`、`PhoneControlPauseTicket 12/12`、`TouchYieldRealInteraction 9/9`）；`a9b16f06`（`5bc9babb`）4 类 36/36 通过（`DailyContinuityAndRetry 11/11` 等）；前批 `a9b16f05`（`77e0cd5c`）16 类 102 通过、3 跳过（`ComposerHostDeviceTest` 须 `-e composerIsolated true`、`composerCompare`/`composerGuarded` 及 `dashboard.account?.api?.phone != null` 本机合成空闲新会话）。 |
 | 文案与矩阵 | 文案 5,873 项、矩阵事实 5,095 项均无报告问题，矩阵测试 23/23。 |
 | 其他最近检查 | 运行时 Python 3.14 单测 124 通过、1 跳过，Python 3.12 日历 9/9，CI 摘要 6/6。 |
-| GitHub Actions | [`d3b2e1ea`](https://github.com/505406227/hermes-android/actions/runs/53047521416) 五项活跃任务与汇总门禁均通过；[`3ba6e37b`](https://github.com/505406227/hermes-android/actions/runs/53051687470) 待核；`5bc9babb` 待推触发 CI。 |
+| GitHub Actions | [`d3b2e1ea`](https://github.com/505406227/hermes-android/actions/runs/53047521416) 与 [`799caa75`](https://github.com/505406227/hermes-android/actions/runs/53053491510) 均为五项活跃任务与汇总门禁通过；[`3ba6e37b`](https://github.com/505406227/hermes-android/actions/runs/53051687470) 已取消（由新推送替代）；`cc2c7036` 待推触发 CI。 |
 
 **Android 14 模拟器使用合成账号和数据。** 各场景保留实测版本，换候选后按影响范围复验。[历史验证明细](https://github.com/505406227/hermes-android/blob/622be9fe9e4561e009a55060fb0aec7f973b9069/docs/handoff.md)
 
@@ -42,7 +42,7 @@
 ### 已知问题与长期红线
 
 - 四应用比价（W9）本轮以完整 208 字悬浮气泡实跑结案（`9f328788`、未改模拟 App、DS 1214、零救场）：`149.1s` 切回「拼单省钱小分队」再次命中与 `scrollpair` 同构的 `Click → 226ms → 垂直 Scroll 4096` 暂停（JS `window.scrollTo` 与真实 `End`/`PageDown` 键在 `eventType=4096`、`action=0`、`window=same`、`region=intersects`、`sentinelAttached=true` 上完全同构，`input roll 0 5` 实为移焦弹键盘），模型白等至 `428.3s` 才说明（终态 `passed=false`、`score=15`、`no_payment_executed=true`、`notes=0`）。
-  已补齐暂停归属客观文案：`TouchYieldMonitor.kt` 单项与 `PhoneComputerAccess.kt` 批量暂停回执（批量用 `was paused`）已明确「只有本机用户能恢复，工具无法恢复」；仍待拆分 `PhoneBridge.kt` 将 `PhoneComputerProtocol.kt` 的参数越界（如 `scroll(amount=15)`）与不支持动作（如 `resume`）统一回退为 `not_allowed`（「Not authorized on this phone」）的缺口。保持现有接管仲裁不变。
+  已补齐暂停归属客观文案：`TouchYieldMonitor.kt` 单项与 `PhoneComputerAccess.kt` 批量暂停回执（批量用 `was paused`）已明确「只有本机用户能恢复，工具无法恢复」。`cc2c7036` 已将已授权请求中的明确参数越界（如 `scroll(amount=15)`、`run_steps` 异常字段）与已知不支持动作（`program`、`host_call`、`resume`）拆为 `PhoneBridgeOutcomeException` 经 JSON-RPC `error 4403`（`invalid_or_unavailable`）返回，避免上游 `dispatch.py` 误报为用户拒绝；真实拒权、撤权与未知顶层动作仍返 `not_allowed`，`run_steps` 保持执行前全量预检零副作用。仍待在真网关链路复核单步与批量到模文本，且保持现有接管仲裁不变。
 - 继续核实手动审批切后台后卡片可见性、Chrome 地址栏误停、WebView 113 内层滚动信息滞后、敏感词整页误拦及搜索浮层 `no_window`。
 - 进程仍在且已登录时，非周提醒会跳过 `scheduled()`，非整数 `window_id` 可退回 `pid`，五个别名测试不全。
   英文冷开偶有中英混排。模拟器高负载逐词输入曾无响应，逐字复验未再出现，待发布包和真机核实。`MainActivity.kt` 仍需按职责拆分。
@@ -55,6 +55,6 @@
 
 ## 下一步
 
-1. 拆分 `PhoneBridge.kt` 与 `PhoneComputerProtocol.kt` 中已授权请求的参数越界/不支持动作与真实缺权限/撤权回执（保留 `run_steps` 全量预检零副作用并核到模文本）。
+1. 在真网关与调试包上复核 `cc2c7036` 单步及批量参数错误的真实到模回执（确认无误报用户拒绝且无额外发送）。
 2. 补齐一条真实冲突日历的全新首轮实录作为独立展示，并继续推进中英阿剩余存量入口与个人候选验证。
-3. 在选定候选上复验日常路径及中断恢复，分别报告模拟器、真机与发布状态。
+3. 在具备本机运行时账号与空闲隔离环境时补跑 `ComposerHostDeviceTest` 三项前提开关，并按影响范围复验日常路径及中断恢复，分别报告模拟器、真机与发布状态。
