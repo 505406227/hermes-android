@@ -2707,6 +2707,7 @@ class TouchYieldRealInteractionDeviceTest {
                 )
 
             val leaseField = ScreenGuideSession::class.java.getDeclaredField("lease").apply { isAccessible = true }
+
             fun <T> withActiveLeaseOnMain(block: () -> T): T {
                 var result: T? = null
                 val activeLease: () -> Boolean = { true }
