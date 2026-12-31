@@ -73,8 +73,23 @@ def mobile_files():
         yield "app/plugins/phone_calendar/" + name, cal_plugin / name, 0o644
 
 
-def verify(archive):
-    expected = {path: source.read_bytes().replace(b"\r\n", b"\n") for path, source, _ in mobile_files()}
+def _check_stamp_bytes(data):
+    verify_stamp(json.loads(data))
+
+
+# The ABI scan allows a 64 KiB stamp. Prebuilt and release payloads also enforce 16 KiB.
+GUEST_METADATA = {
+    STAMP: ("runtime stamp", 65536, _check_stamp_bytes),
+    CONNECTOR_MANIFEST: ("connector manifest", 65536, verify_connector_manifest),
+    CONNECTOR_PRIVACY: ("connector privacy module", 32768, verify_connector_privacy),
+    CONNECTOR_DASHBOARD_MANIFEST: ("connector dashboard manifest", 16384, verify_connector_dashboard_manifest),
+    CONNECTOR_DASHBOARD_API: ("connector dashboard API", 32768, verify_connector_dashboard_api),
+}
+
+
+class PayloadFiles:
+    """Track required entries and compare app-owned files during a streaming tar scan."""
+
     required = {
         STAMP,
         "app/hermes_sdk/__init__.py",
@@ -89,44 +104,47 @@ def verify(archive):
         CONNECTOR_DASHBOARD_API,
         CONNECTOR_LICENSE,
     }
-    seen = set()
-    with tarfile.open(archive, mode="r|gz", bufsize=256 * 1024) as runtime:
-        for item in runtime:
-            name = item.name.removeprefix("./")
-            if name in required:
-                if name in seen or not item.isfile() or item.size == 0:
-                    raise ValueError(f"Unexpected upstream entry: {name}")
-                if name == STAMP:
-                    if item.size > 16384:
-                        raise ValueError("Oversized install stamp")
-                    verify_stamp(json.loads(runtime.extractfile(item).read()))
-                elif name == CONNECTOR_MANIFEST:
-                    if item.size > 65536:
-                        raise ValueError("Oversized connector manifest")
-                    verify_connector_manifest(runtime.extractfile(item).read())
-                elif name == CONNECTOR_PRIVACY:
-                    if item.size > 32768:
-                        raise ValueError("Oversized connector privacy module")
-                    verify_connector_privacy(runtime.extractfile(item).read())
-                elif name == CONNECTOR_DASHBOARD_MANIFEST:
-                    if item.size > 16384:
-                        raise ValueError("Oversized connector dashboard manifest")
-                    verify_connector_dashboard_manifest(runtime.extractfile(item).read())
-                elif name == CONNECTOR_DASHBOARD_API:
-                    if item.size > 32768:
-                        raise ValueError("Oversized connector dashboard API")
-                    verify_connector_dashboard_api(runtime.extractfile(item).read())
-                seen.add(name)
-                continue
-            if name not in expected:
-                continue
-            if name in seen or not item.isfile() or item.size > 2 * len(expected[name]):
+
+    def __init__(self):
+        self.expected = {path: source.read_bytes().replace(b"\r\n", b"\n") for path, source, _ in mobile_files()}
+        self.seen = set()
+
+    def check(self, runtime, item):
+        """Return any bytes consumed here so executable entries can still be checked as ELF."""
+        name = item.name.removeprefix("./")
+        if name in self.required:
+            if name in self.seen or not item.isfile() or item.size == 0:
+                raise ValueError(f"Unexpected upstream entry: {name}")
+            if name == STAMP and item.size > 16384:
+                raise ValueError("Oversized install stamp")
+            self.seen.add(name)
+            if name in GUEST_METADATA:
+                label, limit, check = GUEST_METADATA[name]
+                if item.size > limit:
+                    raise ValueError("Oversized " + label)
+                data = runtime.extractfile(item).read()
+                check(data)
+                return data
+        elif name in self.expected:
+            if name in self.seen or not item.isfile() or item.size > 2 * len(self.expected[name]):
                 raise ValueError(f"Unexpected mobile gateway entry: {name}")
-            if runtime.extractfile(item).read().replace(b"\r\n", b"\n") != expected[name]:
+            data = runtime.extractfile(item).read()
+            if data.replace(b"\r\n", b"\n") != self.expected[name]:
                 raise ValueError(f"Stale mobile gateway file: {name}")
-            seen.add(name)
-    if missing := (expected.keys() | required) - seen:
-        raise ValueError(f"Missing mobile gateway files: {', '.join(sorted(missing))}")
+            self.seen.add(name)
+            return data
+
+    def finish(self):
+        if missing := (self.expected.keys() | self.required) - self.seen:
+            raise ValueError(f"Missing mobile gateway files: {', '.join(sorted(missing))}")
+
+
+def verify(archive):
+    payload = PayloadFiles()
+    with tarfile.open(archive, mode="r|gz", stream=True) as runtime:
+        for item in runtime:
+            payload.check(runtime, item)
+    payload.finish()
 
 
 if __name__ == "__main__":

@@ -19,12 +19,9 @@ from runtime_payload import (
     CONNECTOR_LICENSE,
     CONNECTOR_MANIFEST,
     CONNECTOR_PRIVACY,
+    GUEST_METADATA,
+    PayloadFiles,
     STAMP,
-    verify_connector_dashboard_api,
-    verify_connector_dashboard_manifest,
-    verify_connector_manifest,
-    verify_connector_privacy,
-    verify_stamp,
 )
 
 ANDROID_ARCH = {"arm64-v8a": 183, "x86_64": 62}
@@ -94,7 +91,7 @@ def verify_webrtc_notices(apk):
             raise ValueError("stale WebRTC notice " + name)
 
 
-def scan_tar(tf, rows):
+def scan_tar(tf, rows, *, check_payload=False):
     expected = {"runtime/cli.py", "runtime/boot.py", "app/LICENSE", "app/hermes_cli/main.py",
                 STAMP, "app/hermes_sdk/__init__.py", "app/hermes_secret_port/__init__.py",
                 "deps/anthropic/__init__.py", "deps/docstring_parser/__init__.py",
@@ -103,6 +100,7 @@ def scan_tar(tf, rows):
                 "deps/_quickjs.abi3.so", "usr/local/bin/python3.14"}
     names = set()
     links = set()
+    payload = PayloadFiles() if check_payload else None
     for entry in tf:
         name = entry.name.rstrip("/")
         if (name in names or name.startswith("/") or ".." in name.split("/") or "\\" in name
@@ -111,30 +109,15 @@ def scan_tar(tf, rows):
         names.add(name)
         if entry.issym():
             links.add(posixpath.normpath(posixpath.join(posixpath.dirname(name), entry.linkname)))
-        if name == STAMP:
-            if not entry.isfile() or not 0 < entry.size <= 65536:
-                raise ValueError("invalid runtime stamp " + name)
-            verify_stamp(json.loads(tf.extractfile(entry).read()))
-            continue
-        if name == CONNECTOR_MANIFEST:
-            if not entry.isfile() or not 0 < entry.size <= 65536:
-                raise ValueError("invalid connector manifest " + name)
-            verify_connector_manifest(tf.extractfile(entry).read())
-            continue
-        if name == CONNECTOR_PRIVACY:
-            if not entry.isfile() or not 0 < entry.size <= 32768:
-                raise ValueError("invalid connector privacy module " + name)
-            verify_connector_privacy(tf.extractfile(entry).read())
-            continue
-        if name == CONNECTOR_DASHBOARD_MANIFEST:
-            if not entry.isfile() or not 0 < entry.size <= 16384:
-                raise ValueError("invalid connector dashboard manifest " + name)
-            verify_connector_dashboard_manifest(tf.extractfile(entry).read())
-            continue
-        if name == CONNECTOR_DASHBOARD_API:
-            if not entry.isfile() or not 0 < entry.size <= 32768:
-                raise ValueError("invalid connector dashboard API " + name)
-            verify_connector_dashboard_api(tf.extractfile(entry).read())
+        metadata = GUEST_METADATA.get(name)
+        if metadata:
+            label, limit, check = metadata
+            if not entry.isfile() or not 0 < entry.size <= limit:
+                raise ValueError(f"invalid {label} {name}")
+        consumed = payload.check(tf, entry) if payload is not None else None
+        if metadata:
+            if consumed is None:
+                check(tf.extractfile(entry).read())
             continue
         if not entry.isfile() or entry.size < 64:
             continue
@@ -144,10 +127,12 @@ def scan_tar(tf, rows):
             or entry.name.rsplit("/", 1)[-1].startswith(("python", "ld-linux"))
         ):
             continue
-        data = tf.extractfile(entry).read(65536)
+        data = consumed[:65536] if consumed is not None else tf.extractfile(entry).read(65536)
         examine("", entry.name, data, rows)
     if (expected | links) - names:
         raise ValueError("missing guest files " + str(sorted((expected | links) - names)))
+    if payload is not None:
+        payload.finish()
 
 
 def main():
@@ -155,8 +140,11 @@ def main():
         raise SystemExit("Do not disable validation with -O")
     ap = argparse.ArgumentParser()
     ap.add_argument("apk", type=Path)
-    ap.add_argument("out", type=Path)
+    ap.add_argument("out", type=Path, nargs="?")
+    ap.add_argument("--check-payload", action="store_true", help="Also match the embedded files against this checkout")
     a = ap.parse_args()
+    if not a.out and not a.check_payload:
+        ap.error("the following arguments are required: out")
     rows = []
     with zipfile.ZipFile(a.apk) as f:
         names = set(f.namelist())
@@ -170,8 +158,9 @@ def main():
         with f.open("assets/runtime.tgz") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest().encode("ascii") != f.read("assets/runtime.sha256"):
                 raise ValueError("runtime digest mismatch")
-        with f.open("assets/runtime.tgz") as stream, tarfile.open(fileobj=stream, mode="r|*") as tar:
-            scan_tar(tar, rows)
+        mode = "r|gz" if a.check_payload else "r|*"
+        with f.open("assets/runtime.tgz") as stream, tarfile.open(fileobj=stream, mode=mode, stream=True) as tar:
+            scan_tar(tar, rows, check_payload=a.check_payload)
     with a.apk.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
     d = {"bytes": a.apk.stat().st_size, "sha256": digest, "webrtc": webrtc, "checks": {}}
@@ -203,7 +192,8 @@ def main():
     if expected_arch == 183 and any(not row["offsets16K"] or row["alignment"] < 16384 for row in rows):
         raise ValueError("ARM64 library not aligned for 16 KB pages")
     print(d)
-    a.out.write_text(json.dumps(d, indent=2) + "\n")
+    if a.out:
+        a.out.write_text(json.dumps(d, indent=2) + "\n")
 
 
 if __name__ == "__main__":

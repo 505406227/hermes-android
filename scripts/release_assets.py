@@ -14,7 +14,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / "gateway/runtime"
 sys.path.insert(0, str(RUNTIME))
-import runtime_payload
 import source_archive
 
 
@@ -71,14 +70,10 @@ def verify_apk(apk, config, tools, revision):
         "java", "-jar", tools / "lib/apksigner.jar", "verify", "--verbose", "--print-certs", apk,
     ], text=True, encoding="utf-8", errors="replace")
     badging = subprocess.check_output([aapt, "dump", "badging", apk], text=True, encoding="utf-8")
-    with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(apk) as z:
+    with zipfile.ZipFile(apk) as z:
         vcs = z.read("META-INF/version-control-info.textproto").decode("utf-8")
         verify_identity(config, badging, signing, vcs, revision)
-        subprocess.run([sys.executable, "-I", "-B", RUNTIME / "verify_abi.py", apk, Path(tmp) / "abi.json"], check=True)
-        guest = Path(tmp) / "runtime.tgz"
-        with z.open("assets/runtime.tgz") as source, guest.open("xb") as target:
-            shutil.copyfileobj(source, target)
-        runtime_payload.verify(guest)
+    subprocess.run([sys.executable, "-I", "-B", RUNTIME / "verify_abi.py", apk, "--check-payload"], check=True)
 
 
 def checksums(*files):

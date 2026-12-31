@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import runtime_payload
+import verify_abi
 from runtime_payload import (
     CONNECTOR_DASHBOARD_API,
     CONNECTOR_DASHBOARD_MANIFEST,
@@ -80,6 +81,46 @@ class RuntimePayloadTest(unittest.TestCase):
                 entry = tarfile.TarInfo("./" + name)
                 entry.size = len(data)
                 runtime.addfile(entry, io.BytesIO(data))
+
+    def scan_guest(self, files, *, check_payload=True):
+        archive = io.BytesIO()
+        with tarfile.open(fileobj=archive, mode="w:gz") as runtime:
+            for name, data in [*files, ("app/LICENSE", b"MIT"), ("deps/_quickjs.abi3.so", b"stub"),
+                               ("usr/local/bin/python3.14", b"stub")]:
+                entry = tarfile.TarInfo(name)
+                entry.size = len(data)
+                if name == "runtime/boot.py":
+                    entry.mode = 0o755
+                runtime.addfile(entry, io.BytesIO(data))
+        archive.seek(0)
+        with tarfile.open(fileobj=archive, mode="r|gz", stream=True) as runtime:
+            verify_abi.scan_tar(runtime, [], check_payload=check_payload)
+
+    def test_release_checks_executable_mobile_files_and_metadata_in_one_stream(self):
+        with patch.object(verify_abi, "examine") as examine:
+            self.scan_guest(self.files)
+        boot = dict(self.files)["runtime/boot.py"]
+        examine.assert_any_call("", "runtime/boot.py", boot[:65536], [])
+        stale = [(k, b"old" if k == "runtime/boot.py" else v) for k, v in self.files]
+        self.scan_guest(stale, check_payload=False)
+        with self.assertRaisesRegex(ValueError, "Stale mobile gateway file: runtime/boot.py"):
+            self.scan_guest(stale)
+
+    def test_release_keeps_stricter_payload_limits_and_abi_requirements(self):
+        stamp = json.dumps(self.stamp).encode().ljust(16385)
+        oversized = [(STAMP, stamp), *self.files[1:]]
+        self.scan_guest(oversized, check_payload=False)
+        for files, error in (
+            (oversized, "Oversized install stamp"),
+            (self.files[:-1], "Missing mobile gateway files"),
+            ([*self.files, ("./runtime/boot.py", b"duplicate")], "Unexpected mobile gateway entry"),
+            ([*self.files, self.files[-1]], "invalid guest entry"),
+            ([(k, b"" if k == CONNECTOR_LICENSE else v) for k, v in self.files], "Unexpected upstream entry"),
+            ([(k, b"bad" if k == CONNECTOR_MANIFEST else v) for k, v in self.files], "Expected .* manifest"),
+            ([(k, v) for k, v in self.files if k != CONNECTOR_LICENSE], "missing guest files"),
+        ):
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                self.scan_guest(files)
 
     def test_accepts_current_payload_across_checkout_line_endings(self):
         pinned = {CONNECTOR_MANIFEST, CONNECTOR_PRIVACY, CONNECTOR_DASHBOARD_MANIFEST, CONNECTOR_DASHBOARD_API}

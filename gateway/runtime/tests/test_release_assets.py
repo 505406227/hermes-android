@@ -1,6 +1,7 @@
 """Release staging checks with synthetic sources, APK metadata and certificates."""
 
 import hashlib
+import io
 import json
 from pathlib import Path
 import sys
@@ -71,6 +72,20 @@ class SourceArchiveTest(unittest.TestCase):
 
 
 class ReleaseIdentityTest(unittest.TestCase):
+    def test_release_requests_the_full_isolated_guest_check_without_a_temporary_copy(self):
+        apk = io.BytesIO()
+        with zipfile.ZipFile(apk, "w") as z:
+            z.writestr("META-INF/version-control-info.textproto", b"metadata")
+        with patch.object(release.subprocess, "check_output", return_value=""), \
+                patch.object(release, "verify_identity") as identity, \
+                patch.object(release.subprocess, "run") as run, \
+                patch.object(tempfile, "TemporaryDirectory", side_effect=AssertionError("temporary copy")):
+            release.verify_apk(apk, {}, Path("tools"), "revision")
+        identity.assert_called_once_with({}, "", "", "metadata", "revision")
+        run.assert_called_once_with(
+            [sys.executable, "-I", "-B", release.RUNTIME / "verify_abi.py", apk, "--check-payload"], check=True,
+        )
+
     def test_match_current_package_sdk_abi_signer_and_commit(self):
         cfg = release.release_config()
         revision = "a" * 40
