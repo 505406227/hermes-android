@@ -18,9 +18,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ci_verify_junit import collect_junit_summary
 
-TASK_LINE_RE = re.compile(r"^> Task (\S+)(?:\s+(FROM-CACHE|UP-TO-DATE|NO-SOURCE|SKIPPED|FAILED))?\s*$")
-ACTIONABLE_RE = re.compile(r"^(\d+) actionable tasks?: (.+)$")
-BUILD_RESULT_RE = re.compile(r"^(BUILD (?:SUCCESSFUL|FAILED) in .+)$")
+ACTIONABLE_RE = re.compile(r"([0-9]{1,9}) actionable tasks?[:：](.*)")
+BUILD_RESULT_RE = re.compile(r"^(BUILD (?:SUCCESSFUL|FAILED|CANCELLED|CANCELED)(?: in .+)?)$")
 DURATION_RE = re.compile(r"^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?(?:(\d+(?:\.\d+)?)ms)?$")
 SUMMARY_PHASES = {
     "Total Build Time",
@@ -94,34 +93,45 @@ class _TableParser(HTMLParser):
             self._current_row = None
 
 
+def cache_share(footer: str) -> float | None:
+    """Gradle can repeat progress lines and prints lifecycle tasks without actions."""
+    match = ACTIONABLE_RE.fullmatch(footer)
+    if not match:
+        return None
+    counts = {}
+    for part in re.split("[,，]", match[2]):
+        field = re.fullmatch(r"([0-9]{1,9}) (executed|from cache|up-to-date)", part.strip())
+        if not field or field[2] in counts:
+            return None
+        counts[field[2]] = int(field[1])
+    if sum(counts.values()) != int(match[1]):
+        return None
+    cached = counts.get("from cache", 0)
+    denominator = counts.get("executed", 0) + cached
+    return 100.0 * cached / denominator if denominator else None
+
+
 def parse_gradle_log(log_path: Path) -> dict:
-    counts = Counter()
-    actionable_line = None
-    build_result = None
+    footer = result = last_task = ""
     with log_path.open("r", encoding="utf-8", errors="replace") as handle:
         for raw_line in handle:
             line = raw_line.strip()
-            task_match = TASK_LINE_RE.match(line)
-            if task_match:
-                status = task_match.group(2) or "EXECUTED"
-                counts[status] += 1
-                continue
-            actionable_match = ACTIONABLE_RE.match(line)
-            if actionable_match:
-                actionable_line = line
-                continue
-            result_match = BUILD_RESULT_RE.match(line)
-            if result_match:
-                build_result = result_match.group(1)
-    executed = counts["EXECUTED"]
-    from_cache = counts["FROM-CACHE"]
-    cacheable_denom = executed + from_cache
-    hit_rate = (100.0 * from_cache / cacheable_denom) if cacheable_denom > 0 else None
+            # Plain Gradle output ends in BUILD ... followed by one aggregate footer.
+            if line.startswith("> Task "):
+                footer = result = ""
+                last_task = line
+            elif BUILD_RESULT_RE.fullmatch(line):
+                if result or footer:
+                    last_task = ""
+                result, footer = line, ""
+            elif ACTIONABLE_RE.fullmatch(line):
+                footer = line
+    failed = (result and not result.startswith("BUILD SUCCESSFUL")) or last_task.endswith(" FAILED")
     return {
-        "counts": dict(counts),
-        "cacheHitRate": hit_rate,
-        "actionableLine": actionable_line,
-        "buildResult": build_result,
+        "cacheHitRate": None if failed else cache_share(footer),
+        "actionableLine": footer,
+        "buildResult": result,
+        "lastTask": last_task,
     }
 
 
@@ -144,8 +154,9 @@ def parse_gradle_profile(profile_dir: Path, top_tasks: int = 10) -> dict | None:
             if parse_gradle_duration(row[1]) is not None:
                 phases.append((row[0], row[1]))
                 seen_phases.add(row[0])
-        if len(row) >= 2 and row[0].startswith(":"):
-            result = row[2].strip() if len(row) >= 3 else ""
+        # Only Task Execution has three cells. Configuration rows also start with a project path.
+        if len(row) == 3 and row[0].startswith(":"):
+            result = row[2].strip()
             if result.lower() == "(total)":
                 continue
             duration = parse_gradle_duration(row[1])
@@ -250,7 +261,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     return rc
 
 
-def build_summary_markdown(args: argparse.Namespace) -> str:
+def build_summary_markdown(args: argparse.Namespace, *, echo_profile: bool = False) -> str:
     lines: list[str] = [f"### {args.title}", ""]
 
     if args.timings is not None and args.timings.is_file():
@@ -276,28 +287,15 @@ def build_summary_markdown(args: argparse.Namespace) -> str:
     if args.gradle_log is not None and args.gradle_log.is_file():
         try:
             gstats = parse_gradle_log(args.gradle_log)
-            counts = gstats["counts"]
             lines.append("#### Gradle Task & Build Cache Stats")
             if gstats["buildResult"]:
                 lines.append(f"- {gstats['buildResult']}")
             if gstats["actionableLine"]:
                 lines.append(f"- {gstats['actionableLine']}")
-            if counts:
-                parts = [
-                    f"executed={counts.get('EXECUTED', 0)}",
-                    f"from-cache={counts.get('FROM-CACHE', 0)}",
-                    f"up-to-date={counts.get('UP-TO-DATE', 0)}",
-                    f"no-source={counts.get('NO-SOURCE', 0)}",
-                    f"skipped={counts.get('SKIPPED', 0)}",
-                ]
-                if counts.get("FAILED", 0):
-                    parts.append(f"failed={counts['FAILED']}")
-                lines.append(f"- Observed task lines: {', '.join(parts)}")
+            elif gstats["lastTask"]:
+                lines.append(f"- Last task output: `{gstats['lastTask']}`")
             if gstats["cacheHitRate"] is not None:
-                lines.append(
-                    f"- Build cache hit rate (`from-cache / (executed + from-cache)`): "
-                    f"**{gstats['cacheHitRate']:.1f}%**"
-                )
+                lines.append(f"- From cache / (executed + from cache): **{gstats['cacheHitRate']:.1f}%**")
             lines.append("")
         except OSError as exc:
             lines.extend([f"- Could not parse Gradle log: {exc}", ""])
@@ -314,6 +312,11 @@ def build_summary_markdown(args: argparse.Namespace) -> str:
                     lines.append("")
                 if profile["slowestTasks"]:
                     lines.extend(["| Slowest Task | Duration | Outcome |", "| --- | --- | --- |"])
+                    if echo_profile:
+                        print("Gradle profile: " + ", ".join(
+                            f"{name} {format_duration(duration)} {outcome}"
+                            for name, duration, outcome in profile["slowestTasks"]
+                        ))
                     for name, duration, outcome in profile["slowestTasks"]:
                         lines.append(f"| `{name}` | {format_duration(duration)} | {outcome} |")
                     lines.append("")
@@ -387,13 +390,13 @@ def build_summary_markdown(args: argparse.Namespace) -> str:
 
 
 def cmd_summarize(args: argparse.Namespace) -> int:
-    markdown = build_summary_markdown(args)
     out_path = args.out
     if out_path is None:
         env_summary = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
         if env_summary:
             out_path = Path(env_summary)
 
+    markdown = build_summary_markdown(args, echo_profile=args.out is None and out_path is not None)
     if out_path is None:
         sys.stdout.write(markdown)
     else:
