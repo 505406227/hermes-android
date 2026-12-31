@@ -15,22 +15,21 @@
   `build/release-assets-53/Hermes-Android-1.1.2-53-arm64.apk`，SHA-256
   `ea8d0910a360fbfd5367219bc23687bae5acda2d6a2dad796ed45d39116f4edd`）；签名授权**仅限 `53`**，
   严禁公开发布、重签或重发，试用仅限本机恢复聊天覆盖升级。
-  当前 `main` 基线为 **`88ff5aec`**（包含第 15 批日历与节假日修正 `9c5f8977`、`b10b5a03`、`129a0921`、`c5a682e7`、`88ff5aec`；
+  当前 `main` 已验收应用基线为 **`88ff5aec`**（含第 15 批日历与节假日修正；文档提交 `1ff365dc` 的 Actions CI `52911106662` 已核 `3483/3483`；
   构建配置见 [`app/build.gradle.kts`](../app/build.gradle.kts)：`minSdk = 34`、`targetSdk = 36`、
   `versionName = "1.1.2"`、`versionCode = 54`，发布构建有意保持 `isMinifyEnabled = false`）；
+  随后独立补齐 `gateway/runtime/rootfs.py` 可复现外层 gzip 头（`mtime=0`、空文件名、OS 字节 `0xff`，流式 `compresslevel=5` 与 tar 元数据/权限保持）。
   内置运行时对齐上游 Hermes Agent `v1.1.2` 与官方连接器 `2.0.4`（兼容远端 `v1.1.1`），原创部分采用 [MIT 许可证](../LICENSE)。
-- **近期用户可见变化**：
-  1. **第 15 批日历与节假日**：`eventStatus` 为 SQL `NULL` 时明确返回 `"unspecified"`（不再误映射为 `STATUS_TENTATIVE`）；
+- **近期用户可见变化与构建改进**：
+  1. **第 15 批日历与节假日**（`88ff5aec`）：`eventStatus` SQL `NULL` 映射为 `"unspecified"`；
      `LocalCalendarBridge` 与 `phone_calendar/events.py` 共用各动作允许参数并明确 `start`/`end` 与 `window_start`/`window_end` 分工、
-     报错列出该动作支持参数且不回显任意键值；统一 UTC 归一化（`Z`/`+00:00`/`-00:00` → `"UTC"`，保留非整点偏移与具名时区）；
-     新增 `planned_alert_times`、`removed_alert_times` 与 `delivery_status`（区分 `scheduled_in_calendar_db`、
-     `removed_from_calendar_db` 与 `no_reminders_scheduled`），保留兼容字段与重启后幂等回执一致且不宣称系统闹钟已静默或通知已送达；
-     修正 2027 年节假日 9 处日期偏差（中国大陆 7 处、新加坡 2 处：加入 10/28、移除 10/29），
-     已核年度（`2025..2027`）之外按国务院令 795 号第二条保留固定公历法定日（`1/1`、2025 年起 `5/1–2` / 此前 `5/1`、`10/1–3`），
-     不擅自延伸或猜测补班；移除无消费者的覆盖断言函数；修复 `DefaultRegionalHolidayCalendar.isWorkingDay` 未委托 `evaluateDay` 致周末覆盖失效的问题；
-     并清理 `ReplyCalendarAction.kt` 与 `RegionalHolidayCalendar.kt` 的 ktlint 格式问题（`app/ktlint-baseline.sha256` 未动）。
-  2. **第 14 批及此前基线**（`d5ae430c`）：应用启动后有界可取消目标窗口就绪等待与原子发前检查、
-     审批卡/编辑预览/底栏/倒计时/多请求切换与气泡跟随 App 内语言、原生 `list_apps` 前台事实、独立 `AlertDialog` 滚动失败关闭等。
+     报错不回显任意键值；统一 UTC 归一化（`Z`/`+00:00`/`-00:00` → `"UTC"`）；
+     新增 `planned_alert_times`、`removed_alert_times` 与 `delivery_status`（`scheduled_in_calendar_db` / `removed_from_calendar_db` / `no_reminders_scheduled`），
+     保留兼容字段与重启幂等回执；修正 2027 年节假日 9 处（中国大陆 7、新加坡 2），已核年度之外按国务院令 795 号第二条保留固定公历法定日；
+     修复 `DefaultRegionalHolidayCalendar.isWorkingDay` 周末覆盖委托；清理相关 ktlint 格式问题（`app/ktlint-baseline.sha256` 未动）。
+  2. **构建可复现减负**：`gateway/runtime/rootfs.py` 改为显式 `gzip.GzipFile(filename="", mode="wb", compresslevel=5, mtime=0, fileobj=raw)` 包裹流式 `tarfile`（`w|`、`GNU_FORMAT`），
+     消除仅因打包时刻不同导致的 `runtime.sha256` 抖动与无谓 guest 目录解压。
+     同 ABI debug 包 `354,484,811 → 430,239,283` B（`+75,754,472` B）已核为增量 zipflinger 空隙增至 `99,603,472` B（`+77,496,166` B，含单处新 `77,500,315` B 空隙），`comp_sum -1,741,692` B（`runtime.tgz -1,745,208` B），条目数不变仍为 `714`。
 - **模块与保护材料**：主界面与路由持续收敛（`MainActivity.kt` 仍为大文件）。不改动冻结包 `53`、签名密钥、远端标签、Releases、
   未入库本地设备测试草稿及既有保留材料。
 
@@ -38,28 +37,29 @@
 
 | 验证层 | 状态 | 当前结论与边界 |
 | --- | --- | --- |
-| 静态门禁 | 通过 | `88ff5aec`：Python `47/47`、`ui_copy_audit 5615/0`、`matrix_test 23/23`、`matrix_facts 5095/0 (incomplete=0)`、`CR=0`、新代码无超 140 字符行、`diff --check` 干净 |
-| 主机构建与 CI | 通过 | `88ff5aec` 全 6 源集 `ktlintCheck`、`reviewKtlintBaseline`、`lintDebug`（`0` 错、`268` 告警、`30` 提示）与单测 **`376` 套件 / `3,483` 项 / `0F/0E/0S`** 全过（`d5ae430c` Actions CI `52904121296` 已核 `3479/3479`） |
-| API 34 隔离回归 | 部分通过 | `0daba5b0` `hav-a9b14005` **`64/64 PASS`**（8 类：审批披露 `5`、会话审批 `16`、暂停票据 `7`、视口与终态 `5`、路由投递 `18`、让手事件源 `2`、真实交互 `9`[含专用零数据合成探针]、菜单搜索 `2`）。基于 `88ff5aec` 的 20 类日常/合体补充回归即将并行启动（覆盖跨站/Bot 切换、草稿、通知、流式、断线重连、429 与冷启动升级） |
-| 升级与冷启动（历史合成验证） | 通过 | 合成 `52 -> a0674879` 离线冷开 `×2` 零崩溃；`53 -> ae28b962 (54)` 同调试签离线冷开 `×2` 零崩溃；最终 `54` 上的 `52 -> 最终 54` 复核留待整合批 |
-| 隔离脚本对照（非真模型成绩） | 通过 | `1781f6b0` 隔离原版 `v1.1.2` + 本地 mock（无真实密钥，单列）：英文审批卡全链路无中文混入；冷启动 `轻聊` 零触控诚实返回 `timeout_outcome_unknown` 且紧跟 `capture` 成功；热启动 `ok=true`、`target_selected=true`；冷启中途触控 `4.38s` 即以 `paused_by_user (user_touch)` 中止 |
-| 真模型实测（`Ollama deepseek-v4.1-flash:1214`） | 待重测 | 历史基线：`10110f41` 隔离 `LOCAL` 日历 `V4-01`/`V4-02` 本机写库通过（`25.1s`/`27.9s`、0 额外交互，但闹钟响铃与通知送达未验）；`10110f41` 手机操控 `w9_b13_ds` 为旧版待确认基线。将在 `88ff5aec` 新包重测 `#1437` 临近时刻提醒送达对照、`#1438` 自然 `V4-01`/`V4-02` 与 `#1435` 自然多审批 + 新任务 |
-| 未覆盖范围 | 未覆盖 | 真实网关冷启动、FCM 与第三方渠道、临近时刻真实闹钟响铃与通知送达、官方连接器 `2.0.4` 日历提醒/修改路径、ARM64 真机与厂商触控回声/功耗、`52` 真实远端 HTTPS 登录升级、独立 `ModalBottomSheet` 滚动设备测试 |
+| 静态门禁 | 通过 | 运行时单测 `106` 项（`105` 通过 / `1` 跳过，含 `test_rootfs` 异时同摘要、单字节改内容改摘要与 `main()` 校验）、`ui_copy_audit 5615/0`、`matrix_test 23/23`、`matrix_facts 5095/0 (incomplete=0)`、`CR=0`、`diff --check` 干净 |
+| 主机构建与 CI | 通过 | `88ff5aec` 全 6 源集 `ktlintCheck`、`reviewKtlintBaseline`、`lintDebug`（`0` 错、`268` 告警、`30` 提示）与单测 **`376` 套件 / `3,483` 项 / `0F/0E/0S`** 全过；`1ff365dc` CI `52911106662` 已核 `3483/3483` |
+| API 34 隔离回归 | 通过 | `88ff5aec` 20 类日常/合体回归 **`107/107 PASS`**（`a9b15001` `58/58` + `a9b15002` `49/49`，覆盖通知进度、草稿连续性、附件/图片恢复、缓存、路由、分屏、长任务、冷启升级、流式崩溃/性能、内存详情、群聊、状态角标与重命名竞态，远端已清理）；此前 `0daba5b0` 8 类交互/审批回归 **`64/64 PASS`** |
+| Android `tar` 兼容与升级 | 通过（待终核） | 真实 Android 14 `/system/bin/tar -xzf -` 解压 `rootfs.write_runtime_archive` 合成归档校验文件、硬链接、符号链接、权限与 `mtime=0` 通过；历史合成 `52 -> a0674879` 与 `53 -> ae28b962 (54)` 离线冷开 `×2` 零崩溃，最终 `54` 整合批待复核 `52 -> 最终 54` |
+| 临近时刻日历提醒 4 层对照（非真模型成绩） | 部分通过 | `88ff5aec` 隔离 `LOCAL` 日历、真时钟无伪造：第 1 层 `AlarmManager` 调度/触发/取消/改期全部符合（基线 `06:14Z` 触发；删 `_id=21` 零新增唤醒 `37→37`；改期 `_id=20` 替换原闹钟并在 `06:16:56Z` 触发 `37→39`）；第 2 层 `calendar_alerts` 为空，第 3/4 层无通知与声音（模拟器预装 `com.google.android.calendar` 未初始化） |
+| 真模型日历实测（`Ollama deepseek-v4.1-flash:1214`） | 通过（写库层） | `88ff5aec` 自然 `V4-01`/`V4-02` 均 `0` 额外交互、`readback=YES`；`V4-01` 建 `_id=29`（`UTC`、`unspecified`、`scheduled_in_calendar_db`），`V4-02` 仅改 `_id=26`（保留 `10m` 提醒并返 `removed_alert_times`）；两例 `window_start`/`window_end` 参数错误 **`5 → 0`**（`V4-01` 仅余 1 次并行缺 `action` 与 1 次无关目录探测）。矩阵维持 `部分实现` |
+| 真模型手机操控实测（`Ollama deepseek-v4.1-flash:1214`） | 发现体验缺陷 | `88ff5aec` 配原版 `v1.1.2` + `connector 2.0.4`（手动审批、零预置授权）：任务 1 经 5 张纯英文审批卡（`focus`/`key`/`scroll`/`drag`/`click`），**`5/5` 在点击 Hermes 自身审批卡时触发自触暂停**（`paused_by_user (user_touch)`，含 `1.09s` 确认→恢复测试仍命中），达 6 分钟续跑上限停于主屏（未改便签，共 `32` tc、`7` 次暂停报错）；任务 2 同会话复用已获授权（`key`/`scroll`/`click` **`0` 审批卡**），随后在**零人工触控**下因点开桌面搜索栏误触发 `paused_by_user (user_interaction)` 停止（未开橙子闪购，`8` tc、`1` 次暂停报错）。现场已清理，冻结 `53` 未动 |
+| 未覆盖范围 | 未覆盖 | 真实网关冷启动、FCM 与第三方渠道、已初始化系统日历的通知/响铃送达、官方连接器 `2.0.4` 日历提醒/修改路径、ARM64 真机与厂商触控回声/功耗、`52` 真实远端 HTTPS 登录升级、独立 `ModalBottomSheet` 滚动设备测试 |
 
 ### 已知问题与长期红线
 
-- **已知待处理**：
-  1. **日常合体审计新确认缺口**：`executeSingleUseMemoryReset`（`MemoryEditorScreen.kt:132-145`）尚未排除 `AuthRefreshBackoffApiException` 与 `ServiceReadDeferred`，发前续期 `503`（`maybeAccepted = false`）会误报“可能已部分删除”并触发回读；`NotificationQuickReplyReceiver` 仅有 JVM 单测而无 API 34 设备测试；尚缺一条合并“大历史+多附件+流式+切后台+网络切换+重开”以及发中 `429 Retry-After` 断线重开的综合设备测试；`UiBlocks.kt`/`ApprovalReviewContent.kt` 双入口与 `ColdStartRestoreCoordinator.kt` 残留线性扫描待按收益排入第 16 批（`NativeAttachmentUpload` 回退分配已修复）。
-  2. 聊天外框文案与连接页证书错误提示在跟随系统英文下仍显示中文（审批卡本身已统一）；
-  3. 软件渲染模拟器上 `轻聊` 冷启动常超过当前 `5s` 就绪等待上限（返回诚实不确定结果，不盲目扩大全部动作等待）；
-  4. 已开本机日历旁未配对提示、发送前后思考档位与`执行过程`步数口径异常（将在本轮 `V4-01`/`V4-02` 同路径核实）；
-  5. Chrome 地址栏聚焦后 `Scroll 4096` 假暂停、WebView 113 内层滚动后 AX 坐标陈旧、敏感词整页拦截误伤、日常验收集 `V4-03..V4-07` 与真机闭环。
+- **已知待处理（第 16 批优先级）**：
+  1. **自触与误判暂停**：`TouchYieldSentinelOverlay`（`TouchYieldMonitor.kt:828-920`，`FLAG_WATCH_OUTSIDE_TOUCH`）会在用户点击 Hermes 自身审批卡/确认框时误触发 `user_touch` 暂停（5/5 复现）；模型点击 Pixel Launcher 搜索栏（零人工触控）也会误触发 `user_interaction` 暂停。需在不削弱用户让手安全的前提下修复。
+  2. **记忆重置发前错误分类**：`executeSingleUseMemoryReset`（`MemoryEditorScreen.kt:132-145`）未排除 `AuthRefreshBackoffApiException` 与 `ServiceReadDeferred`，发前续期 `503`（`maybeAccepted=false`）会误报“可能已部分删除”；修复时须保留真实发出 `503`/断线结果未知的核对路径，两种路径均不自动重发。
+  3. **测试与观测缺口**：缺 `NotificationQuickReplyReceiver` API 34 设备测试、合并“大历史+多附件+流式+后台+换网+重开”与发中 `429 Retry-After` 断线重开测试；`c20.png` `执行过程 · 9 步` 曾漏标 `有步骤失败` 且步数高于原始 tool calls；`tool_describe(["computer_use"])` 误报不可用；`focus_app` 对冷启动应用报无窗口；`run_steps` 第 1 步曾报 `RuntimeError`。
+  4. **文案与页面细节**：已开本机日历旁未配对提示、思考档位 `默认 → 中等 → 默认` 漂移、系统英文下聊天外框与证书错误中文残留（含已连时 `Gateway stopped` 指示）。
+  5. **历史遗留**：Chrome 地址栏聚焦 `Scroll 4096` 假暂停、WebView 113 内层滚动 AX 陈旧、敏感词整页拦截误伤、日常验收集 `V4-03..V4-07` 与真机闭环、`UiBlocks.kt`/`ApprovalReviewContent.kt` 双入口及 `ColdStartRestoreCoordinator.kt` 残留线性扫描。
 - **长期红线**：授权绑定用户、设备、Bot、能力、操作、范围与有效期，撤权即时生效；主题只用 `HermesThemePackSpec`；
   首启与关于页保留非官方身份、Nous Research 致谢与官方入口，关于页永久保留[项目缘起](design-system/plain-language.md#项目缘起)、
   许可原文与[第三方声明](../THIRD_PARTY_NOTICES.md)。
 
 ## 下一步
 
-1. 在 **`88ff5aec`** 最终第 15 批包上三路并行验证：远端 API 34 启动 2 组共 20 类日常/合体设备回归；本机模拟器依次完成 `#1437` 临近时刻隔离 `LOCAL` 日历提醒送达对照、`#1438` 自然 `V4-01`/`V4-02` 复验及 `#1435` 自然多审批与授权内新任务。
-2. 第 16 批修复 `MemoryEditorScreen.kt:132-145` 续期退避误报并补单测、补齐 `NotificationQuickReplyReceiver` API 34 设备测试及综合流式/网络/重开测试；继续推进 `ModalBottomSheet` 测试、WebView 113 内层滚动、敏感词误伤、全量国际化遗留项及整合批 `52 -> 最终 54` 升级复核。
+1. 第 16 批优先修复记忆重置发前退避/暂缓分类（保留真实发出 `503`/断线核对路径）、`TouchYieldSentinelOverlay` 自触审批卡与桌面搜索栏误判暂停、思考档位漂移、未配对横幅及 `执行过程` 失败角标口径。
+2. 补齐 `NotificationQuickReplyReceiver` API 34 设备测试、综合流式/附件/换网/重开测试、发中 `429 Retry-After` 断线重开测试与 `ModalBottomSheet` 测试，并推进全量英文外框、WebView 113、`V4-03..V4-07` 与整合批 `52 -> 最终 54` 复核。
 3. 不重签、不重发 `1.1.2 (53)`，不触碰远端标签与 Releases。
