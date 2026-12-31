@@ -522,8 +522,8 @@ class PerformanceEvidenceDeviceTest {
                     entries =
                         listOf(
                             DirectorySession(
-                                sessionId = sid,
-                                aliases = setOf(sid),
+                                sessionId = previewKey,
+                                aliases = setOf(previewKey),
                                 title = "Synthetic Perf Session",
                                 startedAt = nowMs - 60_000L,
                                 running = false,

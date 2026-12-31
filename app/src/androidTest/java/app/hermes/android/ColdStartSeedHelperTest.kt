@@ -41,6 +41,23 @@ class ColdStartSeedHelperTest {
         }
     }
 
+    private fun clearSeedSearch(storage: AccountStorageScope) {
+        val name = storage.searchDatabaseName
+        val prefs = context.applicationContext.getSharedPreferences(name, Context.MODE_PRIVATE)
+        val owners = prefs.getStringSet(KEY_CLEARED_OWNERS, null).orEmpty() + listOfNotNull(prefs.getString(KEY_OWNER, null))
+        val uuid = Regex("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+        check(owners.all(uuid::matches)) { "Invalid synthetic search owner" }
+        for (database in owners.map { "$name.$it.db" } + name) {
+            context.deleteDatabase(database)
+            check(listOf("", "-wal", "-shm", "-journal").none { context.getDatabasePath(database + it).exists() }) {
+                "Failed to delete synthetic search database"
+            }
+        }
+        // Access keeps this preferences instance for the process lifetime. Retire only the fixture's pointers.
+        val edit = prefs.edit().remove(KEY_OWNER).remove(KEY_CLEARED_OWNERS)
+        check(edit.commit()) { "Failed to clear synthetic search owners" }
+    }
+
     private fun runCleanupStep(
         errors: MutableList<Throwable>,
         label: String,
@@ -227,7 +244,6 @@ class ColdStartSeedHelperTest {
         val profileAccountUuid = UUID.nameUUIDFromBytes(storage.key.trimEnd('/').toByteArray(Charsets.UTF_8))
         val storageKeyUuid = UUID.nameUUIDFromBytes(storage.key.encodeToByteArray())
         val cache = BotProfileCache(context, storage.key)
-        val search = LocalSessionSearch(context, storage.searchDatabaseName)
         val serverPrefs = context.getSharedPreferences(PREFS_DASHBOARD_SERVERS, Context.MODE_PRIVATE)
         val introPrefs = context.getSharedPreferences(ProjectIntroduction.PREFS_NAME, Context.MODE_PRIVATE)
         val phonePrefs = context.getSharedPreferences(PREFS_PHONE_ENTRY, Context.MODE_PRIVATE)
@@ -326,9 +342,7 @@ class ColdStartSeedHelperTest {
             }
         }
         runCleanupStep(cleanupErrors, "delete synthetic LocalSessionSearch artifacts") {
-            context.deleteDatabase("${storage.searchDatabaseName}.${search.databaseOwner}.db")
-            context.deleteDatabase(storage.searchDatabaseName)
-            context.deleteSharedPreferences(storage.searchDatabaseName)
+            clearSeedSearch(storage)
         }
         runCleanupStep(cleanupErrors, "delete synthetic filesDir artifacts") {
             File(context.filesDir, "bot-avatars/$profileAccountUuid").deleteRecursively()
@@ -583,7 +597,6 @@ class ColdStartSeedHelperTest {
             val profileAccountUuid = UUID.nameUUIDFromBytes(storage.key.trimEnd('/').toByteArray(Charsets.UTF_8))
             val storageKeyUuid = UUID.nameUUIDFromBytes(storage.key.encodeToByteArray())
             val cache = BotProfileCache(context, storage.key)
-            val search = LocalSessionSearch(context, storage.searchDatabaseName)
             val credentialStore = KeystoreNativeCredentialStore(context, targetOrigin.toString())
 
             runCleanupStep(cleanupErrors, "clear loopback credentialStore") {
@@ -613,9 +626,7 @@ class ColdStartSeedHelperTest {
                 }
             }
             runCleanupStep(cleanupErrors, "delete loopback LocalSessionSearch artifacts") {
-                context.deleteDatabase("${storage.searchDatabaseName}.${search.databaseOwner}.db")
-                context.deleteDatabase(storage.searchDatabaseName)
-                context.deleteSharedPreferences(storage.searchDatabaseName)
+                clearSeedSearch(storage)
             }
             runCleanupStep(cleanupErrors, "delete loopback filesDir artifacts") {
                 File(context.filesDir, "bot-avatars/$profileAccountUuid").deleteRecursively()
