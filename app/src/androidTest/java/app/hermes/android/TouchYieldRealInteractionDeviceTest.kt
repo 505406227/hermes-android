@@ -2761,7 +2761,62 @@ class TouchYieldRealInteractionDeviceTest {
             assertTrue("protected target launch must fail closed: $blockedRes", blockedRes.optBoolean("isError", false))
             assertEquals("not_allowed", blockedRes.optString("code"))
 
-            // 3. Background -> Home -> bring_to_front waits until self app is ready; immediate capture succeeds.
+            // 3. Background -> Home -> bring_to_front launches a non-protected external app, waits until ready, and captures immediately.
+            val externalTargets =
+                phoneAssistTargets(service, allowSelfApp = false, allowSystemUi = false)
+            val uniqueExternalTargets =
+                externalTargets.filter { candidate ->
+                    externalTargets.count { it.label.equals(candidate.label, ignoreCase = true) } == 1
+                }
+            val preferredLaunchPkgs =
+                listOf(
+                    "com.google.android.documentsui",
+                    "com.android.documentsui",
+                    "com.google.android.calculator",
+                    "com.android.calculator2",
+                    "com.google.android.deskclock",
+                    "com.android.deskclock",
+                )
+            val externalTarget =
+                preferredLaunchPkgs.firstNotNullOfOrNull { pkg ->
+                    uniqueExternalTargets.firstOrNull { it.pkg == pkg }
+                } ?: uniqueExternalTargets.firstOrNull()
+            assertNotNull("expected an external launchable app in $externalTargets", externalTarget)
+            val launchTarget = requireNotNull(externalTarget)
+            var launchPid = -1
+            for (i in 0 until arr.length()) {
+                val item = arr.getJSONObject(i)
+                if (item.getString("name").equals(launchTarget.label.take(96), ignoreCase = true)) {
+                    launchPid = item.getInt("pid")
+                    break
+                }
+            }
+            assertTrue("expected pid for ${launchTarget.pkg} (${launchTarget.label}) in $appsRes", launchPid > 0)
+            val externalLaunchReq =
+                JSONObject()
+                    .put("action", "focus_app")
+                    .put("app", launchTarget.label)
+                    .put("raise_window", true)
+            val externalBringToFrontCall =
+                PhoneComputerCall(
+                    "bring_to_front",
+                    JSONObject()
+                        .put("pid", launchPid)
+                        .put("window_id", 1_000_000L + launchPid),
+                    "ax",
+                    false,
+                    externalLaunchReq,
+                )
+            val externalReadCall =
+                PhoneComputerCall(
+                    "get_window_state",
+                    JSONObject().put("pid", launchPid),
+                    "ax",
+                    false,
+                    JSONObject().put("action", "capture").put("mode", "ax"),
+                )
+            runShell("am force-stop ${launchTarget.pkg}")
+
             var homeDispatched = false
             inst.runOnMainSync { homeDispatched = service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME) }
             assertTrue("GLOBAL_ACTION_HOME must succeed", homeDispatched)
@@ -2779,10 +2834,10 @@ class TouchYieldRealInteractionDeviceTest {
 
             val (homePreLaunch, takeoverObs) =
                 withActiveLeaseOnMain {
-                    service.prepareLaunchForeground(session, selfPkg) to
+                    service.prepareLaunchForeground(session, launchTarget.pkg) to
                         service.observeLaunchForeground(
                             session,
-                            selfPkg,
+                            launchTarget.pkg,
                             LaunchForegroundBaseline("com.example.other", 1),
                         )
                 }
@@ -2795,14 +2850,18 @@ class TouchYieldRealInteractionDeviceTest {
                 takeoverObs,
             )
 
-            val launchRes = handleOnMain(session, bringToFrontCall)
-            assertFalse("launch from Home must wait until target is ready: $launchRes", launchRes.optBoolean("isError", false))
-            assertTrue("launch from Home must return ok=true: $launchRes", launchRes.optBoolean("ok", false))
-            val readAfterLaunch = handleOnMain(session, readCall)
-            assertFalse(
-                "immediate capture after launch readiness wait must succeed without no_window: $readAfterLaunch",
-                readAfterLaunch.optBoolean("isError", false),
-            )
+            try {
+                val launchRes = handleOnMain(session, externalBringToFrontCall)
+                assertFalse("launch from Home must wait until target is ready: $launchRes", launchRes.optBoolean("isError", false))
+                assertTrue("launch from Home must return ok=true: $launchRes", launchRes.optBoolean("ok", false))
+                val readAfterLaunch = handleOnMain(session, externalReadCall)
+                assertFalse(
+                    "immediate capture after launch readiness wait must succeed without no_window: $readAfterLaunch",
+                    readAfterLaunch.optBoolean("isError", false),
+                )
+            } finally {
+                runShell("am force-stop ${launchTarget.pkg}")
+            }
 
             // 4. Mid-wait real user touch wakes ScreenGuideSession.awaitLaunchSignal immediately via drainLaunchWaiters().
             val waitResult = CompletableDeferred<LaunchReadinessResult>()
