@@ -12,6 +12,7 @@ import java.time.DayOfWeek
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
+import java.time.ZoneOffset
 
 class MobileCalendarExecutorTest {
     private val shanghai = ZoneId.of("Asia/Shanghai")
@@ -905,5 +906,71 @@ class MobileCalendarExecutorTest {
         assertTrue(ops.any { it is CalendarBatchOperation.UpdateEvent })
         assertTrue(ops.none { it is CalendarBatchOperation.DeleteAlertReminders })
         assertTrue(ops.none { it is CalendarBatchOperation.InsertAlertReminder })
+    }
+
+    @Test
+    fun mapCalendarEventStatusDistinguishesNullFromTentativeAndPreservesKnownValues() {
+        assertEquals("unspecified", mapCalendarEventStatus(null))
+        assertEquals("tentative", mapCalendarEventStatus(0))
+        assertEquals("confirmed", mapCalendarEventStatus(1))
+        assertEquals("canceled", mapCalendarEventStatus(2))
+        assertEquals("unspecified", mapCalendarEventStatus(99))
+    }
+
+    @Test
+    fun calendarProviderTimezoneNormalizationHandlesZeroOffsetNonIntegerOffsetsAndNamedZones() {
+        // Zero offsets store "UTC", never "Z", and never switch to device local timezone.
+        for (zeroZone in listOf(ZoneOffset.UTC, ZoneId.of("Z"), ZoneId.of("+00:00"), ZoneId.of("-00:00"))) {
+            assertEquals("UTC", zeroZone.toCalendarProviderTimezoneId())
+            val createOp =
+                buildCalendarCreateOperations(
+                    MobileCalendarCreateInput(
+                        title = "UTC Study",
+                        start = Instant.parse("2027-01-01T14:30:00Z"),
+                        end = Instant.parse("2027-01-01T16:30:00Z"),
+                        calendarId = "1",
+                        timezone = zeroZone,
+                    ),
+                    calendarId = 1L,
+                ).first() as CalendarBatchOperation.InsertEvent
+            assertEquals("UTC", createOp.eventTimezone)
+        }
+        assertEquals("UTC", resolveCalendarEventZone("Z", shanghai).id)
+        assertEquals("UTC", resolveCalendarEventZone("+00:00", shanghai).id)
+        assertEquals("UTC", resolveCalendarEventZone("-00:00", shanghai).id)
+
+        // Non-integer offsets and named IANA timezones stay exact.
+        for (zoneId in listOf("+05:30", "+05:45", "-03:30", "Asia/Shanghai", "Asia/Kolkata", "UTC")) {
+            val zone = ZoneId.of(zoneId)
+            assertEquals(zoneId, zone.toCalendarProviderTimezoneId())
+            val createOp =
+                buildCalendarCreateOperations(
+                    MobileCalendarCreateInput(
+                        title = "Offset Study",
+                        start = Instant.parse("2027-01-01T14:30:00Z"),
+                        end = Instant.parse("2027-01-01T16:30:00Z"),
+                        calendarId = "1",
+                        timezone = zone,
+                    ),
+                    calendarId = 1L,
+                ).first() as CalendarBatchOperation.InsertEvent
+            assertEquals(zoneId, createOp.eventTimezone)
+            val updateOp =
+                buildCalendarUpdateOperations(
+                    MobileCalendarUpdateInput(eventId = "9", timezone = zone),
+                    existing =
+                        MobileCalendarEventRecord(
+                            id = "9",
+                            calendarId = "1",
+                            title = "Offset Study",
+                            start = Instant.parse("2027-01-01T14:30:00Z"),
+                            end = Instant.parse("2027-01-01T16:30:00Z"),
+                            timezone = "UTC",
+                        ),
+                    eventId = 9L,
+                    fallbackZone = shanghai,
+                ).first() as CalendarBatchOperation.UpdateEvent
+            assertEquals(zoneId, updateOp.eventTimezone)
+        }
     }
 }

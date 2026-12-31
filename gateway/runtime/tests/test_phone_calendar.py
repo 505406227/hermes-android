@@ -78,6 +78,8 @@ class PhoneCalendarPluginRequestTest(unittest.TestCase):
                     "created": True,
                     "event": {"id": "e-1", "title": payload["request"]["title"]},
                     "active_alert_times": ["2026-12-30T08:45:00+08:00"],
+                    "planned_alert_times": ["2026-12-30T08:45:00+08:00"],
+                    "delivery_status": "scheduled_in_calendar_db",
                 }
             if action == "reschedule":
                 return {
@@ -85,7 +87,10 @@ class PhoneCalendarPluginRequestTest(unittest.TestCase):
                     "reminder_owner": "system_calendar",
                     "updated": True,
                     "silenced_alert_times": ["2026-12-30T08:45:00+08:00"],
+                    "removed_alert_times": ["2026-12-30T08:45:00+08:00"],
                     "active_alert_times": ["2026-12-30T09:45:00+08:00"],
+                    "planned_alert_times": ["2026-12-30T09:45:00+08:00"],
+                    "delivery_status": "scheduled_in_calendar_db",
                 }
             return {
                 "channel": "LOCAL_CALENDAR_BRIDGE",
@@ -93,7 +98,10 @@ class PhoneCalendarPluginRequestTest(unittest.TestCase):
                 "deleted": True,
                 "silent": True,
                 "active_alert_times": [],
+                "planned_alert_times": [],
                 "silenced_alert_times": ["2026-12-30T09:45:00+08:00"],
+                "removed_alert_times": ["2026-12-30T09:45:00+08:00"],
+                "delivery_status": "removed_from_calendar_db",
             }
 
         tool = self._register(fake_request_client)
@@ -133,8 +141,14 @@ class PhoneCalendarPluginRequestTest(unittest.TestCase):
         self.assertTrue(replay["created"])
         self.assertEqual(moved["silenced_alert_times"], ["2026-12-30T08:45:00+08:00"])
         self.assertEqual(moved["active_alert_times"], ["2026-12-30T09:45:00+08:00"])
+        self.assertEqual(moved["removed_alert_times"], ["2026-12-30T08:45:00+08:00"])
+        self.assertEqual(moved["planned_alert_times"], ["2026-12-30T09:45:00+08:00"])
+        self.assertEqual(moved["delivery_status"], "scheduled_in_calendar_db")
         self.assertTrue(deleted["deleted"])
         self.assertTrue(deleted["silent"])
+        self.assertEqual(deleted["planned_alert_times"], [])
+        self.assertEqual(deleted["removed_alert_times"], ["2026-12-30T09:45:00+08:00"])
+        self.assertEqual(deleted["delivery_status"], "removed_from_calendar_db")
         for payload in (created, replay, moved, deleted):
             for hidden in ("channel", "call_id", "idempotency_key", "retry_safe", "replayed"):
                 self.assertNotIn(hidden, payload)
@@ -325,6 +339,51 @@ class PhoneCalendarValidationTest(unittest.TestCase):
         })
         self.assertEqual(cleaned["candidates"], [{"id": "e1", "title": "Sync"}])
         self.assertNotIn("idempotency_key", cleaned)
+
+    def test_schema_and_validator_share_action_constraints_without_echoing_bad_inputs(self):
+        desc = events.SCHEMA["description"]
+        props = events.SCHEMA["parameters"]["properties"]
+        self.assertIn("list: action, start, end, calendar_ids, query, limit", desc)
+        self.assertIn("find: action, query, start, end, calendar_ids, limit", desc)
+        self.assertIn("not used by list or find", desc)
+        self.assertIn("planned_alert_times", desc)
+        self.assertIn("removed_alert_times", desc)
+        self.assertIn("scheduled_in_calendar_db", desc)
+        self.assertIn("removed_from_calendar_db", desc)
+        self.assertIn("legacy calendar-database deletion flag", desc)
+        self.assertIn("unspecified", desc)
+        self.assertIn("do not confirm that OS alarms were silenced", desc)
+        self.assertIn("list/find", props["start"]["description"])
+        self.assertIn("list/find", props["end"]["description"])
+        self.assertIn("reschedule/update/delete only", props["window_start"]["description"])
+        self.assertIn("reschedule/update/delete only", props["window_end"]["description"])
+        for action, params in events._ACTION_SUPPORTED_PARAMS.items():
+            self.assertTrue(set(params).issubset(events._ACTION_ALLOWED_KEYS[action]))
+            self.assertIn(f"{action}: {', '.join(params)}", desc)
+            for p in params:
+                self.assertIn(p, props)
+
+        secret_key = "private_user_field_xyz"
+        secret_val = "sensitive-payload-999"
+        for action, bad_args in (
+            ("list", {"action": "list", "window_start": "2027-01-01T00:00:00Z", "window_end": "2027-01-02T00:00:00Z"}),
+            ("find", {"action": "find", "window_start": "2027-01-01T00:00:00Z", "window_end": "2027-01-02T00:00:00Z"}),
+            ("list", {"action": "list", secret_key: secret_val}),
+            ("list_calendars", {"action": "list_calendars", "bot_profile": "other"}),
+        ):
+            with self.subTest(action=action, bad_args=bad_args):
+                with self.assertRaises(events.CalendarRequestError) as ctx:
+                    events.prepare_request(bad_args)
+                self.assertEqual(ctx.exception.code, "invalid_request")
+                msg = ctx.exception.message
+                self.assertIn(f"action '{action}'", msg)
+                for p in events._ACTION_SUPPORTED_PARAMS[action]:
+                    self.assertIn(p, msg)
+                self.assertNotIn(secret_key, msg)
+                self.assertNotIn(secret_val, msg)
+                if action in ("list", "find"):
+                    self.assertNotIn("window_start", msg)
+                    self.assertNotIn("window_end", msg)
 
 
 if __name__ == "__main__":

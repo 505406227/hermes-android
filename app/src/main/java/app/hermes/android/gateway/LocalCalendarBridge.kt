@@ -30,6 +30,7 @@ import app.hermes.android.formatCalendarTargetDisplayLabelZh
 import app.hermes.android.mobileCalendarIdentityFingerprint
 import app.hermes.android.phoneTextDigest
 import app.hermes.android.reliableSinglePrimaryCalendar
+import app.hermes.android.toCalendarProviderTimezoneId
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -107,13 +108,13 @@ internal object LocalCalendarBridgeProtocol {
             "channel",
             "connector",
         )
-    val ACTION_ALLOWED_KEYS: Map<String, Set<String>> =
+    val ACTION_SUPPORTED_KEYS: Map<String, List<String>> =
         mapOf(
-            "list_calendars" to setOf("action"),
-            "list" to setOf("action", "start", "end", "calendar_ids", "query", "limit"),
-            "find" to setOf("action", "query", "start", "end", "calendar_ids", "limit"),
+            "list_calendars" to listOf("action"),
+            "list" to listOf("action", "start", "end", "calendar_ids", "query", "limit"),
+            "find" to listOf("action", "query", "start", "end", "calendar_ids", "limit"),
             "create" to
-                setOf(
+                listOf(
                     "action",
                     "title",
                     "start",
@@ -127,7 +128,7 @@ internal object LocalCalendarBridgeProtocol {
                     "reminder_minutes",
                 ),
             "reschedule" to
-                setOf(
+                listOf(
                     "action",
                     "event_id",
                     "query",
@@ -139,10 +140,9 @@ internal object LocalCalendarBridgeProtocol {
                     "timezone",
                     "reminder_minutes",
                     "recurrence_scope",
-                    "instance_start",
                 ),
             "update" to
-                setOf(
+                listOf(
                     "action",
                     "event_id",
                     "query",
@@ -163,10 +163,9 @@ internal object LocalCalendarBridgeProtocol {
                     "clear_rrule",
                     "reminder_minutes",
                     "recurrence_scope",
-                    "instance_start",
                 ),
             "delete" to
-                setOf(
+                listOf(
                     "action",
                     "event_id",
                     "query",
@@ -174,9 +173,16 @@ internal object LocalCalendarBridgeProtocol {
                     "window_end",
                     "calendar_ids",
                     "recurrence_scope",
-                    "instance_start",
                 ),
         )
+    val ACTION_ALLOWED_KEYS: Map<String, Set<String>> =
+        ACTION_SUPPORTED_KEYS.mapValues { (action, keys) ->
+            if (action in setOf("reschedule", "update", "delete")) {
+                keys.toSet() + "instance_start"
+            } else {
+                keys.toSet()
+            }
+        }
     val MUTABLE_UPDATE_FIELDS =
         setOf(
             "title",
@@ -416,7 +422,19 @@ internal class DurableLocalCalendarIdempotencyLedger(
     private fun minimalReceiptJson(response: LocalCalendarResponse): JSONObject {
         val src = response.body
         val out = JSONObject()
-        for (field in listOf("channel", "reminder_owner", "created", "updated", "deleted", "silent", "applied_scope", "event_id")) {
+        val scalarFields =
+            listOf(
+                "channel",
+                "reminder_owner",
+                "created",
+                "updated",
+                "deleted",
+                "silent",
+                "applied_scope",
+                "event_id",
+                "delivery_status",
+            )
+        for (field in scalarFields) {
             if (src.has(field) && !src.isNull(field)) out.put(field, src.get(field))
         }
         src.optJSONObject("event")?.let { ev ->
@@ -424,7 +442,7 @@ internal class DurableLocalCalendarIdempotencyLedger(
             if (ev.has("calendar_id")) out.put("calendar_id", ev.get("calendar_id"))
         }
         if (src.has("calendar_id") && !out.has("calendar_id")) out.put("calendar_id", src.get("calendar_id"))
-        for (listField in listOf("active_alert_times", "silenced_alert_times")) {
+        for (listField in listOf("active_alert_times", "planned_alert_times", "silenced_alert_times", "removed_alert_times")) {
             src.optJSONArray(listField)?.let { out.put(listField, JSONArray(it.toString())) }
         }
         return out
@@ -782,7 +800,15 @@ internal fun buildCalendarConfirmationSummary(
         }
         return lines.joinToString("\n")
     }
-    val oldZone = runCatching { ZoneId.of(ev.timezone.trim()) }.getOrDefault(ZoneOffset.UTC)
+    val oldZone =
+        ev.timezone.trim().let {
+            if (it.equals("Z", ignoreCase = true) || it == "+00:00" || it == "-00:00") {
+                ZoneId.of("UTC")
+            } else {
+                runCatching { ZoneId.of(it) }.getOrDefault(ZoneId.of("UTC"))
+            }
+        }
+    val oldTimezoneId = oldZone.toCalendarProviderTimezoneId()
     val oldRange = "${fmt(ev.start, oldZone)} 至 ${fmt(ev.end, oldZone)}"
     val sourceLabel = formatCalendarLabelZh(spec.sourceCalendar, spec.allWritableCalendars)
     lines.add("日程：${ev.title}")
@@ -800,7 +826,9 @@ internal fun buildCalendarConfirmationSummary(
     if (newTitle != null && newTitle != ev.title) {
         lines.add("标题：${ev.title} → $newTitle")
     }
-    val tzChanged = spec.explicitTimezoneChange != null && spec.explicitTimezoneChange.id != ev.timezone
+    val tzChanged =
+        spec.explicitTimezoneChange != null &&
+            spec.explicitTimezoneChange.toCalendarProviderTimezoneId() != oldTimezoneId
     if (finalStart != ev.start || finalEnd != ev.end || tzChanged) {
         lines.add("时间：$oldRange → ${fmt(finalStart, newZone)} 至 ${fmt(finalEnd, newZone)}")
     }
@@ -810,7 +838,7 @@ internal fun buildCalendarConfirmationSummary(
         lines.add("全天：$beforeAllDay → $afterAllDay")
     }
     if (tzChanged && spec.explicitTimezoneChange != null) {
-        lines.add("时区：${ev.timezone} → ${spec.explicitTimezoneChange.id}")
+        lines.add("时区：$oldTimezoneId → ${spec.explicitTimezoneChange.toCalendarProviderTimezoneId()}")
     }
     when {
         spec.clearLocation && !ev.location.isNullOrBlank() ->
@@ -1011,7 +1039,13 @@ internal class PhoneCalendarTaskHandler(
         }
         val action =
             try {
-                validateEnvelopeKeys(requestJson)
+                val parsedAction =
+                    if (requestJson.has("action") && !requestJson.isNull("action")) {
+                        (requestJson.opt("action") as? String)?.trim()?.takeIf { it in LocalCalendarBridgeProtocol.VALID_ACTIONS }
+                    } else {
+                        null
+                    }
+                validateEnvelopeKeys(requestJson, parsedAction)
                 requireString(requestJson, "action", 32).also {
                     if (it !in LocalCalendarBridgeProtocol.VALID_ACTIONS) {
                         throw LocalCalendarTaskException(400, "invalid_request", "Unsupported calendar action.")
@@ -1303,7 +1337,7 @@ internal class PhoneCalendarTaskHandler(
             throw LocalCalendarTaskException(400, "missing_timezone", "timezone is required for recurring events.")
         }
         val reminderMinutes = optionalReminderMinutes(json) ?: emptyList()
-        val effectiveZone = explicitZone ?: start.offset
+        val effectiveZone = explicitZone ?: ZoneId.of(start.offset.toCalendarProviderTimezoneId())
         checkLive(ownership, isCancelled)
         if (!backend.hasWritePermission()) {
             throw LocalCalendarTaskException(403, "authorization_required", "Calendar write permission is not granted.")
@@ -1576,10 +1610,13 @@ internal class PhoneCalendarTaskHandler(
                     committed.set(true)
                 },
             )
+        val createdAlerts = alertPairs(created).map { it.second }
         return JSONObject()
             .put("created", true)
             .put("event", eventJson(created))
-            .put("active_alert_times", JSONArray(alertPairs(created).map { it.second }))
+            .put("active_alert_times", JSONArray(createdAlerts))
+            .put("planned_alert_times", JSONArray(createdAlerts))
+            .put("delivery_status", "scheduled_in_calendar_db")
     }
 
     private suspend fun handleReschedule(
@@ -1682,7 +1719,8 @@ internal class PhoneCalendarTaskHandler(
         val updated = executeUpdate(input, target, setOf(existing.calendarId), beforeCommit, onCommitted)
         val activeAlerts = alertPairs(updated)
         val activeInstants = activeAlerts.mapTo(hashSetOf()) { it.first }
-        val silencedAlerts = previousAlerts.filter { it.first !in activeInstants }.map { it.second }
+        val activeAlertTimes = activeAlerts.map { it.second }
+        val removedAlertTimes = previousAlerts.filter { it.first !in activeInstants }.map { it.second }
         return JSONObject()
             .put("updated", true)
             .put("event", eventJson(updated))
@@ -1692,8 +1730,11 @@ internal class PhoneCalendarTaskHandler(
                 LocalCalendarBridgeProtocol.ALERT_FORMATTER.format(baseStart.plus(baseDuration).atZone(previousZone)),
             ).put("previous_reminder_minutes", JSONArray(previousReminders))
             .put("previous_alert_times", JSONArray(previousAlerts.map { it.second }))
-            .put("active_alert_times", JSONArray(activeAlerts.map { it.second }))
-            .put("silenced_alert_times", JSONArray(silencedAlerts))
+            .put("active_alert_times", JSONArray(activeAlertTimes))
+            .put("planned_alert_times", JSONArray(activeAlertTimes))
+            .put("silenced_alert_times", JSONArray(removedAlertTimes))
+            .put("removed_alert_times", JSONArray(removedAlertTimes))
+            .put("delivery_status", "scheduled_in_calendar_db")
             .put("applied_scope", target.appliedScope)
     }
 
@@ -1921,14 +1962,18 @@ internal class PhoneCalendarTaskHandler(
         val updated = executeUpdate(input, target, authorizedWritable, beforeCommit, onCommitted)
         val activeAlerts = alertPairs(updated)
         val activeInstants = activeAlerts.mapTo(hashSetOf()) { it.first }
-        val silencedAlerts = previousAlerts.filter { it.first !in activeInstants }.map { it.second }
+        val activeAlertTimes = activeAlerts.map { it.second }
+        val removedAlertTimes = previousAlerts.filter { it.first !in activeInstants }.map { it.second }
         return JSONObject()
             .put("updated", true)
             .put("event", eventJson(updated))
             .put("previous_reminder_minutes", JSONArray(previousReminders))
             .put("previous_alert_times", JSONArray(previousAlerts.map { it.second }))
-            .put("active_alert_times", JSONArray(activeAlerts.map { it.second }))
-            .put("silenced_alert_times", JSONArray(silencedAlerts))
+            .put("active_alert_times", JSONArray(activeAlertTimes))
+            .put("planned_alert_times", JSONArray(activeAlertTimes))
+            .put("silenced_alert_times", JSONArray(removedAlertTimes))
+            .put("removed_alert_times", JSONArray(removedAlertTimes))
+            .put("delivery_status", "scheduled_in_calendar_db")
             .put("applied_scope", target.appliedScope)
     }
 
@@ -1995,7 +2040,10 @@ internal class PhoneCalendarTaskHandler(
             .put("calendar_id", existing.calendarId)
             .put("applied_scope", target.appliedScope)
             .put("active_alert_times", JSONArray())
+            .put("planned_alert_times", JSONArray())
             .put("silenced_alert_times", JSONArray(silencedAlerts))
+            .put("removed_alert_times", JSONArray(silencedAlerts))
+            .put("delivery_status", "removed_from_calendar_db")
     }
 
     private fun executeUpdate(
@@ -2688,16 +2736,22 @@ internal class PhoneCalendarTaskHandler(
         }
     }
 
-    private fun validateEnvelopeKeys(json: JSONObject) {
+    private fun validateEnvelopeKeys(
+        json: JSONObject,
+        validAction: String? = null,
+    ) {
         val keys = json.keys()
         while (keys.hasNext()) {
             val key = keys.next()
             if (key in LocalCalendarBridgeProtocol.FORBIDDEN_OWNERSHIP_KEYS) {
-                throw LocalCalendarTaskException(
-                    400,
-                    "invalid_request",
-                    "Ownership and routing fields are not accepted from arguments.",
-                )
+                val message =
+                    if (validAction != null) {
+                        val supported = LocalCalendarBridgeProtocol.ACTION_SUPPORTED_KEYS.getValue(validAction).joinToString(", ")
+                        "Unsupported parameter for action '$validAction'. Supported parameters: $supported."
+                    } else {
+                        "Ownership and routing fields are not accepted from arguments."
+                    }
+                throw LocalCalendarTaskException(400, "invalid_request", message)
             }
         }
     }
@@ -2711,7 +2765,12 @@ internal class PhoneCalendarTaskHandler(
         while (keys.hasNext()) {
             val key = keys.next()
             if (key !in allowed) {
-                throw LocalCalendarTaskException(400, "invalid_request", "Unsupported parameter for this action.")
+                val supported = LocalCalendarBridgeProtocol.ACTION_SUPPORTED_KEYS.getValue(action).joinToString(", ")
+                throw LocalCalendarTaskException(
+                    400,
+                    "invalid_request",
+                    "Unsupported parameter for action '$action'. Supported parameters: $supported.",
+                )
             }
         }
     }
@@ -2983,7 +3042,13 @@ internal class PhoneCalendarTaskHandler(
             event.location.orEmpty().contains(query, ignoreCase = true)
     }
 
-    private fun resolvedZone(rawTimezone: String): ZoneId = runCatching { ZoneId.of(rawTimezone.trim()) }.getOrDefault(ZoneOffset.UTC)
+    private fun resolvedZone(rawTimezone: String): ZoneId {
+        val trimmed = rawTimezone.trim()
+        if (trimmed.equals("Z", ignoreCase = true) || trimmed == "+00:00" || trimmed == "-00:00") {
+            return ZoneId.of("UTC")
+        }
+        return runCatching { ZoneId.of(trimmed) }.getOrDefault(ZoneId.of("UTC"))
+    }
 
     private fun normalizedReminders(minutes: List<Int>): List<Int> =
         minutes
@@ -3013,7 +3078,9 @@ internal class PhoneCalendarTaskHandler(
 
     private fun eventJson(event: MobileCalendarEventRecord): JSONObject {
         val zone = resolvedZone(event.timezone)
+        val normalizedTimezone = zone.toCalendarProviderTimezoneId()
         val recurring = !event.rrule.isNullOrBlank()
+        val plannedAlertTimes = alertPairs(event).map { it.second }
         return JSONObject()
             .put("id", event.id)
             .put("calendar_id", event.calendarId)
@@ -3021,10 +3088,11 @@ internal class PhoneCalendarTaskHandler(
             .put("start", LocalCalendarBridgeProtocol.ALERT_FORMATTER.format(event.start.atZone(zone)))
             .put("end", LocalCalendarBridgeProtocol.ALERT_FORMATTER.format(event.end.atZone(zone)))
             .put("all_day", event.allDay)
-            .put("timezone", event.timezone)
+            .put("timezone", normalizedTimezone)
             .put("recurring", recurring)
             .put("reminder_minutes", JSONArray(normalizedReminders(event.reminderMinutes)))
-            .put("alert_times", JSONArray(alertPairs(event).map { it.second }))
+            .put("alert_times", JSONArray(plannedAlertTimes))
+            .put("planned_alert_times", JSONArray(plannedAlertTimes))
             .put("availability", event.availability)
             .put("status", event.status)
             .put("reminder_owner", LocalCalendarBridgeProtocol.REMINDER_OWNER)
@@ -3043,7 +3111,7 @@ internal class PhoneCalendarTaskHandler(
             .put("title", event.title)
             .put("start", LocalCalendarBridgeProtocol.ALERT_FORMATTER.format(event.start.atZone(zone)))
             .put("end", LocalCalendarBridgeProtocol.ALERT_FORMATTER.format(event.end.atZone(zone)))
-            .put("timezone", event.timezone)
+            .put("timezone", zone.toCalendarProviderTimezoneId())
             .put("recurring", !event.rrule.isNullOrBlank())
             .put("reminder_minutes", JSONArray(normalizedReminders(event.reminderMinutes)))
     }

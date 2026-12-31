@@ -1688,5 +1688,184 @@ class LocalCalendarBridgeTest {
             }
         }
 
+    @Test
+    fun bridgeNormalizesZeroOffsetReportsPlannedAndRemovedSchedulesAndListsAllowedParamsWithoutEchoing() {
+        val backend = FakeCalendarBackend()
+        val store =
+            grantStoreWith(
+                ops = setOf(MobileOperationType.READ, MobileOperationType.CREATE, MobileOperationType.UPDATE, MobileOperationType.DELETE),
+                calendarIds = setOf("cal-1"),
+                localCalendarMutationsGranted = true,
+            )
+        val storage = InMemoryLocalCalendarReceiptStorage()
+        val handler =
+            PhoneCalendarTaskHandler(
+                backend = backend,
+                grantStore = store,
+                policyEngine = MobileGrantPolicyEngine(store),
+                ledger = DurableLocalCalendarIdempotencyLedger(storage),
+                wallClock = { nowMs },
+            )
+
+        // Zero offset -> "UTC" (never "Z"), non-integer offset -> "+05:30", explicit IANA -> "Asia/Kolkata".
+        val utcCreate =
+            handler.handle(
+                ownership(callId = "tz-utc", idempotencyKey = "idem-tz-utc"),
+                JSONObject()
+                    .put("action", "create")
+                    .put("calendar_id", "cal-1")
+                    .put("title", "学习")
+                    .put("start", "2027-01-01T14:30:00Z")
+                    .put("end", "2027-01-01T16:30:00Z")
+                    .put("reminder_minutes", JSONArray(listOf(15))),
+            )
+        assertEquals(200, utcCreate.status)
+        assertEquals("UTC", utcCreate.body.getJSONObject("event").getString("timezone"))
+        assertEquals(listOf("2027-01-01T14:15:00Z"), utcCreate.body.getJSONArray("planned_alert_times").toList())
+        assertEquals(listOf("2027-01-01T14:15:00Z"), utcCreate.body.getJSONArray("active_alert_times").toList())
+        assertEquals("scheduled_in_calendar_db", utcCreate.body.getString("delivery_status"))
+
+        // Post-restart durable idempotent replay preserves planned_alert_times & delivery_status identically.
+        val restartedHandler =
+            PhoneCalendarTaskHandler(
+                backend = backend,
+                grantStore = store,
+                policyEngine = MobileGrantPolicyEngine(store),
+                ledger = DurableLocalCalendarIdempotencyLedger(storage),
+                wallClock = { nowMs },
+            )
+        val utcReplay =
+            restartedHandler.handle(
+                ownership(callId = "tz-utc", idempotencyKey = "idem-tz-utc"),
+                JSONObject()
+                    .put("action", "create")
+                    .put("calendar_id", "cal-1")
+                    .put("title", "学习")
+                    .put("start", "2027-01-01T14:30:00Z")
+                    .put("end", "2027-01-01T16:30:00Z")
+                    .put("reminder_minutes", JSONArray(listOf(15))),
+            )
+        assertEquals(200, utcReplay.status)
+        assertTrue(utcReplay.body.getBoolean("replayed"))
+        assertEquals(listOf("2027-01-01T14:15:00Z"), utcReplay.body.getJSONArray("planned_alert_times").toList())
+        assertEquals("scheduled_in_calendar_db", utcReplay.body.getString("delivery_status"))
+
+        val eventId = utcCreate.body.getJSONObject("event").getString("id")
+        val listed =
+            handler.handle(
+                ownership(callId = "tz-list", idempotencyKey = "idem-tz-list"),
+                JSONObject()
+                    .put("action", "list")
+                    .put("start", "2027-01-01T00:00:00Z")
+                    .put("end", "2027-01-02T00:00:00Z"),
+            )
+        assertEquals(200, listed.status)
+        val listedEvent = listed.body.getJSONArray("events").getJSONObject(0)
+        assertEquals("UTC", listedEvent.getString("timezone"))
+        assertEquals(listOf("2027-01-01T14:15:00Z"), listedEvent.getJSONArray("planned_alert_times").toList())
+
+        val moved =
+            handler.handle(
+                ownership(callId = "tz-move", idempotencyKey = "idem-tz-move"),
+                JSONObject()
+                    .put("action", "reschedule")
+                    .put("event_id", eventId)
+                    .put("new_start", "2027-01-01T15:30:00Z"),
+            )
+        assertEquals(200, moved.status)
+        assertEquals(listOf("2027-01-01T14:15:00Z"), moved.body.getJSONArray("removed_alert_times").toList())
+        assertEquals(listOf("2027-01-01T14:15:00Z"), moved.body.getJSONArray("silenced_alert_times").toList())
+        assertEquals(listOf("2027-01-01T15:15:00Z"), moved.body.getJSONArray("planned_alert_times").toList())
+        assertEquals("scheduled_in_calendar_db", moved.body.getString("delivery_status"))
+
+        val updated =
+            handler.handle(
+                ownership(callId = "tz-upd", idempotencyKey = "idem-tz-upd"),
+                JSONObject()
+                    .put("action", "update")
+                    .put("event_id", eventId)
+                    .put("reminder_minutes", JSONArray(listOf(30))),
+            )
+        assertEquals(200, updated.status)
+        assertEquals(listOf("2027-01-01T15:15:00Z"), updated.body.getJSONArray("removed_alert_times").toList())
+        assertEquals(listOf("2027-01-01T15:15:00Z"), updated.body.getJSONArray("silenced_alert_times").toList())
+        assertEquals(listOf("2027-01-01T15:00:00Z"), updated.body.getJSONArray("planned_alert_times").toList())
+        assertEquals("scheduled_in_calendar_db", updated.body.getString("delivery_status"))
+
+        val deleted =
+            handler.handle(
+                ownership(callId = "tz-del", idempotencyKey = "idem-tz-del"),
+                JSONObject().put("action", "delete").put("event_id", eventId),
+            )
+        assertEquals(200, deleted.status)
+        assertEquals(emptyList<String>(), deleted.body.getJSONArray("planned_alert_times").toList())
+        assertEquals(listOf("2027-01-01T15:00:00Z"), deleted.body.getJSONArray("removed_alert_times").toList())
+        assertEquals("removed_from_calendar_db", deleted.body.getString("delivery_status"))
+        val deletedReplay =
+            restartedHandler.handle(
+                ownership(callId = "tz-del", idempotencyKey = "idem-tz-del"),
+                JSONObject().put("action", "delete").put("event_id", eventId),
+            )
+        assertEquals(200, deletedReplay.status)
+        assertTrue(deletedReplay.body.getBoolean("replayed"))
+        assertEquals(listOf("2027-01-01T15:00:00Z"), deletedReplay.body.getJSONArray("removed_alert_times").toList())
+        assertEquals("removed_from_calendar_db", deletedReplay.body.getString("delivery_status"))
+
+        val offsetCreate =
+            handler.handle(
+                ownership(callId = "tz-off", idempotencyKey = "idem-tz-off"),
+                JSONObject()
+                    .put("action", "create")
+                    .put("calendar_id", "cal-1")
+                    .put("title", "Half-hour offset")
+                    .put("start", "2027-01-02T10:00:00+05:30")
+                    .put("end", "2027-01-02T11:00:00+05:30"),
+            )
+        assertEquals(200, offsetCreate.status)
+        assertEquals("+05:30", offsetCreate.body.getJSONObject("event").getString("timezone"))
+
+        val namedCreate =
+            handler.handle(
+                ownership(callId = "tz-iana", idempotencyKey = "idem-tz-iana"),
+                JSONObject()
+                    .put("action", "create")
+                    .put("calendar_id", "cal-1")
+                    .put("title", "Named zone")
+                    .put("start", "2027-01-02T10:00:00+05:30")
+                    .put("end", "2027-01-02T11:00:00+05:30")
+                    .put("timezone", "Asia/Kolkata"),
+            )
+        assertEquals(200, namedCreate.status)
+        assertEquals("Asia/Kolkata", namedCreate.body.getJSONObject("event").getString("timezone"))
+
+        // Unsupported parameter lists allowed keys for that action and never echoes unknown keys or values.
+        val secretKey = "private_param_999"
+        val secretVal = "secret_value_abc"
+        for ((action, badReq) in listOf(
+            "find" to JSONObject().put("action", "find").put("window_start", "2027-01-01T00:00:00Z").put(secretKey, secretVal),
+            "list" to JSONObject().put("action", "list").put("window_end", "2027-01-02T00:00:00Z").put(secretKey, secretVal),
+            "list_calendars" to JSONObject().put("action", "list_calendars").put("bot_profile", "spoofed"),
+        )) {
+            val badRes =
+                handler.handle(
+                    ownership(callId = "bad-$action", idempotencyKey = "idem-bad-$action"),
+                    badReq,
+                )
+            assertEquals(400, badRes.status)
+            assertEquals("invalid_request", badRes.body.getString("code"))
+            val errMsg = badRes.body.getString("error")
+            assertTrue(errMsg.contains("action '$action'"))
+            if (action in listOf("list", "find")) {
+                assertTrue(errMsg.contains("start"))
+                assertTrue(errMsg.contains("end"))
+                assertFalse(errMsg.contains("window_start"))
+                assertFalse(errMsg.contains("window_end"))
+            }
+            assertFalse(errMsg.contains(secretKey))
+            assertFalse(errMsg.contains(secretVal))
+            assertFalse(errMsg.contains("spoofed"))
+        }
+    }
+
     private fun JSONArray.toList(): List<String> = List(length()) { getString(it) }
 }

@@ -75,30 +75,41 @@ _INTERNAL_RESPONSE_KEYS = frozenset((
     "replayed",
 ))
 
-_ACTION_ALLOWED_KEYS = {
-    "list_calendars": frozenset(("action",)),
-    "list": frozenset(("action", "start", "end", "calendar_ids", "query", "limit")),
-    "find": frozenset(("action", "query", "start", "end", "calendar_ids", "limit")),
-    "create": frozenset((
+_ACTION_SUPPORTED_PARAMS: dict[str, tuple[str, ...]] = {
+    "list_calendars": ("action",),
+    "list": ("action", "start", "end", "calendar_ids", "query", "limit"),
+    "find": ("action", "query", "start", "end", "calendar_ids", "limit"),
+    "create": (
         "action", "title", "start", "end", "calendar_id", "timezone", "all_day",
         "notes", "location", "rrule", "reminder_minutes",
-    )),
-    "reschedule": frozenset((
+    ),
+    "reschedule": (
         "action", "event_id", "query", "window_start", "window_end", "calendar_ids",
         "new_start", "new_end", "timezone", "reminder_minutes", "recurrence_scope",
-        "instance_start",
-    )),
-    "update": frozenset((
+    ),
+    "update": (
         "action", "event_id", "query", "window_start", "window_end", "calendar_ids",
         "title", "start", "end", "calendar_id", "timezone", "all_day",
         "notes", "clear_notes", "location", "clear_location", "rrule", "clear_rrule",
-        "reminder_minutes", "recurrence_scope", "instance_start",
-    )),
-    "delete": frozenset((
+        "reminder_minutes", "recurrence_scope",
+    ),
+    "delete": (
         "action", "event_id", "query", "window_start", "window_end", "calendar_ids",
-        "recurrence_scope", "instance_start",
-    )),
+        "recurrence_scope",
+    ),
 }
+
+# Keep internal "instance_start" accepted here solely so _validate_recurrence_scope returns
+# unsupported_recurrence_scope rather than a generic parameter mismatch.
+_ACTION_ALLOWED_KEYS = {
+    action: frozenset(params) | (frozenset(("instance_start",)) if action in ("reschedule", "update", "delete") else frozenset())
+    for action, params in _ACTION_SUPPORTED_PARAMS.items()
+}
+
+_ACTION_PARAMS_SUMMARY = "; ".join(
+    f"{action}: {', '.join(params)}"
+    for action, params in _ACTION_SUPPORTED_PARAMS.items()
+)
 
 _MUTABLE_UPDATE_FIELDS = frozenset((
     "title", "start", "end", "calendar_id", "timezone", "all_day",
@@ -143,7 +154,10 @@ SCHEMA = {
     "name": "phone_calendar",
     "description": (
         "Manages events and reminders in the Android system Calendar. "
-        "Actions: list_calendars, list, find, create, reschedule, update, delete. "
+        f"Supported parameters by action — {_ACTION_PARAMS_SUMMARY}. "
+        "Query range for list and find uses start and end (also event bounds for create and update). "
+        "window_start and window_end apply only to locating an existing target event in reschedule, "
+        "update, or delete (not used by list or find). "
         "Timestamps (start, end, new_start, new_end, window_start, window_end) "
         "require ISO-8601 date-time strings with explicit timezone offsets (Z or +/-HH:MM). "
         "reminder_minutes is a list of integer offsets (0..40320) before event start; omitting it "
@@ -152,9 +166,14 @@ SCHEMA = {
         "is currently supported; single-occurrence (this_only) and following edits are unsupported "
         "and rejected. "
         "Results contain reminder_owner (system_calendar) and action fields such as calendars, "
-        "events, event, deleted, silent, previous_start, previous_end, previous_reminder_minutes, "
-        "previous_alert_times, active_alert_times, silenced_alert_times, applied_scope, "
-        "candidates, outcome_unknown, error, and code. "
+        "events, event (status may be \"unspecified\" when unset in the calendar provider), deleted, "
+        "silent (legacy calendar-database deletion flag), previous_start, previous_end, "
+        "previous_reminder_minutes, previous_alert_times, planned_alert_times, removed_alert_times, "
+        "delivery_status (\"scheduled_in_calendar_db\" or \"removed_from_calendar_db\"), "
+        "compatibility aliases active_alert_times and silenced_alert_times, applied_scope, "
+        "candidates, outcome_unknown, error, and code. planned_alert_times and removed_alert_times "
+        "report scheduled reminder times added or removed in the calendar database; they do not "
+        "confirm that OS alarms were silenced or that notifications were delivered. "
         "Access depends on active Android calendar permissions and scoped authorization."
     ),
     "parameters": {
@@ -174,15 +193,30 @@ SCHEMA = {
             },
             "title": {"type": "string", "description": "Event title (1..1000 chars)."},
             "query": {"type": "string", "description": "Text match query for list, find, or target lookup."},
-            "start": {"type": "string", "description": "ISO-8601 start date-time with timezone offset."},
-            "end": {"type": "string", "description": "ISO-8601 end date-time with timezone offset."},
+            "start": {
+                "type": "string",
+                "description": (
+                    "ISO-8601 start date-time with timezone offset "
+                    "(query range start for list/find; event start for create/update)."
+                ),
+            },
+            "end": {
+                "type": "string",
+                "description": "ISO-8601 end date-time with timezone offset (query range end for list/find; event end for create/update).",
+            },
             "new_start": {"type": "string", "description": "ISO-8601 new start date-time with timezone offset."},
             "new_end": {
                 "type": "string",
                 "description": "Optional ISO-8601 new end date-time with timezone offset. Omit to preserve duration.",
             },
-            "window_start": {"type": "string", "description": "Optional lookup window start with timezone offset."},
-            "window_end": {"type": "string", "description": "Optional lookup window end with timezone offset."},
+            "window_start": {
+                "type": "string",
+                "description": "Optional target-lookup window start with timezone offset for reschedule/update/delete only.",
+            },
+            "window_end": {
+                "type": "string",
+                "description": "Optional target-lookup window end with timezone offset for reschedule/update/delete only.",
+            },
             "timezone": {"type": "string", "description": "IANA timezone ID (required when rrule is provided)."},
             "all_day": {"type": "boolean"},
             "notes": {"type": "string", "description": "Event notes (max 4000 chars)."},
@@ -433,16 +467,20 @@ def prepare_request(args) -> dict:
     """Validate model arguments strictly and exclude all ownership/routing fields."""
     if not isinstance(args, dict):
         raise CalendarRequestError("invalid_request", "Arguments must be an object.")
-    spoofed = [k for k in args if k in _FORBIDDEN_OWNERSHIP_KEYS]
-    if spoofed:
-        raise CalendarRequestError("invalid_request", "Unsupported parameter for this action.")
     action = args.get("action")
+    spoofed = [k for k in args if k in _FORBIDDEN_OWNERSHIP_KEYS]
     if not isinstance(action, str) or action not in ACTIONS:
+        if spoofed:
+            raise CalendarRequestError("invalid_request", "Unsupported parameter for this action.")
         raise CalendarRequestError("invalid_request", "Unsupported calendar action.")
     allowed = _ACTION_ALLOWED_KEYS[action]
     unknown = [k for k in args if k not in allowed]
-    if unknown:
-        raise CalendarRequestError("invalid_request", "Unsupported parameter for this action.")
+    if spoofed or unknown:
+        supported = ", ".join(_ACTION_SUPPORTED_PARAMS[action])
+        raise CalendarRequestError(
+            "invalid_request",
+            f"Unsupported parameter for action '{action}'. Supported parameters: {supported}.",
+        )
 
     payload = {"action": action}
     if action == "list_calendars":

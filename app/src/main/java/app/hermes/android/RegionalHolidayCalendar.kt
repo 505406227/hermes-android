@@ -99,6 +99,11 @@ internal interface RegionalHolidayCalendar {
         region: String,
     ): Boolean = false
 
+    fun hasVerifiedBuiltinCoverage(
+        year: Int,
+        region: String,
+    ): Boolean = false
+
     fun isWorkingDay(
         date: LocalDate,
         region: String,
@@ -389,6 +394,16 @@ internal class DefaultRegionalHolidayCalendar(
         region: String,
     ): Boolean = evaluateDay(date, region).isMakeupWorkday
 
+    override fun hasVerifiedBuiltinCoverage(
+        year: Int,
+        region: String,
+    ): Boolean =
+        when (normalizeHolidayRegion(region)) {
+            "CN", "SG" -> year in 2025..2027
+            "US", "JP", "UK", "DE" -> year in 2021..2099
+            else -> false
+        }
+
     override fun evaluateDay(
         date: LocalDate,
         region: String,
@@ -514,16 +529,7 @@ internal class DefaultRegionalHolidayCalendar(
             else -> null
         }
 
-    private fun cnStatutoryHoliday(date: LocalDate): String? {
-        CN_STATUTORY_HOLIDAYS_2025_2027[date]?.let { return it }
-        if (date.year in 2025..2027) return null
-        return when {
-            date.month == Month.JANUARY && date.dayOfMonth == 1 -> "元旦"
-            date.month == Month.MAY && date.dayOfMonth in 1..5 -> "劳动节"
-            date.month == Month.OCTOBER && date.dayOfMonth in 1..7 -> "国庆节"
-            else -> null
-        }
-    }
+    private fun cnStatutoryHoliday(date: LocalDate): String? = CN_STATUTORY_HOLIDAYS_2025_2027[date]
 
     private fun usFederalHolidayWithObserved(date: LocalDate): String? {
         val year = date.year
@@ -729,13 +735,14 @@ internal class DefaultRegionalHolidayCalendar(
                 (25..27).forEach { put(LocalDate.of(2026, 9, it), "中秋节") }
                 (1..7).forEach { put(LocalDate.of(2026, 10, it), "国庆节") }
 
-                // 2027 statutory schedule
+                // 2027 official State Council schedule (国办发明电〔2026〕10号):
+                // https://www.forestry.gov.cn/lyj/1/szxx/20261105/695102.html
                 (1..3).forEach { put(LocalDate.of(2027, 1, it), "元旦") }
-                (5..12).forEach { put(LocalDate.of(2027, 2, it), "春节") }
+                (5..13).forEach { put(LocalDate.of(2027, 2, it), "春节") }
                 (3..5).forEach { put(LocalDate.of(2027, 4, it), "清明节") }
                 (1..5).forEach { put(LocalDate.of(2027, 5, it), "劳动节") }
-                (9..11).forEach { put(LocalDate.of(2027, 6, it), "端午节") }
-                (15..17).forEach { put(LocalDate.of(2027, 9, it), "中秋节") }
+                put(LocalDate.of(2027, 6, 9), "端午节")
+                put(LocalDate.of(2027, 9, 15), "中秋节")
                 (1..7).forEach { put(LocalDate.of(2027, 10, it), "国庆节") }
             }
 
@@ -754,9 +761,9 @@ internal class DefaultRegionalHolidayCalendar(
                 LocalDate.of(2026, 5, 9) to "劳动节调休补班",
                 LocalDate.of(2026, 9, 20) to "国庆节调休补班",
                 LocalDate.of(2026, 10, 10) to "国庆节调休补班",
-                // 2027 adjusted workdays (调休补班)
+                // 2027 adjusted workdays (国办发明电〔2026〕10号)
+                LocalDate.of(2027, 1, 31) to "春节调休补班",
                 LocalDate.of(2027, 2, 14) to "春节调休补班",
-                LocalDate.of(2027, 4, 25) to "劳动节调休补班",
                 LocalDate.of(2027, 5, 8) to "劳动节调休补班",
                 LocalDate.of(2027, 9, 26) to "国庆节调休补班",
                 LocalDate.of(2027, 10, 9) to "国庆节调休补班",
@@ -778,13 +785,14 @@ internal class DefaultRegionalHolidayCalendar(
                 LocalDate.of(2026, 5, 31) to "Vesak Day",
                 LocalDate.of(2026, 5, 27) to "Hari Raya Haji",
                 LocalDate.of(2026, 11, 8) to "Deepavali",
-                // 2027
+                // 2027 (MOM press release):
+                // https://www.mom.gov.sg/newsroom/press-releases/2026/0618-public-holidays-for-2027
                 LocalDate.of(2027, 2, 6) to "Chinese New Year",
                 LocalDate.of(2027, 2, 7) to "Chinese New Year",
                 LocalDate.of(2027, 3, 10) to "Hari Raya Puasa",
                 LocalDate.of(2027, 5, 20) to "Vesak Day",
                 LocalDate.of(2027, 5, 17) to "Hari Raya Haji",
-                LocalDate.of(2027, 10, 29) to "Deepavali",
+                LocalDate.of(2027, 10, 28) to "Deepavali",
             )
     }
 }

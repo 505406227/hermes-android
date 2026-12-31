@@ -259,4 +259,4 @@ internal fun requestCalendarEditor(
     }
 }
 
-private fun ZoneId.calendarZoneName(): String = if (id == "Z") "UTC" else id
+private fun ZoneId.calendarZoneName(): String = toCalendarProviderTimezoneId()

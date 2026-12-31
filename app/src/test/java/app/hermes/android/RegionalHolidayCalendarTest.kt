@@ -330,4 +330,74 @@ class RegionalHolidayCalendarTest {
             executor.nextOccurrenceDate(noWeekdaysWeekly, LocalDate.of(2026, 5, 6)),
         )
     }
+
+    @Test
+    fun official2027ChinaAndSingaporeSchedulesSkipLogicOverridesAndCoverageWork() {
+        // China Mainland 2027 (国办发明电〔2026〕10号): all 8 corrected dates.
+        assertTrue(calendar.isHoliday(LocalDate.of(2027, 2, 13), "CN"))
+        assertEquals("春节", calendar.holidayName(LocalDate.of(2027, 2, 13), "CN"))
+
+        val jan31 = calendar.evaluateDay(LocalDate.of(2027, 1, 31), "CN")
+        assertTrue(jan31.isMakeupWorkday)
+        assertTrue(jan31.isWorkingDay)
+        assertFalse(jan31.isHoliday)
+
+        val apr25 = calendar.evaluateDay(LocalDate.of(2027, 4, 25), "CN")
+        assertFalse(apr25.isMakeupWorkday)
+        assertEquals(RegionalDayKind.WEEKEND, apr25.kind)
+        assertFalse(apr25.isWorkingDay)
+
+        assertTrue(calendar.isHoliday(LocalDate.of(2027, 6, 9), "CN"))
+        assertEquals(RegionalDayKind.REGULAR_WEEKDAY, calendar.evaluateDay(LocalDate.of(2027, 6, 10), "CN").kind)
+        assertEquals(RegionalDayKind.REGULAR_WEEKDAY, calendar.evaluateDay(LocalDate.of(2027, 6, 11), "CN").kind)
+
+        assertTrue(calendar.isHoliday(LocalDate.of(2027, 9, 15), "CN"))
+        assertEquals(RegionalDayKind.REGULAR_WEEKDAY, calendar.evaluateDay(LocalDate.of(2027, 9, 16), "CN").kind)
+        assertEquals(RegionalDayKind.REGULAR_WEEKDAY, calendar.evaluateDay(LocalDate.of(2027, 9, 17), "CN").kind)
+
+        // Singapore 2027 (MOM): Deepavali is 2027-10-28, NOT 2027-10-29.
+        assertEquals("Deepavali", calendar.holidayName(LocalDate.of(2027, 10, 28), "SG"))
+        assertNull(calendar.holidayName(LocalDate.of(2027, 10, 29), "SG"))
+        assertEquals(RegionalDayKind.REGULAR_WEEKDAY, calendar.evaluateDay(LocalDate.of(2027, 10, 29), "SG").kind)
+
+        // CN Thursday skipHolidays: after 2027-06-03 MUST be 2027-06-10 (must NOT skip an extra week!).
+        val shanghai = ZoneId.of("Asia/Shanghai")
+        val executor = MobileRemindersExecutor(InMemoryMobileRemindersStore(), holidayCalendar = calendar)
+        val weeklyThu =
+            ReminderRecurrence(
+                frequency = ReminderRecurrenceFrequency.WEEKLY,
+                interval = 1,
+                weekdays = setOf(DayOfWeek.THURSDAY),
+                skipHolidays = true,
+                holidayRegion = "CN",
+            )
+        assertEquals(LocalDate.of(2027, 6, 10), executor.nextOccurrenceDate(weeklyThu, LocalDate.of(2027, 6, 3)))
+        val nextAlarm =
+            nextWeeklyAlarmInstant(
+                time = "09:00",
+                weekdays = setOf("thursday"),
+                after = Instant.parse("2027-06-03T01:05:00Z"),
+                zone = shanghai,
+                skipHolidays = true,
+                holidayRegion = "CN",
+                holidayCalendar = calendar,
+            )
+        assertEquals(LocalDate.of(2027, 6, 10), nextAlarm.instant.atZone(shanghai).toLocalDate())
+
+        // User overrides keep highest priority over corrected 2027 built-in data.
+        val overridden =
+            calendar
+                .withOverride("CN", HolidayDateOverride(LocalDate.of(2027, 2, 13), HolidayOverrideKind.WORKING_DAY, "值班"))
+                .withOverride("CN", HolidayDateOverride(LocalDate.of(2027, 6, 10), HolidayOverrideKind.HOLIDAY, "公司休息"))
+        assertTrue(overridden.isWorkingDay(LocalDate.of(2027, 2, 13), "CN"))
+        assertTrue(overridden.isHoliday(LocalDate.of(2027, 6, 10), "CN"))
+
+        // Unverified future years/regions never claim verified coverage or fabricate CN multi-day holidays.
+        assertTrue(calendar.hasVerifiedBuiltinCoverage(2027, "CN"))
+        assertTrue(calendar.hasVerifiedBuiltinCoverage(2027, "SG"))
+        assertFalse(calendar.hasVerifiedBuiltinCoverage(2028, "CN"))
+        assertFalse(calendar.hasVerifiedBuiltinCoverage(2028, "SG"))
+        assertFalse(calendar.hasVerifiedBuiltinCoverage(2027, "ZZ"))
+        assertNull(calendar.holidayName(LocalDate.of(2028, 10, 1), "CN"))
+    }
 }

@@ -90,7 +90,7 @@ private fun Context.addMobileEvent(
             event.notes?.let { put(Events.DESCRIPTION, it) }
             put(Events.DTSTART, event.start.toEpochMilli())
             put(Events.DTEND, event.end.toEpochMilli())
-            put(Events.EVENT_TIMEZONE, zone.id)
+            put(Events.EVENT_TIMEZONE, zone.toCalendarProviderTimezoneId())
         }
     verify()
     val uri = checkNotNull(contentResolver.insert(Events.CONTENT_URI, values))

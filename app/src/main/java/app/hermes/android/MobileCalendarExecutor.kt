@@ -399,12 +399,35 @@ internal sealed interface CalendarBatchOperation {
     ) : CalendarBatchOperation
 }
 
+internal fun ZoneId.toCalendarProviderTimezoneId(): String {
+    val trimmed = id.trim()
+    return when {
+        this == ZoneOffset.UTC ||
+            trimmed.equals("Z", ignoreCase = true) ||
+            trimmed == "+00:00" ||
+            trimmed == "-00:00" -> "UTC"
+        else -> trimmed
+    }
+}
+
+internal fun mapCalendarEventStatus(rawStatus: Int?): String =
+    when (rawStatus) {
+        null -> "unspecified"
+        Events.STATUS_TENTATIVE -> "tentative"
+        Events.STATUS_CONFIRMED -> "confirmed"
+        Events.STATUS_CANCELED -> "canceled"
+        else -> "unspecified"
+    }
+
 internal fun resolveCalendarEventZone(
     rawTimezone: String?,
     fallbackZone: ZoneId,
 ): ZoneId {
     val trimmed = rawTimezone?.trim().orEmpty()
     if (trimmed.isEmpty()) return fallbackZone
+    if (trimmed.equals("Z", ignoreCase = true) || trimmed == "+00:00" || trimmed == "-00:00") {
+        return ZoneId.of("UTC")
+    }
     return runCatching { ZoneId.of(trimmed) }.getOrElse { fallbackZone }
 }
 
@@ -468,7 +491,7 @@ internal fun buildCalendarCreateOperations(
             dtStartMs = dtStartMs,
             dtEndMs = if (hasRrule) null else dtEndMs,
             allDay = input.allDay,
-            eventTimezone = if (input.allDay) "UTC" else input.timezone.id,
+            eventTimezone = if (input.allDay) "UTC" else input.timezone.toCalendarProviderTimezoneId(),
             rrule = input.rrule?.takeIf { it.isNotEmpty() },
             duration = if (hasRrule) formatCalendarProviderDuration(dtStartMs, dtEndMs, input.allDay) else null,
         )
@@ -559,7 +582,7 @@ internal fun buildCalendarUpdateOperations(
             allDay = if (input.allDay != null) nextAllDay else null,
             eventTimezone =
                 if (input.allDay != null || input.timezone != null) {
-                    if (nextAllDay) "UTC" else nextZone.id
+                    if (nextAllDay) "UTC" else nextZone.toCalendarProviderTimezoneId()
                 } else {
                     null
                 },
@@ -1351,7 +1374,7 @@ internal class AndroidCalendarProviderBackend(
             ).use { cursor ->
                 buildList {
                     while (cursor.moveToNext()) {
-                        if (cursor.getInt(11) == Events.STATUS_CANCELED ||
+                        if ((!cursor.isNull(11) && cursor.getInt(11) == Events.STATUS_CANCELED) ||
                             cursor.getInt(12) == Attendees.ATTENDEE_STATUS_DECLINED
                         ) {
                             continue
@@ -1377,7 +1400,7 @@ internal class AndroidCalendarProviderBackend(
                                 rrule = cursor.getString(9)?.takeIf { it.isNotEmpty() },
                                 reminderMinutes = normalizeAlertReminderMinutes(rawReminders),
                                 availability = mapAvailability(cursor.getInt(10)),
-                                status = mapStatus(cursor.getInt(11)),
+                                status = mapCalendarEventStatus(if (cursor.isNull(11)) null else cursor.getInt(11)),
                                 rawAlertReminderMinutes = rawReminders,
                             ),
                         )
@@ -1436,7 +1459,7 @@ internal class AndroidCalendarProviderBackend(
                     rrule = cursor.getString(9)?.takeIf { it.isNotEmpty() },
                     reminderMinutes = normalizeAlertReminderMinutes(rawReminders),
                     availability = mapAvailability(cursor.getInt(10)),
-                    status = mapStatus(cursor.getInt(11)),
+                    status = mapCalendarEventStatus(if (cursor.isNull(11)) null else cursor.getInt(11)),
                     rawAlertReminderMinutes = rawReminders,
                 )
             }
@@ -1661,12 +1684,5 @@ internal class AndroidCalendarProviderBackend(
             Events.AVAILABILITY_FREE -> "free"
             Events.AVAILABILITY_TENTATIVE -> "tentative"
             else -> "busy"
-        }
-
-    private fun mapStatus(value: Int): String =
-        when (value) {
-            Events.STATUS_TENTATIVE -> "tentative"
-            Events.STATUS_CANCELED -> "canceled"
-            else -> "confirmed"
         }
 }
