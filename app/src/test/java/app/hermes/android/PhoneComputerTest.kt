@@ -4020,4 +4020,82 @@ class PhoneComputerTest {
             assertTrue(timedOutPayload.getString("message").contains("timeout"))
             assertTrue(takenOverPayload.getString("message").contains("another window"))
         }
+
+    @Test
+    fun parsePhoneComputerExecutionSeparatesInvalidArgsAndUnsupportedActionsFromDenied() {
+        var performCalls = 0
+        val perform: suspend (PhoneComputerCall) -> JSONObject = {
+            performCalls++
+            JSONObject().put("ok", true)
+        }
+        for (bad in listOf(
+            """{"action":"scroll","direction":"up","amount":15}""" to "scroll amount",
+            """{"action":"scroll","direction":"up","amount":0}""" to "scroll amount",
+            """{"action":"scroll","direction":"diag","amount":2}""" to "scroll direction",
+            """{"action":"wait","seconds":99}""" to "wait seconds",
+            """{"action":"resume"}""" to "Unsupported computer_use action on this phone: resume.",
+            """{"action":"program"}""" to "Unsupported computer_use action on this phone: program.",
+            """{"action":"host_call"}""" to "Unsupported computer_use action on this phone: host_call.",
+            """{"action":"run_steps","steps":[{"action":"click","element":1},{"action":"scroll","direction":"up","amount":15}]}""" to
+                "Step 1: Invalid scroll amount",
+            """{"action":"run_steps","steps":[{"action":"resume"}]}""" to "Step 0: Unsupported computer_use action on this phone: resume.",
+            """{"action":"run_steps","capture_after":true,"steps":[{"action":"wait","seconds":0.5}]}""" to "non-wait step",
+            """{"action":"run_steps","extra_secret_key":1,"steps":[{"action":"wait","seconds":0.5}]}""" to "Invalid run_steps argument.",
+        )) {
+            val res = parsePhoneComputerExecution(bad.first, { true }, perform) as PhoneComputerParseResult.Rejected
+            assertEquals(PHONE_OUTCOME_INVALID_CODE, res.code)
+            assertTrue("Expected '${bad.second}' in '${res.reason}'", res.reason.contains(bad.second))
+            assertFalse("Must not echo untrusted key", res.reason.contains("extra_secret_key"))
+        }
+        assertEquals(0, performCalls)
+
+        // Malformed, empty, missing-action, and unknown top-level actions stay not_allowed.
+        for (deniedDetail in listOf("", "not json", "{}", """{"action":"terminal"}""")) {
+            val res = parsePhoneComputerExecution(deniedDetail, { true }, perform) as PhoneComputerParseResult.Rejected
+            assertEquals(PHONE_OUTCOME_EXPLICIT_DENIED_CODE, res.code)
+            assertEquals(PHONE_OUTCOME_EXPLICIT_DENIED_REASON, res.reason)
+        }
+
+        // Auth check ALWAYS runs first: revoked, unregistered, or replaced instance returns not_allowed even for invalid args or resume.
+        val grants = PhoneProfileGrants()
+        grants.retain(listOf("iris"))
+        val access = grants.capture("iris")
+        val scope = PhoneCallScope("s", "e", NativeAdmission("r", 1))
+        val issuer = PhoneComputerAccess("acct", "iris", "dev", access) { _, _, _, _ -> JSONObject().put("ok", true) }
+        val other = PhoneComputerAccess("acct", "iris", "dev", access) { _, _, _, _ -> JSONObject().put("ok", true) }
+        val unreg =
+            issuer.executionResult(scope, """{"action":"scroll","direction":"up","amount":15}""", { true })
+                as PhoneComputerParseResult.Rejected
+        assertEquals(PHONE_OUTCOME_EXPLICIT_DENIED_CODE, unreg.code)
+        assertEquals(PHONE_OUTCOME_EXPLICIT_DENIED_REASON, unreg.reason)
+
+        issuer.register()
+        try {
+            val authedInvalid =
+                issuer.executionResult(scope, """{"action":"scroll","direction":"up","amount":15}""", { true })
+                    as PhoneComputerParseResult.Rejected
+            assertEquals(PHONE_OUTCOME_INVALID_CODE, authedInvalid.code)
+
+            val replaced =
+                other.executionResult(scope, """{"action":"scroll","direction":"up","amount":15}""", { true })
+                    as PhoneComputerParseResult.Rejected
+            assertEquals(PHONE_OUTCOME_EXPLICIT_DENIED_CODE, replaced.code)
+            assertEquals(PHONE_OUTCOME_EXPLICIT_DENIED_REASON, replaced.reason)
+
+            grants.reset()
+            val revokedInvalid =
+                issuer.executionResult(scope, """{"action":"scroll","direction":"up","amount":15}""", { true })
+                    as PhoneComputerParseResult.Rejected
+            assertEquals(PHONE_OUTCOME_EXPLICIT_DENIED_CODE, revokedInvalid.code)
+            assertEquals(PHONE_OUTCOME_EXPLICIT_DENIED_REASON, revokedInvalid.reason)
+            val revokedResume =
+                issuer.executionResult(scope, """{"action":"resume"}""", { true })
+                    as PhoneComputerParseResult.Rejected
+            assertEquals(PHONE_OUTCOME_EXPLICIT_DENIED_CODE, revokedResume.code)
+            assertEquals(PHONE_OUTCOME_EXPLICIT_DENIED_REASON, revokedResume.reason)
+        } finally {
+            issuer.close()
+        }
+        assertEquals(0, performCalls)
+    }
 }

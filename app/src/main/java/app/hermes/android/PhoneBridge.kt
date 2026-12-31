@@ -541,7 +541,7 @@ internal class PhoneEndpoint(
                     }
                 }
             },
-            computer = access.computer?.let { c -> { scope, detail, valid -> c.execution(scope, detail, valid, bridgeId) } },
+            computer = access.computer?.let { c -> { scope, detail, valid -> c.executionResult(scope, detail, valid, bridgeId) } },
             onComputerTurnEnded = access.computer?.let { it::notifyTurnEnded },
             bridgeId = bridgeId,
             onPhone = { scope, call, name ->
@@ -740,7 +740,7 @@ internal class PhoneBridge(
     private val clock: () -> Long,
     private val create: (PhoneFileRequest, Long, () -> Boolean) -> PhoneExecution,
     private val send: (JSONObject) -> Unit,
-    private val computer: ((PhoneCallScope, String, () -> Boolean) -> PhoneExecution?)? = null,
+    private val computer: ((PhoneCallScope, String, () -> Boolean) -> PhoneComputerParseResult)? = null,
     private val replyLock: Any = Any(),
     dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val authorizeLease: (suspend (PhoneCallScope, String, PhoneFileRequest, Long, () -> Unit) -> PhoneFileExecutionLease?)? = null,
@@ -1323,7 +1323,17 @@ internal class PhoneBridge(
             )
         if (tool == "computer_use") {
             if (callId.isBlank()) return invalid
-            grant.execution = computer?.invoke(owner, detail, grant::valid) ?: return denied
+            val parsed = computer?.invoke(owner, detail, grant::valid) ?: return denied
+            when (parsed) {
+                is PhoneComputerParseResult.Ready -> grant.execution = parsed.execution
+                is PhoneComputerParseResult.Rejected -> {
+                    if (parsed.code == PHONE_OUTCOME_INVALID_CODE) {
+                        if (!live(ticket)) throw SecurityException()
+                        throw PhoneBridgeOutcomeException(parsed.code, parsed.reason)
+                    }
+                    return authorizeDenied(parsed.code, parsed.reason)
+                }
+            }
         } else {
             val request = PhoneFileRequest.parse(tool, summary, detail, canWrite) ?: return denied
             if (authorizeLease != null) {

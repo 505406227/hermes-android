@@ -63,7 +63,7 @@ class PhoneComputerDeadlineTest {
                 onPhone = { _, _, _ -> { _ -> } },
                 clock = { parent.testScheduler.currentTime + offsetMs },
                 send = { check(replies.put(it.getString("id"), it) == null) },
-                computer = { owner, detail, valid -> access.execution(owner, detail, valid) },
+                computer = { owner, detail, valid -> access.executionResult(owner, detail, valid) },
                 dispatcher = dispatcher,
             )
 

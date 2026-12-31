@@ -106,14 +106,23 @@ internal class PhoneComputerAccess(
         detail: String,
         valid: () -> Boolean,
         bridgeId: Long = 0L,
-    ): PhoneExecution? {
-        if (current !== this || !access.current) return null
+    ): PhoneExecution? = (executionResult(scope, detail, valid, bridgeId) as? PhoneComputerParseResult.Ready)?.execution
+
+    fun executionResult(
+        scope: PhoneCallScope,
+        detail: String,
+        valid: () -> Boolean,
+        bridgeId: Long = 0L,
+    ): PhoneComputerParseResult {
+        if (current !== this || !access.current) {
+            return PhoneComputerParseResult.Rejected(PHONE_OUTCOME_EXPLICIT_DENIED_CODE, PHONE_OUTCOME_EXPLICIT_DENIED_REASON)
+        }
 
         val period = batchPeriod
         var accepted = 0
 
         fun live() = current === this && access.current && valid()
-        return phoneComputerExecution(detail, ::live) { call ->
+        return parsePhoneComputerExecution(detail, ::live) { call ->
             try {
                 withPhone(period.takeIf { call.inBatch }) {
                     val handling = currentCoroutineContext().job

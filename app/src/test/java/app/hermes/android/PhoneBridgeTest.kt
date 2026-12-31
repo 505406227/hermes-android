@@ -40,6 +40,7 @@ class PhoneBridgeTest {
         dispatcher: CoroutineDispatcher = Dispatchers.IO,
         onComputerTurnEnded: ((String?, PhoneCallScope?, Long) -> Unit)? = null,
         computerEnabled: Boolean = false,
+        computerOverride: ((PhoneCallScope, String, () -> Boolean) -> PhoneComputerParseResult)? = null,
         clockOverride: (() -> Long)? = null,
         onDiagnostic: ((PhoneBridgeDiagnosticEvent) -> Unit)? = null,
         authorizeLeaseOverride: (
@@ -95,7 +96,12 @@ class PhoneBridgeTest {
                 clock = clockOverride ?: { now },
                 create = { _, _, valid -> makeExecution(valid) },
                 send = { outputs.trySend(it) },
-                computer = if (computerEnabled) ({ _, _, valid -> makeExecution(valid) }) else null,
+                computer =
+                    computerOverride ?: if (computerEnabled) {
+                        { _, _, valid -> PhoneComputerParseResult.Ready(makeExecution(valid)) }
+                    } else {
+                        null
+                    },
                 dispatcher = dispatcher,
                 authorizeLease = authorizeLeaseOverride,
                 onComputerTurnEnded = onComputerTurnEnded,
@@ -2992,6 +2998,127 @@ class PhoneBridgeTest {
                 assertEquals(code, result.denialCode)
                 assertEquals(reason, result.denialReason)
                 assertTrue(activeLeases.isEmpty())
+            }
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun authorizePreservesInvalidArgsVsExplicitDeniedForComputerUse() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val grants = PhoneProfileGrants().apply { retain(listOf("rose")) }
+            val issuer =
+                PhoneComputerAccess("acct", "rose", "id-phone", grants.capture("rose")) { _, _, _, _ ->
+                    JSONObject().put("ok", true)
+                }
+            val rejected =
+                Client(
+                    this,
+                    dispatcher = dispatcher,
+                    computerOverride = { scope, detail, valid -> issuer.executionResult(scope, detail, valid) },
+                )
+            try {
+                // Unregistered access must stay not_allowed even for invalid args.
+                rejected.request(
+                    "authorize",
+                    JSONObject()
+                        .put("session", "c")
+                        .put("tool", "computer_use")
+                        .put("tool_call_id", "cu-unreg-1")
+                        .put("summary", "scroll")
+                        .put("detail", """{"action":"scroll","direction":"up","amount":15}"""),
+                )
+                runCurrent()
+                val unregRes = rejected.outputs.tryReceive().getOrThrow().getJSONObject("result")
+                assertTrue(unregRes.getBoolean("denied"))
+                assertEquals(PHONE_OUTCOME_EXPLICIT_DENIED_CODE, unregRes.getString("code"))
+                assertEquals(PHONE_OUTCOME_EXPLICIT_DENIED_REASON, unregRes.getString("reason"))
+
+                // Registered + authorized invalid args & unsupported action return invalid_or_unavailable.
+                issuer.register()
+                rejected.request(
+                    "authorize",
+                    JSONObject()
+                        .put("session", "c")
+                        .put("tool", "computer_use")
+                        .put("tool_call_id", "cu-invalid-1")
+                        .put("summary", "scroll")
+                        .put("detail", """{"action":"scroll","direction":"up","amount":15}"""),
+                )
+                runCurrent()
+                val invalidFrame = rejected.outputs.tryReceive().getOrThrow()
+                assertFalse(invalidFrame.has("result"))
+                val invalidErr = invalidFrame.getJSONObject("error")
+                assertEquals(4403, invalidErr.getInt("code"))
+                assertEquals("Invalid scroll amount: must be an integer between 1 and 10.", invalidErr.getString("message"))
+                assertEquals(PHONE_OUTCOME_INVALID_CODE, invalidErr.getJSONObject("data").getString("code"))
+                assertEquals(
+                    "Invalid scroll amount: must be an integer between 1 and 10.",
+                    invalidErr.getJSONObject("data").getString("reason"),
+                )
+
+                rejected.request(
+                    "authorize",
+                    JSONObject()
+                        .put("session", "c")
+                        .put("tool", "computer_use")
+                        .put("tool_call_id", "cu-resume-1")
+                        .put("summary", "resume")
+                        .put("detail", """{"action":"resume"}"""),
+                )
+                runCurrent()
+                val resumeFrame = rejected.outputs.tryReceive().getOrThrow()
+                assertFalse(resumeFrame.has("result"))
+                val resumeErr = resumeFrame.getJSONObject("error")
+                assertEquals(4403, resumeErr.getInt("code"))
+                assertEquals("Unsupported computer_use action on this phone: resume.", resumeErr.getString("message"))
+                assertEquals(PHONE_OUTCOME_INVALID_CODE, resumeErr.getJSONObject("data").getString("code"))
+                assertEquals(
+                    "Unsupported computer_use action on this phone: resume.",
+                    resumeErr.getJSONObject("data").getString("reason"),
+                )
+
+                // Revoked access must stay not_allowed even for unsupported action.
+                grants.reset()
+                rejected.request(
+                    "authorize",
+                    JSONObject()
+                        .put("session", "c")
+                        .put("tool", "computer_use")
+                        .put("tool_call_id", "cu-revoked-1")
+                        .put("summary", "resume")
+                        .put("detail", """{"action":"resume"}"""),
+                )
+                runCurrent()
+                val revokedRes = rejected.outputs.tryReceive().getOrThrow().getJSONObject("result")
+                assertTrue(revokedRes.getBoolean("denied"))
+                assertEquals(PHONE_OUTCOME_EXPLICIT_DENIED_CODE, revokedRes.getString("code"))
+                assertEquals(PHONE_OUTCOME_EXPLICIT_DENIED_REASON, revokedRes.getString("reason"))
+            } finally {
+                issuer.close()
+                rejected.link.close()
+                runCurrent()
+            }
+
+            val denied = Client(this, dispatcher = dispatcher, computerEnabled = false)
+            try {
+                denied.request(
+                    "authorize",
+                    JSONObject()
+                        .put("session", "c")
+                        .put("tool", "computer_use")
+                        .put("tool_call_id", "cu-denied-1")
+                        .put("summary", "scroll")
+                        .put("detail", """{"action":"scroll","direction":"up","amount":15}"""),
+                )
+                runCurrent()
+                val deniedRes = denied.outputs.tryReceive().getOrThrow().getJSONObject("result")
+                assertTrue(deniedRes.getBoolean("denied"))
+                assertEquals(PHONE_OUTCOME_EXPLICIT_DENIED_CODE, deniedRes.getString("code"))
+                assertEquals(PHONE_OUTCOME_EXPLICIT_DENIED_REASON, deniedRes.getString("reason"))
+            } finally {
+                denied.link.close()
+                runCurrent()
             }
         }
 }

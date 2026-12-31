@@ -36,7 +36,19 @@ internal fun computerFailure(
     .put("message", message)
     .put("tree_markdown", "$detailCode: $message")
 
+internal sealed interface PhoneComputerParseResult {
+    data class Ready(
+        val execution: PhoneExecution,
+    ) : PhoneComputerParseResult
+
+    data class Rejected(
+        val code: String,
+        val reason: String,
+    ) : PhoneComputerParseResult
+}
+
 private val readerActions = setOf("capture", "list_apps", "list_windows", "focus_app")
+private val knownUnsupportedActions = setOf("program", "host_call", "resume")
 private val allowedRunStepsKeys = setOf("action", "steps", "mode", "capture_after", "delivery_mode")
 private val allowedDeliveryModes = setOf("background", "foreground")
 private val allowedStepKeys =
@@ -115,71 +127,108 @@ private fun JSONObject.strictOptionalString(
     default: String,
 ): String? = if (!has(key)) default else opt(key) as? String
 
-private fun validateCommonArgs(
+private fun validateCommonArgsReason(
     action: String,
     args: JSONObject,
     isStep: Boolean,
     stepIndex: Int,
-): Boolean {
+): String? {
     if (isStep) {
-        if (action !in controlActions && action != "wait") return false
+        if (action !in controlActions && action != "wait") {
+            return if (action in knownUnsupportedActions) {
+                "Unsupported computer_use action on this phone: $action."
+            } else {
+                "Invalid run_steps action."
+            }
+        }
         val keys = args.keys()
         while (keys.hasNext()) {
             val k = keys.next()
-            if (k !in allowedStepKeys) return false
-            if (stepIndex > 0 && k in indexKeys) return false
+            if (k !in allowedStepKeys) return "Invalid run_steps step argument."
+            if (stepIndex > 0 && k in indexKeys) return "Element index arguments are allowed only in the first run_steps step."
         }
     }
-    if (args.has("mode") && args.opt("mode") !in views) return false
-    if (!isStep && args.opt("mode") == "vision" && indexKeys.any(args::has)) return false
-    if (args.has("capture_after") && args.opt("capture_after") !is Boolean) return false
-    if (args.has("raise_window") && (action != "focus_app" || args.opt("raise_window") !is Boolean)) return false
-    if (args.has("modifiers") && args.optJSONArray("modifiers")?.length() != 0) return false
-    if (args.has("delivery_mode") && args.opt("delivery_mode") !in allowedDeliveryModes) return false
-    if (!isStep && action == "set_value" && args.has("delivery_mode")) return false
-    if (action == "click" && args.strictOptionalString("button", "left") !in allowedButtons) return false
-    if (action == "right_click" && args.has("button") && args.opt("button") != "right") return false
-    if (action == "double_click" && args.has("button") && args.opt("button") != "left") return false
+    if (args.has("mode") && args.opt("mode") !in views) return "Invalid mode for action $action."
+    if (!isStep && args.opt("mode") == "vision" && indexKeys.any(args::has)) {
+        return "Element index arguments are not allowed in vision mode."
+    }
+    if (args.has("capture_after") && args.opt("capture_after") !is Boolean) return "Invalid capture_after flag for action $action."
+    if (args.has("raise_window") && (action != "focus_app" || args.opt("raise_window") !is Boolean)) {
+        return "Invalid raise_window argument for action $action."
+    }
+    if (args.has("modifiers") && args.optJSONArray("modifiers")?.length() != 0) {
+        return "Modifier keys are not supported for action $action."
+    }
+    if (args.has("delivery_mode") && args.opt("delivery_mode") !in allowedDeliveryModes) {
+        return "Invalid delivery_mode for action $action."
+    }
+    if (!isStep && action == "set_value" && args.has("delivery_mode")) {
+        return "delivery_mode is not supported for set_value."
+    }
+    if (action == "click" && args.strictOptionalString("button", "left") !in allowedButtons) {
+        return "Invalid button for click: must be left or right."
+    }
+    if (action == "right_click" && args.has("button") && args.opt("button") != "right") {
+        return "Invalid button for right_click: must be right."
+    }
+    if (action == "double_click" && args.has("button") && args.opt("button") != "left") {
+        return "Invalid button for double_click: must be left."
+    }
     if (action == "scroll") {
-        if (args.has("direction") && (args.opt("direction") as? String)?.lowercase(Locale.ROOT) !in allowedScrollDirections) return false
+        if (args.has("direction") && (args.opt("direction") as? String)?.lowercase(Locale.ROOT) !in allowedScrollDirections) {
+            return "Invalid scroll direction: must be up, down, left, or right."
+        }
         if (args.has("amount")) {
-            val amount = args.nativeInteger("amount") ?: return false
-            if (amount !in 1L..10L) return false
+            val amount = args.nativeInteger("amount") ?: return "Invalid scroll amount: must be an integer between 1 and 10."
+            if (amount !in 1L..10L) return "Invalid scroll amount: must be an integer between 1 and 10."
         }
     }
     if (action == "wait") {
-        if (args.has("app")) return false
+        if (args.has("app")) return "The app argument is not supported for wait."
         val limit = if (isStep) MAX_BATCH_WAIT_SECONDS else 30.0
-        if (!isValidWaitSeconds(args, limit)) return false
+        if (!isValidWaitSeconds(args, limit)) return "Invalid wait seconds: must be between 0 and $limit."
     }
-    return true
+    return null
 }
 
-internal fun phoneComputerExecution(
+internal fun parsePhoneComputerExecution(
     detail: String,
     valid: () -> Boolean,
     perform: suspend (PhoneComputerCall) -> JSONObject,
-): PhoneExecution? {
-    if (detail.length !in 2..16000) return null
-    val args = computerObject(detail) ?: return null
-    val action = args.opt("action") as? String ?: return null
+): PhoneComputerParseResult {
+    fun denied() = PhoneComputerParseResult.Rejected(PHONE_OUTCOME_EXPLICIT_DENIED_CODE, PHONE_OUTCOME_EXPLICIT_DENIED_REASON)
+
+    fun invalid(reason: String) = PhoneComputerParseResult.Rejected(PHONE_OUTCOME_INVALID_CODE, reason)
+    if (detail.length !in 2..16000) return denied()
+    val args = computerObject(detail) ?: return denied()
+    val action = args.opt("action") as? String ?: return denied()
+    if (action in knownUnsupportedActions) {
+        return invalid("Unsupported computer_use action on this phone: $action.")
+    }
     if (action == "run_steps") {
         val topKeys = args.keys()
         while (topKeys.hasNext()) {
-            if (topKeys.next() !in allowedRunStepsKeys) return null
+            val k = topKeys.next()
+            if (k !in allowedRunStepsKeys) return invalid("Invalid run_steps argument.")
         }
-        if (args.has("mode") && args.opt("mode") !in views) return null
-        if (args.has("capture_after") && args.opt("capture_after") !is Boolean) return null
-        if (args.has("delivery_mode") && args.opt("delivery_mode") !in allowedDeliveryModes) return null
+        if (args.has("mode") && args.opt("mode") !in views) return invalid("Invalid mode for run_steps.")
+        if (args.has("capture_after") && args.opt("capture_after") !is Boolean) return invalid("Invalid capture_after flag for run_steps.")
+        if (args.has("delivery_mode") && args.opt("delivery_mode") !in allowedDeliveryModes) {
+            return invalid("Invalid delivery_mode for run_steps.")
+        }
         val batchDeliveryMode = args.opt("delivery_mode") as? String
-        val steps = args.optJSONArray("steps") ?: return null
-        if (steps.length() !in 1..MAX_BATCH_STEPS) return null
+        val steps = args.optJSONArray("steps") ?: return invalid("run_steps requires a steps array.")
+        if (steps.length() !in 1..MAX_BATCH_STEPS) return invalid("run_steps requires between 1 and $MAX_BATCH_STEPS steps.")
         val expectedSteps = mutableListOf<JSONObject>()
         for (i in 0 until steps.length()) {
-            val stepObj = steps.optJSONObject(i) ?: return null
-            val stepAction = stepObj.opt("action") as? String ?: return null
-            if (!validateCommonArgs(stepAction, stepObj, isStep = true, stepIndex = i)) return null
-            if (args.opt("mode") == "vision" && indexKeys.any(stepObj::has)) return null
+            val stepObj = steps.optJSONObject(i) ?: return invalid("Invalid run_steps step at index $i.")
+            val stepAction = stepObj.opt("action") as? String ?: return invalid("Missing action in run_steps step $i.")
+            validateCommonArgsReason(stepAction, stepObj, isStep = true, stepIndex = i)?.let {
+                return invalid("Step $i: $it")
+            }
+            if (args.opt("mode") == "vision" && indexKeys.any(stepObj::has)) {
+                return invalid("Step $i: element index arguments are not allowed in vision mode.")
+            }
             if (stepAction != "wait") {
                 expectedSteps +=
                     if (batchDeliveryMode != null && stepAction != "set_value") {
@@ -189,15 +238,25 @@ internal fun phoneComputerExecution(
                     }
             }
         }
-        if (expectedSteps.isEmpty() && args.opt("capture_after") == true) return null
-        if (args.opt("mode") == "vision" && expectedSteps.any { step -> indexKeys.any(step::has) }) return null
-        return PhoneComputerProtocol(action, args, expectedSteps, valid, perform)
+        if (expectedSteps.isEmpty() && args.opt("capture_after") == true) {
+            return invalid("run_steps capture_after requires at least one non-wait step.")
+        }
+        if (args.opt("mode") == "vision" && expectedSteps.any { step -> indexKeys.any(step::has) }) {
+            return invalid("Element index arguments are not allowed in vision mode.")
+        }
+        return PhoneComputerParseResult.Ready(PhoneComputerProtocol(action, args, expectedSteps, valid, perform))
     }
-    if (action !in readerActions && action !in controlActions && action != "wait") return null
-    if (!validateCommonArgs(action, args, isStep = false, stepIndex = 0)) return null
+    if (action !in readerActions && action !in controlActions && action != "wait") return denied()
+    validateCommonArgsReason(action, args, isStep = false, stepIndex = 0)?.let { return invalid(it) }
     val expectedSteps = if (action in controlActions) listOf(args) else emptyList()
-    return PhoneComputerProtocol(action, args, expectedSteps, valid, perform)
+    return PhoneComputerParseResult.Ready(PhoneComputerProtocol(action, args, expectedSteps, valid, perform))
 }
+
+internal fun phoneComputerExecution(
+    detail: String,
+    valid: () -> Boolean,
+    perform: suspend (PhoneComputerCall) -> JSONObject,
+): PhoneExecution? = (parsePhoneComputerExecution(detail, valid, perform) as? PhoneComputerParseResult.Ready)?.execution
 
 private fun driverTools(): String {
     val tools = JSONArray()
