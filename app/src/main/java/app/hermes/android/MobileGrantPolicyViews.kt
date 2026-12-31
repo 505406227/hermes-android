@@ -612,6 +612,7 @@ internal fun MobileGrantPolicyOverview(
                                     dataScope = primary.dataScope,
                                     allowBackground = primary.allowBackground,
                                     snapshot = permissionController.snapshot,
+                                    locale = LocalHermesLocale.current,
                                     availableFolderRootsCount = effectiveFolderRoots.size,
                                     selectedFolderWritable = selectedWritable,
                                     nonWritableFolderLabels = nonWritableFolderLabels,

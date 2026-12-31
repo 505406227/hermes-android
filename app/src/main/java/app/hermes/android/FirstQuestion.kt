@@ -51,6 +51,7 @@ internal fun FirstQuestion(
     allowCreate: Boolean = false,
 ) {
     if (inbox == null) return
+    val locale = LocalHermesLocale.current
     val focus = LocalFocusManager.current
     val saved = inbox.firstQuestion
     var editing by remember(saved?.id) { mutableStateOf(false) }
@@ -69,7 +70,7 @@ internal fun FirstQuestion(
         TextButton(
             onClick = { editing = true },
             modifier = modifier.fillMaxWidth().testTag("setup-write"),
-        ) { Text("先写问题") }
+        ) { Text(ShareText.WRITE.localized(locale)) }
         return
     }
     BackHandler(enabled = editing, onBack = ::close)
@@ -86,19 +87,19 @@ internal fun FirstQuestion(
                         value = it
                         problem = false
                     },
-                    label = { Text("想问什么？") },
+                    label = { Text(ShareText.QUESTION.localized(locale)) },
                     minLines = 2,
                     maxLines = 5,
                     modifier = Modifier.fillMaxWidth().testTag("setup-question"),
                 )
-                Text("连接后再选择会话。不会自动发送。", style = MaterialTheme.typography.bodySmall)
+                Text(ShareText.CHOOSE_LATER.localized(locale), style = MaterialTheme.typography.bodySmall)
                 Row(Modifier.fillMaxWidth()) {
                     TextButton(
                         onClick = ::close,
                         modifier = Modifier.weight(1f),
-                    ) { Text("取消") }
+                    ) { Text(hermesString(AppStringKey.ACTION_CANCEL)) }
                     HermesButton(
-                        text = "保存到本机",
+                        text = ShareText.SAVE_HERE.localized(locale),
                         onClick = {
                             if (inbox.saveFirstQuestion(saved, value)) {
                                 editing = false
@@ -113,17 +114,20 @@ internal fun FirstQuestion(
                     )
                 }
             } else if (saved != null) {
-                Text("问题已保存在本机", style = MaterialTheme.typography.labelLarge)
+                Text(ShareText.SAVED.localized(locale), style = MaterialTheme.typography.labelLarge)
                 Text(saved.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Row(Modifier.fillMaxWidth()) {
-                    TextButton(onClick = { editing = true }, modifier = Modifier.weight(1f)) { Text("编辑") }
+                    TextButton(
+                        onClick = { editing = true },
+                        modifier = Modifier.weight(1f),
+                    ) { Text(hermesString(AppStringKey.ACTION_EDIT)) }
                     TextButton(
                         onClick = { problem = !inbox.removeFirstQuestion(saved) },
                         modifier = Modifier.weight(1f),
-                    ) { Text("删除") }
+                    ) { Text(hermesString(AppStringKey.ACTION_DELETE)) }
                 }
             }
-            if (problem) Text("未能更新。请重试。", color = MaterialTheme.colorScheme.error)
+            if (problem) Text(ShareText.UPDATE.localized(locale), color = MaterialTheme.colorScheme.error)
         }
     }
 }
@@ -137,6 +141,7 @@ internal fun ReadyQuestion(
     choose: () -> Unit,
     remove: () -> Unit,
 ) {
+    val locale = LocalHermesLocale.current
     Surface(
         modifier = Modifier.fillMaxWidth().testTag("setup-ready"),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -149,12 +154,12 @@ internal fun ReadyQuestion(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 itemVerticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
             ) {
-                TextButton(onClick = remove) { Text("删除") }
+                TextButton(onClick = remove) { Text(hermesString(AppStringKey.ACTION_DELETE)) }
                 if (add != null) {
-                    TextButton(onClick = choose) { Text("更换") }
+                    TextButton(onClick = choose) { Text(ShareText.CHANGE.localized(locale)) }
                 }
                 HermesButton(
-                    text = if (add == null) "选择会话" else "加入草稿",
+                    text = if (add == null) ShareText.CHOOSE.localized(locale) else ShareText.ADD.localized(locale),
                     onClick = add ?: choose,
                     style = HermesButtonStyle.Tonal,
                     modifier = Modifier.testTag("setup-add-question"),

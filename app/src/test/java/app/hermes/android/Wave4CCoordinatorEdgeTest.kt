@@ -1477,6 +1477,7 @@ class Wave4CCoordinatorEdgeTest {
             val pendingDraft =
                 PendingDraft("in flight", createKey = ck, botProfile = "writer", native = true, attachments = listOf(photo))
             assertTrue(draftAlreadySaved(pendingDraft, targets.map { it.first }))
+            assertFalse(draftAlreadySaved(pendingDraft.copy(attachments = emptyList()), targets.map { it.first }))
         } finally {
             taskState.dispose()
         }

@@ -98,10 +98,11 @@ internal fun formatShareAccount(
     origin: HttpUrl,
     userId: String?,
     account: AuthAccountInfo?,
+    locale: HermesLocale = HermesLocale.ZH_CN,
 ): String {
     // The device identity is an internal runtime key, not a user-facing login.
-    if (origin == phoneOrigin) return "本机"
-    val site = origin.toString().removeSuffix("/")
+    if (origin == phoneOrigin) return ShareText.LOCAL.localized(locale)
+    val site = locale.isolateTitle(origin.toString().removeSuffix("/"))
     val id = userId?.takeIf { it.isNotBlank() }
     val verified = account?.takeIf { id != null && it.authenticated && it.subject == id && it.serverHost == origin.host }
 
@@ -119,25 +120,52 @@ internal fun formatShareAccount(
     val email = verified?.email?.takeIf { it.length <= 64 && '@' in it && readable(it) }
     val label =
         when {
-            name != null && email != null && !name.contains(email, ignoreCase = true) -> "$name（$email）"
-            name != null -> name
-            email != null -> email
-            id == null || !readable(id) -> return "账号未确认 · $site"
-            id.length > 16 -> "${id.take(8)}…${id.takeLast(4)}"
-            else -> id
+            name != null && email != null && !name.contains(email, ignoreCase = true) ->
+                if (locale == HermesLocale.ZH_CN ||
+                    locale == HermesLocale.SYSTEM
+                ) {
+                    "$name（$email）"
+                } else {
+                    "${locale.isolateTitle(name)} (${locale.isolateTitle(email)})"
+                }
+            name != null -> locale.isolateTitle(name)
+            email != null -> locale.isolateTitle(email)
+            id == null || !readable(id) -> return "${ShareText.UNVERIFIED.localized(locale)} · $site"
+            id.length > 16 -> locale.isolateTitle("${id.take(8)}…${id.takeLast(4)}")
+            else -> locale.isolateTitle(id)
         }
-    return "账号 $label · $site"
+    return "${ShareText.ACCOUNT.localized(locale)} $label · $site"
 }
+
+internal fun HermesLocale.questionDestination(
+    account: String,
+    profile: String?,
+): String = "$account · ${ShareText.BOT.localized(this)} ${isolateTitle(profile.orEmpty())}"
 
 internal fun formatShareChoiceSubtitle(
     profile: String,
     rawId: String?,
     disambiguate: Boolean,
+    locale: HermesLocale = HermesLocale.ZH_CN,
 ): String {
     val cleanId = rawId?.trim()?.takeIf(String::isNotEmpty)
-    if (!disambiguate || cleanId == null) return profile
+    if (!disambiguate || cleanId == null) return locale.isolateTitle(profile)
     val suffix = if (cleanId.length > 10) "…${cleanId.takeLast(6)}" else cleanId
-    return "$profile · $suffix"
+    return "${locale.isolateTitle(profile)} · ${locale.isolateTitle(suffix)}"
+}
+
+@Composable
+internal fun ShareNoticeDialog(
+    message: ShareMessage,
+    dismiss: () -> Unit,
+) {
+    val locale = LocalHermesLocale.current
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text(ShareText.TITLE.localized(locale)) },
+        text = { Text(message.localized(locale)) },
+        confirmButton = { TextButton(onClick = dismiss) { Text(hermesString(AppStringKey.MENU_DISMISS)) } },
+    )
 }
 
 private class ShareChoice(
@@ -191,23 +219,20 @@ internal fun SharedContentDestination(
     postponeFirstQuestion: () -> Unit = {},
     currentDirectory: () -> ShareDirectorySnapshot = { ShareDirectorySnapshot(state) },
 ) {
+    val locale = LocalHermesLocale.current
     val batch = page?.batch ?: library?.batch ?: inbox?.reviewBatch(showFirstQuestion)
+    if (batch == null || !state.logged || !state.queueRestoreReady) {
+        if (page == null && library == null && inbox != null) {
+            inbox.notice?.let { ShareNoticeDialog(it, inbox::dismissNotice) }
+        }
+        return
+    }
     val notice =
         when {
             page != null -> page.notice
             library != null -> library.notice
-            else -> inbox?.notice
+            else -> inbox?.notice?.localized(locale)
         }
-    if (batch == null || !state.logged || !state.queueRestoreReady) {
-        if (page == null && inbox != null && notice != null) {
-            AlertDialog(
-                onDismissRequest = inbox::dismissNotice,
-                text = { Text(notice) },
-                confirmButton = { TextButton(onClick = inbox::dismissNotice) { Text("知道了") } },
-            )
-        }
-        return
-    }
     val current = state.current
     val currentId = "current:${current.botProfile}:${current.key}:${current.hostedRoomKey.orEmpty()}"
     val directory = currentDirectory()
@@ -225,15 +250,23 @@ internal fun SharedContentDestination(
             val currentOwner = current.botProfile?.let(access::owner)
             val currentEditor = intake.dropOwner(current)
             if (currentOwner != null && currentEditor != null && canEdit(current, directory)) {
-                val label = currentRoom?.name ?: current.displayTitle.ifBlank { "新会话" }
+                val label = currentRoom?.name ?: current.displayTitle.ifBlank { AppStrings.resolve(locale, AppStringKey.CHAT_NEW) }
                 val id = ShareRecipient(currentId, currentOwner, editor = currentEditor, group = currentRoom)
-                add(ShareChoice(id, "当前 · $label") { if (state.current === current) onLocal(current, batch) })
+                add(
+                    ShareChoice(id, "${ShareText.CURRENT.localized(locale)} · ${locale.isolateTitle(label)}") {
+                        if (state.current ===
+                            current
+                        ) {
+                            onLocal(current, batch)
+                        }
+                    },
+                )
             }
             for (draft in newDrafts) {
                 val profile = draft.owner.profile
                 if (current === state.composer && current.botProfile == profile && currentRoom == null) continue
                 val id = ShareRecipient("new:$profile", draft.owner, slot = draft)
-                add(ShareChoice(id, "新建私聊") { onNew(draft, batch) })
+                add(ShareChoice(id, ShareText.PRIVATE.localized(locale)) { onNew(draft, batch) })
             }
             for (row in recent) {
                 if (row.selected || row.key == "local:${state.composer.key}" || row.cloudArchived) continue
@@ -325,8 +358,8 @@ internal fun SharedContentDestination(
     val selected = if (revoked) null else matches.singleOrNull { it.recipient == chosen }
     val existing = selected?.recipient?.let { target -> (target.editor?.session ?: target.slot?.editor)?.draftAttachments }
     val versionNotice =
-        remember(batch, existing, store) {
-            existing?.let { batch.versionNotice(it, store::hasFile) }
+        remember(batch, existing, store, locale) {
+            existing?.let { batch.versionNotice(it, locale, store::hasFile) }
         }
 
     fun confirm() {
@@ -357,13 +390,13 @@ internal fun SharedContentDestination(
         }
     val title =
         when {
-            page != null -> "将页面摘录加入私聊"
-            library != null -> library.content.draftAction.destination
-            batch.isFirstQuestion -> "把问题加入哪个会话？"
-            batch.attachments.isEmpty() -> "将文字加入草稿"
-            batch.attachments.all { it.isImage } -> "将图片加入草稿"
-            else -> "将 PDF 加入草稿"
-        }
+            page != null -> ShareText.PAGE
+            library?.content?.draftAction == LibraryDraftAction.Attach -> ShareText.ATTACHMENT
+            batch.isFirstQuestion -> ShareText.ASK_WHERE
+            batch.attachments.isEmpty() -> ShareText.TEXT
+            batch.attachments.all { it.isImage } -> ShareText.IMAGES
+            else -> ShareText.PDF
+        }.localized(locale)
     ModalBottomSheet(
         onDismissRequest = dismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -381,19 +414,19 @@ internal fun SharedContentDestination(
                     } else if (versionNotice != null) {
                         Text(versionNotice, style = MaterialTheme.typography.bodySmall)
                     }
-                    if (revoked) Text("原目标已变化。请重新选择。", color = MaterialTheme.colorScheme.error)
+                    if (revoked) Text(ShareText.STALE.localized(locale), color = MaterialTheme.colorScheme.error)
                     if (choices.size > 6 || query.isNotEmpty()) {
                         OutlinedTextField(
                             value = query,
                             onValueChange = { query = it },
                             singleLine = true,
-                            label = { Text("搜索会话或 Bot") },
+                            label = { Text(ShareText.SEARCH.localized(locale)) },
                             modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                         )
                     }
                     if (matches.isEmpty()) {
                         Text(
-                            if (query.isBlank()) "暂时没有可用的会话，请确认连接和 Bot 权限。" else "没有匹配的会话",
+                            (if (query.isBlank()) ShareText.UNAVAILABLE else ShareText.NO_MATCH).localized(locale),
                             modifier = Modifier.padding(vertical = 12.dp),
                         )
                     }
@@ -413,9 +446,11 @@ internal fun SharedContentDestination(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(onClick = dismiss) { Text(if (batch.isFirstQuestion) "稍后" else "取消") }
+                TextButton(onClick = dismiss) {
+                    Text(if (batch.isFirstQuestion) ShareText.LATER.localized(locale) else hermesString(AppStringKey.ACTION_CANCEL))
+                }
                 HermesButton(
-                    text = if (library?.busy == true) "正在读取原件" else "加入草稿",
+                    text = (if (library?.busy == true) ShareText.READING else ShareText.ADD).localized(locale),
                     onClick = ::confirm,
                     maxLines = 3,
                     enabled = selected != null && library?.busy != true,
@@ -433,11 +468,18 @@ private fun SharedContentPreviews(
     store: ComposerAttachmentStore,
 ) {
     val p = LocalPalette.current
-    batch.importNotice?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+    val locale = LocalHermesLocale.current
+    batch.importMessage(locale)?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
     val processed = batch.attachments.filter { it.isImage && it.processedCopy }
     if (processed.isNotEmpty()) {
+        val count =
+            when (locale) {
+                HermesLocale.ZH_CN, HermesLocale.SYSTEM -> "${processed.size} 张图片"
+                HermesLocale.AR -> "عدد الصور ${processed.size}. "
+                else -> if (processed.size == 1) "One image. " else "${processed.size} images. "
+            }
         Text(
-            "${processed.size} 张图片${processedPhotoNoticeFor(processed)}",
+            count + processedPhotoNoticeFor(processed, locale),
             color = p.ink,
             style = MaterialTheme.typography.bodySmall,
         )
@@ -451,7 +493,13 @@ private fun SharedContentPreviews(
                 val uri = remember(store, item) { store.previewUri(item) }
                 Column {
                     ComposerPicture(uri, 128, p, Modifier.size(54.dp).clip(RoundedCornerShape(8.dp)), ContentScale.Crop, item.name)
-                    if (item.processedCopy) Text("处理副本", color = p.ink, style = MaterialTheme.typography.labelSmall)
+                    if (item.processedCopy) {
+                        Text(
+                            ShareText.COPY.localized(locale),
+                            color = p.ink,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
                 }
             } else {
                 Text(item.name, maxLines = 2, overflow = TextOverflow.Ellipsis, color = p.ink)
@@ -476,7 +524,7 @@ private fun ShareTargetRow(
         Column {
             Text(choice.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
-                formatShareChoiceSubtitle(choice.profile, choice.rawId, disambiguate),
+                formatShareChoiceSubtitle(choice.profile, choice.rawId, disambiguate, LocalHermesLocale.current),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
             )

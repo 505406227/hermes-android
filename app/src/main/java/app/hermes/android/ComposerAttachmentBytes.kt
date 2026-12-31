@@ -32,17 +32,25 @@ private class AnimatedPhoto : IOException()
 internal fun attachmentFailure(
     error: Exception,
     sharing: Boolean = false,
-): String =
+): String {
+    val cause = sharedAttachmentFailure(error)
+    if (!sharing) {
+        if (cause == ShareText.FILE_PERMISSION) return "无法访问所选附件，请重新授权或重选"
+        if (cause == ShareText.FILE_READ) return "附件读取或保存失败，请检查手机存储后重选"
+    }
+    return cause.localized(HermesLocale.ZH_CN)
+}
+
+internal fun sharedAttachmentFailure(error: Exception): ShareText =
     when {
-        error is AttachmentTooLarge -> "文件太大，请选择较小的文件"
-        error is UnreadablePhoto -> "图片无法完整读取，请重选原图或另存为 PNG 后重试"
-        error is AnimatedPhoto -> "这张动图无法原样发送，请选择较小的动图"
-        error is SecurityException -> if (sharing) "没有读取附件的授权，请从原应用重新分享" else "无法访问所选附件，请重新授权或重选"
+        error is AttachmentTooLarge -> ShareText.FILE_SIZE
+        error is UnreadablePhoto -> ShareText.IMAGE_READ
+        error is AnimatedPhoto -> ShareText.ANIMATION
+        error is SecurityException -> ShareText.FILE_PERMISSION
         generateSequence<Throwable>(error) { it.cause }.take(8).any {
             it is ErrnoException && it.errno == OsConstants.ENOSPC || it.message?.contains("ENOSPC") == true
-        } -> "手机存储空间不足，请释放空间再试"
-        sharing -> "分享附件读取失败，请从原应用重新分享"
-        else -> "附件读取或保存失败，请检查手机存储后重选"
+        } -> ShareText.SPACE
+        else -> ShareText.FILE_READ
     }
 
 private const val MAX_PHOTO_INPUT_BYTES = 48 * 1024 * 1024

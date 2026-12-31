@@ -1218,7 +1218,9 @@ internal fun ParityRouteHost(
                     onBack = onDismiss,
                 )
             }
-            ParityRoute.SystemDiagnostics ->
+            ParityRoute.SystemDiagnostics -> {
+                val owner = remember { taskOwner(api, uiAuth, activeProfile, profiles, sprint) }
+                val retained = remember { sprint.captureSessionRecheck(activeProfile, emptySet()) }
                 ParitySystemDiagnosticsRoute(
                     firstSection = (routeFocus as? RouteFocus.Diagnostics)?.section ?: DiagnosticSection.Overview,
                     api = api,
@@ -1226,8 +1228,20 @@ internal fun ParityRouteHost(
                     profile = activeProfile,
                     onCopyText = copySensitiveText,
                     onOpenLogsViewer = { onNavigateRoute(ParityRoute.LogsViewer, null) },
+                    importRetained = retained,
+                    importAllowed = {
+                        owner != null &&
+                            owner.login == uiAuth &&
+                            owner.profile == activeProfile &&
+                            owner.matches(api) &&
+                            isCurrentPage() &&
+                            taskAccess.active &&
+                            !sprint.isDirectoryDenied(activeProfile) &&
+                            profiles.avatarGrant(activeProfile) == owner.grant
+                    },
                     onBack = onDismiss,
                 )
+            }
             ParityRoute.LogsViewer ->
                 ParityLogsViewerRoute(
                     api = api,

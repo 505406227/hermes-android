@@ -2,6 +2,7 @@ package app.hermes.android
 
 import android.content.Context
 import android.content.SharedPreferences
+import app.hermes.android.gateway.PhoneProtocol
 import java.util.UUID
 import java.util.concurrent.CancellationException
 
@@ -266,14 +267,35 @@ internal fun reminderCancellationCheck(
     }
 }
 
+/** A saved home identifies a cancellation list. It cannot authorize delivery or renew a plan. */
+internal fun phoneReminderIdentity(home: String?): String? =
+    home?.takeIf(PhoneProtocol.instance::matches)?.let {
+        AccountStorageScope.forAccount(phoneOrigin, NativeAccountIdentity(it, "device")).identity
+    }
+
+private fun Context.registeredReminderAccounts(): List<String> {
+    // This phone does not use the server index. Either source can be unreadable at boot.
+    val phone =
+        withReminderStorageCheck {
+            phoneReminderIdentity(getSharedPreferences("phone_entry", Context.MODE_PRIVATE).getString("active", null))
+        }
+    val servers =
+        withReminderStorageCheck {
+            getSharedPreferences("mo_dashboard_local_spaces", Context.MODE_PRIVATE).all.keys.mapNotNull { key ->
+                if (!key.startsWith("account-")) return@mapNotNull null
+                try {
+                    AccountStorageScope.registered(key).identity
+                } catch (_: LocalDataMigrationException) {
+                    null
+                }
+            }
+        }.orEmpty()
+    return if (phone == null) servers else servers + phone
+}
+
 internal fun Context.reminderCancellationCheck(): (MobileReminder) -> Boolean? =
     reminderCancellationCheck(
         active = DashboardSessions.publishedReminderAccount?.storage?.identity,
-        registered = {
-            getSharedPreferences("mo_dashboard_local_spaces", Context.MODE_PRIVATE).all.keys.mapNotNull { key ->
-                if (!key.startsWith("account-")) return@mapNotNull null
-                withReminderStorageCheck { AccountStorageScope.registered(key).identity }
-            }
-        },
+        registered = ::registeredReminderAccounts,
         load = { MobileReminderRoster(this, it).cancelledIds() },
     )

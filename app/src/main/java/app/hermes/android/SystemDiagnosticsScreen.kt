@@ -29,11 +29,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -95,6 +97,7 @@ internal fun SystemDiagnosticsScreen(
     onRunSecurityAudit: () -> Unit = {},
     onCreateBackup: (routinesPaused: Boolean) -> Unit = {},
     onDownloadBackup: (archive: String) -> Unit = {},
+    importTarget: BackupImportTarget? = null,
     onPickImportBackup: () -> Unit = {},
     onPollBackupTask: (() -> Unit)? = null,
     onPollImportTask: (() -> Unit)? = null,
@@ -111,7 +114,7 @@ internal fun SystemDiagnosticsScreen(
     var confirmAction by rememberSaveable { mutableStateOf<String?>(null) }
     var stopInterrupt by rememberSaveable { mutableStateOf(false) }
     var backupRoutinesPaused by rememberSaveable { mutableStateOf(false) }
-    var showImportConfirm by rememberSaveable { mutableStateOf(false) }
+    var showImportConfirm by remember(importTarget, state.serverLabel, state.profileLabel) { mutableStateOf(false) }
     var showDebugShareConsent by rememberSaveable { mutableStateOf(false) }
 
     val rootModifier =
@@ -205,6 +208,7 @@ internal fun SystemDiagnosticsScreen(
                                     onToggleRoutinesPaused = { backupRoutinesPaused = it },
                                     onCreateBackup = { onCreateBackup(backupRoutinesPaused) },
                                     onDownloadBackup = onDownloadBackup,
+                                    importing = importTarget?.selection != null,
                                     onRequestImport = { showImportConfirm = true },
                                     onPollBackupTask = onPollBackupTask,
                                     onPollImportTask = onPollImportTask,
@@ -291,8 +295,10 @@ internal fun SystemDiagnosticsScreen(
     // High-impact Import Backup confirmation
     if (showImportConfirm) {
         SettingsConfirmDialog(
-            title = "确认导入并恢复整实例备份",
-            confirmLabel = "选择 ZIP 并恢复",
+            title = stringResource(R.string.backup_import_title),
+            confirmLabel = stringResource(R.string.backup_import_confirm),
+            cancelLabel = stringResource(R.string.parity_action_cancel),
+            confirmEnabled = importTarget?.selection == null && state.importStatus?.running != true,
             destructive = true,
             onDismiss = { showImportConfirm = false },
             onConfirm = {
@@ -301,9 +307,11 @@ internal fun SystemDiagnosticsScreen(
             },
             body = {
                 Text(
-                    "恢复备份将使用所选 ZIP 覆盖当前实例/Bot 目录（含配置文件、技能、记忆与会话数据）；" +
-                        "上传恢复不会主动停用正在运行的消息通道或定时任务，相关配置与任务将随备份内容变化。" +
-                        "当前后端不支持保留宿主机部署配置；建议先创建当前备份。",
+                    stringResource(
+                        R.string.backup_import_scope,
+                        "\u2068${importTarget?.instance ?: state.serverLabel}\u2069",
+                        "\u2068${importTarget?.profile ?: state.profileLabel}\u2069",
+                    ),
                     fontSize = 13.sp,
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                 )
@@ -651,6 +659,7 @@ private fun BackupRestoreCard(
     onToggleRoutinesPaused: (Boolean) -> Unit,
     onCreateBackup: () -> Unit,
     onDownloadBackup: (String) -> Unit,
+    importing: Boolean,
     onRequestImport: () -> Unit,
     onPollBackupTask: (() -> Unit)? = null,
     onPollImportTask: (() -> Unit)? = null,
@@ -699,9 +708,9 @@ private fun BackupRestoreCard(
                     modifier = Modifier.weight(1f),
                 )
                 HermesButton(
-                    text = "导入恢复",
+                    text = stringResource(R.string.backup_import_action),
                     style = HermesButtonStyle.Tonal,
-                    enabled = state.importStatus?.running != true,
+                    enabled = !importing && state.importStatus?.running != true,
                     onClick = onRequestImport,
                 )
             }
@@ -712,7 +721,7 @@ private fun BackupRestoreCard(
                 } == true
             val importReady =
                 state.lastImportReceipt?.let { receipt ->
-                    state.importStatus?.let { status -> status.isTerminalSuccess && status.matchesReceipt(receipt) }
+                    state.importStatus?.let { status -> status.isTerminalSuccess && status.matchesImportReceipt(receipt) }
                 } == true
             if (backupReady && !archive.isNullOrBlank()) {
                 HermesButton(
@@ -737,7 +746,8 @@ private fun BackupRestoreCard(
             }
             if (state.lastImportReceipt != null && !importReady && onPollImportTask != null) {
                 HermesButton(
-                    text = "查询恢复进度",
+                    text = stringResource(R.string.backup_import_status),
+                    enabled = !importing,
                     style = HermesButtonStyle.Text,
                     onClick = onPollImportTask,
                 )

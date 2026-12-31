@@ -9,11 +9,19 @@ internal data class SharedContentBatch(
     val attachments: List<ComposerAttachment>,
     val text: String = "",
     val importNotice: String? = null,
+    val skipped: SkippedAttachments? = null,
 ) {
     val itemCount: Int get() = attachments.size + if (text.isBlank()) 0 else 1
 
+    // Older records stored only the Chinese message. Don't infer causes from the text.
+    fun importMessage(locale: HermesLocale): String? =
+        skipped?.localized(locale) ?: importNotice?.let {
+            if (locale == HermesLocale.ZH_CN || locale == HermesLocale.SYSTEM) it else ShareText.MISSING.localized(locale)
+        }
+
     fun versionNotice(
         draft: List<ComposerAttachment>,
+        locale: HermesLocale = HermesLocale.ZH_CN,
         readable: (ComposerAttachment) -> Boolean = { true },
     ): String? {
         var repeated = false
@@ -21,10 +29,10 @@ internal data class SharedContentBatch(
             if (draft.any { it.sameImport(file, readable) }) {
                 repeated = true
             } else if (draft.any { it.name == file.name || file.sourceUri != null && it.sourceUri == file.sourceUri }) {
-                return "将保留新旧附件。可在草稿中逐份预览或移除。"
+                return ShareText.VERSIONS.localized(locale)
             }
         }
-        return if (repeated) "草稿中已有的相同附件不会重复加入。" else null
+        return if (repeated) ShareText.DUPLICATE.localized(locale) else null
     }
 }
 
@@ -52,7 +60,8 @@ internal data class SharedContentLedger(
                     .put("id", batch.id)
                     .put("attachments", batch.attachments.toAttachmentJson())
                     .put("text", batch.text)
-                    .putOpt("importNotice", batch.importNotice),
+                    .putOpt("importNotice", batch.importNotice)
+                    .putOpt("skipped", batch.skipped?.encode()),
             )
         }
         return JSONObject()
@@ -76,7 +85,13 @@ internal data class SharedContentLedger(
                     val text = row.optString("text", "")
                     require(files.isNotEmpty() || text.isNotBlank()) { "分享记录损坏" }
                     require(files.size <= MAX_COMPOSER_IMAGES && files.all { it.isImage || it.mime == "application/pdf" }) { "分享记录损坏" }
-                    SharedContentBatch(row.getString("id"), files, text, row.opt("importNotice") as? String)
+                    SharedContentBatch(
+                        row.getString("id"),
+                        files,
+                        text,
+                        row.opt("importNotice") as? String,
+                        SkippedAttachments.decode(row.optJSONObject("skipped")),
+                    )
                 }
             val seen = root.getJSONArray("handled")
             return SharedContentLedger(batches, List(seen.length()) { seen.getString(it) }, root.getLong("generation"))

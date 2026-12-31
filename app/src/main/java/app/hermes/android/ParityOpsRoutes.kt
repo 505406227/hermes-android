@@ -8,13 +8,16 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -22,7 +25,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private const val MAX_BACKUP_IMPORT_BYTES: Long = 128L * 1024L * 1024L
+internal const val MAX_BACKUP_IMPORT_BYTES: Long = 128L * 1024L * 1024L
 
 internal fun resolveEnrolledMobileGrantSubject(
     context: Context,
@@ -60,6 +63,7 @@ internal fun ParityTerminalRoute(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val client =
         remember(api, api.services, accountKey, serverLabel) {
             runCatching {
@@ -466,6 +470,7 @@ internal fun ParityMobileGrantsRoute(
     SelfAppControlGuard.ProtectScreen()
 
     val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val resume = rememberProfileResumeRevision()
     val phoneLock = remember(context) { AndroidPhoneLock(context) }
@@ -688,9 +693,12 @@ internal fun ParitySystemDiagnosticsRoute(
     profile: String,
     onCopyText: (String) -> Unit,
     onOpenLogsViewer: () -> Unit,
+    importRetained: () -> Boolean,
+    importAllowed: () -> Boolean,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val services = api.services
     val profileAccess = api.nativeGateway.phoneProfileAccess(profile)
@@ -799,76 +807,149 @@ internal fun ParitySystemDiagnosticsRoute(
                 }
         }
 
-    val backupImportLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri == null) return@rememberLauncherForActivityResult
-            scope.launch {
-                uiState =
-                    uiState.copy(
-                        loading = true,
-                        lastImportReceipt = null,
-                        importStatus = null,
-                        error = null,
-                        notice = null,
-                    )
-                var launchedReceipt: SpawnedActionReceipt? = null
-                cancellableRunCatching {
-                    val (fileName, zipBytes) =
-                        withContext(Dispatchers.IO) {
-                            readDocumentBytesBounded(context, uri, MAX_BACKUP_IMPORT_BYTES)
-                        }
-                    val receipt =
-                        client.importBackupUpload(
-                            filename = fileName,
-                            zipBytes = zipBytes,
-                            profile = profile,
-                            force = true,
-                            keepHost = false,
-                        )
-                    launchedReceipt = receipt
-                    uiState = uiState.copy(lastImportReceipt = receipt)
-                    pollOpsActionUntilComplete(
-                        pollOnce = { client.pollActionStatus(name = receipt.name, actionId = receipt.actionId, profile = profile) },
-                        onUpdate = { polled ->
-                            if (polled.matchesReceipt(receipt)) {
-                                uiState = uiState.copy(importStatus = polled)
+    val importDestination = remember(client, profile) { services.rest("/api/ops/import-upload", "POST", profile) }
+    // Only synchronized, immutable or independently revocable signals may be read on the sending thread.
+    val retained = { importRetained() && profileAccess.current && services.isCurrent(importDestination) }
+    val importTarget =
+        remember(client, profile) {
+            BackupImportTarget(
+                instance =
+                    if (api.phone == null) {
+                        api.origin.toString().trimEnd('/')
+                    } else {
+                        resources.getString(R.string.parity_top_this_phone)
+                    },
+                profile = profile,
+                expired = resources.getString(R.string.backup_import_expired),
+            ) {
+                importAllowed() &&
+                    api.services === services &&
+                    retained() &&
+                    uiState.status?.configFileTooling != false
+            }
+        }
+    var importQuery by remember(importTarget) { mutableIntStateOf(0) }
+    DisposableEffect(importTarget) {
+        onDispose { importTarget.close() }
+    }
+
+    suspend fun pollImport(receipt: SpawnedActionReceipt): BackgroundActionStatus {
+        fun verify() {
+            if (!importTarget.current || uiState.lastImportReceipt !== receipt) throw CancellationException()
+        }
+        verify()
+        val polled = client.pollActionStatus(name = receipt.name, actionId = receipt.actionId, profile = profile)
+        verify()
+        if (!polled.matchesImportReceipt(receipt)) throw ApiException(resources.getString(R.string.backup_import_unconfirmed))
+        return polled
+    }
+
+    fun showImport(status: BackgroundActionStatus) {
+        uiState =
+            uiState.copy(
+                importStatus = status,
+                notice =
+                    when {
+                        status.isTerminalSuccess -> resources.getString(R.string.backup_import_done)
+                        status.running -> resources.getString(R.string.backup_import_running)
+                        else -> null
+                    },
+                error =
+                    when {
+                        status.isTerminalSuccess || status.running -> null
+                        status.exitCode != null && status.exitCode != 0 ->
+                            resources.getString(R.string.backup_import_failed, status.exitCode)
+                        else -> resources.getString(R.string.backup_import_incomplete)
+                    },
+            )
+    }
+
+    importTarget.selection?.let { ticket ->
+        // One registry entry and scope per confirmation. A late result cannot consume a newer selection.
+        key(ticket) {
+            val importScope = rememberCoroutineScope()
+            val picker =
+                rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                    if (importTarget.selection !== ticket || ticket.claimed) return@rememberLauncherForActivityResult
+                    if (uri == null) {
+                        importTarget.finish(ticket)
+                        return@rememberLauncherForActivityResult
+                    }
+                    importScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        try {
+                            if (!importTarget.current) return@launch
+                            uiState = uiState.copy(lastImportReceipt = null, importStatus = null, error = null, notice = null)
+                            val receipt =
+                                importTarget.restore(
+                                    ticket,
+                                    read = {
+                                        withContext(Dispatchers.IO) {
+                                            readDocumentBytesBounded(context, uri, MAX_BACKUP_IMPORT_BYTES)
+                                        }
+                                    },
+                                    upload = { name, bytes, guard ->
+                                        SystemOpsClient(api.origin, api.authenticatedHttpClient, writeGuard = guard, services = services)
+                                            .importBackupUpload(name, bytes, importTarget.profile, force = true, keepHost = false)
+                                    },
+                                )
+                            if (!receipt.ok) {
+                                uiState = uiState.copy(error = resources.getString(R.string.backup_import_refused))
+                                return@launch
                             }
-                        },
-                    )
-                }.onSuccess { finalStatus ->
-                    val receipt = launchedReceipt ?: uiState.lastImportReceipt
-                    val matched = receipt != null && finalStatus.matchesReceipt(receipt)
-                    val ok = matched && finalStatus.isTerminalSuccess
-                    uiState =
-                        uiState.copy(
-                            loading = false,
-                            importStatus = if (matched) finalStatus else null,
-                            notice =
-                                when {
-                                    ok -> "备份已导入恢复"
-                                    matched && finalStatus.running -> "备份导入仍在后台执行，请查询原任务进度"
-                                    else -> null
-                                },
-                            error =
-                                when {
-                                    !matched -> "查询结果与当前任务回执不匹配，请重新核对"
-                                    ok || finalStatus.running -> null
-                                    finalStatus.exitCode != null && finalStatus.exitCode != 0 ->
-                                        "备份导入未成功（退出码 ${finalStatus.exitCode}）"
-                                    else -> "备份导入未完成或被中断，请刷新核对"
-                                },
-                        )
-                    refresh(preserveError = !ok)
-                }.onFailure { err ->
-                    uiState = uiState.copy(loading = false, error = err.message ?: "导入备份失败")
+                            if (receipt.name != "import" || (receipt.actionId.isNullOrBlank() && receipt.pid == null)) {
+                                throw ApiException(resources.getString(R.string.backup_import_unconfirmed))
+                            }
+                            uiState = uiState.copy(lastImportReceipt = receipt, importStatus = null)
+                            val result =
+                                pollOpsActionUntilComplete(
+                                    pollOnce = { pollImport(receipt) },
+                                    onUpdate = { uiState = uiState.copy(importStatus = it) },
+                                )
+                            showImport(result)
+                            refresh(preserveError = !result.isTerminalSuccess)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            if (importTarget.selection === ticket && importTarget.current) {
+                                val message =
+                                    when {
+                                        error is BackupImportReadFailure && error.sizeOrMemory -> R.string.backup_import_memory
+                                        error is BackupImportReadFailure -> R.string.backup_import_unreadable
+                                        uiState.lastImportReceipt == null &&
+                                            error is ApiException &&
+                                            !error.maybeAccepted &&
+                                            error.httpCode in 400..499 &&
+                                            error.httpCode != 408 -> R.string.backup_import_refused
+                                        else -> R.string.backup_import_unconfirmed
+                                    }
+                                uiState = uiState.copy(error = resources.getString(message), notice = null)
+                            }
+                        } finally {
+                            importTarget.finish(ticket)
+                        }
+                    }
+                }
+            LaunchedEffect(ticket) {
+                if (!importTarget.current) {
+                    importTarget.finish(ticket)
+                } else {
+                    try {
+                        picker.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+                    } catch (error: RuntimeException) {
+                        importTarget.finish(ticket)
+                        if (error is CancellationException) throw error
+                        uiState = uiState.copy(error = resources.getString(R.string.backup_import_picker_unavailable), notice = null)
+                    }
                 }
             }
         }
+    }
 
     LaunchedEffect(client, profile) { refresh() }
     SystemDiagnosticsScreen(
         firstSection = firstSection,
-        state = uiState,
+        state = uiState.copy(loading = uiState.loading || importTarget.selection != null),
+        importTarget = importTarget,
         onRefresh = ::refresh,
         onStartGateway = {
             scope.launch {
@@ -1046,12 +1127,12 @@ internal fun ParitySystemDiagnosticsRoute(
             )
         },
         onPickImportBackup = {
-            safeLaunchActivityContract(
-                onLaunch = {
-                    backupImportLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
-                },
-                onUnavailable = { uiState = uiState.copy(error = "当前设备无法打开系统文件选择器") },
-            )
+            if (uiState.importStatus?.running == true || importTarget.selection != null) return@SystemDiagnosticsScreen
+            if (importTarget.begin(retained) == null) {
+                uiState = uiState.copy(error = resources.getString(R.string.backup_import_expired), notice = null)
+            } else {
+                importQuery++
+            }
         },
         onPollBackupTask = {
             val receipt = uiState.lastBackupReceipt ?: return@SystemDiagnosticsScreen
@@ -1085,31 +1166,26 @@ internal fun ParitySystemDiagnosticsRoute(
         },
         onPollImportTask = {
             val receipt = uiState.lastImportReceipt ?: return@SystemDiagnosticsScreen
+            if (importTarget.selection != null) return@SystemDiagnosticsScreen
+            val query = ++importQuery
             scope.launch {
-                cancellableRunCatching {
-                    client.pollActionStatus(name = receipt.name, actionId = receipt.actionId, profile = profile)
-                }.onSuccess { polled ->
-                    val matched = polled.matchesReceipt(receipt)
-                    val ok = matched && polled.isTerminalSuccess
-                    uiState =
-                        uiState.copy(
-                            importStatus = if (matched) polled else null,
-                            notice =
-                                when {
-                                    ok -> "备份已导入恢复"
-                                    matched && polled.running -> "备份导入仍在后台执行，请稍后再次查询"
-                                    else -> null
-                                },
-                            error =
-                                when {
-                                    !matched -> "查询结果与当前任务回执不匹配，请重新核对"
-                                    ok || polled.running -> null
-                                    polled.exitCode != null && polled.exitCode != 0 -> "备份导入未成功（退出码 ${polled.exitCode}）"
-                                    else -> "备份导入未完成或被中断，请刷新核对"
-                                },
-                        )
-                }.onFailure { err ->
-                    uiState = uiState.copy(error = err.message ?: "查询恢复进度失败")
+                val result =
+                    try {
+                        Result.success(pollImport(receipt))
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        Result.failure(failure)
+                    }
+                if (query != importQuery ||
+                    !importTarget.current ||
+                    importTarget.selection != null ||
+                    uiState.lastImportReceipt !== receipt
+                ) {
+                    return@launch
+                }
+                result.onSuccess(::showImport).onFailure {
+                    uiState = uiState.copy(error = resources.getString(R.string.backup_import_unconfirmed), notice = null)
                 }
             }
         },

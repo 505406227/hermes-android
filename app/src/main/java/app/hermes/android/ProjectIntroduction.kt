@@ -1855,8 +1855,6 @@ internal fun firstLaunchCapabilityBadge(
     val allowed = if (isZh) "已开启" else "Allowed"
     val selectedPhotos = if (isZh) "已允许所选图片" else "Selected photos"
     val reviewed = if (isZh) "已处理" else "Reviewed"
-    val checking = if (isZh) "检测中" else "Checking"
-    val updateNeeded = if (isZh) "需更新" else "Update needed"
     val unavailable = if (isZh) "设备未提供" else "Unavailable"
     return when (capability.kind) {
         FirstLaunchCapabilityKind.RUNTIME ->
@@ -1870,19 +1868,20 @@ internal fun firstLaunchCapabilityBadge(
             }
         FirstLaunchCapabilityKind.HEALTH_CONNECT ->
             when {
-                snapshot.healthCheckFailed || snapshot.healthSupport.unverified.isNotEmpty() -> if (isZh) "待核实" else "Not checked"
-                showHealthLoading && !snapshot.healthLoaded -> checking
-                snapshot.healthAvailability == HealthConnectAvailability.ProviderUpdateRequired -> updateNeeded
-                snapshot.healthAvailability != HealthConnectAvailability.Available -> unavailable
+                snapshot.healthCheckFailed || snapshot.healthSupport.unverified.isNotEmpty() ->
+                    locale.healthText("待核实", "Not checked", "لم يُتحقق بعد")
+                showHealthLoading && !snapshot.healthLoaded -> locale.healthText("检测中", "Checking", "جارٍ التحقق")
+                snapshot.healthAvailability == HealthConnectAvailability.ProviderUpdateRequired ->
+                    locale.healthText("需更新", "Update needed", "يلزم التحديث")
+                snapshot.healthAvailability != HealthConnectAvailability.Available || snapshot.noHealthItemsOffered ->
+                    if (locale == HermesLocale.AR) "غير متاح" else unavailable
                 snapshot.healthLoaded && snapshot.supportedHealthPermissions.all { it in snapshot.healthGranted } ->
                     if (snapshot.healthSupport.unavailable.isEmpty()) {
-                        allowed
-                    } else if (isZh) {
-                        "可用项已开启"
+                        if (locale == HermesLocale.AR) "مسموح" else allowed
                     } else {
-                        "Available items allowed"
+                        locale.healthText("可用项已开启", "Available items allowed", "تم السماح بالعناصر المتاحة")
                     }
-                capability.id in attemptedIds -> reviewed
+                capability.id in attemptedIds -> if (locale == HermesLocale.AR) "تمت المراجعة" else reviewed
                 else -> null
             }
         FirstLaunchCapabilityKind.SPECIAL_OS -> {

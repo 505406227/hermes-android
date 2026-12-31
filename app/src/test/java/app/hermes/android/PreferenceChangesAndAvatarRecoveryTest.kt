@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -218,6 +219,46 @@ class PreferenceChangesAndAvatarRecoveryTest {
         override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
 
         override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+    }
+
+    @Test
+    fun revocationRetriesOnlyOrdinaryFailuresWithANewRevision() {
+        for (failure in listOf(java.util.concurrent.CancellationException(), AssertionError())) {
+            val prefs = InMemorySharedPrefs().apply { onCommit = { throw failure } }
+            assertTrue(failure === assertThrows(failure.javaClass) { prefs.commitRevocation { remove("key") } })
+            assertEquals(1, prefs.editCount)
+        }
+        val prefs = InMemorySharedPrefs()
+        prefs.onCommit = {
+            prefs.onCommit = null
+            throw IllegalStateException()
+        }
+        assertTrue(prefs.commitRevocation { remove("key") })
+        assertEquals(2, prefs.editCount)
+        assertTrue(prefs.contains("delivery-revision"))
+    }
+
+    @Test
+    fun interruptedWriteOrRollbackStillRestoresEarlierFilesBeforePropagating() {
+        for (failure in listOf(java.util.concurrent.CancellationException(), AssertionError())) {
+            for (interrupted in 1..2) {
+                val first = InMemorySharedPrefs().apply { seedRaw("key", "before") }
+                var attempts = 0
+                val last =
+                    ChatReadingPositionStoreTest.InMemoryReadingPrefs {
+                        if (++attempts == interrupted) throw failure
+                        false
+                    }
+                var published = false
+                val changes = PreferenceChanges()
+                changes.stage(first, mapOf("key" to "after")) { published = true }
+                changes.stage(last, mapOf("key" to "added"))
+                assertTrue(failure === assertThrows(failure.javaClass) { changes.save() })
+                assertEquals("before", first.getString("key", null))
+                assertFalse(last.contains("key"))
+                assertFalse(published)
+            }
+        }
     }
 
     @Test

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_import_title">Restore a backup?</string>
+    <string name="backup_import_action">Restore backup</string>
+    <string name="backup_import_confirm">Choose ZIP and restore</string>
+    <string name="backup_import_status">Check restore status</string>
+    <string name="backup_import_scope">Restore to the data folder for %2$s on %1$s.\n\nMatching files overwrite settings, skills, memories and chats. Other Bots and separate memory folders in the backup are affected too. Host settings are not preserved separately. Message channels and scheduled tasks are not paused automatically. Back up your data first.</string>
+    <string name="backup_import_expired">The destination or access changed. Reopen Backup and restore.</string>
+    <string name="backup_import_picker_unavailable">This device could not open the file picker.</string>
+    <string name="backup_import_memory">The file is too large or there is not enough memory. Free up memory or choose a smaller backup. Nothing was uploaded.</string>
+    <string name="backup_import_unreadable">Could not read the selected file. Check access and choose the file again. Nothing was uploaded.</string>
+    <string name="backup_import_refused">Restore request rejected. Check the ZIP file, destination and access.</string>
+    <string name="backup_import_unconfirmed">The restore result is unknown. Check the original task before uploading again.</string>
+    <string name="backup_import_done">Backup restored.</string>
+    <string name="backup_import_running">Restoring in the background. Check progress again later.</string>
+    <string name="backup_import_failed">Restore failed with exit code %1$d.</string>
+    <string name="backup_import_incomplete">Restore incomplete or interrupted. Check the original task.</string>
+</resources>

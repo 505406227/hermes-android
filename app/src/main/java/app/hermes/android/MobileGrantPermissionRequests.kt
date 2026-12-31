@@ -890,21 +890,23 @@ private fun MobileGrantOsPermissionSnapshot.healthCheckError(locale: HermesLocal
     }
 }
 
+internal fun HermesLocale.healthText(
+    zh: String,
+    en: String,
+    ar: String,
+): String =
+    when (this) {
+        HermesLocale.ZH_CN -> zh
+        HermesLocale.AR -> ar
+        else -> en
+    }
+
 private fun healthSourceItem(
     selected: Set<String>,
     snapshot: MobileGrantOsPermissionSnapshot,
     locale: HermesLocale,
 ): GrantPermissionItem {
-    fun text(
-        zh: String,
-        en: String,
-        ar: String,
-    ): String =
-        when (locale) {
-            HermesLocale.ZH_CN -> zh
-            HermesLocale.AR -> ar
-            else -> en
-        }
+    val text = locale::healthText
 
     val readable = snapshot.readableMetrics(selected)
     val sources = snapshot.localHealthSources?.takeIf { it.metrics == readable }
@@ -1020,7 +1022,7 @@ private fun healthSupportItems(
             val labels =
                 FirstLaunchPermissionsCatalog.healthConnectEntries
                     .filter { it.permissionName in affected }
-                    .joinToString(if (zh) "、" else ", ") { it.labelFor(locale) }
+                    .joinToString(locale.healthText("、", ", ", "، ")) { locale.isolateTitle(it.labelFor(locale)) }
             val partial = requested.any(support::allows)
             add(
                 GrantPermissionItem(
@@ -1066,6 +1068,8 @@ private fun evaluateHealthPermissions(
     snapshot: MobileGrantOsPermissionSnapshot,
     locale: HermesLocale,
 ): List<GrantPermissionItem> {
+    val text = locale::healthText
+    val failed = text("读取失败", "Check failed", "تعذّر التحقق")
     // A live probe starts with no provider status. Never turn that initial state into an unsupported-device warning.
     val awaitingProbe = snapshot.healthSourceRefresh != null && !snapshot.healthConnectPermissionsLoaded
     when {
@@ -1073,29 +1077,51 @@ private fun evaluateHealthPermissions(
             return listOf(
                 GrantPermissionItem(
                     id = "health.sdk",
-                    title = "Health Connect 服务",
+                    title = text("Health Connect 服务", "Health Connect", "Health Connect"),
                     state = RuntimePermissionState.UNAVAILABLE,
-                    statusLabel = if (snapshot.healthConnectLoadError != null) "读取失败" else "系统不可用",
-                    detail = snapshot.healthCheckError(locale) ?: "当前设备不支持 Health Connect，无法读写系统健康数据。",
+                    statusLabel = if (snapshot.healthConnectLoadError != null) failed else text("系统不可用", "Unavailable", "غير متاح"),
+                    detail =
+                        snapshot.healthCheckError(locale)
+                            ?: text(
+                                "当前设备不支持 Health Connect，无法读写系统健康数据。",
+                                "Health Connect isn’t available on this device.",
+                                "خدمة Health Connect غير متاحة على هذا الجهاز.",
+                            ),
                     actionLabel = null,
                     action = GrantPermissionActionKind.None,
-                    fallbackGuidance = "替代方式：可直接在对话中手动告知步数、睡眠、体重或饮水等记录。",
+                    fallbackGuidance =
+                        text(
+                            "也可在对话中手动提供健康记录。",
+                            "You can also enter records in the chat.",
+                            "يمكنك أيضًا إدخال سجلاتك في المحادثة.",
+                        ),
                 ),
             )
         !awaitingProbe && snapshot.healthConnectAvailability == HealthConnectAvailability.ProviderUpdateRequired ->
             return listOf(
                 GrantPermissionItem(
                     id = "health.sdk",
-                    title = "Health Connect 服务",
+                    title = text("Health Connect 服务", "Health Connect", "Health Connect"),
                     state = RuntimePermissionState.UNAVAILABLE,
-                    statusLabel = "需要更新",
-                    detail = snapshot.healthCheckError(locale) ?: "当前设备的 Health Connect 需要更新后才能申请或读写健康权限。",
-                    actionLabel = "打开 Health Connect",
+                    statusLabel = text("需要更新", "Update needed", "يلزم التحديث"),
+                    detail =
+                        snapshot.healthCheckError(locale)
+                            ?: text(
+                                "请先更新 Health Connect，再申请健康权限。",
+                                "Update Health Connect before requesting access.",
+                                "حدّث Health Connect قبل طلب الأذونات.",
+                            ),
+                    actionLabel = text("打开 Health Connect", "Open Health Connect", "فتح Health Connect"),
                     action =
                         GrantPermissionActionKind.OpenSystemSettings(
                             SystemPermissionRequest(SystemPermissionDestination.HEALTH_CONNECT_PERMISSIONS),
                         ),
-                    fallbackGuidance = "替代方式：更新前可直接在对话中手动提供健康数值。",
+                    fallbackGuidance =
+                        text(
+                            "更新前也可在对话中手动提供健康记录。",
+                            "Until then, you can enter records in the chat.",
+                            "يمكنك إدخال سجلاتك في المحادثة إلى حين التحديث.",
+                        ),
                 ),
             )
     }
@@ -1112,9 +1138,15 @@ private fun evaluateHealthPermissions(
                     id = if (wantRead) "health.read" else "health.write",
                     title = "Health Connect",
                     state = RuntimePermissionState.NOT_REQUESTED,
-                    statusLabel = if (error == null) "正在检查" else "读取失败",
-                    detail = error ?: "正在核对设备支持的健康指标和已授权项目。",
-                    actionLabel = if (error == null) null else "重新检查",
+                    statusLabel = if (error == null) text("正在检查", "Checking", "جارٍ التحقق") else failed,
+                    detail =
+                        error
+                            ?: text(
+                                "正在核对设备支持的健康指标和已授权项目。",
+                                "Checking supported metrics and permissions.",
+                                "جارٍ التحقق من المقاييس المدعومة والأذونات الممنوحة.",
+                            ),
+                    actionLabel = if (error == null) null else text("重新检查", "Check again", "إعادة التحقق"),
                     action = if (error == null) GrantPermissionActionKind.None else GrantPermissionActionKind.RefreshHealth,
                 ),
             )

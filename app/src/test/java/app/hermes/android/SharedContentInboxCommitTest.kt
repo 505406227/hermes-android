@@ -78,6 +78,91 @@ class SharedContentInboxCommitTest {
         }
     }
 
+    @Test fun accountAndSessionLabelsIsolateEveryFieldAndRespectTheActiveLogin() {
+        val site = "https://work.example:8443".toHttpUrl()
+        val account = AuthAccountInfo(true, "سلمى", "a@example.test", "alice", site.host)
+        val ar = HermesLocale.AR
+        val en = HermesLocale.EN
+        assertEquals("هذا الجهاز", formatShareAccount(phoneOrigin, null, account, ar))
+        assertEquals("هذا الجهاز · الروبوت \u2068alpha\u2069", ar.questionDestination("هذا الجهاز", "alpha"))
+        assertEquals("This device · Bot alpha", en.questionDestination("This device", "alpha"))
+        assertEquals("This device", formatShareAccount(phoneOrigin, null, account, en))
+        assertEquals("Account سلمى (a@example.test) · https://work.example:8443", formatShareAccount(site, "alice", account, en))
+        val origin = "\u2068https://work.example:8443\u2069"
+        assertEquals("الحساب \u2068سلمى\u2069 (\u2068a@example.test\u2069) · $origin", formatShareAccount(site, "alice", account, ar))
+        assertEquals("الحساب \u2068bob\u2069 · $origin", formatShareAccount(site, "bob", account, ar))
+        assertEquals("لم يتم التحقق من الحساب · $origin", formatShareAccount(site, null, account, ar))
+        assertEquals("\u2068سلمى\u2069 · \u2068…445566\u2069", formatShareChoiceSubtitle("سلمى", "secret-445566", true, ar))
+        assertEquals("\u2068سلمى\u2069", formatShareChoiceSubtitle("سلمى", "secret-445566", false, ar))
+    }
+
+    @Test fun messagesCoverAllShareErrorsWithoutShowingPrivatePathsOrChangingUserText() {
+        val chinese = Regex("[一-鿿]")
+        for (message in ShareText.entries) {
+            assertFalse(message.localized(HermesLocale.ZH_CN).isBlank())
+            for (locale in listOf(HermesLocale.EN, HermesLocale.AR)) {
+                val label = message.localized(locale)
+                assertTrue(label.isNotBlank())
+                assertFalse(chinese.containsMatchIn(label))
+            }
+        }
+        assertEquals(ShareText.SPACE, sharedAttachmentFailure(java.io.IOException("/private/photo.jpg ENOSPC")))
+        assertEquals(ShareText.FILE_READ, sharedAttachmentFailure(java.io.IOException("/private/photo.jpg")))
+        assertEquals(ShareText.DUPLICATE.localized(HermesLocale.EN), batch.versionNotice(listOf(image), HermesLocale.EN))
+        assertEquals(ShareText.VERSIONS.localized(HermesLocale.AR), batch.versionNotice(listOf(image.copy(id = "other")), HermesLocale.AR))
+        assertEquals("随图文字", batch.text)
+    }
+
+    @Test fun partialImportsRetainFactsAcrossReopenAndLocaleChanges() {
+        val skipped =
+            SkippedAttachments(2, linkedSetOf(sharedAttachmentFailure(SecurityException()), sharedAttachmentFailure(AttachmentTooLarge())))
+        val partial = batch.copy(skipped = skipped)
+        val old = batch.copy(importNotice = "1 个附件未加入")
+        val ledger = SharedContentLedger(listOf(partial, old))
+        val restored = SharedContentLedger.decode(ledger.encode())
+        assertEquals(ledger, restored)
+        val saved = restored.batches.first()
+        assertTrue(saved.importMessage(HermesLocale.ZH_CN)!!.contains("2 个附件"))
+        assertTrue(saved.importMessage(HermesLocale.EN)!!.contains("permission"))
+        assertTrue(saved.importMessage(HermesLocale.AR)!!.contains("أصغر"))
+        assertEquals(old.importNotice, old.importMessage(HermesLocale.ZH_CN))
+        assertEquals(ShareText.MISSING.localized(HermesLocale.EN), old.importMessage(HermesLocale.EN))
+        assertEquals(ShareText.MISSING.localized(HermesLocale.AR), old.importMessage(HermesLocale.AR))
+    }
+
+    @Test fun anUnreadableLoginLedgerReportsToTheOpenAccountWithoutDeliveringToIt() =
+        runBlocking {
+            val source = source()
+            val original = source.inbox(this)
+            val target = Device(files.newFolder()).inbox(this)
+            source
+                .prefs()
+                .edit()
+                .putString(SHARED_INBOX, "{")
+                .apply()
+            val intent =
+                object : Intent() {
+                    override fun getAction() = Intent.ACTION_SEND
+                }
+            assertTrue(original.receive(intent, "unreadable"))
+            assertEquals(ShareText.READ, original.loginNotice(null)?.message)
+            target.acceptUnassigned(original, "A")
+            assertEquals(ShareText.READ, target.notice)
+            assertNull(original.incomingNotice)
+            assertNull(original.loginNotice(null))
+            assertTrue(target.batches.isEmpty())
+            assertFalse(source.prefs().contains("recipient:share"))
+            assertEquals("{", source.prefs().getString(SHARED_INBOX, null))
+            assertNull(original.loginNotice(target))
+            assertTrue(requireNotNull(target.notice).localized(HermesLocale.EN).contains("pending"))
+            assertTrue(requireNotNull(target.notice).localized(HermesLocale.AR).contains("المشاركات"))
+            val restarted = source.inbox(this)
+            assertEquals(ShareText.READ, restarted.loginNotice(null)?.message)
+            target.dismissNotice()
+            target.acceptUnassigned(restarted, "A")
+            assertEquals(ShareText.READ, target.notice)
+        }
+
     @Test fun failedDestinationCannotConsumeAnAttachmentEvenAfterRetryAndAccountSwitch() =
         runBlocking {
             val source = source()
@@ -201,6 +286,7 @@ class SharedContentInboxCommitTest {
             assertEquals(listOf(batch), target.batches)
             assertEquals(listOf(batch), original.batches)
             assertNull(original.incomingNotice)
+            assertEquals(ShareText.CLEANUP, target.notice)
             assertEquals("A", source.prefs().getString("recipient:share", null))
             assertTrue(target.discard(batch.id))
             target.acceptUnassigned(original, "A")
@@ -270,7 +356,15 @@ class SharedContentInboxCommitTest {
             deliver()
             val old = requireNotNull(inbox.incomingNotice)
             assertEquals(inbox.notice, old.message)
-            assertFalse(old.message.contains("文字"))
+            assertEquals(ShareText.IMPORT_SAVE, old.message)
+            assertTrue(old.message.localized(HermesLocale.EN).contains("storage"))
+            assertTrue(old.message.localized(HermesLocale.AR).contains("التخزين"))
+            val current = Device(files.newFolder()).also { it.failures = 1 }.inbox(this)
+            assertFalse(current.saveFirstQuestion(null, "问题"))
+            assertNull(inbox.loginNotice(current))
+            current.dismissNotice()
+            assertTrue(inbox.loginNotice(current) === old)
+            assertFalse(old.message.localized(HermesLocale.ZH_CN).contains("文字"))
             phone.failures = 1
             assertFalse(inbox.saveFirstQuestion(null, "独立问题"))
             assertTrue(inbox.incomingNotice === old)

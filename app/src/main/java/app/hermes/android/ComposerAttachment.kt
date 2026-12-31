@@ -40,16 +40,21 @@ internal fun processedPhotoNoticeFor(item: ComposerAttachment): String =
         ProcessedPhotoOriginalState.IN_APP_DELETED -> PROCESSED_PHOTO_NO_ORIGINAL_NOTICE
     }
 
-internal fun processedPhotoNoticeFor(items: Collection<ComposerAttachment>): String {
+internal fun processedPhotoNoticeFor(
+    items: Collection<ComposerAttachment>,
+    locale: HermesLocale = HermesLocale.ZH_CN,
+): String {
     val processed = items.filter { it.processedCopy && it.isImage }
     if (processed.isEmpty()) return PROCESSED_PHOTO_NOTICE
     val states = processed.map { classifyProcessedPhotoOriginal(it.sourceUri) }.toSet()
-    return when {
-        states == setOf(ProcessedPhotoOriginalState.EXTERNAL_SOURCE) -> PROCESSED_PHOTO_NOTICE
-        states == setOf(ProcessedPhotoOriginalState.IN_APP_DELETED) -> PROCESSED_PHOTO_NO_ORIGINAL_NOTICE
-        ProcessedPhotoOriginalState.IN_APP_DELETED in states -> PROCESSED_PHOTO_MIXED_ORIGINAL_NOTICE
-        else -> PROCESSED_PHOTO_UNKNOWN_ORIGINAL_NOTICE
-    }
+    val copy =
+        when {
+            states == setOf(ProcessedPhotoOriginalState.EXTERNAL_SOURCE) -> ShareText.ORIGINAL_KEPT
+            states == setOf(ProcessedPhotoOriginalState.IN_APP_DELETED) -> ShareText.ORIGINAL_REMOVED
+            ProcessedPhotoOriginalState.IN_APP_DELETED in states -> ShareText.SOME_REMOVED
+            else -> ShareText.UNKNOWN_ORIGINAL
+        }
+    return copy.localized(locale)
 }
 
 internal data class ComposerAttachment(

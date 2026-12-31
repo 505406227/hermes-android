@@ -9,6 +9,7 @@ import android.provider.OpenableColumns
 import androidx.browser.customtabs.CustomTabsIntent
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
 
 internal inline fun safeLaunchActivityContract(
     onLaunch: () -> Unit,
@@ -123,19 +124,24 @@ internal fun readDocumentBytesBounded(
             ?.substringAfterLast('/')
             ?.trim()
             ?.takeIf(String::isNotEmpty) ?: "document.bin"
-    val bytes =
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(16 * 1024)
-            var total = 0L
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                total += n
-                require(total <= maxBytes) { "文件超过允许的最大读取上限" }
-                out.write(buf, 0, n)
-            }
-            out.toByteArray()
-        } ?: throw IllegalStateException("无法读取所选文件")
-    return fileName to bytes
+    val input = context.contentResolver.openInputStream(uri) ?: throw IllegalStateException("无法读取所选文件")
+    return fileName to readDocumentBytesBounded(input, maxBytes)
 }
+
+internal fun readDocumentBytesBounded(
+    input: InputStream,
+    maxBytes: Long,
+): ByteArray =
+    input.use {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            require(total <= maxBytes) { "文件超过允许的最大读取上限" }
+            out.write(buf, 0, n)
+        }
+        out.toByteArray()
+    }

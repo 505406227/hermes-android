@@ -570,14 +570,31 @@ class WorkspacePersistenceAndRollbackTest {
             coordinator.persistDraft(
                 slot = "slot-a",
                 text = "覆盖失败的文本",
-                key = "key-a2",
+                key = "key-a",
                 profile = "alpha",
             ),
         )
+        assertEquals(0, prefs.failNextCommits)
         val afterOverwriteFailure = coordinator.loadDrafts().single()
         assertEquals("第一条草稿", afterOverwriteFailure.text)
         assertEquals("key-a", afterOverwriteFailure.createKey)
         assertEquals(listOf(attachment), afterOverwriteFailure.attachments)
+
+        prefs.failNextCommits = 1
+        assertFalse(
+            coordinator.persistDraft(
+                slot = "slot-a",
+                text = "换键拒写不影响原槽",
+                key = "key-a2",
+                profile = "alpha",
+            ),
+        )
+        assertEquals(0, prefs.failNextCommits)
+        val afterKeyChangeFailure = coordinator.loadDrafts().single()
+        assertEquals("slot-a", afterKeyChangeFailure.slot)
+        assertEquals("第一条草稿", afterKeyChangeFailure.text)
+        assertEquals("key-a", afterKeyChangeFailure.createKey)
+        assertEquals(listOf(attachment), afterKeyChangeFailure.attachments)
     }
 
     @Test

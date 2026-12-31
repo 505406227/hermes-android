@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Process
 import android.text.Html
+import kotlinx.coroutines.CancellationException
 
 internal sealed interface SharedContentInput {
     data class Payload(
@@ -15,7 +16,7 @@ internal sealed interface SharedContentInput {
     ) : SharedContentInput
 
     data class Invalid(
-        val reason: String,
+        val reason: ShareText,
     ) : SharedContentInput
 }
 
@@ -39,16 +40,16 @@ internal fun parseSharedContentIntent(intent: Intent?): SharedContentInput? {
         val image = matches("image/*")
         val pdf = matches("application/pdf")
         val textual = matches("text/plain") || matches("text/html") || matches("text/uri-list")
-        if (!image && !pdf && !textual) return SharedContentInput.Invalid("可分享文字、网页、图片或 PDF")
+        if (!image && !pdf && !textual) return SharedContentInput.Invalid(ShareText.UNSUPPORTED)
         val text = sharedIntentText(intent, textual)
         if (!image && !pdf) {
             return if (action == Intent.ACTION_SEND && text.isNotBlank()) {
                 SharedContentInput.Payload(text = text)
             } else {
-                SharedContentInput.Invalid("分享内容里没有文字或网页地址")
+                SharedContentInput.Invalid(ShareText.NO_TEXT)
             }
         }
-        if (pdf && action != Intent.ACTION_SEND) return SharedContentInput.Invalid("请每次分享一份 PDF")
+        if (pdf && action != Intent.ACTION_SEND) return SharedContentInput.Invalid(ShareText.ONE_PDF)
         val uris = linkedSetOf<Uri>()
         if (action == Intent.ACTION_SEND) {
             intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)?.let(uris::add)
@@ -62,14 +63,16 @@ internal fun parseSharedContentIntent(intent: Intent?): SharedContentInput? {
             }
         }
         when {
-            uris.isEmpty() -> SharedContentInput.Invalid("分享内容里没有附件")
-            uris.size > MAX_COMPOSER_IMAGES -> SharedContentInput.Invalid("一次最多分享 $MAX_COMPOSER_IMAGES 张图片，请分批分享")
-            action == Intent.ACTION_SEND && uris.size != 1 -> SharedContentInput.Invalid("分享的附件数量不符，请重新分享")
-            uris.any { it.scheme != "content" || it.authority.isNullOrBlank() } -> SharedContentInput.Invalid("分享的附件来源无效")
+            uris.isEmpty() -> SharedContentInput.Invalid(ShareText.NO_FILE)
+            uris.size > MAX_COMPOSER_IMAGES -> SharedContentInput.Invalid(ShareText.TOO_MANY)
+            action == Intent.ACTION_SEND && uris.size != 1 -> SharedContentInput.Invalid(ShareText.FILE_COUNT)
+            uris.any { it.scheme != "content" || it.authority.isNullOrBlank() } -> SharedContentInput.Invalid(ShareText.INVALID_SOURCE)
             else -> SharedContentInput.Payload(text, uris.toList(), pdf)
         }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
     } catch (_: RuntimeException) {
-        SharedContentInput.Invalid("分享内容无效，请重新分享")
+        SharedContentInput.Invalid(ShareText.INVALID)
     }
 }
 

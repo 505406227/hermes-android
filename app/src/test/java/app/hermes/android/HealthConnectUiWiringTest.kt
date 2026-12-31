@@ -283,6 +283,49 @@ class HealthConnectUiWiringTest {
     }
 
     @Test
+    fun supportLabelsAreIsolatedAndLoadingErrorsUseTheCurrentLanguage() {
+        val metrics = setOf("wrist_temperature", "mindful_minutes")
+        val unavailable = HealthConnectPermissionCatalog.requiredReadPermissions(metrics)
+        val loaded =
+            MobileGrantOsPermissionSnapshot(
+                healthConnectAvailability = HealthConnectAvailability.Available,
+                healthConnectPermissionsLoaded = true,
+                healthSupport = HealthPermissionSupport(unavailable = unavailable),
+            )
+
+        fun items(
+            snapshot: MobileGrantOsPermissionSnapshot,
+            locale: HermesLocale,
+        ) = evaluateCapabilityPermissionItems(
+            MobileCapability.HEALTH,
+            setOf(MobileOperationType.READ),
+            MobileDataScope(healthReadMetrics = metrics),
+            allowBackground = false,
+            snapshot = snapshot,
+            locale = locale,
+        )
+
+        val arabic = items(loaded, HermesLocale.AR).single { it.id == "health.unavailable" }
+        assertTrue("\u2069، \u2068" in arabic.title)
+        assertEquals(2, arabic.title.count { it == '\u2068' })
+        assertTrue("手腕皮肤温度" in items(loaded, HermesLocale.ZH_CN).first { it.id == "health.unavailable" }.title)
+        assertTrue("Wrist skin temperature" in items(loaded, HermesLocale.EN).first { it.id == "health.unavailable" }.title)
+        val unread = loaded.copy(healthConnectPermissionsLoaded = false)
+        val failed = unread.copy(healthConnectLoadError = "检测失败")
+        for (locale in listOf(HermesLocale.EN, HermesLocale.AR)) {
+            val sdk = failed.copy(healthConnectAvailability = HealthConnectAvailability.Unavailable)
+            val update = loaded.copy(healthConnectAvailability = HealthConnectAvailability.ProviderUpdateRequired)
+            for (snapshot in listOf(unread, failed, sdk, update, sdk.copy(healthConnectLoadError = null))) {
+                for (item in items(snapshot, locale)) {
+                    val labels = listOfNotNull(item.title, item.statusLabel, item.detail, item.actionLabel, item.fallbackGuidance)
+                    assertFalse(labels.any { Regex("[一-鿿]").containsMatchIn(it) })
+                }
+            }
+            assertEquals(GrantPermissionActionKind.RefreshHealth, items(failed, locale).first().action)
+        }
+    }
+
+    @Test
     fun aFeatureLookupFailureIsNeitherAnOsDenialNorAReasonToRequestOtherFeatures() =
         runTest {
             val state =

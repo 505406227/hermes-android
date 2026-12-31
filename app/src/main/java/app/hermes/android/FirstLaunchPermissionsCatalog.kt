@@ -183,6 +183,7 @@ internal enum class FirstLaunchPermissionItemStatus(
     INSTALL_TIME_AUTO("安装自带"),
     UNAVAILABLE("当前不可用"),
     MANUAL_CHECK("待检测"),
+    UNVERIFIED("待核实"),
     ;
 
     fun labelFor(locale: HermesLocale): String =
@@ -196,6 +197,7 @@ internal enum class FirstLaunchPermissionItemStatus(
                 INSTALL_TIME_AUTO -> "Automatic"
                 UNAVAILABLE -> "Unavailable"
                 MANUAL_CHECK -> "Pending check"
+                UNVERIFIED -> if (locale == HermesLocale.AR) "لم يُتحقق بعد" else "Not checked"
             }
         }
 }
@@ -220,6 +222,9 @@ internal data class FirstLaunchPermissionSnapshot(
 
     val supportedHealthPermissions: Set<String>
         get() = FirstLaunchPermissionsCatalog.allHealthConnectPermissionNames.filterTo(linkedSetOf(), healthSupport::allows)
+
+    val noHealthItemsOffered: Boolean
+        get() = healthLoaded && !healthCheckFailed && healthSupport.unverified.isEmpty() && supportedHealthPermissions.isEmpty()
 
     fun withHealth(health: HealthConnectUiProbeState): FirstLaunchPermissionSnapshot =
         copy(
@@ -254,6 +259,7 @@ internal data class FirstLaunchProgressSummary(
     val specialTotalCount: Int,
     val healthGrantedCount: Int,
     val healthTotalCount: Int,
+    val healthProgressZh: String,
     val installTimeCount: Int,
     val skippedGroupCount: Int,
     val healthAvailability: HealthConnectAvailability,
@@ -635,7 +641,8 @@ internal object FirstLaunchPermissionsCatalog {
             }
             FirstLaunchPermissionCategory.HEALTH_CONNECT ->
                 when {
-                    snapshot.healthCheckFailed || !snapshot.healthLoaded -> FirstLaunchPermissionItemStatus.MANUAL_CHECK
+                    snapshot.healthCheckFailed -> FirstLaunchPermissionItemStatus.UNVERIFIED
+                    !snapshot.healthLoaded -> FirstLaunchPermissionItemStatus.MANUAL_CHECK
                     snapshot.healthAvailability != HealthConnectAvailability.Available ->
                         if (entry.group.id in snapshot.skippedGroupIds) {
                             FirstLaunchPermissionItemStatus.SKIPPED
@@ -643,7 +650,7 @@ internal object FirstLaunchPermissionsCatalog {
                             FirstLaunchPermissionItemStatus.UNAVAILABLE
                         }
                     entry.permissionName in snapshot.healthSupport.unavailable -> FirstLaunchPermissionItemStatus.UNAVAILABLE
-                    entry.permissionName in snapshot.healthSupport.unverified -> FirstLaunchPermissionItemStatus.MANUAL_CHECK
+                    entry.permissionName in snapshot.healthSupport.unverified -> FirstLaunchPermissionItemStatus.UNVERIFIED
                     entry.permissionName in snapshot.healthGranted -> FirstLaunchPermissionItemStatus.GRANTED
                     entry.group.id in snapshot.skippedGroupIds -> FirstLaunchPermissionItemStatus.SKIPPED
                     else -> FirstLaunchPermissionItemStatus.DENIED
@@ -740,6 +747,7 @@ internal object FirstLaunchPermissionsCatalog {
                 group.category != FirstLaunchPermissionCategory.INSTALL_TIME &&
                     group.id in snapshot.skippedGroupIds
             }
+        val supportedCount = snapshot.supportedHealthPermissions.size
         return FirstLaunchProgressSummary(
             totalEntries = allEntries.size,
             runtimeGrantedCount = runtimeGranted,
@@ -747,7 +755,13 @@ internal object FirstLaunchPermissionsCatalog {
             specialGrantedCount = specialGranted,
             specialTotalCount = specialOsEntries.size,
             healthGrantedCount = healthGranted,
-            healthTotalCount = snapshot.supportedHealthPermissions.size,
+            healthTotalCount = supportedCount,
+            healthProgressZh =
+                when {
+                    supportedCount > 0 -> "$healthGranted/$supportedCount"
+                    snapshot.noHealthItemsOffered -> "设备未提供"
+                    else -> "待核实"
+                },
             installTimeCount = installTimeEntries.size,
             skippedGroupCount = skippedGroupCount,
             healthAvailability = snapshot.healthAvailability,
@@ -772,7 +786,7 @@ internal object FirstLaunchPermissionsCatalog {
             "READ_OXYGEN_SATURATION" -> "血氧饱和度（读取）"
             "READ_BLOOD_PRESSURE" -> "血压（读取）"
             "READ_BLOOD_GLUCOSE" -> "血糖（读取）"
-            "READ_SKIN_TEMPERATURE" -> "皮肤温度（读取）"
+            "READ_SKIN_TEMPERATURE" -> "手腕皮肤温度（读取）"
             "READ_WEIGHT" -> "体重（读取）"
             "READ_BODY_FAT" -> "体脂率（读取）"
             "READ_LEAN_BODY_MASS" -> "去脂体重（读取）"
@@ -1068,7 +1082,7 @@ private fun healthPermissionLabelEn(permission: String): String =
         "READ_OXYGEN_SATURATION" -> "Oxygen saturation (read)"
         "READ_BLOOD_PRESSURE" -> "Blood pressure (read)"
         "READ_BLOOD_GLUCOSE" -> "Blood glucose (read)"
-        "READ_SKIN_TEMPERATURE" -> "Skin temperature (read)"
+        "READ_SKIN_TEMPERATURE" -> "Wrist skin temperature (read)"
         "READ_WEIGHT" -> "Weight (read)"
         "READ_BODY_FAT" -> "Body fat (read)"
         "READ_LEAN_BODY_MASS" -> "Lean body mass (read)"
@@ -1301,7 +1315,7 @@ internal class FirstLaunchPermissionQueue {
                 outcomes[id] =
                     when {
                         snapshot.healthCheckFailed -> FirstLaunchStepResolution.UNVERIFIED
-                        snapshot.healthAvailability != HealthConnectAvailability.Available ->
+                        snapshot.healthAvailability != HealthConnectAvailability.Available || snapshot.noHealthItemsOffered ->
                             FirstLaunchStepResolution.UNAVAILABLE
                         !snapshot.healthLoaded || snapshot.healthSupport.unverified.isNotEmpty() -> FirstLaunchStepResolution.UNVERIFIED
                         snapshot.supportedHealthPermissions.all { it in snapshot.healthGranted } -> FirstLaunchStepResolution.GRANTED
@@ -1364,7 +1378,7 @@ internal class FirstLaunchPermissionQueue {
                         snapshot.healthCheckFailed ||
                             (!snapshot.healthLoaded && snapshot.healthAvailability == HealthConnectAvailability.Available) ->
                             outcomes[capability.id] = FirstLaunchStepResolution.UNVERIFIED
-                        snapshot.healthAvailability != HealthConnectAvailability.Available -> {
+                        snapshot.healthAvailability != HealthConnectAvailability.Available || snapshot.noHealthItemsOffered -> {
                             outcomes[capability.id] = FirstLaunchStepResolution.UNAVAILABLE
                             attempted.add(capability.id)
                         }

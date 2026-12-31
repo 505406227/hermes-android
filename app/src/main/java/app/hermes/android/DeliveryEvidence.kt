@@ -2,6 +2,7 @@ package app.hermes.android
 
 import android.content.Context
 import android.content.SharedPreferences
+import kotlinx.coroutines.CancellationException
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
@@ -70,14 +71,17 @@ internal class DeliveryEvidence(
  * with a fresh revision so even a same-value retry cannot be treated as an empty transaction. */
 internal fun SharedPreferences.commitRevocation(update: SharedPreferences.Editor.() -> Unit): Boolean {
     repeat(2) { attempt ->
-        if (runCatching {
+        val committed =
+            try {
                 val edit = edit().apply(update)
                 if (attempt != 0) edit.putString("delivery-revision", UUID.randomUUID().toString())
                 edit.commit()
-            }.getOrDefault(false)
-        ) {
-            return true
-        }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+        if (committed) return true
     }
     return false
 }

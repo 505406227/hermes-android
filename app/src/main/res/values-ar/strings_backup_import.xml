@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_import_title">هل تريد استعادة نسخة احتياطية؟</string>
+    <string name="backup_import_action">استعادة نسخة احتياطية</string>
+    <string name="backup_import_confirm">اختيار ملف ZIP والاستعادة</string>
+    <string name="backup_import_status">التحقق من حالة الاستعادة</string>
+    <string name="backup_import_scope">ستُستعاد النسخة إلى مجلد بيانات %2$s على %1$s.\n\nستستبدل الملفات المتطابقة الإعدادات والمهارات والذكريات والمحادثات. وستتأثر أيضًا بيانات البوتات الأخرى ومجلدات الذاكرة المستقلة إن شملتها النسخة. لن تُحفظ إعدادات المضيف بشكل منفصل، ولن تتوقف قنوات الرسائل والمهام المجدولة تلقائيًا. يُنصح بإنشاء نسخة احتياطية أولًا.</string>
+    <string name="backup_import_expired">تغيّرت الوجهة أو صلاحيات الوصول. أعد فتح النسخ الاحتياطي والاستعادة.</string>
+    <string name="backup_import_picker_unavailable">تعذّر فتح منتقي الملفات على هذا الجهاز.</string>
+    <string name="backup_import_memory">الملف كبير جدًا أو الذاكرة المتاحة غير كافية. حرّر بعض الذاكرة أو اختر نسخة أصغر. لم يُرفع أي ملف.</string>
+    <string name="backup_import_unreadable">تعذّرت قراءة الملف المحدّد. تحقق من صلاحيات الوصول ثم اختره من جديد. لم يُرفع أي ملف.</string>
+    <string name="backup_import_refused">رُفض طلب الاستعادة. تحقق من ملف ZIP والوجهة وصلاحيات الوصول.</string>
+    <string name="backup_import_unconfirmed">تعذّر تأكيد نتيجة الاستعادة. تحقق من المهمة الأصلية قبل إعادة الرفع.</string>
+    <string name="backup_import_done">تمت استعادة النسخة الاحتياطية.</string>
+    <string name="backup_import_running">تستمر الاستعادة في الخلفية. تحقق من التقدم لاحقًا.</string>
+    <string name="backup_import_failed">فشلت الاستعادة برمز الخروج %1$d.</string>
+    <string name="backup_import_incomplete">لم تكتمل الاستعادة أو انقطعت. تحقق من المهمة الأصلية.</string>
+</resources>

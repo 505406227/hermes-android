@@ -24,11 +24,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -449,13 +446,8 @@ class MainActivity : ComponentActivity() {
                         if (dashboard.phoneSheet) PhoneGatewaySheet(dashboard)
                     }
                     // An import started before login can finish after the account opens.
-                    unassigned.incomingNotice?.let { issue ->
-                        val dismiss = { unassigned.dismissIncomingNotice(issue) }
-                        AlertDialog(
-                            onDismissRequest = dismiss,
-                            text = { Text(issue.message) },
-                            confirmButton = { TextButton(onClick = dismiss) { Text(hermesString(AppStringKey.MENU_DISMISS)) } },
-                        )
+                    unassigned.loginNotice(current?.inbox)?.let { issue ->
+                        ShareNoticeDialog(issue.message) { unassigned.dismissIncomingNotice(issue) }
                     }
                 }
             }
@@ -6002,7 +5994,9 @@ internal fun Root(
     var chooseQuestion by remember(firstQuestion?.id) { mutableStateOf<Boolean?>(null) }
     val questionAuth = state.authGeneration
 
-    fun shareAccountLabel(): String = formatShareAccount(api.origin, api.userId, accountInfo)
+    val shareLocale = LocalHermesLocale.current
+
+    fun shareAccountLabel(): String = formatShareAccount(api.origin, api.userId, accountInfo, shareLocale)
 
     fun canPlaceQuestion(target: SessionState): Boolean {
         if (firstQuestion == null ||
@@ -10182,9 +10176,9 @@ internal fun Root(
                                             question = firstQuestion,
                                             destination =
                                                 if (directQuestion) {
-                                                    "${shareAccountLabel()} · Bot ${session.botProfile}"
+                                                    shareLocale.questionDestination(shareAccountLabel(), session.botProfile)
                                                 } else {
-                                                    "问题已保存在本机"
+                                                    ShareText.SAVED.localized(shareLocale)
                                                 },
                                             add =
                                                 if (!directQuestion) {

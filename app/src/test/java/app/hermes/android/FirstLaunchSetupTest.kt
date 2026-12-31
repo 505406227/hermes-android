@@ -335,6 +335,44 @@ class FirstLaunchSetupTest {
     }
 
     @Test
+    fun noSupportedHealthItemsNeverLookGrantedAtStartOrAfterRecreation() {
+        val catalog = FirstLaunchPermissionsCatalog
+        val health = FirstLaunchSelectableCapability.HEALTH_CONNECT
+        val all = catalog.allHealthConnectPermissionNames
+        val snapshot =
+            FirstLaunchPermissionSnapshot(
+                healthAvailability = HealthConnectAvailability.Available,
+                healthGranted = all,
+                healthLoaded = true,
+                healthSupport = HealthPermissionSupport(unavailable = all),
+            )
+        val queue = FirstLaunchPermissionQueue()
+        val selected = setOf(health.id)
+        val capabilities = listOf(health)
+        val previous = FirstLaunchQueueStep.HealthConnectBatch(all).toPersistedState()
+        assertNull(queue.start(selected, snapshot, capabilities))
+        assertEquals(FirstLaunchStepResolution.UNAVAILABLE, queue.outcomeFor(health.id))
+        assertEquals(0, queue.summary().grantedCount)
+        assertEquals("设备未提供", firstLaunchCapabilityBadge(health, snapshot, emptySet()))
+        assertEquals("Unavailable", firstLaunchCapabilityBadge(health, snapshot, selected, locale = HermesLocale.EN))
+        assertEquals("غير متاح", firstLaunchCapabilityBadge(health, snapshot, selected, locale = HermesLocale.AR))
+        assertEquals("设备未提供", catalog.summarize(snapshot).healthProgressZh)
+        assertNull(queue.reconcileAndResume(previous, selected, snapshot, capabilities))
+        assertEquals(FirstLaunchStepResolution.UNAVAILABLE, queue.outcomeFor(health.id))
+        val unchecked = snapshot.copy(healthSupport = HealthPermissionSupport(unverified = all))
+        assertNull(queue.start(selected, unchecked, capabilities))
+        assertEquals(FirstLaunchStepResolution.UNVERIFIED, queue.outcomeFor(health.id))
+        assertEquals("待核实", catalog.summarize(unchecked).healthProgressZh)
+        val detail = catalog.evaluateEntryStatus(catalog.healthConnectEntries.first(), unchecked)
+        assertEquals("待核实", detail.labelZh)
+        assertEquals("Not checked", detail.labelFor(HermesLocale.EN))
+        assertEquals("لم يُتحقق بعد", detail.labelFor(HermesLocale.AR))
+        assertNull(queue.reconcileAndResume(previous, selected, unchecked, capabilities))
+        assertEquals(FirstLaunchStepResolution.UNVERIFIED, queue.outcomeFor(health.id))
+        assertEquals("待核实", firstLaunchCapabilityBadge(health, unchecked, selected))
+    }
+
+    @Test
     fun unverifiedFeaturesAreNotRequestedOrReportedAsGrantedWhenOtherItemsSucceed() {
         val catalog = FirstLaunchPermissionsCatalog
         val capability = FirstLaunchSelectableCapability.HEALTH_CONNECT

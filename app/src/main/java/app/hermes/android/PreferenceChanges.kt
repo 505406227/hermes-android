@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.content.SharedPreferences
+import kotlinx.coroutines.CancellationException
 
 private val preferenceTransferLock = Any()
 
@@ -130,8 +131,27 @@ internal class PreferenceChanges {
                 if (previous.isNotEmpty()) rollback.add { write(file, previous) }
                 check(write(file, fields))
             }
-        } catch (_: Exception) {
-            rollback.asReversed().forEach { runCatching { it() } }
+        } catch (failure: Throwable) {
+            // A failed editor can publish to RAM before throwing. Restore every file, even if a later
+            // rollback is interrupted, then propagate cancellation or a fatal failure to the caller.
+            var abort = failure.takeUnless { it is Exception && it !is CancellationException }
+            for (restore in rollback.asReversed()) {
+                try {
+                    restore()
+                } catch (problem: Throwable) {
+                    if (problem is Exception && problem !is CancellationException) continue
+                    val prior = abort
+                    when {
+                        prior == null -> abort = problem
+                        prior is CancellationException && problem !is CancellationException -> {
+                            problem.addSuppressed(prior)
+                            abort = problem
+                        }
+                        prior !== problem -> prior.addSuppressed(problem)
+                    }
+                }
+            }
+            if (abort != null) throw abort
             return false
         }
         return true

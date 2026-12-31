@@ -152,7 +152,8 @@ internal class WorkgroupDraftStore(
         source: String,
         values: List<IndependentReview>,
     ) {
-        check(prefs.edit().putString("reviews:$source", JSONArray(values.map { it.saved() }).toString()).commit()) { "评审记录未能保存" }
+        val encoded = JSONArray(values.map { it.saved() }).toString()
+        check(prefs.commitOrRestore(mapOf("reviews:$source" to encoded))) { "评审记录未能保存" }
         reviewRevision++
     }
 
@@ -196,26 +197,33 @@ internal class WorkgroupDraftStore(
     fun draftId(
         source: String,
         proposed: String,
-    ): String {
-        prefs.getString("reserved:$source", null)?.let { return it }
-        check(prefs.edit().putString("reserved:$source", proposed).commit()) { "工作群草稿未能保存" }
-        return proposed
-    }
+    ): String =
+        synchronized(prefs) {
+            val key = "reserved:$source"
+            prefs.getString(key, null)?.let { return@synchronized it }
+            check(prefs.commitOrRestore(mapOf(key to proposed))) { "工作群草稿未能保存" }
+            proposed
+        }
 
     fun link(
         source: String,
         room: HostedGroupRoom,
         proposal: WorkgroupProposal,
     ) {
-        val editor =
-            prefs
-                .edit()
-                .putString("room:$source", room.key)
-                .putString("stage:${room.key}", proposal.stage.wire)
-                .putString("plan:${room.key}", proposal.toJson().toString())
-                .putString("project:${room.key}", proposal.project)
-        if (source.startsWith("manual:")) editor.remove("plan:$source").remove("room:$source").remove("reserved:$source")
-        check(editor.commit()) { "工作群草稿未能保存" }
+        val fields =
+            buildMap<String, String?> {
+                put("stage:${room.key}", proposal.stage.wire)
+                put("plan:${room.key}", proposal.toJson().toString())
+                put("project:${room.key}", proposal.project)
+                if (source.startsWith("manual:")) {
+                    put("plan:$source", null)
+                    put("room:$source", null)
+                    put("reserved:$source", null)
+                } else {
+                    put("room:$source", room.key)
+                }
+            }
+        check(prefs.commitOrRestore(fields)) { "工作群草稿未能保存" }
     }
 
     fun stage(room: HostedGroupRoom): WorkgroupStage? =
@@ -268,9 +276,8 @@ internal class WorkgroupDraftStore(
         result: List<ProjectDecision>,
     ) {
         val key = "decisions:${room.key}"
-        val editor = prefs.edit()
-        if (result.isEmpty()) editor.remove(key) else editor.putString(key, JSONArray(result.map(ProjectDecision::saved)).toString())
-        check(editor.commit()) { "决定未能保存，请检查手机存储" }
+        val encoded = if (result.isEmpty()) null else JSONArray(result.map(ProjectDecision::saved)).toString()
+        check(prefs.commitOrRestore(mapOf(key to encoded))) { "决定未能保存，请检查手机存储" }
         decisionRevision++
     }
 

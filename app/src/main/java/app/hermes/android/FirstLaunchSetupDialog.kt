@@ -418,13 +418,14 @@ internal fun FirstLaunchSetupDialog(
                         // Section 3: 31 Health Connect permissions
                         FirstLaunchSectionBlock(
                             category = FirstLaunchPermissionCategory.HEALTH_CONNECT,
-                            progressLabel = "${summary.healthGrantedCount}/${summary.healthTotalCount}",
+                            progressLabel = summary.healthProgressZh,
                         ) {
                             val healthActionLabel =
                                 when {
                                     retryHealthCheck -> "重新检查健康权限"
                                     !health.permissionsLoaded -> "正在检查健康权限"
-                                    healthAvailability != HealthConnectAvailability.Available -> "查看 Health Connect"
+                                    healthAvailability != HealthConnectAvailability.Available || snapshot.noHealthItemsOffered ->
+                                        "查看 Health Connect"
                                     pendingHealth.isEmpty() -> "管理健康权限"
                                     else -> "授权健康数据（${pendingHealth.size}）"
                                 }
@@ -598,7 +599,7 @@ private fun FirstLaunchHeader(
     val overview =
         "共 ${summary.totalEntries} 项 · 常用 ${summary.runtimeGrantedCount}/${summary.runtimeTotalCount}" +
             " · 系统专属 ${summary.specialGrantedCount}/${summary.specialTotalCount}" +
-            " · 健康 ${summary.healthGrantedCount}/${summary.healthTotalCount}" +
+            " · 健康 ${summary.healthProgressZh}" +
             " · 安装自带 ${summary.installTimeCount}"
     Text(
         text = overview,
@@ -699,7 +700,7 @@ private fun FirstLaunchGroupRow(
     val space = dims.spacing
     val scheme = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(14.dp)
-    val allGranted = summary.grantedCount == summary.totalCount && !summary.unavailable
+    val allGranted = summary.totalCount > 0 && summary.grantedCount == summary.totalCount && !summary.unavailable
     val badgeBg =
         when {
             allGranted -> scheme.primaryContainer
