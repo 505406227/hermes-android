@@ -3,6 +3,9 @@ name: Android 14+ CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - docs/handoff.md
+      - docs/feature-coverage.md
   pull_request:
     branches: [main]
   workflow_dispatch:

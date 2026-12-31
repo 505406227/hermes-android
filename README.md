@@ -1,24 +1,46 @@
 # Hermes Android
 
-在手机上直接运行 Hermes Agent，或连接自己的服务器，在一个应用里完成对话、查文件、记日程与经授权的手机协助。
+在手机上运行 Hermes Agent，或连接自己的服务器。
 
-**[下载最新正式版 v1.0.8（构建 50）](https://github.com/505406227/hermes-android/releases/latest)** · [核对安装包](docs/android.md#核对安装包) · [安装说明](docs/local-gateway.md)
+**[下载正式版 v1.0.8（构建 50）](https://github.com/505406227/hermes-android/releases/latest)** · [核对安装包](docs/android.md#核对安装包)
 
-适用于 **Android 14（API 34）及以上**的 ARM64 手机。请在发布页的 **Assets** 中选择以 `-arm64.apk` 结尾的安装包。升级时直接覆盖安装以保留原有数据，请勿先卸载。
+适用于 Android 14 及以上的 ARM64 手机。在发布页的 **Assets** 中选择 `-arm64.apk`。升级时请直接覆盖安装，保留原有数据。请勿先卸载。
 
-> 已安装构建 `51` 或 `52` 的用户无法保留数据降级回构建 `50`；请勿先卸载，构建 `50` 也不是构建 `51` 或 `52` 的修复包。
+> **已安装构建 51 或 52？** 构建 50 无法修复这两个版本，也不支持保留数据降级。
 
-## 主要能力
+## 开发版预览
 
-以下列出项目当前能力；各已发布版本包含的内容请查看对应[发布说明](https://github.com/505406227/hermes-android/releases)。
+<sub>以下示例来自尚未发布的 main 开发版，使用 Android 模拟器和模拟数据。</sub>
 
-- **本机运行**　内置 [Hermes Agent](https://github.com/NousResearch/hermes-agent)，登录模型账号或填写 API 密钥即可使用。会话留在手机上，推理由所选服务完成。当前主线代码已对齐 [Hermes Agent 1.1.2](https://github.com/NousResearch/hermes-agent/releases/tag/v1.1.2)。
-- **连接远端**　使用自己的 Hermes Webapp 地址登录，支持远端 `v1.1.1` 及其他受支持站点，详见[兼容性与核对清单](docs/compatibility.md)。
-- **聊天与文件**　切换模型，预览网页和图表，把日程加入日历，保存 Word、Excel 和 PowerPoint 文件。私聊中有来源记录的文件可保存到「下载/Hermes」，取回远端文件需要原会话访问权限。
-- **提醒**　离开应用后的远程提醒需自行配置[通知中继](relay/README.md)和兼容的服务器连接器，可选用 Firebase 加快唤醒。
-- **气泡与手机操作**　在标准私聊里点「⋯ → [悬浮气泡](docs/android.md#让助手使用手机)」，切到其他应用后仍可继续原会话。涉及读取其他应用、屏幕内容或写入本机数据的操作，均按你为对应 Bot 授予的权限范围单独授权执行。
+### 在日历里安排自习
 
-应用更新提醒位于设置中，可在「关于 Hermes → 应用更新」开启自动下载更新。
+> 下周一到周五，每天帮我留两个小时自习，别跟开会的时间撞上。
+
+原来的六场会一场没动。日历里多了五段自习时间，每天两小时。
+
+### 周五的提醒，元旦跳过
+
+> 每周五提醒我一次，中国法定节假日除外。
+
+2027 年元旦正好是周五。这条提醒排到了 1 月 8 日。当天另一条普通提醒，在离开应用后照常送达。
+
+### 断网时的草稿
+
+选好一张照片，写了三行字。断网后重新打开聊天，照片和文字都在。恢复连接后，消息仍是草稿。
+
+## 在手机上用 Hermes
+
+以下功能以 main 开发版为准。正式版支持哪些功能，见[发布说明](https://github.com/505406227/hermes-android/releases)。
+
+**本机运行**　内置 [Hermes Agent 1.1.2](https://github.com/NousResearch/hermes-agent/releases/tag/v1.1.2)。登录模型账号或填写 API 密钥，会话保存在手机上，推理由你选择的服务完成。[安装说明](docs/local-gateway.md)
+
+**连接服务器**　用自己的 Hermes Webapp 地址登录。远端支持 `v1.1.1` 等版本，详见[兼容性说明](docs/compatibility.md)。离开应用后接收远程通知，需要兼容的服务器连接器和[通知中继](relay/README.md)，可选用 Firebase 加快唤醒。
+
+**聊天与文件**　在对话中切换模型、预览网页和图表，把日程加入日历，保存 Word、Excel 和 PowerPoint 文件。私聊里有来源记录的文件可保存到「下载/Hermes」。取回远端文件需要原会话访问权限。
+
+**跨应用协助**　在标准私聊的「⋯」里打开[悬浮气泡](docs/android.md#让助手使用手机)，切到其他应用也能继续聊。读取其他应用、查看屏幕内容或写入本机数据，都需要你为对应的 Bot 单独授权。
+
+自动下载更新可在「关于 Hermes → 应用更新」开启。
 
 ## 说明与致谢
 
