@@ -15,13 +15,24 @@
   `build/release-assets-53/Hermes-Android-1.1.2-53-arm64.apk`，SHA-256
   `ea8d0910a360fbfd5367219bc23687bae5acda2d6a2dad796ed45d39116f4edd`）；签名授权**仅限 `53`**，
   严禁公开发布、重签或重发，试用仅限本机恢复聊天覆盖升级。
-  当前 `main` 已验收应用基线为第 16a 批（叠加于 `8428602b`；此前 `88ff5aec` / `1ff365dc` 的 Actions CI `52911106662` 已核 `3483/3483`；
+  当前 `main` 已验收应用基线为第 16b 批（叠加于 `2aa8cfb7` / `8428602b`；此前 `88ff5aec` / `1ff365dc` 的 Actions CI `52911106662` 已核 `3483/3483`；
   构建配置见 [`app/build.gradle.kts`](../app/build.gradle.kts)：`minSdk = 34`、`targetSdk = 36`、
   `versionName = "1.1.2"`、`versionCode = 54`，发布构建有意保持 `isMinifyEnabled = false`）；
   含 `gateway/runtime/rootfs.py` 可复现外层 gzip 头（`23c8b67f`，`mtime=0`、空文件名、OS 字节 `0xff`，流式 `compresslevel=5` 与 tar 元数据/权限保持）。
   内置运行时对齐上游 Hermes Agent `v1.1.2` 与官方连接器 `2.0.4`（兼容远端 `v1.1.1`），原创部分采用 [MIT 许可证](../LICENSE)。
 - **近期用户可见变化与构建改进**：
-  1. **第 16a 批修复与日常设备回归**：
+  1. **第 16b 批触控零位移收敛、明确继续栏下置、工具状态拆分与预览缓存往返一致**：
+     `TouchYieldMonitor.kt` 与 `PhoneAssistService.kt` 严格收窄 `shouldIgnorePostClickZeroDeltaScroll`
+     （仅限 `sentinelAttached`、非本应用包名、`dx==0 && dy==0`、上一已结算 `Click` 且同包、`0..900ms`、
+     有效相同 `windowId` 且有效区域相交），配套 `ScreenActionLedger` `lastActionSettled`/`lastActionCanceled`/`resetSettledAction()`
+     与 `TouchYieldSentinelOverlay.dispatchingOutsideTouchDepth` 安全释放；
+     **不引入任何隐式审批自动恢复**，继续保持外部触控即时同步暂停，并把 `ComposerPhoneControlPausedBar`
+     在审批/提问形态下固定到卡片下方拇指区（`ChatComposer.kt`，跳过只读与录音态避免裁剪，`PhoneControlPauseTicketDeviceTest` 已断言 `bar.top >= prompt.bottom`）；
+     `NativeToolOutcome.kt` 拆分 `Completed`/`Failed`/`Declined`/`Paused`，在实时、扁平历史、`orderedAssistantParts`、
+     `NativeRunningTools`、`UiBlocks`（含展开输出与读屏）、`TemporaryTaskReview`、交付与文件校验及 `SessionArtifactReconciler` 同步
+     （`declined` 中性显示“已拒绝”且非失败，`paused_by_user` 警示“已暂停”），
+     并在 `TranscriptPreviewStorage.kt` 保存 `mo_tool_status` 与 `is_error`（不存额外正文，仅 `fromPreview = true` 信任，兼容旧预览缓存）。
+  2. **第 16a 批修复与日常设备回归（`bfe0e205` / `2aa8cfb7`）**：
      `MemoryEditorScreen.kt` 新增 `isUncertainMemoryResetError` 并更新 `executeSingleUseMemoryReset`，
      将发前 `AuthRefreshBackoffApiException` 与 `ServiceReadDeferred` 明确区分（不报“可能已部分删除”、退避期不触发回读、改用“当前暂缓操作”提示），
      同时完整保留真实发出 `503`/断线的结果未知核对与回读路径，各路径均不自动重发；
@@ -44,21 +55,22 @@
 | 验证层 | 状态 | 当前结论与边界 |
 | --- | --- | --- |
 | 静态门禁 | 通过 | 运行时单测 `106` 项（`105` 通过 / `1` 跳过，含 `test_rootfs` 异时同摘要、单字节改内容改摘要与 `main()` 校验）、`ui_copy_audit 5615/0`、`matrix_test 23/23`、`matrix_facts 5095/0 (incomplete=0)`、`CR=0`、`diff --check` 干净 |
-| 主机构建与 CI | 通过 | 第 16a 批全 6 源集 `ktlintCheck`、`reviewKtlintBaseline`、`lintDebug`（`0` 错、`268` 告警、`30` 提示）、`assembleDebug`/`assembleDebugAndroidTest` 与单测 **`376` 套件 / `3,486` 项 / `0F/0E/0S`** 全过（`1ff365dc` CI `52911106662` 已核 `3483/3483`） |
-| API 34 隔离回归 | 通过 | 第 16a 批 6 类受影响测试 **`37/37 PASS`**（`a9b16003`，含 `NotificationQuickReplyDeviceTest` 4 项真系统分发、`DailyContinuityAndRetryDeviceTest` 11、`MemoryDetail` 10、`LiveStreamingFoldCrash` 3、`PromptNotificationStates` 3、`ResultNotice` 6，远端已清理）；`88ff5aec` 20 类回归 **`107/107 PASS`**；`0daba5b0` 8 类 **`64/64 PASS`** |
+| 主机构建与 CI | 通过 | 第 16b 批全 6 源集 `ktlintCheck`、`reviewKtlintBaseline`、`lintDebug`（`0` 错、`268` 告警、`30` 提示）、`assembleDebug`/`assembleDebugAndroidTest` 与单测 **`376` 套件 / `3,489` 项 / `0F/0E/0S`** 全过（`1ff365dc` CI `52911106662` 已核 `3483/3483`） |
+| API 34 隔离回归 | 通过 | 第 16b 批 5 类受影响测试 **`33/33 PASS`**（`a9b16b05` `24/24`：`PhoneControlPauseTicketDeviceTest`、`TouchYieldEventSourceDeviceTest`、`DailyContinuityAndRetryDeviceTest`、`NotificationQuickReplyDeviceTest`；`a9b16b06` `9/9`：`TouchYieldRealInteractionDeviceTest`，远端已清理）；第 16a 批 6 类 **`37/37 PASS`**（`a9b16003`）；`88ff5aec` 20 类 **`107/107 PASS`** |
+| 无模型触控实测（`emulator-5554`） | 通过 | 第 16b 批（`scripted-p3-diag`、`TouchYieldDiagnosticsSink`、零 `uiautomator dump`）：点审批卡 `Allow for session` 即时 `user_touch` 暂停且 `Phone control paused` 固定于审批卡下方拇指区（`p3r3_16_check1_paused_bar.png`），二步允许**不隐式恢复**（`p3_key_s1_r2` 仍返 `paused_by_user (user_touch)`），点 `Resume` 后正常解除；桌面待批期间外触立即暂停且零写操作；零人工触控 `SEARCH` 完成 `key(home) -> capture(主屏幕, search=14) -> click(14)` 并打开搜索界面（`p3r3_26_3a_verify.png`），**零 `paused_by_user (user_interaction)`**、`HermesTouchYield` 与 `TouchYieldSentinel` 日志为空（搜索浮层后续 `p3_capture_s4_r39` 如实返回 `no_window`）。现场已清理，冻结 `53` 未动 |
 | Android `tar` 兼容与升级 | 通过（待终核） | 真实 Android 14 `/system/bin/tar -xzf -` 解压 `rootfs.write_runtime_archive` 合成归档校验文件、硬链接、符号链接、权限与 `mtime=0` 通过；历史合成 `52 -> a0674879` 与 `53 -> ae28b962 (54)` 离线冷开 `×2` 零崩溃，最终 `54` 整合批待复核 `52 -> 最终 54` |
-| 临近时刻日历提醒 4 层对照（非真模型成绩） | 部分通过 | `88ff5aec` 隔离 `LOCAL` 日历、真时钟无伪造：第 1 层 `AlarmManager` 调度/触发/取消/改期全部符合（基线 `06:14Z` 触发；删 `_id=21` 零新增唤醒 `37→37`；改期 `_id=20` 替换原闹钟并在 `06:16:56Z` 触发 `37→39`）；第 2 层 `calendar_alerts` 为空，第 3/4 层无通知与声音（模拟器预装 `com.google.android.calendar` 未初始化） |
+| 临近时刻日历提醒 4 层对照（非真模型成绩） | 对照 A 通过 / B 待跑 | 预装 `com.google.android.calendar` 无账号初始化后，`LOCAL` 日历（`_id=1`）+ 合成提醒通过第 1–4 层（`EVENT_REMINDER`、`calendar_alerts`、`REMINDERS` 重要性 4 通知与声音记录；UI 仍受 Google 登录墙门控）；改期/取消对照 B 待下一批独立完成 |
 | 真模型日历实测（`Ollama deepseek-v4.1-flash:1214`） | 通过（写库层） | `88ff5aec` 自然 `V4-01`/`V4-02` 均 `0` 额外交互、`readback=YES`；`V4-01` 建 `_id=29`（`UTC`、`unspecified`、`scheduled_in_calendar_db`），`V4-02` 仅改 `_id=26`（保留 `10m` 提醒并返 `removed_alert_times`）；两例 `window_start`/`window_end` 参数错误 **`5 → 0`**（`V4-01` 仅余 1 次并行缺 `action` 与 1 次无关目录探测）。矩阵维持 `部分实现` |
 | 真模型手机操控实测（`Ollama deepseek-v4.1-flash:1214`） | 发现体验缺陷 | `88ff5aec` 配原版 `v1.1.2` + `connector 2.0.4`（手动审批、零预置授权）：任务 1 经 5 张纯英文审批卡（`focus`/`key`/`scroll`/`drag`/`click`），**`5/5` 在点击 Hermes 自身审批卡时触发自触暂停**（`paused_by_user (user_touch)`，含 `1.09s` 确认→恢复测试仍命中），达 6 分钟续跑上限停于主屏（未改便签，共 `32` tc、`7` 次暂停报错）；任务 2 同会话复用已获授权（`key`/`scroll`/`click` **`0` 审批卡**），随后在**零人工触控**下因点开桌面搜索栏误触发 `paused_by_user (user_interaction)` 停止（未开橙子闪购，`8` tc、`1` 次暂停报错）。现场已清理，冻结 `53` 未动 |
 | 未覆盖范围 | 未覆盖 | 真实网关冷启动、FCM 与第三方渠道、已初始化系统日历的通知/响铃送达、官方连接器 `2.0.4` 日历提醒/修改路径、ARM64 真机与厂商触控回声/功耗、`52` 真实远端 HTTPS 登录升级、独立 `ModalBottomSheet` 滚动设备测试 |
 
 ### 已知问题与长期红线
 
-- **已知待处理（第 16b 批优先级）**：
-  1. **两种触控暂停须先无模型短对照定因**：点击 Hermes 自身审批卡的 `user_touch`（`5/5` 复现）与无人触控下点开 Pixel Launcher 搜索栏的 `user_interaction` 属两种信号，须先用无模型短对照锁定具体事件源（勿把整段审批等待设为 `standby` 无人监听）；仅当可证明同一任务/操作且用户明确继续时才可合并，否则保留暂停与可见继续入口。
-  2. **已初始化系统日历提醒送达与上游清单归因**：模拟器预装日历未初始化致 `calendar_alerts` 与通知层未见提醒，需先在干净隔离模拟器无账号初始化预装日历（确认仅合成 `LOCAL` 可见与通知渠道开启）补同库对照与改期/取消验单次触发；并独立比对同一会话中 `computer_use` 直接定义、`tool_describe(["computer_use"])` 报错与实际设备调用结果（核实是否上游两份清单口径差异）。
-  3. **测试与观测缺口**：`NotificationQuickReplyDeviceTest` 中 `DashboardSessions` 仍缺无侵入的测试注入缝、未覆盖真进程重启与真实切网（`DailyContinuityAndRetryDeviceTest` 目前覆盖值转移与同进程新实例）；`c20.png` 曾漏标 `有步骤失败`（`NativeToolOutcome` 已在第 16a 批修复，待在实机/真模型重验）且 UI 步数高于原始 tool calls；冷启动应用调 `focus_app` 返无窗口；`run_steps` 第 1 步曾报 `RuntimeError`。
-  4. **文案与页面细节**：已开本机日历旁未配对提示、思考档位 `默认 → 中等 → 默认` 漂移、系统英文下聊天外框与证书错误中文残留（含已连时 `Gateway stopped` 指示）。
+- **已知待处理（第 16c 批及下一轮）**：
+  1. **日历改期/取消对照 B 与持续性长任务**：补无账号初始化后 `LOCAL` 日历的 Hermes 改期/取消逐事件逐时刻 4 层核验；推进同 `54` 真实进程重启/断网重开/大历史流式/附件/切号防重发及早期 `52 -> 54`、`53 -> 54` 升级预演。
+  2. **真模型与端到端复验**：独立推进脱离触控的 `V4-03..07` 合成实测与新批真模型手机操控复验（第 16b 批已完成桌面零位移收敛与审批/继续分离，原版 `v1.1.2` `tool_describe(["computer_use"])` 双清单差异确属上游限制，不改上游）。
+  3. **测试与观测缺口**：`NotificationQuickReplyDeviceTest` 中 `DashboardSessions` 仍缺无侵入的测试注入缝、`ACTION_SEND` 首帧 `selected_image_null`、`p3_capture_s4_r39` 搜索浮层 `no_window`、冷启动应用调 `focus_app` 返无窗口、`run_steps` 第 1 步曾报 `RuntimeError`。
+  4. **文案与页面细节**：已开本机日历旁未配对提示、思考档位 `中等 → 默认` 漂移、系统英文下聊天外框与证书错误中文残留（含已连时 `Gateway stopped` 指示）。
   5. **历史遗留**：Chrome 地址栏聚焦 `Scroll 4096` 假暂停、WebView 113 内层滚动 AX 陈旧、敏感词整页拦截误伤、日常验收集 `V4-03..V4-07` 与真机闭环、`UiBlocks.kt`/`ApprovalReviewContent.kt` 双入口及 `ColdStartRestoreCoordinator.kt` 残留线性扫描。
 - **长期红线**：授权绑定用户、设备、Bot、能力、操作、范围与有效期，撤权即时生效；主题只用 `HermesThemePackSpec`；
   首启与关于页保留非官方身份、Nous Research 致谢与官方入口，关于页永久保留[项目缘起](design-system/plain-language.md#项目缘起)、
@@ -66,6 +78,6 @@
 
 ## 下一步
 
-1. 先按三路诊断补证：无模型短对照分离 `user_touch`（审批卡点击/空白/拒/拖出/切应用）与 Pixel Launcher 搜索栏 `user_interaction` 具体事件源；干净隔离模拟器无账号初始化预装日历补近时 `LOCAL` 提醒 4 层对照；独立核查 `tool_describe(["computer_use"])` 与实际调用差异。
-2. 定因后推进第 16b 批修复（思考档位漂移、未配对横幅、全量英文外框、`ModalBottomSheet` 测试、WebView 113、`V4-03..V4-07` 与整合批 `52 -> 最终 54` 复核）。
+1. 并行推进：已初始化 `LOCAL` 日历的 Hermes 改期/取消对照 B；同 `54` 真实进程重启/断网恢复/大历史流式/附件/切号防重发与早期 `52 -> 54`、`53 -> 54` 升级预演；脱离触控的 `V4-03..07` 合成真模型实测。
+2. 推进第 16c 批修复（思考档位漂移、未配对横幅、全量英文外框、`Gateway stopped` 指示、`ACTION_SEND` 首帧、`ModalBottomSheet` 测试、WebView 113）及整合批 `52 -> 最终 54` 复核。
 3. 不重签、不重发 `1.1.2 (53)`，不触碰远端标签与 Releases。
