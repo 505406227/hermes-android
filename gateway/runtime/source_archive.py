@@ -20,7 +20,8 @@ def local_sources():
                  "phone_documents/office.py", "phone_documents/feeds.py",
                  "phone_documents/folder.py", "phone_documents/attachments.py",
                  "phone_calendar/__init__.py", "phone_calendar/plugin.yaml",
-                 "phone_calendar/events.py"):
+                 "phone_calendar/events.py",
+                 "phone_weekly_reminder/__init__.py", "phone_weekly_reminder/plugin.yaml"):
         yield "gateway/runtime/" + name, HERE / name
     for name in ("prepare.py", "worker.js"):
         yield "gateway/phone-shell/" + name, HERE.parent / "phone-shell" / name

@@ -26,6 +26,48 @@ internal fun serverRemovalExplanation(
     locale: HermesLocale,
 ): String = AppStrings.resolve(locale, AppStringKey.START_REMOVE_IMPACT, locale.isolateTitle(site))
 
+/** Local storage digest only. Never retain a signed-out account, session or API. */
+internal class ReminderExitReview(
+    val identity: String,
+) {
+    var unconfirmed = false
+}
+
+/** Only the current account or its immediate sign-out screen may repair that account's cancellations. */
+internal class ReminderExitReviews private constructor(
+    private val pending: Map<String, ReminderExitReview>,
+    private val signedOutExit: ReminderExitReview?,
+) {
+    constructor() : this(emptyMap(), null)
+
+    fun forOwner(identity: String?): ReminderExitReview? = if (identity == null) signedOutExit else pending[identity]
+
+    fun hasOther(identity: String?): Boolean = pending.size > 1 || (pending.isNotEmpty() && forOwner(identity) == null)
+
+    fun record(
+        exit: ReminderExitReview,
+        signedOut: Boolean,
+    ): ReminderExitReviews =
+        if (exit.unconfirmed) {
+            ReminderExitReviews(pending + (exit.identity to exit), exit.takeIf { signedOut })
+        } else {
+            this
+        }
+
+    fun endExitContext() = if (signedOutExit == null) this else ReminderExitReviews(pending, null)
+
+    fun finish(
+        exit: ReminderExitReview,
+        identity: String?,
+        saved: Boolean,
+    ): ReminderExitReviews =
+        if (saved && forOwner(identity) === exit) {
+            ReminderExitReviews(pending - exit.identity, null)
+        } else {
+            this
+        }
+}
+
 internal class DashboardAccount(
     val api: Api,
     val storage: AccountStorageScope,
@@ -239,6 +281,26 @@ internal class DashboardSessions(
         private set
     var error by mutableStateOf<String?>(null)
         private set
+    private var reminderExits by mutableStateOf(ReminderExitReviews())
+
+    internal fun finishReminderExit(
+        exit: ReminderExitReview,
+        saved: Boolean,
+    ) {
+        reminderExits = reminderExits.finish(exit, account?.storage?.identity, saved)
+    }
+
+    // A folder or credential failure may mask the cancellation error. Preserve both outcomes for this exit.
+    private fun recordReminderExitFailure(
+        exit: ReminderExitReview?,
+        failure: Exception,
+    ): Boolean {
+        if (exit == null) return false
+        if (failure is ReminderCancellationNotSaved) exit.unconfirmed = true
+        reminderExits = reminderExits.record(exit, signedOut = account == null)
+        return failure is ReminderCancellationNotSaved
+    }
+
     var credentialRevision by mutableIntStateOf(0)
         private set
 
@@ -725,6 +787,7 @@ internal class DashboardSessions(
         }
         legacyOffer = null
         error = null
+        reminderExits = reminderExits.endExitContext()
         account = next
         phonePrefs.edit { remove("setup_local") }
         loginRequests.close()
@@ -736,6 +799,10 @@ internal class DashboardSessions(
         }
         ResultInboxStore.get(context, next.storage.key).activate(next)
         PushRelayCoordinator.bind(context, next)
+        // A cold get() publishes this session only after the constructor has returned.
+        CoroutineScope(Dispatchers.IO).launch {
+            restoreWeeklyRemindersAfterAccountLoad(context, next)
+        }
     }
 
     fun requestClaim(from: DashboardAccount) {
@@ -825,7 +892,7 @@ internal class DashboardSessions(
                 error = "无法读取此站的登录状态，已保留地址。"
                 return
             }
-        val signingOut = account?.takeIf { it.api === target }?.storage?.identity ?: target.photoAccount
+        val signingOut = (account?.takeIf { it.api === target }?.storage?.identity ?: target.photoAccount)?.let(::ReminderExitReview)
         if (switching == server) {
             switchGate.invalidate()
             switching = null
@@ -842,9 +909,15 @@ internal class DashboardSessions(
                 store.remove(server)
             }
             error = null
-        } catch (_: Exception) {
+        } catch (failure: Exception) {
             if (current) store.deselect()
-            error = if (removeAddress) "未能确认清除本机登录、手机授权和地址，请核对后重试。" else "未能确认清除此站本机登录和手机授权，请核对后重试。"
+            val unconfirmed = recordReminderExitFailure(signingOut, failure)
+            error =
+                when {
+                    removeAddress -> "未能确认清除本机登录、手机授权和地址，请核对后重试。"
+                    unconfirmed -> null
+                    else -> "未能确认清除此站本机登录和手机授权，请核对后重试。"
+                }
         } finally {
             target.deactivate()
             selected = store.active
@@ -858,16 +931,17 @@ internal class DashboardSessions(
         message: String?,
     ) {
         if (api !== from) return
-        val signingOut = account?.takeIf { it.api === from }?.storage?.identity ?: from.photoAccount
+        val signingOut = (account?.takeIf { it.api === from }?.storage?.identity ?: from.photoAccount)?.let(::ReminderExitReview)
         suspendAccount()
         legacyOffer = null
         try {
             clearLoginAndPhoneAccess(from, signingOut, revokeRemote = message == null)
             error = message
-        } catch (_: Exception) {
+        } catch (failure: Exception) {
             store.deselect()
             selected = store.active
-            error = "未能确认清除本机凭据和手机授权。已关闭此站连接，请在手机存储恢复后重新选择该站并退出。"
+            val unconfirmed = recordReminderExitFailure(signingOut, failure)
+            error = if (unconfirmed) message else "未能确认清除本机凭据和手机授权。已关闭此站连接，请在手机存储恢复后重新选择该站并退出。"
         } finally {
             from.deactivate()
             api = null
@@ -876,19 +950,20 @@ internal class DashboardSessions(
 
     private fun clearLoginAndPhoneAccess(
         target: Api,
-        owner: String?,
+        exit: ReminderExitReview?,
         revokeRemote: Boolean = false,
     ) {
         // A site can have other offline accounts. Never widen one sign-out to every user there.
         try {
-            if (owner != null) {
+            if (exit != null) {
                 try {
                     context.retireMobileProfiles(
-                        MobileProfileExit(target.origin.toString(), owner) { true },
+                        MobileProfileExit(target.origin.toString(), exit.identity) { true },
                         retainedProfiles = emptyList(),
+                        onReminderFailure = { exit.unconfirmed = true },
                     )
                 } finally {
-                    PhoneFolders(context).retainProfiles(owner, emptyList())
+                    PhoneFolders(context).retainProfiles(exit.identity, emptyList())
                 }
             }
         } finally {
@@ -902,6 +977,7 @@ internal class DashboardSessions(
     }
 
     private fun suspendAccount() {
+        reminderExits = reminderExits.endExitContext()
         credentialRevision++
         pendingPhoneStartupHandoff = null
         phoneStartupBots = null
@@ -938,7 +1014,13 @@ internal class DashboardSessions(
     companion object {
         internal const val SWITCH_CANCELLED = "切换已取消。"
         private const val DEFER_CLAIM = "dashboard_defer_legacy_claim"
-        private var instance: DashboardSessions? = null
+
+        @Volatile private var instance: DashboardSessions? = null
+
+        /** The reminders lock must never wait on get(), which may itself be retiring an expired login. */
+        val publishedReminderAccount: DashboardAccount? get() = instance?.account
+
+        val pendingReminderExits: ReminderExitReviews? get() = instance?.reminderExits
 
         /** Worker callbacks may observe a live session but must never create one. */
         @Synchronized

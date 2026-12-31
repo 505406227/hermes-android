@@ -127,6 +127,8 @@ class StartupBadPrefRecoveryDeviceTest {
         scope: CoroutineScope,
         canDisplayProfile: (String?) -> Boolean = { false },
         prepareSavedRoom: (String) -> (() -> String)? = { null },
+        awaiting: () -> Boolean = { false },
+        chatAllowed: () -> Boolean = { true },
         onHistoryBegin: (() -> Unit)? = null,
     ): ColdStartRestoreCoordinator {
         val origin = "https://w8c.invalid/".toHttpUrl()
@@ -169,7 +171,10 @@ class StartupBadPrefRecoveryDeviceTest {
                 sessionOrder = { state.order },
                 sessions = { state.sessions },
                 saveReadingPosition = {},
-                commitReturnedDraftsIfWaiting = { null },
+                returningCheckpoints = state.returnedDrafts::returningCheckpoints,
+                commitReturnedDraftsIfWaiting = { writeIndex ->
+                    if (state.returnedDrafts.waiting) state.returnedDrafts.commit(prefs, state.drafts, writeIndex) else null
+                },
             )
         val observation =
             SessionObservationCoordinator(
@@ -202,9 +207,13 @@ class StartupBadPrefRecoveryDeviceTest {
 
                     override fun isSessionDenied(session: SessionState): Boolean = false
 
+                    override fun awaitingVerification(session: SessionState): Boolean = awaiting()
+
                     override fun crossesForkBoundary(session: SessionState): Boolean = false
 
                     override fun canDisplayProfile(profile: String?): Boolean = true
+
+                    override fun canChat(profile: String?): Boolean = chatAllowed()
 
                     override fun nextRoute(): String? = "default"
                 },
@@ -984,6 +993,234 @@ class StartupBadPrefRecoveryDeviceTest {
             } finally {
                 state.dispose()
                 scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun inactiveOrQuarantinedEditorGetsNoDraftNotice() {
+        withIsolatedAccount { context, _, storage ->
+            val prefs = storage.chatPreferences(context)
+            val draft = PendingDraft("原稿", "old", slot = "old", native = true, botProfile = "alpha")
+            val row = SavedSession("chat", botProfile = "alpha", createKey = "old", pendingText = "修订")
+            val edit = prefs.edit().putString(KEY_DRAFT, encodeDraftTable(listOf(draft)).toString())
+            writeSavedSessionIndex(edit, listOf(row, row.copy(sid = "other")), readSavedSessionIndex(prefs))
+            assertTrue(edit.commit())
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+            val state = ChatState(ComposerDraftStore(context, storage)).apply { logged = true }
+            try {
+                val coordinator = newCoordinator(prefs, storage, context, state, scope)
+                val session = state.trackSession("chat", "alpha")
+                session.lastCreateKey = "old"
+                session.pendingText = "编辑中"
+                coordinator.restorePending(session)
+                assertFalse(session.feedback.hasIssue(SessionIssue.DraftStore))
+                session.pendingText = "修订"
+                session.forkQuarantined = true
+                coordinator.restorePending(session)
+                assertFalse(session.feedback.hasIssue(SessionIssue.DraftStore))
+                session.forkQuarantined = false
+                coordinator.restorePending(session)
+                assertTrue(session.feedback.hasIssue(SessionIssue.DraftStore))
+                assertTrue(session.queue.entries.isEmpty())
+                assertEquals(listOf(draft), readDraftTableWithout(prefs, ""))
+            } finally {
+                state.dispose()
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun blockedEditorsAreNotRetriedOnEveryProfileRefresh() {
+        withIsolatedAccount { context, _, storage ->
+            runBlocking {
+                val prefs = storage.chatPreferences(context)
+                val edits =
+                    listOf(
+                        SavedSession("fork", botProfile = "alpha", forkQuarantined = true),
+                        SavedSession("archive", botProfile = "alpha", archived = true),
+                        SavedSession("desktop", botProfile = "alpha", desktopUnconfirmed = true),
+                    )
+                val rows = edits.map { it.copy(pendingText = "旧改动") } + edits.map { it.copy(createKey = "new", pendingText = "新内容") }
+                val writer = prefs.edit()
+                writeSavedSessionIndex(writer, rows, readSavedSessionIndex(prefs))
+                assertTrue(writer.commit())
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+                val state = ChatState(ComposerDraftStore(context, storage)).apply { logged = true }
+                try {
+                    val restore = newCoordinator(prefs, storage, context, state, scope, awaiting = { true })
+                    restore.restoreOnce()?.join()
+                    val blocked = state.sessions.values.filter { it.sessionId != null }
+                    assertEquals(edits.size, blocked.size)
+                    assertEquals(edits.size, readSavedSessionIndex(prefs).retainedEdits.size)
+                    assertTrue(blocked.none { restore.hasDeferredDraft(it) || it.queue.entries.isNotEmpty() })
+                } finally {
+                    state.dispose()
+                    scope.cancel()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun aMovedEditFollowsOnlyItsChatAfterVerification() = checkDisplacedEdit(moved = true)
+
+    @Test
+    fun aDisplacedEditAndItsOriginalStayWithTheSameChatAcrossRestart() = checkDisplacedEdit(moved = false)
+
+    private fun checkDisplacedEdit(moved: Boolean) {
+        withIsolatedAccount { context, _, storage ->
+            runBlocking {
+                val prefs = storage.chatPreferences(context)
+                val draft = PendingDraft("原稿", "old", slot = "old", native = true, botProfile = "alpha")
+                val older = SavedSession("chat", botProfile = "alpha", createKey = "old", pendingText = "修订")
+                val newer =
+                    older.copy(
+                        updatedAt = 2L,
+                        createKey = "new",
+                        pendingText = "新消息",
+                        nativePending = NativeCheckpoint(admissionId = "receipt"),
+                    )
+                val edit = prefs.edit().putString(KEY_DRAFT, encodeDraftTable(listOf(draft)).toString())
+                val legacy = older.copy(createKey = null, pendingText = "旧编辑")
+                if (moved) {
+                    val retained = older.copy(unmovedDraftSlot = "pending:old")
+                    val before = readSavedSessionIndex(prefs).copy(unplacedEdits = listOf(retained))
+                    writeSavedSessionIndex(edit, listOf(newer, legacy), before)
+                } else {
+                    writeSavedSessionIndex(edit, listOf(older, newer, legacy), readSavedSessionIndex(prefs))
+                }
+                assertTrue(edit.commit())
+                repeat(2) { attempt ->
+                    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+                    val state = ChatState(ComposerDraftStore(context, storage)).apply { logged = true }
+                    try {
+                        var waiting = attempt == 0
+                        var chatAllowed = true
+                        val coordinator =
+                            newCoordinator(prefs, storage, context, state, scope, awaiting = { waiting }, chatAllowed = { chatAllowed })
+                        coordinator.restoreOnce()?.join()
+                        val editor = state.sessions.values.single { it.sessionId == "chat" }
+                        if (waiting) {
+                            assertTrue(editor.queue.entries.isEmpty())
+                            assertTrue(coordinator.hasDeferredDraft(editor))
+                            assertEquals(2, readSavedSessionIndex(prefs).retainedEdits.size)
+                            waiting = false
+                            editor.previewUnavailable = true
+                            assertFalse(coordinator.hasDeferredDraft(editor))
+                            chatAllowed = false
+                            editor.previewUnavailable = false
+                            assertFalse(coordinator.hasDeferredDraft(editor))
+                            assertTrue(editor.queue.entries.isEmpty())
+                            chatAllowed = true
+                            assertTrue(coordinator.hasDeferredDraft(editor))
+                            coordinator.restorePending(editor)
+                            assertFalse(coordinator.hasDeferredDraft(editor))
+                        }
+                        assertEquals("receipt", editor.nativePending?.admissionId)
+                        assertEquals("新消息", editor.pendingText)
+                        assertEquals(listOf("原稿", "修订", "旧编辑"), editor.queue.entries.map { it.text })
+                        assertTrue(editor.queue.paused && editor.queue.entries.all { it.draftOnly && it.separateDraft })
+                        assertTrue(readSavedSessionIndex(prefs).retainedEdits.isEmpty())
+                        assertTrue(readDraftTableWithout(prefs, "").isEmpty())
+                        assertTrue(
+                            state.composer.queue.entries
+                                .isEmpty(),
+                        )
+                    } finally {
+                        state.dispose()
+                        scope.cancel()
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun admittedReceiptWithNoBodyLeavesTheOnlyDraftOnDiskAndNotifiesTheVisibleEditor() {
+        withIsolatedAccount { context, _, storage ->
+            runBlocking {
+                val prefs = storage.chatPreferences(context)
+                val draft = PendingDraft("原稿", "old", slot = "old", native = true, botProfile = "alpha")
+                val older =
+                    SavedSession(
+                        "chat",
+                        updatedAt = 1L,
+                        botProfile = "alpha",
+                        createKey = "old",
+                        nativePending = NativeCheckpoint(admissionId = "first"),
+                    )
+                val newer =
+                    older.copy(
+                        updatedAt = 2L,
+                        createKey = "new",
+                        pendingText = "新消息",
+                        nativePending = NativeCheckpoint(admissionId = "second"),
+                    )
+                val edit = prefs.edit().putString(KEY_DRAFT, encodeDraftTable(listOf(draft)).toString())
+                writeSavedSessionIndex(edit, listOf(older, newer), readSavedSessionIndex(prefs))
+                assertTrue(edit.commit())
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+                val state = ChatState(ComposerDraftStore(context, storage)).apply { logged = true }
+                try {
+                    newCoordinator(prefs, storage, context, state, scope).restoreOnce()?.join()
+                    val entries = state.sessions.values.filter { it.sessionId == "chat" }
+                    val editor = entries.single { it.receiptEditorKey == null }
+                    assertTrue(editor.feedback.hasIssue(SessionIssue.DraftStore))
+                    assertEquals("新消息", editor.pendingText)
+                    assertTrue(entries.all { it.live == null && it.queue.entries.isEmpty() })
+                    assertEquals(setOf("first", "second"), entries.map { it.nativePending?.admissionId }.toSet())
+                    assertEquals(listOf(draft), readDraftTableWithout(prefs, ""))
+                } finally {
+                    state.dispose()
+                    scope.cancel()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun coldStartRecoversTheOnlyFullCopyIntoTheOriginalPausedQueueExactlyOnce() {
+        withIsolatedAccount { context, _, storage ->
+            runBlocking {
+                val prefs = storage.chatPreferences(context)
+                val key = "request"
+                val photo = ComposerAttachment("original", "original.png", "image/png", 80)
+                val draft = PendingDraft("保留原图", key, slot = key, native = true, botProfile = "alpha", attachments = listOf(photo))
+                val row = SavedSession("chat", botProfile = "alpha", createKey = key)
+                val slot = localSessionSlot("alpha", "chat", false)
+                val revision = QueuedPrompt(key, "另一份修订", uncertain = true)
+                val queue = ComposerQueue(entries = listOf(revision), paused = true)
+                assertTrue(ComposerDraftStore(context, storage).save(slot, queue, "另一条草稿", emptyList()))
+                val edit = prefs.edit().putString(KEY_DRAFT, encodeDraftTable(listOf(draft)).toString())
+                writeSavedSessionIndex(edit, listOf(row), readSavedSessionIndex(prefs))
+                assertTrue(edit.commit())
+                repeat(2) {
+                    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+                    val state = ChatState(ComposerDraftStore(context, storage)).apply { logged = true }
+                    try {
+                        newCoordinator(prefs, storage, context, state, scope).restoreOnce()?.join()
+                        val session = state.sessions.values.single { it.sessionId == "chat" }
+                        assertEquals("alpha", session.botProfile)
+                        assertEquals("另一条草稿", session.input)
+                        assertTrue(session.queue.paused)
+                        assertEquals(2, session.queue.entries.size)
+                        assertEquals(revision, session.queue.entries.last())
+                        val recovered = session.queue.entries.first()
+                        assertTrue(recovered.id != key)
+                        assertTrue(recovered.draftOnly && recovered.separateDraft)
+                        assertEquals(draft.text, recovered.text)
+                        assertEquals(draft.attachments, recovered.attachments)
+                        assertNull(session.live)
+                        assertNull(session.nativePending)
+                        assertTrue(readDraftTableWithout(prefs, "").isEmpty())
+                        assertEquals(session.queue, ComposerDraftStore(context, storage).readQueue(slot))
+                    } finally {
+                        state.dispose()
+                        scope.cancel()
+                    }
+                }
             }
         }
     }

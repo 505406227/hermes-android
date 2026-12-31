@@ -1,8 +1,10 @@
 package app.hermes.android
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -102,23 +104,24 @@ internal fun ParityGatewayConnectionsRoute(
         ParityOriginNoticeScreen("多 Gateway 与云端连接", onBack)
         return
     }
-    var uiState by remember(client) {
-        mutableStateOf(
-            GatewayConnectionsUiState(
-                cloudMachines = wave2.cloudSnapshot,
-                loading = true,
-            ),
-        )
-    }
+    val cloud =
+        remember(api, wave2, uiAuth, api.services, api.nativeGateway.authenticationGeneration) {
+            wave2.cloudPage(uiAuth, onUnauthorized)
+        }
+    DisposableEffect(cloud) { onDispose { cloud.close() } }
+    var uiState by remember(client, cloud) { mutableStateOf(GatewayConnectionsUiState(loading = true)) }
 
-    suspend fun loadAll(preserveError: Boolean = false): Result<Unit> {
+    suspend fun loadAll(
+        preserveError: Boolean = false,
+        afterCloudAction: Boolean = false,
+    ): Result<Unit> {
+        cloud.refresh(includeMachines = false, afterAction = afterCloudAction)
         uiState = uiState.copy(loading = true, error = if (preserveError) uiState.error else null)
         return cancellableRunCatching {
             val registry = client.listConnections()
-            val agents = cancellableRunCatching { wave2.cloudDiscovery.fetchCloudAgents() }.getOrDefault(CloudAgentsSnapshot())
             val activeId = resolveActiveGatewayConnectionId(registry.connections, api.origin, api.phone != null)
             val surfaceNotice =
-                if (registry.surfaceUnsupported) {
+                if (registry.surfaceUnsupported && !afterCloudAction) {
                     GATEWAY_SURFACE_UNSUPPORTED_MESSAGE
                 } else {
                     uiState.notice
@@ -127,18 +130,18 @@ internal fun ParityGatewayConnectionsRoute(
                 uiState.copy(
                     registry = registry,
                     activeConnectionId = activeId,
-                    cloudMachines = wave2.cloudSnapshot,
-                    cloudAgents = agents,
                     loading = false,
                     notice = surfaceNotice,
                 )
         }.onFailure { err ->
             uiState = uiState.copy(loading = false, error = if (preserveError) uiState.error else (err.message ?: "无法读取连接列表"))
+        }.also {
+            if (afterCloudAction) cloud.awaitRefresh()
         }
     }
-    LaunchedEffect(client) { loadAll() }
+    LaunchedEffect(client, cloud) { loadAll() }
     val actions =
-        remember(client, wave2, uiAuth, context, api) {
+        remember(client, cloud, context, api) {
             object : GatewayConnectionActions {
                 override suspend fun refreshAll() = loadAll()
 
@@ -177,6 +180,11 @@ internal fun ParityGatewayConnectionsRoute(
                 }
 
                 override fun beginSwitch(): Long = DashboardSessions.get(context).beginSwitch()
+
+                override fun canBeginCloudAction(
+                    agentId: String,
+                    accountId: String?,
+                ): Boolean = (accountId to agentId) !in uiState.cloudOperations
 
                 override fun isSwitchCurrent(ticket: Long): Boolean = DashboardSessions.get(context).isSwitchCurrent(ticket)
 
@@ -285,23 +293,27 @@ internal fun ParityGatewayConnectionsRoute(
                     }
 
                 override suspend fun refreshCloud(force: Boolean): Result<Unit> =
-                    cancellableRunCatching {
-                        wave2.refreshCloudMachines(refresh = force, authGen = uiAuth, onUnauthorized = onUnauthorized)
-                        val agents = cancellableRunCatching { wave2.cloudDiscovery.fetchCloudAgents() }.getOrDefault(CloudAgentsSnapshot())
-                        uiState = uiState.copy(cloudMachines = wave2.cloudSnapshot, cloudAgents = agents)
-                    }
+                    cancellableRunCatching { cloud.refresh(includeMachines = force) }
+
+                override fun stopCloudRefresh() = cloud.stop()
 
                 override suspend fun wakeCloudAgent(
                     agentId: String,
                     accountId: String?,
                 ): Result<CloudAgentActionResult> {
-                    uiState = uiState.copy(busyAgentIds = uiState.busyAgentIds + agentId)
+                    val target = accountId to agentId
+                    if (target in uiState.cloudOperations) return Result.failure(ApiException("该实例的操作仍在进行"))
+                    uiState = uiState.copy(cloudOperations = uiState.cloudOperations + (target to CloudOperation.Wake), notice = null)
                     return try {
-                        cancellableRunCatching { wave2.cloudDiscovery.startCloudAgent(agentId, accountId) }.also {
-                            loadAll()
-                        }
+                        cloud
+                            .perform(CloudOperation.Wake, agentId, accountId, CloudAgentActionResult::ok) { guard ->
+                                wave2.cloudDiscovery.startCloudAgent(agentId, accountId, guard)
+                            }.onSuccess {
+                                uiState = uiState.copy(notice = "已提交唤醒请求，请查看实例状态")
+                                loadAll(afterCloudAction = true)
+                            }
                     } finally {
-                        uiState = uiState.copy(busyAgentIds = uiState.busyAgentIds - agentId)
+                        uiState = uiState.copy(cloudOperations = uiState.cloudOperations - target)
                     }
                 }
 
@@ -311,12 +323,28 @@ internal fun ParityGatewayConnectionsRoute(
                     expectedSwitchSeq: Long?,
                 ): Result<CloudAgentConnectResult> {
                     val dashboard = DashboardSessions.get(context)
+                    val target = accountId to agentId
+                    if (target in uiState.cloudOperations) return Result.failure(ApiException("该实例的操作仍在进行"))
                     val ticket = expectedSwitchSeq ?: dashboard.beginSwitch()
-                    uiState = uiState.copy(busyAgentIds = uiState.busyAgentIds + agentId)
+                    uiState = uiState.copy(cloudOperations = uiState.cloudOperations + (target to CloudOperation.Connect), notice = null)
                     return try {
-                        cancellableRunCatching { wave2.cloudDiscovery.connectCloudAgent(agentId, accountId) }
-                            .onSuccess { connected ->
+                        cloud
+                            .perform(
+                                CloudOperation.Connect,
+                                agentId,
+                                accountId,
+                                CloudAgentConnectResult::ok,
+                                selected = { dashboard.isSwitchCurrent(ticket) },
+                            ) { guard ->
+                                wave2.cloudDiscovery.connectCloudAgent(agentId, accountId, guard)
+                            }.onSuccess { connected ->
                                 if (!dashboard.isSwitchCurrent(ticket)) return@onSuccess
+                                if (!cloud.stillListed(agentId, accountId)) {
+                                    uiState = uiState.copy(notice = "云端已接受连接请求，实例列表已变化，已保留当前连接")
+                                    cloud.refresh(includeMachines = false, afterAction = true)
+                                    cloud.awaitRefresh()
+                                    return@onSuccess
+                                }
                                 val rawUrl = connected.dashboardUrl?.trim().orEmpty()
                                 val validServer =
                                     if (connected.ok && rawUrl.isNotEmpty()) {
@@ -324,7 +352,9 @@ internal fun ParityGatewayConnectionsRoute(
                                     } else {
                                         null
                                     }
-                                if (validServer != null) {
+                                if (validServer == null) {
+                                    return Result.failure(ApiException("云端未返回可用的实例地址，已保留当前连接", maybeAccepted = true))
+                                } else {
                                     if (validServer.origin == api.origin) {
                                         uiState = uiState.copy(notice = "当前已连接到该云端实例")
                                     } else {
@@ -355,22 +385,34 @@ internal fun ParityGatewayConnectionsRoute(
                                                 }
                                             }
                                         }
-                                        if (dashboard.isSwitchCurrent(ticket)) loadAll(preserveError = switchFailed)
+                                        if (dashboard.isSwitchCurrent(ticket)) {
+                                            loadAll(preserveError = switchFailed, afterCloudAction = true)
+                                        }
                                         return@onSuccess
                                     }
                                 }
-                                if (dashboard.isSwitchCurrent(ticket)) loadAll()
+                                if (dashboard.isSwitchCurrent(ticket)) loadAll(afterCloudAction = true)
                             }
                     } finally {
-                        uiState = uiState.copy(busyAgentIds = uiState.busyAgentIds - agentId)
+                        uiState = uiState.copy(cloudOperations = uiState.cloudOperations - target)
                     }
                 }
             }
         }
-    GatewayConnectionScreen(
-        state = uiState,
-        actions = actions,
-        onBack = onBack,
-        onOpenOAuthUrl = onOpenOAuthUrl,
-    )
+    key(cloud) {
+        GatewayConnectionScreen(
+            state =
+                uiState.copy(
+                    cloudMachines = cloud.machines,
+                    cloudAgents = cloud.instances,
+                    cloudLoading = cloud.loading,
+                    cloudCanStop = cloud.canStop,
+                    cloudStopped = cloud.stopped,
+                    cloudSharedLoading = cloud.sharedLoading,
+                ),
+            actions = actions,
+            onBack = onBack,
+            onOpenOAuthUrl = onOpenOAuthUrl,
+        )
+    }
 }

@@ -55,9 +55,12 @@ internal fun rescheduleMobileRemindersAfterBoot(
     cancelExisting: (id: String) -> Unit = {},
     previousBootOwner: String? = null,
     accountLoaded: Boolean = true,
+    resumedIdentity: String? = null,
+    cancelled: (MobileReminder) -> Boolean? = { false },
     renewalCheck: (MobileReminder) -> (() -> MobileReminderOutcome?) = { { MobileReminderOutcome.Unverified } },
 ): BootRescheduleSummary =
     synchronized(prefs) {
+        require(previousBootOwner == null || resumedIdentity == null)
         if (currentBootCount < 0) {
             return@synchronized BootRescheduleSummary(0, 0, 0, 0)
         }
@@ -74,6 +77,26 @@ internal fun rescheduleMobileRemindersAfterBoot(
             val entry = MobileReminder.decode(key, raw as? String ?: continue) ?: continue
             // The fallback used by a list request can only restore this owner's older boot.
             if (previousBootOwner != null && (entry.owner != previousBootOwner || entry.boot == currentBootCount)) continue
+            if (resumedIdentity != null) {
+                if (entry.hold != WeeklyReminderHold.AwaitingAccount) continue
+                val profile = entry.profile ?: continue
+                if (entry.owner != mobileReminderOwner(resumedIdentity, profile)) continue
+            }
+            when (cancelled(entry)) {
+                true -> {
+                    withReminderStorageCheck { cancelExisting(key) }
+                    updates[key] = null
+                    continue
+                }
+                null -> continue
+                false -> Unit
+            }
+            if (entry.hold == WeeklyReminderHold.HolidayCalendar) continue
+            if (entry.needsHolidayData()) {
+                withReminderStorageCheck { cancelExisting(entry.id) }
+                updates[key] = entry.held(currentWallMs, WeeklyReminderHold.HolidayCalendar).encode()
+                continue
+            }
             val sameBootTimer = !entry.alarm && entry.boot == currentBootCount
             val targetWallMs: Long? =
                 if (entry.alarm) {
@@ -89,7 +112,7 @@ internal fun rescheduleMobileRemindersAfterBoot(
                 }
 
             if (passedWhileStopped && !entry.weekly && !entry.renewalPending) {
-                cancelExisting(entry.id)
+                withReminderStorageCheck { cancelExisting(entry.id) }
                 updates[key] = null
                 ended.add(entry.finish(MobileReminderOutcome.Rebooted, currentWallMs, currentElapsedMs, currentBootCount))
                 expiredArchived++
@@ -106,7 +129,11 @@ internal fun rescheduleMobileRemindersAfterBoot(
             val blocked = unavailable.weeklyDenial()
             if (entry.weekly && passedWhileStopped && (blocked == null || blocked.pausesWeeklyPlan())) {
                 if (entry.hold == WeeklyReminderHold.Paused) continue
-                if (entry.hold == WeeklyReminderHold.AwaitingAccount && blocked != null) continue
+                if (entry.hold == WeeklyReminderHold.AwaitingAccount &&
+                    (resumedIdentity == null || blocked == MobileReminderOutcome.Inactive)
+                ) {
+                    continue
+                }
                 if (previousBootOwner != null) {
                     // A list may beat BOOT_COMPLETED. Freeze the missed occurrence even if the clock rolls back.
                     if (entry.hold == null) updates[key] = entry.held(currentWallMs, WeeklyReminderHold.AwaitingBoot).encode()
@@ -117,13 +144,13 @@ internal fun rescheduleMobileRemindersAfterBoot(
                     updates[key] = entry.held(currentWallMs, WeeklyReminderHold.AwaitingAccount).encode()
                     continue
                 }
-                if (entry.boot == currentBootCount && unavailable != null) {
+                if (resumedIdentity == null && entry.boot == currentBootCount && unavailable != null) {
                     // MY_PACKAGE_REPLACED may race a queued alarm. A blocked update must not consume its token.
                     if (entry.missedAt == null) updates[key] = entry.weeklyOccurrence(entry.due, currentWallMs).encode()
                     continue
                 }
                 if (blocked != null) {
-                    cancelExisting(entry.id)
+                    withReminderStorageCheck { cancelExisting(entry.id) }
                     updates[key] = entry.held(currentWallMs, WeeklyReminderHold.Paused).encode()
                     ended.add(entry.finish(blocked, currentWallMs, currentElapsedMs, currentBootCount))
                     expiredArchived++
@@ -131,7 +158,7 @@ internal fun rescheduleMobileRemindersAfterBoot(
                 }
             }
             if (blocked != null) {
-                cancelExisting(entry.id)
+                withReminderStorageCheck { cancelExisting(entry.id) }
                 updates[key] = null
                 ended.add(entry.finish(blocked, currentWallMs, currentElapsedMs, currentBootCount))
                 revokedArchived++
@@ -143,8 +170,9 @@ internal fun rescheduleMobileRemindersAfterBoot(
                     ended.add(entry.finish(MobileReminderOutcome.Rebooted, currentWallMs, currentElapsedMs, currentBootCount))
                     expiredArchived++
                     entry.nextWeeklyDue(currentWallMs) ?: run {
-                        cancelExisting(entry.id)
-                        updates[key] = null
+                        withReminderStorageCheck { cancelExisting(entry.id) }
+                        updates[key] =
+                            if (entry.skipHolidays) entry.held(currentWallMs, WeeklyReminderHold.HolidayCalendar).encode() else null
                         continue
                     }
                 } else {
@@ -196,6 +224,7 @@ internal fun rescheduleMobileRemindersAfterBoot(
         if (updates.isNotEmpty()) check(prefs.commitOrRestore(updates))
         var rescheduled = 0
         val failures = mutableListOf<MobileReminderRecord>()
+        var cleanupFailure: RuntimeException? = null
         try {
             for (plan in plans) {
                 val entry = plan.updated
@@ -208,7 +237,14 @@ internal fun rescheduleMobileRemindersAfterBoot(
                 } finally {
                     if (failure != null) {
                         failures.add(plan.original.finish(failure, currentWallMs, currentElapsedMs, currentBootCount))
-                        cancelExisting(entry.id)
+                        try {
+                            cancelExisting(entry.id)
+                        } catch (cancel: CancellationException) {
+                            throw cancel
+                        } catch (problem: RuntimeException) {
+                            // Report a failed rollback after letting other accounts finish restoring.
+                            if (cleanupFailure == null) cleanupFailure = problem
+                        }
                     }
                 }
                 if (failure != null) {
@@ -226,6 +262,7 @@ internal fun rescheduleMobileRemindersAfterBoot(
             prefs.finishFailedReminders(failures, currentWallMs)
         }
 
+        cleanupFailure?.let { throw it }
         BootRescheduleSummary(
             rescheduledCount = rescheduled,
             expiredArchivedCount = expiredArchived,

@@ -17,8 +17,11 @@ internal class WorkspacePersistenceCoordinator(
     private val sessionOrder: () -> List<String>,
     private val sessions: () -> Map<String, SessionState>,
     private val saveReadingPosition: (SessionState) -> Unit,
+    private val returningCheckpoints: () -> Set<ReturnedCheckpoint>,
     private val commitReturnedDraftsIfWaiting: (writeIndex: (SharedPreferences.Editor) -> Unit) -> Boolean?,
 ) {
+    private val draftStorage = ChatPreferences.of(prefs)
+
     /** 内存里所有“有 sid”的会话 → 落盘条目（没有 sid 的草稿会话写不进去，由草稿槽位兜底） */
     fun memorySavedSessions(): List<SavedSession> = sessionRowsForPersist(sessionOrder(), sessions())
 
@@ -40,13 +43,23 @@ internal class WorkspacePersistenceCoordinator(
         if (!isLogged()) return false
         saveReadingPosition(currentSession())
         val memory = memorySavedSessions()
-        return prefs.withPreferenceWriter {
+        return draftStorage.withPreferenceWriter {
+            val returning = returningCheckpoints()
             val snapshot = readSavedSessionIndex(prefs)
+            val remaining =
+                if (returning.isEmpty()) {
+                    snapshot
+                } else {
+                    snapshot.copy(
+                        displacedDrafts = snapshot.displacedDrafts.filterNot { it.displacedCheckpoint() in returning },
+                        unplacedEdits = snapshot.unplacedEdits.filterNot { it.displacedCheckpoint() in returning },
+                    )
+                }
             val merged =
                 persistPlan(
                     restored = isRestored(),
                     diskHasEntries = snapshot.diskHasEntries,
-                    disk = snapshot.entries,
+                    disk = snapshot.entries.withoutReturnedCheckpoints(returning),
                     memory = memory,
                     replacedDesktopRows = sessions().values.mapNotNullTo(mutableSetOf()) { it.replacedDesktopRow },
                 ) ?: return@withPreferenceWriter false
@@ -63,7 +76,7 @@ internal class WorkspacePersistenceCoordinator(
                     "mo_current_editor:" + accountKey,
                     newComposerSlot(currentSession().botProfile).takeIf { currentSession() === composerSession() },
                 )
-                writeSavedSessionIndex(e, merged, snapshot)
+                writeSavedSessionIndex(e, merged, remaining, draftStorage = draftStorage)
                 // 并集写回时不拿“还没有 sid 的当前会话”去清掉磁盘上的当前指针
                 if (curSid == null) {
                     if (shouldOverwriteSessionList(isRestored(), snapshot.diskHasEntries)) e.remove(KEY_CURRENT)
@@ -73,7 +86,7 @@ internal class WorkspacePersistenceCoordinator(
                 editComposer?.invoke(e)
             }
             commitReturnedDraftsIfWaiting(::writeIndex)?.let { return@withPreferenceWriter it }
-            val e = prefs.edit()
+            val e = draftStorage.edit()
             writeIndex(e)
             if (sync) {
                 return@withPreferenceWriter e.commit()
@@ -112,46 +125,48 @@ internal class WorkspacePersistenceCoordinator(
         locationUse: PhoneLocationPrecision? = null,
         firstTurn: FirstTurnModel? = null,
         separateDraft: Boolean = false,
+        onPersisted: ((PendingDraft) -> Unit)? = null,
         editComposer: ((SharedPreferences.Editor) -> Unit)? = null,
     ): Boolean {
-        return prefs.withPreferenceWriter {
-            val table =
-                draftTablePut(
-                    loadDrafts(),
-                    PendingDraft(
-                        text,
-                        key,
-                        System.currentTimeMillis(),
-                        slot,
-                        native,
-                        attachments,
-                        profile,
-                        phonePrompt,
-                        phonePromptFingerprint,
-                        phonePromptFirst,
-                        fromQueue,
-                        locationUse,
-                        firstTurn,
-                        separateDraft,
-                    ),
+        return draftStorage.withPreferenceWriter {
+            val draft =
+                PendingDraft(
+                    text,
+                    key,
+                    System.currentTimeMillis(),
+                    slot,
+                    native,
+                    attachments,
+                    profile,
+                    phonePrompt,
+                    phonePromptFingerprint,
+                    phonePromptFirst,
+                    fromQueue,
+                    locationUse,
+                    firstTurn,
+                    separateDraft,
                 )
-            val editor = prefs.edit().putString(KEY_DRAFT, encodeDraftTable(table).toString())
+            val editor = draftStorage.edit()
+            val written = editor.putDraftSlot(draftStorage, draft) ?: return@withPreferenceWriter false
             editComposer?.invoke(editor)
-            return@withPreferenceWriter editor.commit()
+            val committed = editor.commit()
+            if (committed) onPersisted?.invoke(written)
+            committed
         }
     }
 
-    fun clearDraft(slot: String): Unit =
-        prefs.withPreferenceWriter<Unit> {
+    @SuppressLint("ApplySharedPref")
+    fun clearDraft(
+        slot: String,
+        expected: PendingDraft? = null,
+    ): Unit =
+        draftStorage.withPreferenceWriter<Unit> {
             if (!prefs.contains(KEY_DRAFT)) return@withPreferenceWriter
-            val drafts = loadDrafts()
-            if (drafts.none { it.slot == slot }) return@withPreferenceWriter
-            val next = draftTableRemove(drafts, slot)
-            if (next.isEmpty()) {
-                clearDraftBlocking(prefs)
-            } else {
-                writeDraftBlocking(prefs, encodeDraftTable(next).toString())
-            }
+            val current = loadDrafts().singleOrNull { it.slot == slot } ?: return@withPreferenceWriter
+            if (expected != null && current != expected) return@withPreferenceWriter
+            val editor = draftStorage.edit()
+            editor.removeMatchingDrafts(draftStorage, listOf(current))
+            editor.commit()
         }
 
     /**

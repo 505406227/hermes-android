@@ -34,8 +34,39 @@ internal class SharedContentInbox(
     private val store = ComposerAttachmentStore(app)
     private val jobs = mutableStateMapOf<String, Job>()
     private val order = Mutex()
-    var notice by mutableStateOf<String?>(null)
+
+    internal class Notice(
+        val message: String,
+        val deliveryId: String? = null,
+    )
+
+    private var issue by mutableStateOf<Notice?>(null)
+    var notice: String?
+        get() = issue?.message
+        private set(value) {
+            issue = value?.let { Notice(it) }
+        }
+
+    // Login shows only import problems. Edits already report inline and delivery
+    // to a signed-in account has its own destination UI.
+    var incomingNotice by mutableStateOf<Notice?>(null)
         private set
+
+    private fun reportIncoming(
+        deliveryId: String,
+        message: String,
+    ) {
+        val problem = Notice(message, deliveryId)
+        incomingNotice = problem
+        issue = problem
+    }
+
+    fun dismissIncomingNotice(expected: Notice) {
+        if (incomingNotice !== expected) return
+        incomingNotice = null
+        if (issue === expected) dismissNotice()
+    }
+
     var batches by mutableStateOf(read()?.batches.orEmpty())
         private set
     val importing: Boolean get() = jobs.isNotEmpty()
@@ -84,51 +115,69 @@ internal class SharedContentInbox(
         source: SharedContentInbox,
         owner: String,
     ) {
+        // Reserve all items from this login before copying any. A failed commit may
+        // still restrict ownership in RAM. Reconfirm even existing reservations with
+        // a fresh revision before delivery, including the first attempt after a failure.
+        val shownIds = source.batches.mapTo(hashSetOf()) { it.id }
+        val recipients =
+            (source.read() ?: return)
+                .batches
+                .filter { it.id in shownIds }
+                .map { "recipient:" + it.id }
+                .filter { (source.prefs.getString(it, null) ?: owner) == owner }
+        if (recipients.isEmpty()) return
+        val confirmed =
+            source.prefs.commitRevocation {
+                putString("delivery-revision", UUID.randomUUID().toString())
+                for (key in recipients) putString(key, owner)
+            }
+        if (!confirmed) {
+            notice = "分享仍待领取，未能确认归属。请检查手机存储，重开后先核对登录账号。"
+            return
+        }
         for (shown in source.batches) {
             // Another Activity may have changed or removed the question before login completed.
             val before = source.read() ?: return
             val batch = before.batches.singleOrNull { it.id == shown.id } ?: continue
             val recipient = "recipient:" + batch.id
-            val bound = source.prefs.getString(recipient, null)
-            if (bound != null && bound != owner) continue
-            val assigned =
-                source.prefs
-                    .edit()
-                    .putString(recipient, owner)
-                    .commit()
-            if (!assigned) return
+            if (source.prefs.getString(recipient, null) != owner) continue
             val target = read() ?: return
             val delivered = "received:" + batch.id
             if (!prefs.contains(delivered)) {
                 val next = if (target.handled(batch.id)) target else target.record(batch.id).copy(batches = target.batches + batch)
-                if (!write(next, prefs.edit().putBoolean(delivered, true))) return
+                if (!write(next, mapOf(delivered to true))) return
             }
-            if (!source.write(before.copy(batches = before.batches - batch), source.prefs.edit().remove(recipient))) return
+            if (!source.write(before.copy(batches = before.batches - batch), mapOf(recipient to null))) return
             prefs.edit().remove(delivered).apply()
         }
     }
 
     fun dismissNotice() {
+        if (issue === incomingNotice) incomingNotice = null
         notice = null
     }
 
-    private fun read(): SharedContentLedger? =
+    private fun read(deliveryId: String? = null): SharedContentLedger? =
         try {
             SharedContentLedger.read(prefs)
         } catch (_: Exception) {
-            notice = "待处理的分享记录无法读取"
+            val message = "待处理的分享记录无法读取"
+            if (deliveryId == null) notice = message else reportIncoming(deliveryId, message)
             null
         }
 
-    @SuppressLint("ApplySharedPref")
     private fun write(
         ledger: SharedContentLedger,
-        editor: SharedPreferences.Editor = prefs.edit(),
+        fields: Map<String, Any?> = emptyMap(),
+    ): Boolean = publish(ledger) { prefs.commitOrRestore(fields + (SHARED_INBOX to ledger.encode())) }
+
+    private inline fun publish(
+        ledger: SharedContentLedger,
+        save: () -> Boolean,
     ): Boolean {
         val saved =
             try {
-                ledger.write(editor)
-                editor.commit()
+                save()
             } catch (_: RuntimeException) {
                 false
             }
@@ -163,6 +212,19 @@ internal class SharedContentInbox(
         }
     }
 
+    private fun recordIncoming(
+        ledger: SharedContentLedger,
+        deliveryId: String,
+        problem: String? = null,
+    ) {
+        val failure = if (write(ledger)) problem else "未能确认保存分享。请检查手机存储，再从原应用分享。"
+        if (failure != null) {
+            reportIncoming(deliveryId, failure)
+        } else {
+            incomingNotice?.takeIf { it.deliveryId == deliveryId }?.let(::dismissIncomingNotice)
+        }
+    }
+
     /** A restored Activity supplies the same delivery id. A new system Intent receives a fresh one. */
     fun receive(
         intent: Intent?,
@@ -173,10 +235,10 @@ internal class SharedContentInbox(
         if (deliveryId in jobs) return true
         val current =
             prefs.writing {
-                val latest = read() ?: return@writing null
+                val latest = read(deliveryId) ?: return@writing null
                 if (latest.handled(deliveryId)) return@writing null
                 if (input is SharedContentInput.Invalid) {
-                    if (write(latest.record(deliveryId))) notice = input.reason
+                    recordIncoming(latest.record(deliveryId), deliveryId, input.reason)
                     return@writing null
                 }
                 latest
@@ -187,7 +249,7 @@ internal class SharedContentInbox(
                 val owned = mutableListOf<ComposerAttachment>()
                 try {
                     order.withLock {
-                        val initial = read() ?: return@withLock
+                        val initial = read(deliveryId) ?: return@withLock
                         if (initial.generation != current.generation || initial.handled(deliveryId)) return@withLock
                         val failure =
                             withContext(Dispatchers.IO) {
@@ -215,18 +277,18 @@ internal class SharedContentInbox(
                                         .any { samePendingContent(it, input.text, owned) }
                                 }
                         prefs.writing {
-                            val latest = read() ?: return@writing
+                            val latest = read(deliveryId) ?: return@writing
                             if (latest.generation != current.generation || latest.handled(deliveryId)) return@writing
                             val seen = latest.record(deliveryId)
                             if (repeated) {
-                                write(seen)
+                                recordIncoming(seen, deliveryId)
                             } else if (failure != null && owned.isEmpty() && input.text.isBlank()) {
-                                if (write(seen)) notice = failure
+                                recordIncoming(seen, deliveryId, failure)
                             } else {
                                 val batch = SharedContentBatch(deliveryId, owned.toList(), input.text, failure)
-                                write(seen.copy(batches = latest.batches + batch))
-                                // On a disk error the in-memory preferences can still refer to this batch.
-                                // Reconcile those files with the durable owner table on the next prune.
+                                recordIncoming(seen.copy(batches = latest.batches + batch), deliveryId)
+                                // Even a failed commit can have reached disk. Let the owner-aware
+                                // pruner reclaim unreferenced files after its grace period.
                                 owned.clear()
                             }
                         }
@@ -245,6 +307,7 @@ internal class SharedContentInbox(
     }
 
     /** Removes the pending owner in the same disk transaction that places the content into the chosen draft. */
+    @SuppressLint("ApplySharedPref")
     fun place(
         expected: SharedContentBatch,
         state: ChatState,
@@ -294,7 +357,13 @@ internal class SharedContentInbox(
                 notice = "无法保存到该会话，请重新选择"
                 return@writing false
             }
-            if (!write(current.copy(batches = current.batches - batch), editor)) {
+            val remaining = current.copy(batches = current.batches - batch)
+            val saved =
+                publish(remaining) {
+                    remaining.write(editor)
+                    editor.commit()
+                }
+            if (!saved) {
                 // A failed commit can already have changed the in-memory preferences.
                 // Restore both halves before another window retries this delivery.
                 prefs.commitRevocation {

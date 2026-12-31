@@ -72,6 +72,8 @@ def mobile_files():
     cal_plugin = ROOT / "phone_calendar"
     for name in ("__init__.py", "plugin.yaml", "events.py"):
         yield "app/plugins/phone_calendar/" + name, cal_plugin / name, 0o644
+    for name in ("__init__.py", "plugin.yaml"):
+        yield "app/plugins/phone_weekly_reminder/" + name, ROOT / "phone_weekly_reminder" / name, 0o644
 
 
 def _check_stamp_bytes(data):

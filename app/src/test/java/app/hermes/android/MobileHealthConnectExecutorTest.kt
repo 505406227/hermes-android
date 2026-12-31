@@ -1,5 +1,9 @@
 package app.hermes.android
 
+import androidx.health.connect.client.records.BasalMetabolicRateRecord
+import androidx.health.connect.client.records.metadata.DataOrigin
+import androidx.health.connect.client.records.metadata.Metadata
+import androidx.health.connect.client.units.Power
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
 import org.json.JSONObject
@@ -44,6 +48,7 @@ class MobileHealthConnectExecutorTest {
         var workouts: List<HealthWorkoutRecord> = emptyList()
         val written = mutableListOf<HealthLogEntry>()
         var readCalls = 0
+        var failBasalBatch = false
         val readMetrics = mutableListOf<String>()
 
         override fun availability(): HealthConnectAvailability = availabilityState
@@ -65,6 +70,7 @@ class MobileHealthConnectExecutorTest {
             end: Instant,
         ): Map<String, HealthAggregateResult> {
             batchAggregateCalls.add(metrics)
+            if (failBasalBatch && "basal_calories" in metrics) error("basal unavailable")
             return metrics
                 .mapNotNull { metric ->
                     aggregates[Triple(metric, start, end)]?.let { metric to it }
@@ -463,6 +469,508 @@ class MobileHealthConnectExecutorTest {
             assertFalse(backend.written.any { it.value <= 0.0 })
         }
 
+    private val energyStart = Instant.parse("2026-05-01T00:00:00Z")
+
+    private fun energyValues(
+        total: Double?,
+        active: Double?,
+        basal: Double?,
+    ) = mapOf(
+        "total_calories" to HealthAggregateResult(total),
+        "active_energy" to HealthAggregateResult(active),
+        "basal_calories" to HealthAggregateResult(basal),
+    )
+
+    private fun FakeHealthBackend.addEnergyRecords(
+        days: List<Map<String, HealthAggregateResult>>,
+        start: Instant = energyStart,
+    ) {
+        for (metric in listOf("total_calories", "active_energy", "basal_calories")) {
+            summed[metric] =
+                days.mapIndexedNotNull { index, day ->
+                    val time = start.plus(Duration.ofDays(index.toLong()))
+                    day[metric]?.value?.let { HealthIntervalSample(time, time.plus(Duration.ofDays(1)), it, "example.$metric") }
+                }
+        }
+    }
+
+    private suspend fun energySummary(
+        backend: FakeHealthBackend,
+        overall: Map<String, HealthAggregateResult>,
+        days: List<Map<String, HealthAggregateResult>>,
+        metrics: Set<String> = setOf("resting_energy"),
+    ): JSONObject {
+        val end = energyStart.plus(Duration.ofDays(days.size.toLong()))
+        for ((metric, value) in overall) backend.aggregates[Triple(metric, energyStart, end)] = value
+        backend.groupedBuckets =
+            days.mapIndexed { index, values ->
+                val day = energyStart.plus(Duration.ofDays(index.toLong()))
+                HealthGroupedAggregateBucket(day, day.plus(Duration.ofDays(1)), values)
+            }
+        return MobileHealthConnectExecutor(backend, fixedClock)
+            .executeWireSummary(
+                arguments =
+                    JSONObject()
+                        .put("start", energyStart.toString())
+                        .put("end", end.toString())
+                        .put("interval", "day")
+                        .put("metrics", JSONArray(metrics)),
+                allowedReadMetrics = metrics,
+            ).getJSONObject("metrics")
+    }
+
+    @Test
+    fun missingActiveEnergyUsesOnlyTheGrantedBasalAggregateForThatPeriod() =
+        runTest {
+            val backend = FakeHealthBackend(nativeAggregation = true)
+            val days = List(7) { day -> energyValues(2000.0, null, if (day == 3) null else 1500.0) }
+            backend.addEnergyRecords(days)
+            val result =
+                energySummary(
+                    backend,
+                    energyValues(14000.0, null, 10500.0),
+                    days,
+                    setOf("active_energy", "resting_energy"),
+                )
+            assertTrue(result.getJSONObject("active_energy").isNull("total"))
+            val resting = result.getJSONObject("resting_energy")
+            assertTrue(resting.isNull("total"))
+            val series = resting.getJSONArray("series")
+            assertEquals(1500.0, series.getJSONObject(0).getDouble("value"), 0.01)
+            assertTrue(series.getJSONObject(3).isNull("value"))
+            assertEquals(2, backend.batchAggregateCalls.size)
+            assertEquals(2, backend.groupedAggregateCalls.size)
+            assertEquals(setOf("basal_calories"), backend.batchAggregateCalls.last())
+            assertEquals(setOf("basal_calories"), backend.groupedAggregateCalls.last().first)
+        }
+
+    @Test
+    fun aMissingOrImpossiblePairIsNotZeroAndCannotBorrowAnotherDaysCalories() =
+        runTest {
+            val days =
+                listOf(
+                    energyValues(2000.0, null, 1500.0),
+                    energyValues(null, 400.0, 1400.0),
+                )
+            for (granted in listOf(false, true)) {
+                val backend = FakeHealthBackend(nativeAggregation = true)
+                if (!granted) backend.granted.remove("android.permission.health.READ_BASAL_METABOLIC_RATE")
+                backend.addEnergyRecords(days)
+                val result = energySummary(backend, energyValues(2000.0, 400.0, 2900.0), days).getJSONObject("resting_energy")
+                val series = result.getJSONArray("series")
+                if (granted) {
+                    assertEquals(2900.0, result.getDouble("total"), 0.01)
+                    assertEquals(1500.0, series.getJSONObject(0).getDouble("value"), 0.01)
+                    assertEquals(1400.0, series.getJSONObject(1).getDouble("value"), 0.01)
+                } else {
+                    assertTrue(result.isNull("total"))
+                    assertTrue(series.getJSONObject(0).isNull("value"))
+                    assertTrue(series.getJSONObject(1).isNull("value"))
+                    assertTrue(backend.batchAggregateCalls.none { "basal_calories" in it })
+                    assertTrue(backend.groupedAggregateCalls.none { "basal_calories" in it.first })
+                    assertFalse("basal_calories" in backend.readMetrics)
+                }
+            }
+        }
+
+    @Test
+    fun zeroIsMeasuredDataAndBadEnergyDoesNotBecomeZero() =
+        runTest {
+            val backend = FakeHealthBackend(nativeAggregation = true)
+            val days =
+                listOf(
+                    energyValues(2000.0, 0.0, 800.0),
+                    energyValues(2000.0, 2000.0, 800.0),
+                    energyValues(2000.0, 2200.0, 900.0),
+                    energyValues(2000.0, -20.0, -100.0),
+                    energyValues(Double.NaN, 200.0, 0.0),
+                    energyValues(1000.0, Double.POSITIVE_INFINITY, null),
+                )
+            backend.addEnergyRecords(days)
+            val result = energySummary(backend, energyValues(0.0, 2200.0, null), days).getJSONObject("resting_energy")
+            assertTrue(result.isNull("total"))
+            val series = result.getJSONArray("series")
+            assertEquals(2000.0, series.getJSONObject(0).getDouble("value"), 0.01)
+            assertEquals(0.0, series.getJSONObject(1).getDouble("value"), 0.01)
+            assertEquals(900.0, series.getJSONObject(2).getDouble("value"), 0.01)
+            assertTrue(series.getJSONObject(3).isNull("value"))
+            assertTrue(series.getJSONObject(4).isNull("value"))
+            assertTrue(series.getJSONObject(5).isNull("value"))
+            val day = energyValues(2000.0, 0.0, 1500.0)
+            val one = energySummary(backend, day, listOf(day)).getJSONObject("resting_energy")
+            assertEquals(2000.0, one.getDouble("total"), 0.01)
+        }
+
+    @Test
+    fun activeEnergyOnlyDoesNotReadBasalOrTotalCalories() =
+        runTest {
+            val backend = FakeHealthBackend(nativeAggregation = true)
+            val day = energyValues(2000.0, 0.0, 1500.0)
+            val result = energySummary(backend, day, listOf(day, day), setOf("active_energy"))
+            assertFalse(result.has("resting_energy"))
+            assertEquals(setOf("active_energy"), backend.batchAggregateCalls.single())
+            assertEquals(setOf("active_energy"), backend.groupedAggregateCalls.single().first)
+            assertTrue(backend.readMetrics.isEmpty())
+        }
+
+    @Test
+    fun rawRestingEnergyRequiresValidOverlappingActivityIncludingAnExplicitZero() {
+        val end = energyStart.plus(Duration.ofDays(1))
+        val total = HealthIntervalSample(energyStart, end, 2000.0)
+        val totals = listOf(total)
+        assertTrue(computeRestingEnergyIntervals(totals, emptyList()).isEmpty())
+        assertTrue(computeRestingEnergyIntervals(totals, listOf(total.copy(start = end, end = end.plusSeconds(3600)))).isEmpty())
+        assertTrue(computeRestingEnergyIntervals(totals, listOf(total.copy(value = 2001.0))).isEmpty())
+        val zero = computeRestingEnergyIntervals(totals, listOf(total.copy(value = 0.0)))
+        assertEquals(2000.0, zero.single().value, 0.01)
+    }
+
+    @Test
+    fun rawBasalRecordFillsOnlyUnpairedIntervalsAndPreservesExplicitZero() =
+        runTest {
+            val second = energyStart.plus(Duration.ofDays(1))
+            val end = second.plus(Duration.ofDays(1))
+            val measured = HealthIntervalSample(energyStart, second, 0.0)
+            val firstOnly = listOf(measured)
+            val complete = supplementRestingEnergy(firstOnly, energyStart, second, {}) { error("already measured") }
+            assertEquals(firstOnly, complete)
+            val basal = HealthIntervalSample(energyStart, end, 3000.0, "scale")
+            val filled =
+                supplementRestingEnergy(firstOnly, energyStart, end, {}) {
+                    listOf(basal)
+                }
+            assertEquals(listOf(measured, basal.copy(start = second, value = 1500.0)), filled)
+            val backend = FakeHealthBackend()
+            backend.summed["resting_energy"] = filled
+            val result = energySummary(backend, emptyMap(), listOf(emptyMap(), emptyMap())).getJSONObject("resting_energy")
+            assertEquals(1500.0, result.getDouble("total"), 0.01)
+            val series = result.getJSONArray("series")
+            assertEquals(0.0, series.getJSONObject(0).getDouble("value"), 0.01)
+            assertEquals(1500.0, series.getJSONObject(1).getDouble("value"), 0.01)
+        }
+
+    @Test
+    fun invalidSamplesSurvivePairingAndBasalFillingOnlyForTheAffectedDay() =
+        runTest {
+            val second = energyStart.plus(Duration.ofDays(1))
+            val end = second.plus(Duration.ofDays(1))
+            val first = HealthIntervalSample(energyStart, second, 2000.0)
+            val basal = HealthIntervalSample(energyStart, end, 3000.0)
+            val activity = first.copy(value = 100.0)
+            for (bad in listOf(-1.0, Double.NaN, Double.POSITIVE_INFINITY)) {
+                val broken = first.copy(value = bad)
+                val cases =
+                    listOf(
+                        computeRestingEnergyIntervals(listOf(broken), listOf(activity)) to listOf(basal),
+                        computeRestingEnergyIntervals(listOf(first), listOf(activity, broken)) to listOf(basal),
+                        computeRestingEnergyIntervals(emptyList(), listOf(broken)) to listOf(basal),
+                        emptyList<HealthIntervalSample>() to listOf(basal, broken),
+                    )
+                for ((measured, fallback) in cases) {
+                    val backend = FakeHealthBackend()
+                    backend.summed["resting_energy"] = supplementRestingEnergy(measured, energyStart, end, {}) { fallback }
+                    val result = energySummary(backend, emptyMap(), listOf(emptyMap(), emptyMap())).getJSONObject("resting_energy")
+                    assertTrue(result.isNull("total"))
+                    val days = result.getJSONArray("series")
+                    assertTrue(days.getJSONObject(0).isNull("value"))
+                    assertEquals(1500.0, days.getJSONObject(1).getDouble("value"), 0.001)
+                }
+            }
+        }
+
+    @Test
+    fun equalTimeBasalUpdatesCannotCreateAnInvalidEmptySegment() =
+        runTest {
+            val end = energyStart.plus(Duration.ofDays(1))
+            val rate = Power.kilocaloriesPerDay(1600.0)
+            val record = BasalMetabolicRateRecord(energyStart, ZoneOffset.UTC, rate, Metadata.manualEntry())
+            val earlier = BasalMetabolicRateRecord(energyStart, ZoneOffset.UTC, Power.kilocaloriesPerDay(1400.0), Metadata.manualEntry())
+            val segments = basalEnergyIntervals(listOf(earlier, record, record), energyStart, end)
+            assertEquals(1, segments.size)
+            assertEquals(energyStart, segments.single().start)
+            assertEquals(end, segments.single().end)
+            assertEquals(1600.0, segments.single().value, 0.001)
+            val backend = FakeHealthBackend(nativeAggregation = true)
+            backend.summed["basal_calories"] = segments
+            val day = energyValues(null, null, 1600.0)
+            val result = energySummary(backend, day, listOf(day)).getJSONObject("resting_energy")
+            assertEquals(1600.0, result.getDouble("total"), 0.001)
+            assertEquals(1600.0, result.getJSONArray("series").getJSONObject(0).getDouble("value"), 0.001)
+        }
+
+    @Test
+    fun invalidUnderlyingEnergyDoesNotBorrowBasalButAMissingPairCanStillBeZero() =
+        runTest {
+            val days = listOf(energyValues(2000.0, 100.0, 1500.0), energyValues(null, null, 0.0))
+            for (metric in listOf("active_energy", "total_calories")) {
+                val backend = FakeHealthBackend(nativeAggregation = true)
+                backend.addEnergyRecords(days)
+                val measured = backend.summed.getValue(metric).single()
+                backend.summed[metric] = listOf(measured, measured.copy(value = Double.NaN))
+                val result = energySummary(backend, days.first(), days).getJSONObject("resting_energy")
+                assertTrue(result.isNull("total"))
+                assertTrue(result.getJSONArray("series").getJSONObject(0).isNull("value"))
+                assertEquals(0.0, result.getJSONArray("series").getJSONObject(1).getDouble("value"), 0.001)
+            }
+        }
+
+    @Test
+    fun discardedAndOverflowingRecordsStillInvalidateTheirOwnPeriod() =
+        runTest {
+            val end = energyStart.plus(Duration.ofDays(1))
+            val basal = energyValues(null, null, 1500.0)
+            val second = energyValues(null, null, 1600.0)
+            for (broken in listOf(
+                HealthIntervalSample(energyStart, end, -1.0),
+                HealthIntervalSample(energyStart, end, Double.POSITIVE_INFINITY),
+                HealthIntervalSample(energyStart, energyStart.plusNanos(1L), Double.MAX_VALUE),
+            )) {
+                for (metric in listOf("total_calories", "active_energy", "basal_calories")) {
+                    val backend = FakeHealthBackend(nativeAggregation = true)
+                    backend.addEnergyRecords(listOf(basal, second))
+                    backend.summed[metric] = backend.summed.getValue(metric) + broken
+                    val result = energySummary(backend, second, listOf(basal, second)).getJSONObject("resting_energy")
+                    assertTrue(result.isNull("total"))
+                    assertTrue(result.getJSONArray("series").getJSONObject(0).isNull("value"))
+                    assertEquals(1600.0, result.getJSONArray("series").getJSONObject(1).getDouble("value"), 0.001)
+                    assertEquals(backend.readMetrics.distinct(), backend.readMetrics)
+                }
+            }
+        }
+
+    @Test
+    fun platformCaloriesWithoutEnergyRecordsAreNotMeasurements() =
+        runTest {
+            // Android 14 returned these seven daily values and the last value as the weekly total.
+            val reported = listOf(1564.5, 32397804.272, 32378573.961, 32421711.084, 32444061.395, 32404038.272, 32364011.149)
+            for (values in listOf(reported, List(7) { 1564.5 }, List(7) { 0.0 })) {
+                val backend = FakeHealthBackend(nativeAggregation = true)
+                backend.measured["weight"] = listOf(HealthPointSample(energyStart, 72.4, "example.scale"))
+                val days = values.map { energyValues(it + 250.0, 250.0, it) }
+                val result = energySummary(backend, days.last(), days, setOf("resting_energy", "weight"))
+                val resting = result.getJSONObject("resting_energy")
+                assertTrue(resting.isNull("total"))
+                for (index in values.indices) assertTrue(resting.getJSONArray("series").getJSONObject(index).isNull("value"))
+                assertEquals(72.4, result.getJSONObject("weight").getDouble("average"), 0.001)
+                assertFalse("example.scale" in result.toString())
+                assertEquals(1, backend.batchAggregateCalls.size)
+                assertEquals(1, backend.groupedAggregateCalls.size)
+                assertTrue(backend.batchAggregateCalls.none { "basal_calories" in it })
+                assertEquals(backend.readMetrics.distinct(), backend.readMetrics)
+            }
+        }
+
+    @Test
+    fun sparseEnergyRecordsOnlyValidateTheirOwnBuckets() =
+        runTest {
+            for (basalOnly in listOf(true, false)) {
+                val backend = FakeHealthBackend(nativeAggregation = true)
+                val onRecord = if (basalOnly) energyValues(null, null, 1400.0) else energyValues(1400.0, 0.0, null)
+                val invented = if (basalOnly) energyValues(null, null, 1564.5) else energyValues(2000.0, 0.0, null)
+                val days = List(7) { if (it == 3) onRecord else invented }
+                backend.addEnergyRecords(List(7) { if (it == 3) onRecord else emptyMap() })
+                val result = energySummary(backend, energyValues(32364011.149, 0.0, 32364011.149), days).getJSONObject("resting_energy")
+                assertTrue(result.isNull("total"))
+                for (index in days.indices) {
+                    val entry = result.getJSONArray("series").getJSONObject(index)
+                    if (index == 3) assertEquals(1400.0, entry.getDouble("value"), 0.001) else assertTrue(entry.isNull("value"))
+                }
+                assertEquals(backend.readMetrics.distinct(), backend.readMetrics)
+            }
+        }
+
+    @Test
+    fun mixedSourcesDoNotValidateEachOthersTotalsOrUnusedOverlaps() =
+        runTest {
+            val backend = FakeHealthBackend(nativeAggregation = true)
+            val days = listOf(energyValues(2000.0, 500.0, 1700.0), energyValues(null, 400.0, 1400.0))
+            backend.addEnergyRecords(days)
+            val result = energySummary(backend, energyValues(2000.0, 900.0, 1400.0), days).getJSONObject("resting_energy")
+            val series = result.getJSONArray("series")
+            assertEquals(1500.0, series.getJSONObject(0).getDouble("value"), 0.001)
+            assertEquals(1400.0, series.getJSONObject(1).getDouble("value"), 0.001)
+            assertTrue(result.isNull("total"))
+            assertFalse(result.has("source_overlap"))
+            assertFalse(result.has("multiple_sources"))
+        }
+
+    @Test
+    fun neitherSyntheticGapFillingNorSeparatedRecordsProveTheReportedAmount() =
+        runTest {
+            val backend = FakeHealthBackend(nativeAggregation = true)
+            val half = energyStart.plus(Duration.ofHours(12))
+            val end = energyStart.plus(Duration.ofDays(1))
+            val reported = energyValues(2000.0, 200.0, 1700.0)
+            backend.summed["total_calories"] = listOf(HealthIntervalSample(energyStart, half, 2000.0))
+            backend.summed["active_energy"] = listOf(HealthIntervalSample(half, end, 200.0))
+            backend.summed["basal_calories"] = listOf(HealthIntervalSample(half, end, 850.0))
+            val separated = energySummary(backend, reported, listOf(reported)).getJSONObject("resting_energy")
+            assertTrue(separated.isNull("total"))
+            assertTrue(separated.getJSONArray("series").getJSONObject(0).isNull("value"))
+            backend.summed["active_energy"] = listOf(HealthIntervalSample(energyStart, half, 200.0))
+            val inflated = energyValues(32364011.149, 200.0, 1700.0)
+            assertTrue(energySummary(backend, inflated, listOf(inflated)).getJSONObject("resting_energy").isNull("total"))
+            val verified = energySummary(backend, reported, listOf(reported)).getJSONObject("resting_energy")
+            assertEquals(1800.0, verified.getDouble("total"), 0.001)
+        }
+
+    @Test
+    fun partiallyOverlappingDevicesOnlyContributeOncePerInterval() =
+        runTest {
+            val backend = FakeHealthBackend(nativeAggregation = true)
+            val noon = energyStart.plus(Duration.ofHours(12))
+            val evening = energyStart.plus(Duration.ofHours(18))
+            val end = energyStart.plus(Duration.ofDays(1))
+            backend.summed["basal_calories"] =
+                listOf(
+                    HealthIntervalSample(evening, end, 400.0, "example.second"),
+                    HealthIntervalSample(noon, end, 782.25, "example.first"),
+                )
+            for (native in listOf(977.0, 791.125, 782.25)) {
+                val day = energyValues(null, null, native)
+                val result = energySummary(backend, day, listOf(day)).getJSONObject("resting_energy")
+                if (native == 977.0) {
+                    assertTrue(result.isNull("total"))
+                    assertTrue(result.getJSONArray("series").getJSONObject(0).isNull("value"))
+                    assertFalse(result.has("source_overlap"))
+                } else {
+                    assertEquals(native, result.getDouble("total"), 0.001)
+                    assertTrue(result.getBoolean("source_overlap"))
+                    assertFalse("example." in result.toString())
+                }
+            }
+        }
+
+    @Test
+    fun afternoonReadingsCannotJustifyMorningGapFillsEvenFromMultipleDevices() =
+        runTest {
+            val noon = energyStart.plus(Duration.ofHours(12))
+            val end = energyStart.plus(Duration.ofDays(1))
+            val first = HealthIntervalSample(noon, end, 782.25, "example.first")
+            val second = first.copy(value = 800.0, dataOrigin = "example.second")
+            for (basal in listOf(true, false)) {
+                for (samples in listOf(listOf(first), listOf(first, second))) {
+                    val backend = FakeHealthBackend(nativeAggregation = true)
+                    if (basal) {
+                        backend.summed["basal_calories"] = samples
+                    } else {
+                        backend.summed["total_calories"] = samples
+                        backend.summed["active_energy"] = listOf(first.copy(value = 0.0))
+                    }
+                    for (native in listOf(32397804.272, 1564.5, 0.0, 782.25, 800.0)) {
+                        val row = if (basal) energyValues(null, null, native) else energyValues(native, 0.0, null)
+                        val result = energySummary(backend, row, listOf(row)).getJSONObject("resting_energy")
+                        val day = result.getJSONArray("series").getJSONObject(0)
+                        if (samples.any { it.value == native }) {
+                            assertEquals(native, result.getDouble("total"), 0.001)
+                            assertEquals(native, day.getDouble("value"), 0.001)
+                        } else {
+                            assertTrue("basal=$basal devices=${samples.size} value=$native", result.isNull("total"))
+                            assertTrue(day.isNull("value"))
+                        }
+                    }
+                }
+            }
+        }
+
+    @Test
+    fun lazyBasalFailureLeavesThePrimaryBatchAndMeasuredDaysAvailable() =
+        runTest {
+            for (gap in listOf(false, true)) {
+                val backend = FakeHealthBackend(nativeAggregation = true)
+                backend.failBasalBatch = true
+                val first = energyValues(2000.0, 500.0, 1100.0)
+                val second = if (gap) energyValues(null, 300.0, 1400.0) else first
+                val days = listOf(first, second)
+                backend.addEnergyRecords(days)
+                val overall = energyValues(4000.0, 1000.0, 2500.0) + ("steps" to HealthAggregateResult(14200.0))
+                val summary = energySummary(backend, overall, days, setOf("steps", "resting_energy"))
+                val result = summary.getJSONObject("resting_energy")
+                assertEquals(14200.0, summary.getJSONObject("steps").getDouble("total"), 0.001)
+                assertEquals(1500.0, result.getJSONArray("series").getJSONObject(0).getDouble("value"), 0.001)
+                assertFalse("basal_calories" in backend.batchAggregateCalls.first())
+                if (gap) {
+                    assertTrue(result.isNull("total"))
+                    assertTrue(result.getJSONArray("series").getJSONObject(1).isNull("value"))
+                    assertEquals(setOf("basal_calories"), backend.batchAggregateCalls.last())
+                } else {
+                    assertEquals(3000.0, result.getDouble("total"), 0.001)
+                    assertFalse("basal_calories" in backend.readMetrics)
+                    assertEquals(1, backend.batchAggregateCalls.size)
+                }
+            }
+        }
+
+    @Test
+    fun nonFinitePlatformValuesAreNotOrdinaryGapsOrPublicNumbers() =
+        runTest {
+            for (bad in listOf(-10.0, Double.NaN, Double.POSITIVE_INFINITY)) {
+                val backend = FakeHealthBackend(nativeAggregation = true)
+                val day = mapOf("active_energy" to AndroidHealthConnectBackend.aggregateResult("active_energy", bad))
+                val valid = mapOf("active_energy" to HealthAggregateResult(412.0))
+                val result =
+                    energySummary(backend, valid, listOf(day, valid), setOf("active_energy")).getJSONObject("active_energy")
+                assertTrue(result.isNull("total"))
+                assertTrue(result.getJSONArray("series").getJSONObject(0).isNull("value"))
+                assertEquals(412.0, result.getJSONArray("series").getJSONObject(1).getDouble("value"), 0.001)
+                assertTrue(backend.readMetrics.isEmpty())
+            }
+            assertEquals(null, AndroidHealthConnectBackend.aggregateResult("protein", Double.NaN).value)
+            val valid = mapOf("active_energy" to HealthAggregateResult(0.0))
+            val gap =
+                energySummary(
+                    FakeHealthBackend(nativeAggregation = true),
+                    valid,
+                    listOf(emptyMap(), valid),
+                    setOf("active_energy"),
+                ).getJSONObject("active_energy")
+            assertEquals(0.0, gap.getDouble("total"), 0.001)
+        }
+
+    @Test
+    fun invalidEnergyInvalidatesOnlyItsBucketAndTheTotal() =
+        runTest {
+            for (metric in listOf("active_energy", "resting_energy")) {
+                for (bad in listOf(-50.0, Double.NaN, Double.POSITIVE_INFINITY)) {
+                    val backend = FakeHealthBackend()
+                    val second = energyStart.plus(Duration.ofDays(1))
+                    val first = HealthIntervalSample(energyStart, second, 100.0)
+                    backend.summed[metric] =
+                        listOf(first, first.copy(value = bad), HealthIntervalSample(second, second.plusSeconds(3600), 234.0))
+                    val summary = energySummary(backend, emptyMap(), listOf(emptyMap(), emptyMap()), setOf(metric)).getJSONObject(metric)
+                    assertTrue(summary.isNull("total"))
+                    assertTrue(summary.getJSONArray("series").getJSONObject(0).isNull("value"))
+                    assertEquals(234.0, summary.getJSONArray("series").getJSONObject(1).getDouble("value"), 0.001)
+                }
+            }
+        }
+
+    @Test
+    fun aBasalResultFromADifferentPeriodCannotFillADay() =
+        runTest {
+            val backend = FakeHealthBackend(nativeAggregation = true)
+            val end = energyStart.plus(Duration.ofDays(2))
+            val combined = energyValues(4000.0, 1000.0, 3000.0)
+            backend.addEnergyRecords(List(2) { energyValues(2000.0, 500.0, 1500.0) })
+            for ((metric, value) in combined) backend.aggregates[Triple(metric, energyStart, end)] = value
+            backend.groupedBuckets = listOf(HealthGroupedAggregateBucket(energyStart, end, combined))
+            val summary =
+                MobileHealthConnectExecutor(backend, fixedClock).executeWireSummary(
+                    arguments =
+                        JSONObject()
+                            .put("start", energyStart.toString())
+                            .put("end", end.toString())
+                            .put("interval", "day")
+                            .put("metrics", JSONArray(listOf("resting_energy", "active_energy"))),
+                    allowedReadMetrics = setOf("resting_energy", "active_energy"),
+                )
+            assertTrue(summary.getJSONObject("metrics").getJSONObject("active_energy").isNull("total"))
+            val resting = summary.getJSONObject("metrics").getJSONObject("resting_energy")
+            assertTrue(resting.isNull("total"))
+            assertTrue(resting.getJSONArray("series").getJSONObject(0).isNull("value"))
+            assertTrue(resting.getJSONArray("series").getJSONObject(1).isNull("value"))
+        }
+
     @Test
     fun skinTempSkipsMissingBaselineAndRestingEnergyPreservesPerDayGapsWithoutSmearing() =
         runTest {
@@ -771,6 +1279,7 @@ class MobileHealthConnectExecutorTest {
                             ),
                     ),
                 )
+            backend.summed["active_energy"] = listOf(HealthIntervalSample(d1s, d1e, 420.0, watch))
             backend.summed["total_calories"] =
                 listOf(
                     HealthIntervalSample(d1s, d1e, 2000.0, phone, ZoneOffset.ofHours(8), ZoneOffset.ofHours(8)),
@@ -905,9 +1414,10 @@ class MobileHealthConnectExecutorTest {
             assertEquals(1, backend.batchAggregateCalls.size)
             assertEquals(1, backend.groupedAggregateCalls.size)
             assertEquals(0, backend.aggregateCalls.size)
-            val priorityMetrics = setOf("steps", "flights_climbed", "active_energy", "exercise_minutes")
+            // Only the requested resting-energy calculation needs the underlying calorie records.
+            val priorityMetrics = setOf("steps", "flights_climbed", "exercise_minutes")
             assertTrue(backend.readMetrics.none { it in priorityMetrics })
-            assertEquals(listOf("total_calories", "water", "protein"), backend.readMetrics)
+            assertEquals(listOf("total_calories", "active_energy", "basal_calories", "water", "protein"), backend.readMetrics)
 
             val metrics = result.getJSONObject("metrics")
             val steps = metrics.getJSONObject("steps")
@@ -1317,12 +1827,151 @@ class MobileHealthConnectExecutorTest {
                         "com.example.ungranted",
                     ),
                 )
-            val localSources = readLocalConnectedHealthSources(localBackend, clock = fixedClock)
+            val selected = setOf("steps", "workouts", "blood_pressure")
+            val localSources = readLocalConnectedHealthSources(localBackend, selected, clock = fixedClock)
             assertEquals(listOf("com.example.phone", "com.example.watch"), localSources)
             assertFalse("com.example.ungranted" in localSources)
 
             localBackend.availabilityState = HealthConnectAvailability.Unavailable
-            assertTrue(readLocalConnectedHealthSources(localBackend, clock = fixedClock).isEmpty())
+            assertTrue(readLocalConnectedHealthSources(localBackend, selected, clock = fixedClock).isEmpty())
+        }
+
+    @Test
+    fun localSourcesNeverReadHeartRateWhenTheEditorOnlySelectedSteps() =
+        runTest {
+            val backend =
+                FakeHealthBackend(
+                    granted = HealthConnectPermissionCatalog.requiredReadPermissions(setOf("heart_rate")).toMutableSet(),
+                    nativeAggregation = true,
+                )
+            val end = fixedClock.instant()
+            val start = end.minus(Duration.ofDays(HEALTH_HISTORY_WINDOW_DAYS))
+            backend.measured["heart_rate"] = listOf(HealthPointSample(end.minusSeconds(1), 80.0, "watch.synthetic"))
+
+            suspend fun steps() = readLocalConnectedHealthSources(backend, setOf("steps"), clock = fixedClock)
+            assertTrue(steps().isEmpty())
+            assertTrue(backend.batchAggregateCalls.isEmpty())
+            backend.granted.addAll(HealthConnectPermissionCatalog.requiredReadPermissions(setOf("steps")))
+            assertTrue(steps().isEmpty())
+            val key = Triple("steps", start, end)
+            backend.aggregates[key] = HealthAggregateResult(null, setOf("stale.synthetic"))
+            assertTrue(steps().isEmpty())
+            backend.aggregates[key] = HealthAggregateResult(0.0, setOf("steps.synthetic"))
+            assertEquals(listOf("steps.synthetic"), steps())
+            assertEquals(0, backend.readCalls)
+            assertEquals(List(3) { setOf("steps") }, backend.batchAggregateCalls)
+            assertEquals(
+                listOf("watch.synthetic"),
+                readLocalConnectedHealthSources(backend, setOf("heart_rate"), clock = fixedClock),
+            )
+        }
+
+    @Test
+    fun aggregateSourcesBelongOnlyToACompleteBatchAndRefetchOnlyTheValidSubset() =
+        runTest {
+            val calls = mutableListOf<Set<String>>()
+            val values = mutableMapOf("steps" to 1.0, "flights_climbed" to 0.0, "water" to Double.NaN)
+            val backend =
+                object : HealthConnectBackend by FakeHealthBackend(nativeAggregation = true) {
+                    override suspend fun aggregateBatch(
+                        metrics: Set<String>,
+                        start: Instant,
+                        end: Instant,
+                    ): HealthAggregateBatch {
+                        calls.add(metrics)
+                        val batch =
+                            AndroidHealthConnectBackend.batchWithOrigins(
+                                metrics.associateWith { HealthAggregateResult(values[it]) },
+                                metrics.mapTo(linkedSetOf()) { DataOrigin("$it.synthetic") },
+                            )
+                        assertTrue(batch.results.values.all { it.dataOrigins.isEmpty() })
+                        return batch
+                    }
+                }
+            val selected = values.keys.toSet()
+            val valid = selected - "water"
+            assertEquals(
+                listOf("flights_climbed.synthetic", "steps.synthetic"),
+                readLocalConnectedHealthSources(backend, selected, clock = fixedClock),
+            )
+            assertEquals(listOf(selected, valid), calls)
+            calls.clear()
+            values["water"] = 50.0
+            assertEquals(3, readLocalConnectedHealthSources(backend, selected, clock = fixedClock).size)
+            assertEquals(listOf(selected), calls)
+            calls.clear()
+            values.clear()
+            assertTrue(readLocalConnectedHealthSources(backend, selected, clock = fixedClock).isEmpty())
+            assertEquals(listOf(selected), calls)
+        }
+
+    @Test
+    fun localSourcesRequireFinitePointsAndValidIntervalsWithinTheSameHalfOpenWindow() =
+        runTest {
+            val end = fixedClock.instant()
+            val start = end.minus(Duration.ofDays(HEALTH_HISTORY_WINDOW_DAYS))
+            val recent = end.minusSeconds(1)
+            for (native in listOf(false, true)) {
+                val backend = FakeHealthBackend(nativeAggregation = native)
+                backend.measured["heart_rate"] =
+                    listOf(
+                        HealthPointSample(start, 78.0, "pulse.synthetic"),
+                        HealthPointSample(end, 72.0, "end.synthetic"),
+                        HealthPointSample(recent, Double.NaN, "nan.synthetic"),
+                    )
+                backend.bloodPressure =
+                    listOf(
+                        HealthBloodPressureSample(start, 120.0, 80.0, "pressure.synthetic"),
+                        HealthBloodPressureSample(end, 120.0, 80.0, "end.synthetic"),
+                        HealthBloodPressureSample(recent, Double.NEGATIVE_INFINITY, 80.0, "invalid.synthetic"),
+                        HealthBloodPressureSample(recent, 120.0, Double.NaN, "invalid.synthetic"),
+                    )
+                backend.aggregates[Triple("active_energy", start, end)] = HealthAggregateResult(20.0, setOf("aggregate.synthetic"))
+                backend.summed["active_energy"] =
+                    listOf(
+                        HealthIntervalSample(recent, end, -1.0, "invalid.synthetic"),
+                        HealthIntervalSample(recent, end, Double.POSITIVE_INFINITY, "invalid.synthetic"),
+                        HealthIntervalSample(recent, recent, 3.0, "empty.synthetic"),
+                        HealthIntervalSample(recent, start, 3.0, "reversed.synthetic"),
+                        HealthIntervalSample(start.minusSeconds(1), start, 1.0, "before.synthetic"),
+                        HealthIntervalSample(end, end.plusSeconds(1), 1.0, "after.synthetic"),
+                    )
+                val selected = setOf("heart_rate", "blood_pressure", "active_energy")
+                assertEquals(
+                    listOf("pressure.synthetic", "pulse.synthetic"),
+                    readLocalConnectedHealthSources(backend, selected, clock = fixedClock),
+                )
+                backend.summed["active_energy"] = listOf(HealthIntervalSample(recent, end, 0.0, "activity.synthetic"))
+                assertEquals(
+                    listOf("activity.synthetic"),
+                    readLocalConnectedHealthSources(backend, setOf("active_energy"), clock = fixedClock),
+                )
+            }
+        }
+
+    @Test
+    fun derivedMetricsUseTheirOwnRecentRecordsEvenWithSharedPermissions() =
+        runTest {
+            for (native in listOf(false, true)) {
+                val backend = FakeHealthBackend(nativeAggregation = native)
+                val end = fixedClock.instant()
+                val recent = end.minusSeconds(60)
+                val older = end.minus(Duration.ofDays(31))
+                for ((metric, base) in listOf("walking_heart_rate" to "heart_rate", "body_mass_index" to "weight")) {
+                    backend.measured[base] = listOf(HealthPointSample(recent, 72.0, "other.synthetic"))
+                    backend.measured[metric] =
+                        listOf(HealthPointSample(older, 55.0, "old.synthetic"), HealthPointSample(recent, 63.0, "metric.synthetic"))
+                    assertEquals(
+                        listOf("metric.synthetic"),
+                        readLocalConnectedHealthSources(backend, setOf(metric), clock = fixedClock),
+                    )
+                }
+                for (metric in listOf("cycling_distance", "walking_running_distance", "resting_energy")) {
+                    backend.summed[metric] = listOf(HealthIntervalSample(recent, end, 6.0, metric))
+                    assertEquals(listOf(metric), readLocalConnectedHealthSources(backend, setOf(metric), clock = fixedClock))
+                }
+                assertTrue(backend.batchAggregateCalls.isEmpty())
+            }
         }
 
     private suspend inline fun <reified T : Throwable> assertLogError(block: suspend () -> Unit) {

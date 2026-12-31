@@ -72,7 +72,7 @@ class GrantPermissionNoticeTest {
             available.copy(
                 healthConnectLoadError = null,
                 healthConnectPermissionsLoaded = true,
-                localConnectedHealthSourcesLoaded = true,
+                localHealthSources = LocalHealthSources(emptySet()),
             )
         assertTrue(items(MobileCapability.HEALTH, restored).none { it.detail == app.detail })
         assertTrue(items(MobileCapability.LOCATION, failed).none { it.detail == app.detail })

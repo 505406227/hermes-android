@@ -86,9 +86,11 @@ private fun githubRetryMillis(response: Response): Long? {
     return maxOf(delay ?: 0L, until ?: 0L).takeIf { it > 0 } ?: 60_000L
 }
 
+internal fun cloudWaitStatus(code: Int): Boolean = code in 400..599 && code != 401 && code != 403 && code != 407
+
 internal fun ServiceObservation.httpFailure(response: Response) {
     val retry =
-        if (response.code == 429 || response.code == 503) {
+        if (response.code == 429 || response.code == 503 || (service == ServiceId.HERMES_REST_CLOUD && cloudWaitStatus(response.code))) {
             retryAfterMillis(response.header("Retry-After"), response.header("Date"))
         } else {
             null
@@ -257,12 +259,18 @@ internal fun ServiceAvailability.observeHermes(
 /** A request builder can supply opaque resource identity before serializing a private body. */
 internal fun Request.Builder.forServiceObject(vararg ids: String?): Request.Builder = tag(ServiceScope::class.java, ServiceScope.of(*ids))
 
+private val cloudAccountRoute = Regex("/api/cloud/agents(?:/[^/]+/(?:start|connect|token))?")
+
+// Only the explicit install account guard on the wire identifies a Cloud account. Never infer it from userId.
+internal fun cloudAccountScope(account: String?): ServiceScope? = account?.trim()?.takeIf(String::isNotEmpty)?.let { ServiceScope.of(it) }
+
 internal fun ServiceAvailability.requestTarget(request: Request): ServiceTarget {
     request.tag(ServiceTarget::class.java)?.takeIf { it.path == instancePath }?.let { return it }
     val url = request.url
     val route = url.encodedPath
     val resource =
         request.tag(ServiceScope::class.java) ?: when {
+            cloudAccountRoute.matches(route) -> cloudAccountScope(url.queryParameter("account"))
             route == "/api/files" || route.startsWith("/api/files/") || route.startsWith("/api/fs/") ->
                 url.queryParameter("path")?.let { ServiceScope.of(it, url.queryParameter("session_id")) }
             else -> null

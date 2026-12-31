@@ -859,6 +859,7 @@ internal fun PhoneGatewaySheet(
                     dashboard.dismissPhone()
                 }
             }
+            if (standalone) MobileReminderCancellationReview(includeExit = true)
             val provider = authorizing
             if (provider != null) {
                 PhoneAccountLogin(

@@ -90,6 +90,490 @@ class RecoveryBoundaryTest {
         assertEquals("""{"other":42}""", body(JSONObject().put("other", 42)))
     }
 
+    @Test fun interruptedHandoffNeedsTheOriginalBodyAndFilesBeforeRemovingTheDraft() {
+        val draft = PendingDraft("原稿", "request", slot = "request", botProfile = "alpha", native = true, attachments = listOf(image))
+        val row = SavedSession("chat", botProfile = "alpha", createKey = "request")
+        val complete = row.copy(pendingText = draft.text, nativePending = draft.recoveryCheckpoint())
+        assertTrue(draftAlreadySaved(draft, listOf(complete)))
+        assertNull(complete.interruptedDraft(draft))
+        for (partial in listOf(row, row.copy(pendingText = draft.text), row.copy(nativePending = draft.recoveryCheckpoint()))) {
+            assertFalse(draftAlreadySaved(draft, listOf(partial)))
+            val held = requireNotNull(partial.interruptedDraft(draft))
+            assertEquals(draft.attachments, held.attachments)
+            assertTrue(held.separateDraft)
+            assertTrue(held.draftOnly)
+            assertTrue(held.id != row.createKey)
+        }
+        val fileOnly = draft.copy(text = "")
+        assertFalse(draftAlreadySaved(fileOnly, listOf(row)))
+        assertEquals(fileOnly.attachments, row.interruptedDraft(fileOnly)?.attachments)
+        assertTrue(draftAlreadySaved(fileOnly, listOf(row.copy(nativePending = fileOnly.recoveryCheckpoint()))))
+    }
+
+    @Test fun onlyALegacyRootCanRestoreASubmissionWithoutAPhysicalSlot() {
+        val legacy = PendingDraft("旧版原稿", "request", botProfile = "alpha", native = true, attachments = listOf(image))
+        val row = SavedSession("chat", botProfile = "alpha", createKey = legacy.createKey)
+        val decoded = decodeDraftTable(encodeDraft(legacy)).single()
+        assertEquals(legacy, decoded)
+        assertTrue(decoded.matchesPayload("alpha", "request", legacy.text, listOf(image)))
+        assertEquals(legacy.text, row.interruptedDraft(decoded)?.text)
+        val mismatched = JSONObject().put("v", 2).put("slots", JSONObject().put("", encodeDraft(legacy)))
+        assertTrue(decodeDraftTable(mismatched).isEmpty())
+        val wrongSlot = decodeDraftTable(encodeDraftTable(listOf(legacy.copy(slot = "foreign")))).single()
+        assertFalse(wrongSlot.hasSubmissionSlot)
+        assertNull(row.interruptedDraft(wrongSlot))
+        assertFalse(wrongSlot.matchesPayload("alpha", "request", legacy.text, listOf(image)))
+        val edited = row.copy(pendingText = "另一条", nativePending = legacy.recoveryCheckpoint())
+        assertFalse(draftAlreadySaved(legacy.copy(text = ""), listOf(edited)))
+    }
+
+    @Test fun retryingAnInterruptedTransferKeepsOneCopyAndDoesNotEraseALaterEdit() {
+        val fault = StorageFault()
+        val disk = ComposerDraftStore(fault)
+        val state = ChatState(disk)
+        val editor = state.trackSession("chat", "alpha")
+        state.useSessionDraft(editor)
+        val draft = PendingDraft("原稿", "request", slot = "request", botProfile = "alpha", native = true, attachments = listOf(image))
+        val row = SavedSession("chat", botProfile = "alpha", createKey = "request")
+        val returned = state.returnedDrafts
+
+        fun stage() {
+            val item = requireNotNull(row.interruptedDraft(draft))
+            val held = NewChatDraft(editor.queue.holdForReview(item), editor.input, editor.draftAttachments)
+            returned.stage(editor, draft.createKey, held, "待核对", expected = draft, checkpoint = row.returnedCheckpoint())
+        }
+        try {
+            fault.original
+                .edit()
+                .putString(KEY_DRAFT, encodeDraftTable(listOf(draft)).toString())
+                .commit()
+            fault.writable = false
+            stage()
+            assertEquals(setOf(row.returnedCheckpoint()), returned.returningCheckpoints())
+            val initial = editor.queue.entries.single()
+            assertFalse(returned.commit(fault, disk) {})
+            editor.input = "正在编辑"
+            stage()
+            assertEquals(listOf(initial), editor.queue.entries)
+            val later = draft.copy(updatedAt = 7L)
+            fault.original
+                .edit()
+                .putString(KEY_DRAFT, encodeDraftTable(listOf(later)).toString())
+                .commit()
+            fault.writable = true
+            assertTrue(returned.commit(fault, disk) {})
+            assertTrue(returned.returningCheckpoints().isEmpty())
+            assertEquals(listOf(later), readDraftTableWithout(fault, ""))
+            assertEquals("正在编辑", disk.read(editor.composerSlot))
+            assertEquals(listOf(initial), disk.readQueue(editor.composerSlot).entries)
+        } finally {
+            state.dispose()
+        }
+    }
+
+    @Test fun retryingTheSameFirstMessageCommitsTheLatestEditWithoutAnExtraQueueEntry() {
+        for (publish in listOf(false, true)) {
+            for (edit in listOf("已修改", "", "原稿")) assertFirstMessageRetry(publish, edit)
+        }
+    }
+
+    private fun assertFirstMessageRetry(
+        publish: Boolean,
+        latest: String,
+    ) {
+        val fault = StorageFault()
+        val disk = ComposerDraftStore(fault)
+        val state = ChatState(disk)
+        val draft = PendingDraft("原稿", "request", slot = "request", botProfile = "alpha", native = true)
+
+        fun recover(): Boolean {
+            val shell = state.restoreSubmission(draft.createKey, draft.botProfile)
+            return state.returnUnsubmittedNewSession(
+                shell,
+                draft.createKey,
+                shell.queue,
+                shell.input,
+                shell.draftAttachments,
+                "待核对",
+                fault,
+                unsentTurn = QueuedPrompt(draft.createKey, draft.text),
+            )
+        }
+        try {
+            fault.original
+                .edit()
+                .putString(KEY_DRAFT, encodeDraftTable(listOf(draft)).toString())
+                .commit()
+            val editor = state.newChatFor("alpha")
+            fault.publishInMemory = publish
+            fault.writable = false
+            assertFalse(recover())
+            assertEquals("原稿", editor.input)
+            assertTrue(editor.queue.entries.isEmpty())
+            val revision = fault.original.getString("delivery-revision", null)
+            editor.input = latest
+            val other = StorageFault()
+            assertFalse(state.returnedDrafts.commit(other, disk) { fail("cross-account editor") })
+            assertTrue(state.returnedDrafts.waiting)
+            fault.writable = true
+            assertTrue(recover())
+            assertTrue(revision != fault.original.getString("delivery-revision", null))
+            assertFalse(state.returnedDrafts.waiting)
+            state.newChatFor("beta")
+            assertTrue(state.returnedDrafts.commit(fault, disk) {})
+            assertEquals(latest, disk.read(editor.composerSlot))
+            assertTrue(disk.readQueue(editor.composerSlot).entries.isEmpty())
+            assertTrue(readDraftTableWithout(fault, "").isEmpty())
+        } finally {
+            state.dispose()
+        }
+    }
+
+    @Test fun anIncompleteIndexDoesNotAuthorizeReplacingAnotherMessageOrRewritingAnUncertainReceipt() {
+        val draft = PendingDraft("原稿", "request", slot = "request", botProfile = "alpha", native = true, attachments = listOf(image))
+        val row = SavedSession("chat", botProfile = "alpha", createKey = "request")
+        for (other in listOf(
+            row.copy(botProfile = "beta"),
+            row.copy(localArchive = true),
+            row.copy(forkQuarantined = true),
+            row.copy(createKey = "other"),
+            row.copy(pendingText = "不同内容"),
+            row.copy(nativePending = NativeCheckpoint(attachments = listOf(image.copy(id = "other")))),
+            row.copy(nativePending = NativeCheckpoint(maybeAccepted = true)),
+            row.copy(nativePending = NativeCheckpoint(admissionId = "already-accepted")),
+            row.copy(observedNative = NativeCheckpoint(admissionId = "observed")),
+            row.copy(desktopUnconfirmed = true),
+        )) {
+            assertFalse(draftAlreadySaved(draft, listOf(other)))
+            assertNull(other.interruptedDraft(draft))
+        }
+        assertNull(row.interruptedDraft(draft.copy(slot = "other-slot")))
+        assertNull(row.interruptedDraft(draft.copy(attachments = listOf(damagedComposerAttachment))))
+    }
+
+    @Test fun conflictingEditsRetainTheirOwnModelBodyAndAttachments() {
+        val selected = FirstTurnModel("alpha", "local", "first")
+        val other = selected.copy(model = "second")
+        val draft =
+            PendingDraft(
+                "原稿",
+                "request",
+                slot = "request",
+                botProfile = "alpha",
+                native = true,
+                attachments = listOf(image),
+                firstTurn = selected,
+            )
+        val saved =
+            SavedSession(
+                "chat",
+                botProfile = "alpha",
+                createKey = draft.createKey,
+                pendingText = draft.text,
+                nativePending = draft.recoveryCheckpoint(),
+            )
+        assertTrue(draft.matchesPayload("alpha", draft.createKey, draft.text, draft.attachments, selected))
+        assertFalse(draft.matchesPayload("alpha", draft.createKey, draft.text, draft.attachments, other))
+        assertFalse(draft.matchesPayload("alpha", draft.createKey, draft.text, draft.attachments))
+        assertTrue(saved.editsForReview(draft).isEmpty())
+        for (row in listOf(
+            saved.copy(pendingText = "修订"),
+            saved.copy(nativePending = draft.recoveryCheckpoint().copy(firstTurn = other)),
+            saved.copy(nativePending = draft.recoveryCheckpoint().copy(attachments = listOf(image.copy(id = "revision")))),
+        )) {
+            assertNull(row.interruptedDraft(draft))
+            val edits = row.editsForReview(draft)
+            assertEquals(2, edits.size)
+            assertTrue(edits.all { it.draftOnly && it.separateDraft && it.id != draft.createKey })
+            assertTrue(edits.first().id != edits.last().id)
+            assertEquals(draft.text, edits.first().text)
+            assertEquals(draft.firstTurn, edits.first().firstTurn)
+            assertEquals(draft.attachments, edits.first().attachments)
+            assertEquals(row.pendingText, edits.last().text)
+            assertEquals(row.nativePending?.firstTurn, edits.last().firstTurn)
+            assertEquals(row.nativePending?.attachments, edits.last().attachments)
+        }
+        assertTrue(saved.copy(forkQuarantined = true, pendingText = "修订").editsForReview(draft).isEmpty())
+        assertTrue(saved.copy(nativePending = NativeCheckpoint(maybeAccepted = true)).editsForReview(draft).isEmpty())
+        assertFalse(draftAlreadySaved(draft, listOf(saved, saved.copy(sid = "other"))))
+    }
+
+    @Test fun matchingTextCannotReplaceTheMissingNativeCheckpoint() {
+        val draft =
+            PendingDraft(
+                "原稿",
+                "request",
+                slot = "request",
+                botProfile = "alpha",
+                native = true,
+                fromQueue = true,
+                phonePrompt = "手机",
+                separateDraft = true,
+            )
+        val row = SavedSession("chat", botProfile = "alpha", createKey = draft.createKey, pendingText = draft.text)
+        assertFalse(draftAlreadySaved(draft, listOf(row)))
+        val held = requireNotNull(row.interruptedDraft(draft))
+        assertTrue(held.draftOnly && held.separateDraft)
+        assertEquals(draft.text, held.text)
+        assertTrue(draftAlreadySaved(draft, listOf(row.copy(nativePending = draft.recoveryCheckpoint()))))
+        assertTrue(draftAlreadySaved(draft.copy(native = false), listOf(row)))
+        assertEquals(listOf("原稿", "  "), row.copy(pendingText = "  ").editsForReview(draft).map { it.text })
+    }
+
+    @Test fun malformedHeldEditsRemainRawWithoutBecomingReceipts() {
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val owner = SavedSession("chat", botProfile = "alpha")
+
+        fun held() = encodeSavedSession(owner.copy(pendingText = "旧稿")).put("heldEdit", true)
+        val damaged =
+            listOf(
+                held().put("ws", JSONObject()),
+                held().put("observeWs", JSONObject().put("admission", "other")),
+                held().put("observeWs", false),
+                held().put("archivedRun", 0),
+                held().put("rid", 7),
+                held().put("firstPhone", JSONObject()),
+                held().put("forkQuarantined", "false"),
+                held().put("unmovedDraftSlot", "pending:different"),
+                encodeSavedSession(owner).put("heldEdit", true),
+            )
+        val raw = JSONArray().put(encodeSavedSession(owner))
+        damaged.forEach { raw.put(it) }
+        assertTrue(prefs.edit().putString(KEY_SESSIONS, raw.toString()).commit())
+        repeat(2) {
+            val snapshot = readSavedSessionIndex(prefs)
+            assertEquals(listOf(owner), snapshot.entries)
+            assertTrue(snapshot.retainedEdits.isEmpty())
+            assertEquals(damaged.map { it.toString() }, snapshot.preservedUnparsedV2Rows.map { it.toString() })
+            val writer = prefs.edit()
+            writeSavedSessionIndex(writer, snapshot.entries, snapshot)
+            assertTrue(writer.commit())
+        }
+    }
+
+    @Test fun routineDraftFailuresNeverHideCancellationOrErrors() {
+        assertFalse(tryRoutineDraftEdit { throw IllegalStateException() })
+        for (failure in listOf(java.util.concurrent.CancellationException(), AssertionError())) {
+            val thrown = org.junit.Assert.assertThrows(failure.javaClass) { tryRoutineDraftEdit { throw failure } }
+            assertTrue(failure === thrown)
+        }
+    }
+
+    @Test fun aHeldEditBelongsToItsChatEvenWhenItsEditorHasMoved() {
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val owner = SavedSession("chat", botProfile = "alpha")
+        val other = owner.copy(botProfile = "beta")
+        val edit = owner.copy(createKey = "old", pendingText = "旧稿", unmovedDraftSlot = "pending:old")
+        val held = encodeSavedSession(edit).put("heldEdit", true)
+        val anonymous = encodeSavedSession(edit.copy(botProfile = null)).put("heldEdit", true)
+        val raw =
+            org.json
+                .JSONArray()
+                .put(encodeSavedSession(owner))
+                .put(held)
+                .put(anonymous)
+        assertTrue(prefs.edit().putString(KEY_SESSIONS, raw.toString()).commit())
+
+        fun save(rows: List<SavedSession>) {
+            val writer = prefs.edit()
+            writeSavedSessionIndex(writer, rows, readSavedSessionIndex(prefs))
+            assertTrue(writer.commit())
+        }
+        repeat(2) {
+            val snapshot = readSavedSessionIndex(prefs)
+            assertEquals("alpha", snapshot.entries.single().botProfile)
+            assertTrue(snapshot.displacedDrafts.isEmpty())
+            assertTrue(snapshot.preservedUnparsedV2Rows.isEmpty())
+            assertEquals("旧稿", snapshot.unplacedEdits.single().pendingText)
+            save(listOf(owner))
+        }
+        save(listOf(other))
+        assertFalse(prefs.getString(KEY_SESSIONS, null).orEmpty().contains("旧稿"))
+        val orphan =
+            org.json
+                .JSONArray()
+                .put(held)
+                .put(anonymous)
+        assertTrue(prefs.edit().putString(KEY_SESSIONS, orphan.toString()).commit())
+        val snapshot = readSavedSessionIndex(prefs)
+        assertTrue(snapshot.entries.isEmpty())
+        assertTrue(snapshot.preservedUnparsedV2Rows.isEmpty())
+        save(emptyList())
+        assertFalse(prefs.contains(KEY_SESSIONS))
+    }
+
+    @Test fun savesDuringAProfileCheckNeverPromoteAnOlderEditToTheActiveMessage() {
+        for (oldKey in listOf(null, "old")) {
+            val old = SavedSession("chat", botProfile = "alpha", createKey = oldKey, pendingText = "之前的编辑")
+            val current = old.copy(createKey = "new", pendingText = "现在的消息")
+            val live = current.copy(nativePending = NativeCheckpoint(admissionId = "accepted"))
+            val completed = current.copy(createKey = null, pendingText = null)
+            val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+
+            fun store(rows: List<SavedSession>) {
+                val edit = prefs.edit()
+                writeSavedSessionIndex(edit, rows, readSavedSessionIndex(prefs))
+                assertTrue(edit.commit())
+            }
+            for (initial in listOf(current, live)) {
+                store(listOf(old, initial))
+                for (active in listOf(initial, initial, completed, completed)) {
+                    store(listOf(active))
+                    val disk = readSavedSessionIndex(prefs)
+                    val kept = disk.entries.single()
+                    assertEquals(active.pendingText, kept.pendingText)
+                    assertEquals(active.createKey, kept.createKey)
+                    assertEquals(active.nativePending?.admissionId, kept.nativePending?.admissionId)
+                    assertEquals(old.displacedCheckpoint(), disk.displacedDrafts.single().displacedCheckpoint())
+                }
+                store(emptyList())
+                assertFalse(prefs.contains(KEY_SESSIONS))
+            }
+        }
+    }
+
+    @Test fun differentLegacyEditsWithoutSubmissionIdsRemainDistinctUntilSaved() {
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val older = SavedSession("chat", botProfile = "alpha", pendingText = "修订甲")
+        val later = older.copy(createKey = " ", pendingText = "修订乙")
+        val live = older.copy(createKey = "new", pendingText = "已受理", nativePending = NativeCheckpoint(admissionId = "receipt"))
+        val edit = prefs.edit()
+        val rows = listOf(older, live, older, later, older.copy(pendingText = "已受理"), older.copy(pendingText = null))
+        writeSavedSessionIndex(edit, rows, readSavedSessionIndex(prefs))
+        assertTrue(edit.commit())
+        val snapshot = readSavedSessionIndex(prefs)
+        assertEquals(
+            "receipt",
+            snapshot.entries
+                .single()
+                .nativePending
+                ?.admissionId,
+        )
+        assertEquals(listOf("修订甲", "修订乙"), snapshot.displacedDrafts.map { it.pendingText })
+        val edits = snapshot.displacedDrafts.mapNotNull { it.displacedCheckpoint() }.toSet()
+        assertEquals(2, edits.size)
+        assertTrue(edits.all { it.key.isEmpty() })
+        assertEquals(snapshot.entries, snapshot.entries.withoutReturnedCheckpoints(edits))
+    }
+
+    @Test fun aRoutineSavePreservesDisplacedTextOnlyWhileTheConversationExists() {
+        val draft = SavedSession("chat", botProfile = "alpha", createKey = "old", pendingText = "独有修订")
+        val live = draft.copy(createKey = "new", pendingText = "已受理", nativePending = NativeCheckpoint(admissionId = "receipt"))
+        for (order in listOf(listOf(draft, live), listOf(live, draft))) {
+            val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+
+            fun save(rows: List<SavedSession>) {
+                val edit = prefs.edit()
+                writeSavedSessionIndex(edit, rows, readSavedSessionIndex(prefs))
+                assertTrue(edit.commit())
+            }
+            save(order)
+            repeat(3) {
+                val snapshot = readSavedSessionIndex(prefs)
+                assertEquals(
+                    "receipt",
+                    snapshot.entries
+                        .single()
+                        .nativePending
+                        ?.admissionId,
+                )
+                assertEquals("独有修订", snapshot.displacedDrafts.single().pendingText)
+                save(snapshot.entries)
+            }
+            save(listOf(live.copy(botProfile = "beta")))
+            val snapshot = readSavedSessionIndex(prefs)
+            assertEquals("beta", snapshot.entries.single().botProfile)
+            assertTrue(snapshot.displacedDrafts.isEmpty())
+        }
+    }
+
+    @Test fun olderSubmissionNeedsANoticeWhenOnlyTheNewerRequestHasAnEditor() {
+        val earlier = SavedSession("chat", botProfile = "alpha", createKey = "first", pendingText = "原稿")
+        val newer = earlier.copy(createKey = "second", updatedAt = 2L, nativePending = NativeCheckpoint())
+
+        fun restored(key: String) =
+            SessionState(key).apply {
+                botProfile = "alpha"
+                sessionId = "chat"
+                lastCreateKey = key
+            }
+        val shared = restored("second")
+        val targets = listOf(newer to shared)
+        assertTrue(earlier.shadowedDraftEditor(targets) === shared)
+        assertNull(newer.shadowedDraftEditor(targets))
+        assertNull(earlier.copy(botProfile = "beta").shadowedDraftEditor(targets))
+        assertNull(earlier.copy(localArchive = true).shadowedDraftEditor(targets))
+        assertNull(earlier.copy(sid = "other").shadowedDraftEditor(targets))
+        assertNull(earlier.shadowedDraftEditor(targets + (earlier to restored("first"))))
+    }
+
+    @Test fun whitespaceWithAnAttachmentSurvivesAnOlderCheckpointAndASave() {
+        val draft = PendingDraft("  ", "request", slot = "request", botProfile = "alpha", native = true, attachments = listOf(image))
+        val row = SavedSession("chat", botProfile = "alpha", createKey = draft.createKey, nativePending = draft.recoveryCheckpoint())
+        assertEquals(draft.text, row.editsForReview(draft).single().text)
+        val reopened = requireNotNull(decodeSavedSession(encodeSavedSession(row.copy(pendingText = draft.text))))
+        assertTrue(draftAlreadySaved(draft, listOf(reopened)))
+        assertEquals(draft.text, reopened.pendingText)
+    }
+
+    @Test fun retiringOnePartialCheckpointDoesNotReviveItOrDropOtherReceipts() {
+        val partial = SavedSession("chat", botProfile = "alpha", createKey = "old", nativePending = NativeCheckpoint())
+        val peer = partial.copy(createKey = "sibling", nativePending = NativeCheckpoint(admissionId = "verified"))
+        val cleared = partial.copy(createKey = null, nativePending = null)
+        val original = listOf(partial, peer)
+        val retired = original.withoutReturnedCheckpoints(setOfNotNull(partial.returnedCheckpoint()))
+        assertEquals(listOf(cleared, peer), retired)
+        assertTrue(unionSessionLists(original, listOf(cleared, peer)).any { it.createKey == "old" })
+        var previous = retired
+        repeat(2) {
+            val rows = unionSessionLists(previous, listOf(cleared, peer))
+            previous = rows
+            assertTrue(rows.none { it.createKey == "old" })
+            assertEquals("verified", rows.single().nativePending?.admissionId)
+        }
+        val archive = cleared.copy(localArchive = true, unmovedDraftSlot = partial.localSlot)
+        assertTrue(
+            unionSessionLists(
+                listOf(partial).withoutReturnedCheckpoints(setOfNotNull(partial.returnedCheckpoint())),
+                listOf(archive),
+            ).none {
+                it.nativePending !=
+                    null
+            },
+        )
+        val replacement = partial.copy(nativePending = NativeCheckpoint(admissionId = "new"))
+        val disk = listOf(replacement, partial.copy(pendingText = "later"), partial.copy(botProfile = "other"))
+        assertEquals(disk, disk.withoutReturnedCheckpoints(setOfNotNull(partial.returnedCheckpoint(), replacement.returnedCheckpoint())))
+    }
+
+    @Test fun returningFromAnExistingSessionDoesNotRequireANewChatSlot() {
+        val fault = StorageFault()
+        val state = ChatState(ComposerDraftStore(fault))
+        try {
+            val session = state.trackSession("chat", "alpha")
+            state.useSessionDraft(session)
+            session.lastCreateKey = "ordinary"
+            session.pendingText = "未发出"
+            session.nativePending = NativeCheckpoint(attachments = listOf(image))
+            val row =
+                SavedSession(
+                    "chat",
+                    botProfile = "alpha",
+                    createKey = "ordinary",
+                    pendingText = session.pendingText,
+                    nativePending = session.nativePending,
+                )
+            assertTrue(state.returnUnsubmittedExisting(session) { false })
+            val returning = state.returnedDrafts.returningCheckpoints()
+            assertEquals(setOf(row.returnedCheckpoint()), returning)
+            assertNull(listOf(row).withoutReturnedCheckpoints(returning).single().nativePending)
+            val unrelated = listOf(row.copy(pendingText = "其他内容"), row.copy(botProfile = "other"), row.copy(unmovedDraftSlot = "new"))
+            assertEquals(unrelated, unrelated.withoutReturnedCheckpoints(returning))
+        } finally {
+            state.dispose()
+        }
+    }
+
     @Test fun revokedDraftsAreHiddenUntilTheSameBotAndPhysicalSessionAreAuthorized() {
         val s =
             SessionState("local").apply {

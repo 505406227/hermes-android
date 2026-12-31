@@ -229,9 +229,9 @@ class ConfigTests(unittest.TestCase):
             saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
             self.assertEqual(
                 saved["plugins"]["enabled"],
-                ["phone_documents", "phone_calendar", "hermes-mobile-app-connector"],
+                ["phone_documents", "phone_calendar", "phone_weekly_reminder", "hermes-mobile-app-connector"],
             )
-            for item in ("phone_documents", "phone_calendar", "skills", "computer_use"):
+            for item in ("phone_documents", "phone_calendar", "phone_weekly_reminder", "skills", "computer_use"):
                 self.assertIn(item, saved["platform_toolsets"]["cli"])
             self.assertEqual(saved["skills"]["external_dirs"], ["/app/skills"])
             self.assertEqual(saved["model"]["default"], "model-a")
@@ -262,6 +262,106 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(saved["gateway"], {"managed_workers": False, "multiplex_profiles": True, "custom_flag": "keep"})
             self.assertEqual(saved["webapp"], {"enabled": False, "port_hint": 9000})
 
+    def test_disabled_plugin_is_remembered_even_without_an_enabled_list(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
+                patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
+            cfg = Path(folder) / "config.yaml"
+            settings = dict(port=42680, grant="a"*64, model="model-a")
+            cfg.write_text(json.dumps({"plugins": {"disabled": ["phone_weekly_reminder"]}}), encoding="utf8")
+            boot.configure(settings)
+            cfg.write_text(json.dumps({"plugins": {"enabled": ["phone_documents"]}}), encoding="utf8")
+            boot.configure(settings)
+            saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+            self.assertEqual(saved["plugins"]["enabled"], ["phone_documents", "phone_calendar"])
+
+    def test_weekly_tool_picker_survives_missing_or_older_seed_ledger(self):
+        weekly = "phone_weekly_reminder"
+        plugins = ["phone_documents", "phone_calendar", "hermes-mobile-app-connector"]
+        settings = dict(port=42680, grant="a"*64, model="model-a")
+        # The native picker records known plugin keys separately from the CLI selection.
+        for choice, known, cli, include in (
+            ("off", {"cli": [weekly]}, ["todo"], False),
+            ("empty", {"cli": [weekly]}, [], False),
+            ("selected", {"cli": [weekly]}, ["todo", weekly], True),
+            ("new", {"cli": ["phone_calendar"]}, ["todo"], True),
+            ("other_platform", {"telegram": [weekly]}, ["todo"], True),
+        ):
+            for previous in (None, ["phone_calendar"]):
+                with self.subTest(choice=choice, previous=previous), tempfile.TemporaryDirectory() as folder, \
+                        patch.object(boot, "HOME", Path(folder)), patch.object(boot.time, "tzset", create=True), \
+                        patch.dict(os.environ):
+                    cfg = Path(folder) / "config.yaml"
+                    ledger = Path(folder) / boot.OWNERSHIP_FILE
+                    cfg.write_text(json.dumps({
+                        "plugins": {"enabled": plugins}, "known_plugin_toolsets": known,
+                        "platform_toolsets": {"cli": cli, "telegram": ["todo"]},
+                    }), encoding="utf8")
+                    if previous is not None:
+                        ledger.write_text(json.dumps({"providers": {}, "seeded_plugins": previous}), encoding="utf8")
+                    expected = cli + ([weekly] if include and weekly not in cli else [])
+                    for _ in range(2):
+                        boot.configure(settings)
+                        saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+                        self.assertEqual(saved["plugins"]["enabled"], plugins + ([weekly] if include else []))
+                        self.assertEqual(saved["platform_toolsets"], {"cli": expected, "telegram": ["todo"]})
+                        self.assertEqual(saved["known_plugin_toolsets"], known)
+                        self.assertIn(weekly, json.loads(ledger.read_text(encoding="utf8"))["seeded_plugins"])
+
+    def test_known_calendar_and_weekly_toolset_opt_outs_are_independent(self):
+        calendar, weekly = boot.PHONE_TOOL_PLUGINS
+        for known, expected in (([calendar], [weekly]), ([weekly], [calendar]), ([calendar, weekly], [])):
+            with self.subTest(known=known):
+                cfg = {"plugins": {"enabled": ["phone_documents"]},
+                       "known_plugin_toolsets": {"cli": known},
+                       "platform_toolsets": {"cli": []}}
+                confirmed, pending = boot._seed_phone_plugins_on_upgrade(cfg, set())
+                self.assertEqual(confirmed, set(known))
+                self.assertEqual(pending, set(expected))
+                self.assertEqual(cfg["platform_toolsets"]["cli"], expected)
+                self.assertEqual(cfg["plugins"]["enabled"], ["phone_documents", *expected])
+
+    def test_weekly_reminder_upgrade_respects_prior_seeds_and_independent_choices(self):
+        weekly = "phone_weekly_reminder"
+        settings = dict(port=42680, grant="a"*64, model="model-a")
+        for mode in ("upgrade", "disabled", "toolset_removed", "removed_after_crash"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as folder, \
+                    patch.object(boot, "HOME", Path(folder)), patch.object(boot.time, "tzset", create=True), \
+                    patch.dict(os.environ):
+                cfg = Path(folder) / "config.yaml"
+                ledger = Path(folder) / boot.OWNERSHIP_FILE
+                ledger.write_text(json.dumps({"providers": {}, "seeded_plugins": ["phone_calendar", "third_party"]}))
+                enabled = ["phone_documents", "third_party"]
+                tools = ["todo", "third_party"]
+                original = {"platform_toolsets": {"cli": tools, "telegram": ["todo"]},
+                            "plugins": {"enabled": enabled, "disabled": ["unrelated"]}}
+                if mode == "disabled":
+                    original["plugins"]["disabled"].append(weekly)
+                if mode == "toolset_removed":
+                    enabled.append(weekly)
+                cfg.write_text(json.dumps(original), encoding="utf8")
+                if mode == "removed_after_crash":
+                    with self._fail_save_on_call(2), self.assertRaises(OSError):
+                        boot.configure(settings)
+                    pending = json.loads(ledger.read_text(encoding="utf8"))
+                    self.assertEqual(pending["pending_seeded"]["plugins"], [weekly])
+                else:
+                    boot.configure(settings)
+                saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+                if mode in ("upgrade", "removed_after_crash"):
+                    self.assertEqual(saved["plugins"]["enabled"], enabled + [weekly])
+                    self.assertEqual(saved["platform_toolsets"]["cli"], tools + [weekly])
+                    saved["plugins"]["enabled"].remove(weekly)
+                    saved["platform_toolsets"]["cli"].remove(weekly)
+                    cfg.write_text(json.dumps(saved), encoding="utf8")
+                for _ in range(2):
+                    boot.configure(settings)
+                    restarted = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+                    self.assertEqual(restarted["plugins"], original["plugins"])
+                    self.assertEqual(restarted["platform_toolsets"], original["platform_toolsets"])
+                final = json.loads(ledger.read_text(encoding="utf8"))
+                self.assertEqual(final["seeded_plugins"], ["phone_calendar", weekly, "third_party"])
+                self.assertNotIn("pending_seeded", final)
+
     def test_upgrade_seeds_phone_calendar_once_and_preserves_user_disabled_plugins(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
                 patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
@@ -279,7 +379,7 @@ class ConfigTests(unittest.TestCase):
             saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
             self.assertEqual(
                 saved["plugins"]["enabled"],
-                ["phone_documents", "hermes-mobile-app-connector", "phone_calendar"],
+                ["phone_documents", "hermes-mobile-app-connector", "phone_calendar", "phone_weekly_reminder"],
             )
             self.assertIn("phone_calendar", saved["platform_toolsets"]["cli"])
 
@@ -301,7 +401,9 @@ class ConfigTests(unittest.TestCase):
             cfg.write_text(json.dumps(explicit_off), encoding="utf8")
             boot.configure({**entry, "profiles": [entry], "apply_model": False})
             saved_off = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
-            self.assertEqual(saved_off["plugins"]["enabled"], ["phone_documents", "hermes-mobile-app-connector"])
+            self.assertEqual(
+                saved_off["plugins"]["enabled"], ["phone_documents", "hermes-mobile-app-connector", "phone_weekly_reminder"]
+            )
             self.assertEqual(saved_off["plugins"]["disabled"], ["phone_calendar"])
             self.assertNotIn("phone_calendar", saved_off["platform_toolsets"]["cli"])
 
@@ -315,7 +417,9 @@ class ConfigTests(unittest.TestCase):
             boot.configure({**entry, "profiles": [entry], "apply_model": False})
             saved_docs_off = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
             self.assertEqual(saved_docs_off["plugins"]["disabled"], ["phone_documents"])
-            self.assertEqual(saved_docs_off["plugins"]["enabled"], ["hermes-mobile-app-connector", "phone_calendar"])
+            self.assertEqual(
+                saved_docs_off["plugins"]["enabled"], ["hermes-mobile-app-connector", "phone_calendar", "phone_weekly_reminder"]
+            )
             self.assertIn("phone_calendar", saved_docs_off["platform_toolsets"]["cli"])
 
             # Corrupt ledger fails closed (never auto-seeds phone_calendar on either boot 1 or boot 2).
@@ -332,6 +436,8 @@ class ConfigTests(unittest.TestCase):
             boot.configure({**entry, "profiles": [entry], "apply_model": False})
             saved_corrupt_2 = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
             self.assertNotIn("phone_calendar", saved_corrupt_2["plugins"]["enabled"])
+            self.assertNotIn("phone_weekly_reminder", saved_corrupt_2["plugins"]["enabled"])
+            self.assertNotIn("phone_weekly_reminder", saved_corrupt_2["platform_toolsets"]["cli"])
 
             # Already in plugins.enabled without toolset entry must not re-append to platform_toolsets.cli.
             ledger.unlink(missing_ok=True)
@@ -355,6 +461,7 @@ class ConfigTests(unittest.TestCase):
             saved_bad_disabled = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
             self.assertNotIn("phone_calendar", saved_bad_disabled["plugins"]["enabled"])
             self.assertNotIn("phone_calendar", saved_bad_disabled["platform_toolsets"]["cli"])
+            self.assertNotIn("phone_weekly_reminder", saved_bad_disabled["plugins"]["enabled"])
 
     def test_cold_start_preserves_selected_app_provider_b_and_refreshes_transport(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
@@ -671,7 +778,7 @@ class ConfigTests(unittest.TestCase):
             self.assertIn("phone_calendar", saved["plugins"]["enabled"])
             raw_ledger = json.loads(ledger.read_text(encoding="utf8"))
             self.assertEqual(raw_ledger["version"], 1)
-            self.assertEqual(raw_ledger["seeded_plugins"], ["phone_calendar"])
+            self.assertEqual(raw_ledger["seeded_plugins"], ["phone_calendar", "phone_weekly_reminder"])
             self.assertNotIn("retained_providers", raw_ledger)
             self.assertNotIn("pending_seeded", raw_ledger)
 
@@ -709,7 +816,7 @@ class ConfigTests(unittest.TestCase):
             self.assertNotIn("phone_calendar", disabled["plugins"]["enabled"])
             self.assertEqual(disabled["plugins"]["disabled"], ["phone_calendar"])
             disabled_ledger = json.loads(ledger.read_text(encoding="utf8"))
-            self.assertEqual(disabled_ledger["seeded_plugins"], ["phone_calendar"])
+            self.assertEqual(disabled_ledger["seeded_plugins"], ["phone_calendar", "phone_weekly_reminder"])
             self.assertNotIn("pending_seeded", disabled_ledger)
 
     def test_crash_after_step_a_preserves_old_b_ownership_and_retries_phone_calendar_seed(self):
@@ -760,7 +867,7 @@ class ConfigTests(unittest.TestCase):
                     self.assertEqual(cfg.read_bytes(), raw_before)
                     step_a = json.loads(ledger.read_text(encoding="utf8"))
                     self.assertNotIn("seeded_plugins", step_a)
-                    self.assertEqual(step_a["pending_seeded"]["plugins"], ["phone_calendar"])
+                    self.assertEqual(step_a["pending_seeded"]["plugins"], ["phone_calendar", "phone_weekly_reminder"])
                     self.assertEqual(step_a["pending_seeded"]["pre_config_sha256"], pre_sha)
                     self.assertNotEqual(step_a["pending_seeded"]["target_config_sha256"], pre_sha)
                     self.assertEqual(step_a["retained_providers"], {
@@ -778,7 +885,7 @@ class ConfigTests(unittest.TestCase):
                     self.assertIn("phone_calendar", recovered["plugins"]["enabled"])
                     self.assertIn("phone_calendar", recovered["platform_toolsets"]["cli"])
                     final_ledger = json.loads(ledger.read_text(encoding="utf8"))
-                    self.assertEqual(final_ledger["seeded_plugins"], ["phone_calendar"])
+                    self.assertEqual(final_ledger["seeded_plugins"], ["phone_calendar", "phone_weekly_reminder"])
                     self.assertNotIn("retained_providers", final_ledger)
                     self.assertNotIn("pending_seeded", final_ledger)
 
@@ -868,13 +975,13 @@ class ConfigTests(unittest.TestCase):
                 self.assertFalse(cfg.exists())
                 step_a = json.loads(ledger.read_text(encoding="utf8"))
                 self.assertIsNone(step_a["pending_seeded"]["pre_config_sha256"])
-                self.assertEqual(step_a["pending_seeded"]["plugins"], ["phone_calendar"])
+                self.assertEqual(step_a["pending_seeded"]["plugins"], ["phone_calendar", "phone_weekly_reminder"])
                 self.assertNotIn("seeded_plugins", step_a)
                 boot.configure({**a, "profiles": [a, b0]})
                 saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
                 self.assertIn("phone_calendar", saved["plugins"]["enabled"])
                 final_ledger = json.loads(ledger.read_text(encoding="utf8"))
-                self.assertEqual(final_ledger["seeded_plugins"], ["phone_calendar"])
+                self.assertEqual(final_ledger["seeded_plugins"], ["phone_calendar", "phone_weekly_reminder"])
                 self.assertNotIn("pending_seeded", final_ledger)
 
     def test_crash_after_step_b_respects_manual_plugin_removal_and_finalizes_ledger(self):
@@ -951,7 +1058,7 @@ class ConfigTests(unittest.TestCase):
                         if mode == "disabled":
                             self.assertEqual(recovered["plugins"]["disabled"], ["phone_calendar"])
                     final_ledger = json.loads(ledger.read_text(encoding="utf8"))
-                    self.assertEqual(final_ledger["seeded_plugins"], ["phone_calendar"])
+                    self.assertEqual(final_ledger["seeded_plugins"], ["phone_calendar", "phone_weekly_reminder"])
                     self.assertNotIn("retained_providers", final_ledger)
                     self.assertNotIn("pending_seeded", final_ledger)
 
@@ -1084,6 +1191,7 @@ class ConfigTests(unittest.TestCase):
                         saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
                         self.assertNotIn("phone_calendar", saved["plugins"]["enabled"])
                         self.assertNotIn("phone_calendar", saved["platform_toolsets"]["cli"])
+                        self.assertNotIn("phone_weekly_reminder", saved["plugins"]["enabled"])
 
         # Corrupt JSON ledger followed by Step B crash still suppresses phone_calendar on next boot.
         with self.subTest(case="corrupt_ledger_then_step_b_crash"):
@@ -1100,7 +1208,7 @@ class ConfigTests(unittest.TestCase):
                     with self.assertRaises(OSError):
                         boot.configure({**a, "profiles": [a], "apply_model": False})
                 step_a = json.loads(ledger.read_text(encoding="utf8"))
-                self.assertEqual(step_a["seeded_plugins"], ["phone_calendar"])
+                self.assertEqual(step_a["seeded_plugins"], ["phone_calendar", "phone_weekly_reminder"])
                 self.assertNotIn("pending_seeded", step_a)
                 boot.configure({**a, "profiles": [a], "apply_model": False})
                 saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))

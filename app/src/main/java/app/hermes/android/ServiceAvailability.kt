@@ -74,6 +74,7 @@ internal class ServiceObservation(
     private val clearTransient: () -> Unit = {},
     private val detachIfEmpty: () -> Unit = {},
     internal val wasReplaced: () -> Boolean = { false },
+    internal val service: ServiceId? = null,
 ) {
     fun success() = publish(ServiceStatus.AVAILABLE, null, null)
 
@@ -215,10 +216,15 @@ internal class ServiceAvailability(
                 Slot(previous).also { entries[target] = it }
             }
         return ServiceObservation(
+            service = target.service,
             publish = { status, issue, retryAfterMs ->
                 synchronized(lock) {
+                    // A timed Cloud refusal is still a refusal, not a generic server outage.
+                    val timedCloudIssue =
+                        target.service == ServiceId.HERMES_REST_CLOUD &&
+                            (issue == ServiceIssue.REJECTED || issue == ServiceIssue.UNSUPPORTED || issue == ServiceIssue.TIMEOUT)
                     val serverDelay =
-                        (issue == ServiceIssue.SERVER || issue == ServiceIssue.RATE_LIMITED) &&
+                        (issue == ServiceIssue.SERVER || issue == ServiceIssue.RATE_LIMITED || timedCloudIssue) &&
                             retryAfterMs != null &&
                             retryAfterMs > 0L
                     val survivesRouteChange =
@@ -235,10 +241,9 @@ internal class ServiceAvailability(
                     val failures = if (issue == null) 0 else ((previous?.failures ?: 0) + 1).coerceAtMost(6)
                     val backoff = if (issue == null) 0L else (3_000L shl (failures - 1)).coerceAtMost(MAX_BACKOFF_MS)
                     val retry =
-                        when (issue) {
-                            ServiceIssue.AUTHENTICATION, ServiceIssue.PERMISSION, ServiceIssue.UNSUPPORTED -> TTL_MS
-                            ServiceIssue.RATE_LIMITED, ServiceIssue.SERVER ->
-                                maxOf(backoff, retryAfterMs?.coerceIn(0L, MAX_RETRY_MS) ?: 0L)
+                        when {
+                            serverDelay -> maxOf(backoff, requireNotNull(retryAfterMs).coerceAtMost(MAX_RETRY_MS))
+                            issue in accessIssues || issue == ServiceIssue.UNSUPPORTED -> TTL_MS
                             else -> backoff
                         }
                     val waitMs =

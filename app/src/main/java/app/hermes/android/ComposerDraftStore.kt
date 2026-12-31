@@ -2,6 +2,7 @@ package app.hermes.android
 
 import android.content.Context
 import android.content.SharedPreferences
+import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -17,6 +18,10 @@ internal fun recoverEditableAttachments(read: () -> JSONArray?): List<ComposerAt
 
 internal fun JSONObject.editableAttachments(): List<ComposerAttachment> =
     recoverEditableAttachments { if (has("attachments")) getJSONArray("attachments") else null }
+
+internal enum class RoutineDraftWrite { Saved, PreviouslySaved, Refused }
+
+internal fun routineTransferKey(slot: String) = "mo_routine_transfer:$slot"
 
 /** Unsent composer text belongs to a view slot independently of any submitted message. */
 internal class ComposerDraftStore(
@@ -91,6 +96,37 @@ internal class ComposerDraftStore(
     }
 
     fun read(slot: String): String = prefs.getString(key(slot), null).orEmpty()
+
+    /** Transfer only text. A failed commit must not leave the appended value visible on reopen. */
+    internal fun publishRoutineDraft(
+        slot: String,
+        expected: String,
+        draft: String,
+        transferId: String,
+        onConfirmed: () -> Unit,
+    ): RoutineDraftWrite =
+        prefs.writing {
+            val field = key(slot)
+            val receipt = routineTransferKey(slot)
+            if (prefs.peekRawStringNoQuarantine(receipt) == transferId) return@writing RoutineDraftWrite.PreviouslySaved
+            if (prefs.peekRawStringNoQuarantine(field).orEmpty() != expected) return@writing RoutineDraftWrite.Refused
+            // The inbox is a separate preferences file. A crash or failed removal must not duplicate this delivery.
+            if (prefs.publish(mapOf(field to draft, receipt to transferId), onConfirmed)) {
+                RoutineDraftWrite.Saved
+            } else {
+                RoutineDraftWrite.Refused
+            }
+        }
+
+    internal fun forgetRoutineTransfer(
+        slot: String,
+        transferId: String,
+    ) {
+        prefs.writing {
+            val receipt = routineTransferKey(slot)
+            if (prefs.peekRawStringNoQuarantine(receipt) == transferId) prefs.edit().remove(receipt).apply()
+        }
+    }
 
     fun readIssues(slot: String) = decodeSessionNotices(prefs.getString(issuesKey(slot), null))
 
@@ -390,8 +426,16 @@ internal class ComposerDraftStore(
         queue: ComposerQueue,
         draft: String,
         attachments: List<ComposerAttachment> = emptyList(),
+        editingAttachments: Boolean = false,
     ): Boolean =
         prefs.writing {
+            if (editingAttachments) {
+                // commit(false) can still change RAM. Restore the previous slot before an issue
+                // or another session's save can flush a reference to a discarded import.
+                val edit = AliasMoveEditor(prefs)
+                writeTo(edit, slot, queue, draft, attachments)
+                return@writing edit.publish()
+            }
             if (queue.paused && queue.entries.isNotEmpty()) {
                 return@writing prefs.commitRevocation { writeTo(this, slot, queue, draft, attachments) }
             }
@@ -407,14 +451,17 @@ internal class ComposerDraftStore(
         draft: String,
         attachments: List<ComposerAttachment> = emptyList(),
     ) {
+        if (editor is AliasMoveEditor && !editor.accepts(prefs)) return
         val rawQueue = if (queue == ComposerQueue()) null else queue.encode()
         if (draft.isEmpty()) editor.remove(key(slot)) else editor.putString(key(slot), draft)
         if (rawQueue == null) editor.remove(queueKey(slot)) else editor.putString(queueKey(slot), rawQueue)
-        if (editor !is AliasMoveEditor && delivery != null) {
+        // A full slot move transfers delivery evidence itself. Other buffered edits
+        // can revoke a queue but must never grant automatic delivery.
+        if (delivery != null && (editor !is AliasMoveEditor || !editor.transfersDelivery)) {
             if (rawQueue == null || queue.paused || queue.entries.isEmpty() || queue.awaitingReview) {
                 prefs.cancelGrant(queueKey(slot))
                 if (queue.entries.isNotEmpty() || prefs.contains(queueKey(slot))) delivery.revoke(slot)
-            } else {
+            } else if (editor !is AliasMoveEditor) {
                 // KEY_DRAFT and the queue may be staged in the same editor. The previous
                 // disk image cannot identify the new pending submission.
                 val owner =
@@ -501,7 +548,7 @@ internal class ComposerDraftStore(
             ) {
                 return@writing false
             }
-            val editor = AliasMoveEditor()
+            val editor = AliasMoveEditor(prefs, transfersDelivery = true)
             if (retained.isEmpty() && from == "new" && initialProfile != null) editor.remove("mo_composer_initial_bot")
             val issues = readIssues(from)
             if (issues.isNotEmpty()) {
@@ -592,26 +639,24 @@ internal class ComposerDraftStore(
         newSlot: String,
         submissionId: String,
         draft: NewChatDraft,
-        removeCheckpoint: Boolean,
+        expected: PendingDraft?,
         now: Long,
     ): Pair<ComposerQueue, Boolean> =
         prefs.writing {
-            val editor = prefs.edit()
+            val editor = AliasMoveEditor(prefs)
+            editor.putString("delivery-revision", Api.newIdempotencyKey())
             val pending = "pending:$submissionId"
-            val queue = if (submissionId.isBlank()) draft.queue else moveBubble(editor, profile, pending, newSlot, draft.queue)
-            writeTo(editor, newSlot, queue, draft.text, draft.files)
-            if (submissionId.isNotBlank()) {
-                writeTo(editor, pending, ComposerQueue(), "", emptyList())
-                if (removeCheckpoint) {
-                    val next = readDraftTableWithout(prefs, submissionId, now)
-                    if (next.isEmpty()) {
-                        editor.remove(KEY_DRAFT)
-                    } else {
-                        editor.putString(KEY_DRAFT, encodeDraftTable(next).toString())
-                    }
-                }
+            val rows = readDraftTableWithout(prefs, "", now)
+            val move = rows.canMovePendingEditor(submissionId, expected)
+            if (move && expected != null && expected in rows && !editor.removeOriginal(expected)) {
+                return@writing draft.queue to false
             }
-            queue to runCatching { editor.commit() }.getOrDefault(false)
+            val queue = if (move) moveBubble(editor, profile, pending, newSlot, draft.queue) else draft.queue
+            writeTo(editor, newSlot, queue, draft.text, draft.files)
+            if (move) {
+                writeTo(editor, pending, ComposerQueue(), "", emptyList())
+            }
+            queue to editor.publish()
         }
 
     internal fun slotOwner(slot: String): String? = slotProfile(slot)
@@ -635,6 +680,27 @@ internal class ComposerDraftStore(
                 (draft.firstTurn == null || !draft.firstTurn.valid || draft.firstTurn.profile == profile)
         }
 
+    /** Two damaged attachment rows can decode to the same placeholder. Bind this review to the raw row. */
+    fun legacyOffer(
+        owner: SessionState,
+        slot: String,
+        profile: String,
+        access: Long,
+    ): LegacyDraftOffer? =
+        prefs.writing {
+            val draft = legacyDraft(profile) ?: return@writing null
+            val damagedSource =
+                if (damagedComposerAttachment in draft.attachments) {
+                    val table = prefs.peekDraftRaw()?.draftObject() ?: return@writing null
+                    val slots = table.optJSONObject("slots")
+                    val row = if (slots == null) table else slots.optJSONObject(draft.slot) ?: return@writing null
+                    phoneTextDigest(row.toString())
+                } else {
+                    null
+                }
+            LegacyDraftOffer(owner, slot, profile, access, draft, damagedSource)
+        }
+
     fun recoverLegacy(
         offer: LegacyDraftOffer,
         current: ComposerQueue,
@@ -643,7 +709,12 @@ internal class ComposerDraftStore(
             val to = offer.slot
             val profile = offer.profile
             val draft = offer.draft
-            if (to != newSlot(profile) || draft != legacyDraft(profile) || current != readQueue(to)) return@writing null
+            if (to != newSlot(profile) ||
+                offer != legacyOffer(offer.owner, to, profile, offer.access) ||
+                current != readQueue(to)
+            ) {
+                return@writing null
+            }
             val table = readDraftTableWithout(prefs, "")
             if (table.count { it == draft } != 1 || draft.createKey.isNotBlank()) return@writing null
             val held =
@@ -655,23 +726,10 @@ internal class ComposerDraftStore(
                     firstTurn = draft.firstTurn,
                 )
             val next = current.holdForReview(held)
-            val remaining = table.filterNot { it == draft }
-            val oldTable = prefs.getString(KEY_DRAFT, null)
-            val oldQueue = prefs.getString(queueKey(to), null)
-            val editor = prefs.edit().putString(queueKey(to), next.encode())
-            if (remaining.isEmpty()) {
-                editor.remove(KEY_DRAFT)
-            } else {
-                editor.putString(KEY_DRAFT, encodeDraftTable(remaining).toString())
-            }
-            if (editor.commit()) return@writing next
-            // A failed SharedPreferences commit may already be visible to in-process readers.
-            prefs
-                .edit()
-                .putString(KEY_DRAFT, oldTable)
-                .putString(queueKey(to), oldQueue)
-                .apply()
-            null
+            val editor = AliasMoveEditor(prefs)
+            if (!editor.removeOriginal(draft, recoverDamagedLegacy = true)) return@writing null
+            editor.putString(queueKey(to), next.encode())
+            next.takeIf { editor.publish() }
         }
 
     companion object {
@@ -707,8 +765,41 @@ internal class ComposerDraftStore(
 
 /** Collect exactly the String fields produced by the regular move planner, including removals.
  * Only publish() touches preferences. This editor cannot accidentally grant delivery rights. */
-private class AliasMoveEditor : SharedPreferences.Editor {
+internal class AliasMoveEditor(
+    private val prefs: ChatPreferences,
+    val transfersDelivery: Boolean = false,
+) : SharedPreferences.Editor {
     val changes = linkedMapOf<String, String?>()
+    private var foreign = false
+
+    fun accepts(store: ChatPreferences): Boolean {
+        if (store !== prefs) foreign = true
+        return !foreign
+    }
+
+    /** Use the account's editor to validate the exact reviewed row. Never submit it
+     * separately: its table change and any new recovery copies belong to this move. */
+    fun removeOriginal(
+        draft: PendingDraft,
+        recoverDamagedLegacy: Boolean = false,
+    ): Boolean {
+        val plan = prefs.edit()
+        if (!plan.removeMatchingDrafts(prefs, listOf(draft), recoverDamagedLegacy)) return false
+        changes[KEY_DRAFT] = prefs.stagedString(plan, KEY_DRAFT)
+        for ((key, value) in prefs.stagedDraftBackups(plan)) {
+            if (value is String && !prefs.contains(key)) changes[key] = value
+        }
+        return true
+    }
+
+    fun publish(): Boolean =
+        try {
+            !foreign && prefs.publish(changes) {}
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
 
     override fun putString(
         key: String?,

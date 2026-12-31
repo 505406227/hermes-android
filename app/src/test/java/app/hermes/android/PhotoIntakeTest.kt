@@ -53,6 +53,62 @@ class PhotoIntakeTest {
         assertNull(batch.versionNotice(emptyList()))
     }
 
+    @Test fun reselectingTheSameVersionRepairsOnlyTheUnreadableCopyInPlace() {
+        val file = original.copy(contentDigest = "a".repeat(64))
+        val other = file.copy(id = "other", sourceUri = "content://camera/b")
+        val changed = file.copy(id = "changed", contentDigest = "b".repeat(64))
+        val fresh = file.copy(id = "again")
+        val before = listOf(other, file, changed)
+        assertEquals(before, before.mergeDraftImports(listOf(fresh)) { true })
+        val repaired = before.mergeDraftImports(listOf(fresh, fresh.copy(id = "duplicate"))) { it.id != file.id }
+        assertEquals(listOf(other, fresh, changed), repaired)
+        for (different in listOf(other, changed, file.copy(name = "other.png"), file.copy(contentDigest = null))) {
+            assertEquals(listOf(different, fresh), listOf(different).mergeDraftImports(listOf(fresh)) { false })
+        }
+    }
+
+    @Test fun recentPhotoRetryExplainsHowToReplaceOnlyTheDraftCopy() {
+        assertTrue(recentPhotoVersionNotice(HermesLocale.ZH_CN).contains("草稿"))
+        assertTrue(recentPhotoVersionNotice(HermesLocale.AR).contains("المسودة"))
+        assertTrue(recentPhotoVersionNotice(HermesLocale.EN).contains("draft"))
+    }
+
+    @Test fun recentPhotoMarksSkipLostCopiesWithoutRenumberingTheRestOfTheDraft() {
+        val hidden = original.copy(id = "hidden")
+        val other = original.copy(id = "other", sourceUri = "content://camera/b")
+        val document = original.copy(id = "document", mime = "application/pdf")
+        val marks = listOf(hidden, document, other).recentPhotoMarks { it.id != hidden.id }
+        assertEquals(listOf(null, other), marks)
+        assertEquals(listOf(hidden, other), listOf(hidden, document, other).recentPhotoMarks { true })
+    }
+
+    @Test fun recentPhotoRepairRequiresTheSameSourceVersionAndOriginalSelection() {
+        val first = original.copy(contentDigest = "a".repeat(64))
+        val second = first.copy(id = "second", contentDigest = "b".repeat(64))
+        val source = requireNotNull(first.sourceUri)
+        val photo = RecentPhotoSelection(source, listOf(first, second))
+        val fresh = first.copy(id = "fresh")
+        assertTrue(photo.usesExistingSlot)
+        assertFalse(RecentPhotoSelection(source, emptyList()).usesExistingSlot)
+        assertTrue(photo.accepts(fresh))
+        assertTrue(photo.accepts(second.copy(id = "recent")))
+        val alternatives =
+            listOf(
+                fresh.copy(name = "other.png"),
+                fresh.copy(mime = "image/jpeg"),
+                fresh.copy(size = 99),
+                fresh.copy(sourceUri = "content://camera/b"),
+                fresh.copy(contentDigest = "c".repeat(64)),
+                fresh.copy(contentDigest = null),
+            )
+        alternatives.forEach { assertFalse(photo.accepts(it)) }
+        assertTrue(photo.current(listOf(first, second, fresh.copy(sourceUri = "content://camera/b"))))
+        assertFalse(photo.current(listOf(second)))
+        assertFalse(photo.current(listOf(fresh, second)))
+        assertFalse(RecentPhotoSelection(source, listOf(original)).accepts(fresh))
+        assertFalse(RecentPhotoSelection(source, listOf(first, copy.copy(contentDigest = first.contentDigest))).accepts(fresh))
+    }
+
     @Test fun noSubmissionBeforeTheVisibleReviewAndTheFirstAnswerWins() =
         runBlocking {
             val review = PhotoDropReview()

@@ -59,7 +59,7 @@ internal fun RecentPhotoGrid(
     LaunchedEffect(album) {
         if (list.firstVisibleItemIndex != 0 || list.firstVisibleItemScrollOffset != 0) list.scrollToItem(0)
     }
-    val selectedPhotos = rememberDraftPhotoSources(session)
+    val selectedPhotos = rememberDraftPhotoMarks(session, intake)
     val thumbnails = remember { mutableMapOf<Uri, ImageBitmap>() }
     val gesture = remember(list, photos, session, intake) { RecentPhotoGesture(photos, list, session, intake) }
     val feedback = LocalHapticFeedback.current
@@ -103,7 +103,7 @@ internal fun RecentPhotoGrid(
             item("gallery-empty", span = { GridItemSpan(maxLineSpan) }) { Column { empty() } }
         }
         itemsIndexed(photos, key = { _, photo -> photo.uri.toString() }) { index, photo ->
-            val selected = selectedPhotos.indexOf(photo.uri.toString())
+            val selected = selectedPhotos?.indexOfFirst { it?.sourceUri == photo.uri.toString() } ?: -1
             val pending = intake.isImporting(session, photo.uri)
             DisposableEffect(gesture, photo.uri) {
                 onDispose {
@@ -132,15 +132,23 @@ internal fun RecentPhotoGrid(
                             onClickLabel = "预览" + photo.name,
                         ) { onPreview(index) }
                         .semantics {
-                            if (enabled && selected < 0 && !pending) {
+                            if (enabled && selectedPhotos != null && selected < 0 && !pending) {
                                 customActions = listOf(CustomAccessibilityAction("加入草稿") { intake.selectRecent(session, photo.uri) })
                             }
                         },
                     ContentScale.Crop,
                     photo.name,
                 ) { thumbnails[photo.uri] = it }
-                PhotoMark(p, selected, photo.name, pending, Modifier.align(Alignment.TopEnd), cancelImport = true, enabled = enabled) {
-                    intake.toggleRecent(session, photo.uri)
+                PhotoMark(
+                    p,
+                    selected,
+                    photo.name,
+                    pending,
+                    Modifier.align(Alignment.TopEnd),
+                    cancelImport = true,
+                    enabled = enabled && (pending || selectedPhotos != null),
+                ) {
+                    intake.toggleRecent(session, photo.uri, selectedPhotos?.getOrNull(selected), pending)
                 }
             }
         }

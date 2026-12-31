@@ -50,6 +50,7 @@ import app.hermes.android.designsystem.HermesShimmerCard
 import app.hermes.android.designsystem.HermesShimmerList
 import app.hermes.android.designsystem.HermesStateBanner
 import app.hermes.android.designsystem.HermesStateTone
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 
 @Immutable
@@ -60,7 +61,11 @@ internal data class GatewayConnectionsUiState(
     val probingIds: Set<String> = emptySet(),
     val cloudMachines: CloudMachinesSnapshot = CloudMachinesSnapshot(),
     val cloudAgents: CloudAgentsSnapshot = CloudAgentsSnapshot(),
-    val busyAgentIds: Set<String> = emptySet(),
+    val cloudLoading: Boolean = false,
+    val cloudCanStop: Boolean = false,
+    val cloudStopped: Boolean = false,
+    val cloudSharedLoading: Boolean = false,
+    val cloudOperations: Map<Pair<String?, String>, CloudOperation> = emptyMap(),
     val loading: Boolean = false,
     val error: String? = null,
     val notice: String? = null,
@@ -81,6 +86,11 @@ internal interface GatewayConnectionActions {
 
     fun beginSwitch(): Long = 0L
 
+    fun canBeginCloudAction(
+        agentId: String,
+        accountId: String?,
+    ): Boolean = true
+
     fun isSwitchCurrent(ticket: Long): Boolean = true
 
     suspend fun switchConnection(
@@ -100,6 +110,8 @@ internal interface GatewayConnectionActions {
     suspend fun deleteSshConfig(connectionId: String): Result<Boolean>
 
     suspend fun refreshCloud(force: Boolean): Result<Unit>
+
+    fun stopCloudRefresh() = Unit
 
     suspend fun wakeCloudAgent(
         agentId: String,
@@ -282,8 +294,12 @@ internal fun GatewayConnectionScreen(
                 HostedCloudSection(
                     machines = state.cloudMachines,
                     agents = state.cloudAgents,
-                    loading = state.loading,
-                    busyAgentIds = state.busyAgentIds,
+                    loading = state.cloudLoading,
+                    canStop = state.cloudCanStop,
+                    stopped = state.cloudStopped,
+                    sharedLoading = state.cloudSharedLoading,
+                    onStop = actions::stopCloudRefresh,
+                    operations = state.cloudOperations,
                     onRefresh = {
                         actionError = null
                         scope.launch {
@@ -291,17 +307,23 @@ internal fun GatewayConnectionScreen(
                         }
                     },
                     onWake = { id, accountId ->
-                        actionError = null
-                        scope.launch {
-                            actions.wakeCloudAgent(id, accountId).onFailure { actionError = it.message ?: "唤醒云端实例失败" }
+                        if (actions.canBeginCloudAction(id, accountId)) {
+                            actionError = null
+                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                actions.wakeCloudAgent(id, accountId).onFailure {
+                                    actionError = it.cloudActionProblem(CloudOperation.Wake)
+                                }
+                            }
                         }
                     },
                     onConnect = { id, accountId ->
-                        actionError = null
-                        val ticket = actions.beginSwitch()
-                        scope.launch {
-                            actions.connectCloudAgent(id, accountId, ticket).onFailure {
-                                if (actions.isSwitchCurrent(ticket)) actionError = it.message ?: "连接云端实例失败"
+                        if (actions.canBeginCloudAction(id, accountId)) {
+                            val ticket = actions.beginSwitch()
+                            actionError = null
+                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                actions.connectCloudAgent(id, accountId, ticket).onFailure {
+                                    if (actions.isSwitchCurrent(ticket)) actionError = it.cloudActionProblem(CloudOperation.Connect)
+                                }
                             }
                         }
                     },
@@ -721,12 +743,30 @@ private fun SavedGatewaysSection(
     }
 }
 
+internal fun cloudRefreshMessage(
+    loading: Boolean,
+    sharedLoading: Boolean,
+    stopped: Boolean,
+    hasRows: Boolean,
+    error: String?,
+): String? =
+    when {
+        sharedLoading -> "其他页面正在刷新云端列表"
+        stopped -> "已停止刷新"
+        loading -> if (hasRows) "正在刷新，仍可查看上次的结果" else null
+        else -> error
+    }
+
 @Composable
 private fun HostedCloudSection(
     machines: CloudMachinesSnapshot,
     agents: CloudAgentsSnapshot,
     loading: Boolean,
-    busyAgentIds: Set<String>,
+    canStop: Boolean,
+    stopped: Boolean,
+    sharedLoading: Boolean,
+    onStop: () -> Unit,
+    operations: Map<Pair<String?, String>, CloudOperation>,
     onRefresh: () -> Unit,
     onWake: (agentId: String, accountId: String?) -> Unit,
     onConnect: (agentId: String, accountId: String?) -> Unit,
@@ -744,15 +784,29 @@ private fun HostedCloudSection(
                 color = scheme.onBackground,
             )
             HermesButton(
-                text = "刷新云主机",
-                onClick = onRefresh,
+                text =
+                    if (canStop) {
+                        "停止刷新"
+                    } else if (loading) {
+                        "刷新中…"
+                    } else {
+                        "刷新云主机"
+                    },
+                onClick = if (canStop) onStop else onRefresh,
                 style = HermesButtonStyle.Text,
-                enabled = !machines.loading,
-                leadingIcon = AppIconName.Cloud,
+                enabled = canStop || !loading,
+                leadingIcon = if (canStop) AppIconName.Stop else AppIconName.Cloud,
             )
         }
 
-        if (machines.loading || (loading && !machines.supported && !agents.supported)) {
+        val items = hostedCloudItems(machines, agents)
+        val hasRows = items.isNotEmpty()
+        val message = cloudRefreshMessage(loading, sharedLoading, stopped, hasRows, agents.error ?: machines.error)
+        if (message != null) {
+            Text(message, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+            if (!hasRows) return
+        }
+        if (loading && !hasRows) {
             HermesShimmerCard(lines = 2)
             return
         }
@@ -772,27 +826,9 @@ private fun HostedCloudSection(
             return
         }
 
-        val items: List<CloudAgentItem> =
-            if (agents.agents.isNotEmpty()) {
-                agents.agents
-            } else {
-                machines.machines.map { m ->
-                    CloudAgentItem(
-                        id = m.id,
-                        name = m.name,
-                        status = m.status,
-                        dashboardUrl = m.dashboardUrl,
-                        accountId = m.account?.id,
-                        asleep = m.asleep,
-                        isSelf = m.isSelf,
-                        isCloudManaged = true,
-                    )
-                }
-            }
-
         if (items.isEmpty()) {
             Text(
-                text = machines.error ?: agents.error ?: "暂无已关联的 Hermes Cloud 实例",
+                text = "暂无已关联的 Hermes Cloud 实例",
                 style = MaterialTheme.typography.bodySmall,
                 color = scheme.onSurfaceVariant,
                 modifier =
@@ -806,7 +842,7 @@ private fun HostedCloudSection(
         }
 
         items.forEach { agent ->
-            val busy = agent.id in busyAgentIds
+            val operation = operations[agent.accountId to agent.id]
             Column(
                 modifier =
                     Modifier
@@ -856,19 +892,19 @@ private fun HostedCloudSection(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (agent.asleep || !agent.status.equals("running", ignoreCase = true)) {
                         HermesButton(
-                            text = if (busy) "唤醒中…" else "唤醒开机",
+                            text = if (operation == CloudOperation.Wake) "唤醒中…" else "唤醒开机",
                             onClick = { onWake(agent.id, agent.accountId) },
                             style = HermesButtonStyle.Tonal,
-                            enabled = !busy,
+                            enabled = operation == null,
                             leadingIcon = AppIconName.Play,
                         )
                     }
                     if (!agent.isSelf) {
                         HermesButton(
-                            text = if (busy) "连接中…" else "连接实例",
+                            text = if (operation == CloudOperation.Connect) "连接中…" else "连接实例",
                             onClick = { onConnect(agent.id, agent.accountId) },
                             style = HermesButtonStyle.Primary,
-                            enabled = !busy,
+                            enabled = operation == null,
                             leadingIcon = AppIconName.Cloud,
                         )
                     }

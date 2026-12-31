@@ -619,6 +619,7 @@ class MobileConfirmationConsistencyBatch1033Test {
         coord: MobileExecutionCoordinator,
         wallMs: () -> Long,
         zone: () -> ZoneId = ZoneId::systemDefault,
+        rows: () -> JSONObject = { JSONObject().put("alarms", JSONArray()) },
         create: (MobileAction.Alarm) -> JSONObject,
     ) = MobileBackgroundRequestDispatcher(
         subject = subject,
@@ -638,7 +639,7 @@ class MobileConfirmationConsistencyBatch1033Test {
             object : MobileAlarmRequestHandler {
                 override fun permitted() = true
 
-                override fun listAlarms() = JSONObject().put("alarms", JSONArray())
+                override fun listAlarms() = rows()
 
                 override fun createAlarm(action: MobileAction.Alarm): JSONObject = create(action)
 
@@ -647,6 +648,27 @@ class MobileConfirmationConsistencyBatch1033Test {
                 override fun cancelAlarm(id: String) = JSONObject().put("cancelled", false)
             },
     )
+
+    @Test
+    fun anUnavailableAlarmListCannotBecomeAnEmptyOrIdOnlyConfirmation() {
+        val now = 1_800_000_000_000L
+        val store = MobileGrantStore(InMemoryMobileGrantStorage()) { now }
+        val coord = MobileExecutionCoordinator(store) { now }
+        val dispatcher =
+            alarmDispatcher(
+                store,
+                coord,
+                { now },
+                rows = { throw PreWriteRefusalException(REMINDER_CHECK_UNAVAILABLE) },
+                create = { error("unavailable") },
+            )
+        val decision = MobileGrantDecision.RequireConfirmation(ConfirmationReason.USER_ALWAYS_ASK, null, "核对")
+        for (op in listOf("alarms.list", "alarms.cancel")) {
+            val args = if (op == "alarms.list") JSONObject() else JSONObject().put("id", UUID.randomUUID().toString())
+            val request = calReq(op, now).copy(operation = op, arguments = args)
+            assertNull(dispatcher.enrichConfirmationReview(request, decision).review)
+        }
+    }
 
     @Test
     fun alarmConfirmationKeepsTheOriginalZoneAndExplainsClockChangesOnceAcrossBothEntryPoints() =

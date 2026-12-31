@@ -612,6 +612,7 @@ internal fun NousLoginScreen(
                 }
             }
 
+            MobileReminderCancellationReview(includeExit = true)
             error?.let { message ->
                 SettingsNoticeCard(message, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, tone = HermesBadgeTone.Danger)
             }

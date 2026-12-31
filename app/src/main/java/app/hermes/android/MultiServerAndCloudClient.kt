@@ -8,6 +8,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
@@ -20,6 +21,7 @@ import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -42,7 +44,7 @@ internal class ServerDiscoveryReads(
     private val now: () -> Long = { System.nanoTime() / 1_000_000L },
     private val services: (() -> ServiceAvailability)? = null,
 ) {
-    private enum class Source { Health, Login, Cloud }
+    private enum class Source { Health, Login, Cloud, Agents }
 
     private data class Key(
         val origin: String,
@@ -52,9 +54,42 @@ internal class ServerDiscoveryReads(
     private data class Owner(
         val auth: Int,
         val generation: Long,
+        val authority: ServiceAvailability?,
     )
 
-    private var owner: Owner? = null
+    private fun capture(auth: Int) = Owner(auth, nativeGeneration(), services?.invoke())
+
+    private data class Directory(
+        val owner: Owner? = null,
+        val machines: CloudMachinesSnapshot = CloudMachinesSnapshot(),
+        val checked: Boolean = false,
+        val recheckMachines: Boolean = false,
+        val agents: CloudAgentsSnapshot? = null,
+        val agentError: String? = null,
+        val missingAgentsRetryAtMs: Long? = null,
+        val loadingAgents: Boolean = false,
+        val access: Any = Any(),
+    ) {
+        fun contains(
+            id: String,
+            account: String?,
+        ): Boolean = agents != null && hostedCloudItems(machines, agents).any { it.id == id && it.accountId == account }
+    }
+
+    // OkHttp's last pre-send check sees one immutable publication. Compose renders that same snapshot.
+    @Volatile private var published = Directory()
+    private var rendered by mutableStateOf(published)
+    private var directoryRevision = 0L
+    private var directory: Directory
+        get() = rendered
+        set(value) {
+            directoryRevision++
+            published = value
+            rendered = value
+        }
+    private val owner get() = directory.owner
+    private val cloudKey = Key(home, Source.Cloud)
+    private val agentsKey = Key(home, Source.Agents)
     private var healthEpoch: Long? = null
     private val healthTargets = mutableMapOf<String, ServiceTarget>()
     private val inFlight = mutableMapOf<Key, Job>()
@@ -64,38 +99,49 @@ internal class ServerDiscoveryReads(
     val loginChecks = mutableStateMapOf<String, ServerCheck>()
     val providers = mutableStateMapOf<String, List<DashboardAuthProviderOption>>()
     val loginErrors = mutableStateMapOf<String, String>()
-    var cloud by mutableStateOf(CloudMachinesSnapshot())
-        private set
-    var cloudChecked by mutableStateOf(false)
-        private set
+    val cloud get() = directory.machines
+    val cloudChecked get() = directory.checked
+
+    private fun bind(captured: Owner) {
+        if (owner != captured) {
+            clear()
+            directory = Directory(owner = captured)
+        }
+    }
 
     private fun <T> read(
         key: Key,
         auth: Int,
         force: Boolean,
         valid: () -> Boolean = { true },
+        service: ServiceTarget? = null,
+        manual: Boolean = false,
         start: () -> Unit,
         fetch: suspend (() -> Unit) -> T,
         publish: (Result<T>) -> Unit,
-    ) {
-        if (!authorized(auth)) return
-        val captured = Owner(auth, nativeGeneration())
-        if (owner != captured) {
-            clear()
-            owner = captured
-        }
-        if (!valid() || key in inFlight) return
-        if (!force && finished[key]?.let { now() - it in 0L until 60_000L } == true) return
+    ): Job? {
+        if (!authorized(auth)) return null
+        val captured = capture(auth)
+        bind(captured)
+        if (!valid() || key in inFlight) return null
+        if (!force && finished[key]?.let { now() - it in 0L until 60_000L } == true) return null
         val observer = if (key.source == Source.Health) services?.invoke() else null
         val epoch = observer?.routeEpoch
         val task =
             scope.launch(start = CoroutineStart.LAZY) {
                 val job = currentCoroutineContext().job
 
-                fun current() = job.isActive && authorized(auth) && captured.generation == nativeGeneration()
+                fun current() =
+                    job.isActive &&
+                        authorized(auth) &&
+                        captured == capture(auth) &&
+                        (service == null || captured.authority?.isCurrent(service) != false)
 
                 fun guard() {
-                    if (!current()) throw CancellationException("登录状态已变化")
+                    if (!current() || published.owner != captured) {
+                        throw CancellationException("登录状态已变化")
+                    }
+                    if (service != null) captured.authority?.requireRead(service, manual)
                 }
                 try {
                     if (!current() || !valid()) {
@@ -106,9 +152,12 @@ internal class ServerDiscoveryReads(
                     }
                     val result: Result<T> =
                         try {
+                            guard()
                             Result.success(fetch(::guard))
                         } catch (cancelled: CancellationException) {
                             currentCoroutineContext().ensureActive()
+                            if (!current() && inFlight[key] === job) clear()
+                            if (cancelled !is TimeoutCancellationException) throw cancelled
                             Result.failure(cancelled)
                         } catch (error: Exception) {
                             Result.failure(error)
@@ -122,7 +171,12 @@ internal class ServerDiscoveryReads(
                     } else if (!valid()) {
                         forget(key.origin)
                     } else {
-                        finished[key] = now()
+                        if (result.isFailure && (key == cloudKey || key == agentsKey)) {
+                            finished.remove(key)
+                            if (service != null) captured.authority?.recordCloudWait(service, result.exceptionOrNull())
+                        } else {
+                            finished[key] = now()
+                        }
                         publish(result)
                     }
                 } finally {
@@ -135,15 +189,17 @@ internal class ServerDiscoveryReads(
                                     if (health[key.origin]?.state == ServerHealthState.CHECKING) health.remove(key.origin)
                                 }
                             Source.Login -> if (loginChecks[key.origin]?.checking == true) loginChecks.remove(key.origin)
-                            Source.Cloud -> Unit
+                            Source.Cloud -> if (cloud.loading) directory = directory.copy(machines = cloud.copy(loading = false))
+                            Source.Agents -> directory = directory.copy(loadingAgents = false)
                         }
                     }
                 }
             }
-        if (task.isCancelled) return
+        if (task.isCancelled) return null
         inFlight[key] = task
         start()
         task.start()
+        return task
     }
 
     /** A fresh authenticated chat may be running a different service version at the same origin. */
@@ -171,11 +227,8 @@ internal class ServerDiscoveryReads(
         force: Boolean,
     ) {
         if (!authorized(auth)) return
-        val captured = Owner(auth, nativeGeneration())
-        if (owner != captured) {
-            clear()
-            owner = captured
-        }
+        val captured = capture(auth)
+        bind(captured)
         val observer = services?.invoke()
         if (observer != null && healthEpoch != observer.routeEpoch) {
             healthEpoch = observer.routeEpoch
@@ -281,22 +334,369 @@ internal class ServerDiscoveryReads(
         auth: Int,
         force: Boolean,
         unauthorized: (Int) -> Unit,
-    ) {
+    ): Job? =
         read(
-            Key(home, Source.Cloud),
+            cloudKey,
             auth,
             force || refresh,
-            start = { cloud = cloud.copy(loading = true, error = null) },
+            service =
+                services?.invoke()?.run {
+                    if (refresh) rest("/api/cloud/machines/refresh", "POST") else rest("/api/cloud/machines")
+                },
+            manual = refresh,
+            start = { directory = directory.copy(machines = cloud.copy(loading = true, error = null)) },
             fetch = { check -> readCloud(refresh, check) },
         ) { result ->
-            cloudChecked = true
             val code = result.httpCode()
-            cloud = result.getOrNull() ?: when (code) {
-                401, 404, 405, 501 -> CloudMachinesSnapshot()
-                403 -> CloudMachinesSnapshot(supported = true, error = "当前账号无权查看云主机")
-                else -> cloud.copy(supported = true, loading = false, error = "暂时无法读取云主机")
+            if (code == 401 || code == 403) {
+                denyCloud(cloudKey, code, auth, unauthorized)
+                return@read
             }
-            if (code == 401) unauthorized(auth)
+            // An older service may support the list but not the separate refresh command.
+            val missing = result.missingCloudEndpoint()
+            val knownAbsent = cloudChecked && !cloud.supported
+            val wait = if (missing) result.exceptionOrNull().cloudRetryHint(now()) else null
+            val machines =
+                result.getOrNull() ?: when {
+                    missing && (!refresh || knownAbsent) ->
+                        CloudMachinesSnapshot(error = wait)
+                    missing ->
+                        cloud.copy(
+                            loading = false,
+                            error = "服务器不支持主动刷新。${wait ?: "重新打开列表可读取云主机"}",
+                        )
+                    else -> {
+                        val problem = result.cloudProblem(if (refresh) "暂时无法刷新云主机" else "暂时无法读取云主机")
+                        cloud.copy(
+                            supported = !knownAbsent,
+                            loading = false,
+                            error = problem,
+                        )
+                    }
+                }
+            directory =
+                directory.copy(
+                    machines = machines,
+                    checked = result.isSuccess || (missing && !refresh) || knownAbsent,
+                    recheckMachines = knownAbsent && result.isFailure && (refresh || !missing),
+                )
+        }
+
+    // The authenticated transport normally publishes this wait. A delegated read may only return the typed failure.
+    private fun ServiceAvailability.recordCloudWait(
+        target: ServiceTarget,
+        error: Throwable?,
+    ) {
+        // Login renewal owns a different cooldown, even when it failed during a Cloud request.
+        if (error !is ApiException || error is AuthRefreshBackoffApiException) return
+        val code = error.httpCode
+        if (!cloudWaitStatus(code)) return
+        val delay = retryAfterMillis(error.retryAfterHeader, null)?.takeIf { it > 0L }
+        if (code != 429 && delay == null) return
+        if (isServerDelayed(target) || state(target).issue == ServiceIssue.RATE_LIMITED && remainingRetryAfterMs(target) != null) return
+        // Preserve the exact missing-route classification when a delegated read carries its own wait.
+        begin(target).failure(httpIssue(code), delay)
+    }
+
+    private fun Result<*>.cloudProblem(message: String): String {
+        val failure = exceptionOrNull()
+        val hint = failure.cloudRetryHint(now())
+        return when {
+            failure is AuthRefreshBackoffException || failure is AuthRefreshBackoffApiException ->
+                "暂时无法续期登录，${hint ?: "请稍后重试"}"
+            failure is UnknownCloudAccount -> cloudNotice(failure.message, hint)
+            hint != null -> "$message，$hint"
+            failure is ServiceReadDeferred -> connectionProblem(failure.issue)
+            else -> "$message，请稍后刷新"
+        }
+    }
+
+    private fun denyCloud(
+        source: Key?,
+        code: Int,
+        auth: Int,
+        unauthorized: (Int) -> Unit,
+    ) {
+        val notice = if (code == 401) "请重新登录后查看云主机" else "当前账号无权查看云主机"
+        directory = Directory(owner, CloudMachinesSnapshot(supported = true, error = notice), checked = true)
+        // Both endpoints can supply the same rows. A stale sibling must not restore a denied list.
+        if (source != cloudKey) inFlight.remove(cloudKey)?.cancel()
+        if (source != agentsKey) inFlight.remove(agentsKey)?.cancel()
+        if (code == 401) unauthorized(auth)
+    }
+
+    /** A page borrows existing reads but can stop only the jobs it started. */
+    inner class CloudPage(
+        private val auth: Int,
+        private val valid: () -> Boolean,
+        private val unauthorized: (Int) -> Unit,
+        private val fetch: suspend (() -> Unit) -> CloudAgentsSnapshot,
+    ) {
+        private val captured = capture(auth)
+        private var machinesJob: Job? = null
+        private var agentsJob: Job? = null
+        private val agentsTarget = captured.authority?.rest("/api/cloud/agents")
+        private var waiting by mutableStateOf<Job?>(null)
+
+        @Volatile private var closed = false
+        private var requested by mutableStateOf(false)
+        private var stoppedAt by mutableStateOf<Long?>(null)
+
+        // A later update from a different page, especially a denial, supersedes our local stop notice.
+        val stopped get() = visible && stoppedAt == directoryRevision
+
+        private fun current() =
+            !closed &&
+                valid() &&
+                authorized(auth) &&
+                captured == capture(auth) &&
+                (agentsTarget == null || captured.authority?.isCurrent(agentsTarget) != false)
+
+        private val visible get() = current() && captured == owner
+
+        // The page shows one notice. Derive it from both current results, in either completion order.
+        private fun notice(agentError: String? = null): String? {
+            if (agentError == null && cloud.error == null) return null
+            val agents = directory.agents
+            val status =
+                when {
+                    agents?.supported == true && agents.agents.isEmpty() && directory.agentError == null -> "暂无已关联的 Hermes Cloud 实例"
+                    cloudChecked && !cloud.supported && agents?.supported == false -> "上次检查时未启用云主机发现"
+                    else -> null
+                }
+            return cloudNotice(status, agentError, cloud.error)
+        }
+
+        val machines get() =
+            when {
+                !visible -> CloudMachinesSnapshot()
+                directory.agents == null && cloud.machines.isNotEmpty() ->
+                    cloud.copy(machines = emptyList(), error = notice(directory.agentError))
+                cloud.error != null -> cloud.copy(error = notice(directory.agentError))
+                else -> cloud
+            }
+        val instances get() =
+            if (visible) {
+                (directory.agents ?: CloudAgentsSnapshot()).copy(error = directory.agentError?.let(::notice))
+            } else {
+                CloudAgentsSnapshot()
+            }
+        val loading get() = current() && (!requested || (visible && (waiting != null || cloud.loading || directory.loadingAgents)))
+        val sharedLoading get() = requested && loading && !canStop
+        val canStop get() =
+            visible &&
+                (
+                    waiting != null ||
+                        (cloud.loading && inFlight[cloudKey] === machinesJob) ||
+                        (directory.loadingAgents && inFlight[agentsKey] === agentsJob)
+                )
+
+        fun stillListed(
+            agentId: String,
+            accountId: String?,
+        ) = visible && directory.contains(agentId, accountId)
+
+        suspend fun <T> perform(
+            operation: CloudOperation,
+            agentId: String,
+            accountId: String?,
+            accepted: (T) -> Boolean,
+            selected: () -> Boolean = { true },
+            send: suspend (() -> Unit) -> T,
+        ): Result<T> =
+            try {
+                if (!visible) throw CancellationException("登录状态已变化")
+                if (!cloudAgentIdPattern.matches(agentId) || agentId == "." || agentId == "..") {
+                    throw ApiException("云端代理标识无效")
+                }
+                val access = directory.access
+                val job = currentCoroutineContext().job
+                val action = if (operation == CloudOperation.Wake) "start" else "connect"
+                val target = captured.authority?.rest("/api/cloud/agents/$agentId/$action", "POST", subject = cloudAccountScope(accountId))
+
+                fun guard() {
+                    val snapshot = published
+                    if (!job.isActive ||
+                        closed ||
+                        !valid() ||
+                        !authorized(auth) ||
+                        snapshot.access !== access ||
+                        captured != capture(auth) ||
+                        !selected() ||
+                        !snapshot.contains(agentId, accountId)
+                    ) {
+                        throw CancellationException("云端实例或连接已变化")
+                    }
+                    if (target != null) captured.authority.requireRead(target, manual = true)
+                }
+
+                guard()
+                val result =
+                    try {
+                        send(::guard)
+                    } catch (failure: Exception) {
+                        currentCoroutineContext().ensureActive()
+                        if (failure is CancellationException && failure !is TimeoutCancellationException) throw failure
+                        if (!visible || directory.access !== access) throw CancellationException("登录状态已变化")
+                        val code = (failure as? ApiException)?.httpCode ?: 0
+                        if (code == 401 || code == 403) {
+                            denyCloud(null, code, auth, unauthorized)
+                            throw failure
+                        }
+                        if (target != null) captured.authority.recordCloudWait(target, failure)
+                        if (!selected()) throw CancellationException("已改选连接")
+                        throw cloudActionFailure(operation, failure)
+                    }
+                // A newer list can remove a row while an already submitted operation is in flight.
+                // Check ownership again, but keep the server's receipt separate from permission to navigate.
+                currentCoroutineContext().ensureActive()
+                if (!visible || directory.access !== access || !selected()) throw CancellationException("连接已变化")
+                if (!accepted(result)) throw ApiException("云端未接受${operation.title}请求，请刷新云主机核对状态")
+                Result.success(result)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Result.failure(failure)
+            }
+
+        fun refresh(
+            includeMachines: Boolean,
+            afterAction: Boolean = false,
+        ) {
+            if (!current()) return
+            bind(captured)
+            if (afterAction) release() else cancelWaiting()
+            val access = directory.access
+            requested = true
+            stoppedAt = null
+            val manual = includeMachines && !afterAction
+            if (manual) cloud(true, auth, true, unauthorized)?.let { machinesJob = it }
+            if (!current() || directory.access !== access) return
+            val previous =
+                if (afterAction) {
+                    listOfNotNull(inFlight[agentsKey], inFlight[cloudKey]?.takeIf { directory.agents == CloudAgentsSnapshot() })
+                } else {
+                    emptyList()
+                }
+            if (previous.isEmpty()) {
+                readAgents(manual, afterAction)
+            } else {
+                val pending =
+                    scope.launch(start = CoroutineStart.LAZY) {
+                        try {
+                            previous.forEach { it.join() }
+                            if (current() && directory.access === access) readAgents(manual = false, afterAction = true)
+                        } finally {
+                            if (waiting === currentCoroutineContext().job) waiting = null
+                        }
+                    }
+                if (!pending.isCancelled) {
+                    waiting = pending
+                    pending.start()
+                }
+            }
+        }
+
+        private fun readAgents(
+            manual: Boolean,
+            afterAction: Boolean,
+        ) {
+            // A successful list on reopen supersedes an earlier refresh warning, never a concurrent one.
+            val previousWarning = cloud.takeIf { !manual && !it.loading && it.error != null }
+            agentsJob =
+                read(
+                    agentsKey,
+                    auth,
+                    force = true,
+                    service = agentsTarget,
+                    manual = manual,
+                    start = { directory = directory.copy(loadingAgents = true) },
+                    fetch = { guard ->
+                        val result = cancellableRunCatching { fetch(guard) }
+                        if (afterAction && result.missingAgents()) inFlight[cloudKey]?.join()
+                        result.getOrThrow()
+                    },
+                ) { result ->
+                    val code = result.httpCode()
+                    if (code == 401 || code == 403) {
+                        denyCloud(agentsKey, code, auth, unauthorized)
+                        return@read
+                    }
+                    val unsupported = result.missingAgents()
+                    // Only reuse a rejected response during the exact cooldown of a confirmed 404.
+                    val missingUntil =
+                        if (unsupported && code == 404 && agentsTarget != null) {
+                            captured.authority?.state(agentsTarget)?.retryAtMs
+                        } else if (unsupported && result.exceptionOrNull() is ServiceReadDeferred) {
+                            directory.missingAgentsRetryAtMs
+                        } else {
+                            null
+                        }
+                    val updated = directory.copy(missingAgentsRetryAtMs = missingUntil)
+                    directory =
+                        when {
+                            unsupported -> updated.copy(agents = CloudAgentsSnapshot(), agentError = null)
+                            result.isSuccess ->
+                                updated.copy(
+                                    agents = result.getOrThrow(),
+                                    agentError = null,
+                                    machines = if (previousWarning === cloud) cloud.copy(error = null) else cloud,
+                                )
+                            else -> updated.copy(agentError = result.cloudProblem("暂时无法读取云端实例"))
+                        }
+                    // A manual refresh already requested the machines endpoint. Never race it with a second request.
+                    // Reopening can discover a newly available GET even when POST is still unsupported.
+                    if (unsupported && !manual && (!cloudChecked || directory.recheckMachines || afterAction)) {
+                        cloud(false, auth, afterAction, unauthorized)?.let { machinesJob = it }
+                    }
+                } ?: agentsJob
+        }
+
+        private fun Result<*>.missingAgents(): Boolean {
+            if (missingCloudEndpoint()) return true
+            val deferred = exceptionOrNull() as? ServiceReadDeferred ?: return false
+            if (directory.agents != CloudAgentsSnapshot()) return false
+            if (deferred.issue == ServiceIssue.UNSUPPORTED) return true
+            return deferred.issue == ServiceIssue.REJECTED &&
+                deferred.retryAtMs != null &&
+                deferred.retryAtMs == directory.missingAgentsRetryAtMs
+        }
+
+        suspend fun awaitRefresh() {
+            // A second instance can replace our read before the first instance's status is known.
+            while (!closed && !stopped) {
+                val active = listOfNotNull(waiting, agentsJob, machinesJob).firstOrNull { it.isActive } ?: return
+                active.join()
+                if (active.isCancelled) kotlinx.coroutines.yield()
+            }
+        }
+
+        fun stop() {
+            if (!canStop) return
+            release()
+            stoppedAt = directoryRevision.takeUnless { loading }
+        }
+
+        private fun cancelWaiting() {
+            waiting?.cancel()
+            waiting = null
+        }
+
+        private fun release() {
+            cancelWaiting()
+            if (machinesJob != null && inFlight[cloudKey] === machinesJob) {
+                inFlight.remove(cloudKey)?.cancel()
+                directory = directory.copy(machines = cloud.copy(loading = false))
+            }
+            if (agentsJob != null && inFlight[agentsKey] === agentsJob) {
+                inFlight.remove(agentsKey)?.cancel()
+                directory = directory.copy(loadingAgents = false)
+            }
+        }
+
+        fun close() {
+            closed = true
+            release()
         }
     }
 
@@ -312,10 +712,7 @@ internal class ServerDiscoveryReads(
         loginChecks.remove(origin)
         providers.remove(origin)
         loginErrors.remove(origin)
-        if (origin == home) {
-            cloud = CloudMachinesSnapshot()
-            cloudChecked = false
-        }
+        if (origin == home) directory = Directory(owner)
     }
 
     fun clear() {
@@ -324,15 +721,15 @@ internal class ServerDiscoveryReads(
         old.forEach { it.cancel() }
         finished.clear()
         healthTargets.clear()
-        owner = null
+        directory = Directory()
         health.clear()
         healthChecks.clear()
         loginChecks.clear()
         providers.clear()
         loginErrors.clear()
-        cloud = CloudMachinesSnapshot()
-        cloudChecked = false
     }
+
+    private fun Result<*>.missingCloudEndpoint() = exceptionOrNull() !is UnknownCloudAccount && httpCode() in unsupportedCodes
 
     private fun Result<*>.httpCode() =
         when (val error = exceptionOrNull()) {
@@ -342,9 +739,89 @@ internal class ServerDiscoveryReads(
         }
 
     private companion object {
-        val revokedCodes = setOf(401, 403, 404, 405, 501)
+        val unsupportedCodes = setOf(404, 405, 501)
+        val revokedCodes = unsupportedCodes + setOf(401, 403)
     }
 }
+
+internal enum class CloudOperation(
+    val title: String,
+) {
+    Wake("唤醒"),
+    Connect("连接"),
+}
+
+private fun Throwable?.cloudRetryHint(now: Long): String? =
+    when (this) {
+        is ServiceReadDeferred -> serverRetryHint(retryAtMs, now)
+        is AuthRefreshBackoffApiException -> serverRetryHint(retryAfterMs, 0L)
+        is AuthRefreshBackoffException -> serverRetryHint(retryAfterMs, 0L)
+        is ApiException -> serverRetryHint(retryAfterMillis(retryAfterHeader, null), 0L)
+        else -> null
+    }
+
+private fun cloudNotice(vararg parts: String?): String =
+    parts
+        .mapNotNull { it?.trimEnd('。')?.takeIf(String::isNotBlank) }
+        .distinct()
+        .joinToString("。")
+
+internal fun Throwable.cloudActionProblem(
+    operation: CloudOperation,
+    now: Long = System.nanoTime() / 1_000_000L,
+): String {
+    val hint = cloudRetryHint(now)
+    return when {
+        this is AuthRefreshBackoffApiException || this is AuthRefreshBackoffException ->
+            "暂时无法续期登录，未发送${operation.title}请求。${hint ?: "请稍后重试"}"
+        this is ServiceReadDeferred -> "未发送${operation.title}请求。${hint ?: connectionProblem(issue)}"
+        this is ApiException && httpCode == 429 -> "云端请求过于频繁，${operation.title}请求未获接受。${hint ?: "请稍后重试"}"
+        else -> cloudNotice(message ?: "${operation.title}云端实例失败", hint)
+    }
+}
+
+private fun cloudActionFailure(
+    operation: CloudOperation,
+    failure: Exception,
+): Exception {
+    when (failure) {
+        is ServiceReadDeferred, is AuthRefreshBackoffApiException -> return failure
+        is AuthRefreshBackoffException -> return AuthRefreshBackoffApiException(failure)
+        is AuthRefreshBackoffIOException -> return failure.toApiException()
+        is DeferredServiceReadIOException -> return failure.deferred
+        is IllegalArgumentException -> return ApiException("云端代理标识无效")
+    }
+    val api = failure as? ApiException
+    val code = api?.httpCode ?: 0
+    if (code == 501 || (code in 400..499 && code != 408)) return failure
+    return ApiException(
+        "未收到云端${operation.title}结果，请先刷新云主机核对状态",
+        httpCode = code,
+        maybeAccepted = true,
+        retryAfterHeader = api?.retryAfterHeader,
+    )
+}
+
+internal fun hostedCloudItems(
+    machines: CloudMachinesSnapshot,
+    agents: CloudAgentsSnapshot,
+): List<CloudAgentItem> =
+    if (agents.supported || agents.agents.isNotEmpty()) {
+        agents.agents
+    } else {
+        machines.machines.map { m ->
+            CloudAgentItem(
+                id = m.id,
+                name = m.name,
+                status = m.status,
+                dashboardUrl = m.dashboardUrl,
+                accountId = m.account?.id,
+                asleep = m.asleep,
+                isSelf = m.isSelf,
+                isCloudManaged = true,
+            )
+        }
+    }
 
 private const val HEALTH_PROBE_TIMEOUT_SECONDS = 3L
 private const val MAX_STATUS_HTTP_BYTES: Long = 256L * 1024L
@@ -521,6 +998,26 @@ internal fun isHermesCloudUrl(url: String?): Boolean {
     return hermesCloudHostSuffixes.any { suffix -> host.endsWith(suffix) }
 }
 
+private class UnknownCloudAccount(
+    wait: String?,
+) : ApiException("当前云账号已变化，请刷新云主机", 404, retryAfterHeader = wait)
+
+private fun Response.unknownCloudAccount(): Boolean {
+    if (code != 404) return false
+    return try {
+        val bytes = peekBody(4097L).bytes()
+        if (bytes.size > 4096) return false
+        val detail = (StrictJsonReader(bytes.decodeToString(throwOnInvalidSequence = true)).read() as? JSONObject)?.optJSONObject("detail")
+        detail?.opt("code") == "unknown_account"
+    } catch (_: IOException) {
+        false
+    } catch (_: JSONException) {
+        false
+    } catch (_: IllegalArgumentException) {
+        false
+    }
+}
+
 internal val cloudAgentIdPattern = Regex("^[A-Za-z0-9._-]{1,128}$")
 
 internal fun validateCloudAgentId(agentId: String): String {
@@ -686,14 +1183,23 @@ internal class MultiServerAndCloudClient(
                 .build()
         beforeSend()
         return http.newCall(request).awaitResponse(
-            onFailure = { ApiException("无法连接云端发现服务", retryable = true) },
+            onFailure = { failure ->
+                if (failure is AuthRefreshBackoffException) {
+                    AuthRefreshBackoffApiException(failure)
+                } else {
+                    ApiException("无法连接云端发现服务", retryable = true)
+                }
+            },
         ) { response ->
             try {
                 if (!response.isSuccessful) {
+                    val wait = dateAdjustedRetryAfterHeader(response.header("Retry-After"), response.header("Date"))
+                    if (response.unknownCloudAccount()) throw UnknownCloudAccount(wait)
                     throw ApiException(
                         httpMessage(response.code),
                         httpCode = response.code,
                         retryable = response.code == 429 || (response.code in 500..599 && response.code != 501),
+                        retryAfterHeader = wait,
                     )
                 }
                 val source = response.body.source()

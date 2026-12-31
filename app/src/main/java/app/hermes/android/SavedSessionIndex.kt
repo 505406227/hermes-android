@@ -3,6 +3,7 @@ package app.hermes.android
 import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 
 /** 账号内按 Bot 和会话标识保存的本机索引。 */
 internal const val KEY_SESSIONS = "mo_sessions_v2"
@@ -256,6 +257,68 @@ internal fun List<SavedSession>.byDraftSlot(conflicts: Set<String>): Map<String,
     return result
 }
 
+// A send persists its original before timestamping the chat. A later value with the same
+// key is a different draft, including when only that later draft has a timestamp.
+internal fun SavedSession.ownsRetainedDraft(draft: PendingDraft): Boolean = ownsSubmission(draft) && draft.updatedAt <= updatedAt
+
+private fun JSONObject.hasMalformedHeldEdit(): Boolean {
+    val marker = opt("heldEdit") ?: return false
+    if (marker !is Boolean) return true
+    if (!marker) return false
+    if (has("ws") || has("observeWs") || has("firstPhone")) return true
+    val flags =
+        listOf(
+            "running",
+            "localArchive",
+            "archivedRun",
+            "desktopUnconfirmed",
+            "legacyDirectory",
+            "legacyUnattachable",
+            "archived",
+            "sourceUnverified",
+            "forkQuarantined",
+            "viewOnly",
+        )
+    return (has("updatedAt") && opt("updatedAt") !is Number) ||
+        flags.any { has(it) && opt(it) !is Boolean } ||
+        listOf("botProfile", "ck", "pt", "unmovedDraftSlot", "unmovedDraftSource", "rid").any { has(it) && opt(it) !is String }
+}
+
+/** A legacy edit can have text but no submission ID. Use the body only to retire that exact local row. */
+internal fun SavedSession.displacedCheckpoint(): ReturnedCheckpoint? {
+    if (botProfile.isNullOrBlank()) return null
+    if (!createKey.isNullOrBlank()) return returnedCheckpoint()
+    if (localArchive || hasLiveCheckpoint() || pendingText.isNullOrEmpty()) return null
+    return ReturnedCheckpoint(botProfile, sid, localSlot, "", pendingText, null)
+}
+
+/** Keep one editor per slot, but retain the text of a different request that lost its checkpoint. */
+internal fun List<SavedSession>.displacedDrafts(
+    merged: Map<String, List<SavedSession>>,
+    conflicts: Set<String>,
+): List<SavedSession> {
+    if (size == merged.size) return emptyList()
+    return mapNotNull { raw ->
+        if (raw.botProfile.isNullOrBlank() ||
+            raw.localArchive ||
+            raw.hasLiveCheckpoint() ||
+            (raw.createKey.isNullOrBlank() && raw.pendingText.isNullOrEmpty())
+        ) {
+            return@mapNotNull null
+        }
+        val row = raw.separateDraft(conflicts)
+        val kept = merged[row.localSlot].orEmpty()
+        if (kept.none { it.sid == row.sid && it.botProfile == row.botProfile && !it.localArchive } ||
+            kept.any {
+                (row.createKey.isNullOrBlank() || it.createKey == row.createKey) && it.pendingText.orEmpty() == row.pendingText.orEmpty()
+            }
+        ) {
+            return@mapNotNull null
+        }
+        row
+    }.distinctBy { it.displacedCheckpoint() }
+}
+
 internal const val KEY_SESSIONS_CORRUPT_BACKUP_PREFIX = "mo_sessions_v2_corrupt:"
 
 internal enum class SavedSessionSource {
@@ -274,7 +337,12 @@ internal data class SavedSessionIndexSnapshot(
     val preservedUnparsedV2Rows: List<Any> = emptyList(),
     val hasCorruptRawV2: Boolean = false,
     val corruptRawV2: String? = null,
+    val displacedDrafts: List<SavedSession> = emptyList(),
+    val unplacedEdits: List<SavedSession> = emptyList(),
 ) {
+    val retainedEdits: List<SavedSession>
+        get() = if (unplacedEdits.isEmpty()) displacedDrafts else displacedDrafts + unplacedEdits
+
     val diskHasEntries: Boolean
         get() = hasRawV2Key || source == SavedSessionSource.LEGACY
 }
@@ -305,15 +373,33 @@ internal fun readSavedSessionIndex(
     val unparsedRows = mutableListOf<Any>()
     var hasCorruptRawV2 = v2TypeMismatch
     if (!raw.isNullOrBlank()) {
-        val arr = runCatching { JSONArray(raw) }.getOrNull()
+        val arr =
+            try {
+                JSONArray(raw)
+            } catch (_: org.json.JSONException) {
+                null
+            }
         if (arr != null) {
             val decoded = ArrayList<SavedSession>(arr.length())
+            val heldEdits = mutableListOf<SavedSession>()
             val archiveDrafts = mutableMapOf<String, SavedSession>()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i)
-                val item = obj?.let(::decodeSavedSession)
+                val item = obj?.takeUnless { it.hasMalformedHeldEdit() }?.let(::decodeSavedSession)
                 if (obj == null || item == null) {
                     unparsedRows.add(arr.opt(i) ?: JSONObject.NULL)
+                    continue
+                }
+                // A retained edit is never a candidate for the current receipt, even after that receipt finishes.
+                if (obj.opt("heldEdit") == true) {
+                    when {
+                        item.hasLiveCheckpoint() ||
+                            (obj.has("unmovedDraftSlot") && obj.opt("unmovedDraftSlot") != item.unmovedDraftSlot) ||
+                            (obj.has("unmovedDraftSource") && obj.opt("unmovedDraftSource") != item.unmovedDraftSource) ->
+                            unparsedRows.add(obj)
+                        item.displacedCheckpoint() != null -> heldEdits.add(item)
+                        obj.has("botProfile") -> unparsedRows.add(obj)
+                    }
                     continue
                 }
                 if (LegacySessionData.usesUnsplitDraftSlot(obj)) {
@@ -321,11 +407,33 @@ internal fun readSavedSessionIndex(
                 }
                 decoded.add(item)
             }
-            val conflicts = conflictingDraftSlots(decoded)
+            val all = if (heldEdits.isEmpty()) decoded else decoded + heldEdits
+            val conflicts = conflictingDraftSlots(all)
             val out = decoded.byDraftSlot(conflicts)
+            // Known edits are not future-format data. A moved editor may return, a removed chat must not.
+            val unplaced =
+                if (heldEdits.isEmpty()) {
+                    emptyList()
+                } else {
+                    val owners =
+                        out.values
+                            .asSequence()
+                            .flatten()
+                            .filterNot { it.localArchive }
+                            .map { it.botProfile to it.sid }
+                            .toSet()
+                    heldEdits
+                        .filter { row ->
+                            val slot = row.separateDraft(conflicts).localSlot
+                            (row.botProfile to row.sid) in owners &&
+                                out[slot].orEmpty().none { it.sid == row.sid && it.botProfile == row.botProfile && !it.localArchive }
+                        }.distinctBy { it.displacedCheckpoint() }
+                }
             if (arr.length() == 0 || out.isNotEmpty()) {
                 return SavedSessionIndexSnapshot(
                     entries = out.values.flatten(),
+                    displacedDrafts = all.displacedDrafts(out, conflicts),
+                    unplacedEdits = unplaced,
                     source = SavedSessionSource.V2,
                     hasRawV2Key = true,
                     hasLegacyKeys = hasLegacyKeys,
@@ -375,9 +483,39 @@ internal fun writeSavedSessionIndex(
     sessions: List<SavedSession>,
     snapshot: SavedSessionIndexSnapshot,
     now: Long = System.currentTimeMillis(),
+    draftStorage: ChatPreferences? = null,
 ) {
     val arr = JSONArray()
     sessions.forEach { arr.put(encodeSavedSession(it)) }
+    if (snapshot.displacedDrafts.isNotEmpty() || snapshot.unplacedEdits.isNotEmpty()) {
+        val owners =
+            sessions
+                .asSequence()
+                .filterNot { it.localArchive }
+                .map { it.botProfile to it.sid }
+                .toSet()
+        val active = sessions.mapNotNullTo(mutableSetOf()) { it.displacedCheckpoint() }
+        val edits = snapshot.retainedEdits
+        for (row in edits) {
+            val checkpoint = row.displacedCheckpoint() ?: continue
+            if ((row.botProfile to row.sid) in owners && active.add(checkpoint)) {
+                arr.put(encodeSavedSession(row).put("heldEdit", true))
+            }
+        }
+        // The session and its pending original must disappear together. A different chat,
+        // a reused key or a second copy staged by this same editor still owns its own draft.
+        if (draftStorage != null && edits.any { (it.botProfile to it.sid) !in owners }) {
+            val previous = snapshot.entries + edits
+            val removed =
+                readDraftTableWithout(draftStorage, "").filter { draft ->
+                    if (!draft.hasSubmissionSlot || sessions.any { it.ownsSubmission(draft) }) return@filter false
+                    val matches = previous.filter { it.ownsSubmission(draft) }
+                    val chat = matches.map { it.botProfile to it.sid }.distinct().singleOrNull() ?: return@filter false
+                    chat !in owners && matches.any { it in edits && it.ownsRetainedDraft(draft) }
+                }
+            editor.removeMatchingDrafts(draftStorage, removed)
+        }
+    }
     snapshot.preservedUnparsedV2Rows.forEach { arr.put(it) }
     if (arr.length() == 0) {
         if (!snapshot.hasCorruptRawV2) {
@@ -420,21 +558,28 @@ internal fun rollbackExistingSessionSend(
 }
 
 /**
- * 新建会话发送前的草稿槽位同步落盘失败时，按发送前的原始草稿表快照无损恢复内存中的待发槽位，
- * 并同步恢复输入框草稿与队列。
+ * 新建会话的原稿提交失败时恢复输入框和队列。仅在当前草稿表仍是本次写入结果时还原原值。
  */
 internal fun rollbackDraftSessionSend(
     prefs: SharedPreferences,
     session: SessionState,
     fromQueue: Boolean,
-    previousDraftTableRaw: String?,
+    previousDraftTableRaw: Any?,
+    restoreDraftTable: Boolean = true,
 ) {
     val restoredQueue = if (fromQueue) session.queue.copy(paused = true) else session.queue
     val rollback = prefs.edit()
-    if (previousDraftTableRaw == null) {
-        rollback.remove(KEY_DRAFT)
-    } else {
-        rollback.putString(KEY_DRAFT, previousDraftTableRaw)
+    if (restoreDraftTable) {
+        // Preserve a wrong-type original too. A failed send cannot authorize its deletion.
+        when (previousDraftTableRaw) {
+            null -> rollback.remove(KEY_DRAFT)
+            is String -> rollback.putString(KEY_DRAFT, previousDraftTableRaw)
+            is Int -> rollback.putInt(KEY_DRAFT, previousDraftTableRaw)
+            is Long -> rollback.putLong(KEY_DRAFT, previousDraftTableRaw)
+            is Float -> rollback.putFloat(KEY_DRAFT, previousDraftTableRaw)
+            is Boolean -> rollback.putBoolean(KEY_DRAFT, previousDraftTableRaw)
+            is Set<*> -> rollback.putStringSet(KEY_DRAFT, previousDraftTableRaw.map { it as String }.toSet())
+        }
     }
     session.writeComposerCheckpoint(rollback, restoredQueue)
     rollback.apply()
@@ -446,6 +591,7 @@ internal data class UnsubmittedNativeRecovery(
     val draft: String,
     val files: List<ComposerAttachment>,
     val notice: String,
+    val returnedId: String? = null,
 )
 
 internal val NativeCheckpoint.hasSubmissionRisk: Boolean get() = maybeAccepted || admissionId.isNotBlank()
@@ -468,8 +614,12 @@ internal fun recoverUnsubmittedNativeTurn(
     val returned = unsent.returnedAttachments()
     val merged = (currentFiles + returned).distinctBy { it.id }
     val hadAttachment = returned.isNotEmpty()
+    val duplicateId = currentQueue.containsReturnId(submissionId)
     val separate =
-        unsent.separateDraft ||
+        submissionId.isBlank() ||
+            duplicateId ||
+            unsent.separateDraft ||
+            (currentQueue.firstTurn != null && currentQueue.firstTurn != unsent.firstTurn) ||
             currentDraft.isNotEmpty() ||
             currentFiles.isNotEmpty() ||
             currentQueue.separateSources(unsent.references, currentDraft, currentFiles, unsent.reply)
@@ -481,10 +631,14 @@ internal fun recoverUnsubmittedNativeTurn(
                 returned,
                 unsent.references,
                 reply = unsent.reply,
+                draftOnly = unsent.firstTurn != null,
+                firstTurn = unsent.firstTurn,
                 separateDraft = unsent.separateDraft,
             )
+        val held = currentQueue.returnedPrompt(item)
         UnsubmittedNativeRecovery(
-            queue = currentQueue.holdForReview(item),
+            queue = currentQueue.holdForReview(held),
+            returnedId = held.id.takeUnless { it == submissionId },
             draft = currentDraft,
             files = currentFiles,
             notice = if (hadAttachment) "这条消息已放回待发队列，可拖回输入框修改附件" else "消息未发出，已放回待发队列",
@@ -495,6 +649,7 @@ internal fun recoverUnsubmittedNativeTurn(
                 currentQueue.copy(
                     draftReferences = unsent.references ?: currentQueue.draftReferences,
                     draftReply = unsent.reply ?: currentQueue.draftReply,
+                    firstTurn = unsent.firstTurn,
                 ),
             draft = appendQueuedText(currentDraft, pendingText),
             files = merged,
@@ -509,9 +664,166 @@ internal fun readDraftTableWithout(
     removedSlot: String,
     now: Long = System.currentTimeMillis(),
 ): List<PendingDraft> {
-    val raw = runCatching { JSONObject(prefs.readStringOrQuarantine(KEY_DRAFT, "") ?: "") }.getOrNull()
+    val raw = prefs.peekDraftRaw()?.draftObject()
     val decoded = decodeDraftTable(raw)
     if (decoded.isEmpty()) return decoded
     val remaining = if (removedSlot.isBlank()) decoded else draftTableRemove(decoded, removedSlot)
     return remaining.sortedByDescending { it.updatedAt.coerceAtMost(now) }
+}
+
+/** Inspection must not invoke the normal wrong-type quarantine or start a separate editor. */
+internal fun SharedPreferences.peekDraftRaw(): String? =
+    if (this is ChatPreferences) {
+        peekRawStringNoQuarantine(KEY_DRAFT)
+    } else {
+        try {
+            getString(KEY_DRAFT, null)
+        } catch (_: ClassCastException) {
+            null
+        }
+    }
+
+internal const val KEY_DRAFT_CORRUPT_BACKUP_PREFIX = "mo_draft_v1_corrupt:"
+internal const val DRAFT_BACKUP_LIMIT = 8
+internal const val DRAFT_BACKUP_FULL_HINT = "草稿未保存。请在「数据与存储」中检查旧记录。"
+
+internal fun draftBackupKey(raw: String) = KEY_DRAFT_CORRUPT_BACKUP_PREFIX + phoneTextDigest(raw)
+
+private fun Map<String, *>.draftCopiesFull(): Boolean =
+    count { (key, value) ->
+        key.startsWith(KEY_DRAFT_CORRUPT_BACKUP_PREFIX) && value is String && key == draftBackupKey(value)
+    } >= DRAFT_BACKUP_LIMIT
+
+private fun JSONObject?.needsDraftBackup(): Boolean =
+    this == null || optJSONObject("slots") == null && (has("slots") || decodeDraft(this) == null)
+
+internal fun SharedPreferences.draftBackupBlocked(): Boolean {
+    val raw = peekDraftRaw() ?: return false
+    if (!raw.draftObject().needsDraftBackup()) return false
+    val copies = all
+    return copies[draftBackupKey(raw)] != raw && copies.draftCopiesFull()
+}
+
+/** Never rotate out an unreviewed original. Unrelated edits and retries of the same original need no free slot. */
+private fun SharedPreferences.Editor.backupDraft(
+    owner: ChatPreferences,
+    raw: String,
+): Boolean {
+    val key = draftBackupKey(raw)
+    val backups = owner.stagedDraftBackups(this)
+    if (key in backups) return backups[key] == raw
+    if (backups.draftCopiesFull()) return false
+    putString(key, raw)
+    return true
+}
+
+internal fun String.draftObject(): JSONObject? =
+    try {
+        val input = JSONTokener(this)
+        (input.nextValue() as? JSONObject)?.takeIf { input.nextClean() == '\u0000' }
+    } catch (_: org.json.JSONException) {
+        null
+    }
+
+/** Only an explicit legacy recovery can move a damaged attachment row, after saving its original. */
+internal fun SharedPreferences.Editor.removeMatchingDrafts(
+    prefs: SharedPreferences,
+    expected: Collection<PendingDraft>,
+    recoverDamagedLegacy: Boolean = false,
+): Boolean {
+    val owner = ChatPreferences.of(prefs)
+    if (expected.isEmpty() || !owner.ownsDraftEditor(this)) return false
+    val raw = owner.stagedString(this, KEY_DRAFT) ?: return false
+    val table = raw.draftObject() ?: return false
+    val slots = table.optJSONObject("slots")
+
+    fun canRemove(
+        draft: PendingDraft,
+        original: String,
+    ): Boolean {
+        if (damagedComposerAttachment !in draft.attachments) return true
+        return recoverDamagedLegacy && draft.createKey.isBlank() && backupDraft(owner, original)
+    }
+
+    if (slots == null) {
+        val legacy = decodeDraft(table) ?: return false
+        if (legacy !in expected || !canRemove(legacy, raw)) return false
+        if (table.has("slots") && !backupDraft(owner, raw)) return false
+        remove(KEY_DRAFT)
+        return true
+    }
+    var changed = false
+    for (draft in expected) {
+        // A keyed v1 snapshot has no physical slot. It cannot acknowledge an empty v2 key.
+        if (draft.slot.isEmpty() && draft.createKey.isNotBlank()) continue
+        val row = slots.optJSONObject(draft.slot) ?: continue
+        if (decodeDraft(row)?.copy(slot = draft.slot) != draft || !canRemove(draft, row.toString())) continue
+        slots.remove(draft.slot)
+        changed = true
+    }
+    if (!changed) return false
+    if (slots.length() == 0 && table.keys().asSequence().all { it == "slots" || (it == "v" && table.opt(it) == 2) }) {
+        remove(KEY_DRAFT)
+    } else {
+        putString(KEY_DRAFT, table.toString())
+    }
+    return true
+}
+
+/** Keep legacy text keys readable. Attachment-only edits must not all share text:0. */
+private fun PendingDraft.storageSlot(): String =
+    slot.ifBlank {
+        createKey.ifBlank {
+            if (attachments.isEmpty()) "text:" + text.hashCode() else "files:" + draftIdentity()
+        }
+    }
+
+private fun PendingDraft.draftIdentity() = phoneTextDigest("pending-draft\u0000" + encodeDraft(copy(updatedAt = 0L)).toString()).take(32)
+
+internal fun JSONObject.availableDraftSlot(draft: PendingDraft): String? {
+    val requested = draft.storageSlot()
+
+    fun available(key: String): Boolean {
+        if (!has(key)) return true
+        val other = decodeDraft(optJSONObject(key)) ?: return false
+        if (other.botProfile != draft.botProfile || other.createKey != draft.createKey) return false
+        if (damagedComposerAttachment in other.attachments) return false
+        return draft.slot.isNotBlank() ||
+            draft.createKey.isNotBlank() ||
+            (draft.text == other.text && draft.attachments == other.attachments)
+    }
+    if (available(requested)) return requested
+    // A pending submission must remain reachable by its exact id after process death.
+    if (draft.createKey.isNotBlank() && requested == draft.createKey) return null
+    return ("draft:" + draft.draftIdentity()).takeIf(::available)
+}
+
+/** A single writer owns both the read and commit. Never infer an empty table from an unrelated editor. */
+internal fun SharedPreferences.Editor.putDraftSlot(
+    prefs: SharedPreferences,
+    draft: PendingDraft,
+): PendingDraft? {
+    val owner = ChatPreferences.of(prefs)
+    if (!owner.ownsDraftEditor(this)) return null
+    val row = encodeDraft(draft)
+    val normalized = decodeDraft(row)?.copy(slot = draft.slot) ?: return null
+    val raw = owner.stagedString(this, KEY_DRAFT)
+    val decoded = raw?.draftObject()
+    var table = decoded ?: JSONObject()
+    if (table.optJSONObject("slots") == null) {
+        val legacy = decodeDraft(table)
+        if (raw != null && decoded.needsDraftBackup() && !backupDraft(owner, raw)) return null
+        val slots = JSONObject()
+        if (legacy != null) {
+            slots.put(legacy.storageSlot(), table)
+            table = JSONObject()
+        }
+        if (!table.has("v")) table.put("v", 2)
+        table.put("slots", slots)
+    }
+    val slots = table.getJSONObject("slots")
+    val key = slots.availableDraftSlot(normalized) ?: return null
+    slots.put(key, row)
+    putString(KEY_DRAFT, table.toString())
+    return normalized.copy(slot = key)
 }

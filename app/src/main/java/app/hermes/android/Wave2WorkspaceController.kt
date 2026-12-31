@@ -466,7 +466,7 @@ internal class Wave2WorkspaceController(
     val reportExports =
         ReportExports(serverDeliveries, ReportLedger(appContext.accountPreferences("library_reports", accountKey)), appContext.cacheDir)
 
-    private var boundaryEpoch: Long = 0L
+    @Volatile private var boundaryEpoch: Long = 0L
     private var lastProbedCapabilitiesScope: String? = null
     private val voiceRecorder = recorder ?: AndroidMediaVoiceRecorder(appContext)
     private var liveDictation: LiveVoiceDictation? = null
@@ -1681,7 +1681,19 @@ internal class Wave2WorkspaceController(
         authGen: Int,
         onUnauthorized: (Int) -> Unit = {},
         force: Boolean = false,
-    ) = serverReads.cloud(refresh, authGen, force, onUnauthorized)
+    ) {
+        serverReads.cloud(refresh, authGen, force, onUnauthorized)
+    }
+
+    fun cloudPage(
+        authGen: Int,
+        onUnauthorized: (Int) -> Unit,
+    ): ServerDiscoveryReads.CloudPage {
+        val epoch = boundaryEpoch
+        return serverReads.CloudPage(authGen, { boundaryEpoch == epoch }, onUnauthorized) { guard ->
+            cloudDiscovery.fetchCloudAgents(beforeSend = guard)
+        }
+    }
 
     fun forgetServer(origin: String) = serverReads.forget(origin)
 

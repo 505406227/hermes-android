@@ -1,0 +1,5 @@
+name: phone_weekly_reminder
+version: "1.0.0"
+description: Weekly Android app notifications with optional regional holiday exclusions.
+provides_tools:
+  - phone_weekly_reminder

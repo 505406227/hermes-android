@@ -15,7 +15,6 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -84,6 +83,8 @@ class RoutinesInboxDeviceTest {
         )
         val markedIds = mutableListOf<String>()
         val replies = mutableListOf<Pair<String, String>>()
+        val cleared = mutableListOf<String>()
+        val transfers = RoutineDraftTransfers()
 
         ui.setContent {
             HermesTheme {
@@ -110,8 +111,15 @@ class RoutinesInboxDeviceTest {
                         Result.success(Unit)
                     },
                     onReplyAndContinue = { item, text ->
-                        replies.add(item.sessionId to text)
-                        Result.success(Unit)
+                        handleInboxReplyAndContinue(
+                            item,
+                            text,
+                            onContinueInChat = { _, sid, reply, _, written, _ -> replies.add(sid to reply).also { written(false) } },
+                            isStillCurrent = { true },
+                            transfers = transfers,
+                            clearReplyDraft = { cleared.add(text) },
+                            onCleanupUnconfirmed = { error("Unexpected draft removal failure") },
+                        )
                     },
                 )
             }
@@ -155,11 +163,12 @@ class RoutinesInboxDeviceTest {
         // Already-read finished item still allows reply continuation ("已读不影响执行").
         ui.onNodeWithTag("routines-inbox-item-ops-cron-read").performClick()
         ui.waitForIdle()
-        ui.onNodeWithTag("routines-inbox-reply-input").performTextInput("继续分析异常项")
+        ui.onNodeWithTag("routines-inbox-reply-input").performTextInput("  继续分析异常项  ")
         ui.onNodeWithTag("routines-inbox-reply-send").assertIsEnabled().performClick()
         ui.waitForIdle()
         ui.runOnIdle {
-            assertEquals(listOf("cron-read" to "继续分析异常项"), replies)
+            assertEquals(listOf("cron-read" to "  继续分析异常项  "), replies)
+            assertEquals(listOf("  继续分析异常项  "), cleared)
             assertEquals(listOf("cron-done"), markedIds)
         }
     }
@@ -184,6 +193,8 @@ class RoutinesInboxDeviceTest {
         var failMarkRead by mutableStateOf(true)
         var markAttempts = 0
         val replies = mutableListOf<String>()
+        val cleared = mutableListOf<String>()
+        val transfers = RoutineDraftTransfers()
 
         ui.setContent {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
@@ -204,9 +215,16 @@ class RoutinesInboxDeviceTest {
                                 Result.success(Unit)
                             }
                         },
-                        onReplyAndContinue = { _, text ->
-                            replies.add(text)
-                            Result.success(Unit)
+                        onReplyAndContinue = { item, text ->
+                            handleInboxReplyAndContinue(
+                                item,
+                                text,
+                                onContinueInChat = { _, _, reply, _, written, _ -> replies.add(reply).also { written(false) } },
+                                isStillCurrent = { true },
+                                transfers = transfers,
+                                clearReplyDraft = { cleared.add(text) },
+                                onCleanupUnconfirmed = { error("Unexpected draft removal failure") },
+                            )
                         },
                     )
                 }
@@ -219,7 +237,7 @@ class RoutinesInboxDeviceTest {
         ui.runOnIdle { assertEquals(0, markAttempts) }
         ui.onNodeWithTag("routines-inbox-reply-input").performTextInput("离线草稿")
         ui.onNodeWithTag("routines-inbox-reply-send").performClick()
-        ui.onNodeWithText("当前离线，草稿已保留，联网后可转到聊天续写").assertIsDisplayed()
+        ui.onNodeWithText("当前离线，内容仍在输入框中。联网后可加入聊天草稿。").assertIsDisplayed()
         ui.runOnIdle { assertTrue(replies.isEmpty()) }
 
         // Coming online triggers mark-read; failure exposes explicit "标为已读" retry button.
@@ -235,6 +253,88 @@ class RoutinesInboxDeviceTest {
         ui.runOnIdle {
             assertEquals(2, markAttempts)
             assertEquals(0, snapshot.unreadCount)
+        }
+        ui.onNodeWithTag("routines-inbox-reply-send").performClick()
+        ui.waitForIdle()
+        ui.runOnIdle {
+            assertEquals(listOf("离线草稿"), replies)
+            assertEquals(listOf("离线草稿"), cleared)
+        }
+    }
+
+    @Test
+    fun fullScreenTransfersTheOriginalDraftOnce() = checkFullScreenTransfer(removed = true)
+
+    @Test
+    fun fullScreenFailedCleanupKeepsTheDraftAndIdentifiesTheCompletedTransfer() = checkFullScreenTransfer(removed = false)
+
+    private fun checkFullScreenTransfer(removed: Boolean) {
+        val item = RoutinesInboxItem("cron", "ops", "job", "晨报", 100L, "ok", unread = false, running = false)
+        val original = "  继续分析  "
+        val replies = mutableListOf<String>()
+        val attempts = mutableListOf<String>()
+        val transfers = RoutineDraftTransfers()
+        var warnings = 0
+        var dismissed = 0
+        ui.setContent {
+            HermesTheme {
+                RoutinesInboxScreen(
+                    snapshot = RoutinesInboxSnapshot(supported = true, items = listOf(item)),
+                    onRefresh = {},
+                    onBack = {},
+                    online = true,
+                    isSplitSecondary = false,
+                    loadBodyResult = { Result.success(RoutineInboxBodyResult.Content("正文")) },
+                    loadReplyDraft = { _, _ -> original },
+                    onReplyAndContinue = { source, raw ->
+                        handleInboxReplyAndContinue(
+                            item = source,
+                            reply = raw,
+                            onContinueInChat = { _, _, clean, _, written, current ->
+                                dispatchRoutineContinuation(
+                                    isCurrentPage = { true },
+                                    continueWithResult = {
+                                        (current() && replies.add(clean)).also { if (it) written(false) }
+                                    },
+                                    onDismiss = {
+                                        assertEquals(listOf(original), attempts)
+                                        assertEquals(if (removed) 0 else 1, warnings)
+                                        dismissed++
+                                    },
+                                )
+                            },
+                            isStillCurrent = { source == item && raw == original },
+                            transfers = transfers,
+                            clearReplyDraft = {
+                                check(source == item)
+                                attempts.add(raw)
+                                removed
+                            },
+                            onCleanupUnconfirmed = { warnings++ },
+                        )
+                    },
+                )
+            }
+        }
+        ui.onNodeWithTag("routines-inbox-item-ops-cron").performClick()
+        ui.waitForIdle()
+        ui.onNodeWithText("加入聊天草稿").performClick()
+        ui.waitForIdle()
+        ui.runOnIdle {
+            assertEquals(listOf(original), replies)
+            assertEquals(listOf(original), attempts)
+            assertEquals(1, dismissed)
+        }
+        ui.onAllNodesWithText(ROUTINE_CLEAR_UNCONFIRMED).assertCountEquals(if (removed) 0 else 1)
+        if (!removed) {
+            ui.onNodeWithTag("routines-inbox-reply-input").assertTextContains(original)
+            ui.onNodeWithText("加入聊天草稿").performClick()
+            ui.waitForIdle()
+            ui.runOnIdle {
+                assertEquals(listOf(original), replies)
+                assertEquals(listOf(original), attempts)
+                assertEquals(1, dismissed)
+            }
         }
     }
 
@@ -286,9 +386,12 @@ class RoutinesInboxDeviceTest {
                     },
                     loadReplyDraft = { prof, sid -> drafts["$prof:$sid"].orEmpty() },
                     saveReplyDraft = { prof, sid, text -> drafts["$prof:$sid"] = text },
-                    clearReplyDraft = { prof, sid ->
-                        cleared.add("$prof:$sid")
-                        drafts["$prof:$sid"] = ""
+                    clearReplyDraft = { source, original ->
+                        val key = source.profile + ":" + source.sessionId
+                        check(drafts[key] == original)
+                        cleared.add(key)
+                        drafts[key] = ""
+                        true
                     },
                     onBack = {},
                     isSplitSecondary = true,
@@ -298,7 +401,7 @@ class RoutinesInboxDeviceTest {
         }
 
         // Accurate continuation CTA copy is exposed to accessibility.
-        ui.onNodeWithContentDescription("转到聊天续写").assertIsDisplayed()
+        ui.onNodeWithText("加入聊天草稿").assertIsDisplayed()
 
         // Failure keeps draft in both UI state and store and surfaces the error.
         ui.onNodeWithTag("routines-inbox-reply-input").performTextInput("保留我")

@@ -252,7 +252,7 @@ internal fun encodeSavedSession(item: SavedSession): JSONObject {
             .put("running", item.running)
     if (item.localArchive) o.put("localArchive", true)
     item.createKey?.takeIf(String::isNotBlank)?.let { o.put("ck", it) }
-    item.pendingText?.takeIf(String::isNotBlank)?.let { o.put("pt", it) }
+    item.pendingText?.takeIf(String::isNotEmpty)?.let { o.put("pt", it) }
     item.nativePending?.takeUnless { item.localArchive }?.let { o.put("ws", it.encode()) }
     item.firstPhoneInput?.takeUnless { item.localArchive }?.let { o.put("firstPhone", it.encode()) }
     item.subagents?.let { o.put("subagents", it.encode()) }
@@ -310,7 +310,7 @@ internal fun decodeSavedSession(o: JSONObject): SavedSession? {
         title = o.str("title").ifBlank { null },
         updatedAt = o.optLong("updatedAt", 0L),
         createKey = createKey,
-        pendingText = o.messageBodyField("pt").ifBlank { null },
+        pendingText = o.messageBodyField("pt").ifEmpty { null },
         nativePending = o.optJSONObject("ws")?.takeUnless { localArchive }?.let(NativeCheckpoint::decode),
         firstPhoneInput = FirstPhoneInput.decode(o.optJSONObject("firstPhone"))?.takeUnless { localArchive },
         subagents = o.optJSONObject("subagents")?.let(::decodeSavedSubagents),
@@ -444,7 +444,7 @@ internal fun encodeDraftTable(list: List<PendingDraft>): JSONObject {
     val slots = JSONObject()
     list.forEach { d ->
         if (d.text.isBlank() && d.attachments.isEmpty()) return@forEach
-        val slot = d.slot.ifBlank { d.createKey.ifBlank { "text:${d.text.hashCode()}" } }
+        val slot = requireNotNull(slots.availableDraftSlot(d)) { "草稿归属冲突，原记录已保留" }
         slots.put(slot, encodeDraft(d))
     }
     return JSONObject().put("v", 2).put("slots", slots)
@@ -464,6 +464,8 @@ internal fun decodeDraftTable(o: JSONObject?): List<PendingDraft> {
         val slot = keys.next()
         val item = slots.optJSONObject(slot) ?: continue
         val d = decodeDraft(item) ?: continue
+        // Only the pre-table format may own a submission with no physical slot.
+        if (slot.isEmpty() && d.createKey.isNotBlank()) continue
         out.add(d.copy(slot = slot))
     }
     return out
@@ -486,6 +488,17 @@ internal fun retainedComposerAttachmentIds(values: Map<String, *>): Set<String> 
         when {
             key == KEY_SESSIONS || key.startsWith("mo_composer_attachments:") -> collect(JSONArray(raw as String))
             key == KEY_DRAFT || key.startsWith("mo_composer_queue:") -> collect(JSONObject(raw as String))
+            key.startsWith(KEY_DRAFT_CORRUPT_BACKUP_PREFIX) && raw is String -> {
+                // A truncated table can still own private copies. Native attachment ids are plain ASCII.
+                val parsed =
+                    try {
+                        org.json.JSONTokener(raw).nextValue()
+                    } catch (_: org.json.JSONException) {
+                        null
+                    }
+                collect(parsed)
+                for (match in Regex(""""id"\s*:\s*"([A-Za-z0-9_-]{1,96})"""").findAll(raw)) ids.add(match.groupValues[1])
+            }
         }
     }
     ids.addAll(sharedAttachmentIds(values))
@@ -534,20 +547,130 @@ internal fun resolveRestoredCurrentSession(
         ?: targets.firstOrNull { (item, _) -> profileSessionKey(item.botProfile, item.sid) == curSid }?.second
         ?: targets.first().second
 
-/**
- * 草稿是否已经在恢复出来的会话里（纯函数，防重复气泡）：
- * 只有同一提交编号才算同一条，用户可以主动发送完全相同的内容。
- */
+internal fun PendingDraft.recoveryCheckpoint(): NativeCheckpoint =
+    NativeCheckpoint(
+        fromQueue = fromQueue,
+        separateDraft = separateDraft,
+        attachments = attachments,
+        phonePrompt = phonePrompt,
+        phonePromptFingerprint = phonePromptFingerprint,
+        phonePromptFirst = phonePromptFirst,
+        locationUse = locationUse,
+        firstTurn = firstTurn,
+    )
+
+internal val PendingDraft.hasSubmissionSlot: Boolean
+    get() = createKey.isNotBlank() && (slot.isEmpty() || slot == createKey)
+
+internal fun PendingDraft.matchesPayload(
+    profile: String?,
+    key: String,
+    body: String,
+    files: List<ComposerAttachment>,
+    model: FirstTurnModel? = null,
+): Boolean =
+    hasSubmissionSlot &&
+        createKey == key &&
+        botProfile == profile &&
+        text == body &&
+        (firstTurn == null || firstTurn == model) &&
+        damagedComposerAttachment !in attachments &&
+        attachments == files
+
+internal fun SavedSession.ownsSubmission(draft: PendingDraft): Boolean =
+    botProfile == draft.botProfile &&
+        (!draft.native || !localArchive) &&
+        draft.createKey.isNotBlank() &&
+        createKey == draft.createKey
+
+/** A matching key locates a submission. Only a complete durable copy can replace the original. */
 internal fun draftAlreadySaved(
     draft: PendingDraft,
     saved: List<SavedSession>,
-): Boolean =
-    saved.any {
-        it.botProfile == draft.botProfile &&
-            (!draft.native || !it.localArchive) &&
-            draft.createKey.isNotBlank() &&
-            it.createKey == draft.createKey
+): Boolean {
+    if (!draft.hasSubmissionSlot) return false
+    if (damagedComposerAttachment in draft.attachments) return false
+    val owner = saved.singleOrNull { it.ownsSubmission(draft) } ?: return false
+    if (draft.native && owner.nativePending == null) return false
+    return owner.pendingText.orEmpty() == draft.text &&
+        owner.nativePending?.attachments.orEmpty() == draft.attachments &&
+        (draft.firstTurn == null || owner.nativePending?.firstTurn == draft.firstTurn)
+}
+
+/** Two requests may share an editor. A detached receipt with its own key still counts as reachable. */
+internal fun SavedSession.shadowedDraftEditor(targets: List<Pair<SavedSession, SessionState>>): SessionState? {
+    var editor: SessionState? = null
+    for ((row, session) in targets) {
+        if (row.localSlot != localSlot ||
+            session.botProfile != botProfile ||
+            session.sessionId != sid ||
+            session.placeholderSid != localArchive
+        ) {
+            continue
+        }
+        if (session.lastCreateKey == createKey) return null
+        if (editor == null) editor = session
     }
+    return editor
+}
+
+/** A torn handoff is never an instruction to resume. Preserve the complete copy as a distinct edit. */
+internal fun SavedSession.interruptedDraft(draft: PendingDraft): QueuedPrompt? {
+    if (!draft.native || botProfile.isNullOrBlank() || !ownsSubmission(draft)) return null
+    if (!draft.hasSubmissionSlot) return null
+    if (forkQuarantined || archived || desktopUnconfirmed || observedNative != null || firstPhoneInput != null) return null
+    if (nativePending?.hasSubmissionRisk == true) return null
+    if (!pendingText.isNullOrEmpty() && pendingText != draft.text) return null
+    val files = nativePending?.attachments.orEmpty()
+    if (damagedComposerAttachment in draft.attachments || draft.attachments.take(files.size) != files) return null
+    if (nativePending?.firstTurn != null && draft.firstTurn != null && nativePending.firstTurn != draft.firstTurn) return null
+    val missingText = pendingText.isNullOrEmpty() && draft.text.isNotEmpty()
+    val missingFiles = files.size < draft.attachments.size
+    val missingModel = draft.firstTurn != null && nativePending?.firstTurn == null
+    if (nativePending != null && !missingText && !missingFiles && !missingModel) return null
+    return QueuedPrompt(
+        Api.newIdempotencyKey(),
+        draft.text,
+        draft.attachments,
+        nativePending?.references,
+        reply = nativePending?.reply,
+        draftOnly = true,
+        firstTurn = nativePending?.firstTurn ?: draft.firstTurn,
+        separateDraft = true,
+    )
+}
+
+/** A content conflict preserves both revisions. Neither becomes a dispatchable queue entry. */
+internal fun SavedSession.editsForReview(draft: PendingDraft): List<QueuedPrompt> {
+    interruptedDraft(draft)?.let { return listOf(it) }
+    if (!draft.native || !draft.hasSubmissionSlot || !ownsSubmission(draft) || botProfile.isNullOrBlank()) return emptyList()
+    if (forkQuarantined || archived || desktopUnconfirmed || firstPhoneInput != null || observedNative != null) return emptyList()
+    if (nativePending?.hasSubmissionRisk == true || damagedComposerAttachment in draft.attachments) return emptyList()
+    if (draftAlreadySaved(draft, listOf(this))) return emptyList()
+    val files = nativePending?.attachments.orEmpty()
+    if (damagedComposerAttachment in files || (pendingText.isNullOrEmpty() && files.isEmpty())) return emptyList()
+    val original =
+        QueuedPrompt(
+            Api.newIdempotencyKey(),
+            draft.text,
+            draft.attachments,
+            draftOnly = true,
+            firstTurn = draft.firstTurn,
+            separateDraft = true,
+        )
+    val revision =
+        QueuedPrompt(
+            Api.newIdempotencyKey(),
+            pendingText.orEmpty(),
+            files,
+            nativePending?.references,
+            reply = nativePending?.reply,
+            draftOnly = true,
+            firstTurn = nativePending?.firstTurn,
+            separateDraft = true,
+        )
+    return listOf(original, revision)
+}
 
 /**
  * 草稿是否已经在内存会话里（restoreOnce 失败会自动重试多次）：

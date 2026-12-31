@@ -58,8 +58,15 @@ import java.util.concurrent.atomic.AtomicLong
 internal fun MobileSharingPanel(profile: String?) {
     SelfAppControlGuard.ProtectScreen()
     val account = DashboardSessions.get(LocalContext.current).account
+    MobileReminderCancellationReview(account, includeExit = true)
     if (account == null || profile == null) {
-        Text("请先登录并选择 Bot")
+        Text(
+            when (LocalHermesLocale.current) {
+                HermesLocale.ZH_CN -> if (account == null) "请先登录。" else "选择助手来管理共享。"
+                HermesLocale.AR -> if (account == null) "سجّل الدخول أولًا." else "اختر مساعدًا لإدارة المشاركة."
+                else -> if (account == null) "Sign in first." else "Choose an assistant to manage sharing."
+            },
+        )
         return
     }
     val context = LocalContext.current
@@ -1824,13 +1831,13 @@ internal fun MobileSharingControls(
                 ) { Text("撤销") }
             }
         }
-        MobileReminderList(account, profile, verifiedProfile)
         MobilePushCheck(account, profile, availability == SharingAvailability.Ready) {
             MobileSharingSession(context, account, profile, null, source).checkServerPush()
         }
     } else {
         OutlinedButton(onClick = { stop(explicitUserStop = true) }) { Text(operation.stopLabel) }
     }
+    MobileReminderList(account, profile, verifiedProfile)
     val secureProps = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)
     consent.Dialogs(account.api.origin.host, profile)
     selection?.let { choice ->

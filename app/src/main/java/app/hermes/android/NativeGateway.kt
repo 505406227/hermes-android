@@ -1423,6 +1423,20 @@ internal class NativeGateway private constructor(
                             },
                             calendarHandler = calendarHandler,
                             inForegroundProvider = { AndroidUpdates.isAppProcessForeground(app) },
+                            weeklyReminder =
+                                if (isOnDevice) {
+                                    family.storage?.takeIf { it.identity == account }?.let { storage ->
+                                        localWeeklyReminderRoute(app, storage, serverOrigin, account, bot) {
+                                            family.phoneAccessActive &&
+                                                family.generation == authGen &&
+                                                family.accountActiveSnapshot() &&
+                                                family.accountIdentity() == account &&
+                                                phoneProfileAccess(bot).current
+                                        }
+                                    }
+                                } else {
+                                    null
+                                },
                         )
                     },
             )

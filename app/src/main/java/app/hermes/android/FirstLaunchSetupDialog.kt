@@ -54,7 +54,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.PermissionController
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -62,9 +61,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.hermes.android.designsystem.HermesDesign
 import app.hermes.android.designsystem.HermesIcon
 import app.hermes.android.designsystem.HermesIconGlyph
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 /**
  * All-in-one first-launch features and OS permissions checklist.
@@ -88,9 +84,8 @@ internal fun FirstLaunchSetupDialog(
 
     var refreshTick by remember { mutableIntStateOf(0) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
-    var healthAvailability by remember { mutableStateOf(HealthConnectAvailability.Unavailable) }
-    var healthGranted by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var healthLoaded by remember { mutableStateOf(false) }
+    var health by remember(context, refreshTick) { mutableStateOf(HealthConnectUiProbeState()) }
+    val healthAvailability = health.availability
     var runtimeRequestInFlight by rememberSaveable { mutableStateOf(false) }
     var healthRequestInFlight by remember { mutableStateOf(false) }
     var showHealthDetails by rememberSaveable { mutableStateOf(false) }
@@ -143,46 +138,7 @@ internal fun FirstLaunchSetupDialog(
     }
 
     LaunchedEffect(context, refreshTick) {
-        val sdkStatus =
-            try {
-                HealthConnectClient.getSdkStatus(context.applicationContext)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                healthAvailability = HealthConnectAvailability.Unavailable
-                healthGranted = emptySet()
-                healthLoaded = false
-                return@LaunchedEffect
-            }
-        healthAvailability =
-            when (sdkStatus) {
-                HealthConnectClient.SDK_AVAILABLE -> HealthConnectAvailability.Available
-                HealthConnectClient.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED ->
-                    HealthConnectAvailability.ProviderUpdateRequired
-                else -> HealthConnectAvailability.Unavailable
-            }
-        if (sdkStatus != HealthConnectClient.SDK_AVAILABLE) {
-            healthGranted = emptySet()
-            healthLoaded = true
-            return@LaunchedEffect
-        }
-        val fetched =
-            withContext(Dispatchers.IO) {
-                try {
-                    val client = HealthConnectClient.getOrCreate(context.applicationContext)
-                    client.permissionController.getGrantedPermissions()
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    null
-                }
-            }
-        if (fetched != null) {
-            healthGranted = fetched
-            healthLoaded = true
-        } else {
-            healthLoaded = false
-        }
+        health = probeHealthConnectState(context)
     }
 
     val runtimeGranted =
@@ -191,15 +147,12 @@ internal fun FirstLaunchSetupDialog(
         }
 
     val snapshot =
-        remember(runtimeGranted, specialStatuses, healthAvailability, healthGranted, healthLoaded, skippedGroupIds) {
+        remember(runtimeGranted, specialStatuses, health, skippedGroupIds) {
             FirstLaunchPermissionSnapshot(
                 runtimeGranted = runtimeGranted,
                 specialStatuses = specialStatuses,
-                healthAvailability = healthAvailability,
-                healthGranted = healthGranted,
-                healthLoaded = healthLoaded,
                 skippedGroupIds = skippedGroupIds,
-            )
+            ).withHealth(health)
         }
 
     val summary = remember(snapshot) { FirstLaunchPermissionsCatalog.summarize(snapshot) }
@@ -208,6 +161,7 @@ internal fun FirstLaunchSetupDialog(
     val batchRuntime = requestableRuntimePermissions(pendingRuntime, micPermission)
     val micSettings = Manifest.permission.RECORD_AUDIO in pendingRuntime && Manifest.permission.RECORD_AUDIO !in batchRuntime
     val pendingHealth = remember(snapshot) { FirstLaunchPermissionsCatalog.pendingHealthPermissions(snapshot) }
+    val retryHealthCheck = health.loadError != null || (pendingHealth.isEmpty() && health.support.unverified.isNotEmpty())
 
     val anyRequestInFlight = runtimeRequestInFlight || healthRequestInFlight
 
@@ -244,6 +198,11 @@ internal fun FirstLaunchSetupDialog(
     }
 
     fun launchHealthAuthorization() {
+        if (retryHealthCheck) {
+            refreshTick++
+            return
+        }
+        if (!health.permissionsLoaded) return
         when (val action = resolveHealthLaunchAction(healthAvailability, pendingHealth)) {
             FirstLaunchHealthAction.OpenSettings ->
                 launchSpecialSettings(SystemPermissionRequest(SystemPermissionDestination.HEALTH_CONNECT_PERMISSIONS))
@@ -463,6 +422,8 @@ internal fun FirstLaunchSetupDialog(
                         ) {
                             val healthActionLabel =
                                 when {
+                                    retryHealthCheck -> "重新检查健康权限"
+                                    !health.permissionsLoaded -> "正在检查健康权限"
                                     healthAvailability != HealthConnectAvailability.Available -> "查看 Health Connect"
                                     pendingHealth.isEmpty() -> "管理健康权限"
                                     else -> "授权健康数据（${pendingHealth.size}）"
@@ -470,10 +431,7 @@ internal fun FirstLaunchSetupDialog(
                             HermesButton(
                                 text = healthActionLabel,
                                 onClick = ::launchHealthAuthorization,
-                                enabled =
-                                    healthAvailability != HealthConnectAvailability.Available ||
-                                        pendingHealth.isEmpty() ||
-                                        !anyRequestInFlight,
+                                enabled = !anyRequestInFlight && (retryHealthCheck || health.permissionsLoaded),
                                 style = HermesButtonStyle.Tonal,
                                 modifier = Modifier.fillMaxWidth().testTag("first-launch-health-action"),
                                 maxLines = Int.MAX_VALUE,

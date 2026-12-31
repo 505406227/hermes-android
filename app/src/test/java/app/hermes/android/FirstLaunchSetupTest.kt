@@ -305,6 +305,61 @@ class FirstLaunchSetupTest {
     }
 
     @Test
+    fun setupAndReviewUseTheSameSupportedHealthPermissionsWithoutChangingTheCatalog() {
+        val catalog = FirstLaunchPermissionsCatalog
+        val capability = FirstLaunchSelectableCapability.HEALTH_CONNECT
+        val selected = setOf(capability.id)
+        val queue = FirstLaunchPermissionQueue()
+        val unsupported = catalog.healthConnectEntries.filter { it.group == FirstLaunchPermissionGroup.HEALTH_EXTENDED }
+        val support = HealthPermissionSupport(unavailable = unsupported.mapTo(linkedSetOf()) { it.permissionName })
+        val snapshot =
+            FirstLaunchPermissionSnapshot().withHealth(
+                HealthConnectUiProbeState(
+                    permissionsLoaded = true,
+                    availability = HealthConnectAvailability.Available,
+                    support = support,
+                ),
+            )
+        val step = queue.start(selected, snapshot, listOf(capability)) as FirstLaunchQueueStep.HealthConnectBatch
+        assertEquals(31, catalog.allHealthConnectPermissionNames.size)
+        assertEquals(catalog.allHealthConnectPermissionNames - support.unavailable, step.permissions)
+        assertEquals(step.permissions, catalog.pendingHealthPermissions(snapshot))
+        val allowed = snapshot.copy(healthGranted = step.permissions)
+        assertTrue(catalog.pendingHealthPermissions(allowed).isEmpty())
+        assertNull(queue.start(selected, allowed, listOf(capability)))
+        assertEquals(step.permissions.size, catalog.summarize(allowed).healthTotalCount)
+        assertEquals("可用项已开启", firstLaunchCapabilityBadge(capability, allowed, emptySet()))
+        unsupported.forEach { assertEquals(FirstLaunchPermissionItemStatus.UNAVAILABLE, catalog.evaluateEntryStatus(it, allowed)) }
+        val updated = allowed.copy(healthSupport = HealthPermissionSupport())
+        assertEquals(support.unavailable, catalog.pendingHealthPermissions(updated))
+    }
+
+    @Test
+    fun unverifiedFeaturesAreNotRequestedOrReportedAsGrantedWhenOtherItemsSucceed() {
+        val catalog = FirstLaunchPermissionsCatalog
+        val capability = FirstLaunchSelectableCapability.HEALTH_CONNECT
+        val selected = setOf(capability.id)
+        val queue = FirstLaunchPermissionQueue()
+        val pending = HealthConnectPermissionCatalog.historyReadPermission
+        val snapshot =
+            FirstLaunchPermissionSnapshot(
+                healthAvailability = HealthConnectAvailability.Available,
+                healthLoaded = true,
+                healthSupport = HealthPermissionSupport(unverified = setOf(pending)),
+            )
+        val step = queue.start(selected, snapshot, listOf(capability)) as FirstLaunchQueueStep.HealthConnectBatch
+        assertFalse(pending in step.permissions)
+        assertNull(queue.onHealthResult(step.permissions, step.permissions))
+        assertEquals(FirstLaunchStepResolution.UNVERIFIED, queue.outcomeFor(capability.id))
+        assertTrue("待核实" in queue.summary().statusNoticeZh)
+        assertEquals("待核实", firstLaunchCapabilityBadge(capability, snapshot, emptySet()))
+        val error = snapshot.withHealth(HealthConnectUiProbeState(loadError = "offline"))
+        assertTrue(catalog.pendingHealthPermissions(error).isEmpty())
+        assertNull(queue.start(selected, error, listOf(capability)))
+        assertEquals(FirstLaunchStepResolution.UNVERIFIED, queue.outcomeFor(capability.id))
+    }
+
+    @Test
     fun onResumeStateMachineDetectsGrantsAndRevocationsWithoutFalseInitialEvents() {
         val probeStatuses =
             mutableMapOf(

@@ -19,7 +19,8 @@ STATE = HOME / "gateway_state.json"
 CLI = [sys.executable, "-I", "-B", "-S", "-u", "-X", "utf8", "/runtime/cli.py", "gateway"]
 VALID_API_MODES = frozenset(("chat_completions", "anthropic_messages", "codex_responses"))
 CONNECTOR_PLUGIN = "hermes-mobile-app-connector"
-CALENDAR_PLUGIN = "phone_calendar"
+WEEKLY_PLUGIN = "phone_weekly_reminder"
+PHONE_TOOL_PLUGINS = ("phone_calendar", WEEKLY_PLUGIN)
 OWNERSHIP_FILE = ".phone-app-managed.json"
 sys.path[:0] = ["/runtime", "/deps"]
 
@@ -211,34 +212,43 @@ def _load_seeded_plugins(current_config_sha256=_UNSET):
     return confirmed | valid_pending_plugins, False
 
 
-def _seed_phone_calendar_on_upgrade(cfg, seeded_plugins, ledger_corrupt=False):
+def _seed_phone_plugins_on_upgrade(cfg, seeded_plugins, ledger_corrupt=False):
+    """Record each default once so subsequent plugin or toolset removals survive restarts."""
     if ledger_corrupt:
-        return seeded_plugins | {CALENDAR_PLUGIN}, set()
-    if CALENDAR_PLUGIN in seeded_plugins:
+        return seeded_plugins | set(PHONE_TOOL_PLUGINS), set()
+    plugins = cfg.get("plugins")
+    if not isinstance(plugins, dict):
         return seeded_plugins, set()
-    plugins_cfg = cfg.get("plugins")
-    if not isinstance(plugins_cfg, dict):
-        return seeded_plugins, set()
-    disabled = plugins_cfg.get("disabled")
+    disabled = plugins.get("disabled")
+    enabled = plugins.get("enabled")
     if disabled is not None and not isinstance(disabled, list):
         return seeded_plugins, set()
-    disabled_set = {item for item in disabled if isinstance(item, str)} if isinstance(disabled, list) else set()
-    if CALENDAR_PLUGIN in disabled_set:
-        return seeded_plugins | {CALENDAR_PLUGIN}, set()
-    enabled = plugins_cfg.get("enabled")
+    confirmed = seeded_plugins | {name for name in PHONE_TOOL_PLUGINS if name in (disabled or ())}
     if not isinstance(enabled, list):
-        return seeded_plugins, set()
-    if CALENDAR_PLUGIN in enabled:
-        return seeded_plugins | {CALENDAR_PLUGIN}, set()
-    if "phone_documents" in enabled or CONNECTOR_PLUGIN in enabled:
-        enabled.append(CALENDAR_PLUGIN)
-        toolsets_cfg = cfg.get("platform_toolsets")
-        if isinstance(toolsets_cfg, dict) and isinstance(toolsets_cfg.get("cli"), list):
-            cli_tools = toolsets_cfg["cli"]
-            if CALENDAR_PLUGIN not in cli_tools:
-                cli_tools.append(CALENDAR_PLUGIN)
-        return seeded_plugins, {CALENDAR_PLUGIN}
-    return seeded_plugins, set()
+        return confirmed, set()
+
+    # Only extend earlier app defaults. Preserve custom selections and independent opt-outs.
+    has_defaults = "phone_documents" in enabled or CONNECTOR_PLUGIN in enabled
+    toolsets = cfg.get("platform_toolsets")
+    cli = toolsets.get("cli") if isinstance(toolsets, dict) else None
+    # Hermes' picker saves the plugins it offered. A known but unchecked CLI toolset
+    # stays off even when only config.yaml survived an upgrade.
+    known = cfg.get("known_plugin_toolsets")
+    known_cli = known.get("cli") if isinstance(known, dict) else None
+    if isinstance(known_cli, list) and isinstance(cli, list):
+        confirmed.update(name for name in PHONE_TOOL_PLUGINS if name in known_cli and name not in cli)
+    pending = set()
+    for plugin in PHONE_TOOL_PLUGINS:
+        if plugin in confirmed:
+            continue
+        if plugin in enabled:
+            confirmed.add(plugin)
+        elif has_defaults:
+            enabled.append(plugin)
+            if isinstance(cli, list) and plugin not in cli:
+                cli.append(plugin)
+            pending.add(plugin)
+    return confirmed, pending
 
 
 def _atomic_write_bytes(path, data):
@@ -408,17 +418,17 @@ def configure(data):
         # Leave tools.tool_search and auxiliary.title_generation at Hermes's native defaults.
         cfg = dict(
             platform_toolsets=dict(
-                cli=["todo", "memory", "session_search", "phone_documents", CALENDAR_PLUGIN, "skills", "computer_use"],
+                cli=["todo", "memory", "session_search", "phone_documents", *PHONE_TOOL_PLUGINS, "skills", "computer_use"],
             ),
             terminal=dict(cwd=str(USER)),
-            plugins=dict(enabled=["phone_documents", CALENDAR_PLUGIN, CONNECTOR_PLUGIN]),
+            plugins=dict(enabled=["phone_documents", *PHONE_TOOL_PLUGINS, CONNECTOR_PLUGIN]),
             skills=dict(external_dirs=["/app/skills"]),
             custom_providers=app_profiles,
             model=initial_model,
         )
         confirmed_seeded = set()
-        pending_plugins = {CALENDAR_PLUGIN}
-        seeded_plugins = {CALENDAR_PLUGIN}
+        pending_plugins = set(PHONE_TOOL_PLUGINS)
+        seeded_plugins = pending_plugins
     else:
         pre_config_bytes = path.read_bytes()
         pre_config_sha256 = hashlib.sha256(pre_config_bytes).hexdigest()
@@ -427,7 +437,7 @@ def configure(data):
             raise ValueError("config")
         # Preserve user edits to platform_toolsets, skills, and plugins across restarts.
         prior_seeded, ledger_corrupt = _load_seeded_plugins(pre_config_sha256)
-        confirmed_seeded, pending_plugins = _seed_phone_calendar_on_upgrade(
+        confirmed_seeded, pending_plugins = _seed_phone_plugins_on_upgrade(
             cfg, prior_seeded, ledger_corrupt=ledger_corrupt
         )
         seeded_plugins = confirmed_seeded | pending_plugins

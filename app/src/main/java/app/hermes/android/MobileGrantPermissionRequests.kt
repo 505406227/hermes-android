@@ -42,12 +42,16 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.HealthConnectFeatures
 import androidx.health.connect.client.PermissionController
+import androidx.health.connect.client.feature.ExperimentalMindfulnessSessionApi
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
@@ -78,6 +82,8 @@ internal fun classifyRuntimePermissionState(
 
 internal sealed interface GrantPermissionActionKind {
     data object None : GrantPermissionActionKind
+
+    data object RefreshHealth : GrantPermissionActionKind
 
     data class RequestRuntimePermissions(
         val permissions: List<String>,
@@ -126,9 +132,9 @@ internal data class MobileGrantOsPermissionSnapshot(
     val healthConnectGrantedPermissions: Set<String> = emptySet(),
     val healthConnectPermissionsLoaded: Boolean = false,
     val healthConnectLoadError: String? = null,
-    val localConnectedHealthSources: List<String> = emptyList(),
-    val localConnectedHealthSourcesLoaded: Boolean = false,
-    val localConnectedHealthSourcesError: String? = null,
+    val localHealthSources: LocalHealthSources? = null,
+    val healthSourceRefresh: Int? = null,
+    val healthSupport: HealthPermissionSupport = HealthPermissionSupport(),
     val rationalePermissions: Set<String> = emptySet(),
     val requestedPermissions: Set<String> = emptySet(),
 )
@@ -192,97 +198,182 @@ internal fun formatLocalHealthSourceLabels(
         }.distinct()
         .sorted()
 
+internal data class HealthPermissionSupport(
+    val unavailable: Set<String> = emptySet(),
+    val unverified: Set<String> = emptySet(),
+) {
+    fun allows(permission: String): Boolean = permission !in unavailable && permission !in unverified
+
+    fun readable(metric: String): Boolean = HealthConnectPermissionCatalog.requiredReadPermissions(listOf(metric)).all(::allows)
+
+    fun writable(metric: String): Boolean = HealthConnectPermissionCatalog.requiredWritePermissions(listOf(metric)).all(::allows)
+}
+
+// Feature availability belongs to this Health Connect provider, not to a particular Android release or Bot.
+@OptIn(ExperimentalMindfulnessSessionApi::class)
+internal fun readHealthPermissionSupport(featureStatus: (Int) -> Int): HealthPermissionSupport {
+    val unavailable = mutableSetOf<String>()
+    val unverified = mutableSetOf<String>()
+
+    fun checkFeature(
+        feature: Int,
+        permissions: Set<String>,
+    ) {
+        val status =
+            try {
+                featureStatus(feature)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+        when (status) {
+            HealthConnectFeatures.FEATURE_STATUS_AVAILABLE -> Unit
+            HealthConnectFeatures.FEATURE_STATUS_UNAVAILABLE -> unavailable.addAll(permissions)
+            else -> unverified.addAll(permissions)
+        }
+    }
+
+    val catalog = HealthConnectPermissionCatalog
+    checkFeature(HealthConnectFeatures.FEATURE_SKIN_TEMPERATURE, catalog.requiredReadPermissions(listOf("wrist_temperature")))
+    val mindfulness = listOf("mindful_minutes")
+    checkFeature(
+        HealthConnectFeatures.FEATURE_MINDFULNESS_SESSION,
+        catalog.requiredReadPermissions(mindfulness) + catalog.requiredWritePermissions(mindfulness),
+    )
+    checkFeature(HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_IN_BACKGROUND, setOf(catalog.backgroundReadPermission))
+    checkFeature(HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_HISTORY, setOf(catalog.historyReadPermission))
+    return HealthPermissionSupport(unavailable, unverified)
+}
+
 internal data class HealthConnectUiProbeState(
     val grantedPermissions: Set<String> = emptySet(),
     val permissionsLoaded: Boolean = false,
     val loadError: String? = null,
-    val localConnectedSources: List<String> = emptyList(),
-    val localConnectedSourcesLoaded: Boolean = false,
-    val localConnectedSourcesError: String? = null,
+    val availability: HealthConnectAvailability = HealthConnectAvailability.Unavailable,
+    val support: HealthPermissionSupport = HealthPermissionSupport(),
 )
 
-/**
- * Queries Health Connect permission status and local-only connected source packages for UI display.
- * Returned source names MUST stay on-device and never be forwarded to the remote Agent.
- */
+/** Checking overview readiness must not read any health records. */
 internal suspend fun readHealthConnectUiState(
     sdkStatusProvider: () -> Int,
+    featureStatus: (Int) -> Int = { -1 },
     grantedPermissionsProvider: suspend () -> Set<String>,
-    localSourcesProvider: suspend () -> List<String>,
-    labelResolver: (String) -> String? = { null },
 ): HealthConnectUiProbeState {
-    val status =
+    val availability =
         try {
-            sdkStatusProvider()
+            when (sdkStatusProvider()) {
+                HealthConnectClient.SDK_AVAILABLE -> HealthConnectAvailability.Available
+                HealthConnectClient.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED -> HealthConnectAvailability.ProviderUpdateRequired
+                else -> HealthConnectAvailability.Unavailable
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            val message = "无法检测 Health Connect 状态，请稍后重试或前往系统设置查看。"
-            return HealthConnectUiProbeState(
-                permissionsLoaded = false,
-                loadError = message,
-                localConnectedSourcesLoaded = false,
-                localConnectedSourcesError = message,
-            )
+            return HealthConnectUiProbeState(loadError = "无法检测 Health Connect 状态，请稍后重试或前往系统设置查看。")
         }
-    if (status != HealthConnectClient.SDK_AVAILABLE) {
-        return HealthConnectUiProbeState(
-            grantedPermissions = emptySet(),
-            permissionsLoaded = true,
-            loadError = null,
-            localConnectedSources = emptyList(),
-            localConnectedSourcesLoaded = true,
-            localConnectedSourcesError = null,
-        )
-    }
-    val granted =
-        try {
-            grantedPermissionsProvider()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            val message = "读取 Health Connect 权限状态失败，未按已加载处理，请返回重试或前往 Health Connect 查看。"
-            return HealthConnectUiProbeState(
-                permissionsLoaded = false,
-                loadError = message,
-                localConnectedSourcesLoaded = false,
-                localConnectedSourcesError = message,
-            )
-        }
-    val hasReadableMetric =
-        HEALTH_ANDROID_SUPPORTED_METRICS.any { HealthConnectPermissionCatalog.hasReadPermissionForMetric(it, granted) }
-    if (!hasReadableMetric) {
-        return HealthConnectUiProbeState(
-            grantedPermissions = granted,
-            permissionsLoaded = true,
-            loadError = null,
-            localConnectedSources = emptyList(),
-            localConnectedSourcesLoaded = true,
-            localConnectedSourcesError = null,
-        )
+    if (availability != HealthConnectAvailability.Available) {
+        return HealthConnectUiProbeState(permissionsLoaded = true, availability = availability)
     }
     return try {
-        val rawSources = localSourcesProvider()
         HealthConnectUiProbeState(
-            grantedPermissions = granted,
+            grantedPermissions = grantedPermissionsProvider(),
             permissionsLoaded = true,
-            loadError = null,
-            localConnectedSources = formatLocalHealthSourceLabels(rawSources, labelResolver),
-            localConnectedSourcesLoaded = true,
-            localConnectedSourcesError = null,
+            availability = availability,
+            support = readHealthPermissionSupport(featureStatus),
         )
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
-        HealthConnectUiProbeState(
-            grantedPermissions = granted,
-            permissionsLoaded = true,
-            loadError = null,
-            localConnectedSources = emptyList(),
-            localConnectedSourcesLoaded = false,
-            localConnectedSourcesError = "读取本机健康数据来源失败，请返回重试或前往 Health Connect 查看。",
+        HealthConnectUiProbeState(availability = availability, loadError = "读取 Health Connect 权限状态失败，请返回重试或前往 Health Connect 查看。")
+    }
+}
+
+internal suspend fun probeHealthConnectState(context: Context): HealthConnectUiProbeState =
+    withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val client by lazy { HealthConnectClient.getOrCreate(app) }
+        readHealthConnectUiState(
+            sdkStatusProvider = { HealthConnectClient.getSdkStatus(app) },
+            featureStatus = { client.features.getFeatureStatus(it) },
+            grantedPermissionsProvider = { client.permissionController.getGrantedPermissions() },
         )
     }
+
+internal data class LocalHealthSources(
+    val metrics: Set<String>,
+    val labels: List<String> = emptyList(),
+    val failed: Boolean = false,
+)
+
+internal suspend fun readLocalHealthSources(
+    readableMetrics: Set<String>,
+    localSourcesProvider: suspend (Set<String>) -> List<String>,
+    accessStillValid: suspend () -> Boolean = { true },
+    labelResolver: (String) -> String? = { null },
+): LocalHealthSources {
+    if (readableMetrics.isEmpty()) return LocalHealthSources(emptySet())
+    return try {
+        val labels = formatLocalHealthSourceLabels(localSourcesProvider(readableMetrics), labelResolver)
+        // Resolving application labels can itself take time. Recheck after the last lookup.
+        check(accessStillValid())
+        LocalHealthSources(readableMetrics, labels)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        LocalHealthSources(readableMetrics, failed = true)
+    }
+}
+
+private fun MobileGrantOsPermissionSnapshot.readableMetrics(selected: Set<String>): Set<String> =
+    selected.filterTo(mutableSetOf()) {
+        it in ANDROID_HEALTH_CONNECT_METRICS &&
+            healthSupport.readable(it) &&
+            HealthConnectPermissionCatalog.hasReadPermissionForMetric(it, healthConnectGrantedPermissions)
+    }
+
+/** Only an open read editor may look up record sources. Keep these labels off the grant and wire. */
+@Composable
+internal fun rememberHealthSourceSnapshot(
+    snapshot: MobileGrantOsPermissionSnapshot,
+    selected: Set<String>,
+): MobileGrantOsPermissionSnapshot {
+    val revision = snapshot.healthSourceRefresh ?: return snapshot
+    if (!snapshot.healthConnectPermissionsLoaded ||
+        snapshot.healthConnectAvailability != HealthConnectAvailability.Available
+    ) {
+        return snapshot
+    }
+    val readable = snapshot.readableMetrics(selected)
+    if (readable.isEmpty()) return snapshot
+    val app = LocalContext.current.applicationContext
+    var sources by remember(app, revision, selected, readable) { mutableStateOf<LocalHealthSources?>(null) }
+    LaunchedEffect(app, revision, selected, readable) {
+        sources =
+            withContext(Dispatchers.IO) {
+                val job = currentCoroutineContext()
+                val backend = AndroidHealthConnectBackend(app)
+                readLocalHealthSources(
+                    readableMetrics = readable,
+                    localSourcesProvider = { metrics ->
+                        readLocalConnectedHealthSources(backend, metrics, checkActive = job::ensureActive)
+                    },
+                    accessStillValid = {
+                        job.ensureActive()
+                        val current = backend.grantedPermissions()
+                        val required = HealthConnectPermissionCatalog.requiredReadPermissions(readable)
+                        required.all { it !in snapshot.healthConnectGrantedPermissions || it in current }
+                    },
+                    labelResolver = { pkg ->
+                        runCatching {
+                            val pm = app.packageManager
+                            pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+                        }.getOrNull()
+                    },
+                )
+            }
+    }
+    return snapshot.copy(localHealthSources = sources)
 }
 
 internal fun contactFieldLabelZh(field: String): String =
@@ -313,7 +404,7 @@ internal fun healthMetricLabelZh(metric: String): String =
         "blood_oxygen" -> "血氧饱和度"
         "blood_pressure" -> "血压"
         "blood_glucose" -> "血糖"
-        "wrist_temperature" -> "皮肤温度"
+        "wrist_temperature" -> "手腕皮肤温度"
         "weight" -> "体重"
         "body_fat" -> "体脂率"
         "lean_body_mass" -> "去脂体重"
@@ -343,13 +434,14 @@ internal fun evaluateCapabilityPermissionItems(
     availableFolderRootsCount: Int = 0,
     selectedFolderWritable: Boolean = true,
     nonWritableFolderLabels: List<String> = emptyList(),
+    locale: HermesLocale = HermesLocale.ZH_CN,
 ): List<GrantPermissionItem> =
     when (capability) {
         MobileCapability.CALENDAR -> evaluateCalendarPermissions(selectedOperations, snapshot)
         MobileCapability.CONTACTS -> evaluateContactsPermissions(selectedOperations, snapshot)
         MobileCapability.LOCATION -> evaluateLocationPermissions(dataScope, snapshot)
         MobileCapability.REMINDERS -> evaluateRemindersPermissions(snapshot)
-        MobileCapability.HEALTH -> evaluateHealthPermissions(selectedOperations, dataScope, allowBackground, snapshot)
+        MobileCapability.HEALTH -> evaluateHealthPermissions(selectedOperations, dataScope, allowBackground, snapshot, locale)
         MobileCapability.FILES ->
             evaluateFilesPermissions(
                 selectedOperations = selectedOperations,
@@ -786,34 +878,218 @@ private fun evaluateRemindersPermissions(snapshot: MobileGrantOsPermissionSnapsh
         )
     }
 
+private fun MobileGrantOsPermissionSnapshot.healthCheckError(locale: HermesLocale): String? {
+    val failure = healthConnectLoadError ?: return null
+    val sdk = healthConnectAvailability != HealthConnectAvailability.Available
+    return when (locale) {
+        HermesLocale.ZH_CN -> failure
+        HermesLocale.AR ->
+            if (sdk) "تعذّر التحقق من توفّر Health Connect. أعِد المحاولة." else "تعذّرت قراءة أذونات Health Connect. أعِد المحاولة."
+        else ->
+            if (sdk) "Could not check Health Connect availability. Try again." else "Could not read Health Connect permissions. Try again."
+    }
+}
+
+private fun healthSourceItem(
+    selected: Set<String>,
+    snapshot: MobileGrantOsPermissionSnapshot,
+    locale: HermesLocale,
+): GrantPermissionItem {
+    fun text(
+        zh: String,
+        en: String,
+        ar: String,
+    ): String =
+        when (locale) {
+            HermesLocale.ZH_CN -> zh
+            HermesLocale.AR -> ar
+            else -> en
+        }
+
+    val readable = snapshot.readableMetrics(selected)
+    val sources = snapshot.localHealthSources?.takeIf { it.metrics == readable }
+    val checking = text("正在检查", "Checking", "جارٍ التحقق")
+    val failed = text("读取失败", "Check failed", "تعذّر التحقق")
+    val retry =
+        text(
+            "请在 Health Connect 中核对权限，返回后会重新检查。",
+            "Check access in Health Connect and return to refresh.",
+            "راجع الأذونات في Health Connect ثم عُد للتحديث.",
+        )
+    val partial = readable.size < selected.size
+    val (status, detail) =
+        when {
+            snapshot.healthConnectLoadError != null ->
+                failed to (snapshot.healthCheckError(locale) ?: retry)
+            selected.isEmpty() ->
+                text("未选择读取指标", "No metrics selected", "لم تُحدّد مقاييس") to
+                    text(
+                        "选择要读取的指标后，可查看近期记录来源。",
+                        "Select metrics to see recent record sources.",
+                        "حدّد المقاييس لعرض مصادر السجلات الأخيرة.",
+                    )
+            !snapshot.healthConnectPermissionsLoaded ->
+                checking to
+                    text("正在核对所选指标的读取权限。", "Checking read access for the selected metrics.", "جارٍ التحقق من إذن قراءة المقاييس المحدّدة.")
+            selected.none(snapshot.healthSupport::readable) ->
+                text("暂不可读取", "Cannot read yet", "القراءة غير متاحة حاليًا") to
+                    text("请查看所选指标的设备支持状态。", "Check device support for the selected metrics.", "تحقّق من دعم الجهاز للمقاييس المحدّدة.")
+            readable.isEmpty() ->
+                text("未授权读取", "No read access", "لا يوجد إذن قراءة") to
+                    text("请先授予所选指标的读取权限。", "Allow read access to the selected metrics first.", "امنح إذن قراءة المقاييس المحدّدة أولًا.")
+            sources == null ->
+                checking to
+                    text(
+                        "正在检查所选指标近 30 天的记录。",
+                        "Checking the last 30 days of selected records.",
+                        "جارٍ التحقق من السجلات المحدّدة لآخر 30 يومًا.",
+                    )
+            sources.failed -> failed to retry
+            else -> {
+                val count = sources.labels.size
+                val visible = "${readable.size}/${selected.size}"
+                val status =
+                    when {
+                        partial -> text("部分可见", "Partial access", "وصول جزئي")
+                        count == 0 -> text("暂无记录", "No records", "لا توجد سجلات")
+                        else -> text("$count 个来源", if (count == 1) "1 source" else "$count sources", "عدد المصادر $count")
+                    }
+                val scope =
+                    if (partial) {
+                        text("仅 $visible 项指标可读。", "Read access for $visible metrics. ", "يمكن قراءة \u2066$visible\u2069 من المقاييس. ")
+                    } else {
+                        ""
+                    }
+                val records =
+                    if (count == 0) {
+                        text(
+                            "近 30 天未查到所选可读指标的记录。",
+                            "No records found for these metrics in the last 30 days.",
+                            "لم نجد سجلات لهذه المقاييس في آخر 30 يومًا.",
+                        )
+                    } else {
+                        val names =
+                            sources.labels.joinToString(text("、", ", ", "، ")) { label ->
+                                if (locale == HermesLocale.AR) "\u2068$label\u2069" else label
+                            }
+                        text(
+                            "近 30 天 · $names。来源仅在本机显示，不会发给 Bot。",
+                            "Last 30 days · $names. Source names stay on this phone.",
+                            "آخر 30 يومًا · $names. تبقى أسماء المصادر على هذا الهاتف.",
+                        )
+                    }
+                status to (scope + records)
+            }
+        }
+    val hasSources =
+        !partial &&
+            selected.isNotEmpty() &&
+            snapshot.healthConnectPermissionsLoaded &&
+            snapshot.healthConnectLoadError == null &&
+            sources != null &&
+            !sources.failed &&
+            sources.labels.isNotEmpty()
+    return GrantPermissionItem(
+        id = "health.connected_apps",
+        title = text("健康记录来源", "Health record sources", "مصادر السجلات الصحية"),
+        state = if (hasSources) RuntimePermissionState.GRANTED else RuntimePermissionState.NOT_REQUESTED,
+        statusLabel = status,
+        detail = detail,
+        actionLabel = text("连接健康应用", "Connect health apps", "ربط تطبيقات الصحة"),
+        action =
+            GrantPermissionActionKind.OpenSystemSettings(
+                SystemPermissionRequest(SystemPermissionDestination.HEALTH_CONNECT_CONNECTED_APPS),
+            ),
+        requiredForSelectedConfig = false,
+    )
+}
+
+private fun healthSupportItems(
+    requested: Set<String>,
+    optional: Set<String>,
+    support: HealthPermissionSupport,
+    locale: HermesLocale,
+): List<GrantPermissionItem> =
+    buildList {
+        val zh = locale == HermesLocale.ZH_CN
+        val ar = locale == HermesLocale.AR
+        val all = requested + optional
+        for (pending in listOf(false, true)) {
+            val affected = all.intersect(if (pending) support.unverified else support.unavailable)
+            if (affected.isEmpty()) continue
+            val labels =
+                FirstLaunchPermissionsCatalog.healthConnectEntries
+                    .filter { it.permissionName in affected }
+                    .joinToString(if (zh) "、" else ", ") { it.labelFor(locale) }
+            val partial = requested.any(support::allows)
+            add(
+                GrantPermissionItem(
+                    id = if (pending) "health.unverified" else "health.unavailable",
+                    title = labels,
+                    state = if (pending) RuntimePermissionState.NOT_REQUESTED else RuntimePermissionState.UNAVAILABLE,
+                    statusLabel =
+                        when {
+                            ar && pending -> "لم يُتحقق بعد"
+                            ar && partial -> "غير متاح جزئيًا"
+                            ar -> "غير متاح"
+                            pending -> if (zh) "待核实" else "Not checked"
+                            partial -> if (zh) "部分不可用" else "Partly unavailable"
+                            else -> if (zh) "设备未提供" else "Unavailable"
+                        },
+                    detail =
+                        when {
+                            ar && pending -> "تعذّر التحقق من دعم هذا الجهاز لهذه العناصر."
+                            ar -> "هذه العناصر غير متاحة في Health Connect على هذا الجهاز. لم تتغيّر اختياراتك."
+                            pending && zh -> "暂时无法核实这台设备是否支持这些项目。"
+                            pending -> "Could not check whether this device supports these items."
+                            zh -> "当前设备上的 Health Connect 不提供这些项目。已保留选择，无需重复授权。"
+                            else -> "Health Connect does not offer these items on this device. Your selection is unchanged."
+                        },
+                    actionLabel =
+                        when {
+                            !pending -> null
+                            zh -> "重新检查"
+                            ar -> "إعادة التحقق"
+                            else -> "Check again"
+                        },
+                    action = if (pending) GrantPermissionActionKind.RefreshHealth else GrantPermissionActionKind.None,
+                    requiredForSelectedConfig = affected.any { it in requested },
+                ),
+            )
+        }
+    }
+
 private fun evaluateHealthPermissions(
     selectedOperations: Set<MobileOperationType>,
     dataScope: MobileDataScope,
     allowBackground: Boolean,
     snapshot: MobileGrantOsPermissionSnapshot,
+    locale: HermesLocale,
 ): List<GrantPermissionItem> {
-    when (snapshot.healthConnectAvailability) {
-        HealthConnectAvailability.Unavailable ->
+    // A live probe starts with no provider status. Never turn that initial state into an unsupported-device warning.
+    val awaitingProbe = snapshot.healthSourceRefresh != null && !snapshot.healthConnectPermissionsLoaded
+    when {
+        !awaitingProbe && snapshot.healthConnectAvailability == HealthConnectAvailability.Unavailable ->
             return listOf(
                 GrantPermissionItem(
                     id = "health.sdk",
                     title = "Health Connect 服务",
                     state = RuntimePermissionState.UNAVAILABLE,
                     statusLabel = if (snapshot.healthConnectLoadError != null) "读取失败" else "系统不可用",
-                    detail = snapshot.healthConnectLoadError ?: "当前设备不支持 Health Connect，无法读写系统健康数据。",
+                    detail = snapshot.healthCheckError(locale) ?: "当前设备不支持 Health Connect，无法读写系统健康数据。",
                     actionLabel = null,
                     action = GrantPermissionActionKind.None,
                     fallbackGuidance = "替代方式：可直接在对话中手动告知步数、睡眠、体重或饮水等记录。",
                 ),
             )
-        HealthConnectAvailability.ProviderUpdateRequired ->
+        !awaitingProbe && snapshot.healthConnectAvailability == HealthConnectAvailability.ProviderUpdateRequired ->
             return listOf(
                 GrantPermissionItem(
                     id = "health.sdk",
                     title = "Health Connect 服务",
                     state = RuntimePermissionState.UNAVAILABLE,
                     statusLabel = "需要更新",
-                    detail = snapshot.healthConnectLoadError ?: "当前设备的 Health Connect 需要更新后才能申请或读写健康权限。",
+                    detail = snapshot.healthCheckError(locale) ?: "当前设备的 Health Connect 需要更新后才能申请或读写健康权限。",
                     actionLabel = "打开 Health Connect",
                     action =
                         GrantPermissionActionKind.OpenSystemSettings(
@@ -822,29 +1098,46 @@ private fun evaluateHealthPermissions(
                     fallbackGuidance = "替代方式：更新前可直接在对话中手动提供健康数值。",
                 ),
             )
-        HealthConnectAvailability.Available -> Unit
     }
 
     return buildList {
         val wantRead = MobileOperationType.READ in selectedOperations
         val wantWrite = MobileOperationType.CREATE in selectedOperations
-        val selectedRead = dataScope.healthReadMetrics.intersect(ANDROID_HEALTH_CONNECT_METRICS)
-        val selectedWrite = dataScope.healthWriteMetrics.intersect(UPSTREAM_HEALTH_WRITE_METRICS)
+        val read = dataScope.healthReadMetrics.intersect(ANDROID_HEALTH_CONNECT_METRICS)
+        val write = dataScope.healthWriteMetrics.intersect(UPSTREAM_HEALTH_WRITE_METRICS)
+        if (!snapshot.healthConnectPermissionsLoaded) {
+            val error = snapshot.healthCheckError(locale)
+            add(
+                GrantPermissionItem(
+                    id = if (wantRead) "health.read" else "health.write",
+                    title = "Health Connect",
+                    state = RuntimePermissionState.NOT_REQUESTED,
+                    statusLabel = if (error == null) "正在检查" else "读取失败",
+                    detail = error ?: "正在核对设备支持的健康指标和已授权项目。",
+                    actionLabel = if (error == null) null else "重新检查",
+                    action = if (error == null) GrantPermissionActionKind.None else GrantPermissionActionKind.RefreshHealth,
+                ),
+            )
+            add(healthSourceItem(if (wantRead) read else emptySet(), snapshot, locale))
+            return@buildList
+        }
+        val support = snapshot.healthSupport
+        val selectedRead = read.filterTo(mutableSetOf(), support::readable)
+        val selectedWrite = write.filterTo(mutableSetOf(), support::writable)
+        val requested =
+            buildSet {
+                if (wantRead) addAll(HealthConnectPermissionCatalog.requiredReadPermissions(read))
+                if (wantWrite) addAll(HealthConnectPermissionCatalog.requiredWritePermissions(write))
+                if (wantRead && allowBackground) add(HealthConnectPermissionCatalog.backgroundReadPermission)
+            }
+        val optional = if (wantRead) setOf(HealthConnectPermissionCatalog.historyReadPermission) else emptySet()
 
         if (wantRead && selectedRead.isNotEmpty()) {
             val baselineRead = HealthConnectPermissionCatalog.missingReadPermissions(selectedRead, emptySet())
-            val missingRead =
-                if (snapshot.healthConnectPermissionsLoaded) {
-                    HealthConnectPermissionCatalog.missingReadPermissions(
-                        metrics = selectedRead,
-                        grantedPermissions = snapshot.healthConnectGrantedPermissions,
-                    )
-                } else {
-                    baselineRead
-                }
+            val missingRead = HealthConnectPermissionCatalog.missingReadPermissions(selectedRead, snapshot.healthConnectGrantedPermissions)
             val totalRead = baselineRead.size.coerceAtLeast(missingRead.size)
             val grantedCount = (totalRead - missingRead.size).coerceAtLeast(0)
-            val allGranted = snapshot.healthConnectPermissionsLoaded && missingRead.isEmpty() && baselineRead.isNotEmpty()
+            val allGranted = missingRead.isEmpty() && baselineRead.isNotEmpty()
             val previouslyAsked = missingRead.isNotEmpty() && missingRead.all { it in snapshot.requestedPermissions }
             val state =
                 when {
@@ -855,20 +1148,17 @@ private fun evaluateHealthPermissions(
             add(
                 GrantPermissionItem(
                     id = "health.read",
-                    title = "Health Connect 读取权限（已选 ${selectedRead.size} 项指标）",
+                    title = "Health Connect 读取权限（所选可用指标 ${selectedRead.size} 项）",
                     state = state,
                     statusLabel =
                         when {
-                            !snapshot.healthConnectPermissionsLoaded && snapshot.healthConnectLoadError != null -> "读取失败"
-                            !snapshot.healthConnectPermissionsLoaded -> "正在检查"
+                            allGranted && selectedRead.size < read.size -> "可用项已授权"
                             allGranted -> "已全部授予"
                             else -> "已授 $grantedCount / $totalRead 项许可"
                         },
                     detail =
                         when {
-                            !snapshot.healthConnectPermissionsLoaded && snapshot.healthConnectLoadError != null ->
-                                snapshot.healthConnectLoadError
-                            allGranted -> "已勾选的健康读取指标均已获得 Health Connect 系统许可。"
+                            allGranted -> "所选且设备支持的健康读取指标均已获得 Health Connect 系统许可。"
                             state == RuntimePermissionState.PERMANENTLY_DENIED ->
                                 "仍有 ${missingRead.size} 项读取许可未授予，请在 Health Connect 权限管理页手动开启后返回。"
                             else ->
@@ -901,14 +1191,9 @@ private fun evaluateHealthPermissions(
 
         if (wantWrite && selectedWrite.isNotEmpty()) {
             val requiredWrite = HealthConnectPermissionCatalog.requiredWritePermissions(selectedWrite)
-            val missingWrite =
-                if (snapshot.healthConnectPermissionsLoaded) {
-                    requiredWrite - snapshot.healthConnectGrantedPermissions
-                } else {
-                    requiredWrite
-                }
+            val missingWrite = requiredWrite - snapshot.healthConnectGrantedPermissions
             val grantedCount = requiredWrite.size - missingWrite.size
-            val allGranted = snapshot.healthConnectPermissionsLoaded && missingWrite.isEmpty() && requiredWrite.isNotEmpty()
+            val allGranted = missingWrite.isEmpty() && requiredWrite.isNotEmpty()
             val previouslyAsked = missingWrite.isNotEmpty() && missingWrite.all { it in snapshot.requestedPermissions }
             val state =
                 when {
@@ -919,20 +1204,17 @@ private fun evaluateHealthPermissions(
             add(
                 GrantPermissionItem(
                     id = "health.write",
-                    title = "Health Connect 写入权限（已选 ${selectedWrite.size} 项指标）",
+                    title = "Health Connect 写入权限（所选可用指标 ${selectedWrite.size} 项）",
                     state = state,
                     statusLabel =
                         when {
-                            !snapshot.healthConnectPermissionsLoaded && snapshot.healthConnectLoadError != null -> "读取失败"
-                            !snapshot.healthConnectPermissionsLoaded -> "正在检查"
+                            allGranted && selectedWrite.size < write.size -> "可用项已授权"
                             allGranted -> "已全部授予"
                             else -> "已授 $grantedCount / ${requiredWrite.size} 项许可"
                         },
                     detail =
                         when {
-                            !snapshot.healthConnectPermissionsLoaded && snapshot.healthConnectLoadError != null ->
-                                snapshot.healthConnectLoadError
-                            allGranted -> "已勾选的健康写入指标均已获得 Health Connect 写入许可（写入通常需应用在前台）。"
+                            allGranted -> "所选且设备支持的健康写入指标均已获得 Health Connect 写入许可（写入通常需应用在前台）。"
                             state == RuntimePermissionState.PERMANENTLY_DENIED ->
                                 "仍有 ${missingWrite.size} 项写入许可未授予，请在 Health Connect 权限管理页手动开启后返回。"
                             else ->
@@ -963,9 +1245,9 @@ private fun evaluateHealthPermissions(
             )
         }
 
-        if (allowBackground && wantRead) {
+        if (allowBackground && wantRead && support.allows(HealthConnectPermissionCatalog.backgroundReadPermission)) {
             val bgPerm = HealthConnectPermissionCatalog.backgroundReadPermission
-            val bgGranted = snapshot.healthConnectPermissionsLoaded && bgPerm in snapshot.healthConnectGrantedPermissions
+            val bgGranted = bgPerm in snapshot.healthConnectGrantedPermissions
             val bgAsked = !bgGranted && bgPerm in snapshot.requestedPermissions
             val bgState =
                 when {
@@ -980,16 +1262,12 @@ private fun evaluateHealthPermissions(
                     state = bgState,
                     statusLabel =
                         when {
-                            !snapshot.healthConnectPermissionsLoaded && snapshot.healthConnectLoadError != null -> "读取失败"
-                            !snapshot.healthConnectPermissionsLoaded -> "正在检查"
                             bgGranted -> "已授予"
                             bgAsked -> "需在系统页开启"
                             else -> "未授予"
                         },
                     detail =
-                        if (!snapshot.healthConnectPermissionsLoaded && snapshot.healthConnectLoadError != null) {
-                            snapshot.healthConnectLoadError
-                        } else if (bgGranted) {
+                        if (bgGranted) {
                             "已允许在后台按授权范围读取健康汇总（写入仍受系统前台限制）。"
                         } else {
                             "Android 14+ 后台读取健康数据需要 Health Connect 专用后台读取权限；未开启时后台请求将被系统拦截。"
@@ -1019,9 +1297,9 @@ private fun evaluateHealthPermissions(
             )
         }
 
-        if (wantRead) {
+        if (wantRead && support.allows(HealthConnectPermissionCatalog.historyReadPermission)) {
             val histPerm = HealthConnectPermissionCatalog.historyReadPermission
-            val histGranted = snapshot.healthConnectPermissionsLoaded && histPerm in snapshot.healthConnectGrantedPermissions
+            val histGranted = histPerm in snapshot.healthConnectGrantedPermissions
             val histAsked = !histGranted && histPerm in snapshot.requestedPermissions
             val histState =
                 when {
@@ -1036,15 +1314,11 @@ private fun evaluateHealthPermissions(
                     state = histState,
                     statusLabel =
                         when {
-                            !snapshot.healthConnectPermissionsLoaded && snapshot.healthConnectLoadError != null -> "读取失败"
-                            !snapshot.healthConnectPermissionsLoaded -> "正在检查"
                             histGranted -> "已授予"
                             else -> "未开启（仅限近 30 天）"
                         },
                     detail =
-                        if (!snapshot.healthConnectPermissionsLoaded && snapshot.healthConnectLoadError != null) {
-                            snapshot.healthConnectLoadError
-                        } else if (histGranted) {
+                        if (histGranted) {
                             "可按需查询超过 30 天的历史健康汇总数据。"
                         } else {
                             "Android 默认仅允许读取近 30 天健康数据；如需查询更早记录，可按需单项申请此权限。"
@@ -1069,60 +1343,8 @@ private fun evaluateHealthPermissions(
             )
         }
 
-        val hasReadableGrant =
-            HEALTH_ANDROID_SUPPORTED_METRICS.any {
-                HealthConnectPermissionCatalog.hasReadPermissionForMetric(it, snapshot.healthConnectGrantedPermissions)
-            }
-        val sourceLabels = snapshot.localConnectedHealthSources.filter(String::isNotBlank)
-        val connectedState =
-            when {
-                snapshot.healthConnectPermissionsLoaded &&
-                    snapshot.localConnectedHealthSourcesLoaded &&
-                    sourceLabels.isNotEmpty() -> RuntimePermissionState.GRANTED
-                else -> RuntimePermissionState.NOT_REQUESTED
-            }
-        val connectedStatusLabel =
-            when {
-                !snapshot.healthConnectPermissionsLoaded && snapshot.healthConnectLoadError != null -> "读取失败"
-                !snapshot.healthConnectPermissionsLoaded -> "正在检查"
-                snapshot.localConnectedHealthSourcesError != null -> "读取失败"
-                !snapshot.localConnectedHealthSourcesLoaded -> "正在检查"
-                sourceLabels.isNotEmpty() -> "${sourceLabels.size} 个来源"
-                !hasReadableGrant -> "未授权读取"
-                else -> "暂无来源"
-            }
-        val connectedDetail =
-            when {
-                !snapshot.healthConnectPermissionsLoaded && snapshot.healthConnectLoadError != null ->
-                    snapshot.healthConnectLoadError
-                !snapshot.healthConnectPermissionsLoaded ->
-                    "正在检查本机已授权指标近 30 天的数据来源（仅本机展示，不会发给 Bot）。"
-                snapshot.localConnectedHealthSourcesError != null ->
-                    snapshot.localConnectedHealthSourcesError
-                !snapshot.localConnectedHealthSourcesLoaded ->
-                    "正在读取本机已授权指标近 30 天的数据来源（仅本机展示，不会发给 Bot）。"
-                sourceLabels.isNotEmpty() ->
-                    "近 30 天本机来源：${sourceLabels.joinToString("、")}（仅本机展示，不会发给 Bot）。"
-                !hasReadableGrant ->
-                    "授予健康读取权限后，可在本机查看近 30 天的数据来源（仅本机展示，不会发给 Bot）。"
-                else ->
-                    "已授权指标近 30 天暂未检测到来源应用，可点击下方管理已连接应用（仅本机展示，不会发给 Bot）。"
-            }
-        add(
-            GrantPermissionItem(
-                id = "health.connected_apps",
-                title = "已连接的健康应用",
-                state = connectedState,
-                statusLabel = connectedStatusLabel,
-                detail = connectedDetail,
-                actionLabel = "连接健康应用",
-                action =
-                    GrantPermissionActionKind.OpenSystemSettings(
-                        SystemPermissionRequest(SystemPermissionDestination.HEALTH_CONNECT_CONNECTED_APPS),
-                    ),
-                requiredForSelectedConfig = false,
-            ),
-        )
+        addAll(healthSupportItems(requested, optional, support, locale))
+        add(healthSourceItem(if (wantRead) read else emptySet(), snapshot, locale))
     }
 }
 
@@ -1231,6 +1453,9 @@ internal fun summarizeCapabilityOsReadiness(
             snapshot = snapshot,
             availableFolderRootsCount = availableFolderRootsCount,
         ).filter { it.requiredForSelectedConfig }
+    if (capability == MobileCapability.HEALTH) {
+        items.firstOrNull { it.action == GrantPermissionActionKind.RefreshHealth }?.let { return it.statusLabel }
+    }
     val unavailable = items.firstOrNull { it.state == RuntimePermissionState.UNAVAILABLE }
     if (unavailable != null) return unavailable.statusLabel
     val missing = items.filter { it.state != RuntimePermissionState.GRANTED }
@@ -1308,12 +1533,8 @@ internal fun Context.microphonePermission(): RuntimePermissionState {
 internal fun readAndroidGrantOsPermissionSnapshot(
     context: Context,
     activity: Activity?,
-    healthGrantedPermissions: Set<String> = emptySet(),
-    healthPermissionsLoaded: Boolean = false,
-    healthLoadError: String? = null,
-    localConnectedHealthSources: List<String> = emptyList(),
-    localConnectedHealthSourcesLoaded: Boolean = false,
-    localConnectedHealthSourcesError: String? = null,
+    health: HealthConnectUiProbeState = HealthConnectUiProbeState(),
+    healthSourceRefresh: Int? = null,
 ): MobileGrantOsPermissionSnapshot {
     val app = context.applicationContext
 
@@ -1351,15 +1572,6 @@ internal fun readAndroidGrantOsPermissionSnapshot(
         runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
     val accessibilityEnabled =
         runCatching { isScreenControlOsPermissionGranted() }.getOrDefault(false)
-    val hcAvailability =
-        runCatching {
-            when (HealthConnectClient.getSdkStatus(app)) {
-                HealthConnectClient.SDK_AVAILABLE -> HealthConnectAvailability.Available
-                HealthConnectClient.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED ->
-                    HealthConnectAvailability.ProviderUpdateRequired
-                else -> HealthConnectAvailability.Unavailable
-            }
-        }.getOrDefault(HealthConnectAvailability.Unavailable)
 
     val trackedRuntime =
         listOf(
@@ -1384,7 +1596,7 @@ internal fun readAndroidGrantOsPermissionSnapshot(
     val clearKeys =
         buildSet {
             addAll(grantedRuntime)
-            if (healthPermissionsLoaded) addAll(healthGrantedPermissions)
+            if (health.permissionsLoaded) addAll(health.grantedPermissions)
         }
     val existingHistory = readPromptHistory(app)
     val toClear = existingHistory.intersect(clearKeys)
@@ -1405,13 +1617,12 @@ internal fun readAndroidGrantOsPermissionSnapshot(
         exactAlarmGranted = exactAlarm,
         allFilesAccessGranted = allFiles,
         accessibilityServiceEnabled = accessibilityEnabled,
-        healthConnectAvailability = hcAvailability,
-        healthConnectGrantedPermissions = healthGrantedPermissions,
-        healthConnectPermissionsLoaded = healthPermissionsLoaded,
-        healthConnectLoadError = healthLoadError,
-        localConnectedHealthSources = localConnectedHealthSources,
-        localConnectedHealthSourcesLoaded = localConnectedHealthSourcesLoaded,
-        localConnectedHealthSourcesError = localConnectedHealthSourcesError,
+        healthConnectAvailability = health.availability,
+        healthConnectGrantedPermissions = health.grantedPermissions,
+        healthConnectPermissionsLoaded = health.permissionsLoaded,
+        healthConnectLoadError = health.loadError,
+        healthSupport = health.support,
+        healthSourceRefresh = healthSourceRefresh,
         rationalePermissions = rationales,
         requestedPermissions = requestedHistory,
     )
@@ -1473,12 +1684,7 @@ internal fun rememberMobileGrantPermissionController(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var refreshTick by remember { mutableIntStateOf(0) }
     var lastNotice by remember(folderOwner, folderProfile, folderSiteKey, editor) { mutableStateOf<GrantPermissionNotice?>(null) }
-    var healthGranted by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var healthLoaded by remember { mutableStateOf(false) }
-    var healthLoadError by remember { mutableStateOf<String?>(null) }
-    var healthSources by remember { mutableStateOf<List<String>>(emptyList()) }
-    var healthSourcesLoaded by remember { mutableStateOf(false) }
-    var healthSourcesError by remember { mutableStateOf<String?>(null) }
+    var health by remember(context, probeHealthConnect, refreshTick, snapshotOverride) { mutableStateOf(HealthConnectUiProbeState()) }
     var pendingRuntimeRequested by remember { mutableStateOf<List<String>>(emptyList()) }
     var pendingHealthRequested by remember { mutableStateOf<Set<String>>(emptySet()) }
 
@@ -1586,12 +1792,6 @@ internal fun rememberMobileGrantPermissionController(
         rememberLauncherForActivityResult(PermissionController.createRequestPermissionResultContract()) { grantedSet ->
             val asked = pendingHealthRequested
             pendingHealthRequested = emptySet()
-            healthGranted = grantedSet
-            healthLoaded = true
-            healthLoadError = null
-            healthSources = emptyList()
-            healthSourcesLoaded = false
-            healthSourcesError = null
             val missing = asked - grantedSet
             recordPromptHistory(context, addKeys = missing, clearKeys = grantedSet)
             refreshTick++
@@ -1611,55 +1811,17 @@ internal fun rememberMobileGrantPermissionController(
 
     LaunchedEffect(context, probeHealthConnect, refreshTick, snapshotOverride) {
         if (snapshotOverride != null || !probeHealthConnect) return@LaunchedEffect
-        val app = context.applicationContext
-        val probeState =
-            withContext(Dispatchers.IO) {
-                readHealthConnectUiState(
-                    sdkStatusProvider = { HealthConnectClient.getSdkStatus(app) },
-                    grantedPermissionsProvider = {
-                        HealthConnectClient.getOrCreate(app).permissionController.getGrantedPermissions()
-                    },
-                    localSourcesProvider = {
-                        readLocalConnectedHealthSources(AndroidHealthConnectBackend(app))
-                    },
-                    labelResolver = { pkg ->
-                        runCatching {
-                            val pm = app.packageManager
-                            pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
-                        }.getOrNull()
-                    },
-                )
-            }
-        healthGranted = probeState.grantedPermissions
-        healthLoaded = probeState.permissionsLoaded
-        healthLoadError = probeState.loadError
-        healthSources = probeState.localConnectedSources
-        healthSourcesLoaded = probeState.localConnectedSourcesLoaded
-        healthSourcesError = probeState.localConnectedSourcesError
+        health = probeHealthConnectState(context)
     }
 
     val liveSnapshot =
         snapshotOverride
-            ?: remember(
-                context,
-                activity,
-                refreshTick,
-                healthGranted,
-                healthLoaded,
-                healthLoadError,
-                healthSources,
-                healthSourcesLoaded,
-                healthSourcesError,
-            ) {
+            ?: remember(context, activity, refreshTick, health) {
                 readAndroidGrantOsPermissionSnapshot(
                     context = context,
                     activity = activity,
-                    healthGrantedPermissions = healthGranted,
-                    healthPermissionsLoaded = healthLoaded,
-                    healthLoadError = healthLoadError,
-                    localConnectedHealthSources = healthSources,
-                    localConnectedHealthSourcesLoaded = healthSourcesLoaded,
-                    localConnectedHealthSourcesError = healthSourcesError,
+                    health = health,
+                    healthSourceRefresh = refreshTick.takeIf { probeHealthConnect },
                 )
             }
 
@@ -1689,6 +1851,7 @@ internal fun rememberMobileGrantPermissionController(
             lastNotice = null
             when (val action = item.action) {
                 GrantPermissionActionKind.None -> Unit
+                GrantPermissionActionKind.RefreshHealth -> refreshTick++
                 is GrantPermissionActionKind.RequestRuntimePermissions -> {
                     if (action.permissions.isNotEmpty()) {
                         if (Manifest.permission.POST_NOTIFICATIONS in action.permissions) {

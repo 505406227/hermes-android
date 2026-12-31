@@ -5,9 +5,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONException
 import org.json.JSONObject
+import java.time.DateTimeException
 import java.time.DayOfWeek
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.OffsetDateTime
@@ -156,10 +159,12 @@ internal fun formatAlarmReviewSummaryZh(
     val label = row.optString("label").ifBlank { "提醒" }
     val rawFireAt = row.optString("fire_at")
     val formattedTime =
-        runCatching {
+        try {
             val pattern = if (showSeconds) "uuuu-MM-dd HH:mm:ss XXX" else "uuuu-MM-dd HH:mm XXX"
             DateTimeFormatter.ofPattern(pattern).withZone(zone).format(Instant.parse(rawFireAt))
-        }.getOrDefault(rawFireAt)
+        } catch (_: DateTimeException) {
+            rawFireAt
+        }
     val weekdaysArr = row.optJSONArray("weekdays")
     val weekdayLabels =
         if (weekdaysArr != null && weekdaysArr.length() > 0) {
@@ -170,17 +175,36 @@ internal fun formatAlarmReviewSummaryZh(
     val suffix =
         if (weekdayLabels.isNotEmpty()) {
             " · 每${weekdayLabels.joinToString("、")}（取消将停用整组重复提醒）"
+        } else if (row.optString("pause_reason") == HOLIDAY_RULE_INCOMPLETE) {
+            ""
         } else {
             "（单次提醒）"
         }
     val status =
         when (row.optString("state")) {
-            "paused" -> "$PAUSED_WEEKLY_REMINDER · "
+            "paused" ->
+                when (row.optString("pause_reason")) {
+                    HOLIDAY_CALENDAR_UNAVAILABLE -> "$PAUSED_HOLIDAY_REMINDER · "
+                    HOLIDAY_RULE_INCOMPLETE -> "$PAUSED_HOLIDAY_RULE · "
+                    else -> "$PAUSED_WEEKLY_REMINDER · "
+                }
             "missed" -> "本次已过期，后续提醒尚未排定 · "
             "awaiting_delivery" -> "已到时间，通知待处理 · "
             else -> ""
         }
-    return "$status$label · $formattedTime$suffix"
+    val rule =
+        buildString {
+            if (weekdayLabels.isEmpty() && row.optString("pause_reason") != HOLIDAY_RULE_INCOMPLETE) return@buildString
+            for (field in listOf("time", "timezone")) {
+                row.nativeText(field).takeIf { it.isNotBlank() }?.let { append(" · $it") }
+            }
+            if (row.optBoolean("skip_holidays")) {
+                append(" · 跳过法定节假日")
+                row.nativeText("holiday_region").takeIf { it.isNotBlank() }?.let { append("（$it）") }
+                row.nativeText("holiday_calendar_through").takeIf { it.isNotBlank() }?.let { append("，年表至 $it") }
+            }
+        }
+    return "$status$label · $formattedTime$suffix$rule"
 }
 
 internal sealed interface MobileScopedAction {
@@ -446,6 +470,124 @@ private fun JSONObject.optionalStringList(
     }
 }
 
+/** Only accept recurrence that can be represented by a weekly phone alarm without losing a constraint. */
+private fun JSONObject.alarmWeekdays(): Set<String> {
+    val listed = optionalStringList("weekdays", 16).map { it.lowercase() }.toSet()
+    require(!has("weekdays") || listed.isNotEmpty())
+    require(listed.all { it in validWeekdays })
+    val rules =
+        listOf("recurrence", "rrule")
+            .filter { has(it) }
+            .map { input(it, 500).trim().uppercase().removePrefix("RRULE:") }
+            .distinct()
+    if (rules.isEmpty()) return listed
+    val rule = rules.single()
+    // The calendar parser accepts extra fields and duplicate keys. Do not drop a limit or exception.
+    val parts = rule.split(';')
+    val keys = parts.map { it.substringBefore('=') }
+    require(keys.distinct().size == parts.size && keys.all { it in setOf("FREQ", "BYDAY", "INTERVAL") })
+    require(parts.all { field -> field.substringAfter('=').split(',').none { it.isBlank() } })
+    val parsed = CalendarRecurrenceRule.parse(rule)
+    require(parsed.frequency == CalendarRecurrenceFrequency.WEEKLY && parsed.interval == 1)
+    val days = parsed.byDay.map { it.name.lowercase() }.toSet()
+    require(listed.isEmpty() || days.isEmpty() || days == listed)
+    return days.ifEmpty { listed }.also { require(it.isNotEmpty()) }
+}
+
+// CN and SG use the annual tables in DefaultRegionalHolidayCalendar.
+internal fun weeklyHolidayYears(region: String): IntRange? =
+    when (normalizeHolidayRegion(region)) {
+        "CN", "SG" -> 2025..2027
+        else -> null
+    }
+
+internal fun hasWeeklyHolidayData(
+    date: LocalDate,
+    region: String,
+): Boolean {
+    val code = normalizeHolidayRegion(region)
+    return SUPPORTED_HOLIDAY_REGIONS.any { it.code == code } && weeklyHolidayYears(code)?.contains(date.year) != false
+}
+
+internal fun parseScopedAlarm(
+    args: JSONObject,
+    now: Instant,
+    zone: ZoneId,
+): ParsedScopedAction? =
+    try {
+        require(
+            args.allowed(
+                "at",
+                "time",
+                "label",
+                "weekdays",
+                "rrule",
+                "recurrence",
+                "skip_holidays",
+                "holiday_region",
+                "region",
+                "system_clock",
+                "timezone",
+            ),
+        )
+        require(args.has("at") != args.has("time"))
+        val weekdays = args.alarmWeekdays()
+        val localTime = if (args.has("time")) args.input("time", 5) else null
+        if (weekdays.isNotEmpty()) require(localTime != null)
+        val alarmZone = if (args.has("timezone")) ZoneId.of(args.input("timezone", 128)) else zone
+        val skipHolidays = if (args.has("skip_holidays")) args.get("skip_holidays") as Boolean else false
+        val regions =
+            listOf("holiday_region", "region")
+                .filter { args.has(it) }
+                .map { normalizeHolidayRegion(args.input(it, 64)) }
+                .distinct()
+        require(regions.size <= 1 && regions.all { code -> SUPPORTED_HOLIDAY_REGIONS.any { it.code == code } })
+        require(!skipHolidays || weekdays.isNotEmpty())
+        val region = if (skipHolidays) regions.singleOrNull() ?: "CN" else null
+        val systemClock = if (args.has("system_clock")) args.get("system_clock") as Boolean else false
+        val resolution =
+            if (args.has("at")) {
+                val instant = args.instant("at")
+                require(instant > now)
+                LocalAlarmResolution(instant)
+            } else if (weekdays.isNotEmpty()) {
+                nextWeeklyAlarmInstant(
+                    time = requireNotNull(localTime),
+                    weekdays = weekdays,
+                    after = now,
+                    zone = alarmZone,
+                    skipHolidays = skipHolidays,
+                    holidayRegion = region,
+                )
+            } else {
+                resolveLocalAlarmWithAmbiguity(requireNotNull(localTime), now, alarmZone)
+            }
+        val label = args.input("label", 200, "定时提醒")
+        val alarm =
+            MobileAction.Alarm(
+                whenDue = resolution.instant,
+                label = label,
+                weekdays = weekdays,
+                skipHolidays = skipHolidays,
+                holidayRegion = region,
+                localTime = localTime,
+                zoneId = if (localTime != null) alarmZone.id else null,
+            )
+        ParsedScopedAction(
+            action = MobileScopedAction.AlarmCreate(alarm, systemClock),
+            requestedRecurringReminder = weekdays.isNotEmpty(),
+            requestedSystemReminder = systemClock,
+            substantiveAmbiguity = resolution.ambiguity,
+            scopeSummary = "设置提醒「$label」",
+        )
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (_: JSONException) {
+        null
+    } catch (_: RuntimeException) {
+        null
+    }
+
 internal data class LocalAlarmResolution(
     val instant: Instant,
     val ambiguity: String? = null,
@@ -473,10 +615,10 @@ internal fun nextWeeklyAlarmInstant(
     holidayCalendar: RegionalHolidayCalendar = DefaultRegionalHolidayCalendar(),
 ): LocalAlarmResolution {
     require(time.matches(Regex("[0-2][0-9]:[0-5][0-9]")))
-    val days = weekdays.mapNotNull(::weekdayTokenToDayOfWeek).toSet()
+    val days = weekdays.map { requireNotNull(weekdayTokenToDayOfWeek(it)) }.toSet()
     require(days.isNotEmpty()) { "At least one valid weekday is required" }
     val clock = LocalTime.parse(time)
-    val region = holidayRegion?.takeIf { it.isNotBlank() } ?: "CN"
+    val region = normalizeHolidayRegion(holidayRegion ?: "CN")
     val candidateDate = after.atZone(zone).toLocalDate()
     val maxLookahead = if (skipHolidays) 366 else 8
     for (offset in 0..maxLookahead) {
@@ -485,7 +627,13 @@ internal fun nextWeeklyAlarmInstant(
         val candidate = resolveAlarmMinute(date.atTime(clock), zone)
         // During a fall-back the first occurrence can be past even when the clock reads an earlier minute.
         if (candidate.instant <= after) continue
-        if (skipHolidays && holidayCalendar.isHoliday(date, region)) continue
+        if (skipHolidays) {
+            if (holidayCalendar is DefaultRegionalHolidayCalendar && !hasWeeklyHolidayData(date, region)) {
+                // An explicit override or imported entry is authoritative for that date only.
+                require(!holidayCalendar.evaluateDay(date, region).source.startsWith("builtin:"))
+            }
+            if (holidayCalendar.isHoliday(date, region)) continue
+        }
         return candidate
     }
     throw IllegalArgumentException("No matching future weekday found for alarm")
@@ -605,7 +753,7 @@ internal fun MobileTask.parseScopedAction(
     defaultCalendarDetail: CalendarDetailLevel? = null,
     defaultLocationPrecision: LocationScopePrecision? = null,
 ): ParsedScopedAction? =
-    runCatching {
+    try {
         val args = arguments
         when (operation) {
             "calendar.events", "calendar.list" -> {
@@ -739,53 +887,7 @@ internal fun MobileTask.parseScopedAction(
                     scopeSummary = "倒计时「$label」(${seconds.toLong()}秒)",
                 )
             }
-            "alarms.create" -> {
-                require(args.has("at") != args.has("time"))
-                val weekdays = args.optionalStringList("weekdays", 16).map { it.lowercase() }.toSet()
-                require(weekdays.all { it in validWeekdays })
-                if (weekdays.isNotEmpty()) require(args.has("time"))
-                val recurrence = args.optionalText("recurrence", 500) ?: args.optionalText("rrule", 500)
-                val skipHolidays = args.optBoolean("skip_holidays", false)
-                val region = args.optionalText("holiday_region", 64) ?: args.optionalText("region", 64)
-                val systemClock = args.optBoolean("system_clock", false)
-                val localTime = if (args.has("time")) args.input("time", 5) else null
-                val resolution =
-                    if (args.has("at")) {
-                        val instant = args.instant("at")
-                        require(instant > now)
-                        LocalAlarmResolution(instant)
-                    } else if (weekdays.isNotEmpty()) {
-                        nextWeeklyAlarmInstant(
-                            time = requireNotNull(localTime),
-                            weekdays = weekdays,
-                            after = now,
-                            zone = zone,
-                            skipHolidays = skipHolidays,
-                            holidayRegion = region,
-                        )
-                    } else {
-                        resolveLocalAlarmWithAmbiguity(requireNotNull(localTime), now, zone)
-                    }
-                val label = args.input("label", 200, "定时提醒")
-                val alarm =
-                    MobileAction.Alarm(
-                        whenDue = resolution.instant,
-                        label = label,
-                        weekdays = weekdays,
-                        recurrenceRule = recurrence,
-                        skipHolidays = skipHolidays,
-                        holidayRegion = region,
-                        localTime = localTime,
-                        zoneId = if (localTime != null) zone.id else null,
-                    )
-                ParsedScopedAction(
-                    action = MobileScopedAction.AlarmCreate(alarm, systemClock),
-                    requestedRecurringReminder = weekdays.isNotEmpty() || recurrence != null,
-                    requestedSystemReminder = systemClock,
-                    substantiveAmbiguity = resolution.ambiguity,
-                    scopeSummary = "设置提醒「$label」",
-                )
-            }
+            "alarms.create" -> parseScopedAlarm(args, now, zone)
             "alarms.cancel" -> {
                 val id = args.input("id", 128)
                 ParsedScopedAction(
@@ -866,7 +968,11 @@ internal fun MobileTask.parseScopedAction(
             }
             else -> null
         }
-    }.getOrNull()
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (_: Exception) {
+        null
+    }
 
 internal class MobileActionReview(
     val title: String,
@@ -1001,7 +1107,9 @@ internal fun MobileScopedAction.review(
                 }
             val holidayLine =
                 if (alarm.skipHolidays) {
-                    "\n节假日 · 跳过${alarm.holidayRegion?.takeIf { it.isNotBlank() }?.let { "（$it）" }.orEmpty()}法定节假日"
+                    val region = alarm.holidayRegion ?: "CN"
+                    val through = weeklyHolidayYears(region)?.let { "（年表至 ${it.last} 年，超出后暂停）" }.orEmpty()
+                    "\n节假日 · 跳过（$region）法定节假日$through"
                 } else {
                     ""
                 }
@@ -1009,6 +1117,7 @@ internal fun MobileScopedAction.review(
                 if (zhDays.isNotEmpty()) "设置重复定时提醒？" else "设置定时提醒？",
                 "$header\n${alarm.label}\n首次提醒 · ${display(alarm.whenDue)}" +
                     repeatLine +
+                    (if (zhDays.isNotEmpty()) alarm.zoneId?.let { " · $it" }.orEmpty() else "") +
                     holidayLine +
                     "\n通知方式 · 本应用通知（不更改系统闹钟）",
                 deadline,
@@ -1161,7 +1270,12 @@ internal class MobileActionFlow(
             val action =
                 task.action(scope.grant, alias, nowInstant, currentZone)
                     ?: return reject("请求超出本次选择的范围。仅支持单条日程、单次提醒和整数秒倒计时")
-            val shown = device.describe(action, currentZone)
+            val shown =
+                try {
+                    device.describe(action, currentZone)
+                } catch (refusal: PreWriteRefusalException) {
+                    return reject(refusal.message ?: REMINDER_CHECK_UNAVAILABLE)
+                }
             checkAccess()
             val review =
                 action.review(scope, currentZone, legacyDeadline, shown) ?: return reject("没有找到此 Bot 的提醒")
@@ -1183,6 +1297,8 @@ internal class MobileActionFlow(
                 mobileResult("succeeded").put("data", data)
             } catch (stop: CancellationException) {
                 throw stop
+            } catch (refusal: PreWriteRefusalException) {
+                reject(refusal.message ?: REMINDER_CHECK_UNAVAILABLE)
             } catch (_: Exception) {
                 mobileResult("failed").put("error", "操作结果未确认，设备上可能已有变化")
             }
@@ -1317,6 +1433,10 @@ internal class MobileActionFlow(
                 coordinator?.completeFailed(handle, "操作已取消", MobileExecutionStatus.CANCELLED_BY_USER, now().toEpochMilli())
             }
             throw stop
+        } catch (refusal: PreWriteRefusalException) {
+            val reason = refusal.message ?: REMINDER_CHECK_UNAVAILABLE
+            handle?.let { coordinator?.completeFailed(it, reason, MobileExecutionStatus.DENIED, now().toEpochMilli()) }
+            return reject(reason)
         } catch (_: Exception) {
             handle?.let {
                 coordinator?.completeFailed(it, "操作结果未确认，设备上可能已有变化", MobileExecutionStatus.FAILED, now().toEpochMilli())

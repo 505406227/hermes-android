@@ -31,6 +31,7 @@ import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
 import androidx.health.connect.client.records.Vo2MaxRecord
 import androidx.health.connect.client.records.WeightRecord
+import androidx.health.connect.client.records.metadata.DataOrigin
 import androidx.health.connect.client.records.metadata.Metadata
 import androidx.health.connect.client.request.AggregateGroupByDurationRequest
 import androidx.health.connect.client.request.AggregateGroupByPeriodRequest
@@ -41,6 +42,7 @@ import androidx.health.connect.client.units.Energy
 import androidx.health.connect.client.units.Mass
 import androidx.health.connect.client.units.Percentage
 import androidx.health.connect.client.units.Volume
+import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Clock
@@ -200,6 +202,12 @@ internal data class HealthAggregateResult(
     val dataOrigins: Set<String> = emptySet(),
 )
 
+// Health Connect reports a single set of origins for the entire aggregation.
+internal data class HealthAggregateBatch(
+    val results: Map<String, HealthAggregateResult> = emptyMap(),
+    val origins: Set<String> = results.values.flatMapTo(mutableSetOf()) { it.dataOrigins },
+)
+
 internal data class HealthGroupedAggregateBucket(
     val start: Instant,
     val end: Instant,
@@ -245,6 +253,12 @@ internal interface HealthConnectBackend {
             .mapNotNull { metric ->
                 aggregateMetric(metric, start, end)?.let { metric to it }
             }.toMap()
+
+    suspend fun aggregateBatch(
+        metrics: Set<String>,
+        start: Instant,
+        end: Instant,
+    ): HealthAggregateBatch = HealthAggregateBatch(aggregateMetrics(metrics, start, end))
 
     suspend fun aggregateGrouped(
         metrics: Set<String>,
@@ -800,7 +814,13 @@ internal class MobileHealthConnectExecutor(
                             )
                         } else {
                             val samples = backend.readSummedIntervals(metric, startInstant, endInstant, checkActive)
-                            aggregateSummed(spec.unit, samples, buckets, checkActive)
+                            aggregateSummed(
+                                spec.unit,
+                                samples,
+                                buckets,
+                                checkActive,
+                                energy = metric == "resting_energy" || metric == "active_energy",
+                            )
                         }
                     metricsJson.put(metric, summary)
                 }
@@ -1179,9 +1199,6 @@ internal class MobileHealthConnectExecutor(
                         groupableMetrics.add("active_energy")
                         overallMetrics.add("total_calories")
                         overallMetrics.add("active_energy")
-                    } else if (hasBmr) {
-                        groupableMetrics.add("basal_calories")
-                        overallMetrics.add("basal_calories")
                     }
                 }
                 "sleep" -> overallMetrics.add("sleep")
@@ -1195,6 +1212,7 @@ internal class MobileHealthConnectExecutor(
             } else {
                 mutableMapOf()
             }
+        var energyPeriodMismatch = false
         val byBucket =
             loadGroupedBuckets(
                 metrics = groupableMetrics,
@@ -1203,36 +1221,9 @@ internal class MobileHealthConnectExecutor(
                 end = end,
                 interval = interval,
                 singleBucketFallback = overall,
+                onEnergyPeriodMismatch = { energyPeriodMismatch = true },
                 checkActive = checkActive,
             )
-
-        // Fetch BMR fallback batch only when total_calories returned null and BMR is already granted.
-        if ("resting_energy" in requestedMetrics &&
-            hasTotalAndActive &&
-            hasBmr &&
-            overall["total_calories"]?.value == null
-        ) {
-            checkActive()
-            val bmrOverall = backend.aggregateMetrics(setOf("basal_calories"), startInstant, endInstant)
-            overall.putAll(bmrOverall)
-            val bmrByBucket =
-                loadGroupedBuckets(
-                    metrics = setOf("basal_calories"),
-                    buckets = buckets,
-                    start = start,
-                    end = end,
-                    interval = interval,
-                    singleBucketFallback = bmrOverall,
-                    checkActive = checkActive,
-                )
-            for (index in byBucket.indices) {
-                checkActive()
-                val bmrRow = bmrByBucket[index]
-                if (bmrRow.isNotEmpty()) {
-                    byBucket[index] = byBucket[index] + bmrRow
-                }
-            }
-        }
 
         val cyclingByBucket =
             if (mergedCycling != null && mergedCycling.windows.isNotEmpty()) {
@@ -1259,6 +1250,8 @@ internal class MobileHealthConnectExecutor(
             overallCyclingDistance = overallCyclingDistance,
             hasTotalAndActive = hasTotalAndActive,
             hasBmr = hasBmr,
+            interval = interval,
+            energyPeriodMismatch = energyPeriodMismatch,
         )
     }
 
@@ -1269,6 +1262,7 @@ internal class MobileHealthConnectExecutor(
         end: OffsetDateTime,
         interval: HealthSummaryInterval,
         singleBucketFallback: Map<String, HealthAggregateResult>,
+        onEnergyPeriodMismatch: () -> Unit,
         checkActive: () -> Unit,
     ): MutableList<Map<String, HealthAggregateResult>> {
         if (metrics.isEmpty()) {
@@ -1280,6 +1274,10 @@ internal class MobileHealthConnectExecutor(
         checkActive()
         val grouped = backend.aggregateGrouped(metrics, start, end, interval, checkActive)
         if (grouped != null) {
+            if ("active_energy" in metrics || "total_calories" in metrics || "basal_calories" in metrics) {
+                val expected = buckets.associate { it.startInstant to it.endInstant }
+                if (grouped.any { expected[it.start] != it.end }) onEnergyPeriodMismatch()
+            }
             return matchGroupedBuckets(buckets, grouped, checkActive)
         }
         // Fallback for test fakes implementing aggregateMetric without aggregateGrouped.
@@ -1296,6 +1294,13 @@ internal class MobileHealthConnectExecutor(
         grouped: List<HealthGroupedAggregateBucket>,
         checkActive: () -> Unit,
     ): MutableList<Map<String, HealthAggregateResult>> {
+        fun HealthGroupedAggregateBucket.forPeriod(bucket: HealthTimeBucket): Map<String, HealthAggregateResult> =
+            if (start == bucket.startInstant && end == bucket.endInstant) {
+                metrics
+            } else {
+                metrics - "total_calories" - "active_energy" - "basal_calories"
+            }
+
         val byStart = grouped.associateBy { it.start }
         val sortedGrouped = grouped.sortedBy { it.start }
         var sweepIndex = 0
@@ -1304,7 +1309,7 @@ internal class MobileHealthConnectExecutor(
             checkActive()
             val exact = byStart[bucket.startInstant]
             if (exact != null) {
-                matched[index] = exact.metrics
+                matched[index] = exact.forPeriod(bucket)
                 continue
             }
             while (sweepIndex < sortedGrouped.size && sortedGrouped[sweepIndex].start.isBefore(bucket.startInstant)) {
@@ -1312,7 +1317,7 @@ internal class MobileHealthConnectExecutor(
             }
             val candidate = sortedGrouped.getOrNull(sweepIndex)
             if (candidate != null && !candidate.start.isBefore(bucket.startInstant) && candidate.start.isBefore(bucket.endInstant)) {
-                matched[index] = candidate.metrics
+                matched[index] = candidate.forPeriod(bucket)
             }
         }
         return matched
@@ -1394,10 +1399,17 @@ internal class MobileHealthConnectExecutor(
         plan: NativeBatchPlan,
         checkActive: () -> Unit,
     ): JSONObject {
+        fun valid(value: Double?) = if (metric == "active_energy") value.validEnergy() else value
+
         val series = JSONArray()
+        var hasValue = false
+        var invalid = plan.energyPeriodMismatch
         for ((index, bucket) in buckets.withIndex()) {
             checkActive()
-            val value = plan.byBucket[index][metric]?.value
+            val raw = plan.byBucket[index][metric]?.value
+            val value = valid(raw)
+            if (value != null) hasValue = true
+            if (raw != null && value == null) invalid = true
             series.put(
                 JSONObject()
                     .put("start", bucket.start.toString())
@@ -1405,9 +1417,10 @@ internal class MobileHealthConnectExecutor(
                     .put("value", value?.let(::roundHealthNumber) ?: JSONObject.NULL),
             )
         }
+        val total = valid(plan.overall[metric]?.value).takeUnless { metric == "active_energy" && (!hasValue || invalid) }
         return JSONObject()
             .put("unit", unit)
-            .put("total", plan.overall[metric]?.value?.let(::roundHealthNumber) ?: JSONObject.NULL)
+            .put("total", total?.let(::roundHealthNumber) ?: JSONObject.NULL)
             .put("series", series)
     }
 
@@ -1517,65 +1530,266 @@ internal class MobileHealthConnectExecutor(
         plan: NativeBatchPlan,
         checkActive: () -> Unit,
     ): JSONObject {
-        if (plan.hasTotalAndActive) {
-            val overallTotalValue = plan.overall["total_calories"]?.value
-            if (overallTotalValue != null) {
-                val overallActiveValue = plan.overall["active_energy"]?.value ?: 0.0
-                val rawTotals = backend.readSummedIntervals("total_calories", startInstant, endInstant, checkActive)
-                val sourceStats = summarizeIntervalSources(rawTotals, startInstant, endInstant, checkActive)
-                val series = JSONArray()
-
-                for ((index, bucket) in buckets.withIndex()) {
-                    checkActive()
-                    val bucketTotalValue = plan.byBucket[index]["total_calories"]?.value
-                    val value =
-                        bucketTotalValue?.let { total ->
-                            val active = plan.byBucket[index]["active_energy"]?.value ?: 0.0
-                            (total - active).coerceAtLeast(0.0)
-                        }
-                    series.put(
-                        JSONObject()
-                            .put("start", bucket.start.toString())
-                            .put("end", bucket.end.toString())
-                            .put("value", value?.let(::roundHealthNumber) ?: JSONObject.NULL),
-                    )
+        // Health Connect can synthesize both a total and a basal value without any energy records.
+        // Read each authorized stream at most once for the range; never use aggregate origins as proof.
+        suspend fun records(
+            metric: String,
+            guard: () -> Unit,
+        ): List<List<HealthIntervalSample>> {
+            guard()
+            val samples = backend.readSummedIntervals(metric, startInstant, endInstant, guard).sortedBy { it.start }
+            val grouped = List(buckets.size) { mutableListOf<HealthIntervalSample>() }
+            var first = 0
+            for (sample in samples) {
+                guard()
+                while (first < buckets.size && buckets[first].endInstant <= sample.start) first++
+                var index = first
+                while (index < buckets.size && sample.affects(buckets[index])) {
+                    guard()
+                    grouped[index++].add(sample)
                 }
+            }
+            return grouped
+        }
 
-                val restingOverall = (overallTotalValue - overallActiveValue).coerceAtLeast(0.0)
-                val multipleSources = sourceStats.sourceCount > 1
-                return JSONObject().apply {
-                    put("unit", unit)
-                    put("total", roundHealthNumber(restingOverall))
-                    put("series", series)
-                    if (multipleSources) {
-                        put("multiple_sources", true)
-                        put("source_count", sourceStats.sourceCount)
-                    }
-                    if (sourceStats.hasCrossSourceOverlap) {
-                        put("source_overlap", true)
-                    }
-                }
+        val readPair =
+            plan.hasTotalAndActive &&
+                (plan.hasBmr || plan.byBucket.any { restingDifference(it["total_calories"]?.value, it["active_energy"]?.value) != null })
+        val totals = if (readPair) records("total_calories", checkActive) else emptyList()
+        val activity = if (readPair) records("active_energy", checkActive) else emptyList()
+        val values = MutableList<Double?>(buckets.size) { null }
+        val unresolved = BooleanArray(buckets.size)
+        val invalid = BooleanArray(buckets.size)
+
+        fun canSupplement(index: Int) = values[index] == null && !invalid[index]
+
+        val usedTotals = EnergySources()
+        val usedBasal = EnergySources()
+        var measuredTotal = 0.0
+        var measuredActive = 0.0
+
+        for ((index, bucket) in buckets.withIndex()) {
+            checkActive()
+            val row = plan.byBucket[index]
+            val total = row["total_calories"]?.value
+            val active = row["active_energy"]?.value
+            val burned = totals.getOrNull(index).orEmpty()
+            val exercised = activity.getOrNull(index).orEmpty()
+            if ((total != null && total.validEnergy() == null) ||
+                (active != null && active.validEnergy() == null) ||
+                burned.any { !it.validEnergyRecord() } ||
+                exercised.any { !it.validEnergyRecord() }
+            ) {
+                invalid[index] = true
+                unresolved[index] = true
+                continue
+            }
+            val difference = restingDifference(total, active)
+            if (difference != null &&
+                bucket.supportsEnergy(total, burned, checkActive) &&
+                bucket.supportsEnergy(active, exercised, checkActive) &&
+                burned.eachOverlaps(exercised) &&
+                exercised.eachOverlaps(burned)
+            ) {
+                values[index] = difference
+                measuredTotal += requireNotNull(total)
+                measuredActive += requireNotNull(active)
+                usedTotals.record(burned, checkActive)
+            } else {
+                unresolved[index] = total != null || active != null || burned.isNotEmpty() || exercised.isNotEmpty()
             }
         }
 
-        if (plan.hasBmr) {
-            return aggregateNonPrioritySummedNative("basal_calories", unit, buckets, startInstant, endInstant, plan, checkActive)
-        }
+        var invalidPeriod = plan.energyPeriodMismatch
+        var overallBasal: Double? = null
+        if (plan.hasBmr && buckets.indices.any(::canSupplement)) {
+            // Keep the optional basal read out of the primary batch. A provider failure here
+            // must not erase unrelated metrics, but cancellation and authorization still win.
+            var checking = false
 
-        val emptySeries = JSONArray()
-        for (bucket in buckets) {
+            fun guard() {
+                checking = true
+                checkActive()
+                checking = false
+            }
+            try {
+                guard()
+                val raw = records("basal_calories", ::guard)
+                if (buckets.indices.any { canSupplement(it) && raw[it].isNotEmpty() }) {
+                    guard()
+                    val metrics = setOf("basal_calories")
+                    val overall = backend.aggregateMetrics(metrics, startInstant, endInstant)
+                    val grouped =
+                        loadGroupedBuckets(
+                            metrics,
+                            buckets,
+                            buckets.first().start,
+                            buckets.last().end,
+                            plan.interval,
+                            overall,
+                            onEnergyPeriodMismatch = { invalidPeriod = true },
+                            checkActive = ::guard,
+                        )
+                    overallBasal = overall["basal_calories"]?.value.validEnergy()
+                    for ((index, bucket) in buckets.withIndex()) {
+                        guard()
+                        if (!canSupplement(index)) continue
+                        val basal = grouped[index]["basal_calories"]?.value
+                        val segments = raw[index]
+                        if (bucket.supportsEnergy(basal, segments, ::guard)) {
+                            values[index] = basal
+                            unresolved[index] = false
+                            usedBasal.record(segments, ::guard)
+                        } else if (basal != null || segments.isNotEmpty()) {
+                            unresolved[index] = true
+                        }
+                    }
+                }
+            } catch (failure: Exception) {
+                if (checking ||
+                    failure is CancellationException ||
+                    failure is MobileHealthPermissionException ||
+                    failure is SecurityException
+                ) {
+                    throw failure
+                }
+                checkActive()
+                invalidPeriod = true
+            }
+        }
+        val overall =
+            when {
+                invalidPeriod || unresolved.any { it } -> null
+                usedTotals.used && usedBasal.used -> null
+                usedTotals.used -> {
+                    val total = plan.overall["total_calories"]?.value
+                    val active = plan.overall["active_energy"]?.value
+                    restingDifference(total, active)?.takeIf { total.agreesWith(measuredTotal) && active.agreesWith(measuredActive) }
+                }
+                usedBasal.used -> overallBasal?.takeIf { it.agreesWith(values.filterNotNull().sum()) }
+                else -> null
+            }
+
+        val series = JSONArray()
+        for ((index, bucket) in buckets.withIndex()) {
             checkActive()
-            emptySeries.put(
+            series.put(
                 JSONObject()
                     .put("start", bucket.start.toString())
                     .put("end", bucket.end.toString())
-                    .put("value", JSONObject.NULL),
+                    .put("value", values[index]?.let(::roundHealthNumber) ?: JSONObject.NULL),
             )
         }
-        return JSONObject()
-            .put("unit", unit)
-            .put("total", JSONObject.NULL)
-            .put("series", emptySeries)
+        val stats = listOf(usedTotals, usedBasal)
+        val sourceCount = stats.maxOf { it.sourceCount }
+        return JSONObject().apply {
+            put("unit", unit)
+            put("total", overall?.let(::roundHealthNumber) ?: JSONObject.NULL)
+            put("series", series)
+            if (sourceCount > 1) {
+                put("multiple_sources", true)
+                put("source_count", sourceCount)
+            }
+            if (stats.any { it.hasCrossSourceOverlap }) put("source_overlap", true)
+        }
+    }
+
+    private fun HealthIntervalSample.affects(bucket: HealthTimeBucket): Boolean =
+        if (end.isAfter(start)) {
+            start < bucket.endInstant && end > bucket.startInstant
+        } else {
+            start >= bucket.startInstant && start < bucket.endInstant
+        }
+
+    /** Only count the route used in this bucket. Samples are already sorted by start. */
+    private class EnergySources {
+        private val origins = mutableSetOf<String>()
+        val sourceCount get() = origins.size
+        var used = false
+            private set
+        var hasCrossSourceOverlap = false
+            private set
+
+        fun record(
+            samples: List<HealthIntervalSample>,
+            checkActive: () -> Unit,
+        ) {
+            used = true
+            var latest: HealthIntervalSample? = null
+            for (sample in samples) {
+                checkActive()
+                val origin = sample.dataOrigin?.takeIf(String::isNotBlank) ?: continue
+                origins.add(origin)
+                if (latest != null && latest.dataOrigin != origin && latest.end > sample.start) hasCrossSourceOverlap = true
+                if (latest == null || sample.end > latest.end) latest = sample
+            }
+        }
+    }
+
+    private fun Double?.agreesWith(measured: Double): Boolean = this != null && measured.isFinite() && abs(this - measured) < 0.001
+
+    /** Both lists are sorted by start. Never offset one day's total with a different day's activity. */
+    private fun List<HealthIntervalSample>.eachOverlaps(other: List<HealthIntervalSample>): Boolean {
+        var index = 0
+        for (sample in this) {
+            while (index < other.size && other[index].end <= sample.start) index++
+            if (index == other.size || other[index].start >= sample.end) return false
+        }
+        return true
+    }
+
+    /** Verify the platform result from the actual intervals, including partially recorded days. */
+    private fun HealthTimeBucket.supportsEnergy(
+        amount: Double?,
+        samples: List<HealthIntervalSample>,
+        checkActive: () -> Unit,
+    ): Boolean {
+        val native = amount.validEnergy() ?: return false
+        if (samples.isEmpty()) return false
+        var recorded = 0.0
+        var lastEnd = startInstant
+        var overlaps = false
+        for (sample in samples) {
+            checkActive()
+            if (!sample.validEnergyRecord()) return false
+            recorded += overlapContribution(sample, startInstant, endInstant) ?: return false
+            if (sample.start < lastEnd && lastEnd > startInstant) overlaps = true
+            lastEnd = maxOf(lastEnd, sample.end)
+        }
+        if (!overlaps) return native.agreesWith(recorded)
+
+        // Priority can change at each boundary. Count a covered interval only once, at a
+        // rate supported by its active devices. Uncovered time contributes no evidence.
+        val byEnd = samples.sortedBy { it.end }
+        val rates = sortedMapOf<Double, Int>()
+        var minimum = 0.0
+        var maximum = 0.0
+        var startIndex = 0
+        var endIndex = 0
+        var at = startInstant
+        while (at < endInstant) {
+            checkActive()
+            while (startIndex < samples.size && samples[startIndex].start <= at) {
+                checkActive()
+                val rate = samples[startIndex++].energyPerSecond()
+                rates[rate] = (rates[rate] ?: 0) + 1
+            }
+            while (endIndex < byEnd.size && byEnd[endIndex].end <= at) {
+                checkActive()
+                val rate = byEnd[endIndex++].energyPerSecond()
+                val count = rates.getValue(rate)
+                if (count == 1) rates.remove(rate) else rates[rate] = count - 1
+            }
+            val next = minOf(endInstant, samples.getOrNull(startIndex)?.start ?: endInstant, byEnd.getOrNull(endIndex)?.end ?: endInstant)
+            if (rates.isNotEmpty()) {
+                val seconds = secondsBetween(at, next)
+                minimum += rates.firstKey() * seconds
+                maximum += rates.lastKey() * seconds
+            }
+            at = next
+        }
+        if (!minimum.isFinite() || !maximum.isFinite()) return false
+        return (native >= minimum || native.agreesWith(minimum)) && (native <= maximum || native.agreesWith(maximum))
     }
 
     private fun aggregateSummed(
@@ -1583,6 +1797,7 @@ internal class MobileHealthConnectExecutor(
         samples: List<HealthIntervalSample>,
         buckets: List<HealthTimeBucket>,
         checkActive: () -> Unit,
+        energy: Boolean = false,
     ): JSONObject {
         val rangeStart = buckets.first().startInstant
         val rangeEnd = buckets.last().endInstant
@@ -1591,9 +1806,20 @@ internal class MobileHealthConnectExecutor(
         val series = JSONArray()
         var overallTotal = 0.0
         var hasAnySample = false
+        var invalidEnergy = false
 
         for (bucket in buckets) {
             checkActive()
+            if (energy && samples.any { it.affects(bucket) && !it.validEnergyRecord() }) {
+                invalidEnergy = true
+                series.put(
+                    JSONObject()
+                        .put("start", bucket.start.toString())
+                        .put("end", bucket.end.toString())
+                        .put("value", JSONObject.NULL),
+                )
+                continue
+            }
             var bucketSum = 0.0
             var bucketHasData = false
             val bucketOrigins = linkedSetOf<String>()
@@ -1609,7 +1835,10 @@ internal class MobileHealthConnectExecutor(
                 JSONObject()
                     .put("start", bucket.start.toString())
                     .put("end", bucket.end.toString())
-            if (hasMultipleSources && bucketOrigins.size > 1) {
+            if (energy && !bucketSum.isFinite()) {
+                invalidEnergy = true
+                row.put("value", JSONObject.NULL)
+            } else if (hasMultipleSources && bucketOrigins.size > 1) {
                 row.put("value", JSONObject.NULL)
                 row.put("multiple_sources", true)
             } else {
@@ -1624,7 +1853,8 @@ internal class MobileHealthConnectExecutor(
 
         return JSONObject().apply {
             put("unit", unit)
-            put("total", if (hasAnySample && !hasMultipleSources) roundHealthNumber(overallTotal) else JSONObject.NULL)
+            val validTotal = hasAnySample && !hasMultipleSources && !invalidEnergy && overallTotal.isFinite()
+            put("total", if (validTotal) roundHealthNumber(overallTotal) else JSONObject.NULL)
             put("series", series)
             if (hasMultipleSources) {
                 put("multiple_sources", true)
@@ -2277,15 +2507,21 @@ internal class AndroidHealthConnectBackend(
         metrics: Set<String>,
         start: Instant,
         end: Instant,
-    ): Map<String, HealthAggregateResult> =
+    ): Map<String, HealthAggregateResult> = aggregateBatch(metrics, start, end).results
+
+    override suspend fun aggregateBatch(
+        metrics: Set<String>,
+        start: Instant,
+        end: Instant,
+    ): HealthAggregateBatch =
         wrapSecurity {
-            if (metrics.isEmpty()) return@wrapSecurity emptyMap()
+            if (metrics.isEmpty()) return@wrapSecurity HealthAggregateBatch()
             val granted = grantedPermissions()
             val sdkByMetric = buildSdkAggregateMetricMap(metrics, granted)
-            if (sdkByMetric.isEmpty()) return@wrapSecurity emptyMap()
+            if (sdkByMetric.isEmpty()) return@wrapSecurity HealthAggregateBatch()
             val range = TimeRangeFilter.between(start, end)
             val res = client.aggregate(AggregateRequest(sdkByMetric.values.toSet(), range))
-            extractAggregateResults(sdkByMetric, res)
+            batchWithOrigins(extractAggregateResults(sdkByMetric, res), res.dataOrigins)
         }
 
     override suspend fun aggregateGrouped(
@@ -2406,7 +2642,6 @@ internal class AndroidHealthConnectBackend(
         res: AggregationResult,
     ): Map<String, HealthAggregateResult> {
         val out = linkedMapOf<String, HealthAggregateResult>()
-        val origins = res.dataOrigins.mapTo(linkedSetOf()) { it.packageName }
         for (metric in sdkByMetric.keys) {
             val value =
                 when (metric) {
@@ -2429,8 +2664,8 @@ internal class AndroidHealthConnectBackend(
                     "sodium" -> res[NutritionRecord.SODIUM_TOTAL]?.inMilligrams
                     "caffeine" -> res[NutritionRecord.CAFFEINE_TOTAL]?.inMilligrams
                     else -> null
-                }?.takeIf(Double::isFinite)
-            out[metric] = HealthAggregateResult(value = value, dataOrigins = origins)
+                }
+            out[metric] = aggregateResult(metric, value)
         }
         return out
     }
@@ -2682,17 +2917,7 @@ internal class AndroidHealthConnectBackend(
                         )
                     }
                 "wrist_temperature" ->
-                    readAll(SkinTemperatureRecord::class, start, end, checkActive).flatMap { record ->
-                        val baseline = record.baseline?.inCelsius
-                        val origin = record.metadata.dataOrigin.packageName
-                        val zoneOffset = record.startZoneOffset ?: record.endZoneOffset
-                        record.deltas.mapNotNull { delta ->
-                            val absolute =
-                                computeSkinTemperatureCelsius(baseline, delta.delta.inCelsius)
-                                    ?: return@mapNotNull null
-                            HealthPointSample(delta.time, absolute, origin, zoneOffset)
-                        }
-                    }
+                    readAll(SkinTemperatureRecord::class, start, end, checkActive).flatMap(SkinTemperatureRecord::wristTemperaturePoints)
                 "weight" ->
                     readAll(WeightRecord::class, start, end, checkActive).map {
                         HealthPointSample(
@@ -2902,28 +3127,8 @@ internal class AndroidHealthConnectBackend(
         end: Instant,
         checkActive: () -> Unit = {},
     ): List<HealthIntervalSample> {
-        val bmrRecords = readAll(BasalMetabolicRateRecord::class, start, end, checkActive)
-        if (bmrRecords.isEmpty()) return emptyList()
-        return bmrRecords
-            .groupBy { it.metadata.dataOrigin.packageName }
-            .flatMap { (origin, records) ->
-                checkActive()
-                val sorted = records.sortedBy { it.time }
-                sorted.mapIndexed { index, record ->
-                    val segmentStart = maxOf(record.time, start)
-                    val segmentEnd = minOf(sorted.getOrNull(index + 1)?.time ?: end, end)
-                    val fractionOfDay =
-                        Duration.between(segmentStart, segmentEnd).toMillis().coerceAtLeast(0L) / 86_400_000.0
-                    HealthIntervalSample(
-                        start = segmentStart,
-                        end = segmentEnd,
-                        value = record.basalMetabolicRate.inKilocaloriesPerDay * fractionOfDay,
-                        dataOrigin = origin,
-                        startZoneOffset = record.zoneOffset,
-                        endZoneOffset = record.zoneOffset,
-                    )
-                }
-            }
+        val records = readAll(BasalMetabolicRateRecord::class, start, end, checkActive)
+        return basalEnergyIntervals(records, start, end, checkActive)
     }
 
     private suspend fun readRestingEnergy(
@@ -2939,6 +3144,7 @@ internal class AndroidHealthConnectBackend(
         if (!canReadTotalAndActive && !canReadBmr) {
             throw MobileHealthPermissionException("Missing Health Connect permission for resting_energy")
         }
+        var derived = emptyList<HealthIntervalSample>()
         if (canReadTotalAndActive) {
             val totalIntervals =
                 readAll(TotalCaloriesBurnedRecord::class, start, end, checkActive).map {
@@ -2951,26 +3157,21 @@ internal class AndroidHealthConnectBackend(
                         endZoneOffset = it.endZoneOffset,
                     )
                 }
-            if (totalIntervals.isNotEmpty()) {
-                val activeIntervals =
-                    readAll(ActiveCaloriesBurnedRecord::class, start, end, checkActive).map {
-                        HealthIntervalSample(
-                            start = it.startTime,
-                            end = it.endTime,
-                            value = it.energy.inKilocalories,
-                            dataOrigin = it.metadata.dataOrigin.packageName,
-                            startZoneOffset = it.startZoneOffset,
-                            endZoneOffset = it.endZoneOffset,
-                        )
-                    }
-                val perRecordResting = computeRestingEnergyIntervals(totalIntervals, activeIntervals)
-                if (perRecordResting.isNotEmpty()) {
-                    return perRecordResting
+            val activeIntervals =
+                readAll(ActiveCaloriesBurnedRecord::class, start, end, checkActive).map {
+                    HealthIntervalSample(
+                        start = it.startTime,
+                        end = it.endTime,
+                        value = it.energy.inKilocalories,
+                        dataOrigin = it.metadata.dataOrigin.packageName,
+                        startZoneOffset = it.startZoneOffset,
+                        endZoneOffset = it.endZoneOffset,
+                    )
                 }
-            }
+            derived = computeRestingEnergyIntervals(totalIntervals, activeIntervals, checkActive)
         }
-        if (!canReadBmr) return emptyList()
-        return readBmrSegments(start, end, checkActive)
+        if (!canReadBmr) return derived
+        return supplementRestingEnergy(derived, start, end, checkActive) { readBmrSegments(start, end, checkActive) }
     }
 
     private suspend fun readDerivedBmi(
@@ -3208,6 +3409,22 @@ internal class AndroidHealthConnectBackend(
         } catch (error: SecurityException) {
             throw MobileHealthPermissionException("Missing Health Connect permission", error)
         }
+
+    companion object {
+        // An invalid calorie reading invalidates the period. A missing reading is just a gap.
+        internal fun aggregateResult(
+            metric: String,
+            value: Double?,
+        ): HealthAggregateResult {
+            val energy = metric == "active_energy" || metric == "total_calories" || metric == "basal_calories"
+            return HealthAggregateResult(value = value?.takeIf { energy || it.isFinite() })
+        }
+
+        internal fun batchWithOrigins(
+            results: Map<String, HealthAggregateResult>,
+            origins: Set<DataOrigin>,
+        ): HealthAggregateBatch = HealthAggregateBatch(results, origins.mapTo(linkedSetOf()) { it.packageName })
+    }
 }
 
 /**
@@ -3222,6 +3439,114 @@ internal fun computeSkinTemperatureCelsius(
     return baselineCelsius + deltaCelsius
 }
 
+internal fun SkinTemperatureRecord.wristTemperaturePoints(): List<HealthPointSample> {
+    if (measurementLocation != SkinTemperatureRecord.MEASUREMENT_LOCATION_WRIST) return emptyList()
+    val baseline = this.baseline?.inCelsius
+    val origin = metadata.dataOrigin.packageName
+    val zoneOffset = startZoneOffset ?: endZoneOffset
+    return deltas.mapNotNull { delta ->
+        val absolute =
+            computeSkinTemperatureCelsius(baseline, delta.delta.inCelsius)
+                ?: return@mapNotNull null
+        HealthPointSample(delta.time, absolute, origin, zoneOffset)
+    }
+}
+
+private fun Double?.validEnergy(): Double? = this?.takeIf { it.isFinite() && it >= 0.0 }
+
+private fun HealthIntervalSample.validEnergyRecord(): Boolean = end > start && value.validEnergy() != null && energyPerSecond().isFinite()
+
+private fun HealthIntervalSample.energyPerSecond(): Double = value / secondsBetween(start, end)
+
+private fun secondsBetween(
+    start: Instant,
+    end: Instant,
+): Double = Duration.between(start, end).let { it.seconds + it.nano / 1_000_000_000.0 }
+
+internal fun basalEnergyIntervals(
+    bmrRecords: List<BasalMetabolicRateRecord>,
+    start: Instant,
+    end: Instant,
+    checkActive: () -> Unit = {},
+): List<HealthIntervalSample> {
+    if (bmrRecords.isEmpty()) return emptyList()
+    return bmrRecords
+        .groupBy { it.metadata.dataOrigin.packageName }
+        .flatMap { (origin, records) ->
+            checkActive()
+            val sorted = mutableListOf<BasalMetabolicRateRecord>()
+            for (record in records.sortedBy { it.time }) {
+                checkActive()
+                val previous = sorted.lastOrNull()
+                // A same-source update at the same instant supersedes the previous rate.
+                // Keep a malformed reading visible to validation regardless of tie order.
+                if (previous == null || previous.time != record.time) {
+                    sorted.add(record)
+                } else if (previous.basalMetabolicRate.inKilocaloriesPerDay.validEnergy() != null) {
+                    sorted[sorted.lastIndex] = record
+                }
+            }
+            sorted.mapIndexedNotNull { index, record ->
+                checkActive()
+                val segmentStart = maxOf(record.time, start)
+                val segmentEnd = minOf(sorted.getOrNull(index + 1)?.time ?: end, end)
+                if (segmentEnd <= segmentStart) return@mapIndexedNotNull null
+                val rate = record.basalMetabolicRate.inKilocaloriesPerDay.validEnergy() ?: Double.NaN
+                val fractionOfDay = secondsBetween(segmentStart, segmentEnd) / 86_400.0
+                HealthIntervalSample(
+                    start = segmentStart,
+                    end = segmentEnd,
+                    value = rate * fractionOfDay,
+                    dataOrigin = origin,
+                    startZoneOffset = record.zoneOffset,
+                    endZoneOffset = record.zoneOffset,
+                )
+            }
+        }
+}
+
+private fun restingDifference(
+    total: Double?,
+    active: Double?,
+): Double? {
+    val burned = total.validEnergy() ?: return null
+    val activity = active.validEnergy() ?: return null
+    return (burned - activity).validEnergy()
+}
+
+/** Raw BMR segments can span several total records. Fill only the still-unmeasured portions. */
+internal suspend fun supplementRestingEnergy(
+    measured: List<HealthIntervalSample>,
+    start: Instant,
+    end: Instant,
+    checkActive: () -> Unit,
+    readBasal: suspend () -> List<HealthIntervalSample>,
+): List<HealthIntervalSample> {
+    val windows = mergeTimeWindows(measured.map { HealthTimeWindow(it.start, it.end) }, start, end, checkActive)
+    val gaps = partitionDisjointWindows(start, end, windows.windows).nonCycling
+    if (gaps.isEmpty()) return measured
+    checkActive()
+    return buildList {
+        addAll(measured)
+        for (sample in readBasal()) {
+            checkActive()
+            if (sample.end <= sample.start) {
+                if (gaps.any { (from, to) -> sample.start >= from && sample.start < to }) add(sample.copy(value = Double.NaN))
+                continue
+            }
+            val valid = sample.validEnergyRecord()
+            for ((from, to) in gaps) {
+                checkActive()
+                val left = maxOf(from, sample.start)
+                val right = minOf(to, sample.end)
+                if (right <= left) continue
+                val fraction = secondsBetween(left, right) / secondsBetween(sample.start, sample.end)
+                add(sample.copy(start = left, end = right, value = if (valid) sample.value * fraction else Double.NaN))
+            }
+        }
+    }
+}
+
 /**
  * Computes per-record resting energy intervals by subtracting proportionally overlapping active
  * energy from each individual total-energy record, preserving empty days/hours instead of smearing
@@ -3230,29 +3555,43 @@ internal fun computeSkinTemperatureCelsius(
 internal fun computeRestingEnergyIntervals(
     totalIntervals: List<HealthIntervalSample>,
     activeIntervals: List<HealthIntervalSample>,
+    checkActive: () -> Unit = {},
 ): List<HealthIntervalSample> =
-    totalIntervals.mapNotNull { total ->
-        if (!total.value.isFinite() || !total.end.isAfter(total.start)) return@mapNotNull null
-        var overlappingActive = 0.0
-        for (active in activeIntervals) {
-            if (!active.value.isFinite() || !active.end.isAfter(active.start)) continue
-            val overlapStart = maxOf(total.start, active.start)
-            val overlapEnd = minOf(total.end, active.end)
-            if (!overlapEnd.isAfter(overlapStart)) continue
-            val activeDurationMs = Duration.between(active.start, active.end).toMillis()
-            if (activeDurationMs <= 0L) continue
-            val overlapMs = Duration.between(overlapStart, overlapEnd).toMillis()
-            overlappingActive += active.value * (overlapMs.toDouble() / activeDurationMs.toDouble())
+    buildList {
+        // Keep malformed intervals as private markers. They block basal gap filling and
+        // aggregateSummed emits null for the affected buckets instead of serializing NaN.
+        val activeRecords =
+            activeIntervals.filter {
+                checkActive()
+                val valid = it.validEnergyRecord()
+                if (!valid) add(it.copy(value = Double.NaN))
+                valid
+            }
+        for (total in totalIntervals) {
+            checkActive()
+            if (!total.validEnergyRecord()) {
+                add(total.copy(value = Double.NaN))
+                continue
+            }
+            var overlappingActive = 0.0
+            var measured = false
+            for (active in activeRecords) {
+                checkActive()
+                val overlapStart = maxOf(total.start, active.start)
+                val overlapEnd = minOf(total.end, active.end)
+                if (overlapEnd <= overlapStart) continue
+                measured = true
+                val fraction = secondsBetween(overlapStart, overlapEnd) / secondsBetween(active.start, active.end)
+                overlappingActive += active.value * fraction
+            }
+            if (!measured) continue
+            if (!overlappingActive.isFinite()) {
+                add(total.copy(value = Double.NaN))
+                continue
+            }
+            val resting = restingDifference(total.value, overlappingActive) ?: continue
+            add(total.copy(value = resting))
         }
-        val resting = (total.value - overlappingActive).coerceAtLeast(0.0)
-        HealthIntervalSample(
-            start = total.start,
-            end = total.end,
-            value = resting,
-            dataOrigin = total.dataOrigin,
-            startZoneOffset = total.startZoneOffset,
-            endZoneOffset = total.endZoneOffset,
-        )
     }
 
 private data class NativeBatchPlan(
@@ -3263,6 +3602,8 @@ private data class NativeBatchPlan(
     val overallCyclingDistance: Double?,
     val hasTotalAndActive: Boolean,
     val hasBmr: Boolean,
+    val interval: HealthSummaryInterval,
+    val energyPeriodMismatch: Boolean,
 )
 
 private data class IntervalSourceSummary(
@@ -3292,115 +3633,98 @@ private data class SleepNightStats(
 )
 
 /**
- * Local-only attribution helper for the Android Health Connect settings UI (`#1216`).
- * Queries only already-granted metrics within the non-history lookback window and returns distinct
- * origin package names strictly for on-device display; MUST NOT be wired into Agent tool responses.
+ * Read only selected, permitted metrics for the on-device editor. Never include source packages in tool responses.
  */
 internal suspend fun readLocalConnectedHealthSources(
     backend: HealthConnectBackend,
+    selectedReadMetrics: Set<String>,
     lookbackDays: Long = HEALTH_HISTORY_WINDOW_DAYS,
     clock: Clock = Clock.systemDefaultZone(),
     checkActive: () -> Unit = {},
 ): List<String> {
-    if (backend.availability() != HealthConnectAvailability.Available) return emptyList()
+    val selected = selectedReadMetrics.intersect(HEALTH_ANDROID_SUPPORTED_METRICS)
+    if (selected.isEmpty() || backend.availability() != HealthConnectAvailability.Available) return emptyList()
+    checkActive()
     val granted = backend.grantedPermissions()
-    val readableMetrics =
-        HEALTH_ANDROID_SUPPORTED_METRICS
-            .filter { HealthConnectPermissionCatalog.hasReadPermissionForMetric(it, granted) }
-            .sorted()
-    if (readableMetrics.isEmpty()) return emptyList()
-    val readableSet = readableMetrics.toSet()
+    val readable = selected.filter { HealthConnectPermissionCatalog.hasReadPermissionForMetric(it, granted) }
+    if (readable.isEmpty()) return emptyList()
     val end = clock.instant()
-    val start = end.minus(Duration.ofDays(lookbackDays.coerceAtLeast(1L)))
+    val start = end.minus(Duration.ofDays(lookbackDays.coerceIn(1L, HEALTH_HISTORY_WINDOW_DAYS)))
     val origins = sortedSetOf<String>()
+    val aggregates = linkedSetOf<String>()
+    val native = backend.supportsNativeAggregation()
 
-    if (backend.supportsNativeAggregation()) {
-        val aggMetrics = linkedSetOf<String>()
-        for (metric in readableMetrics) {
-            when (metric) {
-                "steps",
-                "flights_climbed",
-                "active_energy",
-                "exercise_minutes",
-                "sleep",
-                "mindful_minutes",
-                "water",
-                "dietary_energy",
-                "protein",
-                "carbohydrates",
-                "fat",
-                "sugar",
-                "fiber",
-                "sodium",
-                "caffeine",
-                -> aggMetrics.add(metric)
-                "walking_running_distance",
-                "cycling_distance",
-                -> aggMetrics.add("distance")
-                "resting_energy" -> {
-                    val hasTotalAndActive =
-                        HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class) in granted &&
-                            HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class) in granted
-                    if (hasTotalAndActive) {
-                        aggMetrics.add("total_calories")
-                        aggMetrics.add("active_energy")
-                    } else if (HealthPermission.getReadPermission(BasalMetabolicRateRecord::class) in granted) {
-                        aggMetrics.add("basal_calories")
-                    }
-                }
-            }
-        }
-        checkActive()
-        if (aggMetrics.isNotEmpty()) {
-            val aggMap = backend.aggregateMetrics(aggMetrics, start, end)
-            aggMap.values.forEach { origins.addAll(it.dataOrigins) }
-        }
+    fun addOrigin(origin: String?) {
+        if (!origin.isNullOrBlank()) origins.add(origin)
     }
 
-    for (metric in readableMetrics) {
+    fun overlaps(
+        from: Instant,
+        until: Instant,
+    ): Boolean = from < until && from < end && until > start
+
+    for (metric in readable) {
         checkActive()
-        val spec = healthMetricSpecs[metric] ?: continue
-        when (spec.category) {
-            HealthMetricCategory.Measured -> {
-                if (metric == "walking_heart_rate" && "heart_rate" in readableSet) continue
-                if (metric == "body_mass_index" && "weight" in readableSet) continue
+        val category = healthMetricSpecs[metric]?.category ?: continue
+        // A distance total cannot distinguish walking from cycling. A calorie component alone
+        // does not establish resting energy. Check actual intervals for activity and rest.
+        if (native &&
+            metric !in setOf("walking_running_distance", "cycling_distance", "resting_energy", "active_energy") &&
+            (
+                category == HealthMetricCategory.Summed ||
+                    category == HealthMetricCategory.Sleep ||
+                    category == HealthMetricCategory.Mindfulness
+            )
+        ) {
+            aggregates.add(metric)
+            continue
+        }
+        when (category) {
+            HealthMetricCategory.Measured ->
                 backend.readMeasuredPoints(metric, start, end, checkActive).forEach {
-                    it.dataOrigin?.takeIf(String::isNotBlank)?.let(origins::add)
+                    if (it.time >= start && it.time < end && it.value.isFinite()) addOrigin(it.dataOrigin)
                 }
-            }
-            HealthMetricCategory.BloodPressure -> {
+            HealthMetricCategory.BloodPressure ->
                 backend.readBloodPressure(start, end, checkActive).forEach {
-                    it.dataOrigin?.takeIf(String::isNotBlank)?.let(origins::add)
-                }
-            }
-            HealthMetricCategory.Workouts -> {
-                backend.readWorkouts(start, end, checkActive).forEach {
-                    it.source.takeIf(String::isNotBlank)?.let(origins::add)
-                }
-            }
-            HealthMetricCategory.Summed ->
-                if (!backend.supportsNativeAggregation()) {
-                    backend.readSummedIntervals(metric, start, end, checkActive).forEach {
-                        it.dataOrigin?.takeIf(String::isNotBlank)?.let(origins::add)
+                    if (it.time >= start && it.time < end && it.systolicMmHg.isFinite() && it.diastolicMmHg.isFinite()) {
+                        addOrigin(it.dataOrigin)
                     }
+                }
+            HealthMetricCategory.Workouts ->
+                backend.readWorkouts(start, end, checkActive).forEach {
+                    if (overlaps(it.start, it.end)) addOrigin(it.source)
+                }
+            HealthMetricCategory.Summed ->
+                backend.readSummedIntervals(metric, start, end, checkActive).forEach {
+                    if (overlaps(it.start, it.end) && it.value.validSourceAmount(metric)) addOrigin(it.dataOrigin)
                 }
             HealthMetricCategory.Sleep ->
-                if (!backend.supportsNativeAggregation()) {
-                    backend.readSleepNights(start, end, checkActive).forEach {
-                        it.dataOrigin?.takeIf(String::isNotBlank)?.let(origins::add)
-                    }
+                backend.readSleepNights(start, end, checkActive).forEach {
+                    if (overlaps(it.start, it.end)) addOrigin(it.dataOrigin)
                 }
             HealthMetricCategory.Mindfulness ->
-                if (!backend.supportsNativeAggregation()) {
-                    backend.readMindfulnessIntervals(start, end, checkActive).forEach {
-                        it.dataOrigin?.takeIf(String::isNotBlank)?.let(origins::add)
-                    }
+                backend.readMindfulnessIntervals(start, end, checkActive).forEach {
+                    if (overlaps(it.start, it.end) && it.value.isFinite() && it.value >= 0) addOrigin(it.dataOrigin)
                 }
             HealthMetricCategory.UnavailableOnAndroid -> Unit
         }
     }
+    // Only a wholly valid batch can identify the sources of its members as a group.
+    // After an empty or invalid result, recheck the smaller set, never the discarded metrics.
+    while (aggregates.isNotEmpty()) {
+        checkActive()
+        val batch = backend.aggregateBatch(aggregates.toSet(), start, end)
+        if (!aggregates.removeAll { !batch.results[it]?.value.validSourceAmount(it) }) {
+            batch.origins.forEach(::addOrigin)
+            break
+        }
+    }
+    checkActive()
     return origins.toList()
 }
+
+private fun Double?.validSourceAmount(metric: String): Boolean =
+    if (healthMetricSpecs[metric]?.unit == "kcal") validEnergy() != null else this != null && isFinite() && this >= 0.0
 
 internal fun mergeTimeWindows(
     rawWindows: List<HealthTimeWindow>,

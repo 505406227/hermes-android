@@ -65,20 +65,34 @@ internal class LibraryDraft(
                 if (!actions.downloadable(source)) return reject("暂时无法读取原件")
                 val reference = "library:" + phoneTextDigest(actions.owner + "\u0000" + source.inIndexScope(source.id))
 
-                fun duplicate() = target.draftAttachments.any { it.sourceUri == reference }
+                fun selected() = target.draftAttachments.filter { it.sourceUri == reference }
+                val before = selected()
+                val previous = before.singleOrNull()
 
-                fun full() = (room != null || content.mime in composerImageMimes) && remaining() <= 0
+                fun stillSelected() = current() && selected() == before && actions.downloadable(source)
+
+                fun full() = previous == null && (room != null || content.mime in composerImageMimes) && remaining() <= 0
                 val limit = if (room != null) GROUP_ATTACHMENT_NOTICE else PHOTO_LIMIT_NOTICE
-                if (duplicate()) return reject("这份附件已经在草稿中")
+                if (before.isNotEmpty()) {
+                    if (previous == null || withContext(Dispatchers.IO) { store.hasFile(previous) }) {
+                        return reject("这份附件已经在草稿中")
+                    }
+                    if (!stillSelected()) return reject(stale)
+                    if (previous.contentDigest == null) return reject("无法核对原附件版本。请移除旧附件后重选。")
+                }
                 if (full()) return reject(limit)
                 val bytes = actions.download(source)
-                if (!current() || !actions.downloadable(source)) return reject(stale)
+                if (!stillSelected()) return reject(stale)
                 withContext(Dispatchers.IO) {
                     temporary = store.importFile(content.name, content.mime, content.verifiedSize(bytes), bytes, reference)
                 }
-                if (!current() || duplicate() || !actions.downloadable(source)) return reject(stale)
+                if (!stillSelected()) return reject(stale)
+                val file = requireNotNull(temporary)
+                if (previous != null && !previous.sameImport(file)) {
+                    return reject("资料库文件已变化。草稿保留原选择，如需更换请先移除旧附件。")
+                }
                 if (full()) return reject(limit)
-                if (!target.addDraftAttachments(listOf(requireNotNull(temporary)))) {
+                if (!target.addDraftAttachments(listOf(file), store::hasFile) || file !in target.draftAttachments) {
                     return reject(target.queueNotice ?: "附件未加入草稿")
                 }
                 temporary = null

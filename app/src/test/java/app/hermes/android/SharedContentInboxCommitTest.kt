@@ -1,0 +1,305 @@
+package app.hermes.android
+
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.Context
+import android.content.Intent
+import app.hermes.android.DeliveryPersistenceTest.Device
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class SharedContentInboxCommitTest {
+    @get:Rule val files = TemporaryFolder()
+
+    private val image = ComposerAttachment("image", "photo.jpg", "image/jpeg", 23L)
+    private val batch = SharedContentBatch("share", listOf(image), "随图文字")
+
+    private fun Device.prefs() = getSharedPreferences("inbox", Context.MODE_PRIVATE)
+
+    private fun Device.inbox(scope: CoroutineScope) = SharedContentInbox(this, prefs(), scope)
+
+    private fun Device.restored(scope: CoroutineScope) = reboot().inbox(scope)
+
+    private fun source(): Device =
+        Device(files.newFolder()).also { device ->
+            val initial = SharedContentLedger(listOf(batch)).record(batch.id)
+            check(
+                device
+                    .prefs()
+                    .edit()
+                    .putString(SHARED_INBOX, initial.encode())
+                    .commit(),
+            )
+        }
+
+    @Test fun destinationUsesOnlyTheSignedInAccountOnThisServer() {
+        val server = "https://work.example:8443/".toHttpUrl()
+        val account = AuthAccountInfo(true, "阿兰", "a@example.test", "alice", server.host)
+        assertEquals("本机", formatShareAccount(phoneOrigin, "device-home", account))
+        assertEquals("账号 阿兰（a@example.test） · https://work.example:8443", formatShareAccount(server, "alice", account))
+        assertEquals("账号 bob · https://work.example:8443", formatShareAccount(server, "bob", account))
+        val expected = "账号 alice · https://work.example:8443"
+        assertEquals(expected, formatShareAccount(server, "alice", null))
+        assertEquals(expected, formatShareAccount(server, "alice", account.copy(serverHost = "elsewhere.example")))
+        assertEquals(expected, formatShareAccount(server, "alice", account.copy(authenticated = false)))
+        val opaqueId = "6bda705d-7740-4a9a-8310-521775f378e6"
+        assertEquals("账号 6bda705d…78e6 · https://work.example:8443", formatShareAccount(server, opaqueId, null))
+        val named = account.copy(subject = opaqueId)
+        assertEquals("账号 阿兰（a@example.test） · https://work.example:8443", formatShareAccount(server, opaqueId, named))
+    }
+
+    @Test fun destinationDisambiguatesMatchingNamesWithoutUnsafeMetadata() {
+        val site = "https://work.example".toHttpUrl()
+        val account = AuthAccountInfo(true, "سلمى", "a@example.test", "alice", site.host)
+
+        fun label(info: AuthAccountInfo) = formatShareAccount(site, info.subject, info)
+
+        assertEquals("账号 سلمى（a@example.test） · https://work.example", label(account))
+        val other = account.copy(subject = "bob", email = "b@example.test")
+        assertEquals("账号 سلمى（b@example.test） · https://work.example", label(other))
+        assertEquals("账号 a@example.test · https://work.example", label(account.copy(displayName = null)))
+        for (control in listOf("\n", "\r", "\u2028", "\u202e", "\u2067")) {
+            val unsafe = "a" + control + "b"
+            assertEquals("账号 a@example.test · https://work.example", label(account.copy(displayName = unsafe)))
+            assertEquals("账号 سلمى · https://work.example", label(account.copy(email = unsafe + "@example.test")))
+            assertEquals("账号未确认 · https://work.example", formatShareAccount(site, unsafe, null))
+            assertEquals("账号 سلمى（a@example.test） · https://work.example", label(account.copy(subject = unsafe)))
+        }
+    }
+
+    @Test fun failedDestinationCannotConsumeAnAttachmentEvenAfterRetryAndAccountSwitch() =
+        runBlocking {
+            val source = source()
+            val first = Device(files.newFolder())
+            val second = Device(files.newFolder())
+            val original = source.inbox(this)
+            val target = first.inbox(this)
+            first.failures = 10
+            repeat(2) {
+                target.acceptUnassigned(original, "A")
+                assertFalse(first.prefs().contains("received:share"))
+                assertTrue(target.batches.isEmpty())
+                assertEquals(listOf(batch), source.restored(this).batches)
+            }
+            first.failures = 0
+            first
+                .prefs()
+                .edit()
+                .putString("other", "saved")
+                .apply()
+            assertTrue(first.restored(this).batches.isEmpty())
+            val reopened = source.restored(this)
+            second.inbox(this).acceptUnassigned(reopened, "B")
+            assertTrue(second.restored(this).batches.isEmpty())
+            target.acceptUnassigned(reopened, "A")
+            assertEquals(listOf(batch), first.restored(this).batches)
+            assertTrue(source.restored(this).batches.isEmpty())
+        }
+
+    @Test fun failedInitialBindingDoesNotDeliverToAnotherLoginOrClaimDurability() =
+        runBlocking {
+            val source = source()
+            val first = Device(files.newFolder()).inbox(this)
+            val other = Device(files.newFolder()).inbox(this)
+            source.failures = 2
+            first.acceptUnassigned(source.inbox(this), "A")
+            assertNotNull(first.notice)
+            assertFalse(source.reboot().prefs().contains("recipient:share"))
+            val pendingRevision = source.prefs().getString("delivery-revision", null)
+            assertNotNull(pendingRevision)
+            assertTrue(first.batches.isEmpty())
+            other.acceptUnassigned(source.inbox(this), "B")
+            assertTrue(other.batches.isEmpty())
+            assertEquals(listOf(batch), source.restored(this).batches)
+            var confirmed = false
+            source.onCommitted = {
+                val saved = source.reboot().prefs()
+                confirmed = saved.getString("recipient:share", null) == "A" && saved.getString("delivery-revision", null) != pendingRevision
+            }
+            first.acceptUnassigned(source.inbox(this), "A")
+            assertTrue(confirmed)
+            assertEquals(listOf(batch), first.batches)
+        }
+
+    @Test fun rejectedFirstCommitRetriesOwnershipBeforeCopyingAndSurvivesColdLogin() =
+        runBlocking {
+            val source = source()
+            val target = Device(files.newFolder())
+            val other = Device(files.newFolder()).inbox(this)
+            source.failures = 1
+            target.failures = 1
+            target.inbox(this).acceptUnassigned(source.inbox(this), "A")
+            assertEquals("A", source.reboot().prefs().getString("recipient:share", null))
+            val cold = source.restored(this)
+            other.acceptUnassigned(cold, "B")
+            assertTrue(other.batches.isEmpty())
+            target.inbox(this).acceptUnassigned(cold, "A")
+            assertEquals(listOf(batch), target.restored(this).batches)
+        }
+
+    @Test fun anotherLoginCanOnlyCreateASeparateQuestionWhileTheFirstBindIsPending() =
+        runBlocking {
+            val source = Device(files.newFolder())
+            val original = source.inbox(this)
+            val first = Device(files.newFolder()).inbox(this)
+            val second = Device(files.newFolder()).inbox(this)
+            assertTrue(original.saveFirstQuestion(null, "甲的问题"))
+            val question = requireNotNull(original.firstQuestion)
+            source.failures = 2
+            first.acceptUnassigned(original, "A")
+            val reopened = source.inbox(this)
+            assertNull(reopened.firstQuestion)
+            assertFalse(reopened.saveFirstQuestion(question, "乙的问题"))
+            assertFalse(reopened.removeFirstQuestion(question))
+            assertTrue(reopened.saveFirstQuestion(null, "乙的问题"))
+            val cold = source.restored(this)
+            second.acceptUnassigned(cold, "B")
+            first.acceptUnassigned(cold, "A")
+            assertEquals("甲的问题", first.firstQuestion?.text)
+            assertEquals("乙的问题", second.firstQuestion?.text)
+        }
+
+    @Test fun secondItemDoesNotChangeAccountsWhenTheFirstTransferFails() =
+        runBlocking {
+            for (failBinding in listOf(true, false)) {
+                val source = source()
+                val first = Device(files.newFolder())
+                val second = Device(files.newFolder())
+                val original = source.inbox(this)
+                assertTrue(original.saveFirstQuestion(null, "同一次登录的第二项"))
+                val all = original.batches
+                if (failBinding) source.failures = 2 else first.failures = 1
+                first.inbox(this).acceptUnassigned(original, "A")
+                assertEquals(0, original.unassignedCount)
+                second.inbox(this).acceptUnassigned(source.inbox(this), "B")
+                assertTrue(second.restored(this).batches.isEmpty())
+                first.inbox(this).acceptUnassigned(source.inbox(this), "A")
+                assertEquals(all, first.restored(this).batches)
+                assertTrue(source.restored(this).batches.isEmpty())
+            }
+        }
+
+    @Test fun retryAfterSourceCleanupFailureDoesNotResurrectAConsumedShare() =
+        runBlocking {
+            val source = source()
+            val destination = Device(files.newFolder())
+            val original = source.inbox(this)
+            val target = destination.inbox(this)
+            destination.onCommitted = { source.failures = 1 }
+            target.acceptUnassigned(original, "A")
+            assertEquals(listOf(batch), target.batches)
+            assertEquals(listOf(batch), original.batches)
+            assertNull(original.incomingNotice)
+            assertEquals("A", source.prefs().getString("recipient:share", null))
+            assertTrue(target.discard(batch.id))
+            target.acceptUnassigned(original, "A")
+            assertTrue(source.restored(this).batches.isEmpty())
+            assertTrue(destination.restored(this).batches.isEmpty())
+            assertFalse(destination.prefs().contains("received:share"))
+        }
+
+    @Test fun rejectedEditAndDiscardRemainRetryableAfterUnrelatedWrites() =
+        runBlocking {
+            val source = source()
+            val inbox = source.inbox(this)
+            assertTrue(inbox.saveFirstQuestion(null, "原稿"))
+            val before = requireNotNull(inbox.firstQuestion)
+            source.failures = 1
+            assertFalse(inbox.saveFirstQuestion(before, "未保存"))
+            assertNull(inbox.incomingNotice)
+            assertEquals(before, source.inbox(this).firstQuestion)
+            source.failures = 1
+            assertFalse(inbox.discard(batch.id))
+            source
+                .prefs()
+                .edit()
+                .putString("other", "saved")
+                .apply()
+            val restored = source.restored(this)
+            assertEquals(before, restored.firstQuestion)
+            assertEquals(setOf(image.id), sharedAttachmentIds(source.prefs().all))
+            assertEquals(listOf(batch, before), restored.batches)
+            assertTrue(inbox.saveFirstQuestion(before, "重试"))
+            assertTrue(inbox.discard(batch.id))
+            val saved = requireNotNull(inbox.firstQuestion)
+            source.failures = 1
+            assertFalse(inbox.removeFirstQuestion(saved))
+            assertEquals("重试", source.restored(this).firstQuestion?.text)
+            assertTrue(inbox.removeFirstQuestion(saved))
+            assertNull(source.restored(this).firstQuestion)
+        }
+
+    @Test fun failedImportCanRetryTheSameDeliveryIdExactlyOnce() =
+        runBlocking {
+            val phone = Device(files.newFolder())
+            val inbox = phone.inbox(this)
+            val textDescription =
+                object : ClipDescription("text", arrayOf("text/plain")) {
+                    override fun hasMimeType(mimeType: String): Boolean = mimeType == "text/plain"
+                }
+            val textClip =
+                object : ClipData(textDescription, ClipData.Item("文字")) {
+                    override fun getDescription(): ClipDescription = textDescription
+                }
+            val intent =
+                object : Intent() {
+                    override fun getClipData(): ClipData = textClip
+
+                    override fun getAction() = Intent.ACTION_SEND
+
+                    override fun getCharSequenceExtra(name: String): CharSequence? = if (name == Intent.EXTRA_TEXT) "文字" else null
+                }
+
+            suspend fun deliver() {
+                assertTrue(inbox.receive(intent, "id"))
+                withTimeout(3_000) { while (inbox.importing) delay(1) }
+            }
+
+            phone.failures = 1
+            deliver()
+            val old = requireNotNull(inbox.incomingNotice)
+            assertEquals(inbox.notice, old.message)
+            assertFalse(old.message.contains("文字"))
+            phone.failures = 1
+            assertFalse(inbox.saveFirstQuestion(null, "独立问题"))
+            assertTrue(inbox.incomingNotice === old)
+            assertFalse(SharedContentLedger.read(phone.prefs()).handled("id"))
+            phone
+                .prefs()
+                .edit()
+                .putString("other", "saved")
+                .apply()
+            assertTrue(phone.restored(this).batches.isEmpty())
+            phone.failures = 1
+            deliver()
+            inbox.dismissIncomingNotice(old)
+            val newer = requireNotNull(inbox.incomingNotice)
+            inbox.dismissIncomingNotice(newer)
+            assertNull(inbox.notice)
+            phone.failures = 1
+            deliver()
+            assertNotNull(inbox.incomingNotice)
+            repeat(2) { deliver() }
+            assertNull(inbox.notice)
+            assertNull(inbox.incomingNotice)
+            assertEquals(
+                "文字",
+                phone
+                    .restored(this)
+                    .batches
+                    .single()
+                    .text,
+            )
+        }
+}

@@ -72,7 +72,7 @@ internal object MobileReminderNotifications {
             account,
             owner,
             account.api.nativeGateway.phoneProfileAccess(profile),
-            MobileReminderRoster(context, account.storage.identity).permits(owner),
+            MobileReminderRoster(context, account.storage.identity).permits(owner, entry.id),
         )
     }
 
@@ -85,7 +85,7 @@ internal object MobileReminderNotifications {
         entry: MobileReminder,
     ): MobileReminderAccess =
         MobileReminderAccess(entry, {
-            recipient(context, DashboardSessions.currentAccount(), entry)
+            recipient(context, DashboardSessions.publishedReminderAccount, entry)
         }, { notificationsAllowed(context) })
 
     @Synchronized

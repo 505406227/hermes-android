@@ -71,18 +71,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
-import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.PermissionController
 import app.hermes.android.designsystem.HermesDesign
 import app.hermes.android.designsystem.HermesIcon
 import app.hermes.android.designsystem.HermesIconGlyph
 import app.hermes.android.designsystem.hermesEnter
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
@@ -1021,9 +1018,7 @@ private fun FirstLaunchCapabilitiesSection(
     var queueSummaryNoticeZh by rememberSaveable { mutableStateOf<String?>(null) }
     var queueSummaryNoticeEn by rememberSaveable { mutableStateOf<String?>(null) }
     var refreshTick by remember { mutableIntStateOf(0) }
-    var healthAvailability by remember { mutableStateOf(HealthConnectAvailability.Unavailable) }
-    var healthGranted by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var healthLoaded by remember { mutableStateOf(false) }
+    var health by remember(context, permissionHarness, refreshTick) { mutableStateOf(HealthConnectUiProbeState()) }
     var queuedStepToLaunch by remember { mutableStateOf<FirstLaunchQueueStep?>(null) }
     var activeQueueStep by remember { mutableStateOf<FirstLaunchQueueStep?>(null) }
     var stepInFlight by remember { mutableStateOf(false) }
@@ -1136,10 +1131,7 @@ private fun FirstLaunchCapabilitiesSection(
 
     LaunchedEffect(context, permissionHarness, refreshTick) {
         if (permissionHarness != null) return@LaunchedEffect
-        val probed = probeHealthConnectState(context)
-        healthAvailability = probed.availability
-        healthGranted = probed.granted
-        healthLoaded = probed.loaded
+        health = probeHealthConnectState(context)
     }
 
     LaunchedEffect(introduction, permissionHarness) {
@@ -1164,21 +1156,16 @@ private fun FirstLaunchCapabilitiesSection(
                             FirstLaunchSelectableCapability.HEALTH_CONNECT.id in savedSelected ||
                                 persisted.currentStepKind == FirstLaunchQueueStep.KIND_HEALTH_CONNECT
                         ) &&
-                            !healthLoaded
+                            !health.permissionsLoaded
                     if (needsHealthProbe) {
                         val probed = probeHealthConnectState(context)
                         ensureActive()
-                        healthAvailability = probed.availability
-                        healthGranted = probed.granted
-                        healthLoaded = probed.loaded
+                        health = probed
                     }
                     FirstLaunchPermissionSnapshot(
                         runtimeGranted = readInstallRuntimePermissions(context),
                         specialStatuses = permissionCoordinator.statuses.value,
-                        healthAvailability = healthAvailability,
-                        healthGranted = healthGranted,
-                        healthLoaded = healthLoaded,
-                    )
+                    ).withHealth(health)
                 }
             if (!introduction.queueActive || introduction.permissionsSetupDone || !introduction.pending) {
                 return@LaunchedEffect
@@ -1224,9 +1211,7 @@ private fun FirstLaunchCapabilitiesSection(
             capabilities,
             refreshTick,
             specialStatusesFromRouter,
-            healthAvailability,
-            healthGranted,
-            healthLoaded,
+            health,
         ) {
             if (permissionHarness != null) {
                 permissionHarness.readSnapshot(context, capabilities)
@@ -1234,10 +1219,7 @@ private fun FirstLaunchCapabilitiesSection(
                 FirstLaunchPermissionSnapshot(
                     runtimeGranted = readInstallRuntimePermissions(context),
                     specialStatuses = specialStatusesFromRouter,
-                    healthAvailability = healthAvailability,
-                    healthGranted = healthGranted,
-                    healthLoaded = healthLoaded,
-                )
+                ).withHealth(health)
             }
         }
 
@@ -1376,7 +1358,7 @@ private fun FirstLaunchCapabilitiesSection(
         val needsHealthProbe =
             permissionHarness == null &&
                 FirstLaunchSelectableCapability.HEALTH_CONNECT.id in selectedSet &&
-                !healthLoaded
+                (!health.permissionsLoaded || health.support.unverified.isNotEmpty())
         if (needsHealthProbe) {
             startingQueue = true
             startProbeJob =
@@ -1385,17 +1367,12 @@ private fun FirstLaunchCapabilitiesSection(
                     try {
                         val probed = probeHealthConnectState(context)
                         ensureActive()
-                        healthAvailability = probed.availability
-                        healthGranted = probed.granted
-                        healthLoaded = probed.loaded
+                        health = probed
                         val freshSnapshot =
                             FirstLaunchPermissionSnapshot(
                                 runtimeGranted = readInstallRuntimePermissions(context),
                                 specialStatuses = permissionCoordinator.statuses.value,
-                                healthAvailability = probed.availability,
-                                healthGranted = probed.granted,
-                                healthLoaded = probed.loaded,
-                            )
+                            ).withHealth(probed)
                         launchQueueWithSnapshot(selectedSet, freshSnapshot)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
@@ -1867,56 +1844,6 @@ private fun FirstLaunchPermissionDetailRow(
     }
 }
 
-private data class HealthConnectProbeResult(
-    val availability: HealthConnectAvailability,
-    val granted: Set<String>,
-    val loaded: Boolean,
-)
-
-private suspend fun probeHealthConnectState(context: Context): HealthConnectProbeResult =
-    withContext(Dispatchers.IO) {
-        val sdkStatus =
-            try {
-                HealthConnectClient.getSdkStatus(context.applicationContext)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                return@withContext HealthConnectProbeResult(
-                    availability = HealthConnectAvailability.Unavailable,
-                    granted = emptySet(),
-                    loaded = false,
-                )
-            }
-        val availability =
-            when (sdkStatus) {
-                HealthConnectClient.SDK_AVAILABLE -> HealthConnectAvailability.Available
-                HealthConnectClient.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED ->
-                    HealthConnectAvailability.ProviderUpdateRequired
-                else -> HealthConnectAvailability.Unavailable
-            }
-        if (sdkStatus != HealthConnectClient.SDK_AVAILABLE) {
-            return@withContext HealthConnectProbeResult(
-                availability = availability,
-                granted = emptySet(),
-                loaded = true,
-            )
-        }
-        val fetched =
-            try {
-                val client = HealthConnectClient.getOrCreate(context.applicationContext)
-                client.permissionController.getGrantedPermissions()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                null
-            }
-        HealthConnectProbeResult(
-            availability = availability,
-            granted = fetched.orEmpty(),
-            loaded = fetched != null,
-        )
-    }
-
 internal fun firstLaunchCapabilityBadge(
     capability: FirstLaunchSelectableCapability,
     snapshot: FirstLaunchPermissionSnapshot,
@@ -1943,11 +1870,18 @@ internal fun firstLaunchCapabilityBadge(
             }
         FirstLaunchCapabilityKind.HEALTH_CONNECT ->
             when {
+                snapshot.healthCheckFailed || snapshot.healthSupport.unverified.isNotEmpty() -> if (isZh) "待核实" else "Not checked"
                 showHealthLoading && !snapshot.healthLoaded -> checking
                 snapshot.healthAvailability == HealthConnectAvailability.ProviderUpdateRequired -> updateNeeded
                 snapshot.healthAvailability != HealthConnectAvailability.Available -> unavailable
-                snapshot.healthLoaded &&
-                    FirstLaunchPermissionsCatalog.allHealthConnectPermissionNames.all { it in snapshot.healthGranted } -> allowed
+                snapshot.healthLoaded && snapshot.supportedHealthPermissions.all { it in snapshot.healthGranted } ->
+                    if (snapshot.healthSupport.unavailable.isEmpty()) {
+                        allowed
+                    } else if (isZh) {
+                        "可用项已开启"
+                    } else {
+                        "Available items allowed"
+                    }
                 capability.id in attemptedIds -> reviewed
                 else -> null
             }

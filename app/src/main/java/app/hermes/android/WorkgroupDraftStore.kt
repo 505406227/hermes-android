@@ -308,13 +308,12 @@ internal class WorkgroupDraftStore(
             val next = current.copy(brief = current.brief.ifBlank { "本阶段交接事项" }, handoff = handoff)
             require(next.openingText().toByteArray().size <= 65536) { "首条群消息过长，请减少材料或精简议题" }
             check(
-                prefs
-                    .edit()
-                    .putString(
-                        "plan:$source",
-                        next.toJson().toString(),
-                    ).putString("files:$source", files.toAttachmentJson().toString())
-                    .commit(),
+                prefs.commitOrRestore(
+                    mapOf(
+                        "plan:$source" to next.toJson().toString(),
+                        "files:$source" to files.toAttachmentJson().toString(),
+                    ),
+                ),
             ) {
                 "交接单未能保存"
             }

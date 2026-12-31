@@ -18,6 +18,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -47,22 +51,12 @@ internal data class PhoneProtocol(
         claimed: Any?,
     ): Boolean = addressedTo(expected, claimed)
 
-    /**
-     * Upstream v1.1.2 `gateway/session_plugin_rpc.py:95` sends `plugin.request` scoped by
-     * `_plugin_home_scope(owner_home)` without injecting a `profile` key. An omitted `profile`
-     * is bound to this per-profile socket; a present mismatched `profile` is always refused.
-     */
-    fun acceptsCalendarRequest(
-        expected: String,
-        claimed: Any?,
-    ): Boolean = claimed == null || (claimed is String && claimed == expected)
-
     fun describe(
         access: PhoneBridgeAccess,
         profile: String,
     ): JSONObject {
         check(access.hasDeviceBridge) {
-            "Calendar-only access must not declare a UserDeviceDescriptor"
+            "Plugin-only access must not declare a UserDeviceDescriptor"
         }
         val kernel = Os.uname()
         check(kernel.sysname == "Linux")
@@ -85,7 +79,7 @@ internal data class PhoneProtocol(
                     access.computer != null ->
                         "Android screen driver only"
                     else ->
-                        error("Calendar-only access must not declare a UserDeviceDescriptor")
+                        error("Plugin-only access must not declare a UserDeviceDescriptor")
                 },
             )
             put("shell_available", access.folder != null)
@@ -106,6 +100,33 @@ internal data class PhoneProtocol(
     }
 }
 
+/**
+ * Upstream v1.1.2 `gateway/session_plugin_rpc.py:95` sends `plugin.request` scoped by
+ * `_plugin_home_scope(owner_home)` without injecting a `profile` key. An omitted `profile`
+ * is bound to this per-profile socket; a present mismatched `profile` is always refused.
+ */
+internal fun JSONObject.matchesPhonePluginScope(
+    profile: String,
+    session: String,
+): Boolean = matchesRequestScope(profile, session) && optJSONObject("params")?.matchesRequestScope(profile, session) == true
+
+internal enum class PhonePlugin(
+    val revokedMessage: String,
+) {
+    CALENDAR(IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE),
+    WEEKLY_REMINDER(WeeklyReminderProtocol.ACCESS_UNAVAILABLE),
+}
+
+internal fun JSONObject?.phonePlugin(): PhonePlugin? =
+    when {
+        this == null -> null
+        opt("plugin") == LocalCalendarBridgeProtocol.PLUGIN_ID &&
+            opt("name") == LocalCalendarBridgeProtocol.CLIENT_REQUEST_NAME -> PhonePlugin.CALENDAR
+        opt("plugin") == WeeklyReminderProtocol.PLUGIN_ID &&
+            opt("name") == WeeklyReminderProtocol.CLIENT_REQUEST_NAME -> PhonePlugin.WEEKLY_REMINDER
+        else -> null
+    }
+
 internal data class PhoneCallScope(
     val session: String,
     val epoch: String,
@@ -118,6 +139,7 @@ internal data class PhoneBridgeAccess(
     val profileAccess: PhoneProfileAccess,
     val mountedRoots: List<PhoneMountedRoot> = emptyList(),
     val calendarDeviceId: String? = null,
+    val weeklyAccess: WeeklyReminderAccess? = null,
 ) {
     val hasDeviceBridge: Boolean
         get() = folder != null || computer != null
@@ -125,11 +147,28 @@ internal data class PhoneBridgeAccess(
     val hasCalendar: Boolean
         get() = !calendarDeviceId.isNullOrBlank()
 
+    val hasPlugins: Boolean
+        get() = hasCalendar || weeklyAccess != null
+
+    // The weekly plugin uses server_requests only. A change to its grant never
+    // replaces an otherwise identical bridge, including during ONCE consumption.
+    fun sameTransport(next: PhoneBridgeAccess?): Boolean =
+        if (next == null) {
+            !hasDeviceBridge && !hasCalendar
+        } else {
+            profileAccess === next.profileAccess &&
+                folder == next.folder &&
+                mountedRoots == next.mountedRoots &&
+                computer == next.computer &&
+                calendarDeviceId == next.calendarDeviceId
+        }
+
     val deviceId: String =
         folder?.deviceId
             ?: computer?.deviceId
             ?: calendarDeviceId?.takeIf(String::isNotBlank)
-            ?: error("PhoneBridgeAccess requires folder, computer, or calendar access")
+            ?: weeklyAccess?.subject?.deviceId
+            ?: error("PhoneBridgeAccess requires device or plugin access")
 
     val folderBinding: PhoneBridgeFolderBinding?
         get() = folder?.let { PhoneBridgeFolderBinding(it, mountedRoots) }
@@ -389,11 +428,37 @@ internal class PhoneEndpoint(
     },
     private val calendarHandler: (suspend (LocalCalendarOwnership, JSONObject, () -> Boolean) -> LocalCalendarResponse)? = null,
     private val inForegroundProvider: () -> Boolean = { AndroidUpdates.isAppProcessForeground(context) },
+    internal val weeklyReminder: LocalWeeklyReminderRoute? = null,
 ) {
     val folders = PhoneFolders(context)
 
-    internal val hasCalendarSupport: Boolean
-        get() = calendarHandler != null
+    fun supports(plugin: PhonePlugin): Boolean =
+        when (plugin) {
+            PhonePlugin.CALENDAR -> calendarHandler != null
+            PhonePlugin.WEEKLY_REMINDER -> weeklyReminder != null
+        }
+
+    fun weeklyAccess(): WeeklyReminderAccess? =
+        weeklyReminder?.access()?.takeIf { access ->
+            val subject = access.subject
+            subject.botProfile == profile &&
+                subject.accountIdentity == owner &&
+                subject.normalizedOrigin == serverOrigin?.trim()?.removeSuffix("/")
+        }
+
+    fun reminderChanges() =
+        callbackFlow<Unit> {
+            val subscription =
+                MobileGrantStore.forContext(context).addListener { changed ->
+                    if (changed == null || changed.accountIdentity == owner && changed.botProfile == profile) trySend(Unit)
+                }
+            // StateFlow also supplies the initial check, after installing the grant listener.
+            try {
+                MobileRegistration.revision.collect { trySend(Unit) }
+            } finally {
+                subscription.close()
+            }
+        }.conflate()
 
     fun access(): PhoneBridgeAccess? {
         val period = profileAccess()
@@ -402,13 +467,16 @@ internal class PhoneEndpoint(
         val computer = PhoneComputerAccess.lookup(owner, profile)
         val calendarDeviceId =
             if (calendarHandler != null) calendarSubjectProvider()?.let(::calendarDeviceIdForSubject) else null
-        if (!period.current || !selected() || (binding == null && computer == null && calendarDeviceId == null)) return null
+        val weekly = weeklyAccess()
+        if (!period.current || !selected()) return null
+        if (binding == null && computer == null && calendarDeviceId == null && weekly == null) return null
         return PhoneBridgeAccess(
             folder = binding?.primary,
             computer = computer,
             profileAccess = period,
             mountedRoots = binding?.mountedRoots.orEmpty(),
             calendarDeviceId = calendarDeviceId,
+            weeklyAccess = weekly,
         )
     }
 
@@ -624,6 +692,8 @@ internal class PhoneEndpoint(
             inForegroundProvider = inForegroundProvider,
             sendCommittedCalendar = sendCommittedCalendar,
             accountCurrent = selectedFast,
+            weeklyReminder = weeklyReminder,
+            weeklyAccess = access.weeklyAccess,
         )
     }
 }
@@ -685,9 +755,15 @@ internal class PhoneBridge(
     private val onComputerTurnEnded: ((String?, PhoneCallScope?, Long) -> Unit)? = null,
     val bridgeId: Long = nextId(),
     private val onDiagnostic: ((PhoneBridgeDiagnosticEvent) -> Unit)? = null,
+    private val weeklyReminder: LocalWeeklyReminderRoute? = null,
+    @Volatile var weeklyAccess: WeeklyReminderAccess? = null,
 ) {
     private val supervisor = SupervisorJob(parent.coroutineContext[Job])
     private val tasks = CoroutineScope(supervisor + dispatcher)
+
+    // Replacing a device/calendar declaration must not cancel a reminder after its write.
+    // Socket shutdown still cancels these requests, as do turn and profile withdrawal.
+    private val weeklyTasks = CoroutineScope(parent.coroutineContext + dispatcher)
     private val grants = ConcurrentHashMap<String, Grant>()
     private val pending = ConcurrentHashMap<String, Pending>()
     private val cancelled = ConcurrentHashMap.newKeySet<Pair<PhoneCallScope, String>>()
@@ -735,7 +811,7 @@ internal class PhoneBridge(
         val job: Job,
         val generation: Long,
         val execution: Execution?,
-        val isCalendar: Boolean = false,
+        val pluginOwner: PhoneCallScope? = null,
     )
 
     private class Execution(
@@ -753,12 +829,10 @@ internal class PhoneBridge(
         }
     }
 
-    // Keep the folder selection and socket. Retire every non-calendar permission issued before
-    // this boundary, including approvals and calls that have not started running. Calendar calls
-    // honor per-grant `allowScreenLocked` inside LocalCalendarBridge rather than blanket refusal.
+    // The plugin handlers enforce allowScreenLocked per grant.
     private fun locked() {
         val ended = generation.getAndIncrement()
-        pending.values.filter { !it.isCalendar && it.generation <= ended }.forEach { it.job.cancel() }
+        pending.values.filter { it.pluginOwner == null && it.generation <= ended }.forEach { it.job.cancel() }
         grants.values.filter { it.generation <= ended }.forEach { it.revoke() }
     }
 
@@ -845,8 +919,12 @@ internal class PhoneBridge(
         }
     }
 
-    fun close(notifyTurnEnded: Boolean = true) {
+    fun close(
+        notifyTurnEnded: Boolean = true,
+        keepWeeklyRequests: Boolean = false,
+    ) {
         supervisor.cancel()
+        if (!keepWeeklyRequests) pending.values.forEach { it.job.cancel() }
         grants.values.toList().forEach { it.revoke() }
         if (notifyTurnEnded) onComputerTurnEnded?.invoke(null, null, bridgeId)
     }
@@ -856,7 +934,9 @@ internal class PhoneBridge(
         completedScope: PhoneCallScope? = null,
         notifyComputerTurnEnded: Boolean = true,
     ) {
-        pending.values.filter { it.session == sid }.forEach { it.job.cancel() }
+        pending.values
+            .filter { it.session == sid && (completedScope == null || it.pluginOwner == null || it.pluginOwner == completedScope) }
+            .forEach { it.job.cancel() }
         grants.values.filter { it.owner.session == sid }.forEach { it.revoke() }
         if (notifyComputerTurnEnded) onComputerTurnEnded?.invoke(sid, completedScope, bridgeId)
     }
@@ -864,12 +944,13 @@ internal class PhoneBridge(
     fun withdraw(
         sid: String,
         id: String,
+        plugin: Boolean? = null,
     ) {
-        pending[id]?.takeIf { it.session == sid }?.let {
+        pending[id]?.takeIf { it.session == sid && (plugin == null || (it.pluginOwner != null) == plugin) }?.let {
             it.execution?.grant?.revoke()
             it.job.cancel()
         }
-        grants.values.firstOrNull { it.requestId == id && it.owner.session == sid }?.revoke()
+        if (plugin != true) grants.values.firstOrNull { it.requestId == id && it.owner.session == sid }?.revoke()
     }
 
     // Socket frames are received in order. Apply withdrawals here, before an
@@ -1032,90 +1113,128 @@ internal class PhoneBridge(
         job.start()
     }
 
-    private class CalendarPreDispatchAuthException(
+    fun pendingPlugin(id: String): Job? = pending[id]?.takeIf { it.pluginOwner != null }?.job
+
+    private class PluginPreDispatchAuthException(
         val code: String,
         override val message: String,
     ) : RuntimeException(message)
 
     /**
-     * Handles upstream v1.1.2 `plugin.request` calls (`phone_calendar` / `calendar.execute`)
-     * without requiring a `UserDeviceDescriptor`, so calendar-only users never receive
-     * unsolicited `DEVICE_TOOL_NAMES` file tools (`tools/user_device/descriptor.py:38-43`).
-     *
-     * Explicit pre-dispatch authorization refusals return `{"ok": true, "value": {error, code}}`
-     * so `session_plugin_rpc.py` stops fallback and preserves the exact refusal instead of
-     * collapsing into `reason="failed"` (which mutating calls treat as `outcome_unknown`).
+     * Local plugins share one server_requests path, independent of the device descriptor.
+     * session_plugin_rpc.py preserves an explicit refusal inside a successful transport
+     * envelope. A transport error alone can leave the outcome of a write unknown.
      */
     fun receivePluginRequest(frame: JSONObject) {
         val id = deviceRequestId(frame) ?: return
+        if (pendingPlugin(id) != null) return
         val params = frame.optJSONObject("params") ?: return error(id, 4403)
-        if (params.opt("plugin") != LocalCalendarBridgeProtocol.PLUGIN_ID ||
-            params.opt("name") != LocalCalendarBridgeProtocol.CLIENT_REQUEST_NAME ||
-            calendarHandler == null
-        ) {
-            return error(id, -32601)
-        }
+        val plugin = params.phonePlugin() ?: return error(id, -32601)
+        val weekly = plugin == PhonePlugin.WEEKLY_REMINDER
+        val supported = if (weekly) weeklyReminder != null else calendarHandler != null
+        if (!supported) return error(id, -32601)
         val sid = (params.opt("session_id") as? String)?.takeIf { it.isNotBlank() } ?: return error(id, 4403)
         if (seen.size >= 32768 || !seen.add(id)) return error(id, 4403)
         if (pending.size >= 24) return error(id, 4403)
         val ticket = generation.get()
         val owner = scope(sid) ?: return error(id, 4403)
-        if (!protocol.acceptsCalendarRequest(profile, params.opt("profile"))) {
-            return error(id, 4403)
-        }
+        if (!frame.matchesPhonePluginScope(profile, sid)) return error(id, 4403)
         val payload = params.optJSONObject("payload") ?: return error(id, 4403)
-        if (payload.has("device_id") && payload.opt("device_id") != device) return error(id, 4404)
-        if (!calendarEnabled) {
-            return sendCalendarAuthError(id, "authorization_revoked", IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE)
+        if (!weekly && payload.has("device_id") && payload.opt("device_id") != device) return error(id, 4404)
+        // A regrant to the same device cannot authorize a request from the preceding grant.
+        val captured = weeklyAccess
+        val granted = if (weekly) captured != null else calendarEnabled
+        if (!granted) return sendPluginAuthError(id, "authorization_revoked", plugin.revokedMessage)
+
+        val requests = if (weekly) weeklyTasks else tasks
+
+        fun currentOwner(): Boolean {
+            val active = if (weekly) accountCurrent?.invoke() ?: current() else current()
+            return active && scope(sid) == owner
         }
+
+        // A confirmation can be cancelled or denied after the calendar bridge was replaced.
+        fun reportFailure(frame: JSONObject) {
+            synchronized(replyLock) {
+                if (weekly && requests.isActive && profileAccess.current && currentOwner()) {
+                    (sendCommittedCalendar ?: send)(frame)
+                } else {
+                    send(frame)
+                }
+            }
+        }
+
         val entered = AtomicBoolean()
         val job =
-            tasks.launch(start = CoroutineStart.LAZY) {
+            requests.launch(start = CoroutineStart.LAZY) {
                 entered.set(true)
                 try {
-                    if (scope(sid) != owner ||
-                        !protocol.acceptsCalendarRequest(profile, params.opt("profile")) ||
-                        !calendarLive()
-                    ) {
-                        sendCalendarAuthError(id, "authorization_revoked", IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE)
+                    if (!requests.isActive || !profileAccess.current || !currentOwner()) {
+                        sendPluginAuthError(id, "authorization_revoked", plugin.revokedMessage, ::reportFailure)
                         return@launch
                     }
-                    val response = executeCalendar(owner, payload)
+                    val response =
+                        if (weekly) {
+                            val action = checkNotNull(weeklyReminder)
+                            val original = checkNotNull(captured)
+                            if (original.subject.botProfile != profile || action.access() != original) {
+                                sendPluginAuthError(id, "authorization_revoked", plugin.revokedMessage, ::reportFailure)
+                                return@launch
+                            }
+                            val task = currentCoroutineContext().job
+                            // Only the action can distinguish revocation from its own ONCE consumption.
+                            action.execute(original, owner, payload) {
+                                !task.isActive || !requests.isActive || !profileAccess.current || !currentOwner()
+                            }
+                        } else {
+                            executeCalendar(owner, payload)
+                        }
                     val deliverAfterSelfConsume = response.committed || response.onceConsumedBySelf
                     if (!deliverAfterSelfConsume) {
                         currentCoroutineContext().ensureActive()
-                        if (!calendarLive()) throw SecurityException()
+                        if (!requests.isActive || !profileAccess.current || !currentOwner()) throw SecurityException()
+                        // A failed write may be indeterminate. Never replace that report with a refusal.
+                        if (weekly && response.status in 200..299 && weeklyReminder?.access() != captured) {
+                            sendPluginAuthError(id, "authorization_revoked", plugin.revokedMessage, ::reportFailure)
+                            return@launch
+                        }
                     }
                     val reply = JSONObject().put("ok", true).put("value", response.body)
                     synchronized(replyLock) {
                         val valid =
                             if (deliverAfterSelfConsume) {
-                                (accountCurrent?.invoke() ?: current()) && scope(sid) == owner
+                                (accountCurrent?.invoke() ?: current()) && scope(sid) == owner && (!weekly || profileAccess.current)
                             } else {
-                                pending[id]?.job?.isActive == true &&
-                                    profileAccess.current &&
-                                    current() &&
-                                    scope(sid) == owner
+                                pending[id]?.job?.isActive == true && profileAccess.current && currentOwner()
                             }
                         if (!valid) throw SecurityException()
-                        val sink = if (deliverAfterSelfConsume) (sendCommittedCalendar ?: send) else send
-                        sink(envelope(id).put("result", reply))
+                        // Weekly replies, including outcome_unknown, belong to the socket and
+                        // the verified turn above. Device/calendar grants may already have changed.
+                        val sink = if (weekly || deliverAfterSelfConsume) (sendCommittedCalendar ?: send) else send
+                        // A failed enqueue does not permit a second, contradictory reply.
+                        try {
+                            sink(envelope(id).put("result", reply))
+                        } catch (_: Exception) {
+                            return@launch
+                        }
                     }
-                } catch (authError: CalendarPreDispatchAuthException) {
-                    sendCalendarAuthError(id, authError.code, authError.message)
+                } catch (authError: PluginPreDispatchAuthException) {
+                    sendPluginAuthError(id, authError.code, authError.message, ::reportFailure)
                 } catch (_: CancellationException) {
-                    if (supervisor.isActive) error(id, 4403)
+                    if (requests.isActive) error(id, 4403, sink = ::reportFailure)
                 } catch (_: SecurityException) {
-                    error(id, 4403)
+                    error(id, 4403, sink = ::reportFailure)
                 } catch (_: Exception) {
-                    error(id, 4500)
+                    error(id, 4500, "Could not complete the phone plugin request", sink = ::reportFailure)
                 }
             }
-        pending[id] = Pending(sid, job, ticket, null, isCalendar = true)
+        pending[id] = Pending(sid, job, ticket, null, pluginOwner = owner)
+        val revoke = if (weekly) profileAccess.onRevoked { job.cancel() } else null
         job.invokeOnCompletion {
+            revoke?.dispose()
             pending.remove(id)
-            if (!entered.get() && supervisor.isActive) {
-                sendCalendarAuthError(id, "cancelled", "Calendar request was cancelled before execution.")
+            if (!entered.get() && requests.isActive) {
+                sendPluginAuthError(id, "cancelled", "Phone plugin request was cancelled before execution.", ::reportFailure)
             }
         }
         job.start()
@@ -1127,12 +1246,12 @@ internal class PhoneBridge(
     ): LocalCalendarResponse {
         val handler =
             calendarHandler
-                ?: throw CalendarPreDispatchAuthException("authorization_revoked", IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE)
+                ?: throw PluginPreDispatchAuthException("authorization_revoked", IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE)
         val subject =
             calendarSubject?.invoke()
-                ?: throw CalendarPreDispatchAuthException("authorization_revoked", IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE)
+                ?: throw PluginPreDispatchAuthException("authorization_revoked", IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE)
         if (subject.botProfile != profile) {
-            throw CalendarPreDispatchAuthException("authorization_revoked", "Calendar authorization does not match this Bot.")
+            throw PluginPreDispatchAuthException("authorization_revoked", "Calendar authorization does not match this Bot.")
         }
         val callId = (envelope.opt("call_id") as? String).orEmpty()
         val idempotencyKey = (envelope.opt("idempotency_key") as? String).orEmpty()
@@ -1155,13 +1274,14 @@ internal class PhoneBridge(
         }
     }
 
-    private fun sendCalendarAuthError(
+    private fun sendPluginAuthError(
         id: String,
         code: String,
         message: String,
+        sink: (JSONObject) -> Unit = send,
     ) {
         val body = JSONObject().put("error", message).put("code", code)
-        send(envelope(id).put("result", JSONObject().put("ok", true).put("value", body)))
+        runCatching { sink(envelope(id).put("result", JSONObject().put("ok", true).put("value", body))) }
     }
 
     private fun authorizeDenied(
@@ -1334,6 +1454,7 @@ internal class PhoneBridge(
         code: Int,
         why: String? = null,
         outcomeCode: String? = null,
+        sink: (JSONObject) -> Unit = send,
     ) {
         val message =
             why ?: when (code) {
@@ -1346,7 +1467,7 @@ internal class PhoneBridge(
         if (outcomeCode != null) {
             err.put("data", JSONObject().put("code", outcomeCode).put("reason", message))
         }
-        send(envelope(id).put("error", err))
+        sink(envelope(id).put("error", err))
     }
 
     private fun envelope(id: String) = JSONObject().put("jsonrpc", "2.0").put("id", id)

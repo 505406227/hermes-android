@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -26,6 +27,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import kotlinx.coroutines.CancellationException
@@ -191,7 +195,7 @@ internal fun MobileActionControls(
     }
     OutlinedButton(enabled = enabled && notifications && precise, onClick = {
         reminders.prepareChannel()
-        if (reminders.permitted()) select(MobileActionScope()) else message = "当前手机无法设置提醒"
+        if (reminders.permitted()) select(MobileActionScope()) else message = "暂时无法设置提醒，请稍后重试。"
     }) { Text("接收应用提醒与倒计时请求") }
     if (enabled && (!notifications || !precise)) {
         TextButton(onClick = {
@@ -203,6 +207,152 @@ internal fun MobileActionControls(
         }) { Text("自己在系统时钟里设置") }
     }
     message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+}
+
+/** A retry checks the on-device cancellation log. It never signs in, renews a reminder or restores access. */
+internal fun retryReminderCancellation(
+    current: () -> Boolean,
+    retry: (() -> Unit) -> Boolean,
+    needsReview: () -> Boolean,
+): Boolean =
+    withReminderStorageCheck {
+        check(current())
+        var verified = false
+        val saved =
+            retry {
+                check(current())
+                verified = true
+            }
+        saved && verified && current() && !needsReview() && current()
+    } == true
+
+internal fun reminderRetryFailed(locale: HermesLocale): String =
+    when (locale) {
+        HermesLocale.ZH_CN -> "仍未确认取消。请检查存储空间，回到原账号核对剩余提醒。"
+        HermesLocale.JA -> "取り消しを確認できません。空き容量を確認し、元のアカウントで残りの通知を確認してください。"
+        HermesLocale.KO -> "취소를 확인하지 못했습니다. 저장 공간과 원래 계정에 남은 알림을 확인하세요."
+        HermesLocale.DE -> "Stornierung weiterhin unbestätigt. Prüfe den Speicherplatz und die Erinnerungen im ursprünglichen Konto."
+        HermesLocale.FR -> "Annulation non confirmée. Vérifiez le stockage et les rappels du compte d’origine."
+        HermesLocale.ES -> "Cancelación sin confirmar. Revisa el espacio libre y los avisos de la cuenta original."
+        HermesLocale.PT_BR -> "Cancelamento não confirmado. Confira o espaço livre e os lembretes da conta original."
+        HermesLocale.AR -> "لم يتم تأكيد الإلغاء. تحقّق من مساحة التخزين والتذكيرات المتبقية في الحساب الأصلي."
+        HermesLocale.EN, HermesLocale.SYSTEM ->
+            "Cancellation is still unconfirmed. Check storage space and review remaining reminders in the original account."
+    }
+
+internal fun otherAccountReminderWarning(locale: HermesLocale): String =
+    when (locale) {
+        HermesLocale.ZH_CN -> "其他账号有提醒待核对。请回到原账号查看。"
+        HermesLocale.JA -> "別のアカウントに確認が必要なリマインダーがあります。元のアカウントでご確認ください。"
+        HermesLocale.KO -> "다른 계정에 확인이 필요한 알림이 있습니다. 원래 계정에서 확인하세요."
+        HermesLocale.DE -> "In einem anderen Konto sind Erinnerungen zu prüfen. Wechsle dafür zum ursprünglichen Konto."
+        HermesLocale.FR -> "Des rappels sont à vérifier dans un autre compte. Revenez au compte d’origine."
+        HermesLocale.ES -> "Hay avisos pendientes de revisión en otra cuenta. Vuelve a la cuenta original para revisarlos."
+        HermesLocale.PT_BR -> "Há lembretes para conferir em outra conta. Volte à conta original para revisá-los."
+        HermesLocale.AR -> "ثمة تذكيرات تحتاج إلى مراجعة في حساب آخر. ارجع إلى الحساب الأصلي لمراجعتها."
+        HermesLocale.EN, HermesLocale.SYSTEM -> "Some reminders need review in another account. Return to that account to check them."
+    }
+
+private fun reminderReviewUnavailable(locale: HermesLocale) =
+    when (locale) {
+        HermesLocale.ZH_CN -> REMINDER_CHECK_UNAVAILABLE
+        HermesLocale.AR -> "تعذّر التحقق من التذكيرات على هذا الجهاز. أعد المحاولة لاحقًا."
+        else -> "Couldn’t check reminders on this device. Try again later."
+    }
+
+@Composable
+private fun ReminderReviewNotice(text: String) {
+    SettingsNoticeCard(
+        text = text,
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        tone = HermesBadgeTone.Warning,
+    )
+}
+
+@Composable
+internal fun MobileReminderCancellationReview(
+    account: DashboardAccount? = null,
+    includeExit: Boolean = false,
+) {
+    if (DashboardSessions.publishedReminderAccount !== account || account?.signedInForReminders() == false) return
+    val identity = account?.storage?.identity
+    val exits = if (includeExit) DashboardSessions.pendingReminderExits else null
+    val exit = exits?.forOwner(identity)
+    val other = exits?.hasOther(identity) == true
+    val locale = LocalHermesLocale.current
+    val owner = identity ?: exit?.identity
+    if (owner == null) {
+        if (other) ReminderReviewNotice(otherAccountReminderWarning(locale))
+        return
+    }
+    val context = LocalContext.current
+    val dashboard = remember(context) { DashboardSessions.get(context) }
+    val phone = remember(context) { AndroidPhoneLock(context) }
+    val resume = rememberProfileResumeRevision()
+    key(account, exit) {
+        val scope = rememberCoroutineScope()
+        var review by remember { mutableStateOf(exit?.unconfirmed == true) }
+        var retrying by remember { mutableStateOf(false) }
+        var failed by remember { mutableStateOf(false) }
+        var revision by remember { mutableIntStateOf(0) }
+        val roster = remember(context, resume) { withReminderStorageCheck { MobileReminderRoster(context, owner) } }
+
+        fun current() =
+            dashboard.account === account &&
+                account?.signedInForReminders() != false &&
+                (!includeExit || DashboardSessions.pendingReminderExits?.forOwner(identity) === exit)
+
+        DisposableEffect(roster) {
+            val observer = withReminderStorageCheck { roster?.observeCancellations { revision++ } }
+            onDispose { observer?.close() }
+        }
+        LaunchedEffect(resume, revision) {
+            if (!current()) return@LaunchedEffect
+            val pending = withContext(Dispatchers.IO) { roster?.needsCancellationReview() != false }
+            if (!current()) return@LaunchedEffect
+            review = pending || exit?.unconfirmed == true || retrying || failed
+        }
+        if (current() && review) {
+            ReminderReviewNotice(
+                when {
+                    failed -> reminderRetryFailed(locale)
+                    roster == null && exit == null -> reminderReviewUnavailable(locale)
+                    else -> reminderCancellationWarning(locale)
+                },
+            )
+            TextButton(
+                enabled = !retrying,
+                onClick = {
+                    if (retrying || !current()) return@TextButton
+                    retrying = true
+                    scope.launch {
+                        try {
+                            val saved =
+                                withContext(Dispatchers.IO) {
+                                    val target =
+                                        roster ?: withReminderStorageCheck { MobileReminderRoster(context, owner) }
+                                            ?: return@withContext false
+                                    retryReminderCancellation(
+                                        current = { current() && phone.unlocked() },
+                                        retry = { verify -> MobileReminders(context).retryCancellationReview(target, verify) },
+                                        needsReview = target::needsCancellationReview,
+                                    )
+                                }
+                            if (current()) {
+                                failed = !saved
+                                review = !saved
+                                if (exit != null) dashboard.finishReminderExit(exit, saved)
+                            }
+                        } finally {
+                            retrying = false
+                        }
+                    }
+                },
+            ) { Text(hermesString(AppStringKey.ACTION_RETRY)) }
+        } else if (other && current()) {
+            ReminderReviewNotice(otherAccountReminderWarning(locale))
+        }
+    }
 }
 
 /** Manual cancellation remains local and available even without a working connector. */
@@ -219,7 +369,9 @@ internal fun MobileReminderList(
     val resume = rememberProfileResumeRevision()
     val dashboard = remember(context) { DashboardSessions.get(context) }
     val phone = remember(context) { AndroidPhoneLock(context) }
+    val roster = remember(account, resume) { withReminderStorageCheck { MobileReminderRoster(context, account.storage.identity) } }
     var snapshot by remember(owner, resume) { mutableStateOf(MobileReminderSnapshot()) }
+    var readFailed by remember(owner, resume) { mutableStateOf(false) }
     var access by remember(owner, resume, verified) { mutableStateOf(verified) }
     var checking by remember(owner, resume, verified) { mutableStateOf(false) }
     var selected by remember(owner, resume) { mutableStateOf<String?>(null) }
@@ -227,8 +379,9 @@ internal fun MobileReminderList(
     var problem by remember(owner) { mutableStateOf<String?>(null) }
 
     fun current() = dashboard.account === account && account.signedInForReminders()
-    DisposableEffect(reminders) {
+    DisposableEffect(reminders, roster, owner) {
         val observer = reminders.observe { revision++ }
+        val cancellations = withReminderStorageCheck { roster?.observeCancellations { revision++ } }
         val lock =
             phone.observe {
                 access = null
@@ -236,6 +389,7 @@ internal fun MobileReminderList(
             }
         onDispose {
             observer.close()
+            cancellations?.close()
             lock.close()
         }
     }
@@ -251,11 +405,13 @@ internal fun MobileReminderList(
         while (current()) {
             try {
                 snapshot = withContext(Dispatchers.IO) { reminders.snapshot(owner) }
+                readFailed = false
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (_: Exception) {
                 snapshot = MobileReminderSnapshot()
-                problem = "无法核对本应用的提醒，请稍后重试。"
+                selected = null
+                readFailed = true
                 break
             }
             val now = System.currentTimeMillis()
@@ -270,6 +426,11 @@ internal fun MobileReminderList(
         }
     }
     if (!current()) return
+    if (readFailed) {
+        Text(reminderReviewUnavailable(LocalHermesLocale.current), style = MaterialTheme.typography.bodySmall)
+        TextButton(onClick = { revision++ }) { Text(hermesString(AppStringKey.ACTION_RETRY)) }
+        return
+    }
     problem?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     if (snapshot.cancellable.isEmpty() && snapshot.recent.isEmpty()) return
     SettingsSectionHeader("本机提醒 · $profile")
@@ -300,6 +461,7 @@ internal fun MobileReminderList(
         val presentation =
             item.cancelPresentation(
                 revealed = reveal,
+                unverified = item in snapshot.unverified,
                 zone = ZoneId.systemDefault(),
                 now = System.currentTimeMillis(),
                 elapsed = SystemClock.elapsedRealtime(),
@@ -320,7 +482,8 @@ internal fun MobileReminderList(
                         val cancelled =
                             try {
                                 withContext(Dispatchers.IO) {
-                                    reminders.cancel(owner, item.id) {
+                                    val review = roster ?: MobileReminderRoster(context, account.storage.identity)
+                                    reminders.cancelFromList(owner, item.id, review) {
                                         check(
                                             current() && phone.unlocked(),
                                         )

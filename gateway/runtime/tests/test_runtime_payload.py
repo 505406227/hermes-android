@@ -189,3 +189,26 @@ class RuntimePayloadTest(unittest.TestCase):
         for name in expected_plugin:
             self.assertIn(f"app/plugins/phone_calendar/{name}", runtime_paths)
             self.assertIn(f"gateway/runtime/phone_calendar/{name}", archive_paths)
+
+    def test_weekly_reminder_bundled_and_prebuilt_inputs_verified(self):
+        import source_archive
+
+        gradle = (Path(__file__).resolve().parents[3] / "app/build.gradle.kts").read_text(encoding="utf8")
+        self.assertIn('"phone_weekly_reminder/*.py"', gradle)
+        self.assertIn('"phone_weekly_reminder/plugin.yaml"', gradle)
+        sources = dict(source_archive.local_sources())
+        files = dict(self.files)
+        for name in ("__init__.py", "plugin.yaml"):
+            with self.subTest(name=name):
+                target = f"app/plugins/phone_weekly_reminder/{name}"
+                source = sources[f"gateway/runtime/phone_weekly_reminder/{name}"]
+                self.assertEqual(files[target], source.read_bytes())
+                self.pack([(key, value) for key, value in self.files if key != target])
+                with self.assertRaisesRegex(ValueError, "Missing"):
+                    verify(self.archive)
+                stale = [(key, b"obsolete" if key == target else value) for key, value in self.files]
+                self.pack(stale)
+                with self.assertRaisesRegex(ValueError, "Stale mobile gateway file"):
+                    verify(self.archive)
+                with self.assertRaisesRegex(ValueError, "Stale mobile gateway file"):
+                    self.scan_guest(stale)

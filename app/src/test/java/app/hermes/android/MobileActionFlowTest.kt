@@ -219,6 +219,7 @@ class MobileActionFlowTest {
         var attempts = 0
         var executing: () -> Unit = {}
         var existing: String? = null
+        var describeFailure: Exception? = null
         val reserved = mutableSetOf<String>()
 
         override fun permitted() = allowed
@@ -226,7 +227,7 @@ class MobileActionFlowTest {
         override suspend fun describe(
             action: MobileAction,
             zone: ZoneId,
-        ) = existing
+        ) = describeFailure?.let { throw it } ?: existing
 
         override suspend fun reserve(task: MobileTask) = reserved.add(task.id)
 
@@ -457,6 +458,19 @@ class MobileActionFlowTest {
                     id in it.details
                 }.process(cancel, null, 0, {}) {}.get("status"),
             )
+        }
+
+    @Test fun anUnreadableReminderPreviewDoesNotAskForConsentOrClaimAnEmptyList() =
+        runBlocking {
+            device.describeFailure = PreWriteRefusalException(REMINDER_CHECK_UNAVAILABLE)
+            val id = UUID.randomUUID().toString()
+            for (request in listOf(task("alarms.list", "{}"), task("alarms.cancel", """{"id":"$id"}"""))) {
+                val result = flow { error("no preview") }.process(request, null, 0, {}) { error("unavailable") }
+                assertEquals("unavailable", result.getString("status"))
+                assertEquals(REMINDER_CHECK_UNAVAILABLE, result.getString("error"))
+            }
+            assertTrue(device.reserved.isEmpty())
+            assertEquals(0, device.attempts)
         }
 
     @Test fun appReminderStorageSurvivesProcessDeathButDoesNotReviveAfterBoot() {

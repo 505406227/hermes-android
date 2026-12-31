@@ -169,11 +169,13 @@ internal class RecentPhotoGesture(
     private fun selectThrough(current: PhotoRange) {
         val hit = hit(current.pointer) ?: return
         val index = minOf(hit.index - PHOTO_GRID_PREFIX, photos.lastIndex)
-        while (current.last < index && intake.remainingPhotoSlots(session) > 0) {
+        while (current.last < index) {
             current.last++
-            intake.selectRecent(session, photos[current.last].uri)
+            val uri = photos[current.last].uri
+            if (intake.remainingPhotoSlots(session) > 0 || session.draftAttachments.any { it.sourceUri == uri.toString() }) {
+                intake.selectRecent(session, uri)
+            }
         }
-        if (intake.remainingPhotoSlots(session) == 0) range = null
     }
 
     suspend fun scrollEdge(

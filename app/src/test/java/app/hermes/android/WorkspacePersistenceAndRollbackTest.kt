@@ -311,6 +311,7 @@ class WorkspacePersistenceAndRollbackTest {
         sessionOrder = order,
         sessions = sessions,
         saveReadingPosition = onSaveReading,
+        returningCheckpoints = { emptySet() },
         commitReturnedDraftsIfWaiting = commitReturned,
     )
 
@@ -488,6 +489,33 @@ class WorkspacePersistenceAndRollbackTest {
     }
 
     @Test
+    fun removingTheLastOwnerOfAMovedEditAlsoRetiresItsOriginal() {
+        val prefs = FaultInjectingSharedPrefs()
+        val current = SessionState("blank").apply { botProfile = "alpha" }
+        val coordinator = coordinatorFor(prefs = prefs, current = current)
+        val owner = SavedSession("chat", botProfile = "alpha")
+        val edit = owner.copy(createKey = "old", pendingText = "修订", updatedAt = 10L, unmovedDraftSlot = "pending:old")
+        val original = PendingDraft("原文", "old", updatedAt = 8L, slot = "old", botProfile = "alpha", native = true)
+        val unrelated = original.copy(createKey = "other", slot = "other", text = "另一条")
+        val index =
+            org.json
+                .JSONArray()
+                .put(encodeSavedSession(owner))
+                .put(encodeSavedSession(edit).put("heldEdit", true))
+        val newer = original.copy(updatedAt = 11L, text = "新稿")
+        assertFalse(edit.copy(updatedAt = 0L).ownsRetainedDraft(newer))
+        for (draft in listOf(original, original.copy(botProfile = "beta"), newer)) {
+            prefs.seedString(KEY_SESSIONS, index.toString())
+            prefs.seedString(KEY_DRAFT, encodeDraftTable(listOf(draft, unrelated)).toString())
+            assertEquals(draft == original, readSavedSessionIndex(prefs).retainedEdits.single().ownsRetainedDraft(draft))
+            assertTrue(coordinator.persist(sync = true))
+            assertFalse(prefs.contains(KEY_SESSIONS))
+            val remaining = if (draft == original) setOf(unrelated) else setOf(unrelated, draft)
+            assertEquals(remaining, coordinator.loadDrafts().toSet())
+        }
+    }
+
+    @Test
     fun persistDraftHappyPathAndCommitFailurePreservesPriorStoredDraft() {
         val prefs = FaultInjectingSharedPrefs(mutateMemoryOnFailedCommit = false)
         val session = SessionState("draft-host").apply { botProfile = "alpha" }
@@ -553,6 +581,20 @@ class WorkspacePersistenceAndRollbackTest {
     }
 
     @Test
+    fun restoredSnapshotCannotClearAReplacementWithTheSameTextAndSlot() {
+        val prefs = FaultInjectingSharedPrefs()
+        val session = SessionState("draft-host").apply { botProfile = "alpha" }
+        val coordinator = coordinatorFor(prefs = prefs, current = session)
+        val draft = PendingDraft("原稿", "request", slot = "request", native = true, botProfile = "alpha")
+        val replacement = draft.copy(attachments = listOf(sampleAttachment()))
+        prefs.seedString(KEY_DRAFT, encodeDraftTable(listOf(replacement)).toString())
+        coordinator.clearDraft(draft.slot, expected = draft)
+        assertEquals(replacement, coordinator.loadDrafts().single())
+        coordinator.clearDraft(replacement.slot, expected = replacement)
+        assertTrue(coordinator.loadDrafts().isEmpty())
+    }
+
+    @Test
     fun clearDraftIfTextPreservesNewerEditsAndDeletesOnlyMatchingSlot() {
         val prefs = FaultInjectingSharedPrefs()
         val session = SessionState("draft-host").apply { botProfile = "alpha" }
@@ -564,7 +606,7 @@ class WorkspacePersistenceAndRollbackTest {
         coordinator.clearDraftIfText("slot-a", "其他文本")
         assertEquals(setOf("slot-a", "slot-b"), coordinator.loadDrafts().map { it.slot }.toSet())
 
-        assertTrue(coordinator.persistDraft(slot = "slot-a", text = "新编辑文本", key = "k-a2", profile = "alpha"))
+        assertTrue(coordinator.persistDraft(slot = "slot-a", text = "新编辑文本", key = "k-a", profile = "alpha"))
         coordinator.clearDraftIfText("slot-a", "旧文本")
         assertEquals("新编辑文本", coordinator.loadDrafts().first { it.slot == "slot-a" }.text)
 
@@ -965,6 +1007,80 @@ class WorkspacePersistenceAndRollbackTest {
             scope.cancel()
             Dispatchers.resetMain()
         }
+    }
+
+    @Test
+    fun onlyTheCommittedDraftCanBeRetiredByItsOwnTurnWithTheSameBodyAndFiles() {
+        val prefs = FaultInjectingSharedPrefs()
+        val coordinator = coordinatorFor(prefs, current = SessionState("host").apply { botProfile = "alpha" })
+        val files = listOf(sampleAttachment("image", "original.png", "image/png"))
+        val key = "request"
+        val body = "原图"
+        var committed: PendingDraft? = null
+
+        fun persist() =
+            coordinator.persistDraft(
+                slot = key,
+                text = body,
+                key = key,
+                native = true,
+                attachments = files,
+                profile = "alpha",
+                onPersisted = { committed = it },
+            )
+
+        prefs.failNextCommits = 1
+        assertFalse(persist())
+        assertNull(committed)
+        assertTrue(persist())
+        val original = requireNotNull(committed)
+        val stream = NativeTurnStream(NativeCheckpoint(attachments = files), original)
+        val row =
+            SavedSession(
+                "chat",
+                botProfile = "alpha",
+                createKey = key,
+                pendingText = body,
+                nativePending = NativeCheckpoint(attachments = files),
+            )
+        assertTrue(original.transferredToSession("chat", listOf(row)))
+        val choice = FirstTurnModel("alpha", "provider", "model")
+        val selected = original.copy(firstTurn = choice)
+        val chosenRow = row.copy(nativePending = NativeCheckpoint(attachments = files, firstTurn = choice))
+        assertFalse(selected.transferredToSession("chat", listOf(row)))
+        assertTrue(selected.transferredToSession("chat", listOf(chosenRow)))
+        assertFalse(original.transferredToSession("other", listOf(row)))
+        assertFalse(original.transferredToSession("chat", listOf(row, row.copy(sid = "other"))))
+        assertFalse(original.transferredToSession("chat", listOf(row.copy(nativePending = null))))
+        assertFalse(original.transferredToSession("chat", listOf(row.copy(pendingText = "旧稿"))))
+        assertFalse(original.transferredToSession("chat", listOf(row.copy(nativePending = NativeCheckpoint()))))
+        val editor = UnsubmittedNativeRecovery(ComposerQueue(), body, files, "保留")
+        val returned = QueuedPrompt(key, body, files)
+        val queued = editor.copy(queue = ComposerQueue().holdForReview(returned), draft = "另一条", files = emptyList())
+        assertTrue(original.returnedTo("alpha", key, editor))
+        assertTrue(original.returnedTo("alpha", key, queued))
+        assertFalse(original.returnedTo("beta", key, queued))
+        assertFalse(original.returnedTo("alpha", key, editor.copy(files = emptyList())))
+        val moved = queued.copy(queue = ComposerQueue(listOf(returned.copy(id = "other"))))
+        assertFalse(original.returnedTo("alpha", key, moved))
+        assertTrue(original.returnedTo("alpha", key, moved.copy(returnedId = "other")))
+        assertFalse(original.returnedTo("alpha", key, editor.copy(returnedId = "missing")))
+        assertEquals(original, coordinator.loadDrafts().single())
+        coordinator.clearTransferredDraft(null, "alpha", key, body, files)
+        coordinator.clearTransferredDraft(stream.originalDraft, "beta", key, body, files)
+        coordinator.clearTransferredDraft(stream.originalDraft, "alpha", "another", body, files)
+        coordinator.clearTransferredDraft(stream.originalDraft, "alpha", key, "改稿", files)
+        coordinator.clearTransferredDraft(stream.originalDraft, "alpha", key, body, emptyList())
+        coordinator.clearTransferredDraft(stream.originalDraft, "alpha", key, body, listOf(sampleAttachment()))
+        assertEquals(original, coordinator.loadDrafts().single())
+
+        // Even the same text and files can be staged again while the previous turn is reconnecting.
+        val next = original.copy(updatedAt = original.updatedAt + 1, separateDraft = true)
+        prefs.seedString(KEY_DRAFT, encodeDraftTable(listOf(next)).toString())
+        coordinator.clearTransferredDraft(stream.originalDraft, "alpha", key, body, files)
+        assertEquals(next, coordinator.loadDrafts().single())
+        coordinator.clearTransferredDraft(next, "alpha", key, body, files)
+        assertTrue(coordinator.loadDrafts().isEmpty())
     }
 
     @Test

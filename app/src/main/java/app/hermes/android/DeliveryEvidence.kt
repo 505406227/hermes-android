@@ -22,6 +22,8 @@ internal class DeliveryEvidence(
 
     private fun file(key: String) = File(directory, phoneTextDigest(key))
 
+    internal fun hasRecord(key: String): Boolean = file(key).exists()
+
     fun matches(
         key: String,
         value: String,

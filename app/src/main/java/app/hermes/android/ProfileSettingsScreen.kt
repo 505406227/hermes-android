@@ -937,6 +937,7 @@ internal fun ProfileSettingsScreen(
                 refreshing = cloudExpanded && cloudMachines.loading && cloudMachines.machines.isNotEmpty(),
                 onRefresh = onRefreshCloudMachines?.takeIf { showCloudRow && cloudExpanded },
             ) {
+                MobileReminderCancellationReview(DashboardSessions.currentAccount(), includeExit = true)
                 SettingsSegmentedGroup {
                     serverNotice?.let { SettingsNoticeCard(text = it, tone = HermesBadgeTone.Warning) }
                     val totalServerCards = serverEntries.size + 1 + if (showCloudRow) 1 else 0

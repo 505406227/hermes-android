@@ -2386,8 +2386,14 @@ internal suspend fun executeUnifiedForegroundV2Request(
                 )
             if (legacyHandlesOp) return ForegroundV2DispatchStep.FALLBACK_LEGACY
             val enriched = dispatcher.enrichConfirmationReview(claimed, outcome.decision, confirmedPlan = outcome.confirmedPlan)
-            if (claimed.operation.trim().lowercase() == "calendar.create" && enriched.review == null) {
-                val refusedPayload = MobileDeviceResultPayload(status = "unavailable", error = "无法生成日程确认预览，未执行")
+            val missingPreview =
+                when (claimed.operation.trim().lowercase()) {
+                    "calendar.create" -> "无法生成日程确认预览，未执行"
+                    "alarms.list", "alarms.cancel" -> REMINDER_CHECK_UNAVAILABLE
+                    else -> null
+                }
+            if (enriched.review == null && missingPreview != null) {
+                val refusedPayload = MobileDeviceResultPayload(status = "unavailable", error = missingPreview)
                 checkAccess()
                 receipts.deliver(
                     client,
@@ -2396,7 +2402,7 @@ internal suspend fun executeUnifiedForegroundV2Request(
                     refusedPayload,
                     beforeDeliver = beforeDeliverFor(refusedPayload),
                 ) { checkAccess() }
-                if (hasActions) actionStatus("无法生成日程确认预览，未执行")
+                if (hasActions) actionStatus(missingPreview)
                 remainingBatchIds.remove(claimed.id)
                 return ForegroundV2DispatchStep.CONTINUE
             }
@@ -2594,6 +2600,8 @@ internal fun describeV2Notice(
 internal interface MobileAlarmRequestHandler {
     fun permitted(): Boolean
 
+    fun scheduleRefusal(): ReminderRefusal? = if (permitted()) null else ReminderRefusal.PERMISSION
+
     fun listAlarms(): JSONObject
 
     fun listAlarms(verify: () -> Unit): JSONObject {
@@ -2641,6 +2649,8 @@ internal class AndroidMobileAlarmRequestHandler(
 
     override fun permitted(): Boolean = reminders.permitted()
 
+    override fun scheduleRefusal(): ReminderRefusal? = reminders.scheduleRefusal()
+
     override fun listAlarms(): JSONObject = listAlarms {}
 
     override fun listAlarms(verify: () -> Unit): JSONObject {
@@ -2677,7 +2687,7 @@ internal class AndroidMobileAlarmRequestHandler(
     }
 }
 
-internal class PreWriteRefusalException(
+internal open class PreWriteRefusalException(
     message: String,
 ) : RuntimeException(message)
 
@@ -2868,25 +2878,29 @@ internal class MobileBackgroundRequestDispatcher(
                         )
                     }
                 }
-                is MobileScopedAction.AlarmsList ->
-                    runCatching {
-                        val rows = alarmHandler?.listAlarms()?.optJSONArray("alarms") ?: return@runCatching null
-                        if (rows.length() == 0) {
-                            "暂无活动提醒"
-                        } else {
-                            (0 until rows.length())
-                                .mapNotNull { rows.optJSONObject(it) }
-                                .joinToString("\n") { formatAlarmReviewSummaryZh(it, zone) }
+                MobileScopedAction.AlarmsList, is MobileScopedAction.AlarmCancel -> {
+                    val rows =
+                        try {
+                            alarmHandler?.listAlarms()?.optJSONArray("alarms") ?: return decision
+                        } catch (cancel: CancellationException) {
+                            throw cancel
+                        } catch (_: Exception) {
+                            // An unreadable list is neither empty nor safe to confirm by id alone.
+                            return decision
                         }
-                    }.getOrNull()
-                is MobileScopedAction.AlarmCancel ->
-                    runCatching {
-                        val rows = alarmHandler?.listAlarms()?.optJSONArray("alarms") ?: return@runCatching null
+                    if (scopedAction is MobileScopedAction.AlarmCancel) {
                         (0 until rows.length())
                             .mapNotNull { rows.optJSONObject(it) }
                             .firstOrNull { it.optString("id") == scopedAction.id }
                             ?.let { formatAlarmReviewSummaryZh(it, zone) }
-                    }.getOrNull()
+                    } else if (rows.length() == 0) {
+                        "暂无活动提醒"
+                    } else {
+                        (0 until rows.length())
+                            .mapNotNull { rows.optJSONObject(it) }
+                            .joinToString("\n") { formatAlarmReviewSummaryZh(it, zone) }
+                    }
+                }
                 else -> null
             }
         // A local alarm's explanation and displayed offset must use the same zone as the pinned instant.

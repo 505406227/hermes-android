@@ -34,13 +34,10 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LinearWavyProgressIndicator
-import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -325,7 +322,7 @@ internal fun beginInboxReplySubmit(
         item.running -> state.copy(sending = false, error = "定时任务仍在运行，完成后可转到聊天续写")
         state.sending -> state
         state.draft.trim().isEmpty() -> state
-        !online -> state.copy(sending = false, error = "当前离线，草稿已保留，联网后可转到聊天续写")
+        !online -> state.copy(sending = false, error = "当前离线，内容仍在输入框中。联网后可加入聊天草稿。")
         else -> state.copy(sending = true, error = null)
     }
 
@@ -458,26 +455,29 @@ internal fun isInboxBodyAuthOrPermissionFailure(failure: Throwable): Boolean =
                 (failure.code == 4003 || failure.reason in setOf("permission_denied", "profile_mismatch", "profile_not_found"))
         )
 
+internal const val ROUTINE_CLEAR_UNCONFIRMED = "这份回复已加入过聊天草稿，未能确认收件箱原稿已清除。请先核对聊天内容。"
+
 internal fun finishInboxReplySubmit(
     state: RoutinesInboxReplyState,
     result: Result<Unit>,
     item: RoutinesInboxItem? = null,
-    clearReplyDraft: (String, String) -> Unit = { _, _ -> },
+    clearReplyDraft: (RoutinesInboxItem, String) -> Boolean = { _, _ -> true },
     currentItem: RoutinesInboxItem? = item,
     submittedDraft: String? = null,
     isCurrentTarget: Boolean = true,
 ): RoutinesInboxReplyState {
     if (!isCurrentTarget) return state
-    if (item != null && currentItem != null && (item.profile != currentItem.profile || item.sessionId != currentItem.sessionId)) {
-        return state
-    }
+    if (item != null && (currentItem == null || !item.matchesVerifiedSchedule(currentItem, requireSameUnread = false))) return state
     return result.fold(
         onSuccess = {
             if (submittedDraft != null && state.draft != submittedDraft) {
                 state.copy(sending = false, error = null)
             } else {
-                if (item != null) clearReplyDraft(item.profile, item.sessionId)
-                RoutinesInboxReplyState(draft = "", sending = false, error = null)
+                if (item != null && !clearReplyDraft(item, state.draft)) {
+                    state.copy(sending = false, error = ROUTINE_CLEAR_UNCONFIRMED)
+                } else {
+                    RoutinesInboxReplyState()
+                }
             }
         },
         onFailure = { failure ->
@@ -532,7 +532,7 @@ internal fun RoutinesInboxScreen(
     onReplyAndContinue: (suspend (RoutinesInboxItem, String) -> Result<Unit>)? = null,
     loadReplyDraft: (String, String) -> String = { _, _ -> "" },
     saveReplyDraft: (String, String, String) -> Unit = { _, _, _ -> },
-    clearReplyDraft: (String, String) -> Unit = { _, _ -> },
+    clearReplyDraft: (RoutinesInboxItem, String) -> Boolean = { _, _ -> true },
     deniedBodyKeys: Set<String> = emptySet(),
     onBodyDeniedChanged: (profile: String, sessionId: String, denied: Boolean) -> Unit = { _, _, _ -> },
     emptyBodyKeys: Set<String> = emptySet(),
@@ -822,7 +822,7 @@ internal fun RoutinesInboxDetailScreen(
     onReplyAndContinue: (suspend (RoutinesInboxItem, String) -> Result<Unit>)? = null,
     loadReplyDraft: (String, String) -> String = { _, _ -> "" },
     saveReplyDraft: (String, String, String) -> Unit = { _, _, _ -> },
-    clearReplyDraft: (String, String) -> Unit = { _, _ -> },
+    clearReplyDraft: (RoutinesInboxItem, String) -> Boolean = { _, _ -> true },
     initiallyDenied: Boolean = false,
     onBodyDeniedChanged: (profile: String, sessionId: String, denied: Boolean) -> Unit = { _, _, _ -> },
     initiallyEmpty: Boolean = false,
@@ -837,7 +837,6 @@ internal fun RoutinesInboxDetailScreen(
     val scope = rememberCoroutineScope()
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
-    val reducedMotion = rememberReducedMotion()
 
     var bodyState by remember(item.profile, item.sessionId) {
         mutableStateOf(
@@ -857,12 +856,14 @@ internal fun RoutinesInboxDetailScreen(
         mutableStateOf(false)
     }
 
-    var replyState by remember(item.profile, item.sessionId, authGeneration) {
+    // A read acknowledgement updates the same delivery. A new delivery retires the old submit guard.
+    val replyTarget = item.copy(unread = false)
+    var replyState by remember(replyTarget, authGeneration) {
         mutableStateOf(RoutinesInboxReplyState(draft = loadReplyDraft(item.profile, item.sessionId)))
     }
-    val submitGuard = remember(item.profile, item.sessionId, authGeneration) { InboxReplySubmitGuard() }
-    val activeHolder = remember(item.profile, item.sessionId, authGeneration) { ActiveDetailHolder() }
-    DisposableEffect(item.profile, item.sessionId, authGeneration) {
+    val submitGuard = remember(replyTarget, authGeneration) { InboxReplySubmitGuard() }
+    val activeHolder = remember(replyTarget, authGeneration) { ActiveDetailHolder() }
+    DisposableEffect(activeHolder) {
         activeHolder.active = true
         onDispose { activeHolder.active = false }
     }
@@ -870,7 +871,6 @@ internal fun RoutinesInboxDetailScreen(
     val latestItem by rememberUpdatedState(item)
     val latestAuthGeneration by rememberUpdatedState(authGeneration)
     val latestSaveReplyDraft by rememberUpdatedState(saveReplyDraft)
-    val latestClearReplyDraft by rememberUpdatedState(clearReplyDraft)
     val latestOnBodyDeniedChanged by rememberUpdatedState(onBodyDeniedChanged)
     val latestOnBodyEmptyChanged by rememberUpdatedState(onBodyEmptyChanged)
 
@@ -1314,106 +1314,79 @@ internal fun RoutinesInboxDetailScreen(
                                 },
                     )
                 }
-                FilledIconButton(
-                    onClick = {
-                        if (submitGuard.inFlight || replyState.sending || bodyState.denied || onReplyAndContinue == null) {
-                            return@FilledIconButton
-                        }
-                        val submittedItem = item
-                        val submittedAuth = latestAuthGeneration
-                        val nextState = beginInboxReplySubmit(submittedItem, replyState, online)
-                        if (!nextState.sending) {
-                            replyState = nextState
-                            return@FilledIconButton
-                        }
-                        val token = submitGuard.tryAcquire() ?: return@FilledIconButton
-                        replyState = nextState
-                        val submittedDraft = nextState.draft
-                        val trimmed = submittedDraft.trim()
-                        scope.launch {
-                            try {
-                                if (!activeHolder.active ||
-                                    !submitGuard.isActive(token) ||
-                                    latestAuthGeneration != submittedAuth
-                                ) {
-                                    return@launch
-                                }
-                                val outcome =
-                                    try {
-                                        onReplyAndContinue(submittedItem, trimmed)
-                                    } catch (cancelled: CancellationException) {
-                                        if (activeHolder.active &&
-                                            submitGuard.isActive(token) &&
-                                            latestAuthGeneration == submittedAuth
-                                        ) {
-                                            replyState = replyState.copy(sending = false)
-                                        }
-                                        throw cancelled
-                                    } catch (failure: Exception) {
-                                        Result.failure(failure)
-                                    }
-                                val isCurrentTarget =
-                                    activeHolder.active &&
-                                        submitGuard.isActive(token) &&
-                                        latestAuthGeneration == submittedAuth
-                                replyState =
-                                    finishInboxReplySubmit(
-                                        state = replyState,
-                                        result = outcome,
-                                        item = submittedItem,
-                                        clearReplyDraft = latestClearReplyDraft,
-                                        currentItem = latestItem,
-                                        submittedDraft = submittedDraft,
-                                        isCurrentTarget = isCurrentTarget,
-                                    )
-                            } finally {
-                                submitGuard.release(token)
-                            }
-                        }
-                    },
-                    enabled = submittable,
-                    colors =
-                        IconButtonDefaults.filledIconButtonColors(
-                            containerColor = scheme.primary,
-                            contentColor = scheme.onPrimary,
-                            disabledContainerColor = scheme.surfaceContainerHighest,
-                            disabledContentColor = scheme.onSurfaceVariant,
-                        ),
-                    modifier =
-                        Modifier
-                            .size(48.dp)
-                            .testTag("routines-inbox-reply-send")
-                            .semantics {
-                                contentDescription = if (replyState.sending) "正在转到聊天续写" else "转到聊天续写"
-                                stateDescription =
-                                    when {
-                                        item.running -> "任务运行中，暂不可续写"
-                                        bodyState.denied -> "无权续写"
-                                        replyState.sending -> "正在转到聊天"
-                                        submittable -> "可转到聊天续写"
-                                        else -> "不可续写"
-                                    }
-                            },
-                ) {
-                    if (replyState.sending) {
-                        if (reducedMotion) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_send),
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        } else {
-                            LoadingIndicator(modifier = Modifier.size(18.dp), color = scheme.onPrimary)
-                        }
-                    } else {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_send),
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
             }
+            HermesButton(
+                text = if (replyState.sending) "正在加入聊天草稿" else "加入聊天草稿",
+                onClick = {
+                    if (submitGuard.inFlight || replyState.sending || bodyState.denied || onReplyAndContinue == null) {
+                        return@HermesButton
+                    }
+                    val submittedItem = item
+                    val submittedUiAuth = authGeneration
+                    val submittedClear = clearReplyDraft
+                    val nextState = beginInboxReplySubmit(submittedItem, replyState, online)
+                    if (!nextState.sending) {
+                        replyState = nextState
+                        return@HermesButton
+                    }
+                    val token = submitGuard.tryAcquire() ?: return@HermesButton
+                    replyState = nextState
+                    val submittedDraft = nextState.draft
+                    scope.launch {
+                        try {
+                            if (!activeHolder.active ||
+                                !submitGuard.isActive(token) ||
+                                !submittedItem.matchesVerifiedSchedule(latestItem, requireSameUnread = false) ||
+                                replyState.draft != submittedDraft ||
+                                latestAuthGeneration != submittedUiAuth
+                            ) {
+                                return@launch
+                            }
+                            val outcome =
+                                try {
+                                    onReplyAndContinue(submittedItem, submittedDraft)
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (failure: Exception) {
+                                    Result.failure(failure)
+                                }
+                            val isCurrentTarget =
+                                activeHolder.active &&
+                                    submitGuard.isActive(token) &&
+                                    latestAuthGeneration == submittedUiAuth
+                            replyState =
+                                finishInboxReplySubmit(
+                                    state = replyState,
+                                    result = outcome,
+                                    item = submittedItem,
+                                    clearReplyDraft = submittedClear,
+                                    currentItem = latestItem,
+                                    submittedDraft = submittedDraft,
+                                    isCurrentTarget = isCurrentTarget,
+                                )
+                        } finally {
+                            if (submitGuard.isActive(token) && replyState.sending) replyState = replyState.copy(sending = false)
+                            submitGuard.release(token)
+                        }
+                    }
+                },
+                enabled = submittable,
+                maxLines = 2,
+                modifier =
+                    Modifier
+                        .align(Alignment.End)
+                        .testTag("routines-inbox-reply-send")
+                        .semantics {
+                            stateDescription =
+                                when {
+                                    item.running -> "任务运行中，暂不可续写"
+                                    bodyState.denied -> "无权续写"
+                                    replyState.sending -> "正在加入草稿"
+                                    submittable -> "不会发送消息"
+                                    else -> "请输入回复"
+                                }
+                        },
+            )
         }
     }
 }

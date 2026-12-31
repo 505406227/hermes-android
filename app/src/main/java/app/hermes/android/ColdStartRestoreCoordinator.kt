@@ -117,6 +117,14 @@ internal interface ColdStartRecoveryActions {
         unsentFromQueue: Boolean,
     ): Boolean
 
+    fun stageInterruptedDraft(
+        editor: SessionState,
+        draft: PendingDraft?,
+        row: SavedSession,
+        edits: List<QueuedPrompt>,
+        editorSlot: String = row.localSlot,
+    ): Boolean
+
     fun warnReturnedDrafts()
 }
 
@@ -211,6 +219,29 @@ internal open class ChatStateColdStartAdapter(
             unsentFromQueue = unsentFromQueue,
         )
 
+    override fun stageInterruptedDraft(
+        editor: SessionState,
+        draft: PendingDraft?,
+        row: SavedSession,
+        edits: List<QueuedPrompt>,
+        editorSlot: String,
+    ): Boolean {
+        val profile = row.botProfile ?: return false
+        val checkpoint = row.displacedCheckpoint() ?: return false
+        val store = state.drafts ?: return false
+        if (editor.sessionId != row.sid || editor.boundDraftSlot(store, profile) != editorSlot) return false
+        if (checkpoint in state.returnedDrafts.returningCheckpoints()) return true
+        state.returnedDrafts.stage(
+            editor,
+            checkpoint.key,
+            NewChatDraft(edits.foldRight(editor.queue) { item, queue -> queue.holdForReview(item) }, editor.input, editor.draftAttachments),
+            if (edits.size > 1) "两份内容不同，已分别放回待发列表" else "上次发送中断，原稿已保留，请核对后再发",
+            expected = draft,
+            checkpoint = checkpoint,
+        )
+        return true
+    }
+
     override fun warnReturnedDrafts() {
         warnReturnedDraft()
     }
@@ -234,6 +265,8 @@ internal interface ColdStartAccessAndRooms {
     fun crossesForkBoundary(session: SessionState): Boolean
 
     fun canDisplayProfile(profile: String?): Boolean
+
+    fun canChat(profile: String?): Boolean
 
     fun nextRoute(): String?
 }
@@ -275,9 +308,33 @@ internal class ColdStartRestoreCoordinator(
     private val access: ColdStartAccessAndRooms,
     private val effects: ColdStartSideEffects,
 ) {
+    private val deferredDraftSlots = mutableSetOf<Triple<String?, String?, String>>()
+
+    private fun SessionState.draftOwner() = Triple(botProfile, sessionId, composerSlot)
+
+    private fun SessionState.blocksHeldEdit() = placeholderSid || forkQuarantined || archivedKnown || desktopUnconfirmed
+
+    private fun SessionState.waitsForChat() = previewUnavailable || !access.canChat(botProfile)
+
+    fun hasDeferredDraft(s: SessionState): Boolean =
+        s.draftOwner() in deferredDraftSlots && !s.blocksHeldEdit() && !s.waitsForChat() && !access.crossesForkBoundary(s)
+
     fun restorePending(s: SessionState) {
         if (access.awaitingVerification(s)) return
         if (s.holdPendingIfDenied(access.isSessionDenied(s))) return
+        if (hasDeferredDraft(s) && checkedDraftEditor(s) === s) {
+            // Re-read only after access returns. The user may have changed the account or removed the conversation.
+            val index = readSavedSessionIndex(prefs)
+            val owner =
+                index.entries.firstOrNull {
+                    it.localSlot == s.composerSlot && it.sid == s.sessionId && it.botProfile == s.botProfile && !it.localArchive
+                }
+            deferredDraftSlots.remove(s.draftOwner())
+            if (owner != null) {
+                restoreDisplacedDrafts(index, listOf(owner to s), persistence.loadDrafts().filter { it.hasSubmissionSlot })
+            }
+        }
+        if (restoreInterruptedDraft(s)) return
         val pending = s.nativePending
         if (pending != null &&
             !pending.hasSubmissionRisk &&
@@ -302,6 +359,7 @@ internal class ColdStartRestoreCoordinator(
                         pending.returnedAttachments(),
                         pending.references,
                         reply = pending.reply,
+                        firstTurn = pending.firstTurn,
                         separateDraft = pending.separateDraft,
                     ),
                     pending.fromQueue,
@@ -349,6 +407,7 @@ internal class ColdStartRestoreCoordinator(
                         pending?.attachments.orEmpty(),
                         pending?.references,
                         reply = pending?.reply,
+                        firstTurn = pending?.firstTurn,
                         separateDraft = pending?.separateDraft == true,
                     ),
                     pending?.fromQueue == true,
@@ -381,6 +440,172 @@ internal class ColdStartRestoreCoordinator(
         }
     }
 
+    // Recheck the disk owner after reauthorization as well as at launch. A request ID alone
+    // is insufficient to consume another editor's copy, even for the same conversation.
+    private fun restoreInterruptedDraft(session: SessionState): Boolean {
+        val key = session.lastCreateKey
+        val sid = session.sessionId
+        if (key.isBlank() ||
+            sid.isNullOrBlank() ||
+            session.placeholderSid ||
+            session.live != null ||
+            !prefs.contains(KEY_DRAFT)
+        ) {
+            return false
+        }
+        val draft =
+            persistence.loadDrafts().singleOrNull {
+                it.hasSubmissionSlot && it.createKey == key && it.botProfile == session.botProfile
+            } ?: return false
+        val index = readSavedSessionIndex(prefs)
+        if (index.unplacedEdits.any { it.ownsRetainedDraft(draft) }) {
+            return session.nativePending?.hasSubmissionRisk != true && session.observedNative == null
+        }
+        val owners = index.entries.filter { it.ownsSubmission(draft) } + index.displacedDrafts.filter { it.ownsRetainedDraft(draft) }
+        if (owners.isEmpty() || draftAlreadySaved(draft, owners)) return false
+        val checkingReceipt = session.nativePending?.hasSubmissionRisk == true || session.observedNative != null
+        if (owners.none {
+                it.sid == sid &&
+                    it.pendingText.orEmpty() == session.pendingText &&
+                    it.nativePending == session.nativePending &&
+                    it.observedNative == session.observedNative
+            }
+        ) {
+            return !checkingReceipt
+        }
+        val editor = checkedDraftEditor(session) ?: return !checkingReceipt
+        if (checkingReceipt) {
+            // A receipt may still arrive. Never rewrite it with the text from a local edit.
+            editor.reportUnmergedDraft()
+            return false
+        }
+        val row = owners.singleOrNull()
+        if (row == null) {
+            editor.feedback.report(SessionIssue.DraftStore, "多条发送记录对应同一份原稿，已保留在本机", "interrupted")
+            return true
+        }
+        val edits = row.editsForReview(draft)
+        if (edits.isEmpty()) {
+            editor.feedback.report(SessionIssue.DraftStore, "原稿暂时无法合并，已保留在本机", "interrupted")
+            return true
+        }
+        if (!recovery.stageInterruptedDraft(editor, draft, row, edits)) {
+            editor.feedback.report(SessionIssue.DraftStore, "原稿暂时无法放回待发列表，已保留在本机", "interrupted")
+            return true
+        }
+        session.pendingText = ""
+        session.lastCreateKey = ""
+        session.nativePending = null
+        if (!persistence.persist(sync = true)) recovery.warnReturnedDrafts()
+        return true
+    }
+
+    private fun checkedDraftEditor(session: SessionState): SessionState? {
+        fun unavailable(item: SessionState) =
+            sessionHost.sessions()[item.key] !== item ||
+                item.placeholderSid ||
+                item.waitsForChat() ||
+                item.forkQuarantined ||
+                item.archivedKnown ||
+                item.desktopUnconfirmed ||
+                item.botProfile.isNullOrBlank() ||
+                access.awaitingVerification(item) ||
+                !access.canDisplayProfile(item.botProfile) ||
+                access.isSessionDenied(item) ||
+                access.crossesForkBoundary(item)
+
+        if (unavailable(session)) return null
+        return recovery.checkedReceiptEditor(session, ::unavailable)
+    }
+
+    private fun SessionState.reportUnmergedDraft() {
+        feedback.report(SessionIssue.DraftStore, "还有一份原稿未合并，已保存在本机", "unmerged")
+    }
+
+    /** Restore only to the original editor. The other request keeps its own receipt and its own text. */
+    private fun restoreDisplacedDrafts(
+        index: SavedSessionIndexSnapshot,
+        targets: List<Pair<SavedSession, SessionState>>,
+        drafts: List<PendingDraft>,
+    ) {
+        val editsToRestore = index.retainedEdits
+        if (editsToRestore.isEmpty()) return
+        val bySlot = targets.groupBy { it.first.localSlot }
+        val moved = index.unplacedEdits.toSet()
+        var staged = false
+        for (row in editsToRestore) {
+            if (row.forkQuarantined || row.archived || row.desktopUnconfirmed) continue
+            // A saved marker can still point at the pending slot after its editor moved.
+            // Keep the old checkpoint for retirement, but follow only one exact physical owner.
+            val slot =
+                if (row in moved) {
+                    val owners = index.entries.filter { !it.localArchive && it.botProfile == row.botProfile && it.sid == row.sid }
+                    val current = owners.map { it.localSlot }.distinct().singleOrNull()
+                    if (current == null) {
+                        targets
+                            .filter { (item, _) -> item in owners }
+                            .mapNotNull { (_, session) -> checkedDraftEditor(session) }
+                            .distinct()
+                            .forEach { it.reportUnmergedDraft() }
+                        continue
+                    }
+                    current
+                } else {
+                    row.localSlot
+                }
+            val matching =
+                bySlot[slot]
+                    .orEmpty()
+                    .map { it.second }
+                    .filter { it.sessionId == row.sid && it.botProfile == row.botProfile && !it.blocksHeldEdit() }
+            val editor =
+                matching
+                    .filterNot { it.waitsForChat() }
+                    .mapNotNull { checkedDraftEditor(it)?.takeIf { owner -> owner.composerSlot == slot } }
+                    .distinct()
+                    .singleOrNull()
+            if (editor == null) {
+                // Keep the target while preview or chat access is unavailable, but do not retry until it returns.
+                for (candidate in matching) {
+                    if (candidate.composerSlot == slot &&
+                        sessionHost.sessions()[candidate.key] === candidate &&
+                        (
+                            candidate.waitsForChat() ||
+                                access.awaitingVerification(candidate) ||
+                                access.isSessionDenied(candidate) ||
+                                !access.canDisplayProfile(row.botProfile)
+                        )
+                    ) {
+                        deferredDraftSlots.add(candidate.draftOwner())
+                    }
+                }
+                continue
+            }
+            val matches = drafts.filter { row.ownsRetainedDraft(it) }
+            val draft = matches.singleOrNull()
+            if (matches.size > 1 ||
+                (draft != null && index.entries.any { it.ownsSubmission(draft) }) ||
+                (draft != null && editsToRestore.count { it.ownsRetainedDraft(draft) } != 1)
+            ) {
+                editor.reportUnmergedDraft()
+                continue
+            }
+            val edits =
+                if (draft != null) {
+                    row.editsForReview(draft)
+                } else {
+                    val text = row.pendingText?.takeIf(String::isNotEmpty) ?: continue
+                    listOf(QueuedPrompt(Api.newIdempotencyKey(), text, emptyList(), draftOnly = true, separateDraft = true))
+                }
+            if (edits.isEmpty() || !recovery.stageInterruptedDraft(editor, draft, row, edits, slot)) {
+                editor.reportUnmergedDraft()
+            } else {
+                staged = true
+            }
+        }
+        if (staged && !persistence.persist(sync = true)) recovery.warnReturnedDrafts()
+    }
+
     /** 恢复本账号的本地记录。只有绑定了 Bot 的原生提交可以重新查询。 */
     fun restoreOnce(): Job? {
         if (sessionHost.isRestored() || sessionHost.isRestoring()) return null
@@ -388,7 +613,8 @@ internal class ColdStartRestoreCoordinator(
         val startGen = sessionHost.authGeneration()
         var launchedJob: Job? = null
         try {
-            val saved = readSavedSessionIndex(prefs).entries
+            val index = readSavedSessionIndex(prefs)
+            val saved = index.entries
             val curSid = prefs.readStringOrQuarantine(KEY_CURRENT, null)?.takeIf { it.isNotBlank() }
             val savedRoom = prefs.readStringOrQuarantine("mo_current_room:$accountKey", null)?.let(access::prepareSavedRoom)
             val savedEditor = prefs.readStringOrQuarantine("mo_current_editor:$accountKey", null)
@@ -410,25 +636,13 @@ internal class ColdStartRestoreCoordinator(
                 // 建会话期间退出时，分别恢复每条提交的草稿和协议检查点。
                 // 没有提交编号的历史编辑由原账号新建页单独取回，不能绑定到当前会话。
                 val drafts = persistence.loadDrafts()
-                val sendDrafts = drafts.filter { it.createKey.isNotBlank() }
+                val sendDrafts = drafts.filter { it.hasSubmissionSlot }
                 sendDrafts.forEach { draft ->
                     val s = recovery.restoreSubmission(draft.createKey, draft.botProfile)
                     s.pendingText = draft.text
                     s.lastCreateKey = draft.createKey
                     s.updatedAt = draft.updatedAt.takeIf { it > 0L } ?: System.currentTimeMillis()
-                    if (draft.native) {
-                        s.nativePending =
-                            NativeCheckpoint(
-                                fromQueue = draft.fromQueue,
-                                separateDraft = draft.separateDraft,
-                                attachments = draft.attachments,
-                                phonePrompt = draft.phonePrompt,
-                                phonePromptFingerprint = draft.phonePromptFingerprint,
-                                phonePromptFirst = draft.phonePromptFirst,
-                                locationUse = draft.locationUse,
-                                firstTurn = draft.firstTurn,
-                            )
-                    }
+                    if (draft.native) s.nativePending = draft.recoveryCheckpoint()
                     restorePending(s)
                 }
                 restoreDestination()
@@ -560,36 +774,31 @@ internal class ColdStartRestoreCoordinator(
                 targets.add(item to s)
             }
             if (collisionQuarantined) persistence.persist(sync = true)
-            val restoredSaved = targets.map { it.first }
             // 建会话窗口留下的草稿（还没有 sid，不在会话列表里）：每条在飞的发送单独建一个会话壳，
             val drafts = persistence.loadDrafts()
-            val sendDrafts = drafts.filter { it.createKey.isNotBlank() }
+            val sendDrafts = drafts.filter { it.hasSubmissionSlot }
             val draftSessions = ArrayList<SessionState>()
+            restoreDisplacedDrafts(index, targets, sendDrafts)
+            val retained = index.retainedEdits
             sendDrafts.forEach { draft ->
-                if (!draftAlreadySaved(draft, restoredSaved) && !draftAlreadyShown(draft, sessionHost.sessions().values)) {
+                if (retained.any { it.ownsRetainedDraft(draft) }) return@forEach
+                val owners = saved.filter { it.ownsSubmission(draft) }
+                val shadowed = owners.firstNotNullOfOrNull { it.shadowedDraftEditor(targets) }
+                if (shadowed != null) {
+                    checkedDraftEditor(shadowed)?.reportUnmergedDraft()
+                    return@forEach
+                }
+                if (draftAlreadySaved(draft, owners)) {
+                    persistence.clearDraft(draft.slot, expected = draft)
+                } else if (owners.isEmpty() && !draftAlreadyShown(draft, sessionHost.sessions().values)) {
                     val s = recovery.restoreSubmission(draft.createKey, draft.botProfile)
                     s.pendingText = draft.text
                     s.lastCreateKey = draft.createKey
                     s.updatedAt = draft.updatedAt.takeIf { it > 0L } ?: System.currentTimeMillis()
-                    if (draft.native) {
-                        s.nativePending =
-                            NativeCheckpoint(
-                                fromQueue = draft.fromQueue,
-                                separateDraft = draft.separateDraft,
-                                attachments = draft.attachments,
-                                phonePrompt = draft.phonePrompt,
-                                phonePromptFingerprint = draft.phonePromptFingerprint,
-                                phonePromptFirst = draft.phonePromptFirst,
-                                locationUse = draft.locationUse,
-                                firstTurn = draft.firstTurn,
-                            )
-                    }
+                    if (draft.native) s.nativePending = draft.recoveryCheckpoint()
                     draftSessions.add(s)
                 }
             }
-            // 已经恢复进某个会话条目（ck/pt 都在盘上）的槽位可以清了；
-            // 仅存在于内存草稿会话时不能清 —— 那是它唯一的持久化副本。只清自己的槽位（P1-8）。
-            sendDrafts.filter { draftAlreadySaved(it, restoredSaved) }.forEach { persistence.clearDraft(it.slot) }
             // 当前会话指针：上次显示的那个，找不到就取最近活动的；草稿更新则显示草稿
             val curSession = resolveRestoredCurrentSession(targets, restoredBySlot, curSid)
             val latestDraft = draftSessions.maxByOrNull { it.updatedAt }

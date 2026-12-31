@@ -93,6 +93,20 @@ internal fun List<ComposerAttachment>.addingImports(
         }
     }
 
+/** Only the editor may replace a missing copy after the user selects that exact version again. */
+internal fun List<ComposerAttachment>.mergeDraftImports(
+    additions: List<ComposerAttachment>,
+    readable: (ComposerAttachment) -> Boolean,
+): List<ComposerAttachment> =
+    buildList {
+        addAll(this@mergeDraftImports)
+        for (item in additions) {
+            if (any { it.sameImport(item, readable) }) continue
+            val lost = indexOfFirst { it.sameImport(item) }
+            if (lost < 0) add(item) else set(lost, item)
+        }
+    }
+
 /** Keep the original file name for export. Distinguish same-name copies in the editor. */
 internal fun List<ComposerAttachment>.selectionLabel(item: ComposerAttachment): String {
     val matches = filter { it.name == item.name }

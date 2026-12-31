@@ -253,6 +253,150 @@ internal class SessionNavigationCoordinator(
         return true
     }
 
+    private fun canEditRoutineDraft(
+        target: SessionState,
+        profile: String,
+        sessionId: String,
+        entry: DirectorySession?,
+        fresh: Boolean,
+    ): Boolean {
+        fun supported(source: String?) = isVerifiedDirectSource(source) || source.equals("cron", ignoreCase = true)
+        if (!target.canPrepareRoutineDraft() ||
+            !directoryRouter.hasFinishedRoutine(profile, sessionId) ||
+            target.hostedRoomKey != null ||
+            groups.roomForDraft(target.composerSlot) != null ||
+            target.botProfile != profile ||
+            target.sessionId != sessionId &&
+            target.storedSessionId != sessionId ||
+            target.stale ||
+            target.placeholderSid ||
+            target.archivedKnown ||
+            target.forkQuarantined ||
+            target.directoryLegacy ||
+            target.previewUnavailable ||
+            target.awaitingDraftCommit ||
+            target.rewrite != null ||
+            target.rewriteText != null ||
+            target.feedback.hasIssue(SessionIssue.DraftStore) ||
+            !access.canStartChat(profile) ||
+            !access.canListSessions(profile) ||
+            access.isSessionDenied(target) ||
+            access.isPhysicalDenied(profile, sessionId) ||
+            access.crossesForkBoundary(target)
+        ) {
+            return false
+        }
+        if (entry == null) {
+            return supported(target.sourceChannel) ||
+                (fresh && target.sessionId == sessionId && target.sourceChannel.isNullOrBlank())
+        }
+        return !entry.archived &&
+            !entry.running &&
+            supported(entry.source) &&
+            (target.sourceChannel.isNullOrBlank() || supported(target.sourceChannel)) &&
+            entry.allowsWorkspaceTarget(profile) { access.isPhysicalDenied(profile, it) }
+    }
+
+    /** Commit the verified private draft and settle the inbox source before changing either pane. Never send. */
+    fun continueRoutineInChat(
+        profile: String,
+        sessionId: String,
+        reply: String,
+        transferId: String = sessionSearchDigest(reply),
+        onWritten: (alreadyStored: Boolean) -> Boolean = { true },
+        isCurrentSource: () -> Boolean,
+    ): Boolean {
+        if (reply.isBlank() || !isCurrentSource()) return false
+        val drafts = state.drafts ?: return false
+        val auth = state.authGeneration
+        val originalChat = state.current
+        val existing = state.sessions.keys.toSet()
+        val untracked =
+            state.sessions.values.none { it.botProfile == profile && (it.sessionId == sessionId || it.storedSessionId == sessionId) }
+        var wasUnlocked = false
+        var sessionCurrent: () -> Boolean = { false }
+        var editorCurrent: () -> Boolean = { false }
+        val plan =
+            directoryRouter.planWorkspaceOpen(
+                id = sessionId,
+                profile = profile,
+                allowRoutineContinuation = true,
+                sourceHint = if (untracked) "cron" else null,
+            ) { target, entry ->
+                val fresh = untracked && target.key !in existing
+                if (!canEditRoutineDraft(target, profile, sessionId, entry, fresh)) return@planWorkspaceOpen false
+                val original = target.input
+                val queue = target.queue
+                val attachments = target.draftAttachments
+                val slot = target.boundDraftSlot(drafts, profile) ?: return@planWorkspaceOpen false
+                val revision = target.accessRevision
+                val physical = target.sessionId
+                val stored = target.storedSessionId
+                wasUnlocked = target.routineContinuationUnlocked
+                sessionCurrent = {
+                    state.logged &&
+                        state.authGeneration == auth &&
+                        state.current === originalChat &&
+                        state.sessions[target.key] === target &&
+                        state.drafts === drafts &&
+                        target.sessionId == physical &&
+                        target.storedSessionId == stored &&
+                        target.boundDraftSlot(drafts, profile) == slot &&
+                        target.accessRevision == revision &&
+                        directoryRouter.identityIndex().findDirectoryEntry(target) == entry &&
+                        canEditRoutineDraft(target, profile, sessionId, entry, fresh)
+                }
+                editorCurrent = {
+                    isCurrentSource() &&
+                        sessionCurrent() &&
+                        target.input == original &&
+                        target.queue == queue &&
+                        target.draftAttachments == attachments
+                }
+                reading.touch(target)
+                editorCurrent()
+            } ?: return false
+        val target = plan.session
+        val slot = target.composerSlot
+        var written = false
+        try {
+            if (!plan.policy.canWrite || !editorCurrent() || !directoryRouter.resolveWritePolicy(target).canWrite) return false
+            when (target.appendRoutineDraft(reply, transferId, plan)) {
+                RoutineDraftWrite.Saved -> written = true
+                RoutineDraftWrite.Refused -> return false
+                RoutineDraftWrite.PreviouslySaved -> {
+                    onWritten(true)
+                    return false
+                }
+            }
+        } finally {
+            if (!written) {
+                if (!wasUnlocked) target.routineContinuationUnlocked = false
+                if (target.key !in existing) state.discardUnusedFreshSession(target, target.sessionId, profile)
+            }
+        }
+        if (onWritten(false)) drafts.forgetRoutineTransfer(slot, transferId)
+        if (!sessionCurrent() || !directoryRouter.resolveWritePolicy(target).canWrite) {
+            if (!wasUnlocked) target.routineContinuationUnlocked = false
+            return true
+        }
+        target.writePolicy = plan.policy
+        val entry = plan.entry
+        if (entry != null) {
+            if (!selectDirectorySession(entry, skipObserve = true)) return true
+        } else {
+            if (target.messages.isEmpty()) reading.hydrate(target)
+            if (!switchTo(target.key)) return true
+            sync.requestHistory(target)
+            dispatchOpenAction(target, plan.action, checkForkBoundary = true)
+        }
+        if (state.current === target && state.authGeneration == auth) {
+            destination.setRequestedLocation(null)
+            destination.revealDestinationChat()
+        }
+        return true
+    }
+
     fun openWorkspaceSession(
         id: String,
         rowId: Long? = null,

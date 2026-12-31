@@ -51,6 +51,31 @@ internal data class AttachmentOwner(
             session.writePolicy.canWrite
 }
 
+/** Keep the draft order for number badges. A lost local copy can be selected again. */
+internal fun List<ComposerAttachment>.recentPhotoMarks(readable: (ComposerAttachment) -> Boolean): List<ComposerAttachment?> =
+    filter { it.isImage }.map { photo -> photo.takeIf { it.sourceUri != null && readable(it) } }
+
+/** Pin existing versions of this source while the user-selected photo is being read. */
+internal class RecentPhotoSelection(
+    private val source: String,
+    draft: List<ComposerAttachment>,
+) {
+    val previous = draft.filter { it.sourceUri == source }
+    val usesExistingSlot = previous.isNotEmpty()
+
+    fun current(draft: List<ComposerAttachment>): Boolean = previous == draft.filter { it.sourceUri == source }
+
+    fun accepts(file: ComposerAttachment): Boolean =
+        file.isImage && file.sourceUri == source && (previous.isEmpty() || previous.count { it.sameImport(file) } == 1)
+}
+
+internal fun recentPhotoVersionNotice(locale: HermesLocale): String =
+    when (locale) {
+        HermesLocale.ZH_CN -> "无法核对原图。要更换，请先从草稿移除旧图片再重选。"
+        HermesLocale.AR -> "تعذّر التحقق من الصورة الأصلية. لاستبدالها، أزلها من المسودة ثم اختر الصورة مرة أخرى."
+        else -> "Couldn’t verify the original photo. To replace it, remove it from the draft and select the photo again."
+    }
+
 private data class AttachmentSourceKey(
     val owner: AttachmentOwner,
     val uri: Uri,
@@ -59,6 +84,7 @@ private data class AttachmentSourceKey(
 private class DraftImport(
     val key: AttachmentSourceKey,
     photoOnly: Boolean,
+    val usesExistingSlot: Boolean = false,
 ) {
     var reservesPhoto by mutableStateOf(photoOnly)
 }
@@ -72,6 +98,7 @@ internal class AttachmentIntake(
     private val canEdit: (SessionState) -> Boolean = { true },
     private val roomScope: (SessionState) -> HostedGroups.AttachmentScope? = { null },
     private val profileAccess: (SessionState) -> PhoneProfileAccess? = { null },
+    private val locale: () -> HermesLocale = { HermesLocale.ZH_CN },
     private val onAdd: (SessionState, List<ComposerAttachment>) -> Boolean,
 ) {
     internal var launchSystem: ((AttachmentOwner, AttachmentSource) -> Unit)? = null
@@ -140,7 +167,7 @@ internal class AttachmentIntake(
             val attachments = session.draftAttachments.map { if (it.id == original.id) edited else it }
             // A failed disk commit can still publish in-memory preferences. Let normal pruning reconcile the file.
             copy = null
-            return if (session.saveComposer(session.queue, session.input, attachments)) null else "标注副本未能保存到草稿"
+            return if (session.saveComposer(session.queue, session.input, attachments, editingAttachments = true)) null else "标注副本未能保存到草稿"
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: AttachmentTooLarge) {
@@ -221,7 +248,25 @@ internal class AttachmentIntake(
         if ((kind == AttachmentSource.Camera || kind == AttachmentSource.Photos || group && kind == AttachmentSource.Files) &&
             remainingPhotoSlots(session) == 0
         ) {
-            session.queueNotice = if (group) GROUP_ATTACHMENT_NOTICE else PHOTO_LIMIT_NOTICE
+            val limit = if (group) GROUP_ATTACHMENT_NOTICE else PHOTO_LIMIT_NOTICE
+            if (kind == AttachmentSource.Camera) {
+                session.queueNotice = limit
+                return
+            }
+            val opening = state.currentKey
+            val candidates =
+                session.draftAttachments.filter {
+                    it.sourceUri != null && it.contentDigest != null && (kind == AttachmentSource.Files || it.isImage)
+                }
+            state.appScope.launch {
+                val missing = withContext(Dispatchers.IO) { candidates.firstOrNull { !store.hasFile(it) } }
+                if (!owns(owner) || opening != state.currentKey) return@launch
+                if (missing != null && missing in session.draftAttachments) {
+                    launchSystem?.invoke(owner, kind)
+                } else {
+                    session.queueNotice = limit
+                }
+            }
             return
         }
         launchSystem?.invoke(owner, kind)
@@ -240,7 +285,7 @@ internal class AttachmentIntake(
     fun remainingPhotoSlots(session: SessionState): Int {
         val owner = ownerFor(session)
         if (session.hostedRoomKey != null) {
-            val reserved = pending.keys.count { it.owner == owner }
+            val reserved = pending.values.count { it.key.owner == owner && !it.usesExistingSlot }
             return (GROUP_ATTACHMENT_LIMIT - session.draftAttachments.size - reserved).coerceAtLeast(0)
         }
         val reserved = pending.values.count { it.key.owner == owner && it.reservesPhoto }
@@ -319,18 +364,32 @@ internal class AttachmentIntake(
         session: SessionState,
         uri: Uri,
     ): Boolean =
-        session.draftAttachments.none { it.sourceUri == uri.toString() } &&
-            accept(ownerFor(session), listOf(uri), photoOnly = true)
+        accept(
+            ownerFor(session),
+            listOf(uri),
+            photoOnly = true,
+            recent = RecentPhotoSelection(uri.toString(), session.draftAttachments),
+        )
 
     fun toggleRecent(
         session: SessionState,
         uri: Uri,
+        selected: ComposerAttachment?,
+        cancelImport: Boolean,
     ) {
         val owner = ownerFor(session)
         if (!owns(owner)) return
-        if (pending.remove(AttachmentSourceKey(owner, uri)) != null) return
-        val selected = session.draftAttachments.lastOrNull { it.sourceUri == uri.toString() }
-        if (selected == null) selectRecent(session, uri) else session.removeDraftAttachment(selected.id)
+        val key = AttachmentSourceKey(owner, uri)
+        if (cancelImport) {
+            pending.remove(key)
+            return
+        }
+        if (key in pending) return
+        if (selected == null) {
+            selectRecent(session, uri)
+        } else if (selected.sourceUri == uri.toString() && selected in session.draftAttachments) {
+            session.removeDraftAttachment(selected.id)
+        }
     }
 
     fun addRecent(
@@ -497,6 +556,7 @@ internal class AttachmentIntake(
         uris: List<Uri>,
         photoOnly: Boolean,
         captured: Boolean = false,
+        recent: RecentPhotoSelection? = null,
     ): Boolean {
         if (owner == null || !owns(owner)) {
             return false
@@ -519,7 +579,7 @@ internal class AttachmentIntake(
                 session.queueNotice = PHOTO_LIMIT_NOTICE
                 continue
             }
-            val request = DraftImport(key, reserve)
+            val request = DraftImport(key, reserve, usesExistingSlot = recent?.usesExistingSlot == true)
             pending[key] = request
             requests += request
             if (reserve) available--
@@ -534,15 +594,44 @@ internal class AttachmentIntake(
                     for (request in requests) {
                         if (!owns(owner)) return@withLock
                         if (pending[request.key] !== request) continue
+                        if (recent != null) {
+                            if (!recent.current(session.draftAttachments)) return@withLock
+                            if (recent.usesExistingSlot) {
+                                val missing = withContext(Dispatchers.IO) { recent.previous.filterNot(store::hasFile) }
+                                if (!owns(owner) || !recent.current(session.draftAttachments)) return@withLock
+                                if (pending[request.key] !== request) continue
+                                if (missing.isEmpty()) return@withLock
+                                if (missing.none { it.isImage && it.contentDigest != null }) {
+                                    session.queueNotice = recentPhotoVersionNotice(locale())
+                                    return@withLock
+                                }
+                            }
+                        }
                         val failure = readSelected(request.key.uri, photoOnly, captured) { imported[request] = it }
                         if (!owns(owner)) return@withLock
                         if (pending[request.key] !== request) continue
                         if (failure != null) {
                             failures += failure
                             pending.remove(request.key)
-                        } else if (session.draftAttachments.any { it.sameImport(imported.getValue(request)) }) {
-                            pending.remove(request.key)
-                        } else if (!group && !request.reservesPhoto && imported[request]?.isImage == true) {
+                            continue
+                        }
+                        val file = imported.getValue(request)
+                        if (recent != null) {
+                            if (!recent.current(session.draftAttachments)) return@withLock
+                            if (!recent.accepts(file)) {
+                                failures += recentPhotoVersionNotice(locale())
+                                pending.remove(request.key)
+                                continue
+                            }
+                        }
+                        val matches = session.draftAttachments.filter { it.sameImport(file) }
+                        if (matches.isNotEmpty()) {
+                            // A replacement uses the original position and does not need another photo slot.
+                            val present = withContext(Dispatchers.IO) { matches.any(store::hasFile) }
+                            if (!owns(owner)) return@withLock
+                            if (pending[request.key] !== request) continue
+                            if (present || matches.none { it in session.draftAttachments }) pending.remove(request.key)
+                        } else if (!group && !request.reservesPhoto && file.isImage) {
                             // A general document picker can return an image. Allocate its slot once the real format is known.
                             if (remainingPhotoSlots(session) > 0) {
                                 request.reservesPhoto = true
@@ -552,7 +641,7 @@ internal class AttachmentIntake(
                             }
                         }
                     }
-                    if (!owns(owner)) return@withLock
+                    if (!owns(owner) || recent?.current(session.draftAttachments) == false) return@withLock
                     val ready = requests.filter { pending[it.key] === it }.mapNotNull(imported::get)
                     if (ready.isEmpty() || onAdd(session, ready)) {
                         val kept = session.draftAttachments.toSet()

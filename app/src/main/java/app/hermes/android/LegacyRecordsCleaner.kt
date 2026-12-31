@@ -17,6 +17,7 @@ internal enum class LegacyRecordCategory(
 ) {
     CompletedMigrationSources("已完成迁移的旧版原件"),
     OrphanedLastRunKey("孤立的旧运行标记"),
+    DamagedDraftCopies("损坏的草稿副本"),
 }
 
 internal data class ReviewedLegacyFile(
@@ -56,6 +57,7 @@ internal class LegacyRecordsReview(
     val emptyDirs: List<File>,
     val orphanedLastRun: OrphanedLastRunSnapshot?,
     val incomplete: Boolean,
+    val draftCopies: List<ReviewedDraftCopy> = emptyList(),
 ) {
     val totalItems: Int = groups.sumOf { it.itemCount }
     val totalFileBytes: Long = groups.sumOf { it.fileBytes }
@@ -81,6 +83,45 @@ internal data class LegacyRecordsRemoval(
     val removedFileBytes: Long,
     val removedLogicalBytes: Long,
 )
+
+/** The preview retains the content-addressed key and size only, never the original draft text. */
+internal class ReviewedDraftCopy(
+    val chatFile: String,
+    val key: String,
+    val bytes: Long,
+)
+
+internal fun inspectDraftCopies(
+    chatFile: String,
+    values: Map<String, *>,
+): List<ReviewedDraftCopy> =
+    values.mapNotNull { (key, value) ->
+        if (!key.startsWith(KEY_DRAFT_CORRUPT_BACKUP_PREFIX) || value !is String || key != draftBackupKey(value)) {
+            return@mapNotNull null
+        }
+        ReviewedDraftCopy(chatFile, key, key.encodeToByteArray().size.toLong() + value.encodeToByteArray().size)
+    }
+
+internal fun ChatPreferences.cleanDraftCopies(
+    chatFile: String,
+    reviewed: List<ReviewedDraftCopy>,
+    current: () -> Boolean,
+): LegacyRecordsRemoval =
+    writing {
+        val retained = LegacyRecordsRemoval(0, reviewed.size, 0, 0L, 0L)
+        if (reviewed.isEmpty() || !current()) return@writing retained
+        val present = inspectDraftCopies(chatFile, all).associateBy { it.key }
+        val allowed =
+            reviewed
+                .filter { it.chatFile == chatFile && present[it.key]?.bytes == it.bytes }
+                .distinctBy { it.key }
+        if (allowed.isEmpty() || !current()) return@writing retained
+        val protected = reviewed.size - allowed.size
+        if (!commitOrRestore(allowed.associate { it.key to null })) {
+            return@writing LegacyRecordsRemoval(0, protected, allowed.size, 0L, 0L)
+        }
+        LegacyRecordsRemoval(allowed.size, protected, 0, 0L, allowed.sumOf { it.bytes })
+    }
 
 /**
  * Pure check for a strictly orphaned legacy `last_run_id` key:
@@ -132,10 +173,11 @@ private sealed interface MetadataResult {
  * Strictly conservative manual cleaner for #915/#916/#918/#919/#920/#922:
  * Excludes whole chat prefs, search pointer prefs, all SQLite DBs, bot-profiles login pointers,
  * groups/workrooms/rewind_recovery/readingPositions/library_artifacts, and `-imported` quarantines.
- * Only surfaces mathematically proven duplicates owned by [activeScope]:
+ * Only surfaces reviewed records owned by [activeScope]:
  * 1) Key-for-key value-identical migrated simple prefs inside `LocalDataMigration.migratedSourceScopes()`.
  * 2) Bit-for-bit identical migrated `*.png` avatars inside `activeBotAvatarDir(source)` matching `activeScope`.
  * 3) An orphaned `last_run_id` key with NO `session_id`, valid V2 index (or absent V2), and zero references.
+ * 4) Isolated damaged draft copies explicitly listed in the confirmation, never the active table.
  * Re-verifies ownership, exact sibling sets (incl. dangling symlinks), values/bytes, and disk snapshots under
  * `migration.withMigrationLock` / `ChatPreferences.writing`, reporting removed, protected/changed, and failed separately.
  */
@@ -181,10 +223,13 @@ internal class LegacyRecordsCleaner(
                 }
             }
 
+            var draftCopies = emptyList<ReviewedDraftCopy>()
             val orphanedLastRun =
                 try {
                     val chatPrefs = ChatPreferences.of(app.getSharedPreferences(activeScope.chatFile, Context.MODE_PRIVATE))
-                    inspectOrphanedLastRunKey(activeScope.chatFile, chatPrefs.all)
+                    val values = chatPrefs.all
+                    draftCopies = inspectDraftCopies(activeScope.chatFile, values)
+                    inspectOrphanedLastRunKey(activeScope.chatFile, values)
                 } catch (stop: CancellationException) {
                     throw stop
                 } catch (_: Exception) {
@@ -213,6 +258,15 @@ internal class LegacyRecordsCleaner(
                             ),
                         )
                     }
+                    if (draftCopies.isNotEmpty()) {
+                        add(
+                            LegacyRecordGroup(
+                                category = LegacyRecordCategory.DamagedDraftCopies,
+                                itemCount = draftCopies.size,
+                                logicalBytes = draftCopies.sumOf { it.bytes },
+                            ),
+                        )
+                    }
                 }
 
             LegacyRecordsReview(
@@ -221,6 +275,7 @@ internal class LegacyRecordsCleaner(
                 emptyDirs = emptyDirs.distinctBy { it.absolutePath }.sortedByDescending { it.path.length },
                 orphanedLastRun = orphanedLastRun,
                 incomplete = incomplete,
+                draftCopies = draftCopies,
             )
         }
 
@@ -386,6 +441,14 @@ internal class LegacyRecordsCleaner(
                 }
             }
 
+            if (reviewed.draftCopies.isNotEmpty()) {
+                val chat = ChatPreferences.of(app.getSharedPreferences(activeScope.chatFile, Context.MODE_PRIVATE))
+                val result = chat.cleanDraftCopies(activeScope.chatFile, reviewed.draftCopies, current)
+                removedItems += result.removedItems
+                removedLogicalBytes += result.removedLogicalBytes
+                protectedOrChangedItems += result.protectedOrChangedItems
+                failedItems += result.failedItems
+            }
             LegacyRecordsRemoval(
                 removedItems = removedItems,
                 protectedOrChangedItems = protectedOrChangedItems,

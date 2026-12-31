@@ -2070,11 +2070,23 @@ internal class MobileExecutionCoordinator(
         )
     }
 
+    // A platform write can finish while the user is stopping it. Keep the stop reason
+    // in the status and show the local result without guessing whether the server received it.
+    private fun MobileExecutionLedgerEntry.withLocalOutcome(outcome: String?): MobileExecutionLedgerEntry =
+        if (outcome != null &&
+            (status == MobileExecutionStatus.CANCELLED_BY_USER || status == MobileExecutionStatus.CANCELLED_BY_REVOCATION)
+        ) {
+            copy(summary = outcome, error = null)
+        } else {
+            this
+        }
+
     fun completeSucceeded(
         handle: MobileExecutionHandle,
         summary: String,
         nowWallMs: Long = clockWallMs(),
         awaitingDelivery: Boolean = false,
+        outcomeIfStopped: String? = null,
     ) {
         if (awaitingDelivery && isHandleValid(handle, nowWallMs)) {
             pendingDeliveries[handle.entryId] = handle
@@ -2085,7 +2097,7 @@ internal class MobileExecutionCoordinator(
         }
         updateEntry(handle.entryId) {
             if (it.status.terminal) {
-                it
+                it.withLocalOutcome(outcomeIfStopped)
             } else {
                 it.copy(
                     status = MobileExecutionStatus.SUCCEEDED,
@@ -2103,6 +2115,7 @@ internal class MobileExecutionCoordinator(
         status: MobileExecutionStatus = MobileExecutionStatus.FAILED,
         nowWallMs: Long = clockWallMs(),
         awaitingDelivery: Boolean = false,
+        outcomeIfStopped: String? = null,
     ) {
         if (awaitingDelivery && isHandleValid(handle, nowWallMs)) {
             pendingDeliveries[handle.entryId] = handle
@@ -2113,7 +2126,7 @@ internal class MobileExecutionCoordinator(
         }
         updateEntry(handle.entryId) {
             if (it.status.terminal) {
-                it
+                it.withLocalOutcome(outcomeIfStopped)
             } else {
                 it.copy(
                     status = status,

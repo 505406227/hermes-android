@@ -161,8 +161,10 @@ internal fun ComposerPhotoViewer(
                     DisposableEffect(pages, session.accessRevision, session.composerSlot, current.uri) {
                         onDispose { selectValid[0] = false }
                     }
-                    val selected = rememberDraftPhotoSources(session).indexOf(current.uri.toString())
-                    PhotoMark(p, selected, current.name, intake.isImporting(session, current.uri), Modifier, cancelImport = true) {
+                    val marks = rememberDraftPhotoMarks(session, intake)
+                    val selected = marks?.indexOfFirst { it?.sourceUri == current.uri.toString() } ?: -1
+                    val pending = intake.isImporting(session, current.uri)
+                    PhotoMark(p, selected, current.name, pending, Modifier, cancelImport = true, enabled = pending || marks != null) {
                         if (selectValid[0] &&
                             allowEditNow &&
                             keyboardOwnerCurrent() &&
@@ -171,7 +173,7 @@ internal fun ComposerPhotoViewer(
                             selectOwner != null &&
                             intake.owns(selectOwner)
                         ) {
-                            intake.toggleRecent(session, current.uri)
+                            intake.toggleRecent(session, current.uri, marks?.getOrNull(selected), pending)
                         }
                     }
                 }

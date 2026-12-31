@@ -108,6 +108,68 @@ class MobileReminderHistoryTest {
         }
     }
 
+    @Test fun anUnknownBootCountRefusesReadsAndCancellationWithoutDroppingRecordsOrTokens() {
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val entries =
+            listOf(
+                alarm(weekly = true, due = clock + 2),
+                timer,
+                alarm(due = clock),
+                alarm(weekly = true).held(clock, WeeklyReminderHold.AwaitingAccount),
+            )
+        for (entry in entries) prefs.edit().putString(entry.id, entry.encode()).apply()
+        val original = prefs.all
+        var generation = -1
+        var cancellations = 0
+
+        fun read(actor: String) =
+            prefs.readMobileReminderSnapshot(
+                actor,
+                clock,
+                0,
+                generation,
+                { null },
+                { cancellations++ },
+            ) { true }
+
+        val refusal = assertThrows(PreWriteRefusalException::class.java) { read(owner) }
+        assertEquals(REMINDER_CHECK_UNAVAILABLE, refusal.message)
+        assertThrows(PreWriteRefusalException::class.java) {
+            prefs.cancelMobileReminder(owner, timer.id, ::read, { error("not verified") }) { cancellations++ }
+        }
+        assertEquals(original, prefs.all)
+        assertEquals(0, cancellations)
+        generation = 2
+        assertEquals(entries.map { it.id }.toSet(), read(owner).cancellable.map { it.id }.toSet())
+        assertTrue(prefs.cancelMobileReminder(owner, timer.id, ::read, {}) { cancellations++ })
+        assertEquals(1, cancellations)
+    }
+
+    @Test fun bootCountProviderFailureIsTemporaryAndCannotConsumeAQueuedBroadcast() {
+        assertEquals(2, readReminderBootCount { 2 })
+        assertEquals(-1, readReminderBootCount { throw SecurityException() })
+        assertThrows(CancellationException::class.java) { readReminderBootCount { throw CancellationException() } }
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val entry = alarm(weekly = true)
+        val pending = requireNotNull(MobileReminder.decode(entry.id, entry.encode(renewalPending = true)))
+        for (row in listOf(entry, pending)) {
+            prefs.edit().putString(row.id, row.encode()).apply()
+            synchronized(prefs) {
+                prefs.consumeDueMobileReminder(
+                    row,
+                    clock,
+                    0,
+                    -1,
+                    blocked = { error("unknown boot") },
+                    schedule = { error("unknown boot") },
+                    cancel = { error("unknown boot") },
+                    submit = { error("unknown boot") },
+                )
+            }
+            assertEquals(row.encode(), prefs.getString(row.id, null))
+        }
+    }
+
     @Test fun cancellationAfterWeeklyDeliveryOnlyRemovesTheNextOccurrence() {
         val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
         val first = alarm(weekly = true)
@@ -589,6 +651,169 @@ class MobileReminderHistoryTest {
         }
     }
 
+    @Test fun aSecondBootCannotPromoteAGroupThatWasWaitingForTheOriginalAccount() {
+        val weekly = alarm(weekly = true).held(clock + 1, WeeklyReminderHold.AwaitingAccount)
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        prefs.edit().putString(weekly.id, weekly.encode()).apply()
+        for (generation in listOf(2, 3)) {
+            rescheduleMobileRemindersAfterBoot(
+                prefs,
+                clock - 1,
+                0,
+                generation,
+                true,
+                { _, _, _ -> throw AssertionError("a new active account is not proof of continuity") },
+                renewalCheck = { { null } },
+            )
+        }
+        assertEquals(weekly.encode(), prefs.getString(weekly.id, null))
+    }
+
+    private fun waitingForAccount(
+        identity: String,
+        hold: WeeklyReminderHold = WeeklyReminderHold.AwaitingAccount,
+    ) = MobileReminder(
+        owner = mobileReminderOwner(identity, "rose"),
+        id = UUID.randomUUID().toString(),
+        label = "周报",
+        alarm = true,
+        due = clock,
+        boot = 2,
+        profile = "rose",
+        weekdays = setOf("monday"),
+        localTime = "09:00",
+        zoneId = "UTC",
+        missedAt = clock + MOBILE_REMINDER_RETENTION,
+        hold = hold,
+    )
+
+    @Test fun accountLoadRestoresOnlyTheMatchingHeldGroupToAStrictlyFutureOccurrenceOnce() {
+        val group = waitingForAccount("original")
+        val foreign = waitingForAccount("other")
+        val paused = waitingForAccount("original", WeeklyReminderHold.Paused)
+        val beforeBoot = waitingForAccount("original", WeeklyReminderHold.AwaitingBoot)
+        val active = alarm(weekly = true, due = clock + 100)
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val untouched = listOf(foreign, paused, beforeBoot, active, timer)
+        for (entry in untouched + group) prefs.edit().putString(entry.id, entry.encode()).apply()
+        val scheduled = mutableListOf<Pair<String, Long>>()
+
+        fun restore() =
+            rescheduleMobileRemindersAfterBoot(
+                prefs,
+                clock - 1,
+                0,
+                3,
+                true,
+                { id, _, due -> scheduled.add(id to due) },
+                resumedIdentity = "original",
+                renewalCheck = { entry ->
+                    val recipient = MobileReminderRecipient(account, group.owner, grant, true)
+                    MobileReminderAccess(entry, { recipient }, { false })::unavailable
+                },
+            )
+        assertEquals(1, restore().rescheduledCount)
+        assertEquals(0, restore().rescheduledCount)
+        val saved = requireNotNull(MobileReminder.decode(group.id, requireNotNull(prefs.getString(group.id, null))))
+        assertEquals(listOf(group.id to saved.due), scheduled)
+        assertTrue(saved.due > requireNotNull(group.missedAt))
+        assertNull(saved.hold)
+        assertNull(saved.missedAt)
+        assertFalse(saved.renewalPending)
+        for (entry in untouched) assertEquals(entry.encode(), prefs.getString(entry.id, null))
+    }
+
+    @Test fun accountLoadCannotReuseAnUnverifiedReplacedOrCancelledGrant() {
+        for (reason in listOf("unverified", "revoked", "replaced", "cancelled", "token")) {
+            val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+            val group = waitingForAccount("original")
+            val access = PhoneProfileAccess()
+            var actor = MobileReminderRecipient(account, group.owner, access, if (reason == "unverified") null else true)
+            prefs.edit().putString(group.id, group.encode()).apply()
+            if (reason == "revoked") access.revoke()
+            if (reason == "cancelled") {
+                fun read(owner: String) = prefs.readMobileReminderSnapshot(owner, clock, 0, 2, { null }) { true }
+                assertTrue(prefs.cancelMobileReminder(group.owner, group.id, ::read, {}) {})
+            }
+            val cancelled = mutableListOf<String>()
+            var attempts = 0
+
+            fun restore() =
+                rescheduleMobileRemindersAfterBoot(
+                    prefs,
+                    clock,
+                    0,
+                    2,
+                    true,
+                    scheduler = { _, _, _ ->
+                        attempts++
+                        access.revoke()
+                        actor = MobileReminderRecipient(account, group.owner, PhoneProfileAccess(), true)
+                    },
+                    cancelExisting = { cancelled.add(it) },
+                    resumedIdentity = "original",
+                    renewalCheck = {
+                        if (reason == "token") {
+                            { MobileReminderOutcome.Interrupted }
+                        } else {
+                            MobileReminderAccess(it, { actor }, { true })::unavailable
+                        }
+                    },
+                )
+            assertEquals(0, restore().rescheduledCount)
+            actor = MobileReminderRecipient(account, group.owner, PhoneProfileAccess(), true)
+            assertEquals(0, restore().rescheduledCount)
+            assertEquals(if (reason == "replaced") 1 else 0, attempts)
+            assertEquals(if (reason == "cancelled") emptyList() else listOf(group.id), cancelled)
+            if (reason == "unverified") {
+                val held = requireNotNull(MobileReminder.decode(group.id, requireNotNull(prefs.getString(group.id, null))))
+                assertEquals(WeeklyReminderHold.Paused, held.hold)
+            } else {
+                assertFalse(prefs.contains(group.id))
+            }
+        }
+    }
+
+    @Test fun aNewLoginWithTheSameBotCannotRestoreAnOldGroupAfterRetirementFailedToPersist() {
+        val identity = "original"
+        val old = waitingForAccount(identity)
+        val fresh = waitingForAccount(identity)
+        val storage = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val roster = MobileReminderRoster(storage, identity)
+        assertTrue(roster.record(listOf("rose"), complete = true))
+        val broken = ChatReadingPositionStoreTest.InMemoryReadingPrefs { false }
+        broken.edit().putString(old.id, old.encode()).apply()
+        assertThrows(IllegalStateException::class.java) {
+            roster.retire(MobileProfileExit("https://example.invalid", identity) { true }, broken) {}
+        }
+
+        val reopened = MobileReminderRoster(storage, identity)
+        assertTrue(reopened.record(listOf("rose"), complete = true))
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        prefs
+            .edit()
+            .putString(old.id, old.encode())
+            .putString(fresh.id, fresh.encode())
+            .apply()
+        val scheduled = mutableListOf<String>()
+        rescheduleMobileRemindersAfterBoot(
+            prefs,
+            clock,
+            0,
+            3,
+            true,
+            { id, _, _ -> scheduled.add(id) },
+            resumedIdentity = identity,
+            renewalCheck = { entry ->
+                val recipient = MobileReminderRecipient(account, entry.owner, grant, reopened.permits(entry.owner, entry.id))
+                MobileReminderAccess(entry, { recipient }, { true })::unavailable
+            },
+        )
+        assertEquals(listOf(fresh.id), scheduled)
+        assertFalse(prefs.contains(old.id))
+        assertTrue(prefs.contains(fresh.id))
+    }
+
     @Test fun bootCleanupSurvivesAThrowingCancelAndPropagatesCancellation() {
         for (cancellation in listOf(false, true)) {
             val weekly = alarm(weekly = true)
@@ -654,6 +879,31 @@ class MobileReminderHistoryTest {
                 assertTrue(row.summary(ZoneId.of("UTC"), clock, 0).contains(PAUSED_WEEKLY_REMINDER))
             }
         }
+    }
+
+    @Test fun completedDeliveryStaysRecordedIfSystemTokenCleanupFails() {
+        val entry = alarm()
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        prefs.edit().putString(entry.id, entry.encode()).apply()
+        var cancelled = false
+        synchronized(prefs) {
+            prefs.consumeDueMobileReminder(
+                entry,
+                clock,
+                0,
+                2,
+                blocked = { null },
+                schedule = { error("one occurrence") },
+                cancel = {
+                    cancelled = true
+                    throw SecurityException()
+                },
+                submit = { MobileReminderOutcome.Submitted },
+            )
+        }
+        assertTrue(cancelled)
+        assertFalse(prefs.contains(entry.id))
+        assertEquals(MobileReminderOutcome.Submitted, MobileReminderHistory(prefs.all, clock).forOwner(owner).single().outcome)
     }
 
     @Test fun pendingRenewalIsArchivedEvenWhenItsSystemAlarmCannotBeCancelled() {

@@ -212,9 +212,23 @@ internal data class FirstLaunchPermissionSnapshot(
     val healthGranted: Set<String> = emptySet(),
     val healthLoaded: Boolean = false,
     val skippedGroupIds: Set<String> = emptySet(),
+    val healthSupport: HealthPermissionSupport = HealthPermissionSupport(),
+    val healthCheckFailed: Boolean = false,
 ) {
     val grantsBotAccess: Boolean
         get() = false
+
+    val supportedHealthPermissions: Set<String>
+        get() = FirstLaunchPermissionsCatalog.allHealthConnectPermissionNames.filterTo(linkedSetOf(), healthSupport::allows)
+
+    fun withHealth(health: HealthConnectUiProbeState): FirstLaunchPermissionSnapshot =
+        copy(
+            healthAvailability = health.availability,
+            healthGranted = health.grantedPermissions,
+            healthLoaded = health.permissionsLoaded,
+            healthSupport = health.support,
+            healthCheckFailed = health.loadError != null,
+        )
 }
 
 @Immutable
@@ -588,10 +602,13 @@ internal object FirstLaunchPermissionsCatalog {
             .map(FirstLaunchPermissionEntry::permissionName)
 
     fun pendingHealthPermissions(snapshot: FirstLaunchPermissionSnapshot): Set<String> {
-        if (snapshot.healthAvailability != HealthConnectAvailability.Available) return emptySet()
+        if (!snapshot.healthLoaded || snapshot.healthAvailability != HealthConnectAvailability.Available) return emptySet()
         return healthConnectEntries
-            .filter { it.group.id !in snapshot.skippedGroupIds && it.permissionName !in snapshot.healthGranted }
-            .mapTo(linkedSetOf(), FirstLaunchPermissionEntry::permissionName)
+            .filter {
+                it.group.id !in snapshot.skippedGroupIds &&
+                    it.permissionName !in snapshot.healthGranted &&
+                    snapshot.healthSupport.allows(it.permissionName)
+            }.mapTo(linkedSetOf(), FirstLaunchPermissionEntry::permissionName)
     }
 
     fun evaluateEntryStatus(
@@ -618,18 +635,15 @@ internal object FirstLaunchPermissionsCatalog {
             }
             FirstLaunchPermissionCategory.HEALTH_CONNECT ->
                 when {
+                    snapshot.healthCheckFailed || !snapshot.healthLoaded -> FirstLaunchPermissionItemStatus.MANUAL_CHECK
                     snapshot.healthAvailability != HealthConnectAvailability.Available ->
                         if (entry.group.id in snapshot.skippedGroupIds) {
                             FirstLaunchPermissionItemStatus.SKIPPED
                         } else {
                             FirstLaunchPermissionItemStatus.UNAVAILABLE
                         }
-                    !snapshot.healthLoaded ->
-                        if (entry.group.id in snapshot.skippedGroupIds) {
-                            FirstLaunchPermissionItemStatus.SKIPPED
-                        } else {
-                            FirstLaunchPermissionItemStatus.MANUAL_CHECK
-                        }
+                    entry.permissionName in snapshot.healthSupport.unavailable -> FirstLaunchPermissionItemStatus.UNAVAILABLE
+                    entry.permissionName in snapshot.healthSupport.unverified -> FirstLaunchPermissionItemStatus.MANUAL_CHECK
                     entry.permissionName in snapshot.healthGranted -> FirstLaunchPermissionItemStatus.GRANTED
                     entry.group.id in snapshot.skippedGroupIds -> FirstLaunchPermissionItemStatus.SKIPPED
                     else -> FirstLaunchPermissionItemStatus.DENIED
@@ -640,7 +654,11 @@ internal object FirstLaunchPermissionsCatalog {
         group: FirstLaunchPermissionGroup,
         snapshot: FirstLaunchPermissionSnapshot,
     ): FirstLaunchGroupSummary {
-        val entries = entriesForGroup(group)
+        val listed = entriesForGroup(group)
+        val health = group.category == FirstLaunchPermissionCategory.HEALTH_CONNECT
+        val entries = if (health) listed.filter { snapshot.healthSupport.allows(it.permissionName) } else listed
+        val notOffered = listed.count { it.permissionName in snapshot.healthSupport.unavailable }
+        val unverified = listed.count { it.permissionName in snapshot.healthSupport.unverified }
         val grantedCount = entries.count { evaluateEntryStatus(it, snapshot) == FirstLaunchPermissionItemStatus.GRANTED }
         val skipped = group.id in snapshot.skippedGroupIds
         val partialMediaAccess =
@@ -648,12 +666,21 @@ internal object FirstLaunchPermissionsCatalog {
                 snapshot.runtimeGranted[Manifest.permission.READ_MEDIA_IMAGES] != true &&
                 snapshot.runtimeGranted[Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED] == true
         val unavailable =
-            group.category == FirstLaunchPermissionCategory.HEALTH_CONNECT &&
-                snapshot.healthAvailability != HealthConnectAvailability.Available
+            health &&
+                snapshot.healthLoaded &&
+                !snapshot.healthCheckFailed &&
+                (snapshot.healthAvailability != HealthConnectAvailability.Available || notOffered == listed.size)
         val statusTextZh =
             when {
                 group.category == FirstLaunchPermissionCategory.INSTALL_TIME -> "安装自带（${entries.size}）"
-                grantedCount == entries.size -> "已开启"
+                health && snapshot.healthCheckFailed -> "待核实"
+                !skipped && (notOffered > 0 || unverified > 0) ->
+                    buildList {
+                        if (entries.isNotEmpty()) add("已开启 $grantedCount/${entries.size}")
+                        if (notOffered > 0) add("$notOffered 项设备未提供")
+                        if (unverified > 0) add("$unverified 项待核实")
+                    }.joinToString(" · ")
+                entries.isNotEmpty() && grantedCount == entries.size -> "已开启"
                 partialMediaAccess -> "已允许所选图片"
                 skipped -> "已跳过"
                 unavailable ->
@@ -669,7 +696,14 @@ internal object FirstLaunchPermissionsCatalog {
         val statusTextEn =
             when {
                 group.category == FirstLaunchPermissionCategory.INSTALL_TIME -> "Automatic (${entries.size})"
-                grantedCount == entries.size -> "Allowed"
+                health && snapshot.healthCheckFailed -> "Not checked"
+                !skipped && (notOffered > 0 || unverified > 0) ->
+                    buildList {
+                        if (entries.isNotEmpty()) add("$grantedCount/${entries.size} allowed")
+                        if (notOffered > 0) add("$notOffered unavailable")
+                        if (unverified > 0) add("$unverified not checked")
+                    }.joinToString(" · ")
+                entries.isNotEmpty() && grantedCount == entries.size -> "Allowed"
                 partialMediaAccess -> "Selected photos"
                 skipped -> "Skipped"
                 unavailable ->
@@ -713,7 +747,7 @@ internal object FirstLaunchPermissionsCatalog {
             specialGrantedCount = specialGranted,
             specialTotalCount = specialOsEntries.size,
             healthGrantedCount = healthGranted,
-            healthTotalCount = healthConnectEntries.size,
+            healthTotalCount = snapshot.supportedHealthPermissions.size,
             installTimeCount = installTimeEntries.size,
             skippedGroupCount = skippedGroupCount,
             healthAvailability = snapshot.healthAvailability,
@@ -1142,6 +1176,7 @@ internal enum class FirstLaunchStepResolution {
     DENIED,
     SKIPPED,
     UNAVAILABLE,
+    UNVERIFIED,
 }
 
 @Immutable
@@ -1171,6 +1206,7 @@ internal data class FirstLaunchQueueSummary(
 internal class FirstLaunchPermissionQueue {
     private val steps = ArrayDeque<FirstLaunchQueueStep>()
     private val outcomes = linkedMapOf<String, FirstLaunchStepResolution>()
+    private var healthUnverified = false
     private val attempted = linkedSetOf<String>()
     private var initialTotal = 0
     private var cancelledByUser = false
@@ -1264,11 +1300,11 @@ internal class FirstLaunchPermissionQueue {
                 val id = FirstLaunchSelectableCapability.HEALTH_CONNECT.id
                 outcomes[id] =
                     when {
+                        snapshot.healthCheckFailed -> FirstLaunchStepResolution.UNVERIFIED
                         snapshot.healthAvailability != HealthConnectAvailability.Available ->
                             FirstLaunchStepResolution.UNAVAILABLE
-                        FirstLaunchPermissionsCatalog.allHealthConnectPermissionNames.all {
-                            it in snapshot.healthGranted
-                        } -> FirstLaunchStepResolution.GRANTED
+                        !snapshot.healthLoaded || snapshot.healthSupport.unverified.isNotEmpty() -> FirstLaunchStepResolution.UNVERIFIED
+                        snapshot.supportedHealthPermissions.all { it in snapshot.healthGranted } -> FirstLaunchStepResolution.GRANTED
                         snapshot.healthGranted.isNotEmpty() -> FirstLaunchStepResolution.PARTIAL
                         else -> FirstLaunchStepResolution.DENIED
                     }
@@ -1302,7 +1338,8 @@ internal class FirstLaunchPermissionQueue {
         val selected = availableCapabilities.filter { it.id in selectedIds && it.id !in previouslyAttemptedIds }
         val runtimeCaps = linkedSetOf<String>()
         val runtimePerms = linkedSetOf<String>()
-        var queueHealth = false
+        var healthRequest = emptySet<String>()
+        healthUnverified = snapshot.healthSupport.unverified.isNotEmpty()
         val specialQueue = mutableListOf<FirstLaunchQueueStep.SpecialSetting>()
 
         for (capability in selected) {
@@ -1323,16 +1360,24 @@ internal class FirstLaunchPermissionQueue {
                     }
                 }
                 FirstLaunchCapabilityKind.HEALTH_CONNECT -> {
-                    if (snapshot.healthAvailability != HealthConnectAvailability.Available) {
-                        outcomes[capability.id] = FirstLaunchStepResolution.UNAVAILABLE
-                        attempted.add(capability.id)
-                    } else {
-                        val missingHealth =
-                            FirstLaunchPermissionsCatalog.allHealthConnectPermissionNames - snapshot.healthGranted
-                        if (missingHealth.isEmpty()) {
-                            outcomes[capability.id] = FirstLaunchStepResolution.GRANTED
-                        } else {
-                            queueHealth = true
+                    when {
+                        snapshot.healthCheckFailed ||
+                            (!snapshot.healthLoaded && snapshot.healthAvailability == HealthConnectAvailability.Available) ->
+                            outcomes[capability.id] = FirstLaunchStepResolution.UNVERIFIED
+                        snapshot.healthAvailability != HealthConnectAvailability.Available -> {
+                            outcomes[capability.id] = FirstLaunchStepResolution.UNAVAILABLE
+                            attempted.add(capability.id)
+                        }
+                        else -> {
+                            healthRequest = snapshot.supportedHealthPermissions - snapshot.healthGranted
+                            if (healthRequest.isEmpty()) {
+                                outcomes[capability.id] =
+                                    if (snapshot.healthSupport.unverified.isEmpty()) {
+                                        FirstLaunchStepResolution.GRANTED
+                                    } else {
+                                        FirstLaunchStepResolution.UNVERIFIED
+                                    }
+                            }
                         }
                     }
                 }
@@ -1365,10 +1410,8 @@ internal class FirstLaunchPermissionQueue {
                 ),
             )
         }
-        if (queueHealth) {
-            val missingHealth =
-                FirstLaunchPermissionsCatalog.allHealthConnectPermissionNames - snapshot.healthGranted
-            steps.addLast(FirstLaunchQueueStep.HealthConnectBatch(permissions = missingHealth))
+        if (healthRequest.isNotEmpty()) {
+            steps.addLast(FirstLaunchQueueStep.HealthConnectBatch(permissions = healthRequest))
         }
         specialQueue.forEach(steps::addLast)
 
@@ -1408,7 +1451,7 @@ internal class FirstLaunchPermissionQueue {
         outcomes[active.id] =
             when {
                 requiredPermissions.isNotEmpty() && grantedRequiredCount == requiredPermissions.size ->
-                    FirstLaunchStepResolution.GRANTED
+                    if (healthUnverified) FirstLaunchStepResolution.UNVERIFIED else FirstLaunchStepResolution.GRANTED
                 grantedRequiredCount > 0 -> FirstLaunchStepResolution.PARTIAL
                 else -> FirstLaunchStepResolution.DENIED
             }
@@ -1483,6 +1526,7 @@ internal class FirstLaunchPermissionQueue {
         val deniedCount = outcomes.values.count { it == FirstLaunchStepResolution.DENIED }
         val skippedCount = outcomes.values.count { it == FirstLaunchStepResolution.SKIPPED }
         val unavailableCount = outcomes.values.count { it == FirstLaunchStepResolution.UNAVAILABLE }
+        val unverifiedCount = outcomes.values.count { it == FirstLaunchStepResolution.UNVERIFIED }
         val parts =
             buildList {
                 if (grantedCount > 0) add("已开启 $grantedCount 项")
@@ -1490,6 +1534,7 @@ internal class FirstLaunchPermissionQueue {
                 if (deniedCount > 0) add("未开启 $deniedCount 项")
                 if (skippedCount > 0) add("已跳过 $skippedCount 项")
                 if (unavailableCount > 0) add("设备不支持 $unavailableCount 项")
+                if (unverifiedCount > 0) add("$unverifiedCount 项待核实")
             }
         val notice =
             when {
@@ -1505,6 +1550,7 @@ internal class FirstLaunchPermissionQueue {
                 if (deniedCount > 0) add("$deniedCount not allowed")
                 if (skippedCount > 0) add("$skippedCount skipped")
                 if (unavailableCount > 0) add("$unavailableCount unavailable")
+                if (unverifiedCount > 0) add("$unverifiedCount not checked")
             }
         val noticeEn =
             when {

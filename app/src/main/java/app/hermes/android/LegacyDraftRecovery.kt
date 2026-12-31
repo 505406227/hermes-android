@@ -22,6 +22,7 @@ internal data class LegacyDraftOffer(
     val profile: String,
     val access: Long,
     val draft: PendingDraft,
+    val damagedSource: String? = null,
 ) {
     override fun toString() = "LegacyDraftOffer"
 }
@@ -74,7 +75,11 @@ internal fun LegacyDraftRecovery(session: SessionState) {
                 if (!session.recoverLegacyDraft(offer)) {
                     session.feedback.report(
                         SessionIssue.DraftStore,
-                        "原稿或目标已变化，或本机保存失败。请重新核对",
+                        if (damagedComposerAttachment in draft.attachments) {
+                            "旧草稿未取回。请重新核对原稿，或在「数据与存储」中检查旧记录。"
+                        } else {
+                            "原稿或目标已变化，或本机保存失败。请重新核对"
+                        },
                         "legacy",
                     )
                 } else {

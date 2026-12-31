@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.net.Uri
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -15,6 +16,73 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+
+/** Shared by both inbox panes for this account. Never retain reply text. */
+internal class RoutineDraftTransfers {
+    private val active = mutableSetOf<Pair<String, String>>()
+    private val unconfirmed = mutableSetOf<Pair<String, String>>()
+
+    @Synchronized
+    fun begin(item: RoutinesInboxItem): String? {
+        val key = item.profile to item.sessionId
+        return when {
+            key in unconfirmed -> ROUTINE_CLEAR_UNCONFIRMED
+            !active.add(key) -> "正在转入聊天草稿"
+            else -> null
+        }
+    }
+
+    @Synchronized
+    fun written(item: RoutinesInboxItem) {
+        unconfirmed.add(item.profile to item.sessionId)
+    }
+
+    @Synchronized
+    fun release(item: RoutinesInboxItem) {
+        active.remove(item.profile to item.sessionId)
+    }
+
+    @Synchronized
+    fun edited(
+        profile: String,
+        sessionId: String,
+    ) {
+        unconfirmed.remove(profile to sessionId)
+    }
+
+    @Synchronized
+    fun retainProfiles(allowed: Set<String>) {
+        unconfirmed.removeAll { it.first !in allowed }
+    }
+}
+
+internal inline fun tryRoutineDraftEdit(edit: () -> Boolean): Boolean =
+    try {
+        edit()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
+    }
+
+// A failed commit may already have removed the value from the process-local preferences.
+internal fun clearTransferredRoutineDraft(
+    prefs: SharedPreferences,
+    key: String,
+    original: String,
+    current: () -> Boolean,
+): Boolean {
+    if (original.isBlank() || !current() || prefs.getString(key, null) != original) return false
+    var committed = false
+    try {
+        committed = tryRoutineDraftEdit { prefs.edit().remove(key).commit() }
+    } finally {
+        if (!committed && current() && !prefs.contains(key)) {
+            tryRoutineDraftEdit { prefs.edit().putString(key, original).commit() }
+        }
+    }
+    return committed && !prefs.contains(key)
+}
 
 @Stable
 internal class SprintWorkspaceController(
@@ -35,6 +103,7 @@ internal class SprintWorkspaceController(
     val capabilityCache = GatewayCapabilityCache()
     private val recoveryStore = SharedPreferencesRewindRecoveryStore(context.applicationContext)
     private val routineDraftPrefs = context.applicationContext.accountPreferences("routineReplyDrafts", accountKey)
+    val routineDraftTransfers = RoutineDraftTransfers()
     private val subagentAnchorPrefs = context.applicationContext.accountPreferences("subagentScrollAnchors", accountKey)
     private val deniedPhysicalPrefs = context.applicationContext.accountPreferences("deniedPhysicalSessions", accountKey)
     private val directoryAccess = context.applicationContext.accountPreferences("sessionDirectoryAccess", accountKey)
@@ -738,6 +807,7 @@ internal class SprintWorkspaceController(
         routineBodyEpochFloor = ++routineBodyEpochSeq
         routineBodyEpochs.clear()
         lastRetainedProfiles = emptySet()
+        routineDraftTransfers.retainProfiles(emptySet())
         capabilityCache.clearAll()
         writeCoordinator.invalidateAccount(accountKey)
         writeCoordinator.invalidateAuthGeneration(api.nativeGateway.authenticationGeneration + 1L)
@@ -791,6 +861,7 @@ internal class SprintWorkspaceController(
         if (lastRetainedProfiles != allowed) chatDraftPrefs?.dropSideSelections { it.sessionProfile() !in allowed }
         api.sentPhotos()?.retainProfiles(allowed)
         routinesInbox.retainProfiles(allowed)
+        routineDraftTransfers.retainProfiles(allowed)
         val knownProfiles =
             buildSet {
                 addAll(routinesSnapshots.keys)
@@ -949,6 +1020,30 @@ internal class SprintWorkspaceController(
         return routineDraftPrefs.getString(routineDraftKey(profile, sessionId), "").orEmpty()
     }
 
+    private fun routineTargetCurrent(
+        item: RoutinesInboxItem,
+        authGen: Int,
+    ): Boolean =
+        isCurrentAuth(authGen) &&
+            canAccessLocalInput(item.profile, item.sessionId) &&
+            !isDirectoryDenied(item.profile) &&
+            routinesInbox.canContinue(item.profile, item.sessionId, reviewed = item)
+
+    fun canContinueRoutineDraft(
+        item: RoutinesInboxItem,
+        original: String,
+        authGen: Int,
+    ): Boolean = routineTargetCurrent(item, authGen) && loadRoutineReplyDraft(item.profile, item.sessionId) == original
+
+    fun clearRoutineReplyDraft(
+        item: RoutinesInboxItem,
+        original: String,
+        authGen: Int,
+    ): Boolean =
+        clearTransferredRoutineDraft(routineDraftPrefs, routineDraftKey(item.profile, item.sessionId), original) {
+            routineTargetCurrent(item, authGen)
+        }
+
     fun saveRoutineReplyDraft(
         profile: String,
         sessionId: String,
@@ -956,6 +1051,7 @@ internal class SprintWorkspaceController(
     ) {
         if (!canAccessLocalInput(profile, sessionId)) return
         val key = routineDraftKey(profile, sessionId)
+        if (routineDraftPrefs.getString(key, null) != text) routineDraftTransfers.edited(profile, sessionId)
         routineDraftPrefs.edit {
             if (text.isEmpty()) remove(key) else putString(key, text)
         }
@@ -1064,6 +1160,10 @@ internal class SprintWorkspaceController(
         }
         routineDraftPrefs.edit {
             deletedIds.forEach { sid -> remove(routineDraftKey(profile, sid)) }
+        }
+        deletedIds.forEach { sid -> routineDraftTransfers.edited(profile, sid) }
+        chatDraftPrefs?.edit {
+            deletedIds.forEach { sid -> remove(routineTransferKey(localSessionSlot(profile, sid, localArchive = false))) }
         }
         choiceReviews.remove(profile, deletedIds)
         writeCoordinator.invalidateSessions(accountKey, profile, deletedIds, deleted = true)

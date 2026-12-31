@@ -1,7 +1,10 @@
 package app.hermes.android
 
 import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.HealthConnectFeatures
+import androidx.health.connect.client.feature.ExperimentalMindfulnessSessionApi
 import androidx.health.connect.client.permission.HealthPermission
+import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.StepsRecord
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
@@ -14,6 +17,22 @@ import org.junit.Test
 
 class HealthConnectUiWiringTest {
     private val stepsReadPermission = HealthPermission.getReadPermission(StepsRecord::class)
+    private val heartReadPermission = HealthPermission.getReadPermission(HeartRateRecord::class)
+    private val steps = setOf("steps")
+
+    private fun sourceItem(
+        snapshot: MobileGrantOsPermissionSnapshot,
+        metrics: Set<String> = steps,
+        operations: Set<MobileOperationType> = setOf(MobileOperationType.READ),
+        locale: HermesLocale = HermesLocale.ZH_CN,
+    ) = evaluateCapabilityPermissionItems(
+        capability = MobileCapability.HEALTH,
+        selectedOperations = operations,
+        dataScope = MobileDataScope(healthReadMetrics = metrics),
+        allowBackground = false,
+        snapshot = snapshot,
+        locale = locale,
+    ).single { it.id == "health.connected_apps" }
 
     @Test
     fun evaluateHealthPermissionsExposesConnectedAppsActionWithoutBlockingReadiness() {
@@ -22,8 +41,7 @@ class HealthConnectUiWiringTest {
                 healthConnectAvailability = HealthConnectAvailability.Available,
                 healthConnectGrantedPermissions = setOf(stepsReadPermission),
                 healthConnectPermissionsLoaded = true,
-                localConnectedHealthSources = listOf("Samsung Health", "com.example.watch"),
-                localConnectedHealthSourcesLoaded = true,
+                localHealthSources = LocalHealthSources(steps, listOf("Samsung Health", "com.example.watch")),
             )
         val items =
             evaluateCapabilityPermissionItems(
@@ -34,7 +52,7 @@ class HealthConnectUiWiringTest {
                 snapshot = snapshot,
             )
         val connected = items.first { it.id == "health.connected_apps" }
-        assertEquals("已连接的健康应用", connected.title)
+        assertEquals("健康记录来源", connected.title)
         assertEquals("连接健康应用", connected.actionLabel)
         assertEquals("2 个来源", connected.statusLabel)
         assertFalse(connected.requiredForSelectedConfig)
@@ -60,111 +78,251 @@ class HealthConnectUiWiringTest {
                 createdAtWallMs = 1_000L,
             )
         // Optional connected-apps entry must never mark readiness as missing even with zero sources.
-        val emptySourcesSnapshot =
-            snapshot.copy(
-                localConnectedHealthSources = emptyList(),
-                localConnectedHealthSourcesLoaded = true,
-            )
+        val emptySourcesSnapshot = snapshot.copy(localHealthSources = LocalHealthSources(steps))
         assertNull(summarizeCapabilityOsReadiness(MobileCapability.HEALTH, grant, emptySourcesSnapshot))
     }
 
     @Test
-    fun connectedAppsCopyCoversUngrantedEmptyLoadingAndErrorStates() {
-        val base =
-            MobileGrantOsPermissionSnapshot(
-                healthConnectAvailability = HealthConnectAvailability.Available,
-            )
+    fun sourceStatusRequiresReadAccessAndAnExactMatchForTheCurrentMetrics() {
+        val base = MobileGrantOsPermissionSnapshot(healthConnectAvailability = HealthConnectAvailability.Available)
+        val loaded = base.copy(healthConnectPermissionsLoaded = true)
+        val permitted = loaded.copy(healthConnectGrantedPermissions = setOf(stepsReadPermission, heartReadPermission))
+        val old = LocalHealthSources(setOf("heart_rate"), listOf("Heart Watch"))
         val cases =
             listOf(
                 base to "正在检查",
                 base.copy(healthConnectLoadError = "perm failed") to "读取失败",
-                base.copy(healthConnectPermissionsLoaded = true) to "正在检查",
-                base.copy(
-                    healthConnectPermissionsLoaded = true,
-                    localConnectedHealthSourcesError = "src failed",
-                ) to "读取失败",
-                base.copy(
-                    healthConnectPermissionsLoaded = true,
-                    localConnectedHealthSourcesLoaded = true,
-                ) to "未授权读取",
-                base.copy(
-                    healthConnectPermissionsLoaded = true,
-                    healthConnectGrantedPermissions = setOf(stepsReadPermission),
-                    localConnectedHealthSourcesLoaded = true,
-                ) to "暂无来源",
+                loaded.copy(localHealthSources = old) to "未授权读取",
+                loaded.copy(healthConnectGrantedPermissions = setOf(heartReadPermission), localHealthSources = old) to "未授权读取",
+                permitted.copy(localHealthSources = old) to "正在检查",
+                permitted.copy(localHealthSources = LocalHealthSources(steps, failed = true)) to "读取失败",
+                permitted.copy(localHealthSources = LocalHealthSources(steps)) to "暂无记录",
             )
-        for ((snapshot, expectedStatus) in cases) {
-            val connected =
-                evaluateCapabilityPermissionItems(
-                    capability = MobileCapability.HEALTH,
-                    selectedOperations = setOf(MobileOperationType.READ),
-                    dataScope = MobileDataScope(healthReadMetrics = setOf("steps")),
-                    allowBackground = false,
-                    snapshot = snapshot,
-                ).first { it.id == "health.connected_apps" }
-            assertEquals(expectedStatus, connected.statusLabel)
-            assertEquals("连接健康应用", connected.actionLabel)
-            assertFalse(connected.requiredForSelectedConfig)
+        for ((snapshot, expected) in cases) {
+            val item = sourceItem(snapshot)
+            assertEquals(expected, item.statusLabel)
+            assertFalse(item.detail.contains("Heart Watch"))
+            assertEquals(RuntimePermissionState.NOT_REQUESTED, item.state)
+            assertEquals("连接健康应用", item.actionLabel)
+            assertFalse(item.requiredForSelectedConfig)
+        }
+        val withSteps = permitted.copy(localHealthSources = LocalHealthSources(steps, listOf("Pedometer")))
+        for (item in listOf(
+            sourceItem(withSteps, metrics = emptySet()),
+            sourceItem(withSteps, operations = setOf(MobileOperationType.CREATE)),
+        )) {
+            assertEquals("未选择读取指标", item.statusLabel)
+            assertFalse(item.detail.contains("Pedometer"))
+            assertEquals("连接健康应用", item.actionLabel)
         }
     }
 
     @Test
-    fun readHealthConnectUiStateRefreshesSourcesSkipsUngrantedAndPreservesCancellation() =
-        runTest {
-            var sourceCalls = 0
-            val ungrantedState =
-                readHealthConnectUiState(
-                    sdkStatusProvider = { HealthConnectClient.SDK_AVAILABLE },
-                    grantedPermissionsProvider = { emptySet() },
-                    localSourcesProvider = {
-                        sourceCalls++
-                        listOf("com.example.hidden")
-                    },
-                )
-            assertEquals(0, sourceCalls)
-            assertTrue(ungrantedState.permissionsLoaded)
-            assertTrue(ungrantedState.localConnectedSourcesLoaded)
-            assertTrue(ungrantedState.localConnectedSources.isEmpty())
+    fun partialReadAccessReportsTheVisibleScopeInAllThreeUiLanguages() {
+        val snapshot =
+            MobileGrantOsPermissionSnapshot(
+                healthConnectAvailability = HealthConnectAvailability.Available,
+                healthConnectPermissionsLoaded = true,
+                healthConnectGrantedPermissions = setOf(stepsReadPermission),
+                localHealthSources = LocalHealthSources(steps, listOf("Pedometer")),
+            )
+        val metrics = setOf("steps", "heart_rate")
+        for ((locale, expected) in listOf(
+            HermesLocale.ZH_CN to "部分可见",
+            HermesLocale.EN to "Partial access",
+            HermesLocale.AR to "وصول جزئي",
+        )) {
+            val item = sourceItem(snapshot, metrics, locale = locale)
+            assertEquals(expected, item.statusLabel)
+            assertTrue("1/2" in item.detail && "Pedometer" in item.detail)
+            assertFalse(item.requiredForSelectedConfig)
+        }
+        val empty = sourceItem(snapshot.copy(localHealthSources = LocalHealthSources(steps)), metrics)
+        assertEquals("部分可见", empty.statusLabel)
+        assertTrue("未查到" in empty.detail)
+    }
 
-            val grantedState =
-                readHealthConnectUiState(
-                    sdkStatusProvider = { HealthConnectClient.SDK_AVAILABLE },
-                    grantedPermissionsProvider = { setOf(stepsReadPermission) },
-                    localSourcesProvider = { listOf("com.example.watch", "com.example.phone", "com.example.watch") },
+    @Test
+    fun refreshingPermissionsDoesNotReadRecordsAndTheEditorPropagatesCancellation() =
+        runTest {
+            val available = { HealthConnectClient.SDK_AVAILABLE }
+            val ungranted = readHealthConnectUiState(available) { emptySet() }
+            assertTrue(ungranted.permissionsLoaded)
+            assertTrue(ungranted.grantedPermissions.isEmpty())
+            val granted = readHealthConnectUiState(available) { setOf(stepsReadPermission) }
+            assertEquals(setOf(stepsReadPermission), granted.grantedPermissions)
+            val unavailable = readHealthConnectUiState({ HealthConnectClient.SDK_UNAVAILABLE }) { error("Unexpected permission read") }
+            assertTrue(unavailable.permissionsLoaded)
+            assertTrue(unavailable.grantedPermissions.isEmpty())
+            val denied = readHealthConnectUiState(available) { error("Permission lookup failed") }
+            assertFalse(denied.permissionsLoaded)
+            assertTrue(denied.loadError != null)
+            var calls = 0
+            readLocalHealthSources(emptySet(), {
+                calls++
+                emptyList()
+            })
+            assertEquals(0, calls)
+            val visible =
+                readLocalHealthSources(
+                    steps,
+                    localSourcesProvider = { requested ->
+                        assertEquals(steps, requested)
+                        listOf("com.example.watch", "com.example.phone", "com.example.watch")
+                    },
                     labelResolver = { pkg -> if (pkg == "com.example.watch") "My Watch" else null },
                 )
-            assertEquals(listOf("My Watch", "com.example.phone"), grantedState.localConnectedSources)
-            assertTrue(grantedState.localConnectedSourcesLoaded)
-            assertNull(grantedState.localConnectedSourcesError)
-
-            val sourceFailureState =
-                readHealthConnectUiState(
-                    sdkStatusProvider = { HealthConnectClient.SDK_AVAILABLE },
-                    grantedPermissionsProvider = { setOf(stepsReadPermission) },
-                    localSourcesProvider = { error("provider boom") },
-                )
-            assertTrue(sourceFailureState.permissionsLoaded)
-            assertFalse(sourceFailureState.localConnectedSourcesLoaded)
-            assertTrue(sourceFailureState.localConnectedSources.isEmpty())
-            assertTrue(sourceFailureState.localConnectedSourcesError?.isNotBlank() == true)
-
-            val unavailableState =
-                readHealthConnectUiState(
-                    sdkStatusProvider = { HealthConnectClient.SDK_UNAVAILABLE },
-                    grantedPermissionsProvider = { error("must not call") },
-                    localSourcesProvider = { error("must not call") },
-                )
-            assertTrue(unavailableState.permissionsLoaded)
-            assertTrue(unavailableState.localConnectedSourcesLoaded)
-            assertTrue(unavailableState.localConnectedSources.isEmpty())
-
+            assertEquals(listOf("My Watch", "com.example.phone"), visible.labels)
+            assertFalse(visible.failed)
+            val failed = readLocalHealthSources(steps, { error("Provider failed") })
+            assertTrue(failed.failed)
+            assertTrue(failed.labels.isEmpty())
             try {
+                readLocalHealthSources(steps, { throw CancellationException("cancelled") })
+                fail("Expected CancellationException to propagate")
+            } catch (_: CancellationException) {
+            }
+        }
+
+    @Test
+    fun revokeDuringLabelLookupDiscardsAllResolvedNames() =
+        runTest {
+            var readable = true
+            val result =
+                readLocalHealthSources(
+                    steps,
+                    localSourcesProvider = { listOf("watch.synthetic") },
+                    labelResolver = {
+                        readable = false
+                        "Watch"
+                    },
+                    accessStillValid = { readable },
+                )
+            assertTrue(result.failed)
+            assertTrue(result.labels.isEmpty())
+        }
+
+    @Test
+    fun sourceLabelsAreIsolatedInArabicAndProbeFailuresExplainWhatCouldNotBeChecked() {
+        val loaded =
+            MobileGrantOsPermissionSnapshot(
+                healthConnectAvailability = HealthConnectAvailability.Available,
+                healthConnectPermissionsLoaded = true,
+                healthConnectGrantedPermissions = setOf(stepsReadPermission),
+                localHealthSources = LocalHealthSources(steps, listOf("Watch 1", "Watch 2")),
+            )
+        val detail = sourceItem(loaded, locale = HermesLocale.AR).detail
+        assertTrue("\u2068Watch 1\u2069" in detail && "\u2068Watch 2\u2069" in detail)
+        val failure = loaded.copy(healthConnectLoadError = "系统权限检测失败")
+        for (locale in listOf(HermesLocale.EN, HermesLocale.AR)) {
+            val permissions = sourceItem(failure, locale = locale)
+            val sdk =
+                evaluateCapabilityPermissionItems(
+                    capability = MobileCapability.HEALTH,
+                    selectedOperations = setOf(MobileOperationType.READ),
+                    dataScope = MobileDataScope(healthReadMetrics = steps),
+                    allowBackground = false,
+                    snapshot = failure.copy(healthConnectAvailability = HealthConnectAvailability.Unavailable),
+                    locale = locale,
+                ).first { it.id == "health.sdk" }
+            assertTrue("Health Connect" in sdk.detail && "Health Connect" in permissions.detail)
+            assertFalse(sdk.detail == permissions.detail || "系统" in sdk.detail || "Watch" in permissions.detail)
+        }
+    }
+
+    @OptIn(ExperimentalMindfulnessSessionApi::class)
+    @Test
+    fun editorOnlyRequestsSupportedItemsAndKeepsTheSelectionAfterDeviceChanges() {
+        val scope = MobileDataScope(healthReadMetrics = ANDROID_HEALTH_CONNECT_METRICS, healthWriteMetrics = UPSTREAM_HEALTH_WRITE_METRICS)
+        val support =
+            readHealthPermissionSupport { feature ->
+                when (feature) {
+                    HealthConnectFeatures.FEATURE_SKIN_TEMPERATURE,
+                    HealthConnectFeatures.FEATURE_MINDFULNESS_SESSION,
+                    -> HealthConnectFeatures.FEATURE_STATUS_UNAVAILABLE
+                    else -> HealthConnectFeatures.FEATURE_STATUS_AVAILABLE
+                }
+            }
+        val catalog = HealthConnectPermissionCatalog
+        val read = catalog.missingReadPermissions(scope.healthReadMetrics, emptySet())
+        val write = catalog.requiredWritePermissions(scope.healthWriteMetrics)
+        val granted = (read + write + catalog.backgroundReadPermission + catalog.historyReadPermission) - support.unavailable
+        val snapshot =
+            MobileGrantOsPermissionSnapshot(
+                healthConnectAvailability = HealthConnectAvailability.Available,
+                healthConnectGrantedPermissions = granted,
+                healthConnectPermissionsLoaded = true,
+                healthSupport = support,
+            )
+
+        fun items(state: MobileGrantOsPermissionSnapshot) =
+            evaluateCapabilityPermissionItems(
+                MobileCapability.HEALTH,
+                setOf(MobileOperationType.READ, MobileOperationType.CREATE),
+                scope,
+                allowBackground = true,
+                snapshot = state,
+            )
+
+        assertEquals(23, read.size)
+        assertEquals(21, (read intersect granted).size)
+        assertEquals(5, write.size)
+        assertEquals(4, (write intersect granted).size)
+        val limited = items(snapshot)
+        assertTrue(limited.none { it.action is GrantPermissionActionKind.RequestHealthConnectPermissions })
+        val unavailable = limited.single { it.id == "health.unavailable" }
+        assertEquals(GrantPermissionActionKind.None, unavailable.action)
+        assertTrue("正念" in unavailable.title && "皮肤温度" in unavailable.title)
+        assertEquals("部分不可用", unavailable.statusLabel)
+        assertTrue(limited.any { it.id == "health.connected_apps" && it.action is GrantPermissionActionKind.OpenSystemSettings })
+        val upgraded = items(snapshot.copy(healthSupport = HealthPermissionSupport()))
+        val requests = upgraded.mapNotNull { it.action as? GrantPermissionActionKind.RequestHealthConnectPermissions }
+        assertEquals(support.unavailable, requests.flatMap { it.permissions }.toSet())
+        assertEquals(ANDROID_HEALTH_CONNECT_METRICS, scope.healthReadMetrics)
+        assertEquals(UPSTREAM_HEALTH_WRITE_METRICS, scope.healthWriteMetrics)
+    }
+
+    @Test
+    fun aFeatureLookupFailureIsNeitherAnOsDenialNorAReasonToRequestOtherFeatures() =
+        runTest {
+            val state =
                 readHealthConnectUiState(
                     sdkStatusProvider = { HealthConnectClient.SDK_AVAILABLE },
+                    featureStatus = {
+                        when (it) {
+                            HealthConnectFeatures.FEATURE_SKIN_TEMPERATURE -> error("Could not check wrist temperature")
+                            HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_HISTORY -> 99
+                            HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_IN_BACKGROUND -> HealthConnectFeatures.FEATURE_STATUS_UNAVAILABLE
+                            else -> HealthConnectFeatures.FEATURE_STATUS_AVAILABLE
+                        }
+                    },
                     grantedPermissionsProvider = { setOf(stepsReadPermission) },
-                    localSourcesProvider = { throw CancellationException("cancelled") },
                 )
-                fail("Expected CancellationException to propagate")
+            val support = state.support
+            assertTrue(state.permissionsLoaded)
+            assertEquals(setOf(HealthConnectPermissionCatalog.backgroundReadPermission), support.unavailable)
+            assertEquals(2, support.unverified.size)
+            val snapshot =
+                MobileGrantOsPermissionSnapshot(
+                    healthConnectAvailability = state.availability,
+                    healthConnectPermissionsLoaded = true,
+                    healthConnectGrantedPermissions = state.grantedPermissions,
+                    healthSupport = support,
+                )
+            val items =
+                evaluateCapabilityPermissionItems(
+                    MobileCapability.HEALTH,
+                    setOf(MobileOperationType.READ),
+                    MobileDataScope(healthReadMetrics = steps + "wrist_temperature"),
+                    allowBackground = true,
+                    snapshot = snapshot,
+                )
+            assertTrue(items.none { it.action is GrantPermissionActionKind.RequestHealthConnectPermissions })
+            assertTrue(items.any { it.id == "health.unverified" && it.action == GrantPermissionActionKind.RefreshHealth })
+            assertEquals("暂不可读取", sourceItem(snapshot, setOf("wrist_temperature")).statusLabel)
+            try {
+                readHealthPermissionSupport { throw CancellationException("closed") }
+                fail("Cancellation should propagate")
             } catch (_: CancellationException) {
             }
         }

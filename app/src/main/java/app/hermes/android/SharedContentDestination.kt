@@ -35,6 +35,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import okhttp3.HttpUrl
 
 /** Keep draft destinations, archive checks and the final receipt on the same directory identities. */
 internal class ShareDirectorySnapshot(
@@ -92,6 +93,41 @@ internal data class ShareRecipient(
     val group: HostedGroupRoom? = null,
     val binding: HostedGroups.AttachmentScope? = null,
 )
+
+internal fun formatShareAccount(
+    origin: HttpUrl,
+    userId: String?,
+    account: AuthAccountInfo?,
+): String {
+    // The device identity is an internal runtime key, not a user-facing login.
+    if (origin == phoneOrigin) return "本机"
+    val site = origin.toString().removeSuffix("/")
+    val id = userId?.takeIf { it.isNotBlank() }
+    val verified = account?.takeIf { id != null && it.authenticated && it.subject == id && it.serverHost == origin.host }
+
+    fun readable(value: String): Boolean =
+        value.isNotBlank() &&
+            value.none {
+                it.isISOControl() ||
+                    it == '\u061c' ||
+                    it in '\u200e'..'\u200f' ||
+                    it in '\u2028'..'\u202e' ||
+                    it in '\u2066'..'\u2069'
+            }
+
+    val name = verified?.primaryLabel?.takeIf { it != id && it.length <= 64 && readable(it) }
+    val email = verified?.email?.takeIf { it.length <= 64 && '@' in it && readable(it) }
+    val label =
+        when {
+            name != null && email != null && !name.contains(email, ignoreCase = true) -> "$name（$email）"
+            name != null -> name
+            email != null -> email
+            id == null || !readable(id) -> return "账号未确认 · $site"
+            id.length > 16 -> "${id.take(8)}…${id.takeLast(4)}"
+            else -> id
+        }
+    return "账号 $label · $site"
+}
 
 internal fun formatShareChoiceSubtitle(
     profile: String,

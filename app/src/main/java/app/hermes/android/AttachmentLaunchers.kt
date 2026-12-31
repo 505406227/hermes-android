@@ -60,9 +60,17 @@ internal fun rememberComposerAttachmentIntake(
     val editable by rememberUpdatedState(canEdit)
     val currentRoom by rememberUpdatedState(roomScope)
     val currentAccess by rememberUpdatedState(profileAccess)
+    val currentLocale by rememberUpdatedState(LocalHermesLocale.current)
     val intake =
         remember(state, store, state.authGeneration) {
-            AttachmentIntake(state, store, { editable(it) }, { currentRoom(it) }, { currentAccess(it) }) { session, files ->
+            AttachmentIntake(
+                state,
+                store,
+                { editable(it) },
+                { currentRoom(it) },
+                { currentAccess(it) },
+                locale = { currentLocale },
+            ) { session, files ->
                 append(session, files)
             }
         }

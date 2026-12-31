@@ -89,6 +89,8 @@ val verifyPrebuiltRuntime =
                     "phone_documents/plugin.yaml",
                     "phone_calendar/*.py",
                     "phone_calendar/plugin.yaml",
+                    "phone_weekly_reminder/*.py",
+                    "phone_weekly_reminder/plugin.yaml",
                 )
             },
         )

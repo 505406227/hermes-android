@@ -45,6 +45,7 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
+import app.hermes.android.gateway.LocalCalendarBridgeProtocol
 import app.hermes.android.gateway.LocalCalendarConfirmationHub
 import app.hermes.android.gateway.LocalCalendarConfirmationRequest
 import app.hermes.android.gateway.LocalCalendarConfirmationResult
@@ -53,7 +54,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
-import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -340,11 +340,25 @@ internal fun MobileForegroundActionConfirmDialog(
     properties: DialogProperties,
     onDecision: (MobileForegroundActionDecision) -> Unit,
 ) {
+    MobileForegroundActionConfirmDialog(host, profile, request.id, request.operation, requireConfirmation, properties, onDecision)
+}
+
+@Composable
+private fun MobileForegroundActionConfirmDialog(
+    host: String,
+    profile: String,
+    requestId: String,
+    operation: String,
+    requireConfirmation: MobileGrantDecision.RequireConfirmation,
+    properties: DialogProperties,
+    onDecision: (MobileForegroundActionDecision) -> Unit,
+    weeklyReminder: Boolean = false,
+) {
     SelfAppControlGuard.ProtectScreen()
     val detailBody = requireConfirmation.review?.let { "${it.title}\n${it.details}" } ?: requireConfirmation.detail
     val targets = requireConfirmation.review?.calendarTargets.orEmpty()
     val requiresSelection = targets.size > 1
-    var selectedCalendarId by remember(request.id, targets) {
+    var selectedCalendarId by remember(requestId, targets) {
         mutableStateOf(requireConfirmation.review?.preselectedCalendarId)
     }
     val selectedTarget = targets.firstOrNull { it.id == selectedCalendarId }
@@ -361,9 +375,9 @@ internal fun MobileForegroundActionConfirmDialog(
             detailBody
         }
     SettingsConfirmDialog(
-        title = "确认 $profile 执行「${describeMobileOperation(request.operation)}」？",
-        confirmLabel = "仅允许本次",
-        cancelLabel = "拒绝",
+        title = if (weeklyReminder) hermesString(AppStringKey.APPROVAL_TITLE) else "确认 $profile 执行「${describeMobileOperation(operation)}」？",
+        confirmLabel = if (weeklyReminder) hermesString(AppStringKey.APPROVAL_ALLOW_ONCE) else "仅允许本次",
+        cancelLabel = if (weeklyReminder) hermesString(AppStringKey.APPROVAL_DENY) else "拒绝",
         confirmEnabled = !requiresSelection || selectedCalendarId != null,
         properties = properties,
         body = {
@@ -1154,7 +1168,8 @@ internal fun ForegroundMobileGrantReceiver(
                                     grantStore.isGrantStillActive(
                                         targetSubject,
                                         targetGrantId,
-                                        localCalendarHandlerEnabled = true,
+                                        localCalendarHandlerEnabled =
+                                            active.request.ownership.channel == LocalCalendarBridgeProtocol.CHANNEL,
                                     )
                             )
                     if (!stillActive) {
@@ -1537,24 +1552,12 @@ internal fun ForegroundMobileGrantReceiver(
     }
     pendingLocalCalendar?.let { prompt ->
         val req = prompt.request
-        val claimed =
-            remember(req.id, req.action, req.ownership) {
-                MobileClaimedRequest(
-                    id = req.id,
-                    profile = req.ownership.subject.botProfile,
-                    deviceId = req.ownership.subject.deviceId,
-                    operation = req.action,
-                    arguments = JSONObject(),
-                    status = "pending",
-                    createdAt = 0.0,
-                    expiresAt = req.review.deadline / 1_000.0,
-                    lease = "",
-                )
-            }
         MobileForegroundActionConfirmDialog(
             host = host,
             profile = profile,
-            request = claimed,
+            requestId = req.id,
+            operation = req.action,
+            weeklyReminder = req.ownership.channel == WeeklyReminderProtocol.CHANNEL,
             requireConfirmation = req.requireConfirmation,
             properties = secureProps,
             onDecision = { decision ->

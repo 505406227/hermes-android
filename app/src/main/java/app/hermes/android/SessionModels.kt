@@ -214,8 +214,7 @@ class SessionState(
         ) {
             return null
         }
-        val draft = store.legacyDraft(profile) ?: return null
-        return LegacyDraftOffer(this, composerSlot, profile, accessRevision, draft)
+        return store.legacyOffer(this, composerSlot, profile, accessRevision)
     }
 
     internal fun recoverLegacyDraft(offer: LegacyDraftOffer): Boolean {
@@ -370,17 +369,66 @@ class SessionState(
         return false
     }
 
-    internal fun addDraftAttachments(attachments: List<ComposerAttachment>): Boolean {
-        val merged = draftAttachments.addingImports(attachments)
+    internal fun addDraftAttachments(
+        attachments: List<ComposerAttachment>,
+        readable: (ComposerAttachment) -> Boolean = { true },
+    ): Boolean {
+        val merged = draftAttachments.mergeDraftImports(attachments, readable)
         if (!fitsComposerAttachments(merged)) return false
-        return saveComposer(queue, inputText, merged)
+        return saveComposer(queue, inputText, merged, editingAttachments = true)
     }
 
     internal fun appendToDraft(text: String): Boolean =
         text.isNotBlank() && saveComposer(queue, if (input.isEmpty()) text else "$input\n\n$text")
 
+    /** A cached cron report stays read-only while the inbox and the live workspace policy are checked. */
+    internal fun canPrepareRoutineDraft(): Boolean {
+        if (receiptEditorKey != null) return false
+        return when (val policy = writePolicy) {
+            SessionWritePolicy.Writable -> true
+            SessionWritePolicy.PendingSourceVerification -> false
+            is SessionWritePolicy.ReadOnly ->
+                policy.reason == ReadOnlyReason.ExternalChannel && sourceChannel.equals("cron", ignoreCase = true)
+        }
+    }
+
+    internal fun appendRoutineDraft(
+        text: String,
+        transferId: String,
+        plan: WorkspaceOpenPlan,
+    ): RoutineDraftWrite {
+        val store = inputDraftStore ?: return RoutineDraftWrite.Refused
+        val slot = inputSlot ?: return RoutineDraftWrite.Refused
+        val profile = botProfile ?: return RoutineDraftWrite.Refused
+        val sid = sessionId ?: return RoutineDraftWrite.Refused
+        if (text.isBlank() ||
+            slot != localSessionSlot(profile, sid, localArchive = false) ||
+            hostedRoomKey != null ||
+            plan.session !== this ||
+            !plan.policy.canWrite ||
+            !canPrepareRoutineDraft() ||
+            (!writePolicy.canWrite && !routineContinuationUnlocked) ||
+            placeholderSid ||
+            draftCommitPending ||
+            awaitingDraftCommit ||
+            unsavedQueueOrder
+        ) {
+            return RoutineDraftWrite.Refused
+        }
+        val original = inputText
+        val draft = if (original.isEmpty()) text else "$original\n\n$text"
+        val otherFieldsConfirmed = hasConfirmedPersistedDraft || (draftAttachments.isEmpty() && queue == ComposerQueue())
+        return store.publishRoutineDraft(slot, original, draft, transferId) {
+            inputText = draft
+            stagedInput = draft
+            uncommittedEditorApply = false
+            confirmedComposer =
+                if (otherFieldsConfirmed) ConfirmedComposerSnapshot(store, slot, draft, draftAttachments, queue) else null
+        }
+    }
+
     internal fun removeDraftAttachment(id: String) {
-        saveComposer(queue, inputText, draftAttachments.filterNot { it.id == id })
+        saveComposer(queue, inputText, draftAttachments.filterNot { it.id == id }, editingAttachments = true)
     }
 
     internal fun bindDraft(
@@ -593,10 +641,11 @@ class SessionState(
         next: ComposerQueue,
         draft: String = inputText,
         attachments: List<ComposerAttachment> = draftAttachments,
+        editingAttachments: Boolean = false,
     ): Boolean {
         val slot = inputSlot
         val store = inputDraftStore
-        if (slot != null && store != null && !store.save(slot, next, draft, attachments)) {
+        if (slot != null && store != null && !store.save(slot, next, draft, attachments, editingAttachments)) {
             confirmedComposer = null
             feedback.report(SessionIssue.DraftStore, "待发消息未能保存，请检查手机存储", "queue")
             return false
@@ -1207,7 +1256,13 @@ class ChatState internal constructor(
         val key = session.lastCreateKey
         val original = session.pendingText
         val keep = recoverUnsubmittedNativeTurn(pending, key, original, editor.queue, editor.input, editor.draftAttachments)
-        returnedDrafts.stage(editor, key, NewChatDraft(keep.queue, keep.draft, keep.files), keep.notice)
+        returnedDrafts.stage(
+            editor,
+            key,
+            NewChatDraft(keep.queue, keep.draft, keep.files),
+            keep.notice,
+            checkpoint = session.returnedCheckpoint(editor, key, original, pending),
+        )
         session.pendingText = ""
         session.lastCreateKey = ""
         session.nativePending = null
@@ -1230,10 +1285,25 @@ class ChatState internal constructor(
         now: Long = System.currentTimeMillis(),
         unsentTurn: QueuedPrompt? = null,
         unsentFromQueue: Boolean = false,
+        expected: PendingDraft? =
+            if (prefs != null && unsentTurn != null) {
+                readDraftTableWithout(prefs, "", now).singleOrNull {
+                    it.matchesPayload(
+                        session.botProfile,
+                        submissionId,
+                        unsentTurn.text,
+                        unsentTurn.attachments,
+                        unsentTurn.firstTurn ?: queue.firstTurn,
+                    )
+                }
+            } else {
+                null
+            },
     ): Boolean {
         val editorSlot = drafts?.newSlot(session.botProfile) ?: newComposerSlot(session.botProfile)
         val store = drafts
         if (store != null) {
+            if (prefs != null && store.preferences !== ChatPreferences.of(prefs)) return false
             val activeComposer =
                 composer.takeIf { it.botProfile == session.botProfile }
                     ?: returnedDrafts.retainedEditor(session.botProfile, editorSlot)
@@ -1241,20 +1311,35 @@ class ChatState internal constructor(
             val existingDraft = activeComposer?.input ?: store.read(editorSlot)
             val existingFiles = activeComposer?.draftAttachments ?: store.readAttachments(editorSlot)
 
-            val recovered =
-                NewChatDraft(existingQueue, existingDraft, existingFiles).recover(
-                    NewChatDraft(queue, draft, files),
+            val incoming = NewChatDraft(queue, draft, files)
+            val message =
+                FirstMessageReturn(
                     submissionId,
-                    unsentTurn,
+                    unsentTurn?.copy(firstTurn = unsentTurn.firstTurn ?: queue.firstTurn),
                     unsentFromQueue,
+                    incoming.takeIf { unsentTurn == null },
+                    expected,
                 )
+            val retry = activeComposer?.let { returnedDrafts.retainedFirstMessage(it, message) }
+            // An older callback may retry after a second return to this slot also failed.
+            // The write covers both edits. Only the exact staged row may release its pending slot.
+            val staged = activeComposer?.let { returnedDrafts.stagedFirstRow(it, submissionId) }
+            val original = if (retry != null) staged ?: expected else expected ?: staged
+            val current = NewChatDraft(existingQueue, existingDraft, existingFiles)
+            val recovered =
+                if (retry != null) {
+                    // The failed transfer is still open. Retry with its latest edits, without adding the first message twice.
+                    current
+                } else {
+                    current.recover(incoming, submissionId, unsentTurn, unsentFromQueue)
+                }
             val (mergedQueue, committed) =
                 store.returnToNewChat(
                     session.botProfile,
                     editorSlot,
                     submissionId,
                     recovered,
-                    removeCheckpoint = prefs != null,
+                    expected = original,
                     now = now,
                 )
             val effectiveNotice =
@@ -1274,13 +1359,15 @@ class ChatState internal constructor(
                     !committed -> freshComposer(session.botProfile)
                     else -> null
                 }
+            if (committed && editor != null) returnedDrafts.finishFirstMessage(editor, submissionId)
             if (!committed) {
                 returnedDrafts.stage(
                     checkNotNull(editor),
                     submissionId,
                     recovered.copy(queue = mergedQueue),
                     effectiveNotice,
-                    firstMessage = true,
+                    firstMessage = retry ?: message,
+                    expected = original,
                 )
                 returnedDrafts.warn()
             } else if (effectiveNotice.isNotBlank()) {

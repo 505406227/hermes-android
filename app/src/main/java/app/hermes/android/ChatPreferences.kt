@@ -47,6 +47,14 @@ internal class ChatPreferences private constructor(
         key: String,
     ): String? = writer.withLock { if (editor is FileEditor && editor.owner === this) editor.stagedString(key) else null }
 
+    fun ownsDraftEditor(editor: SharedPreferences.Editor): Boolean =
+        writer.isHeldByCurrentThread && editor is FileEditor && editor.owner === this
+
+    fun stagedDraftBackups(editor: SharedPreferences.Editor): Map<String, *> {
+        check(ownsDraftEditor(editor))
+        return (editor as FileEditor).draftBackups()
+    }
+
     fun cancelPendingGrants(allowed: Set<String>) {
         writing {
             for (receipts in pending.values) {
@@ -331,8 +339,23 @@ internal class ChatPreferences private constructor(
             when {
                 key in keys -> ownerChanges[key]
                 cleared -> null
+                key == KEY_DRAFT -> peekRawStringNoQuarantine(key)
                 else -> getString(key, null)
             }
+
+        fun draftBackups(): Map<String, *> {
+            val originals = mutableMapOf<String, Any?>()
+            if (!cleared) originals.putAll(all.filterKeys { it.startsWith(KEY_DRAFT_CORRUPT_BACKUP_PREFIX) })
+            for (key in keys) {
+                if (key == null || !key.startsWith(KEY_DRAFT_CORRUPT_BACKUP_PREFIX)) continue
+                val value = ownerChanges[key]
+                if (value == null) originals.remove(key) else originals[key] = value
+            }
+            return originals
+        }
+
+        private fun trackOwner(key: String): Boolean =
+            key == KEY_DRAFT || key == "mo_composer_initial_bot" || key.startsWith(KEY_DRAFT_CORRUPT_BACKUP_PREFIX)
 
         private inline fun record(
             key: String?,
@@ -342,7 +365,7 @@ internal class ChatPreferences private constructor(
                 writer.withLock {
                     // A second edit supersedes the staged grant even when the bytes match again.
                     if (key != null) pending[this]?.remove(key)
-                    if (key == KEY_DRAFT || key == "mo_composer_initial_bot") ownerChanges.remove(key)
+                    if (key != null && trackOwner(key)) ownerChanges.remove(key)
                     keys.add(key)
                     update()
                 }
@@ -352,7 +375,7 @@ internal class ChatPreferences private constructor(
             key: String?,
             value: String?,
         ) = record(key) {
-            if (key == KEY_DRAFT || key == "mo_composer_initial_bot") ownerChanges[key] = value
+            if (key != null && trackOwner(key)) ownerChanges[key] = value
             if (value == null) delegate.remove(key) else delegate.putString(key, value)
         }
 

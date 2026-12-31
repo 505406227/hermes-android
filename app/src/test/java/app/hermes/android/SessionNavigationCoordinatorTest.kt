@@ -20,7 +20,8 @@ import org.junit.Test
 class SessionNavigationCoordinatorTest {
     private val dispatcher = UnconfinedTestDispatcher()
     private val scope = TestScope(dispatcher)
-    private val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+    private var acceptDraftCommits = true
+    private val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs { acceptDraftCommits }
     private val drafts = ComposerDraftStore(prefs)
     private lateinit var state: ChatState
     private lateinit var access: FakeAccess
@@ -34,6 +35,7 @@ class SessionNavigationCoordinatorTest {
     private val events = mutableListOf<String>()
     private var now = 1_000L
     private var archivedEntries: List<DirectorySession> = emptyList()
+    private var routineSnapshots = emptyMap<String, RoutinesInboxSnapshot>()
     private var forkLinks: List<SessionForkLink> = emptyList()
     private val activeProfiles = mutableSetOf<String?>()
 
@@ -216,7 +218,7 @@ class SessionNavigationCoordinatorTest {
                 state = state,
                 archivedEntries = { archivedEntries },
                 forkLinks = { forkLinks },
-                routinesSnapshots = { emptyMap() },
+                routinesSnapshots = { routineSnapshots },
                 isProfileActive = { it in activeProfiles },
                 canListSessions = access::canListSessions,
                 isSessionDenied = access::isSessionDenied,
@@ -618,6 +620,334 @@ class SessionNavigationCoordinatorTest {
         reading.onTouch = null
         assertTrue(sync.historyRequests.isEmpty())
         assertTrue(destination.requestedLocations.isEmpty())
+        assertEquals(0, destination.revealCalls)
+    }
+
+    private fun routineTarget(): SessionState {
+        val item = RoutinesInboxItem("cron", "alpha", "job", "Daily", 2L, "ok", unread = false, running = false)
+        routineSnapshots = mapOf("alpha" to RoutinesInboxSnapshot(supported = true, items = listOf(item)))
+        state.directory = SessionDirectory(stored = listOf(directoryEntry("cron", source = "cron")))
+        return state.trackSession("cron", "alpha")
+    }
+
+    private fun syncedRoutineTarget(): SessionState {
+        val target = routineTarget()
+        router.syncDirectoryWritePolicies(state.directory.sessions())
+        assertEquals(SessionWritePolicy.ReadOnly(ReadOnlyReason.ExternalChannel, "Cron"), target.writePolicy)
+        assertFalse(target.routineContinuationUnlocked)
+        return target
+    }
+
+    @Test
+    fun finishedRoutineAlreadyOpenedForReadingCanReceiveItsDraft() {
+        val target = routineTarget()
+        assertTrue(coordinator.selectDirectorySession(state.directory.sessions().single()))
+        assertSame(target, state.current)
+        assertTrue(target.directoryViewOnly)
+        assertTrue(coordinator.continueRoutineInChat("alpha", "cron", "reply") { true })
+        assertFalse(target.directoryViewOnly)
+        assertEquals("reply", drafts.read(target.composerSlot))
+        assertTrue(target.routineContinuationUnlocked)
+        assertTrue(sync.observed.isEmpty())
+    }
+
+    @Test
+    fun syncThenRejectedDraftDoesNotUnlockTheReportUntilTheRetryIsSaved() {
+        val original = state.current
+        val target = syncedRoutineTarget()
+        val old = target.writePolicy
+        assertTrue(target.saveComposer(ComposerQueue(), "before"))
+        acceptDraftCommits = false
+        assertFalse(coordinator.continueRoutineInChat("alpha", "cron", "reply") { true })
+        assertSame(original, state.current)
+        assertEquals(old, target.writePolicy)
+        assertFalse(target.routineContinuationUnlocked)
+        assertEquals("before", drafts.read(target.composerSlot))
+        acceptDraftCommits = true
+        assertTrue(coordinator.continueRoutineInChat("alpha", "cron", "reply") { true })
+        router.syncDirectoryWritePolicies(state.directory.sessions())
+        assertSame(target, state.current)
+        assertEquals("before\n\nreply", drafts.read(target.composerSlot))
+        assertTrue(target.writePolicy.canWrite)
+        assertTrue(target.routineContinuationUnlocked)
+    }
+
+    @Test
+    fun aRestoredCronReportCanResumeFromItsVerifiedInboxBeforeDirectoryRefresh() {
+        val target = syncedRoutineTarget()
+        state.directory = SessionDirectory()
+        assertTrue(coordinator.continueRoutineInChat("alpha", "cron", "reply") { true })
+        assertSame(target, state.current)
+        assertFalse(target.directoryViewOnly)
+        assertEquals("reply", target.input)
+        assertEquals("reply", drafts.read(target.composerSlot))
+    }
+
+    @Test
+    fun aVerifiedReportCanOpenAFreshDraftWhenTheDirectoryHasNotLoaded() {
+        val unused = routineTarget()
+        state.sessions.remove(unused.key)
+        state.directory = SessionDirectory()
+        val original = state.current
+        routineSnapshots = emptyMap()
+        assertFalse(coordinator.continueRoutineInChat("alpha", "cron", "reply") { true })
+        assertSame(original, state.current)
+        assertFalse(state.sessions.values.any { it.sessionId == "cron" })
+        val verified = routineTarget()
+        state.sessions.remove(verified.key)
+        state.directory = SessionDirectory()
+        assertTrue(coordinator.continueRoutineInChat("alpha", "cron", "reply") { true })
+        assertEquals("cron", state.current.sessionId)
+        assertEquals("alpha", state.current.botProfile)
+        assertEquals("reply", state.current.input)
+        assertFalse(state.current.directoryViewOnly)
+    }
+
+    @Test
+    fun cronReadOnlyExceptionNeverOverridesAnEditorOwnerChannelOrAuthorizationChange() {
+        val original = state.current
+        val target = syncedRoutineTarget()
+        val old = target.writePolicy
+        val item = routineSnapshots.getValue("alpha").items.single()
+
+        fun rejected() {
+            assertFalse(coordinator.continueRoutineInChat("alpha", "cron", "reply") { true })
+            assertSame(original, state.current)
+            assertFalse(target.routineContinuationUnlocked)
+            assertEquals(old, target.writePolicy)
+            assertEquals("", drafts.read(target.composerSlot))
+        }
+        target.receiptEditorKey = "other-editor"
+        rejected()
+        target.receiptEditorKey = null
+        target.sourceChannel = "telegram"
+        rejected()
+        target.sourceChannel = "cron"
+        val active = routineSnapshots
+        for (changed in listOf(item.copy(running = true), item.copy(profile = "other"), item.copy(sessionId = "different"))) {
+            routineSnapshots = mapOf("alpha" to RoutinesInboxSnapshot(supported = true, items = listOf(changed)))
+            rejected()
+        }
+        routineSnapshots = active
+        reading.onTouch = { state.authGeneration++ }
+        rejected()
+        reading.onTouch = { access.physicalDenied.add("alpha" to "cron") }
+        rejected()
+    }
+
+    @Test
+    fun routineNeverPromotesAReadOnlyOrUnverifiedTargetOrLeavesTheOriginalChat() {
+        val original = state.current
+        val target = routineTarget()
+        assertTrue(target.saveComposer(ComposerQueue(), "base"))
+
+        fun rejected() {
+            assertFalse(coordinator.continueRoutineInChat("alpha", "cron", "reply") { true })
+            assertSame(original, state.current)
+            assertFalse(target.routineContinuationUnlocked)
+            assertEquals("base", target.input)
+            assertEquals("base", drafts.read(target.composerSlot))
+            assertEquals(0, destination.revealCalls)
+            assertTrue(sync.historyRequests.isEmpty())
+        }
+        target.writePolicy = SessionWritePolicy.PendingSourceVerification
+        rejected()
+        target.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived)
+        rejected()
+        target.writePolicy = SessionWritePolicy.Writable
+        target.archivedKnown = true
+        rejected()
+        target.archivedKnown = false
+        for (entry in listOf(
+            directoryEntry("cron", source = ""),
+            directoryEntry("cron", source = "telegram"),
+            directoryEntry("cron", source = "cron", archived = true),
+        )) {
+            state.directory = SessionDirectory(stored = listOf(entry))
+            rejected()
+        }
+        state.directory = SessionDirectory(stored = listOf(directoryEntry("cron", source = "cron")))
+        target.sourceChannel = "telegram"
+        rejected()
+        target.sourceChannel = null
+        target.hostedRoomKey = "group"
+        rejected()
+    }
+
+    @Test
+    fun sourceOrEditorChangesBeforeAppendDoNotSwitchChatOrLeaveTheRoutineUnlocked() {
+        val original = state.current
+        val target = routineTarget()
+        for (mutate in listOf<(SessionState) -> Unit>(
+            { it.hostedRoomKey = "group" },
+            { it.writePolicy = SessionWritePolicy.PendingSourceVerification },
+            { it.archivedKnown = true },
+            { access.physicalDenied.add("alpha" to "cron") },
+            { state.directory = SessionDirectory(stored = listOf(directoryEntry("cron", source = ""))) },
+        )) {
+            reading.onTouch = mutate
+            assertFalse(coordinator.continueRoutineInChat("alpha", "cron", "reply") { true })
+            assertSame(original, state.current)
+            assertTrue(target.input.isEmpty())
+            assertFalse(target.routineContinuationUnlocked)
+            assertEquals(0, destination.revealCalls)
+            assertTrue(sync.historyRequests.isEmpty())
+            target.hostedRoomKey = null
+            target.writePolicy = SessionWritePolicy.Writable
+            target.archivedKnown = false
+            access.physicalDenied.clear()
+        }
+    }
+
+    @Test
+    fun failedInboxCleanupSurvivesReopeningAndNeverRewritesAnEditedDestination() {
+        val target = routineTarget()
+        val item = routineSnapshots.getValue("alpha").items.single()
+        val transfers = RoutineDraftTransfers()
+        var original = "    process(value)\n    return value\n"
+        var clearAttempts = 0
+        var canClear = false
+
+        fun continueDraft(guard: RoutineDraftTransfers) =
+            handleInboxReplyAndContinue(
+                item = item,
+                reply = original,
+                onContinueInChat = coordinator::continueRoutineInChat,
+                isStillCurrent = { true },
+                transfers = guard,
+                clearReplyDraft = {
+                    clearAttempts++
+                    canClear
+                },
+                onCleanupUnconfirmed = {},
+            )
+        assertTrue(target.saveComposer(ComposerQueue(), "base"))
+        assertEquals(ROUTINE_CLEAR_UNCONFIRMED, continueDraft(transfers).exceptionOrNull()?.message)
+        assertEquals("base\n\n$original", target.input)
+        transfers.retainProfiles(emptySet())
+        assertEquals(ROUTINE_CLEAR_UNCONFIRMED, continueDraft(transfers).exceptionOrNull()?.message)
+        assertTrue(target.saveComposer(ComposerQueue(), "independent edit"))
+        assertEquals(ROUTINE_CLEAR_UNCONFIRMED, continueDraft(RoutineDraftTransfers()).exceptionOrNull()?.message)
+        assertEquals("independent edit", target.input)
+        assertEquals("independent edit", drafts.read(target.composerSlot))
+        assertEquals(1, clearAttempts)
+        assertEquals(1, destination.revealCalls)
+        original = "a new draft"
+        canClear = true
+        assertTrue(continueDraft(RoutineDraftTransfers()).isSuccess)
+        assertTrue(continueDraft(RoutineDraftTransfers()).isSuccess)
+        assertEquals("independent edit\n\na new draft\n\na new draft", target.input)
+        assertEquals(3, clearAttempts)
+    }
+
+    @Test
+    fun aRejectedChatCommitKeepsTheOriginalEditorAndRetryAppendsExactlyOnce() {
+        val original = state.current
+        val target = routineTarget()
+        val slot = target.composerSlot
+        assertTrue(target.saveComposer(ComposerQueue(), "before"))
+        var transferred = 0
+        acceptDraftCommits = false
+        assertFalse(
+            coordinator.continueRoutineInChat("alpha", "cron", "reply", onWritten = {
+                transferred++
+                true
+            }) { true },
+        )
+        assertSame(original, state.current)
+        assertFalse(target.routineContinuationUnlocked)
+        assertEquals(0, transferred)
+        assertEquals(0, destination.revealCalls)
+        assertEquals("before", target.input)
+        assertEquals("before", drafts.read(slot))
+        acceptDraftCommits = true
+        assertTrue(
+            coordinator.continueRoutineInChat("alpha", "cron", "reply", onWritten = {
+                assertFalse(it)
+                assertSame(original, state.current)
+                assertEquals("before\n\nreply", drafts.read(slot))
+                transferred++
+                true
+            }) { true },
+        )
+        assertSame(target, state.current)
+        assertEquals(1, transferred)
+        assertEquals("before\n\nreply", target.input)
+        assertEquals("before\n\nreply", drafts.read(slot))
+    }
+
+    @Test
+    fun routineContinuationAppendsOnlyToTheSelectedUnchangedEditor() {
+        val original = state.current
+        val target = routineTarget()
+        val queue = ComposerQueue(listOf(QueuedPrompt("id", "held")), paused = true)
+        assertTrue(target.saveComposer(queue, "before"))
+        reading.onTouch = { touched ->
+            if (touched === target) touched.saveComposer(queue, "newer")
+        }
+        assertFalse(coordinator.continueRoutineInChat("alpha", "cron", "reply") { true })
+        assertEquals("newer", target.input)
+        assertSame(original, state.current)
+        assertFalse(target.routineContinuationUnlocked)
+        assertEquals(0, destination.revealCalls)
+        reading.onTouch = null
+        assertTrue(coordinator.continueRoutineInChat("alpha", "cron", "reply") { true })
+        assertSame(target, state.current)
+        assertEquals("newer\n\nreply", target.input)
+        assertEquals(queue, target.queue)
+        assertTrue(target.hasConfirmedPersistedDraft)
+        assertEquals(1, destination.revealCalls)
+        assertTrue(sync.observed.isEmpty())
+    }
+
+    @Test
+    fun sourceEditedDuringSelectionNeverPublishesThePreviousReply() {
+        val original = state.current
+        val target = routineTarget()
+        val slot = target.composerSlot
+        assertTrue(target.saveComposer(ComposerQueue(), "before"))
+        var current = true
+        reading.onTouch = { current = false }
+        assertFalse(coordinator.continueRoutineInChat("alpha", "cron", "old") { current })
+        assertSame(original, state.current)
+        assertFalse(target.routineContinuationUnlocked)
+        assertEquals("before", target.input)
+        assertEquals("before", drafts.read(slot))
+        assertEquals(0, destination.revealCalls)
+    }
+
+    @Test
+    fun rejectedRoutineRetryNeverPublishesOrDuplicatesTheOriginalReply() {
+        val original = state.current
+        val target = routineTarget()
+        val slot = target.composerSlot
+        assertTrue(target.saveComposer(ComposerQueue(), "base"))
+        target.feedback.report(SessionIssue.DraftStore, "unconfirmed", "quick_reply")
+        repeat(2) {
+            assertFalse(coordinator.continueRoutineInChat("alpha", "cron", "reply") { true })
+            assertEquals("base", target.input)
+            assertEquals("base", drafts.read(slot))
+            assertSame(original, state.current)
+            assertFalse(target.routineContinuationUnlocked)
+        }
+        target.feedback.resolve(SessionIssue.DraftStore, "quick_reply")
+        target.detachDraft()
+        assertFalse(coordinator.continueRoutineInChat("alpha", "cron", "reply") { true })
+        assertEquals("base", target.input)
+        assertEquals("base", drafts.read(slot))
+        assertEquals(0, destination.revealCalls)
+    }
+
+    @Test
+    fun evictedOrReauthenticatedRoutineTargetCannotReceiveTheReply() {
+        val evicted = routineTarget()
+        reading.onTouch = { touched -> state.sessions.remove(touched.key) }
+        assertFalse(coordinator.continueRoutineInChat("alpha", "cron", "reply") { true })
+        assertTrue(evicted.input.isEmpty())
+        val fresh = state.trackSession("cron", "alpha")
+        reading.onTouch = { state.authGeneration++ }
+        assertFalse(coordinator.continueRoutineInChat("alpha", "cron", "reply") { true })
+        assertTrue(fresh.input.isEmpty())
         assertEquals(0, destination.revealCalls)
     }
 

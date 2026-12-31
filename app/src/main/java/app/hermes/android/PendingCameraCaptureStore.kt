@@ -206,9 +206,9 @@ internal object PendingCameraCaptureStore {
     }
 
     private fun writeRecords(
-        editor: SharedPreferences.Editor,
         records: List<PendingCameraCapture>,
-    ) {
+        editor: AliasMoveEditor,
+    ): Boolean {
         if (records.isEmpty()) {
             editor.remove(KEY_PENDING_CAMERA_CAPTURES)
         } else {
@@ -216,6 +216,7 @@ internal object PendingCameraCaptureStore {
             records.forEach { arr.put(it.toJson()) }
             editor.putString(KEY_PENDING_CAMERA_CAPTURES, arr.toString())
         }
+        return editor.publish()
     }
 
     fun allPending(prefs: ChatPreferences): List<PendingCameraCapture> = prefs.writing { readRecords(prefs) }
@@ -243,9 +244,7 @@ internal object PendingCameraCaptureStore {
     ): Boolean =
         prefs.writing {
             val current = readRecords(prefs).filterNot { it.requestId == capture.requestId }
-            val editor = prefs.edit()
-            writeRecords(editor, current + capture.copy(status = PendingCaptureStatus.LAUNCHED))
-            editor.commit()
+            writeRecords(current + capture.copy(status = PendingCaptureStatus.LAUNCHED), AliasMoveEditor(prefs))
         }
 
     fun markCaptured(
@@ -258,9 +257,8 @@ internal object PendingCameraCaptureStore {
             val existing = current.firstOrNull { it.requestId == requestId } ?: return@writing null
             if (!existing.matchesAccount(expectedAccountKey)) return@writing null
             val updated = existing.copy(status = PendingCaptureStatus.CAPTURED_PENDING, failureReason = null)
-            val editor = prefs.edit()
-            writeRecords(editor, current.map { if (it.requestId == requestId) updated else it })
-            if (editor.commit()) updated else null
+            val records = current.map { if (it.requestId == requestId) updated else it }
+            if (writeRecords(records, AliasMoveEditor(prefs))) updated else null
         }
 
     fun attachStagedBlob(
@@ -272,9 +270,8 @@ internal object PendingCameraCaptureStore {
             val current = readRecords(prefs)
             val existing = current.firstOrNull { it.requestId == requestId } ?: return@writing null
             val updated = existing.copy(stagedAttachment = staged)
-            val editor = prefs.edit()
-            writeRecords(editor, current.map { if (it.requestId == requestId) updated else it })
-            if (editor.commit()) updated else null
+            val records = current.map { if (it.requestId == requestId) updated else it }
+            if (writeRecords(records, AliasMoveEditor(prefs))) updated else null
         }
 
     fun markFailedRetryable(
@@ -286,9 +283,8 @@ internal object PendingCameraCaptureStore {
             val current = readRecords(prefs)
             val existing = current.firstOrNull { it.requestId == requestId } ?: return@writing null
             val updated = existing.copy(status = PendingCaptureStatus.FAILED_RETRYABLE, failureReason = reason)
-            val editor = prefs.edit()
-            writeRecords(editor, current.map { if (it.requestId == requestId) updated else it })
-            if (editor.commit()) updated else null
+            val records = current.map { if (it.requestId == requestId) updated else it }
+            if (writeRecords(records, AliasMoveEditor(prefs))) updated else null
         }
 
     fun removeRecord(
@@ -300,9 +296,8 @@ internal object PendingCameraCaptureStore {
             val current = readRecords(prefs)
             val target = current.firstOrNull { it.requestId == requestId } ?: return@writing null
             if (!target.matchesAccount(expectedAccountKey)) return@writing null
-            val editor = prefs.edit()
-            writeRecords(editor, current.filterNot { it.requestId == requestId })
-            if (editor.commit()) target else null
+            val remaining = current.filterNot { it.requestId == requestId }
+            if (writeRecords(remaining, AliasMoveEditor(prefs))) target else null
         }
 
     /**
@@ -368,21 +363,16 @@ internal object PendingCameraCaptureStore {
                 return@writing markFailureAndReturn(prefs, current, cap, msg)
             }
             val remaining = current.filterNot { it.requestId == requestId }
-            val editor = prefs.edit()
+            val editor = AliasMoveEditor(prefs)
             if (!target.writeComposerCheckpoint(editor, target.queue, target.input, merged)) {
                 return@writing markFailureAndReturn(prefs, current, cap, "未能写入草稿，照片已保留，请重试。")
             }
-            writeRecords(editor, remaining)
-            val committed =
-                runCatching { editor.commit() }.getOrDefault(false)
-            if (!committed) {
-                val failed = cap.copy(status = PendingCaptureStatus.FAILED_RETRYABLE, failureReason = "保存草稿失败，照片已保留，请重试。")
-                val restoredList = current.map { if (it.requestId == requestId) failed else it }
-                prefs.commitRevocation {
-                    target.writeComposerCheckpoint(this, target.queue, target.input, before)
-                    writeRecords(this, restoredList)
-                }
-                return@writing CaptureHandoffResult.RetryableFailure(failed.failureReason.orEmpty(), failed)
+            if (!writeRecords(remaining, editor)) {
+                // The move has restored the exact prior fields. Do not reconstruct
+                // the saved editor from newer, potentially unsaved text or attachments.
+                val restored = readRecords(prefs)
+                if (cap !in restored) return@writing CaptureHandoffResult.NotFoundOrMismatch
+                return@writing markFailureAndReturn(prefs, restored, cap, "保存草稿失败，照片已保留，请重试。")
             }
             target.setSavedComposer(target.queue, target.input, merged)
             runCatching { store.discardCapture(Uri.parse(cap.captureUri)) }
@@ -396,13 +386,9 @@ internal object PendingCameraCaptureStore {
         reason: String,
     ): CaptureHandoffResult.RetryableFailure {
         val failed = cap.copy(status = PendingCaptureStatus.FAILED_RETRYABLE, failureReason = reason)
-        val editor = prefs.edit()
-        writeRecords(editor, current.map { if (it.requestId == requestId(cap)) failed else it })
-        editor.commit()
+        writeRecords(current.map { if (it.requestId == cap.requestId) failed else it }, AliasMoveEditor(prefs))
         return CaptureHandoffResult.RetryableFailure(reason, failed)
     }
-
-    private fun requestId(cap: PendingCameraCapture): String = cap.requestId
 
     fun discardByUser(
         prefs: ChatPreferences,

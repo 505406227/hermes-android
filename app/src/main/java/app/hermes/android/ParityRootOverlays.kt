@@ -788,7 +788,7 @@ internal fun ParityRootOverlaysHost(
     canChangeTab: () -> Boolean,
     onNavigate: (HomeTab) -> Unit,
     onSelectBot: (String) -> Unit,
-    onContinueRoutineInChat: (profile: String, sessionId: String, reply: String) -> Unit,
+    onContinueRoutineInChat: RoutineContinuation,
     onSwitchServer: () -> Unit,
     onSignOut: () -> Unit,
     onUnauthorized: (Int) -> Unit,

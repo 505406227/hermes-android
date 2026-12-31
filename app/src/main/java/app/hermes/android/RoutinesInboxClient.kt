@@ -588,11 +588,14 @@ internal class RoutinesInboxClient internal constructor(
     fun canContinue(
         profile: String,
         sessionId: String,
+        reviewed: RoutinesInboxItem? = null,
     ): Boolean =
         synchronized(lock) {
             if (!isProfileAllowedLocked(profile)) return false
             val item = verifiedByProfile[profile]?.get(sessionId) ?: return false
-            item.profile == profile && !item.running
+            item.profile == profile &&
+                !item.running &&
+                (reviewed == null || reviewed.matchesVerifiedSchedule(item, requireSameUnread = false))
         }
 
     fun prepareContinuation(

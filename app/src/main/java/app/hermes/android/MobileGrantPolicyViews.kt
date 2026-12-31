@@ -625,6 +625,14 @@ internal fun MobileGrantPolicyOverview(
                                 capability.channel() == MobileCapabilityChannel.UNAVAILABLE_IN_CURRENT_BUILD ||
                                     primary.hasLegacyUnsupportedOperationsOnly(localCalendarHandlerEnabled) ->
                                     "旧规则" to HermesBadgeTone.Warning
+                                requiredMissingItem != null &&
+                                    capability == MobileCapability.HEALTH &&
+                                    (
+                                        requiredMissingItem.state == RuntimePermissionState.UNAVAILABLE ||
+                                            requiredMissingItem.action == GrantPermissionActionKind.None ||
+                                            requiredMissingItem.action == GrantPermissionActionKind.RefreshHealth
+                                    ) ->
+                                    requiredMissingItem.statusLabel to HermesBadgeTone.Warning
                                 requiredMissingItem != null ->
                                     (if (capability == MobileCapability.DEVICE_EXECUTION) "开启无障碍" else "去授权") to
                                         HermesBadgeTone.Warning
@@ -1794,7 +1802,17 @@ internal fun MobileGrantEditorDialog(
         } else {
             null
         }
-    val activePermissionSnapshot = osPermissionSnapshot ?: standalonePermissions?.snapshot ?: MobileGrantOsPermissionSnapshot()
+    val permissionSnapshot = osPermissionSnapshot ?: standalonePermissions?.snapshot ?: MobileGrantOsPermissionSnapshot()
+    val activePermissionSnapshot =
+        if (capability == MobileCapability.HEALTH &&
+            !isUnavailableInBuild &&
+            duration != MobileGrantDuration.DENY &&
+            MobileOperationType.READ in selectedOps
+        ) {
+            rememberHealthSourceSnapshot(permissionSnapshot, selectedHealthRead)
+        } else {
+            permissionSnapshot
+        }
     val dispatchPermissionAction: (GrantPermissionItem) -> Unit =
         onRequestPermissionAction ?: standalonePermissions?.dispatch ?: {}
     val activePermissionNotice = permissionNotice ?: standalonePermissions?.lastNotice
@@ -1854,8 +1872,10 @@ internal fun MobileGrantEditorDialog(
             }
         }
     val selectedFolderWritable = nonWritableFolderLabels.isEmpty()
+    val permissionLocale = LocalHermesLocale.current
     val permissionItems =
         remember(
+            permissionLocale,
             capability,
             duration,
             selectedOps,
@@ -1875,6 +1895,7 @@ internal fun MobileGrantEditorDialog(
                     dataScope = workingScope,
                     allowBackground = bgPolicy.supportsBackground && allowBackground,
                     snapshot = activePermissionSnapshot,
+                    locale = permissionLocale,
                     availableFolderRootsCount = allAvailableFolderRoots.size,
                     selectedFolderWritable = selectedFolderWritable,
                     nonWritableFolderLabels = nonWritableFolderLabels,

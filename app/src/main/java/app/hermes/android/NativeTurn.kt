@@ -528,6 +528,8 @@ internal fun nextSilentLivenessDelayMs(attempt: Int): Long =
 
 internal class NativeTurnStream(
     initial: NativeCheckpoint,
+    // Reconnects and terminal callbacks must never claim a newer draft with the same key.
+    val originalDraft: PendingDraft? = null,
 ) {
     private sealed interface LoopSignal {
         data class Frame(

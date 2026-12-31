@@ -387,11 +387,13 @@ internal class InMemoryLocalCalendarReceiptStorage : LocalCalendarReceiptStorage
 internal class SharedPrefsLocalCalendarReceiptStorage(
     context: Context,
     accountKey: String,
+    feature: String = "phone_calendar_receipts",
 ) : LocalCalendarReceiptStorage {
     override val syncLock: Any = sharedLocks.computeIfAbsent(accountKey) { Any() }
-    private val prefs = context.applicationContext.accountPreferences("phone_calendar_receipts", accountKey)
+    private val prefs = context.applicationContext.accountPreferences(feature, accountKey)
 
-    override fun readAll(): Map<String, String> = prefs.all.mapNotNull { (k, v) -> if (v is String) k to v else null }.toMap()
+    // A damaged receipt represents an unknown outcome. Losing its key would authorize a duplicate write.
+    override fun readAll(): Map<String, String> = prefs.all.mapValues { (_, value) -> value as? String ?: "" }
 
     override fun writeEntry(
         key: String,
@@ -415,6 +417,7 @@ internal class SharedPrefsLocalCalendarReceiptStorage(
 internal class DurableLocalCalendarIdempotencyLedger(
     private val storage: LocalCalendarReceiptStorage,
     private val maxEntries: Int = LocalCalendarBridgeProtocol.MAX_RECEIPT_ENTRIES,
+    private val compactReceipt: ((LocalCalendarResponse) -> JSONObject)? = null,
     private val onPersistFailure: (String) -> Unit = {},
 ) : LocalCalendarIdempotencyLedger {
     private fun entryKey(scopedKey: String): String = "r:${phoneTextDigest(scopedKey)}"
@@ -519,7 +522,7 @@ internal class DurableLocalCalendarIdempotencyLedger(
                 JSONObject()
                     .put("state", "completed")
                     .put("status", response.status)
-                    .put("body", minimalReceiptJson(response))
+                    .put("body", compactReceipt?.invoke(response) ?: minimalReceiptJson(response))
                     .put("ts", nowWallMs)
                     .toString()
             if (!storage.writeEntry(entryKey(scopedKey), row)) onPersistFailure("complete")

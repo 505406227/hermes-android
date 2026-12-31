@@ -833,6 +833,15 @@ internal class DirectorySessionRouter(
         index: SessionIdentityIndex = identityIndex(),
     ): SessionWritePolicy = resolveSessionWritePolicy(session, index, routinesSnapshots())
 
+    fun hasFinishedRoutine(
+        profile: String,
+        sessionId: String,
+    ): Boolean {
+        val snapshot = routinesSnapshots()[profile]?.takeIf { it.supported } ?: return false
+        val item = snapshot.items.singleOrNull { it.sessionId == sessionId } ?: return false
+        return item.profile == profile && !item.running
+    }
+
     fun syncDirectoryWritePolicies(snapshot: Collection<DirectorySession>): Int {
         val index = identityIndex()
         val routines = routinesSnapshots()

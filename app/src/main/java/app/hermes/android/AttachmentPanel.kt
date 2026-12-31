@@ -283,9 +283,18 @@ internal fun ComposerPicture(
 }
 
 @Composable
-internal fun rememberDraftPhotoSources(session: SessionState): List<String?> {
+internal fun rememberDraftPhotoMarks(
+    session: SessionState,
+    intake: AttachmentIntake,
+): List<ComposerAttachment?>? {
     val items = session.draftAttachments
-    return remember(items) { items.filter { it.isImage }.map { it.sourceUri } }
+    if (items.none { it.isImage }) return emptyList()
+    return key(session, items, intake, intake.photoAccessRevision) {
+        val marks by produceState<List<ComposerAttachment?>?>(null) {
+            value = withContext(Dispatchers.IO) { items.recentPhotoMarks(intake.store::hasFile) }
+        }
+        marks
+    }
 }
 
 @Composable

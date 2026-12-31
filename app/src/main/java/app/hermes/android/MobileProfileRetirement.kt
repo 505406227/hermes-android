@@ -87,6 +87,7 @@ internal fun Context.retireMobileProfiles(
     exit: MobileProfileExit,
     retainedProfiles: Collection<String>? = null,
     removedProfiles: Collection<String> = emptyList(),
+    onReminderFailure: () -> Unit = {},
 ) {
     val app = applicationContext
     val registration = app.accountPreferences("calendar_registration", exit.owner)
@@ -120,6 +121,7 @@ internal fun Context.retireMobileProfiles(
             action()
         } catch (failure: Exception) {
             if (issue == null) issue = failure
+            if (failure is ReminderCancellationNotSaved) onReminderFailure()
         }
     }
     attempt {
@@ -149,6 +151,8 @@ internal fun Context.retireMobileProfiles(
             }
         }
     }
+    // A tentative Bot edit can fail without changing the directory. Only retire alarms on a confirmed exit.
+    if (retainedProfiles != null) attempt { MobileReminders(app).retire(exit) }
     // Independently revoke shared folders for unpaired Bots too so same-name rebuilds never inherit folder access.
     val folders = PhoneFolders(app)
     if (retainedProfiles != null) {

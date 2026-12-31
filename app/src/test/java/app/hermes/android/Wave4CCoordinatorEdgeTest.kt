@@ -1474,7 +1474,8 @@ class Wave4CCoordinatorEdgeTest {
             assertEquals("first edit", oldSession.input)
             assertTrue(oldSession.queue.paused)
             assertSame(oldSession, resolveRestoredCurrentSession(targets, restoredBySlot, oldSlot))
-            val pendingDraft = PendingDraft("in flight", createKey = ck, botProfile = "writer", native = true)
+            val pendingDraft =
+                PendingDraft("in flight", createKey = ck, botProfile = "writer", native = true, attachments = listOf(photo))
             assertTrue(draftAlreadySaved(pendingDraft, targets.map { it.first }))
         } finally {
             taskState.dispose()

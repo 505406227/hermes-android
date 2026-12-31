@@ -1,7 +1,5 @@
 package app.hermes.android
 
-import app.hermes.android.gateway.IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE
-import app.hermes.android.gateway.LocalCalendarBridgeProtocol
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -113,7 +111,9 @@ internal class NativeGatewaySocket(
     private val reverseOwners = mutableMapOf<String, NativeGatewayConnection>()
     private val deliveredReverse = mutableMapOf<String, NativeGatewayConnection>()
     private val seenGroupBroadcasts = LinkedHashSet<String>()
-    private val seenRevokedCalendarRequests = LinkedHashSet<String>()
+    private val seenPhonePluginRequests = LinkedHashSet<String>()
+    private val pendingPhonePluginRequests = mutableMapOf<String, PhoneBridge>()
+    private var watchingReminders = false
     private var attaching: Binding? = null
     private val interactive = mutableMapOf<String, InteractiveOwner>()
     private var desktopKey: String? = null
@@ -231,6 +231,18 @@ internal class NativeGatewaySocket(
             PhoneCallScope(sid, route.epoch, execution)
         }
 
+    // All calls hold lock. An older bridge may still own a weekly request for this turn.
+    private fun detachPhone(
+        sid: String,
+        completedScope: PhoneCallScope?,
+        notifyComputerTurnEnded: Boolean = true,
+    ) {
+        bridge?.detach(sid, completedScope, notifyComputerTurnEnded)
+        pendingPhonePluginRequests.values.toSet().forEach { owner ->
+            if (owner !== bridge) owner.detach(sid, completedScope, notifyComputerTurnEnded = false)
+        }
+    }
+
     internal fun stopPhoneWork(
         handle: NativeGatewayConnection,
         target: RunningTarget,
@@ -238,7 +250,7 @@ internal class NativeGatewaySocket(
         synchronized(lock) {
             if (!ownsExecution(handle, target)) return
             stoppedPhoneWork.block(accountIdentity, target)
-            bridge?.detach(target.sessionId, PhoneCallScope(target.sessionId, target.epoch, target.admission))
+            detachPhone(target.sessionId, PhoneCallScope(target.sessionId, target.epoch, target.admission))
         }
     }
 
@@ -250,7 +262,7 @@ internal class NativeGatewaySocket(
                 target.admission == route.execution &&
                 stoppedPhoneWork.blocks(accountIdentity, target)
             ) {
-                bridge?.detach(target.sessionId, PhoneCallScope(target.sessionId, target.epoch, target.admission))
+                detachPhone(target.sessionId, PhoneCallScope(target.sessionId, target.epoch, target.admission))
             }
         }
     }
@@ -265,7 +277,7 @@ internal class NativeGatewaySocket(
                 record.submission == route.executionInput &&
                 stoppedPhoneWork.bind(accountIdentity, target, route.executionInput)
             ) {
-                bridge?.detach(target.sessionId, PhoneCallScope(target.sessionId, target.epoch, target.admission))
+                detachPhone(target.sessionId, PhoneCallScope(target.sessionId, target.epoch, target.admission))
             }
         }
     }
@@ -279,7 +291,7 @@ internal class NativeGatewaySocket(
         val input = snapshot.activePhoneSubmission(target) ?: return
         executionInput = input
         if (stoppedPhoneWork.bind(accountIdentity, target, input)) {
-            bridge?.detach(target.sessionId, PhoneCallScope(target.sessionId, target.epoch, target.admission))
+            detachPhone(target.sessionId, PhoneCallScope(target.sessionId, target.epoch, target.admission))
         }
     }
 
@@ -363,7 +375,12 @@ internal class NativeGatewaySocket(
         }
 
     /** Only this internal channel may advertise device support. Regular RPC callers cannot change it. */
-    suspend fun syncPhoneAccess(probe: Boolean = false): GuideRouteStatus {
+    suspend fun syncPhoneAccess(probe: Boolean = false): GuideRouteStatus = syncPhoneAccess(probe, remindersOnly = false)
+
+    private suspend fun syncPhoneAccess(
+        probe: Boolean,
+        remindersOnly: Boolean,
+    ): GuideRouteStatus {
         val endpoint = deviceEndpoint ?: return GuideRouteStatus.Reselect
         return kotlinx.coroutines.withContext(Dispatchers.IO) {
             deviceMutex.withLock {
@@ -371,16 +388,45 @@ internal class NativeGatewaySocket(
                 if (isClosed || authority == null) return@withLock GuideRouteStatus.Offline
                 if (!authority) return@withLock GuideRouteStatus.Unsupported
                 try {
-                    val access = endpoint.access()
-                    val wantsDeviceBridge = access?.hasDeviceBridge == true
-                    if (access != null &&
-                        activePhoneAccess == access &&
-                        bridge != null &&
-                        (!wantsDeviceBridge || protocol?.let { it.supported && it.profiles && it.connections && it.allowlist } == true)
-                    ) {
-                        return@withLock GuideRouteStatus.Ready
+                    if (onDevice && endpoint.weeklyReminder != null && !watchingReminders) {
+                        watchingReminders = true
+                        lifetime.launch(Dispatchers.IO) {
+                            endpoint.reminderChanges().collect { syncPhoneAccess(probe = false, remindersOnly = true) }
+                        }
                     }
-                    if (access == null && lastDeclaration == null && !probe) return@withLock GuideRouteStatus.Checking
+                    if (remindersOnly) {
+                        val current = endpoint.weeklyAccess()
+                        synchronized(lock) {
+                            if (current == bridge?.weeklyAccess) {
+                                if (current == null) return@withLock GuideRouteStatus.Checking
+                                if (activePhoneAccess?.profileAccess?.current != true || !endpoint.selectedFast()) {
+                                    return@withLock GuideRouteStatus.Reselect
+                                }
+                                return@withLock GuideRouteStatus.Ready
+                            }
+                        }
+                    }
+                    val access = endpoint.access()
+                    // A plugin needs no device declaration. Rotate only the grant snapshot for the
+                    // next request, without cancelling a just-committed ONCE result.
+                    synchronized(lock) {
+                        val installed = activePhoneAccess
+                        val link = bridge
+                        if (installed != null &&
+                            link != null &&
+                            (access != null || !probe) &&
+                            installed.sameTransport(access) &&
+                            installed.profileAccess.current &&
+                            endpoint.selectedFast() &&
+                            (!installed.hasDeviceBridge || protocol?.route() == GuideRouteStatus.Ready)
+                        ) {
+                            link.weeklyAccess = access?.weeklyAccess
+                            return@withLock if (access == null) GuideRouteStatus.Checking else GuideRouteStatus.Ready
+                        }
+                    }
+                    if (access == null && activePhoneAccess == null && lastDeclaration == null && !probe) {
+                        return@withLock GuideRouteStatus.Checking
+                    }
                     val keepComputerTurns =
                         access?.computer != null &&
                             synchronized(lock) { activePhoneAccess?.computer === access.computer }
@@ -442,7 +488,7 @@ internal class NativeGatewaySocket(
                                                 deviceRequests = true
                                             }
                                     val status =
-                                        if (access?.hasDeviceBridge == false && access.hasCalendar) {
+                                        if (access?.hasDeviceBridge == false && access.hasPlugins) {
                                             GuideRouteStatus.Ready
                                         } else {
                                             contract.route()
@@ -630,14 +676,17 @@ internal class NativeGatewaySocket(
             synchronized(lock) {
                 activePhoneAccess.also { activePhoneAccess = null } to bridge.also { bridge = null }
             }
-        old?.close(notifyTurnEnded = notifyComputerTurnEnded)
+        old?.close(
+            notifyTurnEnded = notifyComputerTurnEnded,
+            keepWeeklyRequests = !isClosed && deviceEndpoint?.selectedFast() == true && oldAccess?.profileAccess?.current == true,
+        )
         val computer = oldAccess?.computer
         return if (old != null && computer != null) computer to old.bridgeId else null
     }
 
     internal fun revokeAndWithdrawPhoneAccess() {
         revokePhoneAccess()
-        if (!isClosed && (lastDeclaration != null || deviceEndpoint?.access()?.hasCalendar == true)) {
+        if (!isClosed && (lastDeclaration != null || deviceEndpoint?.access()?.hasPlugins == true)) {
             lifetime.launch {
                 val first = syncPhoneAccess()
                 if (first != GuideRouteStatus.Ready && !isClosed && lastDeclaration != null && deviceEndpoint?.access() == null) {
@@ -1163,7 +1212,7 @@ internal class NativeGatewaySocket(
                     sessions[sessionId]?.let { route ->
                         route.execution?.let { PhoneCallScope(sessionId, route.epoch, it) }
                     }
-                bridge?.detach(
+                detachPhone(
                     sessionId,
                     completedScope = endedScope,
                     notifyComputerTurnEnded = endedScope != null,
@@ -1387,42 +1436,46 @@ internal class NativeGatewaySocket(
                         }
                     }
                     "plugin.request" -> {
-                        val requestId = extractJsonRpcRequestId(frame)
+                        val requestId = extractJsonRpcRequestId(frame) ?: return
+                        // An in-flight request already owns the reply, even if the bridge is being replaced.
+                        if (requestId is String && requestId in pendingPhonePluginRequests) return
                         val params = frame.optJSONObject("params")
-                        val isCalendar =
-                            params?.opt("plugin") == LocalCalendarBridgeProtocol.PLUGIN_ID &&
-                                params.opt("name") == LocalCalendarBridgeProtocol.CLIENT_REQUEST_NAME
-                        if (!isCalendar) {
-                            if (requestId != null && (method == null || !routeInteractive(frame))) {
+                        val plugin = params.phonePlugin()
+                        if (plugin == null || plugin == PhonePlugin.WEEKLY_REMINDER && !onDevice) {
+                            if (!routeInteractive(frame)) {
                                 webSocket.send(buildJsonRpcNotShownErrorFrame(requestId, method = method).toString())
                             }
                             return
                         }
+                        if (deviceEndpoint?.supports(plugin) != true || readyEvent == null) {
+                            webSocket.send(buildJsonRpcErrorFrame(requestId, -32601, "Method not found").toString())
+                            return
+                        }
+                        val reqId = deviceRequestId(frame)
+                        val sid = (params?.opt("session_id") as? String)?.takeIf { it.isNotBlank() }
+                        if (reqId == null ||
+                            frame.has("result") ||
+                            frame.has("error") ||
+                            sid == null ||
+                            !frame.matchesPhonePluginScope(profile, sid) ||
+                            executionScope(sid) == null ||
+                            seenPhonePluginRequests.size >= 32768 ||
+                            !seenPhonePluginRequests.add(reqId)
+                        ) {
+                            webSocket.send(buildJsonRpcErrorFrame(requestId, 4403, "Forbidden").toString())
+                            return
+                        }
                         val link = bridge
-                        if (link != null && readyEvent != null && activePhoneAccess?.hasCalendar == true) {
+                        if (link != null) {
                             link.receivePluginRequest(frame)
-                        } else if (requestId != null) {
-                            if (deviceEndpoint?.hasCalendarSupport == true && readyEvent != null) {
-                                val reqId = deviceRequestId(frame) ?: return
-                                val sid = (params?.opt("session_id") as? String)?.takeIf { it.isNotBlank() }
-                                val validProfile = protocol?.acceptsCalendarRequest(profile, params?.opt("profile")) == true
-                                val fresh =
-                                    synchronized(lock) {
-                                        seenRevokedCalendarRequests.size < 32768 && seenRevokedCalendarRequests.add(reqId)
-                                    }
-                                if (sid == null || !fresh || !validProfile || executionScope(sid) == null) {
-                                    webSocket.send(buildJsonRpcErrorFrame(reqId, 4403, "Forbidden").toString())
-                                } else {
-                                    val authError =
-                                        JSONObject()
-                                            .put("error", IN_APP_CALENDAR_AUTH_REVOKED_MESSAGE)
-                                            .put("code", "authorization_revoked")
-                                    val reply = JSONObject().put("ok", true).put("value", authError)
-                                    webSocket.send(buildJsonRpcResultFrame(reqId, reply).toString())
-                                }
-                            } else {
-                                webSocket.send(buildJsonRpcErrorFrame(requestId, -32601, "Method not found").toString())
+                            link.pendingPlugin(reqId)?.let { task ->
+                                pendingPhonePluginRequests[reqId] = link
+                                task.invokeOnCompletion { synchronized(lock) { pendingPhonePluginRequests.remove(reqId) } }
                             }
+                        } else {
+                            val authError = JSONObject().put("error", plugin.revokedMessage).put("code", "authorization_revoked")
+                            val reply = JSONObject().put("ok", true).put("value", authError)
+                            webSocket.send(buildJsonRpcResultFrame(reqId, reply).toString())
                         }
                     }
                     else -> {
@@ -1689,8 +1742,12 @@ internal class NativeGatewaySocket(
                 return EventOutcome()
             }
             val cancelSessionId = rawSession?.takeIf(String::isNotEmpty)
-            if (cancelledMethod?.startsWith("device.") == true && cancelledId is String) {
-                bridge?.withdraw(params.optString("session_id"), cancelledId)
+            if (cancelSessionId != null && cancelledId is String) {
+                if (cancelledMethod == null || cancelledMethod == "plugin.request") {
+                    pendingPhonePluginRequests[cancelledId]?.withdraw(cancelSessionId, cancelledId, plugin = true)
+                } else if (cancelledMethod.startsWith("device.")) {
+                    bridge?.withdraw(cancelSessionId, cancelledId, plugin = false)
+                }
             }
             if (cancelledId != null) {
                 if (rawSession != "") cancelBufferedReverse(cancelledId, cancelledMethod, cancelSessionId)
@@ -2480,7 +2537,7 @@ internal class NativeGatewaySocket(
                 else -> previous
             }
         if (previous != null && updated != previous) {
-            bridge?.detach(sessionId, PhoneCallScope(sessionId, route.epoch, previous))
+            detachPhone(sessionId, PhoneCallScope(sessionId, route.epoch, previous))
             withdrawInteractive { it.session == sessionId }
             reverseRequests.completeExecution(sessionId, previous)
             reverseOwners.entries.removeAll { (_, owner) -> owner.subscription?.sessionId == sessionId }
@@ -2598,6 +2655,8 @@ internal class NativeGatewaySocket(
                 install = null
                 desktopKey = null
                 seenGroupBroadcasts.clear()
+                pendingPhonePluginRequests.clear()
+                seenPhonePluginRequests.clear()
                 attaching?.let {
                     it.frames.clear()
                     it.overflowed.clear()

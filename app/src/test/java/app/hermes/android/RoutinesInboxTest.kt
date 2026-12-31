@@ -178,6 +178,10 @@ class RoutinesInboxTest {
 
             // Already-read finished item MUST still allow continuation.
             assertTrue(client.canContinue("ops", "cron-done"))
+            assertTrue(client.canContinue("ops", "cron-done", reviewed = item))
+            for (stale in changedCases.dropLast(1)) {
+                assertFalse(client.canContinue("ops", "cron-done", reviewed = stale))
+            }
             val continuation = client.prepareContinuation("ops", "cron-done", "  补充排查磁盘  ")
             assertEquals(InboxContinuationRequest("ops", "cron-done", "补充排查磁盘"), continuation)
         }
@@ -403,9 +407,28 @@ class RoutinesInboxTest {
             val cleared = mutableListOf<Pair<String, String>>()
             val continueArgs = mutableListOf<Triple<String, String, String>>()
 
-            // Success clears draft and returns Result.success(Unit) with trimmed reply.
-            val ok =
+            fun transfer(
+                item: RoutinesInboxItem,
+                reply: String,
+                onContinueInChat: (String, String, String) -> Boolean,
+                clearReplyDraft: (String, String) -> Boolean,
+                isStillCurrent: () -> Boolean = { true },
+            ): Result<Unit> =
                 handleInboxReplyAndContinue(
+                    item,
+                    reply,
+                    { profile, sid, text, _, written, _ ->
+                        onContinueInChat(profile, sid, text).also { if (it) written(false) }
+                    },
+                    isStillCurrent,
+                    transfers = RoutineDraftTransfers(),
+                    clearReplyDraft = { clearReplyDraft(item.profile, item.sessionId) },
+                    onCleanupUnconfirmed = {},
+                )
+
+            // Success clears draft and returns Result.success(Unit) with the original reply.
+            val ok =
+                transfer(
                     item = item,
                     reply = "  继续分析  ",
                     onContinueInChat = { prof, sid, reply ->
@@ -415,13 +438,13 @@ class RoutinesInboxTest {
                     clearReplyDraft = { prof, sid -> cleared.add(prof to sid) },
                 )
             assertTrue(ok.isSuccess)
-            assertEquals(listOf(Triple("ops", "cron-1", "继续分析")), continueArgs)
+            assertEquals(listOf(Triple("ops", "cron-1", "  继续分析  ")), continueArgs)
             assertEquals(listOf("ops" to "cron-1"), cleared)
 
             // Failure (onContinueInChat == false) preserves draft and surfaces explicit error.
             cleared.clear()
             val denied =
-                handleInboxReplyAndContinue(
+                transfer(
                     item = item,
                     reply = "保留的草稿",
                     onContinueInChat = { _, _, _ -> false },
@@ -433,7 +456,7 @@ class RoutinesInboxTest {
 
             // Exception preserves draft and surfaces failure.
             val thrown =
-                handleInboxReplyAndContinue(
+                transfer(
                     item = item,
                     reply = "异常草稿",
                     onContinueInChat = { _, _, _ -> throw IllegalStateException("会话已过期") },
@@ -446,7 +469,7 @@ class RoutinesInboxTest {
             // Auth change mid-call prevents clearing draft even if open returned true.
             var stillCurrent = true
             val drifted =
-                handleInboxReplyAndContinue(
+                transfer(
                     item = item,
                     reply = "跨账号草稿",
                     onContinueInChat = { _, _, _ ->
@@ -456,13 +479,13 @@ class RoutinesInboxTest {
                     clearReplyDraft = { prof, sid -> cleared.add(prof to sid) },
                     isStillCurrent = { stillCurrent },
                 )
-            assertTrue(drifted.isSuccess)
+            assertEquals(ROUTINE_CLEAR_UNCONFIRMED, drifted.exceptionOrNull()?.message)
             assertTrue("Must not clear draft after auth drift", cleared.isEmpty())
 
             // Blank reply and stale caller before call invoke nothing and never clear draft.
             val callsBefore = continueArgs.size
             assertTrue(
-                handleInboxReplyAndContinue(
+                transfer(
                     item = item,
                     reply = "   ",
                     onContinueInChat = { prof, sid, reply ->
@@ -473,7 +496,7 @@ class RoutinesInboxTest {
                 ).isFailure,
             )
             assertTrue(
-                handleInboxReplyAndContinue(
+                transfer(
                     item = item,
                     reply = "过期入口",
                     onContinueInChat = { prof, sid, reply ->
@@ -489,74 +512,216 @@ class RoutinesInboxTest {
         }
 
     @Test
+    fun bothPanesClearOnlyTheCommittedOriginalBeforeLeavingAndNeverAppendItTwice() {
+        for (fullScreen in listOf(true, false)) {
+            for (removed in listOf(true, false)) {
+                val transfers = RoutineDraftTransfers()
+                val item = RoutinesInboxItem("cron-1", "ops", "j1", "晨报", 100L, "好", unread = true, running = false)
+                val events = mutableListOf<String>()
+                var draft = "  原稿  "
+                var current = true
+
+                fun submit(): Result<Unit> {
+                    val original = draft
+                    return handleInboxReplyAndContinue(
+                        item = item,
+                        reply = original,
+                        transfers = transfers,
+                        isStillCurrent = { current && draft == original },
+                        clearReplyDraft = {
+                            events += "clear"
+                            if (removed) draft = ""
+                            removed
+                        },
+                        onCleanupUnconfirmed = { events += "notice" },
+                        onContinueInChat = { _, _, clean, _, written, valid ->
+                            fun transfer(): Boolean {
+                                assertTrue(valid())
+                                events += "write:$clean"
+                                assertTrue(submit().isFailure)
+                                written(false)
+                                written(false)
+                                events += "reveal"
+                                return true
+                            }
+                            if (fullScreen) {
+                                dispatchRoutineContinuation({ current }, ::transfer) {
+                                    events += "dismiss"
+                                    current = false
+                                }
+                            } else {
+                                transfer()
+                            }
+                        },
+                    )
+                }
+                assertEquals(removed, submit().isSuccess)
+                val expected = mutableListOf("write:  原稿  ", "clear")
+                if (!removed) expected += "notice"
+                expected += "reveal"
+                if (fullScreen) expected += "dismiss"
+                assertEquals(expected, events)
+                current = true
+                assertTrue(submit().isFailure)
+                assertEquals(if (removed) "" else "  原稿  ", draft)
+                assertEquals(1, events.count { it.startsWith("write:") })
+                assertEquals(1, events.count { it == "clear" })
+                draft = "下一稿"
+                transfers.edited(item.profile, item.sessionId)
+                submit()
+                assertEquals(1, events.count { it == "write:下一稿" })
+            }
+        }
+    }
+
+    @Test
+    fun anAuthChangeOrCleanupExceptionAfterPersistenceAlwaysReportsTheSuccessfulAppend() {
+        val item = RoutinesInboxItem("cron-1", "ops", "j1", "晨报", 100L, "好", unread = true, running = false)
+        for (authChanged in listOf(true, false)) {
+            var current = true
+            var notices = 0
+            var attempts = 0
+            val outcome =
+                handleInboxReplyAndContinue(
+                    item,
+                    "原稿",
+                    onContinueInChat = { _, _, _, _, written, _ ->
+                        current = !authChanged
+                        written(false)
+                        true
+                    },
+                    transfers = RoutineDraftTransfers(),
+                    isStillCurrent = { current },
+                    clearReplyDraft = {
+                        attempts++
+                        error("Preferences unavailable")
+                    },
+                    onCleanupUnconfirmed = { notices++ },
+                )
+            assertEquals(ROUTINE_CLEAR_UNCONFIRMED, outcome.exceptionOrNull()?.message)
+            assertEquals(1, notices)
+            assertEquals(if (authChanged) 0 else 1, attempts)
+        }
+    }
+
+    @Test
     fun dispatchRoutineContinuationDismissesOnlyOnVerifiedTrueResult() {
         var dismissed = 0
-        var fallbackCalls = 0
 
-        // True result on active page dismisses once and never calls fallback.
+        // True result on active page dismisses once.
         assertTrue(
             dispatchRoutineContinuation(
-                profile = "ops",
-                sessionId = "cron-1",
-                reply = "继续",
                 isCurrentPage = { true },
-                continueWithResult = { _, _, _ -> true },
-                fallbackContinue = { _, _, _ -> fallbackCalls++ },
+                continueWithResult = { true },
                 onDismiss = { dismissed++ },
             ),
         )
         assertEquals(1, dismissed)
-        assertEquals(0, fallbackCalls)
 
         // False result keeps the route open and propagates false.
         assertFalse(
             dispatchRoutineContinuation(
-                profile = "ops",
-                sessionId = "cron-1",
-                reply = "继续",
                 isCurrentPage = { true },
-                continueWithResult = { _, _, _ -> false },
-                fallbackContinue = { _, _, _ -> fallbackCalls++ },
+                continueWithResult = { false },
                 onDismiss = { dismissed++ },
             ),
         )
         assertEquals(1, dismissed)
-        assertEquals(0, fallbackCalls)
 
         // Inactive page ignores the continuation entirely.
         var resultHandlerCalls = 0
         assertFalse(
             dispatchRoutineContinuation(
-                profile = "ops",
-                sessionId = "cron-1",
-                reply = "继续",
                 isCurrentPage = { false },
-                continueWithResult = { _, _, _ ->
+                continueWithResult = {
                     resultHandlerCalls++
                     true
                 },
-                fallbackContinue = { _, _, _ -> fallbackCalls++ },
                 onDismiss = { dismissed++ },
             ),
         )
         assertEquals(0, resultHandlerCalls)
-        assertEquals(0, fallbackCalls)
         assertEquals(1, dismissed)
 
-        // Missing CompositionLocal fails closed with zero side effects (no fallback call, never dismisses).
-        assertFalse(
+        // The destination can replace the current page itself. Never dismiss its replacement.
+        var current = true
+        assertTrue(
             dispatchRoutineContinuation(
-                profile = "ops",
-                sessionId = "cron-1",
-                reply = "继续",
-                isCurrentPage = { true },
-                continueWithResult = null,
-                fallbackContinue = { _, _, _ -> fallbackCalls++ },
+                isCurrentPage = { current },
+                continueWithResult = {
+                    current = false
+                    true
+                },
                 onDismiss = { dismissed++ },
             ),
         )
-        assertEquals(0, fallbackCalls)
         assertEquals(1, dismissed)
+    }
+
+    @Test
+    fun sourceCleanupRequiresTheExactDraftAndAConfirmedCommit() {
+        val key = "ops/cron-a"
+        val original = "  继续分析  "
+        var writes = 0
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs { ++writes != 2 }
+        prefs.edit().putString(key, original).apply()
+        assertFalse(clearTransferredRoutineDraft(prefs, key, original.trim()) { true })
+        assertFalse(clearTransferredRoutineDraft(prefs, key, original) { false })
+        assertEquals(1, writes)
+        assertFalse(clearTransferredRoutineDraft(prefs, key, original) { true })
+        assertEquals(original, prefs.getString(key, null))
+        assertEquals(3, writes)
+        assertTrue(clearTransferredRoutineDraft(prefs, key, original) { true })
+        assertFalse(clearTransferredRoutineDraft(prefs, key, original) { true })
+        assertFalse(prefs.contains(key))
+        assertEquals(4, writes)
+    }
+
+    @Test
+    fun failedRemovalNeverOverwritesANewerDraftAndAReusedSessionDoesNotClearAnotherDelivery() {
+        val key = "ops/cron-a"
+        lateinit var prefs: ChatReadingPositionStoreTest.InMemoryReadingPrefs
+        var fail = false
+        prefs =
+            ChatReadingPositionStoreTest.InMemoryReadingPrefs {
+                if (fail) {
+                    fail = false
+                    prefs.edit().putString(key, "新草稿").apply()
+                    false
+                } else {
+                    true
+                }
+            }
+        val item = RoutinesInboxItem("cron-a", "ops", "ja", "晨报", 100L, "ok", unread = true, running = false)
+        prefs.edit().putString(key, "原稿").apply()
+        fail = true
+        val initial = RoutinesInboxReplyState("原稿", sending = true)
+        val failed =
+            finishInboxReplySubmit(
+                initial,
+                Result.success(Unit),
+                item,
+                clearReplyDraft = { _, original -> clearTransferredRoutineDraft(prefs, key, original) { true } },
+                currentItem = item.copy(unread = false),
+                submittedDraft = "原稿",
+            )
+        assertEquals("新草稿", prefs.getString(key, null))
+        assertEquals("原稿", failed.draft)
+        assertFalse(failed.sending)
+        assertEquals(ROUTINE_CLEAR_UNCONFIRMED, failed.error)
+        for (changed in listOf(item.copy(deliveredAtEpochSec = 101L), item.copy(jobId = "jb"), item.copy(running = true))) {
+            assertEquals(
+                initial,
+                finishInboxReplySubmit(
+                    initial,
+                    Result.success(Unit),
+                    item,
+                    clearReplyDraft = { _, _ -> error("Stale delivery") },
+                    currentItem = changed,
+                    submittedDraft = "原稿",
+                ),
+            )
+        }
     }
 
     @Test
@@ -571,7 +736,7 @@ class RoutinesInboxTest {
                 state = RoutinesInboxReplyState(draft = "保留草稿", sending = true),
                 result = Result.failure(IllegalStateException("")),
                 item = itemA,
-                clearReplyDraft = { prof, sid -> cleared.add(prof to sid) },
+                clearReplyDraft = { source, _ -> cleared.add(source.profile to source.sessionId) },
                 currentItem = itemA,
                 submittedDraft = "保留草稿",
             )
@@ -586,7 +751,7 @@ class RoutinesInboxTest {
                 state = RoutinesInboxReplyState(draft = "待续写 ", sending = true),
                 result = Result.success(Unit),
                 item = itemA,
-                clearReplyDraft = { prof, sid -> cleared.add(prof to sid) },
+                clearReplyDraft = { source, _ -> cleared.add(source.profile to source.sessionId) },
                 currentItem = itemA,
                 submittedDraft = "待续写 ",
             )
@@ -603,7 +768,7 @@ class RoutinesInboxTest {
                 state = newerDraftState,
                 result = Result.success(Unit),
                 item = itemA,
-                clearReplyDraft = { prof, sid -> cleared.add(prof to sid) },
+                clearReplyDraft = { source, _ -> cleared.add(source.profile to source.sessionId) },
                 currentItem = itemA,
                 submittedDraft = "旧草稿",
             )
@@ -619,7 +784,7 @@ class RoutinesInboxTest {
                 state = itemBState,
                 result = Result.success(Unit),
                 item = itemA,
-                clearReplyDraft = { prof, sid -> cleared.add(prof to sid) },
+                clearReplyDraft = { source, _ -> cleared.add(source.profile to source.sessionId) },
                 currentItem = itemB,
                 submittedDraft = "A的草稿",
             ),
@@ -630,7 +795,7 @@ class RoutinesInboxTest {
                 state = itemBState,
                 result = Result.failure(IllegalStateException("A失败")),
                 item = itemA,
-                clearReplyDraft = { prof, sid -> cleared.add(prof to sid) },
+                clearReplyDraft = { source, _ -> cleared.add(source.profile to source.sessionId) },
                 currentItem = itemB,
                 submittedDraft = "A的草稿",
             ),
@@ -644,7 +809,7 @@ class RoutinesInboxTest {
                 state = itemBState,
                 result = Result.success(Unit),
                 item = itemB,
-                clearReplyDraft = { prof, sid -> cleared.add(prof to sid) },
+                clearReplyDraft = { source, _ -> cleared.add(source.profile to source.sessionId) },
                 currentItem = itemB,
                 submittedDraft = "B的草稿",
                 isCurrentTarget = false,

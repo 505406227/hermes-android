@@ -307,7 +307,7 @@ internal enum class StorageSection {
 }
 
 private const val LEGACY_RECORDS_SCOPE_NOTE =
-    "仅清理当前账号中已不再使用的本机旧记录；聊天、草稿、待发消息、归档和服务器记录都会保留。"
+    "仅清理当前账号中已不再使用的本机旧记录。聊天、当前草稿、待发消息、归档和服务器记录都会保留。"
 
 internal fun formatLegacyRecordsSizeSummary(
     itemCount: Int,
@@ -418,8 +418,13 @@ internal fun formatLegacyRecordsPreviewText(
             }
         }
         appendLine("以上大小仅统计所选条目或文件本身，不承诺系统等量释放可用空间。")
+        val includesCopies = groups.any { it.category == LegacyRecordCategory.DamagedDraftCopies }
+        if (includesCopies) {
+            appendLine("损坏的草稿副本可能仍有文字和附件记录。清理后，这些副本无法找回。")
+        }
+        val drafts = if (includesCopies) "当前草稿" else "草稿"
         append(
-            "不会删除正常聊天、旧版会话、草稿、待发消息、只读归档、" +
+            "不会删除正常聊天、旧版会话、$drafts、待发消息、只读归档、" +
                 "登录账号、其他账号或助手数据，也不会影响服务器记录。",
         )
     }

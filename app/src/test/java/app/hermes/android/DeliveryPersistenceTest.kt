@@ -98,6 +98,44 @@ class DeliveryPersistenceTest {
     private val alpha = localSessionSlot("alpha", "sid", false)
     private val beta = localSessionSlot("beta", "sid", false)
 
+    @Test fun failedFileEditsStayOutOfIssueWritesAndOtherSessions() {
+        for (waiting in listOf(queue, queue.pauseWaiting())) {
+            val device = Device(files.newFolder())
+            val store = ComposerDraftStore(device, storage)
+            val original = image.copy(id = "original")
+            val imported = image.copy(id = "fresh")
+            assertTrue(store.save(alpha, waiting, "old", listOf(original)))
+            val state = ChatState(store).apply { logged = true }
+            try {
+                val session = state.trackSession("sid", "alpha")
+                device.failures = 1
+                assertFalse(session.addDraftAttachments(listOf(imported)))
+                assertTrue(session.feedback.hasIssue(SessionIssue.DraftStore))
+                assertEquals(listOf(original), store.readAttachments(alpha))
+                device.failures = 1
+                device.onFailedCommit = { throw IllegalStateException("injected after memory mutation") }
+                session.removeDraftAttachment(original.id)
+                assertNull(device.onFailedCommit)
+                assertEquals(listOf(original), session.draftAttachments)
+                assertTrue(store.save(beta, ComposerQueue(), "other"))
+                val reopened = ComposerDraftStore(device.reboot(), storage)
+                for (view in listOf(store, reopened)) {
+                    assertEquals("old", view.read(alpha))
+                    assertEquals(listOf(original), view.readAttachments(alpha))
+                    assertEquals(waiting, view.readQueue(alpha))
+                    assertEquals("other", view.read(beta))
+                }
+                assertTrue(session.addDraftAttachments(listOf(imported)))
+                val retried = ComposerDraftStore(device.reboot(), storage)
+                assertEquals(listOf(original, imported), retried.readAttachments(alpha))
+                assertEquals(waiting, retried.readQueue(alpha))
+                assertFalse(session.feedback.hasIssue(SessionIssue.DraftStore))
+            } finally {
+                state.appScope.cancel()
+            }
+        }
+    }
+
     @Test fun lostPauseWriteCannotRestartAnUnloadedOrLoadedQueueAfterRegrant() {
         for (loaded in listOf(false, true)) {
             for (logout in listOf(false, true)) {
