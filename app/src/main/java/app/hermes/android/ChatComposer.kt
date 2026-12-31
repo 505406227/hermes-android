@@ -349,7 +349,7 @@ internal fun ChatComposer(
     val mentionCursorIndex = session.composerEditor.selection.end
     var dismissedSuggestions by remember(session.key, input, mentionCursorIndex) { mutableStateOf(false) }
     var blockedNotice by remember(session.key, input, slashCapabilities, btwModeActive, queue.hasSources, hasAttachments) {
-        mutableStateOf<String?>(null)
+        mutableStateOf<ComposerNotice?>(null)
     }
     var dismissedBlockedNotice by remember(blockedNotice) { mutableStateOf(false) }
 
@@ -594,49 +594,35 @@ internal fun ChatComposer(
                             session.canSubmitInDirectory()
                     }
             }
-    val composerLocale = LocalHermesLocale.current
-
-    fun localized(
-        zh: String,
-        en: String,
-        ar: String,
-    ): String =
-        when (composerLocale) {
-            HermesLocale.EN -> en
-            HermesLocale.AR -> ar
-            else -> zh
-        }
+    val labels = LocalHermesLocale.current.composerLabels
     val placeholder =
         when (val policy = session.writePolicy) {
             is SessionWritePolicy.ReadOnly ->
                 when (policy.reason) {
-                    ReadOnlyReason.ExternalChannel ->
-                        (policy.channelLabel ?: externalChannelLabel)?.takeIf { it.isNotBlank() }?.let {
-                            localized("$it · 只读", "$it · Read-only", "$it · للقراءة فقط")
-                        } ?: localized("只读", "Read-only", "للقراءة فقط")
-                    ReadOnlyReason.Archived -> localized("已归档 · 只读", "Archived · Read-only", "مؤرشف · للقراءة فقط")
-                    ReadOnlyReason.LegacyUnattachable -> localized("历史会话 · 只读", "History · Read-only", "السجل · للقراءة فقط")
-                    ReadOnlyReason.LocalArchiveOnly -> localized("本机归档 · 仅查看", "Local archive · View only", "أرشيف محلي · للعرض فقط")
-                    ReadOnlyReason.ProfileMissing -> localized("缺少 Bot · 仅查看", "Missing Bot · View only", "البوت مفقود · للعرض فقط")
+                    ReadOnlyReason.ExternalChannel -> labels.readOnlyChannel(policy.channelLabel ?: externalChannelLabel)
+                    ReadOnlyReason.Archived -> labels.archived
+                    ReadOnlyReason.LegacyUnattachable -> labels.history
+                    ReadOnlyReason.LocalArchiveOnly -> labels.localArchive
+                    ReadOnlyReason.ProfileMissing -> labels.missingBot
                 }
             SessionWritePolicy.PendingSourceVerification ->
-                localized("确认权限中…", "Checking permissions…", "جارٍ التحقق من الأذونات…")
+                labels.checkingPermissions
             SessionWritePolicy.Writable ->
                 when {
-                    !allowSend && allowDraft -> localized("保存草稿", "Save draft", "حفظ المسودة")
-                    !allowSend -> localized("暂时无法发送", "Cannot send yet", "يتعذر الإرسال حاليًا")
-                    btwModeActive -> localized("输入问题", "Ask a side question", "اطرح سؤالًا جانبيًا")
+                    !allowSend && allowDraft -> labels.saveDraft
+                    !allowSend -> labels.cannotSend
+                    btwModeActive -> labels.askSideQuestion
                     running && !needsAnswer ->
                         if (delivery.delivery(canSteer, hasAttachments, queue) == RunningInput.Interject) {
-                            localized("输入文字插话", "Type to interject", "اكتب للتدخل")
+                            labels.interjectPrompt
                         } else {
-                            localized("输入下一条消息", "Type next message", "اكتب الرسالة التالية")
+                            labels.nextMessage
                         }
-                    needsAnswer && native != null -> localized("输入下一条消息", "Type next message", "اكتب الرسالة التالية")
-                    pendingClarify -> localized("等待回答", "Waiting for reply", "بانتظار الرد")
-                    pendingApproval -> localized("等待审批", "Waiting for approval", "بانتظار الموافقة")
-                    locationSharingRoom != null -> localized("发消息，@ 成员", "Message, @ member", "رسالة، @ عضو")
-                    else -> localized("发消息", "Message", "رسالة")
+                    needsAnswer && native != null -> labels.nextMessage
+                    pendingClarify -> labels.awaitingReply
+                    pendingApproval -> labels.awaitingApproval
+                    locationSharingRoom != null -> labels.mentionMember
+                    else -> labels.message
                 }
         }
     var frame by remember { mutableStateOf(Rect.Zero) }
@@ -662,7 +648,7 @@ internal fun ChatComposer(
 
     fun holdUnsettledInput(): Boolean {
         if (!session.keyboardEdits.awaitingInput) return false
-        blockedNotice = "文字还在更新。请核对后重试。"
+        blockedNotice = ComposerBlock.TextUpdating
         return true
     }
 
@@ -673,16 +659,16 @@ internal fun ChatComposer(
         if (!allowLiveComposerMutation()) return
         if (holdUnsettledInput()) return
         if (commandDraft == null || slashCapabilities == null || onSlashCommand == null) {
-            blockedNotice = "请在标准模式下使用指令。原稿已保留。"
+            blockedNotice = ComposerBlock.StandardModeRequired
             return
         }
         if (!writable || !allowDraft || importing || session.preparingPhonePrompt || retainedReplacement) {
-            blockedNotice = "请先处理当前草稿。"
+            blockedNotice = ComposerBlock.DraftNeedsReview
             return
         }
         val request = ComposerCommand(commandDraft, spec.checkedBy(slashCapabilities), selected)
         request.issue()?.let {
-            blockedNotice = it
+            blockedNotice = ComposerNotice.Feedback(it)
             return
         }
         val now = SystemClock.uptimeMillis()
@@ -718,12 +704,12 @@ internal fun ChatComposer(
                 if (nativeActions?.queueCommand(request) == true) {
                     dock.close()
                 } else {
-                    blockedNotice = "未能排队。请核对会话和手机存储。"
+                    blockedNotice = ComposerBlock.QueueFailed
                 }
             }
             spec.id == SlashCommandId.Steer -> {
                 if (nativeActions == null || live == null) {
-                    blockedNotice = "请先核对本轮任务。"
+                    blockedNotice = ComposerBlock.CheckCurrentTask
                 } else if (hasAttachments) {
                     if (session.draftAttachments.onlyImages()) {
                         reviewImages =
@@ -731,37 +717,38 @@ internal fun ChatComposer(
                                 .capture(session, live, nativeActions.access.locate(session))
                                 .copy(caption = request.argument)
                     } else {
-                        blockedNotice = "插话只能附图片。其他文件可排队发送。"
+                        blockedNotice = ComposerBlock.ImagesOnly
                     }
                 } else {
-                    blockedNotice = nativeActions.steerCommand(request)
+                    blockedNotice = nativeActions.steerCommand(request)?.let { ComposerNotice.Feedback(it) }
                 }
             }
             sideCommand != null -> {
                 when {
-                    nativeActions == null || needsAnswer -> blockedNotice = "请先处理待答问题并核对会话。"
-                    !nativeActions.supported.mediaInput -> blockedNotice = nativeActions.supported.unavailable
-                    sideCommand.slash && !nativeActions.reviewAvailable() -> blockedNotice = "当前连接不支持指令附件。"
+                    nativeActions == null || needsAnswer -> blockedNotice = ComposerBlock.AnswerFirst
+                    !nativeActions.supported.mediaInput ->
+                        blockedNotice = ComposerNotice.Feedback(nativeActions.supported.unavailable)
+                    sideCommand.slash && !nativeActions.reviewAvailable() -> blockedNotice = ComposerBlock.CommandAttachmentsUnavailable
                     else -> sideDraft = SideAttachmentDraft.capture(session, sideCommand)
                 }
             }
             sideInput != null && !sideInput.slash -> {
                 if (nativeActions == null || needsAnswer) {
-                    blockedNotice = "请先处理待答问题并核对会话。"
+                    blockedNotice = ComposerBlock.AnswerFirst
                 } else {
                     nativeActions.sendSideText(sideInput)
                 }
             }
-            spec.id == SlashCommandId.Review -> blockedNotice = "请先添加要审阅的附件。"
+            spec.id == SlashCommandId.Review -> blockedNotice = ComposerBlock.AttachmentRequired
             spec.surfaceKind == SlashSurfaceKind.WorkflowDispatch -> {
                 val workflow = parseSupportedSafeWorkflowCommand(input.trim(), slashCapabilities)
                 val review = workflow?.let { WorkflowReview(it.first, input, "", Api.newIdempotencyKey()) }
                 val issue =
                     when {
-                        nativeActions == null || !nativeActions.owner.allowed() || review == null -> "当前会话不支持这条指令。"
-                        running || needsAnswer || queue.entries.isNotEmpty() -> "请先处理正在执行或排队的任务。"
-                        nativeActions.owner.workflowRaw() != null -> "请先核对上次指令。"
-                        else -> review.unavailable()
+                        nativeActions == null || !nativeActions.owner.allowed() || review == null -> ComposerBlock.CommandUnavailable
+                        running || needsAnswer || queue.entries.isNotEmpty() -> ComposerBlock.TasksPending
+                        nativeActions.owner.workflowRaw() != null -> ComposerBlock.CheckPreviousCommand
+                        else -> review.unavailable()?.let { ComposerNotice.Feedback(it) }
                     }
                 if (issue == null) reviewCommand = review else blockedNotice = issue
             }
@@ -819,7 +806,7 @@ internal fun ChatComposer(
         }
     }
     val dragging = rememberQueueCardDrag(session, actions) { hovering = it }
-    val visibleBlockedNotice = blockedNotice?.takeIf { it.isNotBlank() && !dismissedBlockedNotice }
+    val visibleBlockedNotice = blockedNotice?.let(labels::notice)?.takeIf { it.isNotBlank() && !dismissedBlockedNotice }
     ComposerViewportLayout(
         viewport = viewport,
         priority = priorityNotice ?: visibleBlockedNotice,
@@ -890,7 +877,7 @@ internal fun ChatComposer(
                         ) {
                             dock.close()
                         } else {
-                            blockedNotice = "任务或草稿已变化。请核对后再排队。"
+                            blockedNotice = ComposerBlock.TaskOrDraftChanged
                         }
                     },
                     dismiss = { reviewImages = null },
@@ -907,7 +894,7 @@ internal fun ChatComposer(
                             .padding(horizontal = 12.dp, vertical = 7.dp),
                 ) {
                     Text(
-                        text = "正在确认图片插话…",
+                        text = labels.checkingImage,
                         style = MaterialTheme.typography.labelMedium,
                         color = scheme.onSurfaceVariant,
                         maxLines = 1,
@@ -1040,13 +1027,13 @@ internal fun ChatComposer(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        if (interject) "插话可能暂停当前目标" else "本轮结束后发送",
+                        if (interject) labels.interjectImpact else labels.queuedImpact,
                         modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant,
                     )
                     HermesButton(
-                        text = if (interject) "改为排队" else "改为插话",
+                        text = if (interject) labels.switchToQueue else labels.switchToInterject,
                         onClick = { delivery = if (interject) RunningInput.Queue else RunningInput.Interject },
                         style = HermesButtonStyle.Text,
                     )
@@ -1076,12 +1063,11 @@ internal fun ChatComposer(
                 val reviewedSlot = session.composerSlot
                 val dialogValid = remember(captured) { booleanArrayOf(true) }
                 DisposableEffect(captured) { onDispose { dialogValid[0] = false } }
-                val retained = if (captured.awaitingReview) "草稿和未确认消息" else "输入框中的草稿"
                 HermesConfirmDialog(
-                    title = "清空本机待发消息？",
-                    impact = "将移除当前会话的 ${captured.clearableCount} 条待发消息，保留$retained。",
-                    confirmLabel = "确认清空",
-                    cancelLabel = "取消",
+                    title = labels.clearPausedQueue,
+                    impact = labels.clearPausedImpact(captured.clearableCount, captured.awaitingReview),
+                    confirmLabel = labels.confirmClear,
+                    cancelLabel = hermesString(AppStringKey.ACTION_CANCEL),
                     destructive = true,
                     onConfirm = {
                         if (dialogValid[0] &&
@@ -1095,7 +1081,7 @@ internal fun ChatComposer(
                             session.composerSlot == reviewedSlot &&
                             session.queue == captured
                         ) {
-                            if (!session.clearPausedQueue(captured)) session.queueNotice = "队列状态已变更，请重新检查"
+                            if (!session.clearPausedQueue(captured)) session.queueNotice = labels.queueChanged
                         }
                         clearQueue = null
                     },
@@ -1110,12 +1096,10 @@ internal fun ChatComposer(
                 val dialogValid = remember(reviewed) { booleanArrayOf(true) }
                 DisposableEffect(reviewed) { onDispose { dialogValid[0] = false } }
                 HermesConfirmDialog(
-                    title = "清空手机待发消息？",
-                    impact =
-                        "将移除这段对话的 " + reviewed.queue.clearableCount +
-                            " 条待发消息。保留草稿、未确认消息和服务器队列。",
-                    confirmLabel = "确认清空",
-                    cancelLabel = "取消",
+                    title = labels.clearWaiting,
+                    impact = labels.clearWaitingImpact(reviewed.queue.clearableCount),
+                    confirmLabel = labels.confirmClear,
+                    cancelLabel = hermesString(AppStringKey.ACTION_CANCEL),
                     destructive = true,
                     onConfirm = {
                         if (dialogValid[0] &&
@@ -1129,7 +1113,7 @@ internal fun ChatComposer(
                             session.composerSlot == reviewedSlot &&
                             session.queue === reviewedQueue
                         ) {
-                            if (!reviewed.discardWaiting()) session.queueNotice = "未清空。请检查队列和手机存储。"
+                            if (!reviewed.discardWaiting()) session.queueNotice = labels.clearFailed
                         }
                         discard = null
                     },
@@ -1279,7 +1263,7 @@ internal fun ChatComposer(
                                 },
                                 enabled = canMutateComposer && allowSend && !running,
                             ) {
-                                Text("插入问询")
+                                Text(labels.insertQuestion)
                             }
                             TextButton(
                                 onClick = {
@@ -1299,7 +1283,7 @@ internal fun ChatComposer(
                                 },
                                 enabled = canMutateComposer,
                             ) {
-                                Text("取消")
+                                Text(hermesString(AppStringKey.ACTION_CANCEL))
                             }
                         }
                     }
@@ -1367,21 +1351,21 @@ internal fun ChatComposer(
                     val cardHeight = maxOf(HandTarget, viewport.height - HandTarget)
                     val (icon, label) =
                         if (showReadOnlyDraftCard) {
-                            HermesIcon.Info to if (showText) "本地草稿 · 仅查看复制" else "已暂停发送 · 请从列表重新选择会话"
+                            HermesIcon.Info to if (showText) labels.localDraft else labels.selectChatAgain
                         } else {
                             when (val policy = session.writePolicy) {
                                 is SessionWritePolicy.ReadOnly ->
                                     when (policy.reason) {
                                         ReadOnlyReason.ExternalChannel -> {
                                             val channel = policy.channelLabel ?: externalChannelLabel?.takeIf(String::isNotBlank)
-                                            HermesIcon.Lock to "${channel ?: "外部频道"} · 只读会话"
+                                            HermesIcon.Lock to labels.readOnlyChat(channel)
                                         }
-                                        ReadOnlyReason.Archived -> HermesIcon.Lock to "已归档会话 · 只读"
-                                        ReadOnlyReason.LegacyUnattachable -> HermesIcon.Info to "历史会话不支持续写 · 只读"
-                                        ReadOnlyReason.LocalArchiveOnly -> HermesIcon.Info to "本机归档记录 · 仅查看"
-                                        ReadOnlyReason.ProfileMissing -> HermesIcon.Info to "缺少 Bot 身份 · 仅查看"
+                                        ReadOnlyReason.Archived -> HermesIcon.Lock to labels.archivedChat
+                                        ReadOnlyReason.LegacyUnattachable -> HermesIcon.Info to labels.legacyChat
+                                        ReadOnlyReason.LocalArchiveOnly -> HermesIcon.Info to labels.localArchiveChat
+                                        ReadOnlyReason.ProfileMissing -> HermesIcon.Info to labels.missingBotIdentity
                                     }
-                                SessionWritePolicy.PendingSourceVerification -> HermesIcon.Info to "正在确认会话权限…"
+                                SessionWritePolicy.PendingSourceVerification -> HermesIcon.Info to labels.checkingAccess
                                 SessionWritePolicy.Writable -> HermesIcon.Lock to ""
                             }
                         }
@@ -1448,7 +1432,7 @@ internal fun ChatComposer(
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Text(
-                                    text = "排队内容 · 仅查看复制",
+                                    text = labels.readOnlyQueue,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = scheme.onSurfaceVariant,
                                 )
@@ -1471,7 +1455,7 @@ internal fun ChatComposer(
                     Column(Modifier.fillMaxWidth()) {
                         voiceState.partial?.let { transcript ->
                             Text(
-                                text = transcript.ifBlank { "正在实时转写…" },
+                                text = transcript.ifBlank { labels.liveTranscript },
                                 modifier =
                                     Modifier
                                         .fillMaxWidth()
@@ -1528,7 +1512,7 @@ internal fun ChatComposer(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "正在转成文字…",
+                            text = labels.transcribing,
                             color = scheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f, fill = false),
                             style = MaterialTheme.typography.bodyMedium,
@@ -1539,7 +1523,7 @@ internal fun ChatComposer(
                                 onDispose { transcribingValid[0] = false }
                             }
                             HermesButton(
-                                text = "取消",
+                                text = hermesString(AppStringKey.ACTION_CANCEL),
                                 style = HermesButtonStyle.Text,
                                 onClick = {
                                     if (transcribingValid[0] &&
@@ -1702,7 +1686,7 @@ internal fun ChatComposer(
                                             val trimmed = input.trim()
                                             if (sendsInput && locationSharingRoom == null) {
                                                 blockedCommandNotice(trimmed)?.let {
-                                                    blockedNotice = it
+                                                    blockedNotice = ComposerNotice.Feedback(it)
                                                     return@dispatch
                                                 }
                                                 if (typedCommand != null) {
@@ -1849,7 +1833,7 @@ internal fun ChatComposer(
                                                                         if (showFillPill) {
                                                                             Spacer(Modifier.width(6.dp))
                                                                             Text(
-                                                                                text = "填入",
+                                                                                text = labels.suggestionFill,
                                                                                 style = MaterialTheme.typography.labelSmall,
                                                                                 color = Color.Transparent,
                                                                                 maxLines = 1,
@@ -1913,7 +1897,7 @@ internal fun ChatComposer(
                                                 if (showReview) {
                                                     HermesIconButton(
                                                         icon = if (pendingApproval) AppIconName.Shield else AppIconName.Help,
-                                                        contentDescription = if (pendingApproval) "收起键盘，查看审批" else "收起键盘，查看问题",
+                                                        contentDescription = labels.review(pendingApproval),
                                                         onClick = {
                                                             promptMinimized = false
                                                             onReviewPrompt()
@@ -1922,13 +1906,13 @@ internal fun ChatComposer(
                                                 } else if (foldQueue) {
                                                     HermesIconButton(
                                                         icon = AppIconName.Inbox,
-                                                        contentDescription = "收起键盘，查看 ${queue.entries.size} 条待发",
+                                                        contentDescription = labels.queue(queue.entries.size),
                                                         onClick = { keyboard?.hide() },
                                                     )
                                                 } else if (attachmentIntake != null) {
                                                     HermesIconButton(
                                                         icon = AppIconName.Attach,
-                                                        contentDescription = if (dock.open) "收起附件面板" else "添加附件",
+                                                        contentDescription = labels.attachment(dock.open),
                                                         selected = dock.open,
                                                         enabled = attachmentEnabled,
                                                         onClick = dock.toggle,
@@ -2073,6 +2057,7 @@ private fun ComposerStopButton(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
+    val stopLabel = LocalHermesLocale.current.composerLabels.stopCurrent
     val scheme = MaterialTheme.colorScheme
     val interactionSource = remember { MutableInteractionSource() }
     val circleColor = scheme.errorContainer.copy(alpha = if (enabled) 1f else 0.38f)
@@ -2083,7 +2068,7 @@ private fun ComposerStopButton(
                 .size(HandTarget)
                 .testTag("stop-current-turn")
                 .semantics {
-                    contentDescription = "停止当前任务"
+                    contentDescription = stopLabel
                     role = Role.Button
                 }.clickable(
                     interactionSource = interactionSource,
@@ -2121,22 +2106,24 @@ private fun ComposerRightActionButton(
     command: SlashCommandSpec?,
     onClick: () -> Unit,
 ) {
+    val labels = LocalHermesLocale.current.composerLabels
     val actionSemantics = Modifier.testTag("composer-action")
     if (action == ComposerAction.Send && command != null) {
         HermesIconButton(
             icon = AppIconName.Check,
-            contentDescription = command.command + " · " + (command.issueText ?: command.description),
+            contentDescription = labels.command(command.command, command.issueText ?: command.description),
             enabled = enabled,
             onClick = onClick,
             modifier = actionSemantics,
         )
         return
     }
+    val label = labels.action(action, sendVoice, canDirectSendSuggestion)
     when (action) {
         ComposerAction.Mic ->
             HermesIconButton(
                 icon = AppIconName.Mic,
-                contentDescription = if (sendVoice) "语音输入，识别后自动发送" else action.label,
+                contentDescription = label,
                 enabled = enabled,
                 onClick = onClick,
                 modifier = actionSemantics,
@@ -2144,14 +2131,14 @@ private fun ComposerRightActionButton(
         ComposerAction.Stop, ComposerAction.Clear ->
             HermesIconButton(
                 icon = if (action == ComposerAction.Clear) AppIconName.Trash else AppIconName.Stop,
-                contentDescription = action.label,
+                contentDescription = label,
                 enabled = enabled,
                 onClick = onClick,
                 modifier = actionSemantics,
             )
         ComposerAction.Queue, ComposerAction.AttachmentsQueue, ComposerAction.Interject ->
             HermesButton(
-                text = if (action == ComposerAction.Interject) "插话" else "排队",
+                text = label,
                 onClick = onClick,
                 enabled = enabled,
                 modifier = actionSemantics,
@@ -2160,7 +2147,7 @@ private fun ComposerRightActionButton(
         ComposerAction.ImageChoice ->
             HermesIconButton(
                 icon = AppIconName.Photo,
-                contentDescription = action.label,
+                contentDescription = label,
                 onClick = onClick,
                 enabled = enabled,
                 modifier = actionSemantics,
@@ -2169,7 +2156,7 @@ private fun ComposerRightActionButton(
             HermesSendFab(
                 onClick = onClick,
                 enabled = enabled,
-                contentDescription = if (canDirectSendSuggestion) "发送建议内容" else action.label,
+                contentDescription = label,
                 modifier = actionSemantics,
             )
     }
@@ -2182,6 +2169,7 @@ private fun VoiceRecordingCapsule(
     onFinish: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val labels = LocalHermesLocale.current.composerLabels
     val scheme = MaterialTheme.colorScheme
     val semantic = LocalHermesSemanticColors.current
     val reducedMotion = rememberReducedMotion()
@@ -2199,7 +2187,7 @@ private fun VoiceRecordingCapsule(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         HermesButton(
-            text = "取消",
+            text = hermesString(AppStringKey.ACTION_CANCEL),
             style = HermesButtonStyle.Text,
             destructive = true,
             onClick = onCancel,
@@ -2212,7 +2200,7 @@ private fun VoiceRecordingCapsule(
         ) {
             if (state.slideToCancelActive) {
                 Text(
-                    text = "松手取消",
+                    text = labels.releaseToCancel,
                     color = semantic.danger,
                     style = MaterialTheme.typography.labelLarge,
                 )
@@ -2232,7 +2220,7 @@ private fun VoiceRecordingCapsule(
         }
 
         HermesButton(
-            text = if (state.sendFinal) "发送" else "转文字",
+            text = if (state.sendFinal) hermesString(AppStringKey.CHAT_SEND) else labels.transcribe,
             style = HermesButtonStyle.Primary,
             onClick = onFinish,
         )
@@ -2285,6 +2273,7 @@ private fun VoiceFailedBanner(
     onRetry: () -> Unit,
     onDiscard: () -> Unit,
 ) {
+    val labels = LocalHermesLocale.current.composerLabels
     val semantic = LocalHermesSemanticColors.current
     val shape = MaterialTheme.shapes.medium
     Column(
@@ -2310,13 +2299,13 @@ private fun VoiceFailedBanner(
             )
             if (canRetry) {
                 HermesButton(
-                    text = "重试",
+                    text = labels.retry,
                     style = HermesButtonStyle.Text,
                     onClick = onRetry,
                 )
             }
             HermesButton(
-                text = "丢弃",
+                text = labels.discard,
                 style = HermesButtonStyle.Text,
                 destructive = true,
                 onClick = onDiscard,
@@ -2324,7 +2313,7 @@ private fun VoiceFailedBanner(
         }
         if (!recoverableTranscript.isNullOrEmpty()) {
             Text(
-                text = "草稿未能保存，请手动复制（未自动发送）",
+                text = labels.transcriptNotSaved,
                 color = semantic.onDangerContainer,
                 style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier.padding(end = 6.dp),

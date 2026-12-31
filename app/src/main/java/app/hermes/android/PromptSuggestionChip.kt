@@ -51,6 +51,7 @@ internal fun InlinePromptSuggestionFillPill(
     editorFocus: FocusRequester,
     modifier: Modifier = Modifier,
 ) {
+    val labels = LocalHermesLocale.current.composerLabels
     val scheme = MaterialTheme.colorScheme
 
     fun allowed() =
@@ -67,19 +68,19 @@ internal fun InlinePromptSuggestionFillPill(
                 .clip(chipShape)
                 .background(scheme.surfaceContainerLow, chipShape)
                 .border(0.5.dp, scheme.outlineVariant.copy(alpha = 0.6f), chipShape)
-                .clickable(role = Role.Button, onClickLabel = "填入建议") {
+                .clickable(role = Role.Button, onClickLabel = labels.insertSuggestion) {
                     if (allowed() && actions.session.fillSuggestion(candidate, text)) {
                         if (actions.session.suggestion === candidate) actions.session.suggestion = null
                         candidate.close()
                         editorFocus.requestFocus()
                     }
                 }.padding(horizontal = 7.dp, vertical = 2.dp)
-                .semantics { contentDescription = "将下一句建议填入草稿，$text" }
+                .semantics { contentDescription = labels.suggestionDescription(text) }
                 .testTag("prompt-suggestion"),
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = "填入",
+            text = labels.suggestionFill,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Medium,
             color = scheme.onSurfaceVariant,
@@ -95,6 +96,7 @@ internal fun PromptSuggestionChip(
 ) {
     val pair = activeInlinePromptSuggestion(actions) ?: return
     val (candidate, text) = pair
+    val labels = LocalHermesLocale.current.composerLabels
     val session = actions.session
 
     fun allowed() =
@@ -120,7 +122,7 @@ internal fun PromptSuggestionChip(
                 Modifier
                     .weight(1f)
                     .testTag("prompt-suggestion")
-                    .semantics { contentDescription = "将下一句建议填入草稿，$text" },
+                    .semantics { contentDescription = labels.suggestionDescription(text) },
         ) {
             Text(
                 text,
