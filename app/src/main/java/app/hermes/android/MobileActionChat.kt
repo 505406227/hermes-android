@@ -26,6 +26,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -51,6 +52,7 @@ import app.hermes.android.gateway.LocalCalendarConfirmationRequest
 import app.hermes.android.gateway.LocalCalendarConfirmationResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
@@ -1063,6 +1065,7 @@ internal fun ForegroundMobileGrantReceiver(
     inPrivateChatForeground: Boolean,
     hasExplicitActionChatSession: Boolean,
     activeSessionId: String? = null,
+    receiptNotice: @Composable (DashboardAccount, String, CoroutineScope) -> Unit = { _, _, _ -> },
     pendingNotice: @Composable (MobileGrantSubject, ForegroundHandoffRetry?) -> Unit = { _, _ -> },
 ) {
     if (account == null || profile.isNullOrBlank()) return
@@ -1484,15 +1487,20 @@ internal fun ForegroundMobileGrantReceiver(
         account.api.origin
             .toString()
             .removeSuffix("/")
-    if (subject != null &&
+    val canShowNotice =
         pendingAction == null &&
-        pendingDelivery == null &&
-        pendingLocalCalendar == null &&
-        !hasExplicitActionChatSession &&
-        inPrivateChatForeground &&
-        lifecycleResumed &&
-        screenUnlocked
-    ) {
+            pendingDelivery == null &&
+            pendingLocalCalendar == null &&
+            !hasExplicitActionChatSession &&
+            inPrivateChatForeground &&
+            lifecycleResumed &&
+            screenUnlocked
+    // Keep the outcome alive after its row disappears, but never past this visible chat.
+    val reviewScope = key(account, profile, activeSessionId, deliveryWindow.get(), canShowNotice) { rememberCoroutineScope() }
+    if (canShowNotice && receipts.hasPending) {
+        // A receipt can outlive a handoff or temporary registration. Never interrupt its POST.
+        if (ownedRequestIds.isEmpty()) receiptNotice(account, profile, reviewScope)
+    } else if (canShowNotice && subject != null) {
         val failed = failure
         val retry =
             when {

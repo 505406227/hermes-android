@@ -393,7 +393,7 @@ internal class MobileSharingSession(
     }
 
     /** No OS permissions, new grants, claim or report are needed to check a prior receipt. */
-    suspend fun verifyPending(): MobileReceiptVerificationReport =
+    suspend fun verifyPending(focus: MobileReceiptFocus? = null): MobileReceiptVerificationReport =
         receiver.use {
             require(!listening)
             val caller = currentCoroutineContext()
@@ -410,6 +410,7 @@ internal class MobileSharingSession(
                 checkAccess()
                 check(gateway.authenticationGeneration == authentication && grantStore?.sessionEpochFor(subject) == sessionEpoch)
                 check(enrollment.sessionEpoch == registrationEpoch && !enrollment.retired && !enrollment.withdrawalPending)
+                if (focus != null) check(focus.current(subject, authentication, sessionEpoch))
             }
 
             checkOwner()
@@ -417,9 +418,10 @@ internal class MobileSharingSession(
                 withContext(Dispatchers.IO) {
                     val existing = existingMobileBinding(account.storage, profile, previous = false)
                     check(existing.id == deviceId && enrollment.deviceId == deviceId)
-                    existing to receipts.outstanding(existing).also { check(it.isNotEmpty()) }
+                    existing to receipts.forVerification(existing, focus?.row).also { check(it.isNotEmpty()) }
                 }
             // GET requests/{id} needs the current Bot and original device, not the instance-wide setup probe.
+            focus?.checkVisible()
             checkOwner()
             checkProfile()
             val access = gateway.phoneProfileAccess(profile)
@@ -427,21 +429,26 @@ internal class MobileSharingSession(
             fun checkBinding() {
                 checkOwner()
                 check(access.current && enrollment.deviceId == binding.id)
+                if (focus != null) check(focus.row in receipts.reviewable())
             }
 
             val client = account.api.mobileConnector(profile, ::checkBinding)
             val reportItems = mutableListOf<MobileReceiptVerificationItem>()
             // An unresolved claim must not mask another independently verifiable result.
             for (receipt in pending) {
+                focus?.checkVisible()
                 checkBinding()
                 val outcome = client.inspectReceipt(binding, receipt)
+                focus?.checkVisible()
                 // A late 404 could otherwise enable dismissal under a different session.
                 checkBinding()
                 if (outcome == MobileReceiptVerificationStatus.VERIFIED_SETTLED) {
                     withContext(Dispatchers.IO) {
+                        focus?.checkVisible()
                         checkBinding()
-                        receipts.settle(binding, receipt)
-                        MobileEffectLedger(context, account.storage, profile).settle(binding.effectKeyForRequestId(profile, receipt.id))
+                        receipts.settle(binding, receipt, focus?.row)
+                        val effects = MobileEffectLedger(context, account.storage, profile)
+                        if (effects.settle(binding.effectKeyForRequestId(profile, receipt.id))) MobileRegistration.notifyChanged()
                     }
                 }
                 val detail =

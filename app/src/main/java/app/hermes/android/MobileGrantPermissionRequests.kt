@@ -901,6 +901,68 @@ internal fun HermesLocale.healthText(
         else -> en
     }
 
+internal data class HealthBackgroundOption(
+    val detail: String,
+    val canEnable: Boolean = true,
+) {
+    // Null inherits the untouched grant. Keep it revocable, but don't transfer it to a new operation.
+    fun choice(
+        requested: Boolean?,
+        originalScope: Boolean,
+    ): Boolean? = if (!canEnable && (requested == true || !originalScope)) false else requested
+}
+
+internal fun healthBackgroundOption(
+    operations: Set<MobileOperationType>,
+    snapshot: MobileGrantOsPermissionSnapshot,
+    locale: HermesLocale,
+): HealthBackgroundOption {
+    val text = locale::healthText
+    val read = MobileOperationType.READ in operations
+    val write = MobileOperationType.CREATE in operations
+    val permission = HealthConnectPermissionCatalog.backgroundReadPermission
+    val support = snapshot.healthSupport
+    return when {
+        !read && !write ->
+            HealthBackgroundOption(text("请先选择操作。", "Choose an action first.", "اختر إجراءً أولًا."), canEnable = false)
+        snapshot.healthConnectLoadError != null ->
+            HealthBackgroundOption(text("暂时无法核对健康权限。", "Could not check health access.", "تعذّر التحقق من أذونات الصحة."))
+        !snapshot.healthConnectPermissionsLoaded &&
+            (snapshot.healthSourceRefresh != null || snapshot.healthConnectAvailability == HealthConnectAvailability.Available) ->
+            HealthBackgroundOption(text("正在核对健康权限。", "Checking health access.", "جارٍ التحقق من أذونات الصحة."))
+        snapshot.healthConnectAvailability != HealthConnectAvailability.Available ->
+            HealthBackgroundOption(
+                text("Health Connect 暂不可用。", "Health Connect is unavailable.", "خدمة Health Connect غير متاحة حاليًا."),
+                canEnable = false,
+            )
+        !read ->
+            HealthBackgroundOption(text("仅限写入已授权的指标。", "Applies only to metrics you can write.", "للبيانات المسموح بكتابتها فقط."))
+        permission in support.unavailable ->
+            if (write) {
+                HealthBackgroundOption(
+                    text(
+                        "可在后台记录。读取仅限前台。",
+                        "You can record data in the background. Reading requires the app to be open.",
+                        "يمكن تسجيل البيانات في الخلفية. تتطلب القراءة فتح التطبيق.",
+                    ),
+                )
+            } else {
+                HealthBackgroundOption(
+                    text("本机只支持前台读取。", "Keep the app open to read on this device.", "أبقِ التطبيق مفتوحًا للقراءة على هذا الجهاز."),
+                    canEnable = false,
+                )
+            }
+        permission in support.unverified ->
+            HealthBackgroundOption(text("尚未核实后台读取支持。", "Could not check background reading.", "تعذّر التحقق من دعم القراءة في الخلفية."))
+        permission !in snapshot.healthConnectGrantedPermissions ->
+            HealthBackgroundOption(
+                text("后台读取还需单独授权。", "Background reading needs separate access.", "تتطلب القراءة في الخلفية إذنًا منفصلًا."),
+            )
+        else ->
+            HealthBackgroundOption(text("仅限已授权的健康指标。", "Only permitted health metrics.", "للمقاييس الصحية المصرّح بها فقط."))
+    }
+}
+
 private fun healthSourceItem(
     selected: Set<String>,
     snapshot: MobileGrantOsPermissionSnapshot,
@@ -1290,25 +1352,29 @@ private fun evaluateHealthPermissions(
             add(
                 GrantPermissionItem(
                     id = "health.background",
-                    title = "Health Connect 后台读取权限",
+                    title = text("Health Connect 后台读取权限", "Health Connect background reads", "القراءة في الخلفية من Health Connect"),
                     state = bgState,
                     statusLabel =
                         when {
-                            bgGranted -> "已授予"
-                            bgAsked -> "需在系统页开启"
-                            else -> "未授予"
+                            bgGranted -> text("已授予", "Allowed", "مسموح")
+                            bgAsked -> text("需在系统页开启", "Allow in settings", "اسمح من الإعدادات")
+                            else -> text("未授予", "Not allowed", "غير مسموح")
                         },
                     detail =
                         if (bgGranted) {
-                            "已允许在后台按授权范围读取健康汇总（写入仍受系统前台限制）。"
+                            text("仅可读取已授权的指标。", "Only permitted metrics can be read.", "يمكن قراءة المقاييس المصرّح بها فقط.")
                         } else {
-                            "Android 14+ 后台读取健康数据需要 Health Connect 专用后台读取权限；未开启时后台请求将被系统拦截。"
+                            text(
+                                "授权后才能在后台读取健康汇总。",
+                                "Allow access to read health summaries in the background.",
+                                "امنح الإذن لقراءة الملخصات الصحية في الخلفية.",
+                            )
                         },
                     actionLabel =
                         when {
                             bgGranted -> null
-                            bgAsked -> "前往 Health Connect 开启"
-                            else -> "申请后台健康读取权限"
+                            bgAsked -> text("前往 Health Connect 开启", "Open Health Connect", "فتح Health Connect")
+                            else -> text("申请后台健康读取权限", "Allow background reads", "السماح بالقراءة في الخلفية")
                         },
                     action =
                         when {
@@ -1323,7 +1389,11 @@ private fun evaluateHealthPermissions(
                         if (bgGranted) {
                             null
                         } else {
-                            "替代方式：关闭下方后台开关后，可在应用前台正常读取健康汇总。"
+                            text(
+                                "也可在应用前台读取已授权的指标。",
+                                "You can still read permitted metrics with the app open.",
+                                "يمكنك قراءة المقاييس المصرّح بها عند فتح التطبيق.",
+                            )
                         },
                 ),
             )

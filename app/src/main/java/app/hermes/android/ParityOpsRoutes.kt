@@ -63,7 +63,6 @@ internal fun ParityTerminalRoute(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    val resources = LocalResources.current
     val client =
         remember(api, api.services, accountKey, serverLabel) {
             runCatching {
@@ -470,7 +469,6 @@ internal fun ParityMobileGrantsRoute(
     SelfAppControlGuard.ProtectScreen()
 
     val context = LocalContext.current
-    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val resume = rememberProfileResumeRevision()
     val phoneLock = remember(context) { AndroidPhoneLock(context) }

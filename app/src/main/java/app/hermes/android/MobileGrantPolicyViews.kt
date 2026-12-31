@@ -34,6 +34,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -1643,17 +1644,8 @@ internal fun MobileGrantEditorDialog(
                 seed?.operationConfirmationOverrides?.get(MobileOperationType.DELETE) == MobileConfirmationMode.ALWAYS_ASK,
         )
     }
-    var allowBackground by remember(seed, bgPolicy) {
-        mutableStateOf(bgPolicy.supportsBackground && seed?.allowBackground == true)
-    }
-    var allowScreenLocked by remember(seed, bgPolicy) {
-        mutableStateOf(
-            bgPolicy.supportsBackground &&
-                bgPolicy.supportsScreenLocked &&
-                seed?.allowBackground == true &&
-                seed.allowScreenLocked,
-        )
-    }
+    var backgroundChoice by remember(seed, bgPolicy) { mutableStateOf<Boolean?>(null) }
+    var lockedChoice by remember(seed, bgPolicy) { mutableStateOf<Boolean?>(null) }
 
     // Capability-specific data scope state (initialized cleanly from seed, never from DENY)
     var allCalendars by remember(seed) { mutableStateOf(seed?.dataScope?.allCalendars == true) }
@@ -1761,8 +1753,8 @@ internal fun MobileGrantEditorDialog(
         confirmationMode = MobileConfirmationMode.ALWAYS_ASK
         selectedOps = setOf(MobileOperationType.READ)
         deleteAlwaysAskOverride = false
-        allowBackground = false
-        allowScreenLocked = false
+        backgroundChoice = false
+        lockedChoice = false
         allCalendars = false
         calendarSelectionTouched = false
         selectedCalendarIds = defaultInitialCalendarSelection(resolvedCalendars)
@@ -1874,6 +1866,24 @@ internal fun MobileGrantEditorDialog(
         }
     val selectedFolderWritable = nonWritableFolderLabels.isEmpty()
     val permissionLocale = LocalHermesLocale.current
+    val healthBackground =
+        if (capability == MobileCapability.HEALTH) {
+            healthBackgroundOption(selectedOps, activePermissionSnapshot, permissionLocale)
+        } else {
+            null
+        }
+    val originalScope = seed?.allowedOperations?.containsAll(selectedOps) == true
+    val background = healthBackground?.choice(backgroundChoice, originalScope) ?: backgroundChoice
+    val locked = healthBackground?.choice(lockedChoice, originalScope) ?: lockedChoice
+    // Keep the preview and switches in sync immediately. A later permission refresh must not restore a discarded choice.
+    if (background != backgroundChoice || locked != lockedChoice) {
+        SideEffect {
+            backgroundChoice = background
+            lockedChoice = locked
+        }
+    }
+    val backgroundChecked = bgPolicy.supportsBackground && (background ?: (seed?.allowBackground == true))
+    val lockedChecked = backgroundChecked && bgPolicy.supportsScreenLocked && (locked ?: (seed?.allowScreenLocked == true))
     val permissionItems =
         remember(
             permissionLocale,
@@ -1881,7 +1891,7 @@ internal fun MobileGrantEditorDialog(
             duration,
             selectedOps,
             workingScope,
-            allowBackground,
+            backgroundChecked,
             activePermissionSnapshot,
             allAvailableFolderRoots.size,
             selectedFolderWritable,
@@ -1894,7 +1904,7 @@ internal fun MobileGrantEditorDialog(
                     capability = capability,
                     selectedOperations = selectedOps,
                     dataScope = workingScope,
-                    allowBackground = bgPolicy.supportsBackground && allowBackground,
+                    allowBackground = bgPolicy.supportsBackground && backgroundChecked,
                     snapshot = activePermissionSnapshot,
                     locale = permissionLocale,
                     availableFolderRootsCount = allAvailableFolderRoots.size,
@@ -1962,8 +1972,8 @@ internal fun MobileGrantEditorDialog(
                 dataScope = workingScope,
                 confirmationMode = confirmationMode,
                 operationConfirmationOverrides = overrides,
-                allowBackground = allowBackground,
-                allowScreenLocked = allowScreenLocked,
+                allowBackground = backgroundChecked,
+                allowScreenLocked = lockedChecked,
                 nowWallMs = nowWallMs,
                 customDurationMs = parsedCustomMinutes?.times(60_000L),
                 boundTaskId = resolvedTaskBinding,
@@ -2054,8 +2064,8 @@ internal fun MobileGrantEditorDialog(
                                     }
                                     duration = option
                                     if (option == MobileGrantDuration.DENY) {
-                                        allowBackground = false
-                                        allowScreenLocked = false
+                                        backgroundChoice = false
+                                        lockedChoice = false
                                     }
                                 },
                             )
@@ -2467,31 +2477,50 @@ internal fun MobileGrantEditorDialog(
                         )
 
                         if (bgPolicy.supportsBackground) {
-                            Text("后台与锁屏", style = MaterialTheme.typography.labelLarge)
+                            val canEnable = healthBackground?.canEnable != false
+                            val health = healthBackground != null
+                            val text = permissionLocale::healthText
+                            Text(
+                                if (health) text("后台与锁屏", "Background and lock screen", "الخلفية وشاشة القفل") else "后台与锁屏",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
                             GrantPolicyToggleRow(
-                                title = "允许在后台继续执行",
-                                checked = allowBackground,
-                                enabled = true,
-                                supporting = "",
+                                title =
+                                    if (health) {
+                                        text("允许在后台继续执行", "Allow in the background", "السماح بالعمل في الخلفية")
+                                    } else {
+                                        "允许在后台继续执行"
+                                    },
+                                checked = backgroundChecked,
+                                enabled = canEnable || backgroundChecked,
+                                supporting = healthBackground?.detail.orEmpty(),
                                 onCheckedChange = { enabled ->
-                                    allowBackground = enabled
-                                    if (!enabled) allowScreenLocked = false
+                                    backgroundChoice = enabled
+                                    if (!enabled) lockedChoice = false
                                 },
                             )
-                            val lockToggleEnabled = bgPolicy.supportsScreenLocked && allowBackground
+                            val lockToggleEnabled = bgPolicy.supportsScreenLocked && backgroundChecked && (canEnable || lockedChecked)
                             GrantPolicyToggleRow(
-                                title = "允许锁屏时继续执行",
-                                checked = lockToggleEnabled && allowScreenLocked,
+                                title =
+                                    if (health) {
+                                        text("允许锁屏时继续执行", "Allow while locked", "السماح عند قفل الشاشة")
+                                    } else {
+                                        "允许锁屏时继续执行"
+                                    },
+                                checked = lockToggleEnabled && lockedChecked,
                                 enabled = lockToggleEnabled,
                                 supporting =
                                     when {
                                         !bgPolicy.supportsScreenLocked -> bgPolicy.lockScreenNote
-                                        !allowBackground -> "需先开启「允许在后台继续执行」"
+                                        !canEnable -> ""
+                                        !backgroundChecked && health ->
+                                            text("请先允许后台执行。", "Allow background use first.", "اسمح بالعمل في الخلفية أولًا.")
+                                        !backgroundChecked -> "需先开启「允许在后台继续执行」"
                                         else -> ""
                                     },
                                 onCheckedChange = { enabled ->
                                     if (lockToggleEnabled) {
-                                        allowScreenLocked = enabled
+                                        lockedChoice = enabled
                                     }
                                 },
                             )

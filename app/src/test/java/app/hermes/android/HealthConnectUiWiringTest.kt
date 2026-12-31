@@ -371,6 +371,79 @@ class HealthConnectUiWiringTest {
         }
 
     @Test
+    fun backgroundReadChoicesPreserveOldGrantsButDoNotOfferUnsupportedNewAccess() {
+        val permission = HealthConnectPermissionCatalog.backgroundReadPermission
+        val snapshot =
+            MobileGrantOsPermissionSnapshot(
+                healthConnectAvailability = HealthConnectAvailability.Available,
+                healthConnectPermissionsLoaded = true,
+                healthConnectGrantedPermissions = setOf(stepsReadPermission),
+                healthSupport = HealthPermissionSupport(unavailable = setOf(permission)),
+            )
+        val read = setOf(MobileOperationType.READ)
+        val write = setOf(MobileOperationType.CREATE)
+        for (locale in listOf(HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR)) {
+            val readOnly = healthBackgroundOption(read, snapshot, locale)
+            assertFalse(readOnly.canEnable)
+            assertNull(readOnly.choice(requested = null, originalScope = true))
+            assertEquals(false, readOnly.choice(requested = false, originalScope = true))
+            assertEquals(false, readOnly.choice(requested = null, originalScope = false))
+            // A new mixed choice cannot reappear when returning to read only and refreshing permissions.
+            val cleared = readOnly.choice(requested = true, originalScope = true)
+            assertEquals(false, cleared)
+            val checking = healthBackgroundOption(read, MobileGrantOsPermissionSnapshot(healthSourceRefresh = 1), locale)
+            assertEquals(false, checking.choice(cleared, originalScope = true))
+            val mixed = healthBackgroundOption(read + write, snapshot, locale)
+            val writeOnly = healthBackgroundOption(write, snapshot, locale)
+            assertTrue(mixed.canEnable && writeOnly.canEnable)
+            assertTrue(readOnly.detail.contains(locale.healthText("前台", "open", "مفتوح")))
+            assertTrue(mixed.detail.contains(locale.healthText("读取仅限前台", "app to be open", "فتح التطبيق")))
+            assertFalse(writeOnly.detail.contains(locale.healthText("读", "read", "قراء")))
+            assertTrue(writeOnly.detail.contains(locale.healthText("写", "writ", "كتاب")))
+        }
+    }
+
+    @Test
+    fun healthBackgroundUsesTheExistingPermissionActionAndTracksRefresh() {
+        val permission = HealthConnectPermissionCatalog.backgroundReadPermission
+        val read = setOf(MobileOperationType.READ)
+        val initial =
+            MobileGrantOsPermissionSnapshot(
+                healthConnectAvailability = HealthConnectAvailability.Available,
+                healthConnectPermissionsLoaded = true,
+                healthConnectGrantedPermissions = setOf(stepsReadPermission),
+            )
+
+        fun background(snapshot: MobileGrantOsPermissionSnapshot) =
+            evaluateCapabilityPermissionItems(
+                MobileCapability.HEALTH,
+                read,
+                MobileDataScope(healthReadMetrics = steps),
+                allowBackground = true,
+                snapshot = snapshot,
+                locale = HermesLocale.EN,
+            ).singleOrNull { it.id == "health.background" }
+
+        val missing = healthBackgroundOption(read, initial, HermesLocale.EN)
+        assertTrue(missing.canEnable)
+        assertEquals(GrantPermissionActionKind.RequestHealthConnectPermissions(setOf(permission)), background(initial)?.action)
+        val denied = initial.copy(requestedPermissions = setOf(permission))
+        assertEquals(
+            GrantPermissionActionKind.OpenSystemSettings(SystemPermissionRequest(SystemPermissionDestination.HEALTH_CONNECT_PERMISSIONS)),
+            background(denied)?.action,
+        )
+        val refreshed = initial.copy(healthConnectGrantedPermissions = setOf(stepsReadPermission, permission))
+        assertEquals(GrantPermissionActionKind.None, background(refreshed)?.action)
+        assertTrue(healthBackgroundOption(read, refreshed, HermesLocale.EN).detail != missing.detail)
+        val unknown = initial.copy(healthSupport = HealthPermissionSupport(unverified = setOf(permission)))
+        for (pending in listOf(unknown, MobileGrantOsPermissionSnapshot(healthSourceRefresh = 0))) {
+            assertNull(background(pending))
+            val option = healthBackgroundOption(read, pending, HermesLocale.EN)
+            assertTrue(option.canEnable && option.detail.contains("check", ignoreCase = true))
+        }
+    }
+
+    @Test
     fun wireRegistrationNeverIncludesLocalConnectedHealthPackageNames() {
         val pkgName = "com.example.privatehealthsource"
         val grant =

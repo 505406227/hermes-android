@@ -69,7 +69,7 @@ private const val HEALTH_MAX_DAY_DAYS = 92L
 private const val HEALTH_MAX_LOG_LOOKBACK_DAYS = 366L
 private const val HEALTH_MAX_LOG_FUTURE_HOURS = 24L
 
-internal val HEALTH_NUTRITION_WRITE_METRICS: Set<String> =
+private val HEALTH_NUTRITION_METRICS: Set<String> =
     setOf(
         "dietary_energy",
         "protein",
@@ -300,6 +300,13 @@ internal interface HealthConnectBackend {
         return readSummedIntervals(metric, start, end)
     }
 
+    suspend fun readNutritionIntervals(
+        metrics: Set<String>,
+        start: Instant,
+        end: Instant,
+        checkActive: () -> Unit,
+    ): Map<String, List<HealthIntervalSample>> = metrics.associateWith { readSummedIntervals(it, start, end, checkActive) }
+
     suspend fun readMeasuredPoints(
         metric: String,
         start: Instant,
@@ -502,15 +509,7 @@ internal object HealthConnectPermissionCatalog {
             "sleep" -> listOf(SleepSessionRecord::class)
             "mindful_minutes" -> listOf(MindfulnessSessionRecord::class)
             "workouts" -> listOf(ExerciseSessionRecord::class)
-            "dietary_energy",
-            "protein",
-            "carbohydrates",
-            "fat",
-            "sugar",
-            "fiber",
-            "sodium",
-            "caffeine",
-            -> listOf(NutritionRecord::class)
+            in HEALTH_NUTRITION_METRICS -> listOf(NutritionRecord::class)
             "water" -> listOf(HydrationRecord::class)
             else -> emptyList()
         }
@@ -519,15 +518,7 @@ internal object HealthConnectPermissionCatalog {
         when (metric) {
             "weight" -> WeightRecord::class
             "body_fat" -> BodyFatRecord::class
-            "dietary_energy",
-            "protein",
-            "carbohydrates",
-            "fat",
-            "sugar",
-            "fiber",
-            "sodium",
-            "caffeine",
-            -> NutritionRecord::class
+            in HEALTH_NUTRITION_METRICS -> NutritionRecord::class
             "water" -> HydrationRecord::class
             "mindful_minutes" -> MindfulnessSessionRecord::class
             else -> null
@@ -881,6 +872,13 @@ internal class MobileHealthConnectExecutor(
                     put("unavailable_reasons", unavailableReasons)
                 }
             }
+        if (requestedMetrics.any { it in HEALTH_NUTRITION_METRICS }) {
+            checkActive()
+            if (missingReadPermissions(requestedMetrics, inBackground, usedHistory).isNotEmpty()) {
+                throw MobileHealthPermissionException("Health Connect read permission changed during summary")
+            }
+            checkActive()
+        }
         return enforceSummaryResultBudget(payload)
     }
 
@@ -945,7 +943,7 @@ internal class MobileHealthConnectExecutor(
                 ) ?: topLevelDate ?: nowInstant.atZone(defaultZone).toOffsetDateTime()
             val entryFood = parseOptionalFood(raw, "entries[$index].food", key = "food")
             val food =
-                entryFood ?: topLevelFood?.takeIf { metric in HEALTH_NUTRITION_WRITE_METRICS }
+                entryFood ?: topLevelFood?.takeIf { metric in HEALTH_NUTRITION_METRICS }
             val unit =
                 healthMetricSpecs[metric]?.unit
                     ?: throw MobileHealthRequestException("Missing unit spec for $metric")
@@ -1177,14 +1175,7 @@ internal class MobileHealthConnectExecutor(
                 "exercise_minutes",
                 "mindful_minutes",
                 "water",
-                "dietary_energy",
-                "protein",
-                "carbohydrates",
-                "fat",
-                "sugar",
-                "fiber",
-                "sodium",
-                "caffeine",
+                in HEALTH_NUTRITION_METRICS,
                 -> {
                     groupableMetrics.add(metric)
                     overallMetrics.add(metric)
@@ -1243,6 +1234,7 @@ internal class MobileHealthConnectExecutor(
             }
 
         return NativeBatchPlan(
+            nutrition = backend.selectedNutrition(requestedMetrics, startInstant, endInstant, checkActive),
             overall = overall,
             byBucket = byBucket,
             mergedCycling = mergedCycling,
@@ -1298,7 +1290,7 @@ internal class MobileHealthConnectExecutor(
             if (start == bucket.startInstant && end == bucket.endInstant) {
                 metrics
             } else {
-                metrics - "total_calories" - "active_energy" - "basal_calories"
+                metrics - "total_calories" - "active_energy" - "basal_calories" - HEALTH_NUTRITION_METRICS
             }
 
         val byStart = grouped.associateBy { it.start }
@@ -1433,13 +1425,32 @@ internal class MobileHealthConnectExecutor(
         plan: NativeBatchPlan,
         checkActive: () -> Unit,
     ): JSONObject {
-        val rawSamples = backend.readSummedIntervals(metric, startInstant, endInstant, checkActive)
+        val nutrition = metric in HEALTH_NUTRITION_METRICS
+        val rawSamples =
+            if (nutrition) plan.nutrition[metric].orEmpty() else backend.readSummedIntervals(metric, startInstant, endInstant, checkActive)
+
+        // Android can sum default values for absent nutrients. Only a record with this
+        // field in this period proves presence. Keep the platform total, including zero.
+        fun amount(
+            value: Double?,
+            start: Instant,
+            end: Instant,
+        ): Double? {
+            if (!nutrition) return value
+            if (!value.validSourceAmount(metric)) return null
+            return value.takeIf {
+                rawSamples.any { sample ->
+                    sample.start < sample.end && sample.start < end && sample.end > start && sample.value.validSourceAmount(metric)
+                }
+            }
+        }
+
         val sourceStats = summarizeIntervalSources(rawSamples, startInstant, endInstant, checkActive)
         val series = JSONArray()
 
         for ((index, bucket) in buckets.withIndex()) {
             checkActive()
-            val value = plan.byBucket[index][metric]?.value
+            val value = amount(plan.byBucket[index][metric]?.value, bucket.startInstant, bucket.endInstant)
             series.put(
                 JSONObject()
                     .put("start", bucket.start.toString())
@@ -1451,7 +1462,7 @@ internal class MobileHealthConnectExecutor(
         val multipleSources = sourceStats.sourceCount > 1
         return JSONObject().apply {
             put("unit", unit)
-            put("total", plan.overall[metric]?.value?.let(::roundHealthNumber) ?: JSONObject.NULL)
+            put("total", amount(plan.overall[metric]?.value, startInstant, endInstant)?.let(::roundHealthNumber) ?: JSONObject.NULL)
             put("series", series)
             if (multipleSources) {
                 put("multiple_sources", true)
@@ -2685,6 +2696,12 @@ internal class AndroidHealthConnectBackend(
         wrapSecurity {
             checkActive()
             when (metric) {
+                in HEALTH_NUTRITION_METRICS -> return@wrapSecurity readNutritionIntervals(
+                    setOf(metric),
+                    start,
+                    end,
+                    checkActive,
+                ).getValue(metric)
                 "total_calories" -> {
                     requireRecordReadPermission(TotalCaloriesBurnedRecord::class, "total_calories")
                     return@wrapSecurity readAll(TotalCaloriesBurnedRecord::class, start, end, checkActive).map {
@@ -2790,14 +2807,6 @@ internal class AndroidHealthConnectBackend(
                             endZoneOffset = session.endZoneOffset,
                         )
                     }
-                "dietary_energy" -> readNutritionMetric(start, end, checkActive) { it.energy?.inKilocalories }
-                "protein" -> readNutritionMetric(start, end, checkActive) { it.protein?.inGrams }
-                "carbohydrates" -> readNutritionMetric(start, end, checkActive) { it.totalCarbohydrate?.inGrams }
-                "fat" -> readNutritionMetric(start, end, checkActive) { it.totalFat?.inGrams }
-                "sugar" -> readNutritionMetric(start, end, checkActive) { it.sugar?.inGrams }
-                "fiber" -> readNutritionMetric(start, end, checkActive) { it.dietaryFiber?.inGrams }
-                "sodium" -> readNutritionMetric(start, end, checkActive) { it.sodium?.inMilligrams }
-                "caffeine" -> readNutritionMetric(start, end, checkActive) { it.caffeine?.inMilligrams }
                 "water" ->
                     readAll(HydrationRecord::class, start, end, checkActive).map {
                         HealthIntervalSample(
@@ -3217,22 +3226,20 @@ internal class AndroidHealthConnectBackend(
                 )
             }
 
-    private suspend fun readNutritionMetric(
+    override suspend fun readNutritionIntervals(
+        metrics: Set<String>,
         start: Instant,
         end: Instant,
-        checkActive: () -> Unit = {},
-        extractor: (NutritionRecord) -> Double?,
-    ): List<HealthIntervalSample> =
-        readAll(NutritionRecord::class, start, end, checkActive).mapNotNull { record ->
-            val value = extractor(record) ?: return@mapNotNull null
-            HealthIntervalSample(
-                start = record.startTime,
-                end = record.endTime,
-                value = value,
-                dataOrigin = record.metadata.dataOrigin.packageName,
-                startZoneOffset = record.startZoneOffset,
-                endZoneOffset = record.endZoneOffset,
-            )
+        checkActive: () -> Unit,
+    ): Map<String, List<HealthIntervalSample>> =
+        wrapSecurity {
+            checkActive()
+            requireRecordReadPermission(NutritionRecord::class, "nutrition")
+            val records = readAll(NutritionRecord::class, start, end, checkActive)
+            metrics.associateWith { metric ->
+                checkActive()
+                records.mapNotNull { it.nutritionSample(metric) }
+            }
         }
 
     private suspend fun <T : Record> readAll(
@@ -3439,6 +3446,34 @@ internal fun computeSkinTemperatureCelsius(
     return baselineCelsius + deltaCelsius
 }
 
+internal fun NutritionRecord.nutritionSample(metric: String): HealthIntervalSample? {
+    val value =
+        when (metric) {
+            "dietary_energy" -> energy?.inKilocalories
+            "protein" -> protein?.inGrams
+            "carbohydrates" -> totalCarbohydrate?.inGrams
+            "fat" -> totalFat?.inGrams
+            "sugar" -> sugar?.inGrams
+            "fiber" -> dietaryFiber?.inGrams
+            "sodium" -> sodium?.inMilligrams
+            "caffeine" -> caffeine?.inMilligrams
+            else -> null
+        } ?: return null
+    return HealthIntervalSample(startTime, endTime, value, metadata.dataOrigin.packageName, startZoneOffset, endZoneOffset)
+}
+
+private suspend fun HealthConnectBackend.selectedNutrition(
+    requested: Collection<String>,
+    start: Instant,
+    end: Instant,
+    checkActive: () -> Unit,
+): Map<String, List<HealthIntervalSample>> {
+    val fields = requested.intersect(HEALTH_NUTRITION_METRICS)
+    if (fields.isEmpty()) return emptyMap()
+    checkActive()
+    return readNutritionIntervals(fields, start, end, checkActive)
+}
+
 internal fun SkinTemperatureRecord.wristTemperaturePoints(): List<HealthPointSample> {
     if (measurementLocation != SkinTemperatureRecord.MEASUREMENT_LOCATION_WRIST) return emptyList()
     val baseline = this.baseline?.inCelsius
@@ -3595,6 +3630,7 @@ internal fun computeRestingEnergyIntervals(
     }
 
 private data class NativeBatchPlan(
+    val nutrition: Map<String, List<HealthIntervalSample>>,
     val overall: MutableMap<String, HealthAggregateResult>,
     val byBucket: MutableList<Map<String, HealthAggregateResult>>,
     val mergedCycling: MergedTimeWindows?,
@@ -3653,6 +3689,7 @@ internal suspend fun readLocalConnectedHealthSources(
     val origins = sortedSetOf<String>()
     val aggregates = linkedSetOf<String>()
     val native = backend.supportsNativeAggregation()
+    val nutrition = backend.selectedNutrition(readable, start, end, checkActive)
 
     fun addOrigin(origin: String?) {
         if (!origin.isNullOrBlank()) origins.add(origin)
@@ -3665,6 +3702,13 @@ internal suspend fun readLocalConnectedHealthSources(
 
     for (metric in readable) {
         checkActive()
+        if (metric in HEALTH_NUTRITION_METRICS) {
+            nutrition[metric].orEmpty().forEach {
+                checkActive()
+                if (overlaps(it.start, it.end) && it.value.validSourceAmount(metric)) addOrigin(it.dataOrigin)
+            }
+            continue
+        }
         val category = healthMetricSpecs[metric]?.category ?: continue
         // A distance total cannot distinguish walking from cycling. A calorie component alone
         // does not establish resting energy. Check actual intervals for activity and rest.
@@ -3718,6 +3762,12 @@ internal suspend fun readLocalConnectedHealthSources(
             batch.origins.forEach(::addOrigin)
             break
         }
+    }
+    checkActive()
+    if (readable.any { it in HEALTH_NUTRITION_METRICS } &&
+        HealthConnectPermissionCatalog.missingReadPermissions(readable, backend.grantedPermissions()).isNotEmpty()
+    ) {
+        throw MobileHealthPermissionException("Health Connect read permission changed while reading sources")
     }
     checkActive()
     return origins.toList()

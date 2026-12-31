@@ -10611,6 +10611,37 @@ internal fun Root(
                                                             canChat(activeChatProfile),
                                                     hasExplicitActionChatSession = mobileActions?.current != null,
                                                     activeSessionId = session.sessionId,
+                                                    receiptNotice = { account, bot, reviewScope ->
+                                                        val label = botFilterOptions.firstOrNull { it.profile == bot }?.label ?: bot
+                                                        val sid = session.historySessionId
+                                                        val access = session.accessRevision
+                                                        key(session, sid, access) {
+                                                            MobileChatReceiptBanner(
+                                                                account,
+                                                                bot,
+                                                                label,
+                                                                parity.mobileGrantStore,
+                                                                resultLock,
+                                                                liveBannerEntries,
+                                                                reviewScope = reviewScope,
+                                                                visible = {
+                                                                    navigation.workspace == null &&
+                                                                        sid == session.historySessionId &&
+                                                                        access == session.accessRevision &&
+                                                                        mayReadNow() &&
+                                                                        handoffAccountReady() &&
+                                                                        handoffPrivateChat() &&
+                                                                        canShowHandoff(bot) &&
+                                                                        session.botProfile == bot &&
+                                                                        !showResults &&
+                                                                        openResult == null &&
+                                                                        mobileActions?.current == null &&
+                                                                        !liveExecutionBannerActive
+                                                                },
+                                                                notice = { state.hint = it },
+                                                            )
+                                                        }
+                                                    },
                                                     pendingNotice = { subject, failure ->
                                                         mobileHandoffs.firstOrNull { it.subject.matches(subject) }?.let { item ->
                                                             ForegroundHandoffBanner(

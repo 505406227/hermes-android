@@ -64,6 +64,18 @@ private fun MobileBinding.requestMac(
     arguments: JSONObject,
 ) = mac("request", id, taskId, operation, ordered(arguments))
 
+/** In-memory selection only. A reused id must not inherit a previous result or dismissal. */
+internal data class ReviewableReceipt(
+    val profile: String,
+    val deviceId: String,
+    val id: String,
+    val registrationEpoch: Long,
+    private val receiptEpoch: String?,
+    private val sealedRow: String,
+) {
+    override fun toString() = "ReviewableReceipt"
+}
+
 /**
  * A foreground or background claim can finish out of order. Keep only the IDs needed for a GET
  * and keyed fingerprints. Never persist location, calendar details, leases, user consent or device keys.
@@ -76,7 +88,7 @@ internal class MobileReceiptLog(
         this(context.applicationContext.accountPreferences("calendar_registration", scope.identity), profile)
 
     private companion object {
-        val executing = ConcurrentHashMap.newKeySet<String>()
+        val executing = ConcurrentHashMap<String, Pair<String, String>>()
     }
 
     private val open = "current:$profile:pending"
@@ -107,6 +119,49 @@ internal class MobileReceiptLog(
             record
         }
 
+    /** After clearTemporary the registration state is gone but the original device id is retained. */
+    fun reviewable(): List<ReviewableReceipt> =
+        try {
+            synchronized(prefs) {
+                val registration = MobileRegistration(prefs, profile, false)
+                val device = registration.deviceId ?: return@synchronized emptyList()
+                if (!current() || prefs.getString("current:$profile:state", null) !in setOf(null, "registered")) {
+                    return@synchronized emptyList()
+                }
+                val generation = registration.sessionEpoch
+                prefs.getString(open, null)?.lines().orEmpty().mapNotNull { line ->
+                    val id = line.substringBefore(':')
+                    if (id.isBlank() || executing.containsValue(device to id)) return@mapNotNull null
+                    ReviewableReceipt(profile, device, id, generation, epoch, line)
+                }
+            }
+        } catch (_: ClassCastException) {
+            // A damaged pending slot still blocks intake. Do not open or discard it from chat.
+            emptyList()
+        }
+
+    fun forVerification(
+        binding: MobileBinding,
+        selected: ReviewableReceipt?,
+    ): List<MobileReceipt> =
+        synchronized(prefs) {
+            val records = outstanding(binding)
+            if (selected == null) return@synchronized records
+            check(binding.id == selected.deviceId && selected in reviewable())
+            listOf(records.single { it.id == selected.id })
+        }
+
+    fun dismissReviewed(
+        binding: MobileBinding,
+        selected: ReviewableReceipt,
+    ): Boolean =
+        synchronized(prefs) {
+            if (selected !in reviewable()) return@synchronized false
+            // Verify the original sealed result and consume exactly this row under the same lock.
+            forVerification(binding, selected)
+            MobileRegistration(prefs, profile, false).dismissUnverifiedReceipt(selected.id, binding.id)
+        }
+
     /** Lease rotation does not authorize running an interrupted or already completed device task twice. */
     fun reserve(
         binding: MobileBinding,
@@ -120,11 +175,11 @@ internal class MobileReceiptLog(
             ) {
                 return null
             }
-            binding.effectKey(profile, task).takeIf { executing.add(it) }
+            binding.effectKey(profile, task).takeIf { executing.putIfAbsent(it, binding.id to task.id) == null }
         }
 
     fun release(key: String) {
-        executing.remove(key)
+        if (executing.remove(key) != null && hasPending) MobileRegistration.notifyChanged()
     }
 
     private fun recent() = prefs.getString(history, null)?.lines().orEmpty()
@@ -168,8 +223,12 @@ internal class MobileReceiptLog(
     fun settle(
         binding: MobileBinding,
         receipt: MobileReceipt,
+        selected: ReviewableReceipt? = null,
     ) = synchronized(prefs) {
         check(current())
+        if (selected != null) {
+            check(binding.id == selected.deviceId && receipt.id == selected.id && selected in reviewable())
+        }
         val pending = outstanding(binding)
         check(receipt in pending)
         val remaining = (pending - receipt).joinToString("\n") { encode(binding, it, it.id) }
@@ -180,7 +239,7 @@ internal class MobileReceiptLog(
         val clearOrphan = nextOpen == null && prefs.getString("current:$profile:state", null) == null
         if (clearOrphan) updates["current:$profile"] = null
         check(prefs.commitOrRestore(updates))
-        if (clearOrphan) MobileRegistration.notifyChanged()
+        if (clearOrphan || !executing.containsValue(binding.id to receipt.id)) MobileRegistration.notifyChanged()
     }
 
     private fun encode(

@@ -1,9 +1,13 @@
 package app.hermes.android
 
 import androidx.health.connect.client.records.BasalMetabolicRateRecord
+import androidx.health.connect.client.records.NutritionRecord
 import androidx.health.connect.client.records.metadata.DataOrigin
 import androidx.health.connect.client.records.metadata.Metadata
+import androidx.health.connect.client.units.Energy
+import androidx.health.connect.client.units.Mass
 import androidx.health.connect.client.units.Power
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
 import org.json.JSONObject
@@ -1417,7 +1421,7 @@ class MobileHealthConnectExecutorTest {
             // Only the requested resting-energy calculation needs the underlying calorie records.
             val priorityMetrics = setOf("steps", "flights_climbed", "exercise_minutes")
             assertTrue(backend.readMetrics.none { it in priorityMetrics })
-            assertEquals(listOf("total_calories", "active_energy", "basal_calories", "water", "protein"), backend.readMetrics)
+            assertEquals(listOf("protein", "total_calories", "active_energy", "basal_calories", "water"), backend.readMetrics)
 
             val metrics = result.getJSONObject("metrics")
             val steps = metrics.getJSONObject("steps")
@@ -1971,6 +1975,233 @@ class MobileHealthConnectExecutorTest {
                     assertEquals(listOf(metric), readLocalConnectedHealthSources(backend, setOf(metric), clock = fixedClock))
                 }
                 assertTrue(backend.batchAggregateCalls.isEmpty())
+            }
+        }
+
+    @Test
+    fun nativeNutritionTotalsAndBucketsRequireThatFieldToBeRecorded() =
+        runTest {
+            val start = Instant.parse("2026-05-01T00:00:00Z")
+
+            fun day(n: Long) = start.plus(Duration.ofDays(n))
+
+            val backend = FakeHealthBackend(nativeAggregation = true)
+            val fields = setOf("dietary_energy", "protein", "carbohydrates", "fat", "sugar", "fiber", "sodium", "caffeine")
+
+            suspend fun summary(interval: String) =
+                MobileHealthConnectExecutor(backend, fixedClock)
+                    .executeWireSummary(
+                        JSONObject()
+                            .put("start", start.toString())
+                            .put("end", day(7).toString())
+                            .put("interval", interval)
+                            .put("metrics", JSONArray(fields)),
+                        fields,
+                    ).getJSONObject("metrics")
+
+            // A sum of missing Android fields can be tiny in grams, scaled in mg, or underflow in kcal.
+            val empty =
+                fields.associateWith { field ->
+                    val grams = 7 * Double.MIN_VALUE
+                    HealthAggregateResult(
+                        when (field) {
+                            "dietary_energy" -> 0.0
+                            "sodium", "caffeine" -> grams * 1000.0
+                            else -> grams
+                        },
+                    )
+                }
+            for ((field, amount) in empty) {
+                backend.aggregates[Triple(field, start, day(7))] = amount
+            }
+            val blank = summary("week")
+            for (field in fields) {
+                assertTrue(field, blank.getJSONObject(field).isNull("total"))
+                assertTrue(
+                    field,
+                    blank
+                        .getJSONObject(field)
+                        .getJSONArray("series")
+                        .getJSONObject(0)
+                        .isNull("value"),
+                )
+            }
+
+            for (field in fields) {
+                backend.summed[field] = listOf(HealthIntervalSample(start, day(1), 0.0, "meal.synthetic"))
+            }
+            val zero = summary("week")
+            for (field in fields) {
+                assertEquals(field, 0.0, zero.getJSONObject(field).getDouble("total"), 0.0)
+            }
+
+            backend.summed["dietary_energy"] = listOf(HealthIntervalSample(day(1), day(2), 700.0, "food.synthetic"))
+            backend.summed["protein"] =
+                listOf(
+                    HealthIntervalSample(start, day(1), 0.0, "first.synthetic"),
+                    HealthIntervalSample(day(3).minusSeconds(10), day(3).plusSeconds(10), 20.0, "first.synthetic"),
+                    HealthIntervalSample(day(3), day(4), 4.0, "second.synthetic"),
+                )
+            backend.aggregates[Triple("dietary_energy", start, day(7))] = HealthAggregateResult(700.0)
+            backend.aggregates[Triple("protein", start, day(7))] = HealthAggregateResult(24.0)
+            backend.groupedBuckets =
+                (0L..6).map { i ->
+                    val amounts = empty.toMutableMap()
+                    if (i == 1L) amounts["dietary_energy"] = HealthAggregateResult(700.0)
+                    if (i == 2L) amounts["protein"] = HealthAggregateResult(8.0)
+                    if (i == 3L) amounts["protein"] = HealthAggregateResult(16.0)
+                    HealthGroupedAggregateBucket(day(i), day(i + 1), amounts)
+                }
+            val daily = summary("day")
+            val protein = daily.getJSONObject("protein")
+            val series = protein.getJSONArray("series")
+            assertEquals(24.0, protein.getDouble("total"), 0.0)
+            assertEquals(0.0, series.getJSONObject(0).getDouble("value"), 0.0)
+            assertTrue(series.getJSONObject(1).isNull("value"))
+            assertEquals(8.0, series.getJSONObject(2).getDouble("value"), 0.0)
+            assertEquals(16.0, series.getJSONObject(3).getDouble("value"), 0.0)
+            assertTrue(series.getJSONObject(4).isNull("value"))
+            assertEquals(2, protein.getInt("source_count"))
+            assertTrue(protein.getBoolean("source_overlap"))
+            assertFalse("synthetic" in daily.toString())
+            assertEquals(
+                700.0,
+                daily
+                    .getJSONObject("dietary_energy")
+                    .getJSONArray("series")
+                    .getJSONObject(1)
+                    .getDouble("value"),
+                0.0,
+            )
+
+            // Do not attribute an overlapping but longer SDK bucket to the requested day.
+            backend.groupedBuckets = listOf(HealthGroupedAggregateBucket(day(2), day(4), mapOf("protein" to HealthAggregateResult(24.0))))
+            val mismatched = summary("day").getJSONObject("protein")
+            assertTrue(mismatched.getJSONArray("series").getJSONObject(2).isNull("value"))
+            assertEquals(24.0, mismatched.getDouble("total"), 0.0)
+        }
+
+    @Test
+    fun localNutritionSourcesOnlyIncludeSelectedFieldsEvenWhenTheBatchHasOrigins() =
+        runTest {
+            val end = fixedClock.instant()
+            val start = end.minus(Duration.ofDays(HEALTH_HISTORY_WINDOW_DAYS))
+            val backend = FakeHealthBackend(nativeAggregation = true)
+            backend.aggregates[Triple("protein", start, end)] = HealthAggregateResult(0.0, setOf("meal.synthetic"))
+            backend.summed["dietary_energy"] = listOf(HealthIntervalSample(start, end, 500.0, "meal.synthetic"))
+
+            suspend fun sources() = readLocalConnectedHealthSources(backend, setOf("protein"), clock = fixedClock)
+            assertTrue(sources().isEmpty())
+            backend.summed["protein"] =
+                listOf(
+                    HealthIntervalSample(start, end, 0.0, "zero.synthetic"),
+                    HealthIntervalSample(start, end, 1.0, "zero.synthetic"),
+                    HealthIntervalSample(end, end.plusSeconds(1), 2.0, "outside.synthetic"),
+                )
+            assertEquals(listOf("zero.synthetic"), sources())
+            assertEquals(listOf("protein", "protein"), backend.readMetrics)
+            backend.granted.clear()
+            assertTrue(sources().isEmpty())
+            assertEquals(2, backend.readCalls)
+        }
+
+    @Test
+    fun nutritionReadsOnlyTheSelectedFieldInItsWireUnit() {
+        val start = fixedClock.instant()
+        val end = start.plusSeconds(1)
+        val meal =
+            NutritionRecord(
+                startTime = start,
+                endTime = end,
+                startZoneOffset = null,
+                endZoneOffset = null,
+                metadata = Metadata.manualEntry(),
+                energy = Energy.kilocalories(42.0),
+            )
+        assertEquals(42.0, meal.nutritionSample("dietary_energy")!!.value, 0.0)
+        val macros =
+            NutritionRecord(
+                startTime = start,
+                endTime = end,
+                startZoneOffset = null,
+                endZoneOffset = null,
+                metadata = Metadata.manualEntry(),
+                protein = Mass.grams(0.0),
+                totalCarbohydrate = Mass.grams(5.0),
+                totalFat = Mass.grams(2.0),
+                sugar = Mass.grams(3.0),
+                dietaryFiber = Mass.grams(1.0),
+                sodium = Mass.grams(0.012),
+                caffeine = Mass.grams(0.015),
+            )
+        assertEquals(null, macros.nutritionSample("dietary_energy"))
+        val fields =
+            mapOf(
+                "protein" to 0.0,
+                "carbohydrates" to 5.0,
+                "fat" to 2.0,
+                "sugar" to 3.0,
+                "fiber" to 1.0,
+                "sodium" to 12.0,
+                "caffeine" to 15.0,
+            )
+        for ((field, expected) in fields) {
+            assertEquals(field, null, meal.nutritionSample(field))
+            assertEquals(field, expected, macros.nutritionSample(field)!!.value, 1e-9)
+        }
+    }
+
+    @Test
+    fun nutritionReadsOnceWithinScopeAndPropagatesCancellationRevocationAndReadFailure() =
+        runTest {
+            val selected = setOf("protein", "sodium")
+            val permissions = HealthConnectPermissionCatalog.requiredReadPermissions(selected)
+            assertEquals(1, permissions.size)
+            for (local in listOf(true, false)) {
+                val base = FakeHealthBackend(granted = permissions.toMutableSet(), nativeAggregation = true)
+                val calls = mutableListOf<Set<String>>()
+                var afterRead: () -> Unit = {}
+                var cancelled = false
+                val backend =
+                    object : HealthConnectBackend by base {
+                        override suspend fun readNutritionIntervals(
+                            metrics: Set<String>,
+                            start: Instant,
+                            end: Instant,
+                            checkActive: () -> Unit,
+                        ): Map<String, List<HealthIntervalSample>> {
+                            calls.add(metrics)
+                            afterRead()
+                            return metrics.associateWith { listOf(HealthIntervalSample(start, end, 0.0, "meal.synthetic")) }
+                        }
+                    }
+
+                suspend fun read() {
+                    val active = { if (cancelled) throw CancellationException("stopped") }
+                    if (local) {
+                        readLocalConnectedHealthSources(backend, selected, clock = fixedClock, checkActive = active)
+                    } else {
+                        MobileHealthConnectExecutor(backend, fixedClock).executeWireSummary(
+                            JSONObject()
+                                .put("start", "2026-05-01T00:00:00Z")
+                                .put("end", "2026-05-08T00:00:00Z")
+                                .put("metrics", JSONArray(selected)),
+                            allowedReadMetrics = selected,
+                            checkActive = active,
+                        )
+                    }
+                }
+
+                read()
+                afterRead = { cancelled = true }
+                assertLogError<CancellationException> { read() }
+                cancelled = false
+                afterRead = { error("read failed") }
+                assertLogError<IllegalStateException> { read() }
+                afterRead = { base.granted.clear() }
+                assertLogError<MobileHealthPermissionException> { read() }
+                assertEquals(List(4) { selected }, calls)
+                assertTrue(base.readMetrics.isEmpty())
             }
         }
 
