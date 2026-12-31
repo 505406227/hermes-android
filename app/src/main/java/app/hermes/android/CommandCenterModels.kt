@@ -183,7 +183,9 @@ internal data class CommandCenterCounts(
     val deliveryErrors: Int = 0,
     val failedRuns: Int = 0,
     val unreadScheduled: Int = 0,
+    val interruptedRuns: Int = 0,
 ) {
+    val totalIssues: Int get() = failedRuns + interruptedRuns + deliveryErrors
     val totalActive: Int get() = activeRuns + activeSubagents + backgroundProcesses
     val totalAttention: Int get() = pendingApprovals + pendingClarifications + deliveryErrors
 }
@@ -835,6 +837,7 @@ internal object CommandCenterAggregator {
             pendingClarifications = items.count { !it.expired && it.category == CommandCenterCategory.CLARIFICATION },
             deliveryErrors = items.count { !it.expired && it.category == CommandCenterCategory.DELIVERY_ERROR },
             failedRuns = items.count { it.category == CommandCenterCategory.FAILED },
+            interruptedRuns = items.count { it.category == CommandCenterCategory.INTERRUPTED },
             unreadScheduled = items.count { it.category == CommandCenterCategory.SCHEDULED_RESULT && it.unread },
         )
 

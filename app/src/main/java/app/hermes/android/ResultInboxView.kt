@@ -41,7 +41,11 @@ internal class ResultReadingTarget(
                 entry.rowId != null &&
                 (stored.rowId == null || stored.rowId == entry.rowId)
             ) {
-                stored.copy(storageIssue = null, rowId = entry.rowId)
+                stored.copy(
+                    storageIssue = null,
+                    rowId = entry.rowId,
+                    body = if (stored.interrupted && !stored.hasReplyBody && entry.body.isNotBlank()) entry.body else stored.body,
+                )
             } else {
                 stored
             }
@@ -182,7 +186,13 @@ internal fun ResultDialog(
                 )
                 if (cachedOnly) Text("暂时无法联网核实，仅显示本机保存的结果。")
                 item.storageIssue?.let { issue ->
-                    Text(issue.notice, color = scheme.onSurface, style = MaterialTheme.typography.bodyMedium)
+                    val notice =
+                        if (item.interrupted && !item.hasReplyBody) {
+                            "中断回执没有正文。请到原对话核对保存状态。"
+                        } else {
+                            issue.notice
+                        }
+                    Text(notice, color = scheme.onSurface, style = MaterialTheme.typography.bodyMedium)
                     if (onCheckStorage != null) {
                         TextButton(
                             enabled = !checking,
@@ -197,10 +207,14 @@ internal fun ResultDialog(
                                 }
                             },
                         ) { Text(if (checking) "正在核对…" else "核对保存状态") }
-                        if (unconfirmed && !checking) Text("尚未确认补记成功，原文仍在本机")
+                        if (unconfirmed && !checking) {
+                            Text(if (item.hasReplyBody) "尚未确认补记成功，原文仍在本机" else "尚未确认补记成功")
+                        }
                     }
-                    if (item.body.isNotBlank()) {
-                        TextButton(onClick = { copyPlainTextSilently(context, "回答", item.body) }) { Text("复制完整回答") }
+                    if (item.hasReplyBody) {
+                        TextButton(onClick = { copyPlainTextSilently(context, "回答", item.body) }) {
+                            Text(if (item.interrupted) "复制已收到的内容" else "复制完整回答")
+                        }
                     }
                 }
                 Column(
@@ -214,7 +228,8 @@ internal fun ResultDialog(
                     if (item.body.isBlank() && item.source.kind == ResultKind.Group) {
                         Text("尚未取回正文，请查看原讨论。")
                     } else {
-                        ResultBody(item.body.ifBlank { "本次任务没有正文" }, onRead)
+                        val fallback = if (item.interrupted) "请到原对话核对进度。部分操作可能已经执行。" else "本次任务没有正文"
+                        ResultBody(item.body.ifBlank { fallback }, onRead)
                     }
                 }
             }

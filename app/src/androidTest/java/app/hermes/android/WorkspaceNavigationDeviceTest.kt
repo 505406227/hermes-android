@@ -33,6 +33,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.click
@@ -945,6 +946,8 @@ class WorkspaceNavigationDeviceTest {
             var directory by mutableStateOf(SessionDirectory())
             var checking by mutableStateOf(false)
             var results by mutableStateOf<List<TaskResult>>(emptyList())
+            val opened = mutableListOf<ForegroundHandoffItem>()
+            var mobile by mutableStateOf<List<ForegroundHandoffItem>>(emptyList())
             val completed =
                 TaskResult(
                     source = ResultSource(ResultKind.Native, "rose", "s1", "task-1", "日报汇总"),
@@ -963,6 +966,8 @@ class WorkspaceNavigationDeviceTest {
                             profiles = fixture.profiles,
                             directory = directory,
                             inbox = emptyList(),
+                            mobileHandoffs = mobile,
+                            onOpenMobileHandoff = { opened.add(it) },
                             running = emptyList(),
                             results = results,
                             deliveries = 0,
@@ -1001,7 +1006,105 @@ class WorkspaceNavigationDeviceTest {
             ui.runOnIdle { results = emptyList() }
             ui.onNodeWithTag("directory-Activity").performScrollToNode(hasTestTag("activity-idle"))
             ui.onNodeWithTag("activity-idle").assertIsDisplayed()
+            val owner = MobileGrantSubject("https://127.0.0.1/", "account", "device", "rose")
+            val item = ForegroundHandoffItem(owner, 5L, 2, Long.MAX_VALUE, 1L)
+            val hidden = item.copy(subject = owner.copy(botProfile = "outside-directory"))
+            ui.runOnIdle { mobile = listOf(hidden, item) }
+            ui.onNodeWithTag("directory-Activity").performScrollToNode(hasTestTag("activity-mobile-handoff"))
+            ui.onNodeWithTag("activity-idle").assertDoesNotExist()
+            ui.onNodeWithTag("activity-completed").assertDoesNotExist()
+            ui.onNodeWithText("outside-directory").assertDoesNotExist()
+            ui.onNodeWithText("2 项手机请求待处理").assertIsDisplayed()
+            ui.onNodeWithText("Rose").assertIsDisplayed()
+            ui.onNodeWithTag("activity-mobile-handoff").performClick()
+            ui.runOnIdle {
+                assertEquals(listOf(item), opened)
+                assertEquals(listOf(hidden, item), mobile)
+                mobile = listOf(hidden)
+            }
+            ui.onNodeWithTag("activity-mobile-handoff").assertDoesNotExist()
+            ui.onNodeWithTag("directory-Activity").performScrollToNode(hasTestTag("activity-idle"))
+            ui.onNodeWithTag("activity-idle").assertIsDisplayed()
         }
+    }
+
+    @Test
+    fun compactHandoffBannerWaitsForManualRetryAndNeverReplaysAnUnverifiedResult() {
+        val owner = MobileGrantSubject("https://127.0.0.1/", "account", "device", "rose")
+        val item = ForegroundHandoffItem(owner, 5L, 1, Long.MAX_VALUE, 1L)
+        var retries = 0
+        var reviews = 0
+        var failure by mutableStateOf(ForegroundHandoffRetry(ForegroundHandoffRetryReason.SERVER_BUSY, 12L, null))
+        ui.setContent {
+            Compact {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    ForegroundHandoffBanner(item, "Rose", recovery = failure.recovery { reviews++ })
+                }
+            }
+        }
+        ui.onNodeWithText("Rose · 1 项手机请求待处理").assertIsDisplayed()
+        ui.onNodeWithText("还需等待 12 秒", substring = true).assertIsDisplayed()
+        ui.onNodeWithText("重试接收").performScrollTo().assertIsNotEnabled()
+        ui.runOnIdle { failure = ForegroundHandoffRetry(ForegroundHandoffRetryReason.NETWORK, 0L) { retries++ } }
+        ui.onNodeWithText("暂时无法连接，请检查网络").performScrollTo().assertIsDisplayed()
+        ui.runOnIdle { assertEquals(0, retries) }
+        ui.onNodeWithText("重试接收").performScrollTo().performClick()
+        ui.runOnIdle {
+            assertEquals(1, retries)
+            failure = ForegroundHandoffRetry(ForegroundHandoffRetryReason.REVIEW_RECEIPT, 0L) { error("No replay") }
+        }
+        ui.onNodeWithText("重试接收").assertDoesNotExist()
+        ui.onNodeWithText("核对上次结果").performScrollTo().performClick()
+        ui.runOnIdle {
+            assertEquals(1, retries)
+            assertEquals(1, reviews)
+        }
+    }
+
+    @Test
+    fun oldLocalDraftCannotHideTheOnlyWayToOpenAnEligiblePrivateChat() {
+        val session =
+            SessionState("legacy").apply {
+                botProfile = "rose"
+                sessionId = "draft"
+                placeholderSid = true
+            }
+        val entry = SessionSidebarItem("local:legacy", "旧会话草稿", null, false, 1L, {}, profileName = "rose", hasLocalDraft = true)
+        val row = MessageFeedRow(entry, MessageSummary("", 1L, 0, MessageStatus.Idle), null, local = session)
+        val owner = MobileGrantSubject("https://127.0.0.1/", "account", "device", "rose")
+        val item = ForegroundHandoffItem(owner, 5L, 1, Long.MAX_VALUE, 1L)
+        val ordinaryHistory = listOf(row)
+        assertTrue(item.privateRows(ordinaryHistory).isEmpty())
+        assertTrue(ordinaryHistory.single().local === session)
+        session.placeholderSid = false
+        assertEquals(ordinaryHistory, item.privateRows(ordinaryHistory))
+        session.writePolicy = SessionWritePolicy.PendingSourceVerification
+        assertTrue(item.privateRows(ordinaryHistory).isEmpty())
+    }
+
+    @Test
+    fun mobileHandoffOnlyUsesABoundPrivateChatOrItsExplicitlyOpenedComposer() {
+        val session = SessionState("handoff")
+        assertTrue(!session.canHostForegroundHandoff(currentComposer = true))
+        session.botProfile = "rose"
+        assertTrue(session.canHostForegroundHandoff(currentComposer = true))
+        assertTrue(!session.canHostForegroundHandoff(currentComposer = false))
+        session.sessionId = "first"
+        assertTrue(session.canHostForegroundHandoff(currentComposer = false))
+        session.sourceChannel = "telegram"
+        assertTrue(!session.canHostForegroundHandoff(currentComposer = false))
+        session.sourceChannel = null
+        session.hostedRoomKey = "room"
+        assertTrue(!session.canHostForegroundHandoff(currentComposer = false))
+        session.hostedRoomKey = null
+        session.archivedKnown = true
+        assertTrue(!session.canHostForegroundHandoff(currentComposer = false))
+        session.archivedKnown = false
+        session.stale = true
+        assertTrue(!session.canHostForegroundHandoff(currentComposer = false))
+        session.stale = false
+        session.writePolicy = SessionWritePolicy.PendingSourceVerification
+        assertTrue(!session.canHostForegroundHandoff(currentComposer = false))
     }
 
     @Test

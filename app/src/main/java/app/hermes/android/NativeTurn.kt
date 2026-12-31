@@ -4,14 +4,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -223,9 +228,38 @@ internal fun nativeOutcome(outcome: String): String? =
         else -> null
     }
 
+private fun JSONObject.completionStatus(): String? = nativeOutcome(clean("status")) ?: nativeOutcome(clean("outcome"))
+
 internal class NativeReconnectNeeded : Exception()
 
 internal class NativeTurnUnconfirmed : Exception()
+
+internal fun isProviderWaitNotice(text: String): Boolean = text.trim() == PROVIDER_WAIT_INTERRUPTED || providerWaitInterrupted(text)
+
+/** Only for a verified interruption. Either diagnostic can identify a provider wait or be echoed as the reply. */
+internal class InterruptedReply(
+    text: String,
+    error: String,
+    failureReason: String = "",
+) {
+    val providerInterruption =
+        listOf(error, failureReason, text).let { fields ->
+            fields.firstOrNull(::providerWaitInterrupted) ?: fields.firstOrNull { it.trim() == PROVIDER_WAIT_INTERRUPTED }
+        }
+    val body: String
+
+    init {
+        val value = text.trim()
+        val missing = value.isEmpty() || value == error.trim() || value == failureReason.trim()
+        val notice = transcriptNotice(text)
+        body =
+            when {
+                providerInterruption != null && (missing || notice != null || isProviderWaitNotice(value)) -> PROVIDER_WAIT_INTERRUPTED
+                missing -> ""
+                else -> notice ?: text
+            }
+    }
+}
 
 internal const val DESKTOP_DELIVERY_NOTICE = "发送结果待核对。原稿已保留，待发队列已暂停，请先查看会话历史。"
 
@@ -561,7 +595,7 @@ internal class NativeTurnStream(
 
     fun reviewHeldTurn(): Boolean {
         if (held == null || connection == null) return false
-        checkReceipt.trySend(true)
+        explicitReview.trySend(Unit)
         return true
     }
 
@@ -572,16 +606,22 @@ internal class NativeTurnStream(
         private set
 
     fun reviewStatus() {
-        if (connection == null || admissionId.isBlank() || stopping || held != null) return
+        val link = connection ?: return
+        if (admissionId.isBlank() || stopping || held != null) return
+        val checking = "正在核对记录…"
+        if (checkingOn === link) {
+            receiptHint = checking
+            return
+        }
         val now = System.currentTimeMillis()
-        if (now - lastReceiptCheck < 3_000L || receiptHint == "正在核对记录…") return
+        if (now - lastReceiptCheck < 3_000L || receiptHint == checking) return
         lastReceiptCheck = now
-        receiptHint = "正在核对记录…"
-        checkReceipt.trySend(false)
+        receiptHint = checking
+        checkReceipt.trySend(Unit)
     }
 
     fun checkStopReceipt() {
-        checkReceipt.trySend(true)
+        explicitReview.trySend(Unit)
     }
 
     var steering by mutableStateOf(false)
@@ -596,17 +636,22 @@ internal class NativeTurnStream(
     private var promptClaim: Pair<String, Long>? = null
     private var promptClaimGeneration = -1L
     private var promptSnapshot: Pair<String, Long>? = null
-    private val checkReceipt = Channel<Boolean>(Channel.CONFLATED)
+    private val checkReceipt = Channel<Unit>(Channel.CONFLATED)
+    private val explicitReview = Channel<Unit>(Channel.CONFLATED)
     private var lastReceiptCheck = 0L
+    private var lastLiveProgressMs: Long? = null
+    private var checkingOn: NativeGatewayConnection? = null
 
     fun checkAfterSilence(
         turn: LiveTurn,
         now: Long = System.currentTimeMillis(),
     ) {
-        if (turn.finished || connection == null || admissionId.isBlank()) return
+        if (turn.finished || connection == null || checkingOn === connection || admissionId.isBlank()) return
+        // Directory hints and the live reader share the same silence window after a real event.
+        if (lastLiveProgressMs?.let { silentClockMs() - it < SILENT_RUNNING_LIVENESS_INITIAL_MS } == true) return
         if (now - maxOf(turn.lastEventAt, turn.startedAt, lastReceiptCheck) < SILENT_RUNNING_LIVENESS_INITIAL_MS) return
         lastReceiptCheck = now
-        checkReceipt.trySend(false)
+        checkReceipt.trySend(Unit)
     }
 
     val confirmedInputRow: Long? get() = completion?.userRowId ?: submittedRowId
@@ -694,11 +739,14 @@ internal class NativeTurnStream(
 
         val receiptEpoch = attached.snapshot.nativeText("replay_epoch").ifBlank { checkpoint.epoch }
 
-        suspend fun getReceipt(includeResult: Boolean = false): JSONObject =
+        suspend fun getReceipt(
+            includeResult: Boolean = false,
+            boundary: NativeReceiptBoundary? = null,
+        ): JSONObject =
             connection
-                .call(
-                    "prompt.receipt",
+                .promptReceipt(
                     sessionParams().put("admission_id", admissionId).apply { if (includeResult) put("include_result", true) },
+                    boundary,
                 ).also { receipt ->
                     if (!receipt.matchesReplayEpoch(receiptEpoch) ||
                         !attached.acceptsPromptEnvelope(receipt, connection.profile, submissionId) ||
@@ -881,6 +929,91 @@ internal class NativeTurnStream(
         val budget = NativeReconnectBudget.startLive(onLive)
         var silentCheckAttempt = 0
         var lastSilentBaselineMs = silentClockMs()
+        var progress = 0L
+        val liveStream = turn.native
+        val subscription = connection.subscription
+        val liveEpoch = epoch
+
+        fun verifyReader() {
+            // A logout supersedes even a frame that had already resumed the suspended receiver.
+            if (connection.ended.isCompleted) {
+                val failure = connection.ended.getCompleted()
+                if (!failure.retryable || transportIssue(failure) in setOf(ServiceIssue.AUTHENTICATION, ServiceIssue.PERMISSION)) {
+                    throw failure
+                }
+            }
+            if (this.connection !== connection ||
+                connection.subscription !== subscription ||
+                turn.native !== liveStream ||
+                turn.finished ||
+                admissionId != receiptAdmissionId ||
+                epoch != liveEpoch
+            ) {
+                throw NativeTurnUnconfirmed()
+            }
+        }
+
+        fun noteProgress() {
+            progress++
+            silentCheckAttempt = 0
+            lastSilentBaselineMs = silentClockMs()
+            lastLiveProgressMs = lastSilentBaselineMs
+            turn.lastEventAt = System.currentTimeMillis()
+            receiptHint = null
+        }
+
+        val onPromptChanged = ::noteProgress
+
+        fun consumeFrame(
+            params: JSONObject,
+            failedCheck: Exception? = null,
+        ): NativeCompletion? {
+            verifyReader()
+            if (params.opt("method") == "clarify") {
+                if (held == null && failedCheck == null) {
+                    val previousParts = turn.parts
+                    params.nativeReverseClarification()?.let { request ->
+                        acceptClarification(connection, attached.sessionId, turn, request)
+                        if (turn.parts !== previousParts) noteProgress()
+                    }
+                }
+                return null
+            }
+            val event = NativeEvent.read(params)
+            if (event.sessionId == attached.sessionId &&
+                (event.type == "session.replay_gap" || (event.seq >= 0L && event.epoch != epoch))
+            ) {
+                // A gap after a failed lookup must preserve that failure and its stability budget.
+                if (failedCheck != null) throw failedCheck
+                budget?.receiptChecked()
+                throw NativeReconnectNeeded()
+            }
+            // After a transient failure only a matching completion can settle this turn.
+            // Leave all other cursor and prompt changes for replay on the next connection.
+            if (failedCheck != null) {
+                if (event.type != "message.complete" || event.admissionId != admissionId) return null
+                if (generation != null && event.generation != generation) return null
+                if (event.generation == null && event.payload.clean("outcome") != "cancelled") return null
+                // applyEvent advances the cursor and prompt claim before rendering a completion.
+                if (event.payload.completionStatus() == null) return null
+            }
+            val previousSeq = sequence
+            applyEvent(turn, attached.sessionId, event, onSubagentEvent, onPromptChanged)?.let {
+                receiptHint = null
+                return it
+            }
+            if (event.type !in nativePromptEventTypes &&
+                event.sessionId == attached.sessionId &&
+                sequence > previousSeq &&
+                event.admissionId == admissionId &&
+                event.generation != null &&
+                event.generation == generation
+            ) {
+                noteProgress()
+            }
+            return null
+        }
+
         while (true) {
             val intervalMs = nextSilentLivenessDelayMs(silentCheckAttempt)
             val remainingMs = (lastSilentBaselineMs + intervalMs - silentClockMs()).coerceAtLeast(1L)
@@ -889,10 +1022,8 @@ internal class NativeTurnStream(
                     connection.events.onReceiveCatching {
                         LoopSignal.Frame(it.getOrNull() ?: throw NativeReconnectNeeded())
                     }
-                    checkReceipt.onReceive { manual ->
-                        if (manual && pendingHold != null) notice = pendingHold.recheck(connection)
-                        LoopSignal.CheckReceipt(manual = manual, silent = false)
-                    }
+                    explicitReview.onReceive { LoopSignal.CheckReceipt(manual = true, silent = false) }
+                    checkReceipt.onReceive { LoopSignal.CheckReceipt(manual = false, silent = false) }
                     onTimeout(remainingMs) {
                         LoopSignal.CheckReceipt(manual = false, silent = true)
                     }
@@ -901,10 +1032,34 @@ internal class NativeTurnStream(
                 if (signal.silent) {
                     lastReceiptCheck = System.currentTimeMillis()
                 }
-                // active_list can be idle while a completion is in transit. Only the matching receipt settles this turn.
-                budget?.checkingReceipt()
-                val confirmed = getReceipt(includeResult = true)
-                onReceipt(confirmed)
+                val before = progress
+                checkingOn = connection
+                // A timeout may win select just as the directory reports idle. Merge pending
+                // hints into this lookup, keeping stop and held-turn reviews independent.
+                checkReceipt.tryReceive()
+                val manual = explicitReview.tryReceive().isSuccess || signal.manual
+                val showStatus: Boolean
+                val result =
+                    try {
+                        if (manual && pendingHold != null) notice = pendingHold.recheck(connection)
+                        budget?.checkingReceipt()
+                        readLiveReceipt(connection, { getReceipt(includeResult = true, boundary = it) }, ::verifyReader, ::consumeFrame)
+                            .also { showStatus = receiptHint != null }
+                    } finally {
+                        if (checkingOn === connection) {
+                            checkingOn = null
+                            receiptHint = null
+                        }
+                    }
+                verifyReader()
+                val confirmed =
+                    when (result) {
+                        is LiveCheck.Completed -> {
+                            budget?.receiptChecked()
+                            return result.completion
+                        }
+                        is LiveCheck.Receipt -> result.row
+                    }
                 val status = confirmed.clean("status")
                 val validTerminal =
                     status == "terminal" &&
@@ -912,7 +1067,15 @@ internal class NativeTurnStream(
                         confirmed.clean("admission_id") == admissionId &&
                         confirmed.optJSONObject("ref")?.clean("session_id") == attached.sessionId &&
                         (generation == null || !confirmed.has("execution_generation") || confirmed.executionGeneration() == generation)
-                if ((receiptHint != null || (signal.silent && pendingHold == null)) && !validTerminal) {
+                // A late nonterminal snapshot cannot replace newer progress or its silence baseline.
+                if (!validTerminal && pendingHold == null && progress != before) {
+                    // A stop review still needs its own result even after a progress event.
+                    if (manual) onReceipt(confirmed)
+                    budget?.receiptChecked()
+                    continue
+                }
+                onReceipt(confirmed)
+                if ((showStatus || (signal.silent && pendingHold == null)) && !validTerminal) {
                     receiptHint =
                         when {
                             confirmed.hasReceiptError() ||
@@ -963,43 +1126,77 @@ internal class NativeTurnStream(
                 }
                 continue
             }
-            val params = (signal as LoopSignal.Frame).params
-            if (params.opt("method") == "clarify") {
-                if (held == null) {
-                    params.nativeReverseClarification()?.let { request ->
-                        acceptClarification(connection, attached.sessionId, turn, request)
-                        if (request.sessionId == attached.sessionId) {
-                            silentCheckAttempt = 0
-                            lastSilentBaselineMs = silentClockMs()
-                        }
-                    }
-                }
-                continue
-            }
-            val event = NativeEvent.read(params)
-            if (event.sessionId == attached.sessionId &&
-                (event.type == "session.replay_gap" || (event.seq >= 0L && event.epoch != epoch))
-            ) {
-                throw NativeReconnectNeeded()
-            }
-            val previousSeq = sequence
-            apply(turn, attached.sessionId, event, onSubagentEvent)?.let {
-                receiptHint = null
-                return it
-            }
-            val progressedThisTurn =
-                event.sessionId == attached.sessionId &&
-                    sequence > previousSeq &&
-                    (
-                        event.admissionId == admissionId ||
-                            (event.type in nativePromptEventTypes && event.payload.executionGeneration() == generation)
-                    )
-            if (progressedThisTurn) {
-                silentCheckAttempt = 0
-                lastSilentBaselineMs = silentClockMs()
-            }
+            consumeFrame((signal as LoopSignal.Frame).params)?.let { return it }
         }
     }
+
+    private sealed interface LiveCheck {
+        data class Receipt(
+            val row: JSONObject,
+        ) : LiveCheck
+
+        data class Completed(
+            val completion: NativeCompletion,
+        ) : LiveCheck
+    }
+
+    /** Only the timed lookup runs in a child. The same reader owns every frame and settlement. */
+    private suspend fun readLiveReceipt(
+        link: NativeGatewayConnection,
+        fetch: suspend (NativeReceiptBoundary) -> JSONObject,
+        verifyReader: () -> Unit,
+        consume: (JSONObject, Exception?) -> NativeCompletion?,
+    ): LiveCheck =
+        supervisorScope {
+            val boundary = NativeReceiptBoundary()
+            val request = async(start = CoroutineStart.UNDISPATCHED) { fetch(boundary) }
+            try {
+                var burst = 0
+                while (true) {
+                    ensureActive()
+                    // A local timeout or send failure has no wire position. A real reply has
+                    // exactly one marker in the same FIFO as the frames that preceded it.
+                    if (request.isCompleted && !boundary.arrived) break
+                    val frame =
+                        select<JSONObject?> {
+                            link.events.onReceiveCatching { it.getOrNull() }
+                            request.onJoin { null }
+                        } ?: break
+                    if (frame === boundary.marker) break
+                    consume(frame, null)?.let { return@supervisorScope LiveCheck.Completed(it) }
+                    // Cooperate with the local timeout even if a producer refills the entire inbox.
+                    if (++burst == NATIVE_GATEWAY_INBOX_CAPACITY && !boundary.arrived) {
+                        burst = 0
+                        yield()
+                    }
+                }
+                val row =
+                    try {
+                        request.await()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        if ((boundary.arrived && failure !is NativeGatewayRpcException) ||
+                            !retryableNativeFailure(failure) ||
+                            transportIssue(failure) in setOf(ServiceIssue.AUTHENTICATION, ServiceIssue.PERMISSION)
+                        ) {
+                            throw failure
+                        }
+                        // Only a transient failure allows an already queued completion after
+                        // the reply. Never wait for another frame or defer failure indefinitely.
+                        repeat(NATIVE_GATEWAY_INBOX_CAPACITY) {
+                            ensureActive()
+                            verifyReader()
+                            val frame = link.events.tryReceive().getOrNull() ?: throw failure
+                            consume(frame, failure)?.let { return@supervisorScope LiveCheck.Completed(it) }
+                        }
+                        throw failure
+                    }
+                LiveCheck.Receipt(row)
+            } finally {
+                request.cancel()
+            }
+        }
 
     private suspend fun readDesktop(
         link: NativeGatewayConnection,
@@ -1150,6 +1347,14 @@ internal class NativeTurnStream(
         sessionId: String,
         event: NativeEvent,
         onSubagentEvent: (NativeEvent) -> Unit = {},
+    ): NativeCompletion? = applyEvent(turn, sessionId, event, onSubagentEvent, null)
+
+    private fun applyEvent(
+        turn: LiveTurn,
+        sessionId: String,
+        event: NativeEvent,
+        onSubagentEvent: (NativeEvent) -> Unit,
+        onPromptChanged: (() -> Unit)?,
     ): NativeCompletion? {
         if (event.sessionId != sessionId || event.epoch != epoch || event.seq <= sequence) return null
         sequence = event.seq
@@ -1176,10 +1381,12 @@ internal class NativeTurnStream(
                 (event.admissionId.isBlank() || event.admissionId == admissionId) &&
                 (event.generation == null || event.generation == execution)
             ) {
-                val oldSize = turn.parts.size
+                val previous = turn.parts
                 applyPrompt(turn, event.type, event.payload)
+                // A local deadline may expire a different card. Only the server change is progress.
+                if (turn.parts !== previous) onPromptChanged?.invoke()
                 turn.expirePrompts()
-                if (turn.parts.size > oldSize) {
+                if (turn.parts.size > previous.size) {
                     turn.sealReasoning(System.currentTimeMillis())
                     bodyBoundary = true
                 }
@@ -1462,20 +1669,27 @@ internal class NativeTurnStream(
         payload: JSONObject,
         now: Long,
     ): NativeCompletion? {
-        val status = nativeOutcome(payload.clean("status")) ?: nativeOutcome(payload.clean("outcome")) ?: return null
+        val status = payload.completionStatus() ?: return null
         turn.sealReasoning(now)
         turn.completeMissingReasoning(payload.nativeText("reasoning"), beforeLastBody = !bodyBoundary)
         val wireText = payload.nativeText("text").ifEmpty { payload.nativeText("content") }
         val rows = payload.optJSONObject("persisted_turn")
         val answerId = rows?.nativeInteger("final_assistant_row_id")?.takeIf { it > 0L }
         val storage = payload.replyStorageIssue(answerId)
-        val error = payload.nativeText("error").ifBlank { payload.nativeText("failure_reason") }
+        val failureReason = payload.nativeText("failure_reason")
+        val error = payload.nativeText("error").ifBlank { failureReason }
         val failed = status == "failed"
-        val providerInterruption =
-            if (status in setOf("failed", "interrupted", "cancelled")) {
-                listOf(error, wireText).firstOrNull(::providerWaitInterrupted)
+        val interrupted =
+            if (status == "interrupted") {
+                InterruptedReply(wireText.ifBlank { payload.nativeText("content") }, error, failureReason)
             } else {
                 null
+            }
+        val providerInterruption =
+            when {
+                interrupted != null -> interrupted.providerInterruption
+                failed || status == "cancelled" -> listOf(error, wireText).firstOrNull(::providerWaitInterrupted)
+                else -> null
             }
         val notice =
             if (providerInterruption != null) {
@@ -1486,9 +1700,11 @@ internal class NativeTurnStream(
                 null
             }
         val finalText =
-            if (providerInterruption != null && (wireText == providerInterruption || transcriptNotice(wireText) != null)) {
+            if (interrupted != null) {
+                interrupted.body.takeUnless { it == PROVIDER_WAIT_INTERRUPTED && turn.streamedText.isNotBlank() }.orEmpty()
+            } else if (providerInterruption != null && (wireText == providerInterruption || transcriptNotice(wireText) != null)) {
                 PROVIDER_WAIT_INTERRUPTED
-            } else if (status in setOf("interrupted", "cancelled") && transcriptNotice(wireText) != null) {
+            } else if (status == "cancelled" && transcriptNotice(wireText) != null) {
                 transcriptNotice(wireText).orEmpty()
             } else if (failed &&
                 (wireText == error || storage == null && (wireText.startsWith("⚠") || transcriptNotice(wireText) != null))
@@ -1498,7 +1714,7 @@ internal class NativeTurnStream(
                 wireText
             }
         val lastText = turn.parts.lastOrNull { it is Part.Text } as? Part.Text
-        if (lastText == null || !payload.optBoolean("response_reused")) {
+        if (lastText == null || !payload.optBoolean("response_reused") || interrupted != null && finalText == PROVIDER_WAIT_INTERRUPTED) {
             when (val output = finalOutputAction(lastText?.text.orEmpty(), finalText)) {
                 is FinalOutputAction.Append ->
                     if (lastText != null && bodyBoundary && !replayIncomplete) {
@@ -1533,7 +1749,7 @@ internal class NativeTurnStream(
             status = status,
             error = if (storage == null) notice ?: error else "",
             providerInterruption = providerInterruption,
-            userRowId = rows?.optLong("user_row_id", 0L)?.takeIf { it > 0L },
+            userRowId = rows?.nativeInteger("user_row_id")?.takeIf { it > 0L },
             assistantRowId = answerId,
             persistedRowIds = persisted,
             storageIssue = storage,

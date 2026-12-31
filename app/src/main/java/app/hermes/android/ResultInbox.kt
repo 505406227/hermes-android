@@ -82,19 +82,43 @@ internal data class TaskResult(
     val failed: Boolean = false,
     val scheduledGroupDelivery: Boolean = false,
     val groupSequence: Long? = null,
+    val interrupted: Boolean = false,
+    val interruptedUserRow: Long? = null,
 ) {
     val key: String get() = source.key
-    val displayLabel: String get() =
-        when (storageIssue) {
-            ReplyStorageIssue.DiskFull -> "存储已满，回复未保存"
-            ReplyStorageIssue.Unsaved -> "回复未保存，请先复制"
-            ReplyStorageIssue.Settlement -> "回复已保存，状态待补记"
-            null -> label
-        }
+
+    // A stopped turn may have persisted its input only. Never use this row as proof of a saved answer.
+    val discussionRow: Long? get() = rowId ?: interruptedUserRow.takeIf { interrupted }
+    val needsReview: Boolean get() = failed || interrupted || storageIssue != null
+    val hasReplyBody: Boolean get() = body.isNotBlank() && !(interrupted && body.trim() == PROVIDER_WAIT_INTERRUPTED)
+    val displayLabel: String get() {
+        val warning =
+            when (storageIssue) {
+                ReplyStorageIssue.DiskFull -> "存储已满，回复未保存"
+                ReplyStorageIssue.Unsaved -> if (interrupted && !hasReplyBody) "回复未保存" else "回复未保存，请先复制"
+                ReplyStorageIssue.Settlement -> "回复已保存，状态待补记"
+                null -> return label
+            }
+        return if (interrupted) "$label · $warning" else warning
+    }
 
     /** A generic duplicate must not erase an earlier warning. A positive saved row is new evidence. */
     fun mergeReceipt(incoming: TaskResult): TaskResult {
         if (incoming.key != key || (rowId != null && incoming.rowId != null && rowId != incoming.rowId)) return this
+        if (interrupted != incoming.interrupted) return this
+        if (interrupted &&
+            (
+                source.storedId != incoming.source.storedId ||
+                    interruptedUserRow != null &&
+                    incoming.interruptedUserRow != null &&
+                    interruptedUserRow != incoming.interruptedUserRow ||
+                    hasReplyBody &&
+                    (incoming.rowId != null || incoming.body.isNotBlank()) &&
+                    body.trim() != incoming.body.trim()
+            )
+        ) {
+            return this
+        }
         val differentSequence = groupSequence != null && incoming.groupSequence != null && groupSequence != incoming.groupSequence
         if (source.kind == ResultKind.Group && (eventId != incoming.eventId || differentSequence)) return this
         val warning =
@@ -104,8 +128,9 @@ internal data class TaskResult(
                 else -> incoming.storageIssue ?: storageIssue
             }
         return copy(
-            body = body.ifBlank { incoming.body },
+            body = if (!hasReplyBody && incoming.body.isNotBlank()) incoming.body else body,
             rowId = rowId ?: incoming.rowId,
+            interruptedUserRow = interruptedUserRow ?: incoming.interruptedUserRow,
             run = run ?: incoming.run,
             storageIssue = warning,
             failed = failed || incoming.failed,
@@ -128,7 +153,7 @@ internal data class TaskResult(
                     it.serverId != null &&
                     it.serverId > 0 &&
                     it.nativeAdmissionId == source.task &&
-                    body.isNotBlank() &&
+                    hasReplyBody &&
                     it.plainText.trim() == body.trim()
             } ?: return this
         return copy(rowId = saved.serverId, storageIssue = null)
@@ -156,6 +181,8 @@ internal data class TaskResult(
             .put("unread", unread)
             .put("storageIssue", storageIssue?.name)
             .put("failed", failed)
+            .put("interrupted", interrupted)
+            .put("interruptedUserRow", interruptedUserRow)
             .put("scheduledGroupDelivery", scheduledGroupDelivery)
             .toString()
 
@@ -163,33 +190,43 @@ internal data class TaskResult(
         fun decode(raw: String): TaskResult {
             val json = JSONObject(raw)
             val source = ResultSource.decode(json.getJSONObject("source"))
+            val interrupted = source.kind == ResultKind.Native && json.opt("interrupted") == true
             return TaskResult(
                 source,
                 json.getLong("at"),
                 json.getString("label"),
                 json.text("body"),
-                json.optLong("row").takeIf { it > 0L },
+                json.nativeInteger("row")?.takeIf { it > 0L },
                 json.text("event"),
                 json.optJSONObject("run")?.let { ScheduledRun.decode(source.owner, it) },
                 json.getBoolean("unread"),
                 ReplyStorageIssue.entries.firstOrNull { it.name == json.optString("storageIssue") },
-                json.optBoolean("failed", json.text("label") == "任务失败"),
+                !interrupted && ((json.opt("failed") as? Boolean) ?: (json.text("label") == "任务失败")),
                 json.optBoolean("scheduledGroupDelivery", json.text("label") in setOf("定时通知", "定时投递")),
                 json.optLong("groupSequence").takeIf { it > 0 },
+                interrupted,
+                json.nativeInteger("interruptedUserRow")?.takeIf { interrupted && it > 0L },
             )
         }
     }
 }
 
 internal fun SessionState.resultWatch(turn: LiveTurn? = live): ResultSource? {
-    if (hostedRoomKey != null) return null
-    val profile = botProfile ?: return null
-    val sid = sessionId?.takeIf { it.isNotBlank() } ?: return null
     val admission =
         turn?.native?.admissionId?.ifBlank { null } ?: nativePending?.admissionId?.ifBlank { null }
             ?: observedNative?.admissionId?.ifBlank { null }
             ?: return null
-    return ResultSource(ResultKind.Native, profile, sid, admission, displayTitle, turn?.startedAt ?: 0, historySessionId ?: sid)
+    return nativeResultSource(admission, turn?.startedAt ?: 0L)
+}
+
+internal fun SessionState.nativeResultSource(
+    admission: String,
+    started: Long,
+): ResultSource? {
+    if (hostedRoomKey != null || admission.isBlank()) return null
+    val profile = botProfile ?: return null
+    val sid = sessionId?.takeIf(String::isNotBlank) ?: return null
+    return ResultSource(ResultKind.Native, profile, sid, admission, displayTitle, started, historySessionId ?: sid)
 }
 
 internal fun ResultSource.finish(
@@ -199,15 +236,40 @@ internal fun ResultSource.finish(
     row: Long? = null,
     at: Long = System.currentTimeMillis(),
     storageIssue: ReplyStorageIssue? = null,
+    userRow: Long? = null,
 ): TaskResult? {
+    val outcome = status.lowercase()
     val label =
-        when (status.lowercase()) {
+        when (outcome) {
             "completed", "succeeded" -> "任务已完成"
             "failed", "error" -> "任务失败"
+            "interrupted" -> {
+                if (kind != ResultKind.Native || profile.isNullOrBlank() || owner.isBlank() || storedId.isBlank() || task.isBlank()) {
+                    return null
+                }
+                "任务已中断"
+            }
             else -> return null
         }
-    val body = if (storageIssue != null) text else listOf(text, error).filter(String::isNotBlank).distinct().joinToString("\n\n")
-    return TaskResult(this, at, label, body, row, storageIssue = storageIssue, failed = status.lowercase() in setOf("failed", "error"))
+    val interrupted = outcome == "interrupted"
+    // An interruption can carry partial text. Its raw diagnostic is neither a reply nor evidence of who stopped it.
+    val body =
+        when {
+            interrupted -> InterruptedReply(text, error).body
+            storageIssue != null -> text
+            else -> listOf(text, error).filter(String::isNotBlank).distinct().joinToString("\n\n")
+        }
+    return TaskResult(
+        this,
+        at,
+        label,
+        body,
+        row,
+        storageIssue = storageIssue,
+        failed = outcome in setOf("failed", "error"),
+        interrupted = interrupted,
+        interruptedUserRow = userRow?.takeIf { interrupted && it > 0L },
+    )
 }
 
 internal data class ResultInboxState(

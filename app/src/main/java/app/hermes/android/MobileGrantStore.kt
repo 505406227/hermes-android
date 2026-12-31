@@ -272,6 +272,25 @@ internal class MobileGrantStore(
         return removed
     }
 
+    /** One consistent read before a claim. The response may cover several unrelated capabilities. */
+    internal fun claimGrants(
+        subject: MobileGrantSubject,
+        nowWallMs: Long,
+    ): MobileClaimGrants =
+        synchronized(lock) {
+            val record = loadRecord(subject)
+            val active =
+                record.grants
+                    .filter { it.subject.matches(subject) && it.isActiveAt(nowWallMs) }
+                    .groupBy({ it.capability }, { it.grantId })
+            MobileClaimGrants(
+                record.subjectGeneration,
+                record.capabilityGenerations,
+                active,
+                !record.retired && !record.unreadable && subject.storageKey() !in runtime.blocked,
+            )
+        }
+
     fun subjectGenerationFor(subject: MobileGrantSubject): Long =
         synchronized(lock) {
             loadRecord(subject).subjectGeneration

@@ -20,6 +20,15 @@ internal data class NativeGatewaySubscription(
     val replayEpoch: String,
 )
 
+internal const val NATIVE_GATEWAY_INBOX_CAPACITY = 512
+
+/** A private FIFO boundary for one live prompt.receipt. Never serialized or accepted from the peer. */
+internal class NativeReceiptBoundary {
+    val marker = JSONObject()
+
+    @Volatile var arrived = false
+}
+
 /** A single caller's RPC ownership and event inbox on a shared socket. */
 internal class NativeGatewayConnection internal constructor(
     private val socket: NativeGatewaySocket,
@@ -28,7 +37,8 @@ internal class NativeGatewayConnection internal constructor(
     internal val allowBranch: Boolean = false,
     internal val allowSessionControl: Boolean = false,
 ) {
-    internal val inbox = Channel<JSONObject>(512)
+    // One live reader, at most one simultaneous receipt boundary. Keep all 512 event slots.
+    internal val inbox = Channel<JSONObject>(NATIVE_GATEWAY_INBOX_CAPACITY + 1)
     internal val activity = Channel<Unit>(Channel.CONFLATED)
     internal val ended = CompletableDeferred<ApiException>()
     internal var subscription: NativeGatewaySubscription? = null
@@ -56,6 +66,11 @@ internal class NativeGatewayConnection internal constructor(
         }
         return socket.call(this, method, params, beforeSend)
     }
+
+    suspend fun promptReceipt(
+        params: JSONObject,
+        boundary: NativeReceiptBoundary?,
+    ): JSONObject = socket.promptReceipt(this, params, boundary)
 
     suspend fun callBillingStepUp(
         params: JSONObject,

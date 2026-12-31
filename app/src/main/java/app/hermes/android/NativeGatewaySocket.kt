@@ -205,6 +205,7 @@ internal class NativeGatewaySocket(
         val binding: Binding?,
         @Volatile var retryAfterMs: Long? = null,
         val onStepUpVerification: ((JSONObject) -> Unit)? = null,
+        val receiptBoundary: NativeReceiptBoundary? = null,
     )
 
     private val deviceMutex = Mutex()
@@ -825,6 +826,18 @@ internal class NativeGatewaySocket(
             beforeSend = beforeSend,
         )
 
+    suspend fun promptReceipt(
+        handle: NativeGatewayConnection,
+        input: JSONObject,
+        boundary: NativeReceiptBoundary?,
+    ): JSONObject =
+        request(
+            handle,
+            "prompt.receipt",
+            boundRpcInput("prompt.receipt", input, profile),
+            receiptBoundary = boundary,
+        )
+
     suspend fun callBillingStepUp(
         handle: NativeGatewayConnection,
         input: JSONObject,
@@ -854,6 +867,7 @@ internal class NativeGatewaySocket(
         caller: CoroutineContext? = null,
         timeoutMillis: Long = rpcTimeoutMillis,
         onStepUpVerification: ((JSONObject) -> Unit)? = null,
+        receiptBoundary: NativeReceiptBoundary? = null,
     ): JSONObject {
         val callerContext = caller ?: currentCoroutineContext()
         val reply = CompletableDeferred<JSONObject>()
@@ -1010,7 +1024,16 @@ internal class NativeGatewaySocket(
                             DesktopInstall(id, desktopKey, it)
                         }
                 }
-                pendingRpc = PendingRpc(handle, method, session, reply, binding, onStepUpVerification = onStepUpVerification)
+                pendingRpc =
+                    PendingRpc(
+                        handle,
+                        method,
+                        session,
+                        reply,
+                        binding,
+                        onStepUpVerification = onStepUpVerification,
+                        receiptBoundary = receiptBoundary,
+                    )
                 pending[id] = pendingRpc
                 if (binding != null) attaching = binding
                 active.send(frame)
@@ -1443,6 +1466,12 @@ internal class NativeGatewaySocket(
     ): Pair<List<EventOutcome>, (() -> Unit)?> {
         val id = envelope.nativeInteger("id") ?: return emptyList<EventOutcome>() to null
         val rpc = pending.remove(id) ?: return emptyList<EventOutcome>() to null
+        // The socket lock orders this reply against events even when the UI dispatcher is busy.
+        // Keep JSON parsing, RPC validation and completion on their usual path.
+        rpc.receiptBoundary?.let { boundary ->
+            boundary.arrived = true
+            offer(checkNotNull(rpc.handle), boundary.marker)
+        }
         val frame =
             if (rpc.method in strictReplyMethods) {
                 try {

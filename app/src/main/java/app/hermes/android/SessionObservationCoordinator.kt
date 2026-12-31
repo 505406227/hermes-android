@@ -56,7 +56,7 @@ internal class SessionObservationCoordinator(
         current: () -> Boolean,
     ) -> JSONObject,
     private val onClearedStaleObserved: (SessionState, requestHistoryRefresh: Boolean) -> Unit,
-    private val onTerminalObserved: (SessionState, LiveTurn?, NativeCompletion) -> Unit,
+    private val onTerminalObserved: (SessionState, TaskResult?, NativeCompletion) -> Unit,
     private val onUnauthorized: (Int) -> Unit,
 ) {
     fun displayStatus(activity: NativeSessionActivity?): SessionDisplayStatus = activity.displayStatus()
@@ -305,15 +305,30 @@ internal class SessionObservationCoordinator(
                 val persisted = resultObj?.optJSONObject("persisted_turn")
                 val userRowId = persisted?.nativeInteger("user_row_id")?.takeIf { it > 0L }
                 val assistantRowId = persisted?.nativeInteger("final_assistant_row_id")?.takeIf { it > 0L }
+                val interrupted =
+                    if (outcome == "interrupted" && resultObj != null) {
+                        InterruptedReply(
+                            resultObj.nativeText("final_response"),
+                            resultObj.nativeText("error"),
+                            resultObj.nativeText("failure_reason"),
+                        )
+                    } else {
+                        null
+                    }
                 val completion =
                     NativeCompletion(
                         status = outcome,
-                        error = receipt.clean("error"),
+                        error = if (interrupted?.providerInterruption != null) PROVIDER_WAIT_INTERRUPTED else receipt.clean("error"),
                         userRowId = userRowId,
                         assistantRowId = assistantRowId,
+                        storageIssue = resultObj?.replyStorageIssue(assistantRowId),
+                        providerInterruption = interrupted?.providerInterruption,
                     )
+                // Removing the observation unlocks dispatch. Hold the queue before publishing the terminal state.
+                if (outcome == "interrupted" || outcome == "cancelled") session.pauseLocalDispatch()
                 session.observedNative = null
-                onTerminalObserved(session, session.live, completion)
+                val record = session.observedInterruption(observed, completion, interrupted?.body.orEmpty())
+                onTerminalObserved(session, record, completion)
                 onClearedStaleObserved(session, true)
                 ObservationReconcileOutcome.ClearedTerminal(completion)
             }

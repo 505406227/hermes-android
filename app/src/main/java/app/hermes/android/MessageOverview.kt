@@ -112,6 +112,7 @@ private fun composeSummary(
             status == SessionDisplayStatus.Thinking -> "思考中"
             status == SessionDisplayStatus.Unsent -> "未发出"
             status == SessionDisplayStatus.Unconfirmed -> "送达待核对"
+            recent?.interrupted == true && recent.occurred >= time -> recent.displayLabel
             status == SessionDisplayStatus.Failed || failed ->
                 if (confirmedFailure) recent?.label?.takeIf(String::isNotBlank) ?: "失败" else "失败"
             else -> preview

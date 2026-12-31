@@ -7,6 +7,9 @@ internal fun ResultInboxStore.captureTurn(
     turn: LiveTurn,
     completion: NativeCompletion,
 ) {
+    // Pending or observed checkpoints may already name another turn. Only the sealed
+    // stream can attest to an interrupted live admission.
+    if (completion.status.equals("interrupted", ignoreCase = true) && turn.native?.admissionId.isNullOrBlank()) return
     val task = session.resultWatch(turn) ?: return
     val failure =
         completion.error.ifBlank {
@@ -23,7 +26,25 @@ internal fun ResultInboxStore.captureTurn(
             failure,
             completion.assistantRowId,
             storageIssue = completion.storageIssue,
-        )?.let { publish(it) }
+            userRow = completion.userRowId,
+        )?.let { publish(it, completedTurn = !it.interrupted) }
+}
+
+/** Passive receipt checks do not create live turns or replay a prompt. */
+internal fun SessionState.observedInterruption(
+    observed: NativeCheckpoint,
+    completion: NativeCompletion,
+    reply: String = "",
+): TaskResult? {
+    if (completion.status != "interrupted" || previewUnavailable || placeholderSid || stale) return null
+    return nativeResultSource(observed.admissionId, observed.inputSentAt)?.finish(
+        completion.status,
+        text = reply,
+        error = completion.error,
+        row = completion.assistantRowId,
+        storageIssue = completion.storageIssue,
+        userRow = completion.userRowId,
+    )
 }
 
 internal fun ResultInboxStore.observeGroup(

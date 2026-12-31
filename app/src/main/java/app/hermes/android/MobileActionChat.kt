@@ -22,6 +22,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -132,6 +133,7 @@ internal fun shouldAutoReceiveForegroundGrants(
     hasExplicitActionChatSession: Boolean,
     bgRuntimeActiveForSubject: Boolean,
     nowWallMs: Long = System.currentTimeMillis(),
+    hasForegroundHandoff: Boolean = false,
 ): Boolean {
     if (store == null || subject == null) return false
     if (!inPrivateChatForeground || !screenUnlocked) return false
@@ -142,7 +144,7 @@ internal fun shouldAutoReceiveForegroundGrants(
     val denied = active.filter { it.duration == MobileGrantDuration.DENY }.mapTo(mutableSetOf()) { it.capability }
     val permitting = active.filter { it.isPermittingAt(nowWallMs) && it.capability !in denied }
     if (permitting.isEmpty()) return false
-    if (bgRuntimeActiveForSubject) {
+    if (bgRuntimeActiveForSubject && !hasForegroundHandoff) {
         return permitting.any {
             !it.allowBackground || it.hasAnyAlwaysAskOperation()
         }
@@ -170,6 +172,7 @@ internal fun shouldKeepForegroundGrantReceiverAlive(
     bgRuntimeActiveForSubject: Boolean,
     ownedRequestIds: Set<String> = emptySet(),
     nowWallMs: Long = System.currentTimeMillis(),
+    hasForegroundHandoff: Boolean = false,
 ): Boolean {
     if (shouldAutoReceiveForegroundGrants(
             store = store,
@@ -183,6 +186,7 @@ internal fun shouldKeepForegroundGrantReceiverAlive(
             hasPendingReceiptsOrUnconfirmedEffects = hasPendingReceiptsOrUnconfirmedEffects,
             hasExplicitActionChatSession = hasExplicitActionChatSession,
             bgRuntimeActiveForSubject = bgRuntimeActiveForSubject,
+            hasForegroundHandoff = hasForegroundHandoff,
             nowWallMs = nowWallMs,
         )
     ) {
@@ -1025,6 +1029,8 @@ internal fun rememberMobileActionChat(
     return controller
 }
 
+private enum class ForegroundIntake { IDLE, POLL, FINISH }
+
 private class LocalCalendarPendingPrompt(
     val request: LocalCalendarConfirmationRequest,
     val isCancelled: () -> Boolean,
@@ -1043,6 +1049,7 @@ internal fun ForegroundMobileGrantReceiver(
     inPrivateChatForeground: Boolean,
     hasExplicitActionChatSession: Boolean,
     activeSessionId: String? = null,
+    pendingNotice: @Composable (MobileGrantSubject, ForegroundHandoffRetry?) -> Unit = { _, _ -> },
 ) {
     if (account == null || profile.isNullOrBlank()) return
     val context = LocalContext.current
@@ -1248,10 +1255,16 @@ internal fun ForegroundMobileGrantReceiver(
                     pendingAction = null
                 }
             }
+        // Some unlocks deliver RESUMED while keyguard is still locked, without a second resume.
+        val present =
+            phone.observeUserPresent {
+                if (lifecycle.currentState == Lifecycle.State.RESUMED) screenUnlocked = phone.unlocked()
+            }
         lifecycle.addObserver(observer)
         onDispose {
             deliveryWindow.incrementAndGet()
             lifecycle.removeObserver(observer)
+            present.close()
             lock.close()
             pendingDelivery?.choice?.complete(ResultDeliveryChoice.CANCEL)
             pendingDelivery = null
@@ -1262,9 +1275,24 @@ internal fun ForegroundMobileGrantReceiver(
     }
     val bgActiveForSubject = subject != null && bgSubject?.matches(subject) == true
     val hasPendingReceiptsOrUnconfirmed = receipts.hasPending || effects.unconfirmed != null
-    val shouldRun =
+    val registry = MobileConnectorBackgroundRegistry
+    val handoffRevision by registry.foregroundHandoffRevision.collectAsState()
+    val privateChat by rememberUpdatedState(inPrivateChatForeground)
+
+    fun currentTicket(): ForegroundHandoffTicket? {
+        if (subject == null || !registry.hasForegroundHandoff(subject)) return null
+        return registry.foregroundHandoffTicket(subject, grantStore.sessionEpochFor(subject) + registration.sessionEpoch, grantCoordinator)
+    }
+    var failure by remember(account, profile, subject) { mutableStateOf<ForegroundHandoffFailure?>(null) }
+    // Removing the last item must not cancel this effect before the receipt reservation takes ownership.
+    var drainingHandoff by remember(account, profile, subject) { mutableStateOf(false) }
+    var handoffRelease by remember(account, profile, subject) { mutableIntStateOf(0) }
+    val intake =
         remember(
             subject,
+            handoffRevision,
+            handoffRelease,
+            drainingHandoff,
             inPrivateChatForeground,
             lifecycleResumed,
             screenUnlocked,
@@ -1275,7 +1303,10 @@ internal fun ForegroundMobileGrantReceiver(
             bgActiveForSubject,
             hasPendingReceiptsOrUnconfirmed,
         ) {
-            shouldKeepForegroundGrantReceiverAlive(
+            fun canReceive(
+                handoff: Boolean,
+                finishOwned: Boolean = true,
+            ) = shouldKeepForegroundGrantReceiverAlive(
                 store = grantStore,
                 coordinator = grantCoordinator,
                 subject = subject,
@@ -1288,11 +1319,56 @@ internal fun ForegroundMobileGrantReceiver(
                 hasPendingReceiptsOrUnconfirmedEffects = hasPendingReceiptsOrUnconfirmed,
                 hasExplicitActionChatSession = hasExplicitActionChatSession,
                 bgRuntimeActiveForSubject = bgActiveForSubject,
-                ownedRequestIds = ownedRequestIds.toSet(),
+                hasForegroundHandoff = handoff,
+                ownedRequestIds = if (finishOwned) ownedRequestIds.toSet() else emptySet(),
+            )
+            when {
+                canReceive(false, finishOwned = false) -> ForegroundIntake.POLL
+                ownedRequestIds.isNotEmpty() && canReceive(false) -> ForegroundIntake.FINISH
+                subject != null &&
+                    bgActiveForSubject &&
+                    (drainingHandoff || MobileConnectorBackgroundRegistry.hasForegroundHandoff(subject)) &&
+                    canReceive(true) &&
+                    (
+                        drainingHandoff ||
+                            MobileConnectorBackgroundRegistry.foregroundHandoffSummary(
+                                subject,
+                                grantStore.sessionEpochFor(subject) + registration.sessionEpoch,
+                                grantCoordinator,
+                            ) != null
+                    ) -> ForegroundIntake.FINISH
+                else -> ForegroundIntake.IDLE
+            }
+        }
+    val shouldRun = intake != ForegroundIntake.IDLE
+    val allowClaim by rememberUpdatedState(intake == ForegroundIntake.POLL)
+    val retries =
+        key(account, profile, subject) {
+            rememberForegroundHandoffRetryWindow(
+                shouldRun = shouldRun,
+                privateChat = inPrivateChatForeground,
+                resumed = lifecycleResumed,
+                unlocked = screenUnlocked,
+                explicitSession = hasExplicitActionChatSession,
+                awaitingReceipt = hasPendingReceiptsOrUnconfirmed,
             )
         }
-    LaunchedEffect(shouldRun, account, profile, subject) {
-        if (!shouldRun || subject == null) return@LaunchedEffect
+    LaunchedEffect(shouldRun, account, profile, subject, handoffRelease) {
+        var yieldedToBackground = false
+        val retry = retries.take()
+        if (!shouldRun || subject == null || hasExplicitActionChatSession) return@LaunchedEffect
+        // Recomposition, a second claim or the end of a server wait is not a retry.
+        val ticket = currentTicket()
+        if (retry == null && ticket != null && (ticket.failure != null || failure != null)) {
+            failure = ticket.failure ?: failure
+            return@LaunchedEffect
+        }
+        if (retry != null && !retry.start()) {
+            failure =
+                retry.ticket.failure ?: ForegroundHandoffFailure(ForegroundHandoffRetryReason.UNAVAILABLE, System.nanoTime() / 1_000_000L)
+            return@LaunchedEffect
+        }
+        failure = null
         val activeWindow = deliveryWindow.get()
         // Never stop an active background runtime here (#1030 ② / #1031): let single-flight claim fencing coordinate safely.
         val livePolicy = resolveActionWindowPolicy(grantStore, subject)
@@ -1307,6 +1383,12 @@ internal fun ForegroundMobileGrantReceiver(
                 grantStore = grantStore,
                 grantCoordinator = grantCoordinator,
                 grantDrivenListening = true,
+                retryHandoff = retry,
+                onHandoffDraining = { drainingHandoff = it },
+                allowForegroundClaim = {
+                    if (!allowClaim) yieldedToBackground = true
+                    !yieldedToBackground
+                },
                 allowBackground = livePolicy.allowBackground,
                 allowScreenLocked = livePolicy.allowScreenLocked,
                 onOwnedRequestChanged = { reqId, active ->
@@ -1367,9 +1449,15 @@ internal fun ForegroundMobileGrantReceiver(
             session.run(status = {}) { false }
         } catch (cancel: CancellationException) {
             throw cancel
-        } catch (_: Exception) {
-            // Avoid spurious error toasts while passively mirroring foreground grants (e.g. Settings open).
+        } catch (error: Exception) {
+            // Keep only a safe reason. Even if a handoff arrives later, this listener has exited.
+            val stopped = foregroundHandoffFailure(error, System.nanoTime() / 1_000_000L)
+            currentTicket()?.failure = stopped
+            failure = stopped
         } finally {
+            drainingHandoff = false
+            // Re-evaluate even if a new handoff arrives between the last take and unregister.
+            if (yieldedToBackground) handoffRelease++
             pendingAction?.decision?.complete(MobileForegroundActionDecision(approved = false))
             pendingAction = null
             pendingDelivery?.choice?.complete(ResultDeliveryChoice.CANCEL)
@@ -1381,6 +1469,72 @@ internal fun ForegroundMobileGrantReceiver(
         account.api.origin
             .toString()
             .removeSuffix("/")
+    if (subject != null &&
+        pendingAction == null &&
+        pendingDelivery == null &&
+        pendingLocalCalendar == null &&
+        !hasExplicitActionChatSession &&
+        inPrivateChatForeground &&
+        lifecycleResumed &&
+        screenUnlocked
+    ) {
+        val failed = failure
+        val retry =
+            when {
+                hasPendingReceiptsOrUnconfirmed ->
+                    ForegroundHandoffRetry(ForegroundHandoffRetryReason.REVIEW_RECEIPT, 0L, null)
+                failed != null && shouldRun && registry.hasForegroundHandoff(subject) -> {
+                    val auth = account.api.nativeGateway.authenticationGeneration
+                    val services = account.api.services
+                    val window = deliveryWindow.get()
+                    val epoch = grantStore.sessionEpochFor(subject) + registration.sessionEpoch
+                    val ticket = registry.foregroundHandoffTicket(subject, epoch, grantCoordinator)
+                    if (ticket == null) {
+                        null
+                    } else {
+                        val entryFailure = ticket.failure
+                        val problem = remember(failed, entryFailure) { entryFailure ?: failed.forAnotherRequest() }
+
+                        fun currentWait() = problem.waitMs(System.nanoTime() / 1_000_000L, services.handoffWaitMs(subject))
+                        val wait by remember(services, subject, problem) {
+                            services.observeHandoffWaitMs(subject, problem)
+                        }.collectAsState(initial = currentWait())
+                        val current = {
+                            deliveryWindow.get() == window &&
+                                lifecycle.currentState == Lifecycle.State.RESUMED &&
+                                phone.unlocked() &&
+                                privateChat &&
+                                !currentHasExplicitActionChat &&
+                                DashboardSessions.get(context).account === account &&
+                                account.api.hasSession() &&
+                                account.api.services === services &&
+                                auth == account.api.nativeGateway.authenticationGeneration &&
+                                registration.activeDeviceId == subject.deviceId &&
+                                registration.registered &&
+                                !registration.paused &&
+                                !registration.withdrawn &&
+                                !registration.withdrawalPending &&
+                                !registration.retired &&
+                                !receipts.hasPending &&
+                                effects.unconfirmed == null &&
+                                !grantStore.isRetired(subject) &&
+                                grantStore.activeSessionScopeCap(subject) == null &&
+                                epoch == grantStore.sessionEpochFor(subject) + registration.sessionEpoch &&
+                                ticket === registry.foregroundHandoffTicket(subject, epoch, grantCoordinator) &&
+                                currentWait() == 0L
+                        }
+                        problem.notice(wait) {
+                            if (failure === failed && retries.request(ticket, problem, current)) {
+                                failure = null
+                                handoffRelease++
+                            }
+                        }
+                    }
+                }
+                else -> null
+            }
+        pendingNotice(subject, retry)
+    }
     pendingLocalCalendar?.let { prompt ->
         val req = prompt.request
         val claimed =

@@ -34,32 +34,36 @@ import java.util.UUID
 internal const val PROMPT_NOTICE_CHANNEL = "hermes_private_prompts"
 private const val PROMPT_NOTICE_ID = 710282
 private const val PROMPT_NOTICE_ACTION = "app.hermes.android.OPEN_PRIVATE_PROMPT"
+private const val MOBILE_HANDOFF_NOTICE_ID = 710286
+private const val MOBILE_HANDOFF_NOTICE_ACTION = "app.hermes.android.OPEN_MOBILE_HANDOFF"
 private const val ENABLED = "enabled"
 
 /** The notification contains only a random single-use handle, never a server or conversation id. */
 internal class PromptNotifications(
     context: Context,
     private val channel: String = PROMPT_NOTICE_CHANNEL,
+    private val handoff: Boolean = false,
 ) {
+    private val action = if (handoff) MOBILE_HANDOFF_NOTICE_ACTION else PROMPT_NOTICE_ACTION
     private val app = context.applicationContext
     private val manager = app.getSystemService(NotificationManager::class.java)
 
     private fun uri(token: String) =
         Uri
             .Builder()
-            .scheme("hermes-prompt")
+            .scheme(if (handoff) "hermes-handoff" else "hermes-prompt")
             .authority("open")
             .appendPath(token)
             .build()
 
     fun intent(token: String): Intent =
         Intent(app, MainActivity::class.java)
-            .setAction(PROMPT_NOTICE_ACTION)
+            .setAction(action)
             .setData(uri(token))
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
 
     fun consume(intent: Intent): String? {
-        if (intent.action != PROMPT_NOTICE_ACTION) return null
+        if (intent.action != action) return null
         val data = intent.data
         intent.action = null
         intent.data = null
@@ -79,18 +83,30 @@ internal class PromptNotifications(
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT or flag,
         )
 
-    fun notification(token: String): Notification =
+    fun notification(
+        token: String,
+        timeoutMs: Long = 0L,
+    ): Notification =
         Notification
             .Builder(app, channel)
             .setSmallIcon(R.drawable.ic_comment)
             .setContentTitle(app.getString(R.string.app_name))
-            .setContentText("有新的私聊请求待处理")
-            .setContentIntent(checkNotNull(handle(token, PendingIntent.FLAG_CANCEL_CURRENT)))
+            .setContentText(if (handoff) "有请求待查看" else "有新的私聊请求待处理")
+            .apply {
+                if (handoff) {
+                    require(timeoutMs > 0L)
+                    setTimeoutAfter(timeoutMs)
+                    setOnlyAlertOnce(true)
+                }
+            }.setContentIntent(checkNotNull(handle(token, PendingIntent.FLAG_CANCEL_CURRENT)))
             .setVisibility(Notification.VISIBILITY_SECRET)
             .setAutoCancel(true)
             .build()
 
-    fun publish(token: String): Boolean {
+    fun publish(
+        token: String,
+        timeoutMs: Long = 0L,
+    ): Boolean {
         if (!notificationAvailable(app, channel)) return false
         return runCatching {
             manager.createNotificationChannel(
@@ -100,16 +116,32 @@ internal class PromptNotifications(
                     NotificationManager.IMPORTANCE_DEFAULT,
                 ).apply { lockscreenVisibility = Notification.VISIBILITY_SECRET },
             )
-            manager.notify(token, PROMPT_NOTICE_ID, notification(token))
+            if (handoff) {
+                manager.notify(MOBILE_HANDOFF_NOTICE_ID, notification(token, timeoutMs))
+            } else {
+                manager.notify(token, PROMPT_NOTICE_ID, notification(token))
+            }
         }.isSuccess
     }
 
-    fun cancel(token: String) {
-        runCatching { manager.cancel(token, PROMPT_NOTICE_ID) }
+    fun release(token: String) {
         runCatching { handle(token, PendingIntent.FLAG_NO_CREATE)?.cancel() }
     }
 
+    fun cancel(token: String) {
+        if (handoff) {
+            clearOrphans()
+        } else {
+            runCatching { manager.cancel(token, PROMPT_NOTICE_ID) }
+        }
+        release(token)
+    }
+
     fun clearOrphans() {
+        if (handoff) {
+            runCatching { manager.cancel(MOBILE_HANDOFF_NOTICE_ID) }
+            return
+        }
         val posted = runCatching { manager.activeNotifications }.getOrNull() ?: return
         for (entry in posted) {
             if (entry.id == PROMPT_NOTICE_ID &&
@@ -121,7 +153,7 @@ internal class PromptNotifications(
     }
 }
 
-private fun Context.promptNoticePrefs(account: DashboardAccount) =
+internal fun Context.promptNoticePrefs(account: DashboardAccount) =
     applicationContext.accountPreferences("private_prompt_notices", account.storage.key)
 
 internal fun Context.promptNoticesEnabled(account: DashboardAccount): Boolean = promptNoticePrefs(account).getBoolean(ENABLED, false)
@@ -187,7 +219,7 @@ internal fun PromptReminderSettings(
                 when {
                     failed -> "未能保存，请重试。"
                     blocked -> "系统已关闭通知"
-                    else -> "默认在应用仍在线时提醒，可另行登记后台补收。通知不显示正文，不会自动批准。"
+                    else -> "在线时提醒审批、追问和手机请求。通知隐藏内容，点开不会授权。私聊可另行登记后台补收。"
                 },
             accessory =
                 if (blocked) {

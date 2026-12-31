@@ -168,7 +168,7 @@ internal fun CommandCenterScreen(
                                         CommandCenterFilter.ATTENTION -> snapshot.counts.totalAttention
                                         CommandCenterFilter.SCHEDULED -> snapshot.counts.unreadScheduled
                                         CommandCenterFilter.COMPLETED -> null
-                                        CommandCenterFilter.FAILURES -> snapshot.counts.failedRuns + snapshot.counts.deliveryErrors
+                                        CommandCenterFilter.FAILURES -> snapshot.counts.totalIssues
                                     }?.takeIf { it > 0 }
                                 HermesFilterChip(
                                     label = filter.label,
@@ -359,8 +359,11 @@ private fun CommandCenterSummaryHeader(
         if (counts.unreadScheduled > 0) {
             HermesTonalBadge(text = "未读定时 ${counts.unreadScheduled}", tone = HermesBadgeTone.Tertiary)
         }
-        if (counts.failedRuns + counts.deliveryErrors > 0) {
-            HermesTonalBadge(text = "异常 ${counts.failedRuns + counts.deliveryErrors}", tone = HermesBadgeTone.Danger)
+        if (counts.totalIssues > 0) {
+            HermesTonalBadge(
+                text = "异常 ${counts.totalIssues}",
+                tone = if (counts.interruptedRuns == counts.totalIssues) HermesBadgeTone.Neutral else HermesBadgeTone.Danger,
+            )
         }
     }
 }

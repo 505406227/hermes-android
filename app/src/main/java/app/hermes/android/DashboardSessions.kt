@@ -190,6 +190,7 @@ internal class DashboardSessions(
     private val discoveryTransportProvider: (HttpUrl) -> OkHttpClient = { origin ->
         discoveryTransport ?: DebugLoopbackTransport.configure(context, origin, Api.defaultBaseTransport)
     }
+    internal val handoffNotifications by lazy { MobileHandoffNotifications(context, this) }
     private val accountProbeBackoff = AccountProbeBackoff(elapsedMs)
     private val store = DashboardServerStore(context)
     private var loginRequests = LoginRequests(discoveryTransportProvider)
@@ -944,6 +945,10 @@ internal class DashboardSessions(
         fun currentAccount(): DashboardAccount? = instance?.account
 
         @Synchronized
-        fun get(context: Context): DashboardSessions = instance ?: DashboardSessions(context.applicationContext).also { instance = it }
+        fun get(context: Context): DashboardSessions =
+            instance ?: DashboardSessions(context.applicationContext).also {
+                instance = it
+                it.handoffNotifications.observe()
+            }
     }
 }

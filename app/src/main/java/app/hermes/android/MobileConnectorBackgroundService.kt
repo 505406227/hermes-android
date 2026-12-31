@@ -40,7 +40,6 @@ import java.io.Closeable
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -621,8 +620,10 @@ internal class ConnectorBackgroundRuntime(
         val claimEpoch = stopFenceEpoch.get()
         val claimSessionEpoch = binding.sessionEpochProvider()
         val claimObservedSec = clockWallMs() / 1_000.0
+        val grantsAtClaim: MobileClaimGrants
         val claimed =
             try {
+                grantsAtClaim = binding.store.claimGrants(binding.subject, clockWallMs())
                 binding.transport.claimPending().map { it.withClaimedAtIfMissing(claimObservedSec) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -686,7 +687,15 @@ internal class ConnectorBackgroundRuntime(
             return 0
         }
         val newlyClaimed = claimed.filterNot { inFlightJobs.containsKey(it.id) }
-        newlyClaimed.forEach { binding.coordinator.registerClaimedLease(binding.subject, it.id, it.lease, clockWallMs()) }
+        newlyClaimed.forEach { request ->
+            binding.coordinator.registerClaimedLease(
+                binding.subject,
+                request.id,
+                request.lease,
+                clockWallMs(),
+                connectorOperationCapability(request.operation)?.let(grantsAtClaim::forCapability),
+            )
+        }
         claimedBatchIds.addAll(newlyClaimed.map { it.id })
         newlyClaimed.forEach { req ->
             val cap = connectorOperationCapability(req.operation)
@@ -735,7 +744,7 @@ internal class ConnectorBackgroundRuntime(
                     continue
                 }
                 if (binding.coordinator.isRequestRevoked(binding.subject, request.id) ||
-                    !binding.coordinator.isCurrentLease(binding.subject, request.id, request.lease)
+                    !binding.coordinator.acceptClaim(binding.subject, request.id, request.lease, clockWallMs())
                 ) {
                     claimedBatchIds.remove(request.id)
                     claimedBatchCapabilities.remove(request.id)
@@ -755,6 +764,8 @@ internal class ConnectorBackgroundRuntime(
                                 request = request,
                                 claimedSessionEpoch = claimSessionEpoch,
                                 currentSessionEpochProvider = binding.sessionEpochProvider,
+                                source = binding,
+                                clockWallMs = clockWallMs,
                             )
                         if (evicted != null) {
                             binding.coordinator.recordRevokedFence(binding.subject, listOf(evicted.id), now)
@@ -774,6 +785,8 @@ internal class ConnectorBackgroundRuntime(
                             request = request,
                             claimedSessionEpoch = claimSessionEpoch,
                             currentSessionEpochProvider = binding.sessionEpochProvider,
+                            source = binding,
+                            clockWallMs = clockWallMs,
                         )
                     if (evicted != null) {
                         binding.coordinator.recordRevokedFence(binding.subject, listOf(evicted.id), now)
@@ -797,7 +810,7 @@ internal class ConnectorBackgroundRuntime(
                                     }
                                     if (request.isExpiredAt(execNow) ||
                                         binding.coordinator.isRequestRevoked(binding.subject, request.id) ||
-                                        !binding.coordinator.isCurrentLease(binding.subject, request.id, request.lease)
+                                        !binding.coordinator.acceptClaim(binding.subject, request.id, request.lease, clockWallMs())
                                     ) {
                                         return@withPermit
                                     }
@@ -820,6 +833,8 @@ internal class ConnectorBackgroundRuntime(
                                                     request = request,
                                                     claimedSessionEpoch = claimSessionEpoch,
                                                     currentSessionEpochProvider = binding.sessionEpochProvider,
+                                                    source = binding,
+                                                    clockWallMs = clockWallMs,
                                                 )
                                             if (evicted != null) {
                                                 binding.coordinator.recordRevokedFence(binding.subject, listOf(evicted.id), execNow)
@@ -838,6 +853,8 @@ internal class ConnectorBackgroundRuntime(
                                                 request = request,
                                                 claimedSessionEpoch = claimSessionEpoch,
                                                 currentSessionEpochProvider = binding.sessionEpochProvider,
+                                                source = binding,
+                                                clockWallMs = clockWallMs,
                                             )
                                         if (evicted != null) {
                                             binding.coordinator.recordRevokedFence(binding.subject, listOf(evicted.id), execNow)
@@ -2313,15 +2330,10 @@ internal object MobileConnectorBackgroundRegistry {
         publishRuntimeSubject()
     }
 
-    internal data class HandoffClaimEntry(
-        val subject: MobileGrantSubject,
-        val request: MobileClaimedRequest,
-        val claimedSessionEpoch: Long,
-    )
-
     private val pendingClaims = ConcurrentHashMap.newKeySet<String>()
     private val foregroundReceivers = ConcurrentHashMap<String, ConcurrentHashMap<String, () -> Unit>>()
-    private val foregroundHandoffQueue = ConcurrentHashMap<String, ConcurrentLinkedQueue<HandoffClaimEntry>>()
+    private val foregroundHandoffs = ForegroundHandoffs(MAX_FOREGROUND_HANDOFF_QUEUE)
+    val foregroundHandoffRevision: StateFlow<Long> = foregroundHandoffs.revision
     private val startSequence = AtomicLong(1L)
     private val latestStartTarget = AtomicReference<Pair<Long, MobileGrantSubject>?>(null)
     private val fgsStateLock = Any()
@@ -2620,31 +2632,34 @@ internal object MobileConnectorBackgroundRegistry {
         return true
     }
 
+    fun hasForegroundHandoff(subject: MobileGrantSubject): Boolean = foregroundHandoffs.contains(subject)
+
+    fun foregroundHandoffTicket(
+        subject: MobileGrantSubject,
+        expectedSessionEpoch: Long,
+        coordinator: MobileExecutionCoordinator,
+        nowWallMs: Long = System.currentTimeMillis(),
+    ): ForegroundHandoffTicket? = foregroundHandoffs.ticket(subject, expectedSessionEpoch, coordinator, nowWallMs)
+
+    fun foregroundHandoffSummary(
+        subject: MobileGrantSubject,
+        expectedSessionEpoch: Long,
+        coordinator: MobileExecutionCoordinator,
+        nowWallMs: Long = System.currentTimeMillis(),
+    ): ForegroundHandoffSummary? = foregroundHandoffs.summary(subject, expectedSessionEpoch, coordinator, nowWallMs)
+
     fun enqueueForegroundHandoff(
         subject: MobileGrantSubject,
         request: MobileClaimedRequest,
         claimedSessionEpoch: Long = 0L,
         currentSessionEpochProvider: (() -> Long)? = null,
-    ): MobileClaimedRequest? {
-        val key = pendingClaimKey(subject)
-        val queue = foregroundHandoffQueue.computeIfAbsent(key) { ConcurrentLinkedQueue() }
-        val evicted =
-            synchronized(queue) {
-                if (currentSessionEpochProvider != null && currentSessionEpochProvider() != claimedSessionEpoch) {
-                    return request
-                }
-                if (queue.any { it.request.id == request.id && it.request.lease == request.lease }) return null
-                queue.removeIf { it.request.id == request.id }
-                var dropped: MobileClaimedRequest? = null
-                while (queue.size >= MAX_FOREGROUND_HANDOFF_QUEUE) {
-                    dropped = queue.poll()?.request
-                }
-                queue.add(HandoffClaimEntry(subject, request, claimedSessionEpoch))
-                dropped
-            }
-        nudgeForegroundReceiverFor(subject)
-        return evicted
-    }
+        source: ConnectorBackgroundBinding? = null,
+        clockWallMs: () -> Long = System::currentTimeMillis,
+    ): MobileClaimedRequest? =
+        foregroundHandoffs.add(
+            HandoffClaimEntry(subject, request, claimedSessionEpoch, source, clockWallMs),
+            currentSessionEpochProvider,
+        ) { nudgeForegroundReceiverFor(subject) }
 
     fun drainForegroundHandoff(
         subject: MobileGrantSubject,
@@ -2652,49 +2667,30 @@ internal object MobileConnectorBackgroundRegistry {
         expectedSessionEpoch: Long? = null,
         isLeaseCurrent: (MobileClaimedRequest) -> Boolean = { true },
         onStaleSessionEpoch: (MobileClaimedRequest) -> Unit = {},
+        limit: Int = Int.MAX_VALUE,
+        onTaken: () -> Unit = {},
+        retryTicket: ForegroundHandoffTicket? = null,
+        onAccepted: (HandoffClaimEntry) -> Unit = {},
     ): List<MobileClaimedRequest> {
-        val queue = foregroundHandoffQueue[pendingClaimKey(subject)] ?: return emptyList()
-        val drained = mutableListOf<MobileClaimedRequest>()
-        val stale = mutableListOf<MobileClaimedRequest>()
-        synchronized(queue) {
-            while (true) {
-                val entry = queue.poll() ?: break
+        val valid = mutableListOf<MobileClaimedRequest>()
+        // Do not let an obsolete head block a newer, still valid handoff behind it.
+        do {
+            val batch = foregroundHandoffs.take(subject, limit, retryTicket, onTaken)
+            if (batch.isEmpty()) break
+            for (entry in batch) {
+                val request = entry.request
                 if (expectedSessionEpoch != null && entry.claimedSessionEpoch != expectedSessionEpoch) {
-                    stale.add(entry.request)
-                } else if (!entry.request.isExpiredAt(nowWallMs) && isLeaseCurrent(entry.request)) {
-                    drained.add(entry.request)
+                    onStaleSessionEpoch(request)
+                } else if (entry.readyForReservation(nowWallMs) && isLeaseCurrent(request)) {
+                    onAccepted(entry)
+                    valid.add(request)
                 }
             }
-        }
-        stale.forEach(onStaleSessionEpoch)
-        return drained
+        } while (valid.isEmpty() && limit == 1)
+        return valid
     }
 
-    fun clearForegroundHandoff(subject: MobileGrantSubject? = null): List<HandoffClaimEntry> =
-        if (subject == null) {
-            val removed = mutableListOf<HandoffClaimEntry>()
-            val keys = foregroundHandoffQueue.keys.toList()
-            for (k in keys) {
-                val queue = foregroundHandoffQueue.remove(k) ?: continue
-                synchronized(queue) {
-                    while (true) {
-                        val entry = queue.poll() ?: break
-                        removed.add(entry)
-                    }
-                }
-            }
-            removed
-        } else {
-            val queue = foregroundHandoffQueue.remove(pendingClaimKey(subject)) ?: return emptyList()
-            val removed = mutableListOf<HandoffClaimEntry>()
-            synchronized(queue) {
-                while (true) {
-                    val entry = queue.poll() ?: break
-                    removed.add(entry)
-                }
-            }
-            removed
-        }
+    fun clearForegroundHandoff(subject: MobileGrantSubject? = null): List<HandoffClaimEntry> = foregroundHandoffs.take(subject)
 
     fun tryBeginPendingClaim(subject: MobileGrantSubject): Boolean = pendingClaims.add(pendingClaimKey(subject))
 

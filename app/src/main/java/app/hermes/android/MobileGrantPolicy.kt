@@ -1557,6 +1557,44 @@ internal class MobileExecutionHandle internal constructor(
         get() = cancelled.get()
 }
 
+/** In-memory evidence only. A later grant for the same capability cannot authorize an older claim. */
+internal class MobileClaimGrants(
+    private val subjectGeneration: Long,
+    private val generations: Map<MobileCapability, Long>,
+    private val active: Map<MobileCapability, List<String>>,
+    private val readable: Boolean,
+) {
+    fun forCapability(capability: MobileCapability) =
+        MobileClaimGrant(
+            capability,
+            subjectGeneration,
+            generations[capability] ?: 0L,
+            active[capability].orEmpty().toSet(),
+            readable,
+        )
+}
+
+internal class MobileClaimGrant(
+    val capability: MobileCapability,
+    private val subjectGeneration: Long,
+    private val generation: Long,
+    private val activeIds: Set<String>,
+    private val readable: Boolean,
+) {
+    fun matches(current: MobileClaimGrant): Boolean =
+        readable &&
+            current.readable &&
+            capability == current.capability &&
+            subjectGeneration == current.subjectGeneration &&
+            generation == current.generation &&
+            activeIds == current.activeIds
+}
+
+internal class MobileLeaseClaim(
+    val lease: String,
+    val grant: MobileClaimGrant? = null,
+)
+
 /**
  * Coordinates live and queued executions with per-capability + subject-wide revocation fencing,
  * persisted revoked-request tombstones, and a live execution ledger.
@@ -1569,7 +1607,8 @@ internal class MobileGrantRuntime private constructor() {
     val active = ConcurrentHashMap<String, MobileExecutionHandle>()
     val pendingDeliveries = ConcurrentHashMap<String, MobileExecutionHandle>()
     val revokedRequests = ConcurrentHashMap<String, Long>()
-    val latestRequestLeases = ConcurrentHashMap<String, String>()
+    val latestRequestLeases = ConcurrentHashMap<String, MobileLeaseClaim>()
+    val fenceListeners = java.util.concurrent.CopyOnWriteArrayList<(String) -> Unit>()
     val stopEpochs = ConcurrentHashMap<String, AtomicLong>()
     val lastSubjectGenerations = ConcurrentHashMap<String, Long>()
     val sessionCaps = ConcurrentHashMap<String, MobileSessionScopeCap>()
@@ -1612,23 +1651,89 @@ internal class MobileExecutionCoordinator(
         requestId: String,
     ): String = "${subject.storageKey()}\u0000$requestId"
 
+    /** Unlike a new claim, a queued handoff needs positive evidence of this exact lease. */
+    fun holdsClaimedLease(
+        subject: MobileGrantSubject,
+        requestId: String,
+        lease: String,
+    ): Boolean = lease.isNotBlank() && latestRequestLeases[requestFenceKey(subject, requestId)]?.lease == lease
+
+    fun observeRequestFence(
+        subject: MobileGrantSubject,
+        requestId: String,
+        onChanged: () -> Unit,
+    ): AutoCloseable {
+        val key = requestFenceKey(subject, requestId)
+        val listener: (String) -> Unit = { if (it == key) onChanged() }
+        store.runtime.fenceListeners.add(listener)
+        return AutoCloseable { store.runtime.fenceListeners.remove(listener) }
+    }
+
+    private fun requestFenceChanged(key: String) {
+        store.runtime.fenceListeners.forEach { listener -> runCatching { listener(key) }.getOrNull() }
+    }
+
+    private fun markRevoked(
+        subject: MobileGrantSubject,
+        requestId: String,
+        nowWallMs: Long,
+    ) {
+        val key = requestFenceKey(subject, requestId)
+        revokedRequests[key] = nowWallMs
+        requestFenceChanged(key)
+    }
+
+    /** Check before reservation or execution, never after consuming a one-use grant. */
+    fun claimGrantCurrent(
+        subject: MobileGrantSubject,
+        requestId: String,
+        lease: String,
+        nowWallMs: Long,
+    ): Boolean {
+        val captured = latestRequestLeases[requestFenceKey(subject, requestId)] ?: return true
+        if (captured.lease != lease) return false
+        val original = captured.grant ?: return true
+        return original.matches(store.claimGrants(subject, nowWallMs).forCapability(original.capability))
+    }
+
+    fun acceptClaim(
+        subject: MobileGrantSubject,
+        requestId: String,
+        lease: String,
+        nowWallMs: Long,
+    ): Boolean {
+        if (claimGrantCurrent(subject, requestId, lease, nowWallMs)) return true
+        if (holdsClaimedLease(subject, requestId, lease)) recordRevokedFence(subject, listOf(requestId), nowWallMs)
+        return false
+    }
+
     /** Records the latest server-issued lease for [requestId] and cancels any in-flight handle with an older lease. */
     fun registerClaimedLease(
         subject: MobileGrantSubject,
         requestId: String,
         lease: String,
         nowWallMs: Long = clockWallMs(),
+        claimGrant: MobileClaimGrant? = null,
     ) {
         if (lease.isBlank()) return
         val key = requestFenceKey(subject, requestId)
-        latestRequestLeases[key] = lease
+        val next = MobileLeaseClaim(lease, claimGrant)
+        val retained =
+            latestRequestLeases.compute(key) { _, previous ->
+                if (previous?.lease == lease && previous.grant != null) previous else next
+            }
+        if (retained === next) requestFenceChanged(key)
         if (latestRequestLeases.size > MAX_REVOKED_REQUEST_TOMBSTONES * 4) {
             val activeKeys =
                 buildSet {
                     active.values.forEach { add(requestFenceKey(it.subject, it.requestId)) }
                     pendingDeliveries.values.forEach { add(requestFenceKey(it.subject, it.requestId)) }
                 }
-            latestRequestLeases.entries.removeIf { it.key !in activeKeys && it.key != key }
+            for ((oldKey, oldLease) in latestRequestLeases) {
+                if (oldKey !in activeKeys && oldKey != key && latestRequestLeases.remove(oldKey, oldLease)) {
+                    requestFenceChanged(oldKey)
+                }
+            }
         }
         val toCancel =
             active.entries.filter { (_, handle) ->
@@ -1672,7 +1777,7 @@ internal class MobileExecutionCoordinator(
         lease: String,
     ) {
         if (lease.isBlank()) return
-        latestRequestLeases.putIfAbsent(requestFenceKey(subject, requestId), lease)
+        latestRequestLeases.putIfAbsent(requestFenceKey(subject, requestId), MobileLeaseClaim(lease))
     }
 
     fun isCurrentLease(
@@ -1681,7 +1786,7 @@ internal class MobileExecutionCoordinator(
         lease: String,
     ): Boolean {
         val current = latestRequestLeases[requestFenceKey(subject, requestId)] ?: return true
-        return current == lease
+        return current.lease == lease
     }
 
     fun isRequestRevoked(
@@ -1782,7 +1887,7 @@ internal class MobileExecutionCoordinator(
     ) {
         if (requestIds.isEmpty()) return
         for (id in requestIds) {
-            revokedRequests[requestFenceKey(subject, id)] = nowWallMs
+            markRevoked(subject, id, nowWallMs)
         }
         if (revokedRequests.size > MAX_REVOKED_REQUEST_TOMBSTONES * 2) {
             revokedRequests.entries.removeIf { nowWallMs - it.value > REVOKED_REQUEST_TOMBSTONE_TTL_MS }
@@ -1830,7 +1935,8 @@ internal class MobileExecutionCoordinator(
         val subjectGen = store.subjectGenerationFor(request.subject)
         val capGen = store.capabilityGenerationFor(request.subject, request.capability)
         val staleVersion =
-            (expectedSubjectGeneration != null && subjectGen != expectedSubjectGeneration) ||
+            (requestLease != null && !acceptClaim(request.subject, request.requestId, requestLease, request.nowWallMs)) ||
+                (expectedSubjectGeneration != null && subjectGen != expectedSubjectGeneration) ||
                 (expectedCapabilityGeneration != null && capGen != expectedCapabilityGeneration) ||
                 (expectedGrant != null && store.grantById(request.subject, expectedGrant.grantId) != expectedGrant)
         if (staleVersion) {
@@ -2228,7 +2334,7 @@ internal class MobileExecutionCoordinator(
                 inMemoryIds.filter(String::isNotBlank).forEach(::add)
             }
         for (id in allRevokedIds) {
-            revokedRequests[requestFenceKey(subject, id)] = nowWallMs
+            markRevoked(subject, id, nowWallMs)
         }
         return store.resetCorruptedSubjectForEmptyPairing(
             subject = subject,
@@ -2249,7 +2355,7 @@ internal class MobileExecutionCoordinator(
         var firstFailure: Throwable? = null
         val cleanPending = pendingRequestIds.filter(String::isNotBlank)
         for (id in cleanPending) {
-            revokedRequests[requestFenceKey(subject, id)] = nowWallMs
+            markRevoked(subject, id, nowWallMs)
         }
         if (cleanPending.isNotEmpty()) {
             runCatching { store.recordRevokedRequests(subject, cleanPending, nowWallMs) }
@@ -2377,7 +2483,7 @@ internal class MobileExecutionCoordinator(
         var firstFailure: Throwable? = null
         bySubject.forEach { (subject, requestIds) ->
             for (id in requestIds) {
-                revokedRequests[requestFenceKey(subject, id)] = nowWallMs
+                markRevoked(subject, id, nowWallMs)
             }
             if (revokedRequests.size > MAX_REVOKED_REQUEST_TOMBSTONES * 2) {
                 revokedRequests.entries.removeIf { nowWallMs - it.value > REVOKED_REQUEST_TOMBSTONE_TTL_MS }

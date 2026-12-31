@@ -511,12 +511,12 @@ internal fun buildActivityFeed(
             .values
             .map { entries ->
                 entries.maxWith(
-                    compareBy<TaskResult> { it.failed || it.storageIssue != null }
+                    compareBy(TaskResult::needsReview)
                         .thenBy { it.unread }
                         .thenBy { it.occurred },
                 )
             }
-    val (issues, completed) = uniqueResults.partition { it.failed || it.storageIssue != null }
+    val (issues, completed) = uniqueResults.partition(TaskResult::needsReview)
     return ActivityFeedSections(
         actionNeeded = actionNeeded,
         inProgress = inProgress,
@@ -618,6 +618,8 @@ internal fun WorkspaceDirectory(
     checkingProfiles: Boolean,
     onRetryDirectory: () -> Unit,
     onBack: () -> Unit,
+    mobileHandoffs: List<ForegroundHandoffItem> = emptyList(),
+    onOpenMobileHandoff: (ForegroundHandoffItem) -> Unit = {},
     onPreviewPrompt: ((InboxItem) -> Unit)? = null,
     onPreviewRun: ((MessageFeedRow) -> Unit)? = null,
 ) {
@@ -626,6 +628,11 @@ internal fun WorkspaceDirectory(
     fun canReadDeliveries() = profiles.directoryVerified && !profiles.directoryDenied && bots.isNotEmpty()
     val visibleDeliveries = if (canReadDeliveries()) deliveries else 0
     val botLabels = remember(bots) { bots.associate { it.profile to it.label } }
+    val visibleHandoffs =
+        mobileHandoffs.filter { item ->
+            val profile = item.subject.botProfile
+            profiles.directoryVerified && !profiles.directoryDenied && profile in botLabels && profiles.canStartChat(profile)
+        }
     val activityFeed = remember(inbox, running, results) { buildActivityFeed(inbox, running, results) }
     val resourcesFeed = remember(artifacts) { buildResourcesFeed(artifacts) }
     val roster = services.rest("/api/profiles")
@@ -722,13 +729,31 @@ internal fun WorkspaceDirectory(
                     )
                 }
             }
-            if (activityFeed.actionNeeded.isNotEmpty()) {
-                item(key = "title-action-needed") { DirectoryTitle("需要操作", activityFeed.actionNeeded.size) }
+            val actionRows = activityFeed.actionNeeded.size + visibleHandoffs.size
+            if (actionRows > 0) {
+                item(key = "title-action-needed") {
+                    DirectoryTitle("需要操作", activityFeed.actionNeeded.size + visibleHandoffs.sumOf { it.count })
+                }
+                itemsIndexed(visibleHandoffs, key = { _, item -> "mobile-handoff:${item.subject.storageKey()}" }) { idx, item ->
+                    WorkspaceFeedCardRow(
+                        title = "${item.count} 项手机请求待处理",
+                        icon = HermesIcon.Phone,
+                        tone = HermesStateTone.Warn,
+                        shape = HermesDesign.dimens.radii.segmentedRowShape(idx, actionRows),
+                        metaLine = item.botLabel(bots),
+                        preview = "去私聊查看",
+                        tag = "activity-mobile-handoff",
+                        emphasizedContainer = true,
+                        modifier = Modifier.padding(bottom = groupGap(idx, actionRows)),
+                        onClick = { onOpenMobileHandoff(item) },
+                    )
+                }
                 itemsIndexed(
                     activityFeed.actionNeeded,
                     key = { _, item -> item.actionIdentity().stableKey() },
                 ) { idx, pending ->
-                    val shape = HermesDesign.dimens.radii.segmentedRowShape(idx, activityFeed.actionNeeded.size)
+                    val row = visibleHandoffs.size + idx
+                    val shape = HermesDesign.dimens.radii.segmentedRowShape(row, actionRows)
                     val groupTarget = pending.target as? InboxTarget.Group
                     val icon =
                         when {
@@ -785,7 +810,7 @@ internal fun WorkspaceDirectory(
                         badge = badge,
                         tag = "activity-request",
                         emphasizedContainer = true,
-                        modifier = Modifier.padding(bottom = groupGap(idx, activityFeed.actionNeeded.size)),
+                        modifier = Modifier.padding(bottom = groupGap(row, actionRows)),
                         onClick = {
                             if (onPreviewPrompt != null) onPreviewPrompt(pending) else onOpenPrompt(pending.target)
                         },
@@ -830,8 +855,8 @@ internal fun WorkspaceDirectory(
                 ) { idx, item ->
                     val shape = HermesDesign.dimens.radii.segmentedRowShape(idx, activityFeed.needsReview.size)
                     val tone =
-                        if (item.storageIssue == ReplyStorageIssue.Settlement &&
-                            !item.failed
+                        if (!item.failed &&
+                            (item.storageIssue == ReplyStorageIssue.Settlement || item.interrupted && item.storageIssue == null)
                         ) {
                             HermesStateTone.Warn
                         } else {
@@ -912,7 +937,9 @@ internal fun WorkspaceDirectory(
                         onClick = { if (canReadDeliveries()) onOpenModule(ParityRoute.RoutinesInbox) },
                     )
                 }
-            } else if (shouldShowActivityEmptyState(activityUnavailable, checkingProfiles, activityFeed, visibleDeliveries)) {
+            } else if (visibleHandoffs.isEmpty() &&
+                shouldShowActivityEmptyState(activityUnavailable, checkingProfiles, activityFeed, visibleDeliveries)
+            ) {
                 item(key = "activity-idle") {
                     HermesEmptyState(
                         icon = HermesIcon.Check,
@@ -921,7 +948,10 @@ internal fun WorkspaceDirectory(
                         modifier = Modifier.padding(top = 12.dp).testTag("activity-idle"),
                     )
                 }
-            } else if (activityFeed.isEmpty && (activityLoading || (activityUnavailable == null && checkingProfiles))) {
+            } else if (visibleHandoffs.isEmpty() &&
+                activityFeed.isEmpty &&
+                (activityLoading || (activityUnavailable == null && checkingProfiles))
+            ) {
                 item(key = "activity-loading") {
                     HermesShimmerList(
                         count = 5,

@@ -38,7 +38,7 @@ private fun ResultReminderOwner.noticePrefix(): String {
 }
 
 internal fun TaskResult.noticeFor(owner: ResultReminderOwner): ResultNotice? {
-    if (!unread || (source.kind != ResultKind.Native && source.kind != ResultKind.Group)) return null
+    if (interrupted || !unread || (source.kind != ResultKind.Native && source.kind != ResultKind.Group)) return null
     val bot = source.profile?.takeIf(nativeProfileName::matches) ?: return null
     if (source.owner.isBlank() || source.task.isBlank()) return null
     val conversation = JSONArray(listOf(source.kind.name, bot, source.storedId)).toString()

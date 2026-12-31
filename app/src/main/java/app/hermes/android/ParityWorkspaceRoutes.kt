@@ -1045,6 +1045,10 @@ internal fun ParityRouteHost(
                     onBack = onDismiss,
                 )
             ParityRoute.MobileGrants -> {
+                if (routeFocus is RouteFocus.MobileReceipt) {
+                    HandoffReceiptReview(routeFocus, dashboardAccount, activeProfile, activeProfileLabel, mobileGrantStore, onDismiss)
+                    return@WorkspaceDialog
+                }
                 val locatedSession = taskAccess.locate(session)?.takeIf { session.botProfile == activeProfile }
                 val activeSessionId = session.sessionId?.takeIf { locatedSession != null }
                 val activeTaskId =

@@ -683,6 +683,56 @@ class TaskControlDeviceTest {
         ui.runOnIdle { assertEquals(listOf("明天"), live.clarifyDrafts["one"]?.get("one")?.answer()) }
     }
 
+    @Test fun interruptedLiveAndPassiveReceiptsStayOneReadRecordAcrossReopen() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val owner = "task-" + UUID.randomUUID()
+        var store = ResultInboxStore.get(app, owner)
+        try {
+            val session =
+                SessionState("local").apply {
+                    botProfile = "bot"
+                    sessionId = "sid"
+                    storedSessionId = "old"
+                }
+            val proof = NativeCheckpoint(admissionId = "accepted", maybeAccepted = true)
+            val turn = LiveTurn().apply { native = NativeTurnStream(proof) }
+            val end = NativeCompletion("interrupted", userRowId = 30L)
+            store.captureTurn(session, turn, end)
+            val item =
+                store.state.value.entries
+                    .single()
+            assertTrue(item.interrupted)
+            assertEquals("accepted", item.source.task)
+            assertEquals("old", item.source.storedId)
+            assertTrue(store.markTaskRead(item, true, store.generation))
+            store.deactivate()
+            store = ResultInboxStore.get(app, owner)
+            val reopened =
+                store.state.value.entries
+                    .single()
+            assertFalse(reopened.unread)
+            assertEquals(30L, reopened.discussionRow)
+            store.publish(requireNotNull(session.observedInterruption(proof, end)), completedTurn = false)
+            assertEquals(listOf(reopened), store.state.value.entries)
+            session.nativePending = NativeCheckpoint(admissionId = "other")
+            store.captureTurn(session, LiveTurn(), end)
+            val second = LiveTurn().apply { native = NativeTurnStream(proof.copy(admissionId = "second")) }
+            store.captureTurn(session, second, NativeCompletion("cancelled"))
+            assertEquals(listOf(reopened), store.state.value.entries)
+            store.captureTurn(session, second, end.copy(userRowId = 40L))
+            assertEquals(
+                setOf("accepted", "second"),
+                store.state.value.entries
+                    .map { it.source.task }
+                    .toSet(),
+            )
+        } finally {
+            store.forget { true }
+            store.deactivate()
+            app.deleteSharedPreferences("mo.results." + UUID.nameUUIDFromBytes(owner.toByteArray()))
+        }
+    }
+
     @Test fun readingAndUndoCannotAcknowledgeAChangedResultOrAnotherAccountEpoch() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val owner = "task-" + UUID.randomUUID()

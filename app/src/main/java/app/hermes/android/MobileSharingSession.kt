@@ -314,6 +314,9 @@ internal class MobileSharingSession(
     private val clockWallMs: () -> Long = System::currentTimeMillis,
     private val onOwnedRequestChanged: ((requestId: String, active: Boolean) -> Unit)? = null,
     private val temporaryHolderToken: String? = null,
+    private val retryHandoff: ForegroundHandoffAttempt? = null,
+    private val onHandoffDraining: (Boolean) -> Unit = {},
+    private val allowForegroundClaim: () -> Boolean = { true },
 ) {
     @Volatile private var deadline = Long.MAX_VALUE
 
@@ -1280,6 +1283,7 @@ internal class MobileSharingSession(
                 checkAccess()
                 return@use
             }
+            check(retryHandoff?.stillCurrent?.invoke() != false)
             val cappedWire = activeSessionCap?.toWireRegistration()
             val registerStartedAt = clockWallMs()
             if (cappedWire != null && cappedWire.grants.isNotEmpty()) {
@@ -1744,6 +1748,7 @@ internal class MobileSharingSession(
                 checkProfile()
                 read(requireNotNull(calendar), range)
             }
+        var pendingRetry = retryHandoff
         var tokenRetried = false
         var transientFailures = 0
         val fgWakeChannel = Channel<Unit>(Channel.CONFLATED)
@@ -1808,22 +1813,38 @@ internal class MobileSharingSession(
                 }
                 val currentSessionEpoch = { (liveStore?.sessionEpochFor(subject) ?: 0L) + enrollment.sessionEpoch }
                 val batchSessionEpoch = currentSessionEpoch()
+                // Keep later requests observable and revocable while a user reviews the first.
+                var acceptedHandoff: HandoffClaimEntry? = null
+                check(pendingRetry?.stillCurrent?.invoke() != false)
                 val handedOff =
-                    MobileConnectorBackgroundRegistry.drainForegroundHandoff(
-                        subject = subject,
-                        nowWallMs = clockWallMs(),
-                        expectedSessionEpoch = batchSessionEpoch,
-                        isLeaseCurrent = { req -> liveCoordinator?.isCurrentLease(subject, req.id, req.lease) != false },
-                        onStaleSessionEpoch = { stale ->
-                            liveCoordinator?.recordRevokedFence(subject, listOf(stale.id), clockWallMs())
-                        },
-                    )
+                    if (liveCoordinator == null) {
+                        emptyList()
+                    } else {
+                        MobileConnectorBackgroundRegistry.drainForegroundHandoff(
+                            subject = subject,
+                            nowWallMs = clockWallMs(),
+                            expectedSessionEpoch = batchSessionEpoch,
+                            isLeaseCurrent = { req -> liveCoordinator.holdsClaimedLease(subject, req.id, req.lease) },
+                            onStaleSessionEpoch = { stale ->
+                                liveCoordinator.recordRevokedFence(subject, listOf(stale.id), clockWallMs())
+                            },
+                            limit = 1,
+                            onTaken = { onHandoffDraining(true) },
+                            retryTicket = pendingRetry?.ticket,
+                            onAccepted = { acceptedHandoff = it },
+                        )
+                    }
+                // A stale retry must never fall through to a fresh POST /pending.
+                check(pendingRetry == null || handedOff.isNotEmpty())
+                pendingRetry = null
                 val started: Long
                 val claimedRequests =
                     if (handedOff.isNotEmpty()) {
                         started = clock()
                         handedOff
                     } else {
+                        onHandoffDraining(false)
+                        if (!allowForegroundClaim()) return
                         // Single-flight claim fencing per subject (#1034); never yield indefinitely to background.
                         if (!MobileConnectorBackgroundRegistry.tryBeginPendingClaim(subject)) {
                             withTimeoutOrNull(150L) { fgWakeChannel.receiveCatching() }
@@ -1833,9 +1854,18 @@ internal class MobileSharingSession(
                             started = clock()
                             deadline = started + MOBILE_REPLY_MILLIS
                             val claimObservedSec = clockWallMs() / 1_000.0
+                            val grantsAtClaim = liveStore?.claimGrants(subject, clockWallMs())
                             client.claimV2(binding).map { it.withClaimedAtIfMissing(claimObservedSec) }.also { batch ->
                                 liveCoordinator?.let { coord ->
-                                    batch.forEach { coord.registerClaimedLease(subject, it.id, it.lease, clockWallMs()) }
+                                    batch.forEach { request ->
+                                        coord.registerClaimedLease(
+                                            subject,
+                                            request.id,
+                                            request.lease,
+                                            clockWallMs(),
+                                            connectorOperationCapability(request.operation)?.let { grantsAtClaim?.forCapability(it) },
+                                        )
+                                    }
                                 }
                                 tokenRetried = false
                                 if (transientFailures > 0) {
@@ -1920,6 +1950,12 @@ internal class MobileSharingSession(
                         checkAccess()
                         val task = claimed.toMobileTask()
                         val seen = withContext(Dispatchers.IO) { receipts.previous(binding, task) }
+                        if (acceptedHandoff?.readyForReservation(clockWallMs()) == false ||
+                            liveCoordinator?.acceptClaim(subject, claimed.id, claimed.lease, clockWallMs()) == false
+                        ) {
+                            remainingBatchIds.remove(claimed.id)
+                            continue
+                        }
                         if (seen != null) {
                             client.verifyReceipt(binding, seen)
                             remainingBatchIds.remove(claimed.id)
@@ -2085,6 +2121,7 @@ internal class MobileSharingSession(
                         }
                     }
                 } finally {
+                    if (handedOff.isNotEmpty()) onHandoffDraining(false)
                     if (remainingBatchIds.isNotEmpty() &&
                         (
                             enrollment.paused ||
@@ -2098,7 +2135,7 @@ internal class MobileSharingSession(
                     }
                 }
                 deadline = Long.MAX_VALUE
-                withTimeoutOrNull(3000L) { fgWakeChannel.receiveCatching() }
+                if (handedOff.isEmpty()) withTimeoutOrNull(3000L) { fgWakeChannel.receiveCatching() }
             }
         } finally {
             MobileConnectorBackgroundRegistry.unregisterForegroundReceiver(subject, fgToken)
@@ -3176,7 +3213,7 @@ internal class MobileBackgroundRequestDispatcher(
         val accessRequest = built.accessRequest
         val parsedScoped = built.parsedScoped
         coordinator.registerLeaseIfAbsent(subject, request.id, request.lease)
-        if (!coordinator.isCurrentLease(subject, request.id, request.lease)) {
+        if (!coordinator.acceptClaim(subject, request.id, request.lease, nowMs)) {
             return MobileDispatchOutcome.Revoked
         }
         if (request.isExpiredAt(nowMs)) {

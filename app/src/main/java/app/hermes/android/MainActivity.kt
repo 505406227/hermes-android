@@ -1665,7 +1665,11 @@ internal fun Root(
                     persistence.persist()
                     if (refresh) historyRef[0]?.requestSessionHistory(target, force = true)
                 },
-                onTerminalObserved = { _, _, _ -> },
+                onTerminalObserved = { target, record, _ ->
+                    if (record != null && canDisplayProfile(target.botProfile) && !isSessionDenied(target)) {
+                        resultInbox.publish(record, completedTurn = false)
+                    }
+                },
                 onUnauthorized = ::handle401,
             )
         }
@@ -6868,7 +6872,7 @@ internal fun Root(
             ResultKind.Native -> {
                 if (!canListSessions(profile)) return false
                 val opened =
-                    openWorkspaceSession(source.owner, item.rowId, profile) { target, directory ->
+                    openWorkspaceSession(source.owner, item.discussionRow, profile) { target, directory ->
                         if (isSessionDenied(target) ||
                             directory?.allKnownKeys()?.any { taskAccess.sessionHidden(profile, it) } == true
                         ) {
@@ -8168,6 +8172,161 @@ internal fun Root(
                     openResult == null &&
                     !parity.commandPaletteController.visible
 
+            fun handoffAccountReady() =
+                dashboardAccount != null &&
+                    dashboardAccount.api === api &&
+                    activity.dashboard.account === dashboardAccount &&
+                    state.authGeneration == uiAuth &&
+                    state.queueRestoreReady &&
+                    taskAccess.active &&
+                    profiles.directoryVerified &&
+                    !profiles.directoryDenied
+
+            fun canShowHandoff(profile: String) = canChat(profile) && canListSessions(profile) && taskAccess.owner(profile) != null
+
+            fun handoffPrivateChat(): Boolean {
+                val currentComposer = session === state.composer && navigation.page == HomePage.Chat && workspace == null
+                return state.current === session &&
+                    currentRoom == null &&
+                    session.canHostForegroundHandoff(currentComposer) &&
+                    canEditTarget(session)
+            }
+
+            fun recoverHandoff(
+                item: ForegroundHandoffItem,
+                failure: ForegroundHandoffRetry,
+                visible: () -> Boolean,
+            ): HandoffRecovery {
+                val profile = item.subject.botProfile
+                val recovery =
+                    failure.recovery {
+                        taskAccess.owner(profile)?.let { owner ->
+                            parity.openForBot(ParityRoute.MobileGrants, owner, RouteFocus.MobileReceipt(item.subject, item.sessionEpoch))
+                        }
+                    }
+                return recovery.guarded {
+                    val account = dashboardAccount ?: return@guarded false
+                    visible() &&
+                        handoffAccountReady() &&
+                        activity.lifecycle.currentState == Lifecycle.State.RESUMED &&
+                        resultLock.unlocked() &&
+                        mobileActions?.current == null &&
+                        session.botProfile == profile &&
+                        handoffPrivateChat() &&
+                        canShowHandoff(profile) &&
+                        item == readForegroundHandoff(ctx, account, profile, parity.mobileGrantStore, parity.mobileCoordinator)
+                }
+            }
+
+            val mobileHandoffs =
+                rememberForegroundHandoffs(
+                    dashboardAccount,
+                    if (foreground == Lifecycle.State.RESUMED && handoffAccountReady()) verifiedRoutes else emptyList(),
+                    ::canShowHandoff,
+                    parity.mobileGrantStore,
+                    parity.mobileCoordinator,
+                    resultLock,
+                )
+            var handoffHistory by remember(navigation, uiAuth, dashboardAccount) { mutableStateOf<ForegroundHandoffItem?>(null) }
+            LaunchedEffect(navigation.page) {
+                if (navigation.page != HomePage.History) handoffHistory = null
+            }
+
+            fun navigateForegroundHandoff(
+                subject: MobileGrantSubject,
+                expectedSessionEpoch: Long,
+                displayed: ForegroundHandoffItem? = null,
+                openDraft: Boolean = false,
+            ) {
+                val account = dashboardAccount ?: return
+                if (!handoffAccountReady() ||
+                    activity.lifecycle.currentState != Lifecycle.State.RESUMED ||
+                    !resultLock.unlocked() ||
+                    !canShowHandoff(subject.botProfile)
+                ) {
+                    return
+                }
+                val item = readForegroundHandoff(ctx, account, subject.botProfile, parity.mobileGrantStore, parity.mobileCoordinator)
+                val alreadyInChat = navigation.page == HomePage.Chat && workspace == null
+                val destination =
+                    item?.destination(
+                        subject,
+                        expectedSessionEpoch,
+                        session.botProfile,
+                        handoffPrivateChat(),
+                        System.currentTimeMillis(),
+                        displayed,
+                    )
+                if (destination == null) {
+                    Toast.makeText(ctx, "手机请求状态已变化，请查看当前的待处理列表", Toast.LENGTH_SHORT).show()
+                    return
+                }
+                if (alreadyInChat &&
+                    destination == ForegroundHandoffDestination.CURRENT_CHAT &&
+                    drawer.currentValue == DrawerValue.Closed &&
+                    wave2.splitState.activePane == null
+                ) {
+                    return
+                }
+                if (state.current !== session ||
+                    !canChangeTab() ||
+                    hasPendingReview() ||
+                    navigation.overlay != null ||
+                    parity.review != null ||
+                    parity.stopRequest != null ||
+                    parity.commandPaletteController.visible ||
+                    parity.errorRecoveryController.activeReport != null ||
+                    scheduleNavigation.sidePanelOpen ||
+                    multiSelectDeleteMode ||
+                    requestedPrompt != null ||
+                    requestedGroupAction != null ||
+                    requestedRooms != null ||
+                    (workspace != null && !navigation.atRoot) ||
+                    navigation.page !in setOf(HomePage.Chat, HomePage.Messages, HomePage.History)
+                ) {
+                    Toast.makeText(ctx, "请先完成当前操作，再到会话列表查看手机请求", Toast.LENGTH_LONG).show()
+                    return
+                }
+                if (navigation.page == HomePage.Chat) saveReadingPositionNow(session)
+                if (openDraft) {
+                    if (displayed != null &&
+                        workspace == null &&
+                        navigation.page == HomePage.History &&
+                        handoffHistory?.subject?.matches(subject) == true &&
+                        handoffHistory?.sessionEpoch == expectedSessionEpoch &&
+                        displayed.privateRows(currentFeed).isEmpty()
+                    ) {
+                        openBotDraft(subject.botProfile, uiAuth)
+                    }
+                    return
+                }
+                forkAction.leave()
+                wave2.closeSplit()
+                scope.launch(start = CoroutineStart.UNDISPATCHED) { drawer.snapTo(DrawerValue.Closed) }
+                when (destination) {
+                    ForegroundHandoffDestination.CURRENT_CHAT -> revealDestinationChat()
+                    ForegroundHandoffDestination.PRIVATE_HISTORY -> {
+                        handoffHistory = item
+                        navigation.selectTab(HomeTab.Conversations, null)
+                        navigation.page = HomePage.History
+                    }
+                }
+            }
+
+            fun openForegroundHandoff(
+                subject: MobileGrantSubject,
+                expectedSessionEpoch: Long,
+            ) = navigateForegroundHandoff(subject, expectedSessionEpoch)
+
+            BindMobileHandoffNotifications(
+                activity,
+                dashboardAccount,
+                state,
+                noticeOpenings,
+                ready = { profiles.directoryVerified && !profiles.directoryDenied && state.queueRestoreReady },
+                onOpen = ::openForegroundHandoff,
+            )
+
             fun previewTask(
                 target: InboxTarget,
                 run: MessageFeedRow? = null,
@@ -8239,6 +8398,8 @@ internal fun Root(
                     profiles = profiles,
                     directory = state.directory,
                     inbox = inboxItems,
+                    mobileHandoffs = mobileHandoffs,
+                    onOpenMobileHandoff = { if (activityAvailable()) navigateForegroundHandoff(it.subject, it.sessionEpoch, it) },
                     running = feed.filter { it.activeTurn && it.summary.status != MessageStatus.Waiting },
                     results = resultEntries,
                     deliveries = countRoutinesInboxUnread(sprint.routinesSnapshots, verifiedRoutes.toSet()),
@@ -8342,6 +8503,21 @@ internal fun Root(
                 )
             if (showFeed) {
                 var fetchingRooms by remember(groups, uiAuth) { mutableStateOf(false) }
+                // Expiration must not replace a row under the user's finger with an unrelated Bot's conversation.
+                val historyScope = handoffHistory?.takeIf { navigation.page == HomePage.History }
+                val historyFilter =
+                    historyScope?.let { target ->
+                        mobileHandoffs.firstOrNull { it.subject.matches(target.subject) && it.sessionEpoch == target.sessionEpoch }
+                    }
+                val filterVisible = historyScope != null && (historyFilter != null || rememberHandoffVisibility(resultLock))
+                val filterAllowed =
+                    historyScope != null && filterVisible && handoffAccountReady() && canShowHandoff(historyScope.subject.botProfile)
+                val visibleRows =
+                    when {
+                        historyScope == null -> feed
+                        filterAllowed -> historyScope.privateRows(feed)
+                        else -> emptyList()
+                    }
                 val home =
                     MessageHomeActions(
                         fetchingRooms = fetchingRooms,
@@ -8410,11 +8586,40 @@ internal fun Root(
                         directory = parity::openDirectory,
                         sites = switcher,
                         pending = pendingGroupBanner,
-                        recheck = { RecheckConversations() },
+                        recheck = {
+                            RecheckConversations()
+                            if (workspace == null && historyScope != null && historyFilter == null) {
+                                if (filterVisible) {
+                                    HandoffHistoryFilter(if (filterAllowed) historyScope.botLabel(botFilterOptions) else null) {
+                                        handoffHistory = null
+                                    }
+                                }
+                            } else if (workspace == null) {
+                                for (item in listOfNotNull(historyFilter).ifEmpty { mobileHandoffs }) {
+                                    ForegroundHandoffBanner(
+                                        item,
+                                        item.botLabel(botFilterOptions),
+                                        historyFilter = historyFilter != null,
+                                        openDraft =
+                                            if (historyFilter != null && visibleRows.isEmpty()) {
+                                                { navigateForegroundHandoff(item.subject, item.sessionEpoch, item, openDraft = true) }
+                                            } else {
+                                                null
+                                            },
+                                    ) {
+                                        if (historyFilter != null) {
+                                            handoffHistory = null
+                                        } else {
+                                            navigateForegroundHandoff(item.subject, item.sessionEpoch, item)
+                                        }
+                                    }
+                                }
+                            }
+                        },
                     )
                 val route = navigation.page
-                val pageKey = "home:$accountKey:${route.name}"
-                if (route == HomePage.CreateBot || route == HomePage.CreateGroup || route == HomePage.Templates) {
+                val pageKey = if (historyScope != null) "handoff:${historyScope.subject.storageKey()}" else "home:$accountKey:${route.name}"
+                if (historyScope != null || route == HomePage.CreateBot || route == HomePage.CreateGroup || route == HomePage.Templates) {
                     DisposableEffect(pageKey) { onDispose { homeState.removeState(pageKey) } }
                 }
                 homeState.SaveableStateProvider(pageKey) {
@@ -8429,7 +8634,7 @@ internal fun Root(
                         groupPresets,
                         organization,
                         markers,
-                        feed,
+                        visibleRows,
                         sidebarMutations,
                         conversations,
                         home,
@@ -8630,7 +8835,7 @@ internal fun Root(
                                     navigateTab(HomeTab.Activity)
                                 }
                             },
-                            pendingActivityCount = inboxItems.size + drawerCounts.unreadResultCount,
+                            pendingActivityCount = inboxItems.size + drawerCounts.unreadResultCount + mobileHandoffs.sumOf { it.count },
                         ),
                     minimalHistory =
                         if (minimal) {
@@ -10239,14 +10444,22 @@ internal fun Root(
                                                     profile = activeChatProfile,
                                                     inPrivateChatForeground =
                                                         mayRead &&
-                                                            currentRoom == null &&
-                                                            workspace == null &&
-                                                            navigation.page == HomePage.Chat &&
+                                                            handoffPrivateChat() &&
+                                                            state.queueRestoreReady &&
                                                             !showResults &&
                                                             openResult == null &&
                                                             canChat(activeChatProfile),
                                                     hasExplicitActionChatSession = mobileActions?.current != null,
                                                     activeSessionId = session.sessionId,
+                                                    pendingNotice = { subject, failure ->
+                                                        mobileHandoffs.firstOrNull { it.subject.matches(subject) }?.let { item ->
+                                                            ForegroundHandoffBanner(
+                                                                item,
+                                                                item.botLabel(botFilterOptions),
+                                                                recovery = failure?.let { recoverHandoff(item, it, ::mayReadNow) },
+                                                            )
+                                                        }
+                                                    },
                                                 )
 
                                                 fun readingAllowed() =

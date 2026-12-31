@@ -251,6 +251,38 @@ class PrivatePromptReminderDeviceTest {
         }
     }
 
+    @Test fun mobileHandoffUsesASeparateOneTimeRouteWithoutIdentityOrActions() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val handoff = PromptNotifications(app, handoff = true)
+        val prompts = PromptNotifications(app)
+        val id = UUID.randomUUID().toString()
+        val intent = handoff.intent(id)
+        assertNull(intent.extras)
+        assertEquals("hermes-handoff://open/$id", intent.dataString)
+        assertNull(prompts.consume(intent))
+        assertEquals(id, handoff.consume(intent))
+        assertNull(handoff.consume(intent))
+        assertNull(handoff.consume(prompts.intent(id)))
+        val tampered = handoff.intent(id)
+        tampered.data =
+            tampered.data!!
+                .buildUpon()
+                .appendQueryParameter("bot", "other")
+                .build()
+        assertNull(handoff.consume(tampered))
+        try {
+            val notification = handoff.notification(id, 12_345L)
+            assertEquals(PROMPT_NOTICE_CHANNEL, notification.channelId)
+            assertEquals(Notification.VISIBILITY_SECRET, notification.visibility)
+            assertEquals("有请求待查看", notification.extras.getString(Notification.EXTRA_TEXT))
+            assertEquals(12_345L, notification.timeoutAfter)
+            assertTrue(notification.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
+            assertTrue(notification.actions.isNullOrEmpty())
+        } finally {
+            handoff.release(id)
+        }
+    }
+
     @Test fun onlyLiveAuthorizedPrivatePromptsSurviveFiltering() {
         val turn =
             LiveTurn().apply {

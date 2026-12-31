@@ -11,28 +11,32 @@ internal fun TaskResult.verifiedStorageReceipt(receipt: JSONObject): TaskResult?
     ) {
         return null
     }
+    val profile = source.profile?.takeIf(String::isNotBlank) ?: return null
+    if (!NativeAttachment(source.owner, source.owner, JSONObject()).acceptsPromptEnvelope(receipt, profile)) return null
     val stream = NativeTurnStream(NativeCheckpoint(admissionId = source.task))
     val turn = LiveTurn()
     val result =
         runCatching { stream.completeFromReceipt(turn, source.owner, receipt) }.getOrNull()
             ?: return null
+    if (interrupted != (result.status == "interrupted")) return null
+    if (interruptedUserRow != null && result.userRowId != null && interruptedUserRow != result.userRowId) return null
     val row = result.assistantRowId ?: return null
     if (rowId != null && rowId != row) return null
-    if (body.isNotBlank() &&
-        turn.streamedText.isNotBlank() &&
-        body.trim() != turn.streamedText.trim()
+    val savedBody = turn.streamedText
+    if (hasReplyBody &&
+        (interrupted || savedBody.isNotBlank()) &&
+        body.trim() != savedBody.trim()
     ) {
         return null
     }
     return source.finish(
         result.status,
-        body.ifBlank {
-            turn.streamedText
-        },
+        if (!hasReplyBody && savedBody.isNotBlank()) savedBody else body,
         "",
         row,
         occurred,
         result.storageIssue,
+        interruptedUserRow,
     )
 }
 
@@ -78,7 +82,7 @@ internal suspend fun ResultInboxStore.checkReplyStorage(
                     message.nativeAdmissionId != item.source.task ||
                     message.serverId != null &&
                     message.serverId != checked.rowId ||
-                    message.plainText.trim() != item.body.trim()
+                    message.plainText.trim() != checked.body.trim()
                 ) {
                     message
                 } else {

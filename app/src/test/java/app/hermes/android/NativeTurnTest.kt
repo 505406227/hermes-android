@@ -1304,6 +1304,28 @@ class NativeTurnTest {
     }
 
     @Test
+    fun providerWaitWithoutEventBodyKeepsAnEarlierSegment() {
+        val detail = "Operation interrupted: waiting for the provider to recover (private)"
+        val payload =
+            JSONObject()
+                .put("status", "interrupted")
+                .put("text", " ")
+                .put("error", "private diagnostic")
+                .put("failure_reason", detail)
+        val cases = listOf(Triple("", "", PROVIDER_WAIT_INTERRUPTED), Triple("received", "", "received"), Triple("", "reply", "reply"))
+        for ((earlier, content, expected) in cases) {
+            payload.put("content", content)
+            val stream = NativeTurnStream(NativeCheckpoint("epoch-1", 4L, "admission-1"))
+            val turn = LiveTurn().apply { appendText(earlier) }
+            val event = NativeEvent("message.complete", "session-1", 5L, "epoch-1", "admission-1", 7L, payload)
+            val end = requireNotNull(stream.apply(turn, "session-1", event))
+            assertEquals(detail, end.providerInterruption)
+            assertEquals(PROVIDER_WAIT_INTERRUPTED, end.error)
+            assertEquals(expected, turn.streamedText)
+        }
+    }
+
+    @Test
     fun cancellationOfQueuedAdmissionCompletesWithoutExecutionGeneration() {
         val queued = NativeTurnStream(NativeCheckpoint("epoch-1", 4L, "admission-1"))
         val payload = JSONObject().put("outcome", "cancelled")
@@ -2222,6 +2244,9 @@ class NativeTurnTest {
         checkReply: JSONObject = receiptReply,
         stallCheck: String? = null,
         replayReply: JSONObject? = null,
+        checkFailure: Int? = null,
+        invalidCheck: Boolean = false,
+        onEvents: (((JSONObject) -> Unit) -> Unit)? = null,
         delayCheck: ((() -> Unit) -> Unit)? = null,
     ): NativeGatewayConnection {
         var checking = false
@@ -2274,6 +2299,11 @@ class NativeTurnTest {
                         ack.remove("result")
                         ack.put("error", JSONObject().put("code", 4004).put("data", JSONObject().put("reason", approvalFailure)))
                     }
+                    if (check && invalidCheck) ack.remove("result")
+                    if (check && checkFailure != null) {
+                        ack.remove("result")
+                        ack.put("error", JSONObject().put("code", checkFailure))
+                    }
                     if (check && delayCheck != null) {
                         delayCheck { transport.onMessage(this, ack.toString()) }
                         return true
@@ -2299,14 +2329,19 @@ class NativeTurnTest {
             JSONObject()
                 .put("type", "gateway.ready")
                 .put("payload", JSONObject().put("session_authority", true))
-        transport.onMessage(
-            socket,
-            JSONObject()
-                .put("jsonrpc", "2.0")
-                .put("method", "event")
-                .put("params", ready)
-                .toString(),
-        )
+
+        fun event(params: JSONObject) {
+            transport.onMessage(
+                socket,
+                JSONObject()
+                    .put("jsonrpc", "2.0")
+                    .put("method", "event")
+                    .put("params", params)
+                    .toString(),
+            )
+        }
+        event(ready)
+        onEvents?.invoke(::event)
         return transport.acquire(receivePrompts = true).also {
             if (resume) it.call("session.resume", JSONObject().put("session_id", "session-1"))
         }
@@ -2575,6 +2610,681 @@ class NativeTurnTest {
                     }.exceptionOrNull()
                 assertSame(deferred, caughtDeferred)
             } finally {
+                link.close()
+            }
+        }
+
+    private fun approvalFrame(): JSONObject =
+        JSONObject()
+            .put("type", "approval.request")
+            .put("session_id", "session-1")
+            .put("replay_epoch", "epoch-1")
+            .put("seq", 5L)
+            .put(
+                "payload",
+                JSONObject()
+                    .put("execution_generation", 7L)
+                    .put("prompt_id", "tap")
+                    .put("command", "computer_use: tap")
+                    .put("choices", JSONArray(listOf("once", "deny"))),
+            )
+
+    private fun completionFrame(seq: Long): JSONObject =
+        approvalFrame()
+            .put("seq", seq)
+            .put("type", "message.complete")
+            .put("admission_id", "admission-1")
+            .put("execution_generation", 7L)
+            .put("payload", JSONObject().put("status", "completed").put("text", "live"))
+
+    private fun runningReceipt(): JSONObject =
+        JSONObject()
+            .put("status", "running")
+            .put("admission_id", "admission-1")
+            .put("execution_generation", 7L)
+            .put("ref", JSONObject().put("session_id", "session-1"))
+
+    private suspend fun delayedReceiptLink(
+        release: CompletableDeferred<() -> Unit>,
+        frames: MutableList<JSONObject>,
+        terminal: Boolean = false,
+        checkFailure: Int? = null,
+        invalidCheck: Boolean = false,
+        onEvents: (((JSONObject) -> Unit) -> Unit)? = null,
+    ): NativeGatewayConnection {
+        val reply = runningReceipt()
+        if (terminal) {
+            reply
+                .put("status", "terminal")
+                .put("outcome", "completed")
+                .put("result", JSONObject().put("final_response", "receipt"))
+        }
+        return scriptedAuthorityConnection(
+            runningReceipt(),
+            timeoutMs = 45_000L,
+            resume = false,
+            frames = frames,
+            checkReply = reply,
+            checkFailure = checkFailure,
+            invalidCheck = invalidCheck,
+            onEvents = onEvents,
+            delayCheck = { release.complete(it) },
+        )
+    }
+
+    private suspend fun observeStatus(
+        link: NativeGatewayConnection,
+        receipts: MutableList<String>,
+        manual: Boolean = true,
+        attached: NativeAttachment? = null,
+    ): NativeCompletion =
+        stream.observeAttached(
+            link,
+            attached ?: attachNative(link, "session-1", "sub"),
+            turn,
+            onLive = { if (manual) stream.reviewStatus() },
+            onReceipt = { receipts += it.clean("status") },
+            save = { true },
+        )
+
+    private fun List<JSONObject>.statusReadCount() =
+        count { it.getString("method") == "prompt.receipt" && it.getJSONObject("params").optBoolean("include_result") }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun delayedSilentReceiptDoesNotHideApprovalOrOverwriteMoreRecentProgress() =
+        runTest {
+            val release = CompletableDeferred<() -> Unit>()
+            val frames = mutableListOf<JSONObject>()
+            val link = delayedReceiptLink(release, frames)
+            val receipts = mutableListOf<String>()
+            stream.silentClockMs = { testScheduler.currentTime }
+            val reader = launch { observeStatus(link, receipts, manual = false) }
+            try {
+                val reply = release.await()
+                assertEquals(45_000L, testScheduler.currentTime)
+                link.inbox.send(approvalFrame().put("session_id", "another"))
+                testScheduler.runCurrent()
+                assertFalse(turn.waitingApproval)
+                link.inbox.send(approvalFrame())
+                testScheduler.runCurrent()
+                assertTrue(turn.waitingApproval)
+                val approval = turn.parts.filterIsInstance<Part.Approval>().single()
+                assertEquals("tap", approval.requestId)
+                assertEquals(5L, stream.sequence)
+                testScheduler.advanceTimeBy(44_999L)
+                stream.reviewStatus()
+                assertEquals("正在核对记录…", stream.receiptHint)
+                stream.checkAfterSilence(turn, turn.startedAt + 180_000L)
+                reply()
+                testScheduler.runCurrent()
+                assertEquals(1, frames.statusReadCount())
+                assertEquals(listOf("running"), receipts)
+                assertNull(stream.receiptHint)
+                assertTrue(turn.waitingApproval)
+                // Restart the existing silence schedule at the event, not at the late response.
+                testScheduler.advanceTimeBy(1L)
+                testScheduler.runCurrent()
+                assertEquals(2, frames.statusReadCount())
+                assertFalse(frames.any { it.getString("method") in setOf("prompt.submit", "approval.respond") })
+            } finally {
+                reader.cancel()
+                reader.join()
+                link.close()
+            }
+        }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun liveCompletionCancelsLookupAndItsLateTerminalReceiptCannotReplaceTheAnswer() =
+        runTest {
+            val release = CompletableDeferred<() -> Unit>()
+            val frames = mutableListOf<JSONObject>()
+            val link = delayedReceiptLink(release, frames, terminal = true)
+            val receipts = mutableListOf<String>()
+            val reader = launch { assertEquals("completed", observeStatus(link, receipts).status) }
+            try {
+                val reply = release.await()
+                link.inbox.send(completionFrame(5L))
+                testScheduler.runCurrent()
+                assertTrue(reader.isCompleted)
+                assertEquals("live", turn.streamedText)
+                reply()
+                testScheduler.runCurrent()
+                assertEquals(listOf("running"), receipts)
+                assertEquals("live", turn.streamedText)
+                assertEquals(1, frames.statusReadCount())
+                assertEquals(0L, testScheduler.currentTime)
+            } finally {
+                reader.cancel()
+                reader.join()
+                link.close()
+            }
+        }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun readyTerminalReceiptSettlesOnceEvenWithFramesAlreadyQueued() =
+        runTest {
+            val release = CompletableDeferred<() -> Unit>()
+            val frames = mutableListOf<JSONObject>()
+            val link = delayedReceiptLink(release, frames, terminal = true)
+            val receipts = mutableListOf<String>()
+            val reader = launch { observeStatus(link, receipts) }
+            try {
+                val reply = release.await()
+                link.inbox.send(approvalFrame())
+                testScheduler.runCurrent()
+                assertTrue(turn.waitingApproval)
+                repeat(128) { link.inbox.send(approvalFrame().put("seq", 6L + it)) }
+                reply()
+                repeat(127) { link.inbox.send(approvalFrame().put("seq", 134L + it)) }
+                testScheduler.runCurrent()
+                assertTrue(reader.isCompleted)
+                assertEquals(133L, stream.sequence)
+                assertEquals(listOf("running", "terminal"), receipts)
+                assertEquals("receipt", turn.streamedText)
+                assertEquals(1, frames.statusReadCount())
+            } finally {
+                reader.cancel()
+                reader.join()
+                link.close()
+            }
+        }
+
+    @Test
+    fun detachedReaderRejectsALateTerminalReceiptBeforePublishingIt() =
+        runTest {
+            val release = CompletableDeferred<() -> Unit>()
+            val frames = mutableListOf<JSONObject>()
+            val link = delayedReceiptLink(release, frames, terminal = true)
+            val receipts = mutableListOf<String>()
+            val reader =
+                launch {
+                    try {
+                        observeStatus(link, receipts)
+                        error("Old connection settled a new turn")
+                    } catch (_: NativeTurnUnconfirmed) {
+                        // The old lookup owns neither the replacement nor its progress.
+                    }
+                }
+            try {
+                val reply = release.await()
+                turn.native = NativeTurnStream(NativeCheckpoint("epoch-2", 0L, "other"))
+                reply()
+                reader.join()
+                assertEquals(listOf("running"), receipts)
+                assertEquals("", turn.streamedText)
+                assertEquals(1, frames.statusReadCount())
+            } finally {
+                reader.cancel()
+                reader.join()
+                link.close()
+            }
+        }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun receivingApprovalDoesNotRestartTheReceiptTimeout() =
+        runTest {
+            val release = CompletableDeferred<() -> Unit>()
+            val frames = mutableListOf<JSONObject>()
+            val link = delayedReceiptLink(release, frames)
+            val reader =
+                launch {
+                    try {
+                        observeStatus(link, mutableListOf())
+                        error("Unexpected completion")
+                    } catch (error: ApiException) {
+                        assertTrue(error.retryable)
+                    }
+                }
+            try {
+                release.await()
+                testScheduler.advanceTimeBy(10_000L)
+                link.inbox.send(approvalFrame())
+                testScheduler.runCurrent()
+                assertTrue(turn.waitingApproval)
+                reader.join()
+                assertEquals(45_000L, testScheduler.currentTime)
+                assertEquals(1, frames.statusReadCount())
+            } finally {
+                reader.cancel()
+                reader.join()
+                link.close()
+            }
+        }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun directoryChecksRespectFreshApprovalButForeignPromptsDoNotDelayTheNextCheck() =
+        runTest {
+            val release = CompletableDeferred<() -> Unit>()
+            val frames = mutableListOf<JSONObject>()
+            val link = delayedReceiptLink(release, frames)
+            stream.silentClockMs = { testScheduler.currentTime }
+            val reader = launch { observeStatus(link, mutableListOf()) }
+            try {
+                val reply = release.await()
+                testScheduler.advanceTimeBy(40_000L)
+                link.inbox.send(approvalFrame())
+                testScheduler.runCurrent()
+                assertTrue(turn.waitingApproval)
+                assertTrue(turn.lastEventAt >= turn.startedAt)
+                testScheduler.advanceTimeBy(4_000L)
+                reply()
+                testScheduler.runCurrent()
+                testScheduler.advanceTimeBy(2_000L)
+                stream.checkAfterSilence(turn, turn.startedAt + 46_000L)
+                testScheduler.runCurrent()
+                assertEquals(1, frames.statusReadCount())
+                testScheduler.advanceTimeBy(38_999L)
+                link.inbox.send(approvalFrame().put("seq", 6L).put("admission_id", "another"))
+                link.inbox.send(approvalFrame().put("seq", 7L).put("execution_generation", 8L))
+                testScheduler.runCurrent()
+                assertEquals(1, frames.statusReadCount())
+                testScheduler.advanceTimeBy(1L)
+                testScheduler.runCurrent()
+                assertEquals(2, frames.statusReadCount())
+            } finally {
+                reader.cancel()
+                reader.join()
+                link.close()
+            }
+        }
+
+    @Test fun aQueuedCompletionSurvivesATransientReceiptFailure() = queuedCompletionOnFailure(5001)
+
+    @Test fun aCompletionQueuedBeforePermissionFailureStillSettles() = queuedCompletionOnFailure(4003)
+
+    private enum class ReceiptOrder { Queued, FailureFirst, CompletionFirst, AfterApproval, DuringApproval, Full, Outcome }
+
+    @Test fun terminalOutcomeStillSettlesWhenStatusIsNotTerminal() = queuedCompletionOnFailure(5001, ReceiptOrder.Outcome)
+
+    @Test fun aReceiptDoesNotTakeAnEventSlotFromAFullInbox() = queuedCompletionOnFailure(5001, ReceiptOrder.Full)
+
+    @Test fun permissionFailureAfterApprovalPrecedesTheNextFrame() = queuedCompletionOnFailure(4003, ReceiptOrder.AfterApproval)
+
+    @Test fun permissionFailureWhileApprovalIsQueuedPrecedesTheNextFrame() = queuedCompletionOnFailure(4003, ReceiptOrder.DuringApproval)
+
+    @Test fun temporaryFailureAfterApprovalStillAcceptsTheCompletion() = queuedCompletionOnFailure(5001, ReceiptOrder.AfterApproval)
+
+    @Test fun permissionFailureBeforeCompletionInOneDispatchTurnWins() = queuedCompletionOnFailure(4003, ReceiptOrder.FailureFirst)
+
+    @Test fun anAlreadyDeliveredCompletionDoesNotDependOnALaterCheck() = queuedCompletionOnFailure(4003, ReceiptOrder.CompletionFirst)
+
+    @Test fun aTransientFailureBeforeCompletionInOneDispatchTurnDoesNotHideIt() = queuedCompletionOnFailure(5001, ReceiptOrder.FailureFirst)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private fun queuedCompletionOnFailure(
+        code: Int,
+        order: ReceiptOrder = ReceiptOrder.Queued,
+    ) = runTest {
+        val release = CompletableDeferred<() -> Unit>()
+        val frames = mutableListOf<JSONObject>()
+        lateinit var event: (JSONObject) -> Unit
+        val link = delayedReceiptLink(release, frames, checkFailure = code, onEvents = { event = it })
+        val receipts = mutableListOf<String>()
+        var failure: Int? = null
+        val reader =
+            launch {
+                try {
+                    assertEquals("completed", observeStatus(link, receipts).status)
+                } catch (error: NativeGatewayRpcException) {
+                    failure = error.code
+                }
+            }
+        try {
+            val fail = release.await()
+            // Do not advance the scheduler between arrivals. Both continuations are runnable.
+            when (order) {
+                ReceiptOrder.Queued -> {
+                    event(approvalFrame())
+                    event(completionFrame(6L))
+                    fail()
+                }
+                ReceiptOrder.Full -> {
+                    event(approvalFrame())
+                    repeat(511) { event(approvalFrame().put("seq", 6L + it)) }
+                    fail()
+                    event(completionFrame(517L))
+                }
+                ReceiptOrder.AfterApproval -> {
+                    event(approvalFrame())
+                    launch {
+                        fail()
+                        event(completionFrame(6L))
+                    }
+                }
+                ReceiptOrder.DuringApproval -> {
+                    event(approvalFrame())
+                    fail()
+                    event(completionFrame(6L))
+                }
+                ReceiptOrder.Outcome -> {
+                    fail()
+                    val terminal = completionFrame(5L)
+                    terminal.getJSONObject("payload").put("status", "running").put("outcome", "completed")
+                    event(terminal)
+                }
+                ReceiptOrder.FailureFirst -> {
+                    fail()
+                    event(completionFrame(5L))
+                }
+                ReceiptOrder.CompletionFirst -> {
+                    event(completionFrame(5L))
+                    fail()
+                }
+            }
+            testScheduler.runCurrent()
+            assertTrue(reader.isCompleted)
+            val denied = code == 4003 && order !in setOf(ReceiptOrder.CompletionFirst, ReceiptOrder.Queued)
+            assertEquals(if (denied) code else null, failure)
+            assertEquals(if (denied) "" else "live", turn.streamedText)
+            assertEquals(listOf("running"), receipts)
+            assertEquals(1, frames.statusReadCount())
+            assertEquals(0L, testScheduler.currentTime)
+        } finally {
+            reader.cancel()
+            reader.join()
+            link.close()
+        }
+    }
+
+    @Test fun theSilentTimeoutAndAnIdleDirectoryTickShareOneLookup() = simultaneousSilenceChecks(directoryFirst = false)
+
+    @Test fun anIdleDirectoryTickAndTheSilentTimeoutShareOneLookup() = simultaneousSilenceChecks(directoryFirst = true)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private fun simultaneousSilenceChecks(directoryFirst: Boolean) =
+        runTest {
+            val frames = mutableListOf<JSONObject>()
+            val link = scriptedAuthorityConnection(runningReceipt(), resume = false, frames = frames)
+            val attached = attachNative(link, "session-1", "sub")
+            stream.silentClockMs = { testScheduler.currentTime }
+
+            fun tick() =
+                launch {
+                    delay(45_000L)
+                    stream.checkAfterSilence(turn, turn.startedAt + 45_000L)
+                }
+
+            if (directoryFirst) tick()
+            val reader = launch { stream.observeAttached(link, attached, turn, save = { true }) }
+            if (!directoryFirst) tick()
+            try {
+                testScheduler.advanceTimeBy(45_001L)
+                assertEquals(1, frames.statusReadCount())
+            } finally {
+                reader.cancel()
+                reader.join()
+                link.close()
+            }
+        }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun directoryHintCannotReplaceAnExplicitStopReviewAtTheTimeout() =
+        runTest {
+            val release = CompletableDeferred<() -> Unit>()
+            val frames = mutableListOf<JSONObject>()
+            val link = delayedReceiptLink(release, frames)
+            val attached = attachNative(link, "session-1", "sub")
+            val receipts = mutableListOf<String>()
+            stream.silentClockMs = { testScheduler.currentTime }
+            val reader =
+                launch {
+                    stream.observeAttached(link, attached, turn, onReceipt = { receipts += it.clean("status") }, save = { true })
+                }
+            launch {
+                delay(45_000L)
+                stream.checkStopReceipt()
+                stream.checkAfterSilence(turn, turn.startedAt + 45_000L)
+            }
+            try {
+                val reply = release.await()
+                link.inbox.send(approvalFrame())
+                testScheduler.runCurrent()
+                reply()
+                testScheduler.runCurrent()
+                assertTrue(turn.waitingApproval)
+                assertEquals(1, frames.statusReadCount())
+                assertEquals(listOf("running", "running"), receipts)
+            } finally {
+                reader.cancel()
+                reader.join()
+                link.close()
+            }
+        }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun duplicateQuestionAndUnrelatedSettlementDoNotPostponeTheSilenceCheck() =
+        runTest {
+            val release = CompletableDeferred<() -> Unit>()
+            val frames = mutableListOf<JSONObject>()
+            val link = delayedReceiptLink(release, frames)
+            stream.silentClockMs = { testScheduler.currentTime }
+            val attached = attachNative(link, "session-1", "sub")
+            val reader = launch { observeStatus(link, mutableListOf(), manual = false, attached = attached) }
+            try {
+                fun question(seq: Long) =
+                    approvalFrame()
+                        .put("type", "clarify.request")
+                        .put("seq", seq)
+                        .put("payload", JSONObject().put("execution_generation", 7L).put("prompt_id", "q").put("question", "Where?"))
+
+                testScheduler.advanceTimeBy(10_000L)
+                link.inbox.send(question(5L))
+                testScheduler.runCurrent()
+                val original = turn.parts.filterIsInstance<Part.Clarify>().single()
+                assertEquals("q", original.requestId)
+                testScheduler.advanceTimeBy(42_000L)
+                link.inbox.send(question(6L))
+                link.inbox.send(
+                    question(7L)
+                        .put("type", "clarify.settled")
+                        .put("payload", JSONObject().put("execution_generation", 7L).put("prompt_id", "other")),
+                )
+                testScheduler.advanceTimeBy(3_000L)
+                assertEquals(7L, stream.sequence)
+                assertEquals(original, turn.parts.filterIsInstance<Part.Clarify>().single())
+                assertEquals(0, frames.statusReadCount())
+                testScheduler.runCurrent()
+                assertEquals(1, frames.statusReadCount())
+            } finally {
+                reader.cancel()
+                reader.join()
+                link.close()
+            }
+        }
+
+    @Test fun aReplayGapDuringALookupCountsTheTimeConnectedBeforeTheGap() = replayGapDuringCheck(failureFirst = false)
+
+    @Test fun replayGapAfterARejectedCheckPreservesTheFailedCheckBudget() = replayGapDuringCheck(failureFirst = true)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private fun replayGapDuringCheck(failureFirst: Boolean) =
+        runTest {
+            val budget = NativeReconnectBudget { testScheduler.currentTime }
+            budget.beginAttempt()
+            assertFalse(budget.failed(true))
+            assertEquals(500L, budget.nextDelayMs())
+            budget.beginAttempt()
+            val release = CompletableDeferred<() -> Unit>()
+            val frames = mutableListOf<JSONObject>()
+            val link = delayedReceiptLink(release, frames, checkFailure = if (failureFirst) 5001 else null)
+            var rejected: Int? = null
+            val reader =
+                launch {
+                    try {
+                        stream.observeAttached(
+                            link,
+                            attachNative(link, "session-1", "sub"),
+                            turn,
+                            onLive = {
+                                budget.connected()
+                                stream.reviewStatus()
+                            },
+                            save = { true },
+                        )
+                        error("Expected a replay gap")
+                    } catch (_: NativeReconnectNeeded) {
+                        assertFalse(budget.failed(true))
+                    } catch (failure: NativeGatewayRpcException) {
+                        rejected = failure.code
+                        assertFalse(budget.failed(true))
+                    }
+                }
+            try {
+                val reply = release.await()
+                testScheduler.advanceTimeBy(NATIVE_RECONNECT_STABLE_MS)
+                if (failureFirst) reply()
+                link.inbox.send(approvalFrame().put("type", "session.replay_gap"))
+                link.inbox.send(completionFrame(6L))
+                testScheduler.runCurrent()
+                assertTrue(reader.isCompleted)
+                if (!failureFirst) reply()
+                assertEquals(if (failureFirst) 1_000L else 500L, budget.nextDelayMs())
+                assertEquals(if (failureFirst) 5001 else null, rejected)
+                assertEquals("", turn.streamedText)
+                assertEquals(1, frames.statusReadCount())
+                assertEquals(4L, stream.sequence)
+            } finally {
+                reader.cancel()
+                reader.join()
+                link.close()
+            }
+        }
+
+    @Test
+    fun revokedAccountCannotPublishEvenAPreviouslyQueuedCompletion() =
+        runTest {
+            val release = CompletableDeferred<() -> Unit>()
+            val frames = mutableListOf<JSONObject>()
+            val link = delayedReceiptLink(release, frames, terminal = true)
+            val revoked = nativeAuthenticationChanged()
+            val reader =
+                launch {
+                    try {
+                        observeStatus(link, mutableListOf())
+                        error("Unexpected delivery after logout")
+                    } catch (failure: ApiException) {
+                        assertSame(revoked, failure)
+                    }
+                }
+            try {
+                val reply = release.await()
+                link.inbox.send(completionFrame(5L))
+                reply()
+                link.terminate(revoked, discardBuffered = true)
+                reader.join()
+                assertEquals("", turn.streamedText)
+                assertEquals(1, frames.statusReadCount())
+            } finally {
+                reader.cancel()
+                reader.join()
+                link.close()
+            }
+        }
+
+    @Test fun failedCheckCannotPublishNewPromptsOrAdvanceTheCursor() = afterBadReply(malformed = false)
+
+    @Test fun invalidWireReplyCannotAuthorizeALaterCompletion() = afterBadReply(malformed = true)
+
+    @Test fun missingCompletionStatusKeepsTheReplayCursor() = afterBadReply(malformed = false, payload = JSONObject())
+
+    @Test
+    fun nonterminalCompletionStatusKeepsTheReplayCursor() =
+        afterBadReply(malformed = false, payload = JSONObject().put("status", "running"))
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private fun afterBadReply(
+        malformed: Boolean,
+        payload: JSONObject? = null,
+    ) = runTest {
+        val release = CompletableDeferred<() -> Unit>()
+        val frames = mutableListOf<JSONObject>()
+        val link = delayedReceiptLink(release, frames, checkFailure = if (malformed) null else 5001, invalidCheck = malformed)
+        val reader =
+            launch {
+                try {
+                    observeStatus(link, mutableListOf())
+                    error("Unexpected completion")
+                } catch (failure: NativeGatewayRpcException) {
+                    assertFalse(malformed)
+                    assertEquals(5001, failure.code)
+                } catch (failure: ApiException) {
+                    assertTrue(malformed && failure.retryable)
+                }
+            }
+        try {
+            val reply = release.await()
+            reply()
+            link.inbox.send(completionFrame(5L).put("type", "message.delta"))
+            link.inbox.send(approvalFrame().put("seq", 6L))
+            link.inbox.send(completionFrame(7L).put("execution_generation", 8L))
+            link.inbox.send(completionFrame(8L).put("admission_id", "another"))
+            if (malformed) link.inbox.send(completionFrame(9L))
+            if (payload != null) link.inbox.send(completionFrame(9L).put("payload", payload))
+            reader.join()
+            if (payload != null) {
+                val nextFrames = mutableListOf<JSONObject>()
+                val next = scriptedAuthorityConnection(runningReceipt(), resume = false, frames = nextFrames)
+                val nextAttached = attachNative(next, "session-1", "sub")
+                val recovery = launch { observeStatus(next, mutableListOf(), manual = false, attached = nextAttached) }
+                try {
+                    testScheduler.runCurrent()
+                    val replay = nextFrames.single { it.getString("method") == "session.events.since" }
+                    assertEquals(4L, replay.getJSONObject("params").getLong("last_sequence"))
+                } finally {
+                    recovery.cancel()
+                    recovery.join()
+                    next.close()
+                }
+            }
+            assertEquals(4L, stream.sequence)
+            assertNull(stream.receiptHint)
+            assertTrue(turn.parts.isEmpty())
+            assertFalse(turn.waitingApproval)
+            assertEquals("", turn.streamedText)
+            assertEquals(1, frames.statusReadCount())
+        } finally {
+            reader.cancel()
+            reader.join()
+            link.close()
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun localPromptExpiryIsNotServerProgress() =
+        runTest {
+            val release = CompletableDeferred<() -> Unit>()
+            val frames = mutableListOf<JSONObject>()
+            val link = delayedReceiptLink(release, frames)
+            stream.silentClockMs = { testScheduler.currentTime }
+            val attached = attachNative(link, "session-1", "sub")
+            val reader = launch { observeStatus(link, mutableListOf(), manual = false, attached = attached) }
+            try {
+                testScheduler.advanceTimeBy(44_000L)
+                val pending =
+                    JSONObject()
+                        .put("prompt_id", "old")
+                        .put("question", "Where?")
+                        .put("deadline_at", 0L)
+                turn.showClarification(requireNotNull(nativeSingleClarification(pending)))
+                link.inbox.send(approvalFrame().put("type", "clarify.settled"))
+                testScheduler.advanceTimeBy(1_000L)
+                val expired = turn.parts.filterIsInstance<Part.Clarify>().single()
+                assertEquals("expired", expired.resolved)
+                assertEquals(5L, stream.sequence)
+                assertEquals(0, frames.statusReadCount())
+                testScheduler.runCurrent()
+                assertEquals(1, frames.statusReadCount())
+            } finally {
+                reader.cancel()
+                reader.join()
                 link.close()
             }
         }

@@ -10,6 +10,11 @@ import androidx.compose.runtime.setValue
 
 /** Destinations are read-only until their own screen receives a separate user action. */
 internal sealed interface RouteFocus {
+    class MobileReceipt(
+        val subject: MobileGrantSubject,
+        val sessionEpoch: Long,
+    ) : RouteFocus
+
     data class BotTasks(
         val owner: TaskOwner,
     ) : RouteFocus

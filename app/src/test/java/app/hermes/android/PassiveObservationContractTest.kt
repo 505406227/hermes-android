@@ -27,6 +27,7 @@ class PassiveObservationContractTest {
     private val queue = ComposerQueue(listOf(QueuedPrompt("q", "same")), paused = true)
     private val refreshes = mutableListOf<Pair<String, Boolean>>()
     private val completions = mutableListOf<NativeCompletion>()
+    private val interrupted = mutableListOf<TaskResult>()
     private val unauthorized = mutableListOf<Int>()
     private val reads = mutableListOf<String>()
     private lateinit var state: ChatState
@@ -59,8 +60,9 @@ class PassiveObservationContractTest {
                 read()
             },
             onClearedStaleObserved = { target, refresh -> refreshes.add(target.key to refresh) },
-            onTerminalObserved = { target, _, result ->
+            onTerminalObserved = { target, record, result ->
                 assertSame(session, target)
+                record?.let(interrupted::add)
                 completions.add(result)
             },
             onUnauthorized = { unauthorized.add(it) },
@@ -97,6 +99,102 @@ class PassiveObservationContractTest {
         assertNull(session.live)
         assertEquals(AttachmentState.Detached, session.attachmentState)
     }
+
+    @Test
+    fun interruptedReceiptKeepsTheCheckedAdmissionAndPausesDispatchBeforeRemovingTheObservation() =
+        runBlocking {
+            assertTrue(session.saveComposer(queue.copy(paused = false), "unsent draft"))
+            val coordinator = observer { terminal().put("outcome", "interrupted") }
+            assertTrue(coordinator.reconcile() is ObservationReconcileOutcome.ClearedTerminal)
+            assertNull(session.observedNative)
+            val item = interrupted.single()
+            assertTrue(item.interrupted)
+            assertEquals("done", item.body)
+            assertEquals("known", item.source.task)
+            assertEquals("chat", item.source.owner)
+            assertEquals("default", item.source.profile)
+            assertEquals(8L, item.interruptedUserRow)
+            assertEquals(9L, item.discussionRow)
+            assertEquals(ObservationReconcileOutcome.Unconfirmed, coordinator.reconcile())
+            assertEquals(listOf("known"), reads)
+            assertEquals(1, interrupted.size)
+            assertPassive()
+        }
+
+    @Test
+    fun unsavedInterruptedReceiptRetainsAvailableTextWithoutTheDiagnostic() =
+        runBlocking {
+            val wire = terminal().put("outcome", "interrupted")
+            wire.getJSONObject("result").apply {
+                put("final_response", "partial")
+                put("error", "diagnostic")
+                put("unsaved", "warning")
+                getJSONObject("persisted_turn").remove("final_assistant_row_id")
+            }
+            assertTrue(observer { wire }.reconcile() is ObservationReconcileOutcome.ClearedTerminal)
+            val item = interrupted.single()
+            assertEquals("partial", item.body)
+            assertEquals(ReplyStorageIssue.Unsaved, item.storageIssue)
+            assertEquals(8L, item.discussionRow)
+            assertPassive()
+        }
+
+    @Test
+    fun providerWaitEchoKeepsOnlyThePublicInterruptionNotice() =
+        runBlocking {
+            val wire = terminal().put("outcome", "interrupted")
+            val detail = "Operation interrupted: waiting for the provider to recover (private)"
+            wire.getJSONObject("result").apply {
+                put("final_response", detail)
+                put("error", detail)
+            }
+            assertTrue(observer { wire }.reconcile() is ObservationReconcileOutcome.ClearedTerminal)
+            assertEquals(PROVIDER_WAIT_INTERRUPTED, interrupted.single().body)
+            assertPassive()
+        }
+
+    @Test
+    fun passiveProviderWaitUsesBothResultDiagnosticsAndOnlyFillsMissingText() =
+        runBlocking {
+            val detail = "Operation interrupted: waiting for the provider to recover (private)"
+            val cases = listOf("private diagnosis" to detail, detail to "disk_full", "other" to "private", "" to PROVIDER_WAIT_INTERRUPTED)
+            for ((error, reason) in cases) {
+                for (text in listOf("", "   ", error, reason, "received")) {
+                    session.observedNative = checkpoint
+                    val wire = terminal().put("outcome", "interrupted")
+                    wire.getJSONObject("result").apply {
+                        put("final_response", text)
+                        put("error", error)
+                        put("failure_reason", reason)
+                        getJSONObject("persisted_turn").remove("final_assistant_row_id")
+                    }
+                    assertTrue(observer { wire }.reconcile() is ObservationReconcileOutcome.ClearedTerminal)
+                    val item = interrupted.last()
+                    val expected = if (reason == "private") "" else PROVIDER_WAIT_INTERRUPTED
+                    assertEquals(expected, completions.last().error)
+                    assertEquals(if (text == "received") text else expected, item.body)
+                    assertFalse("private" in item.json())
+                    assertEquals(if (reason == "disk_full") ReplyStorageIssue.DiskFull else null, item.storageIssue)
+                    assertPassive()
+                }
+            }
+            session.observedNative = checkpoint
+            val invalid = terminal().put("outcome", "interrupted").put("error", detail)
+            assertEquals(ObservationReconcileOutcome.Unconfirmed, observer { invalid }.reconcile())
+            assertSame(checkpoint, session.observedNative)
+        }
+
+    @Test
+    fun staleUnknownAndCancelledObservationsDoNotReportInterruption() =
+        runBlocking {
+            val stale = observer { terminal().put("outcome", "interrupted").put("admission_id", "different") }
+            assertEquals(ObservationReconcileOutcome.Unconfirmed, stale.reconcile())
+            assertTrue(observer { receipt("running") }.reconcile() is ObservationReconcileOutcome.StillActive)
+            assertTrue(session.saveComposer(queue.copy(paused = false), "unsent draft"))
+            assertTrue(observer { terminal().put("outcome", "cancelled") }.reconcile() is ObservationReconcileOutcome.ClearedTerminal)
+            assertTrue(interrupted.isEmpty())
+            assertPassive()
+        }
 
     @Test
     fun passiveDirectoryAndWorkspaceOpenNeverAttachEvenWhenDesktopIsActive() {

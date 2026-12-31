@@ -15,6 +15,31 @@ internal fun LiveTurn.taskStage(): CommandCenterStage {
     }
 }
 
+internal fun TaskResult.nativeTaskRun(artifactCount: Int): CommandCenterRunInput? {
+    val profile = source.profile ?: return null
+    if (source.kind != ResultKind.Native) return null
+    return CommandCenterRunInput(
+        source.task,
+        profile,
+        sessionId = source.owner,
+        sessionTitle = source.title,
+        stage =
+            when {
+                interrupted -> CommandCenterStage.INTERRUPTED
+                failed -> CommandCenterStage.FAILED
+                else -> CommandCenterStage.COMPLETED
+            },
+        title = source.title.ifBlank { displayLabel },
+        detail = displayLabel,
+        artifactCount = artifactCount,
+        updatedAtEpochMs = occurred,
+        unread = unread,
+        canContinue = true,
+        canStop = false,
+        result = this,
+    )
+}
+
 internal fun buildParityCommandCenterSnapshot(
     serverOrigin: String,
     serverLabel: String,
@@ -144,24 +169,10 @@ internal fun buildParityCommandCenterSnapshot(
     for (result in results) {
         val source = result.source
         val profile = source.profile ?: continue
-        if (source.kind != ResultKind.Native || !permitted(profile, source.owner) || !permitted(profile, source.storedId)) continue
+        val run = result.nativeTaskRun(artifactCounts[profile to source.storedId] ?: 0) ?: continue
+        if (!permitted(profile, source.owner) || !permitted(profile, source.storedId)) continue
         runs.removeAll { it.profile == profile && it.sessionId == source.owner && it.runId == source.task }
-        runs +=
-            CommandCenterRunInput(
-                source.task,
-                profile,
-                sessionId = source.owner,
-                sessionTitle = source.title,
-                stage = if (result.failed) CommandCenterStage.FAILED else CommandCenterStage.COMPLETED,
-                title = source.title.ifBlank { result.displayLabel },
-                detail = result.displayLabel,
-                artifactCount = artifactCounts[profile to source.storedId] ?: 0,
-                updatedAtEpochMs = result.occurred,
-                unread = result.unread,
-                canContinue = true,
-                canStop = false,
-                result = result,
-            )
+        runs += run
     }
     val local =
         CommandCenterServerSlice(

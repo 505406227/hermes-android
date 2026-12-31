@@ -210,8 +210,10 @@ internal object MobileConnectorWakeHandler {
 
         val claimSessionEpoch = binding.sessionEpochProvider()
         val claimObservedSec = clockWallMs() / 1_000.0
+        val grantsAtClaim: MobileClaimGrants
         val claimed =
             try {
+                grantsAtClaim = binding.store.claimGrants(binding.subject, clockWallMs())
                 binding.transport.claimPending().map { it.withClaimedAtIfMissing(claimObservedSec) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -253,7 +255,15 @@ internal object MobileConnectorWakeHandler {
             binding.coordinator.recordRevokedFence(binding.subject, claimed.map { it.id }, clockWallMs())
             return ConnectorWakeRunResult.SkippedIneligible
         }
-        claimed.forEach { binding.coordinator.registerClaimedLease(binding.subject, it.id, it.lease, clockWallMs()) }
+        claimed.forEach { request ->
+            binding.coordinator.registerClaimedLease(
+                binding.subject,
+                request.id,
+                request.lease,
+                clockWallMs(),
+                connectorOperationCapability(request.operation)?.let(grantsAtClaim::forCapability),
+            )
+        }
 
         val remainingIds = claimed.mapTo(linkedSetOf()) { it.id }
         var handled = 0
@@ -286,7 +296,7 @@ internal object MobileConnectorWakeHandler {
                 continue
             }
             if (binding.coordinator.isRequestRevoked(binding.subject, request.id) ||
-                !binding.coordinator.isCurrentLease(binding.subject, request.id, request.lease)
+                !binding.coordinator.acceptClaim(binding.subject, request.id, request.lease, clockWallMs())
             ) {
                 remainingIds.remove(request.id)
                 continue
@@ -304,6 +314,8 @@ internal object MobileConnectorWakeHandler {
                             request = request,
                             claimedSessionEpoch = claimSessionEpoch,
                             currentSessionEpochProvider = binding.sessionEpochProvider,
+                            source = binding,
+                            clockWallMs = clockWallMs,
                         )
                     if (evicted != null) {
                         binding.coordinator.recordRevokedFence(binding.subject, listOf(evicted.id), now)
@@ -322,6 +334,8 @@ internal object MobileConnectorWakeHandler {
                         request = request,
                         claimedSessionEpoch = claimSessionEpoch,
                         currentSessionEpochProvider = binding.sessionEpochProvider,
+                        source = binding,
+                        clockWallMs = clockWallMs,
                     )
                 if (evicted != null) {
                     binding.coordinator.recordRevokedFence(binding.subject, listOf(evicted.id), now)

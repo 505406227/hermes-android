@@ -54,8 +54,7 @@ internal interface PhoneLock {
     fun observe(onLock: () -> Unit): AutoCloseable
 }
 
-internal fun PhoneLock.permitsExecution(allowScreenLocked: Boolean): Boolean =
-    unlocked() || allowScreenLocked
+internal fun PhoneLock.permitsExecution(allowScreenLocked: Boolean): Boolean = unlocked() || allowScreenLocked
 
 internal fun PhoneLock.permitsExecutionFor(
     store: MobileGrantStore,
@@ -106,19 +105,27 @@ internal class AndroidPhoneLock(
             power.isInteractive && !keyguard.isKeyguardLocked && !keyguard.isDeviceLocked
         }.getOrDefault(false)
 
-    override fun observe(onLock: () -> Unit): AutoCloseable {
+    override fun observe(onLock: () -> Unit): AutoCloseable = observeAction(Intent.ACTION_SCREEN_OFF, onLock)
+
+    /** A hint to re-read unlocked(). Keep separate from callbacks that stop work on screen off. */
+    fun observeUserPresent(onPresent: () -> Unit): AutoCloseable = observeAction(Intent.ACTION_USER_PRESENT, onPresent)
+
+    private fun observeAction(
+        action: String,
+        onAction: () -> Unit,
+    ): AutoCloseable {
         val receiver =
             object : BroadcastReceiver() {
                 override fun onReceive(
                     context: Context,
                     intent: Intent,
                 ) {
-                    if (intent.action == Intent.ACTION_SCREEN_OFF) onLock()
+                    if (intent.action == action) onAction()
                 }
             }
         app.registerReceiver(
             receiver,
-            IntentFilter(Intent.ACTION_SCREEN_OFF),
+            IntentFilter(action),
             Context.RECEIVER_NOT_EXPORTED,
         )
         return AutoCloseable { app.unregisterReceiver(receiver) }
