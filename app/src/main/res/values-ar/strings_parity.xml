@@ -659,6 +659,8 @@
     <string name="parity_start_example">تجربة رسالة نموذجية</string>
     <string name="parity_start_example_hint">أضفها إلى المسودة الحالية للمساعد %1$s. أنت من يقرر متى يرسلها.</string>
     <string name="parity_start_draft">إضافة إلى المسودة</string>
+    <string name="parity_draft_chat_changed">تغيّرت المحادثة أو صلاحياتك. افتح المحادثة الأصلية مجددًا.</string>
+    <string name="parity_draft_save_failed">تعذّر حفظ الاقتباس. راجع مسودتك.</string>
     <string name="parity_start_add_draft">إضافة «%1$s» إلى مسودة %2$s</string>
     <string name="parity_setup_standard">قياسي</string>
     <string name="parity_setup_minimal">مبسط للغاية</string>

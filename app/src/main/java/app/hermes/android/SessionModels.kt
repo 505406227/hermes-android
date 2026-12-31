@@ -378,10 +378,20 @@ class SessionState(
         return saveComposer(queue, inputText, merged, rollbackOnFailure = true)
     }
 
-    internal fun appendToDraft(text: String): Boolean =
+    internal val pendingDraftEdit: Boolean get() = draftCommitPending || awaitingDraftCommit || unsavedQueueOrder
+
+    internal fun appendToDraft(
+        text: String,
+        reportQueueIssue: Boolean = true,
+    ): Boolean =
         text.isNotBlank() &&
             queue.steering?.keptDraft != true &&
-            saveComposer(queue, if (input.isEmpty()) text else "$input\n\n$text", rollbackOnFailure = true)
+            saveComposer(
+                queue,
+                if (input.isEmpty()) text else "$input\n\n$text",
+                rollbackOnFailure = true,
+                reportQueueIssue = reportQueueIssue,
+            )
 
     /** A cached cron report stays read-only while the inbox and the live workspace policy are checked. */
     internal fun canPrepareRoutineDraft(): Boolean {
@@ -411,9 +421,7 @@ class SessionState(
             !canPrepareRoutineDraft() ||
             (!writePolicy.canWrite && !routineContinuationUnlocked) ||
             placeholderSid ||
-            draftCommitPending ||
-            awaitingDraftCommit ||
-            unsavedQueueOrder
+            pendingDraftEdit
         ) {
             return RoutineDraftWrite.Refused
         }
@@ -644,15 +652,17 @@ class SessionState(
         draft: String = inputText,
         attachments: List<ComposerAttachment> = draftAttachments,
         rollbackOnFailure: Boolean = false,
+        reportQueueIssue: Boolean = true,
     ): Boolean {
         val slot = inputSlot
         val store = inputDraftStore
         if (slot != null && store != null && !store.save(slot, next, draft, attachments, rollbackOnFailure)) {
             confirmedComposer = null
-            feedback.report(SessionIssue.DraftStore, "待发消息未能保存，请检查手机存储", "queue")
+            // A rejected board quote has its own feedback. Preserve any existing queue issue.
+            if (reportQueueIssue) feedback.report(SessionIssue.DraftStore, "待发消息未能保存，请检查手机存储", "queue")
             return false
         }
-        feedback.resolve(SessionIssue.DraftStore, "queue")
+        if (reportQueueIssue) feedback.resolve(SessionIssue.DraftStore, "queue")
         setSavedComposer(next, draft, attachments)
         if (slot != null && store != null) {
             uncommittedEditorApply = false

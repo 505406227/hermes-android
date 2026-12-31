@@ -34,6 +34,13 @@ class ColdStartSeedHelperTest {
     private val context: Context
         get() = InstrumentationRegistry.getInstrumentation().targetContext
 
+    private suspend fun LocalSessionSearch.checkSeedPreview(previewKey: String) {
+        val row = directoryPreview().singleOrNull { it.storedSessionId == previewKey }
+        check(row != null && row.sessionId == previewKey && row.aliases == setOf(previewKey)) {
+            "Directory preview does not match the seeded Bot and session"
+        }
+    }
+
     private fun runCleanupStep(
         errors: MutableList<Throwable>,
         label: String,
@@ -146,8 +153,8 @@ class ColdStartSeedHelperTest {
                     entries =
                         listOf(
                             DirectorySession(
-                                sessionId = SESSION_ID,
-                                aliases = setOf(SESSION_ID),
+                                sessionId = previewKey,
+                                aliases = setOf(previewKey),
                                 title = "Synthetic Cold Start Session",
                                 startedAt = nowMs - 60_000L,
                                 running = false,
@@ -159,6 +166,7 @@ class ColdStartSeedHelperTest {
                         ),
                     snapshot = true,
                 )
+                search.checkSeedPreview(previewKey)
                 val read = search.beginHistoryRead(previewKey, 0)
                 search.recordHistory(
                     storedSessionId = previewKey,
@@ -461,8 +469,8 @@ class ColdStartSeedHelperTest {
                     entries =
                         listOf(
                             DirectorySession(
-                                sessionId = LOOPBACK_SESSION_ID,
-                                aliases = setOf(LOOPBACK_SESSION_ID),
+                                sessionId = previewKey,
+                                aliases = setOf(previewKey),
                                 title = "Synthetic Loopback Cold Start Session",
                                 startedAt = nowMs - 60_000L,
                                 running = false,
@@ -474,6 +482,7 @@ class ColdStartSeedHelperTest {
                         ),
                     snapshot = true,
                 )
+                search.checkSeedPreview(previewKey)
                 val read = search.beginHistoryRead(previewKey, 0)
                 search.recordHistory(
                     storedSessionId = previewKey,

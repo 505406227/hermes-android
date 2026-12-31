@@ -92,6 +92,102 @@ class MobileNavigationTest {
     }
 
     @Test
+    fun boardQuotesKeepTheVisibleChatAndExplainOnlyTheCurrentProblem() {
+        val nav = MobileNavigation(HomePage.Chat)
+        val target = SessionState("original")
+        val notices = mutableListOf<AppStringKey>()
+        val held = SteeringPrompt(QueuedPrompt("one", "question"), null, keptDraft = true)
+        target.setSavedComposer(ComposerQueue(steering = held), "mine")
+
+        fun quote(
+            origin: NavigationOverlay.Page? = null,
+            current: SessionState = target,
+            editable: Boolean = true,
+        ) = nav.appendKanbanQuote(origin, target, current, "quote", true, { editable }, {
+            error("An open chat does not leave the schedule pane")
+        }, { error("Already in chat") }, notices::add)
+
+        assertFalse(quote())
+        assertEquals(held, target.queue.steering)
+        target.setSavedComposer(ComposerQueue())
+        target.sideImageDispatch = "image"
+        assertFalse(quote())
+        target.sideImageDispatch = null
+        assertFalse(quote(current = SessionState("other")))
+        assertFalse(quote(editable = false))
+        assertEquals("mine", target.input)
+        assertTrue(quote())
+        val board = NavigationOverlay.Page(ParityRoute.Kanban)
+        nav.overlay = board
+        assertFalse(quote())
+        assertFalse(quote(NavigationOverlay.Page(ParityRoute.Kanban)))
+        assertTrue(quote(board))
+        assertTrue(nav.overlay === board)
+        assertEquals("mine\n\nquote\n\nquote", target.input)
+        assertEquals(ComposerQueue(), target.queue)
+        assertEquals(
+            listOf(
+                AppStringKey.GUIDE_DEST_BUSY,
+                AppStringKey.GUIDE_DEST_BUSY,
+                AppStringKey.DRAFT_CHAT_CHANGED,
+                AppStringKey.GUIDE_DEST_READ_ONLY,
+            ),
+            notices,
+        )
+    }
+
+    @Test
+    fun boardSaveFailureKeepsTheOriginalQueueWarningAndTheActivityReturnPath() {
+        val nav = MobileNavigation(HomePage.Messages)
+        nav.selectTab(HomeTab.Activity, "alpha")
+        val board = NavigationOverlay.Page(ParityRoute.Kanban)
+        nav.overlay = board
+        var refuse = false
+        val prefs =
+            ChatReadingPositionStoreTest.InMemoryReadingPrefs {
+                val accepted = !refuse
+                refuse = false
+                accepted
+            }
+        val store = ComposerDraftStore(prefs)
+        val slot = localSessionSlot("alpha", "sid", false)
+        val target =
+            SessionState("original").apply {
+                botProfile = "alpha"
+                bindDraft(store, slot)
+            }
+        assertTrue(target.appendToDraft("mine"))
+        target.feedback.report(SessionIssue.Stop, "other", "stop")
+        target.feedback.report(SessionIssue.DraftStore, "paused", "queue")
+        val warning = target.queueFeedback
+        val notices = mutableListOf<AppStringKey>()
+
+        fun quote(leave: Boolean) =
+            nav.appendKanbanQuote(board, target, target, "quote", true, { true }, { leave }, nav::showLinkedConversation, notices::add)
+
+        refuse = true
+        assertFalse(quote(false))
+        assertTrue(refuse)
+        assertFalse(quote(true))
+        assertFalse(refuse)
+        assertEquals(listOf(AppStringKey.SETUP_SCHEDULE_BUSY, AppStringKey.DRAFT_SAVE_FAILED), notices)
+        assertTrue(target.queueFeedback === warning)
+        assertEquals(listOf("paused", "other"), store.readIssues(slot).map { it.text })
+        assertEquals("mine", store.read(slot))
+        assertEquals("mine", target.input)
+        assertEquals(HermesWorkspace.Directory(HomeTab.Activity), nav.workspace)
+        assertTrue(nav.overlay === board)
+        assertTrue(quote(true))
+        assertTrue(target.queueFeedback === warning)
+        assertEquals("mine\n\nquote", store.read(slot))
+        assertNull(nav.workspace)
+        assertEquals(HomePage.Chat, nav.page)
+        assertTrue(nav.closeMatchingOverlay(board))
+        nav.backFromChat()
+        assertEquals(HermesWorkspace.Directory(HomeTab.Activity), nav.workspace)
+    }
+
+    @Test
     fun aNewDestinationDoesNotReuseAnOldDirectoryReturnOrConfirmation() {
         val root = MobileNavigation(HomePage.Chat)
         val session = SessionState("open")

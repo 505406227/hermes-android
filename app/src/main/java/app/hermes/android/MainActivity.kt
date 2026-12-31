@@ -74,6 +74,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
@@ -7499,6 +7500,26 @@ internal fun Root(
 
     fun canChangeTab(): Boolean = scheduleNavigation.canLeaveWorkspace() && scheduleNavigation.canLeavePane()
 
+    fun addKanbanQuote(
+        origin: NavigationOverlay.Page?,
+        target: SessionState,
+        text: String,
+        original: Boolean,
+    ): Boolean =
+        navigation.appendKanbanQuote(
+            origin,
+            target,
+            state.current,
+            text,
+            original,
+            ::canEditTarget,
+            ::canChangeTab,
+            ::revealDestinationChat,
+        ) { reason ->
+            val message = AppStrings.resolve(activity.localeManager.effectiveLocale.value, reason)
+            Toast.makeText(activity, message, Toast.LENGTH_SHORT).show()
+        }
+
     fun navigateTab(tab: HomeTab) {
         if (!state.logged || state.authGeneration != navigation.generation || !canChangeTab()) return
 
@@ -9879,7 +9900,9 @@ internal fun Root(
                         }
                         val panelContent: @Composable (SplitSecondaryPane, () -> Unit) -> Unit = { pane, closePane ->
                             when (pane) {
-                                SplitSecondaryPane.KANBAN ->
+                                SplitSecondaryPane.KANBAN -> {
+                                    val paneScope = rememberCoroutineScope()
+                                    val visible by rememberUpdatedState(LocalPaneBackEnabled.current)
                                     ParityKanbanSplitPane(
                                         wave2 = wave2,
                                         uiAuth = uiAuth,
@@ -9887,10 +9910,17 @@ internal fun Root(
                                         isSplitSecondary = true,
                                         onBack = closePane,
                                         onQuoteToChat = { quote ->
-                                            if (canEditTarget(session)) session.appendToDraft(quote)
+                                            if (paneScope.isActive &&
+                                                visible &&
+                                                drawer.currentValue == DrawerValue.Closed &&
+                                                drawer.targetValue == DrawerValue.Closed
+                                            ) {
+                                                addKanbanQuote(null, session, quote, taskAccess.resolve(controlTarget) === session)
+                                            }
                                         },
                                         onUnauthorized = ::handle401,
                                     )
+                                }
                                 SplitSecondaryPane.ANALYTICS -> {
                                     val splitMetrics =
                                         SessionLiveMetrics(
@@ -14270,6 +14300,7 @@ internal fun Root(
             avatars = profiles.avatars,
             session = state.current,
             inputHistory = inputHistoryFor(state.current),
+            addKanbanQuote = ::addKanbanQuote,
             addPreparedText = { target, text ->
                 navigation.appendPreparedDraft(target, state.current, text, ::canEditTarget, ::revealDestinationChat)
             },

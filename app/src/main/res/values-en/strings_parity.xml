@@ -659,6 +659,8 @@
     <string name="parity_start_example">Try a sample message</string>
     <string name="parity_start_example_hint">Add it to the current draft for %1$s. You decide when to send.</string>
     <string name="parity_start_draft">Add to draft</string>
+    <string name="parity_draft_chat_changed">The chat or your access has changed. Reopen the original chat.</string>
+    <string name="parity_draft_save_failed">Could not save the quote. Check your draft.</string>
     <string name="parity_start_add_draft">Add “%1$s” to the draft for %2$s</string>
     <string name="parity_setup_standard">Standard</string>
     <string name="parity_setup_minimal">Minimal</string>

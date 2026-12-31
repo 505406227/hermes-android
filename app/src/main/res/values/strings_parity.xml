@@ -659,6 +659,8 @@
     <string name="parity_start_example">试用对话示例</string>
     <string name="parity_start_example_hint">先加入 %1$s 的当前草稿，由你发送。</string>
     <string name="parity_start_draft">加入草稿</string>
+    <string name="parity_draft_chat_changed">对话或权限已变更。请重新打开原对话。</string>
+    <string name="parity_draft_save_failed">未能保存引用。请核对原草稿。</string>
     <string name="parity_start_add_draft">将「%1$s」加入%2$s的草稿</string>
     <string name="parity_setup_standard">标准</string>
     <string name="parity_setup_minimal">极简</string>

@@ -295,6 +295,47 @@ internal fun NavigationOverlay.Page.targetsDraft(
         file.artifact.sessionId == (editor.historySessionId ?: editor.sessionId)
 }
 
+private fun SessionState.preparedDraftIssue(
+    current: SessionState,
+    canEdit: (SessionState) -> Boolean,
+): AppStringKey? =
+    when {
+        this !== current || stale -> AppStringKey.DRAFT_CHAT_CHANGED
+        !canEdit(this) -> AppStringKey.GUIDE_DEST_READ_ONLY
+        replacement.writing || workflow.writing || sideImageDispatch != null || queue.steering?.keptDraft == true ->
+            AppStringKey.GUIDE_DEST_BUSY
+        else -> null
+    }
+
+/** A split quote stays beside the visible chat. A full board may need to uncover it. */
+internal fun MobileNavigation.appendKanbanQuote(
+    origin: NavigationOverlay.Page?,
+    target: SessionState,
+    current: SessionState,
+    text: String,
+    original: Boolean,
+    canEdit: (SessionState) -> Boolean,
+    canLeave: () -> Boolean,
+    revealChat: () -> Unit,
+    notify: (AppStringKey) -> Unit,
+): Boolean {
+    if (text.isBlank() || overlay !== origin) return false
+    val leave = workspace != null || page != HomePage.Chat
+    if (origin == null && leave || origin != null && origin.route != ParityRoute.Kanban) return false
+
+    fun reject(reason: AppStringKey): Boolean {
+        notify(reason)
+        return false
+    }
+    if (!original) return reject(AppStringKey.DRAFT_CHAT_CHANGED)
+    target.preparedDraftIssue(current, canEdit)?.let { return reject(it) }
+    if (target.pendingDraftEdit) return reject(AppStringKey.GUIDE_PENDING_EDIT)
+    if (leave && !canLeave()) return reject(AppStringKey.SETUP_SCHEDULE_BUSY)
+    if (!target.appendToDraft(text, reportQueueIssue = false)) return reject(AppStringKey.DRAFT_SAVE_FAILED)
+    if (leave && overlay === origin) revealChat()
+    return true
+}
+
 /** The route has already checked its captured owner and session. Persist the append
  * before revealing the composer. Input history and other overlays own their own return path. */
 internal fun MobileNavigation.appendPreparedDraft(
@@ -304,16 +345,7 @@ internal fun MobileNavigation.appendPreparedDraft(
     canEdit: (SessionState) -> Boolean,
     revealChat: () -> Unit,
 ): Boolean {
-    if (target !== current ||
-        !canEdit(target) ||
-        target.stale ||
-        target.replacement.writing ||
-        target.workflow.writing ||
-        target.sideImageDispatch != null ||
-        target.queue.steering?.keptDraft == true
-    ) {
-        return false
-    }
+    if (target.preparedDraftIssue(current, canEdit) != null) return false
     val file = (overlay as? NavigationOverlay.Page)?.route is ParityRoute.WorkspaceFiles
     if (!target.appendToDraft(text)) return false
     // The file controller dismisses its own overlay once. Only leave an underlying
@@ -738,6 +770,7 @@ internal fun ParityRootOverlaysHost(
     avatars: Map<String, Bitmap>,
     session: SessionState,
     inputHistory: ComposerHistory?,
+    addKanbanQuote: (NavigationOverlay.Page?, SessionState, String, Boolean) -> Boolean,
     addPreparedText: (SessionState, String) -> Boolean,
     profiles: BotProfileStore,
     templates: TaskTemplateStore,
@@ -1687,11 +1720,9 @@ internal fun ParityRootOverlaysHost(
             val routeEditor = remember(page) { taskAccess.locate(session) }
 
             fun addToOriginal(text: String): Boolean {
-                if (page.targetsDraft(parity.navigation, routeEditor, session, taskAccess, boundProfile) &&
-                    addPreparedText(session, text)
-                ) {
-                    return true
-                }
+                val original = page.targetsDraft(parity.navigation, routeEditor, session, taskAccess, boundProfile)
+                if (route == ParityRoute.Kanban) return addKanbanQuote(page, session, text, original)
+                if (original && addPreparedText(session, text)) return true
                 Toast.makeText(context, "未能保存草稿。请先打开原对话。", Toast.LENGTH_SHORT).show()
                 return false
             }
