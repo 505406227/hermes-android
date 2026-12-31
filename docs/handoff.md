@@ -15,21 +15,27 @@
   `build/release-assets-53/Hermes-Android-1.1.2-53-arm64.apk`，SHA-256
   `ea8d0910a360fbfd5367219bc23687bae5acda2d6a2dad796ed45d39116f4edd`）；签名授权**仅限 `53`**，
   严禁公开发布、重签或重发，试用仅限本机恢复聊天覆盖升级。
-  当前 `main` 已验收应用基线为 **`88ff5aec`**（含第 15 批日历与节假日修正；文档提交 `1ff365dc` 的 Actions CI `52911106662` 已核 `3483/3483`；
+  当前 `main` 已验收应用基线为第 16a 批（叠加于 `8428602b`；此前 `88ff5aec` / `1ff365dc` 的 Actions CI `52911106662` 已核 `3483/3483`；
   构建配置见 [`app/build.gradle.kts`](../app/build.gradle.kts)：`minSdk = 34`、`targetSdk = 36`、
   `versionName = "1.1.2"`、`versionCode = 54`，发布构建有意保持 `isMinifyEnabled = false`）；
-  随后独立补齐 `gateway/runtime/rootfs.py` 可复现外层 gzip 头（`mtime=0`、空文件名、OS 字节 `0xff`，流式 `compresslevel=5` 与 tar 元数据/权限保持）。
+  含 `gateway/runtime/rootfs.py` 可复现外层 gzip 头（`23c8b67f`，`mtime=0`、空文件名、OS 字节 `0xff`，流式 `compresslevel=5` 与 tar 元数据/权限保持）。
   内置运行时对齐上游 Hermes Agent `v1.1.2` 与官方连接器 `2.0.4`（兼容远端 `v1.1.1`），原创部分采用 [MIT 许可证](../LICENSE)。
 - **近期用户可见变化与构建改进**：
-  1. **第 15 批日历与节假日**（`88ff5aec`）：`eventStatus` SQL `NULL` 映射为 `"unspecified"`；
-     `LocalCalendarBridge` 与 `phone_calendar/events.py` 共用各动作允许参数并明确 `start`/`end` 与 `window_start`/`window_end` 分工、
-     报错不回显任意键值；统一 UTC 归一化（`Z`/`+00:00`/`-00:00` → `"UTC"`）；
-     新增 `planned_alert_times`、`removed_alert_times` 与 `delivery_status`（`scheduled_in_calendar_db` / `removed_from_calendar_db` / `no_reminders_scheduled`），
-     保留兼容字段与重启幂等回执；修正 2027 年节假日 9 处（中国大陆 7、新加坡 2），已核年度之外按国务院令 795 号第二条保留固定公历法定日；
-     修复 `DefaultRegionalHolidayCalendar.isWorkingDay` 周末覆盖委托；清理相关 ktlint 格式问题（`app/ktlint-baseline.sha256` 未动）。
-  2. **构建可复现减负**：`gateway/runtime/rootfs.py` 改为显式 `gzip.GzipFile(filename="", mode="wb", compresslevel=5, mtime=0, fileobj=raw)` 包裹流式 `tarfile`（`w|`、`GNU_FORMAT`），
-     消除仅因打包时刻不同导致的 `runtime.sha256` 抖动与无谓 guest 目录解压。
-     同 ABI debug 包 `354,484,811 → 430,239,283` B（`+75,754,472` B）已核为增量 zipflinger 空隙增至 `99,603,472` B（`+77,496,166` B，含单处新 `77,500,315` B 空隙），`comp_sum -1,741,692` B（`runtime.tgz -1,745,208` B），条目数不变仍为 `714`。
+  1. **第 16a 批修复与日常设备回归**：
+     `MemoryEditorScreen.kt` 新增 `isUncertainMemoryResetError` 并更新 `executeSingleUseMemoryReset`，
+     将发前 `AuthRefreshBackoffApiException` 与 `ServiceReadDeferred` 明确区分（不报“可能已部分删除”、退避期不触发回读、改用“当前暂缓操作”提示），
+     同时完整保留真实发出 `503`/断线的结果未知核对与回读路径，各路径均不自动重发；
+     `NativeToolOutcome.kt` 仅对 `computer_use` 契约识别 `ok == false && (code || message)`（含 `verdict == false` 与历史回放），
+     与 `guardrail_refusal == true` 一并把 `declined == true` 视作非失败，并保持 `write_file`/`patch` 落盘证据优先于 `is_error`、
+     移除全局 `isError`/`meta.isError` 判断以免误伤交付发现；
+     `MobileCalendarExecutor.kt` 抽出 `mapAvailability`、`decodeCalendarInstanceRow` 与 `decodeCalendarEventRow` 并补 `Proxy` `Cursor` 单测（覆盖 `NULL → "unspecified"`、`0/1/2`、已删与已拒）；
+     新增 `NotificationQuickReplyDeviceTest`（4 项经真实 `Notification.Action`/`RemoteInput` → `PendingIntent.send()` → 系统分发与通知轮询实测）并在 `DailyContinuityAndRetryDeviceTest` 增补合并大历史/多附件草稿/换网/冷开及 `429 Retry-After` 离线重开不自动重发 2 项测试。
+     **触控让手代码本批未改动**（按评审结论已完全撤回整段审批等待 `standby` 豁免稿，保留真实会话结束后的正常 `standby`）。
+  2. **第 15 批日历与节假日（`88ff5aec`）及构建可复现减负（`23c8b67f`）**：
+     `eventStatus` SQL `NULL → "unspecified"`；`LocalCalendarBridge` 与 `phone_calendar/events.py` 共用允许参数并统一 UTC 归一化；
+     新增 `planned_alert_times`、`removed_alert_times` 与 `delivery_status`；修正 2027 年节假日 9 处（中国大陆 7、新加坡 2）并修复 `isWorkingDay` 委托；
+     `gateway/runtime/rootfs.py` 外层改为显式 `gzip.GzipFile(filename="", mode="wb", compresslevel=5, mtime=0, fileobj=raw)` 包裹流式 `tarfile`（`w|`、`GNU_FORMAT`）；
+     同 ABI debug 包 `354,484,811 → 430,239,283` B 已核为增量 zipflinger 空隙（`+77,496,166` B，`comp_sum -1,741,692` B，`runtime.tgz -1,745,208` B，条目数不变仍为 `714`）。
 - **模块与保护材料**：主界面与路由持续收敛（`MainActivity.kt` 仍为大文件）。不改动冻结包 `53`、签名密钥、远端标签、Releases、
   未入库本地设备测试草稿及既有保留材料。
 
@@ -38,8 +44,8 @@
 | 验证层 | 状态 | 当前结论与边界 |
 | --- | --- | --- |
 | 静态门禁 | 通过 | 运行时单测 `106` 项（`105` 通过 / `1` 跳过，含 `test_rootfs` 异时同摘要、单字节改内容改摘要与 `main()` 校验）、`ui_copy_audit 5615/0`、`matrix_test 23/23`、`matrix_facts 5095/0 (incomplete=0)`、`CR=0`、`diff --check` 干净 |
-| 主机构建与 CI | 通过 | `88ff5aec` 全 6 源集 `ktlintCheck`、`reviewKtlintBaseline`、`lintDebug`（`0` 错、`268` 告警、`30` 提示）与单测 **`376` 套件 / `3,483` 项 / `0F/0E/0S`** 全过；`1ff365dc` CI `52911106662` 已核 `3483/3483` |
-| API 34 隔离回归 | 通过 | `88ff5aec` 20 类日常/合体回归 **`107/107 PASS`**（`a9b15001` `58/58` + `a9b15002` `49/49`，覆盖通知进度、草稿连续性、附件/图片恢复、缓存、路由、分屏、长任务、冷启升级、流式崩溃/性能、内存详情、群聊、状态角标与重命名竞态，远端已清理）；此前 `0daba5b0` 8 类交互/审批回归 **`64/64 PASS`** |
+| 主机构建与 CI | 通过 | 第 16a 批全 6 源集 `ktlintCheck`、`reviewKtlintBaseline`、`lintDebug`（`0` 错、`268` 告警、`30` 提示）、`assembleDebug`/`assembleDebugAndroidTest` 与单测 **`376` 套件 / `3,486` 项 / `0F/0E/0S`** 全过（`1ff365dc` CI `52911106662` 已核 `3483/3483`） |
+| API 34 隔离回归 | 通过 | 第 16a 批 6 类受影响测试 **`37/37 PASS`**（`a9b16003`，含 `NotificationQuickReplyDeviceTest` 4 项真系统分发、`DailyContinuityAndRetryDeviceTest` 11、`MemoryDetail` 10、`LiveStreamingFoldCrash` 3、`PromptNotificationStates` 3、`ResultNotice` 6，远端已清理）；`88ff5aec` 20 类回归 **`107/107 PASS`**；`0daba5b0` 8 类 **`64/64 PASS`** |
 | Android `tar` 兼容与升级 | 通过（待终核） | 真实 Android 14 `/system/bin/tar -xzf -` 解压 `rootfs.write_runtime_archive` 合成归档校验文件、硬链接、符号链接、权限与 `mtime=0` 通过；历史合成 `52 -> a0674879` 与 `53 -> ae28b962 (54)` 离线冷开 `×2` 零崩溃，最终 `54` 整合批待复核 `52 -> 最终 54` |
 | 临近时刻日历提醒 4 层对照（非真模型成绩） | 部分通过 | `88ff5aec` 隔离 `LOCAL` 日历、真时钟无伪造：第 1 层 `AlarmManager` 调度/触发/取消/改期全部符合（基线 `06:14Z` 触发；删 `_id=21` 零新增唤醒 `37→37`；改期 `_id=20` 替换原闹钟并在 `06:16:56Z` 触发 `37→39`）；第 2 层 `calendar_alerts` 为空，第 3/4 层无通知与声音（模拟器预装 `com.google.android.calendar` 未初始化） |
 | 真模型日历实测（`Ollama deepseek-v4.1-flash:1214`） | 通过（写库层） | `88ff5aec` 自然 `V4-01`/`V4-02` 均 `0` 额外交互、`readback=YES`；`V4-01` 建 `_id=29`（`UTC`、`unspecified`、`scheduled_in_calendar_db`），`V4-02` 仅改 `_id=26`（保留 `10m` 提醒并返 `removed_alert_times`）；两例 `window_start`/`window_end` 参数错误 **`5 → 0`**（`V4-01` 仅余 1 次并行缺 `action` 与 1 次无关目录探测）。矩阵维持 `部分实现` |
@@ -48,10 +54,10 @@
 
 ### 已知问题与长期红线
 
-- **已知待处理（第 16 批优先级）**：
-  1. **自触与误判暂停**：`TouchYieldSentinelOverlay`（`TouchYieldMonitor.kt:828-920`，`FLAG_WATCH_OUTSIDE_TOUCH`）会在用户点击 Hermes 自身审批卡/确认框时误触发 `user_touch` 暂停（5/5 复现）；模型点击 Pixel Launcher 搜索栏（零人工触控）也会误触发 `user_interaction` 暂停。需在不削弱用户让手安全的前提下修复。
-  2. **记忆重置发前错误分类**：`executeSingleUseMemoryReset`（`MemoryEditorScreen.kt:132-145`）未排除 `AuthRefreshBackoffApiException` 与 `ServiceReadDeferred`，发前续期 `503`（`maybeAccepted=false`）会误报“可能已部分删除”；修复时须保留真实发出 `503`/断线结果未知的核对路径，两种路径均不自动重发。
-  3. **测试与观测缺口**：缺 `NotificationQuickReplyReceiver` API 34 设备测试、合并“大历史+多附件+流式+后台+换网+重开”与发中 `429 Retry-After` 断线重开测试；`c20.png` `执行过程 · 9 步` 曾漏标 `有步骤失败` 且步数高于原始 tool calls；`tool_describe(["computer_use"])` 误报不可用；`focus_app` 对冷启动应用报无窗口；`run_steps` 第 1 步曾报 `RuntimeError`。
+- **已知待处理（第 16b 批优先级）**：
+  1. **两种触控暂停须先无模型短对照定因**：点击 Hermes 自身审批卡的 `user_touch`（`5/5` 复现）与无人触控下点开 Pixel Launcher 搜索栏的 `user_interaction` 属两种信号，须先用无模型短对照锁定具体事件源（勿把整段审批等待设为 `standby` 无人监听）；仅当可证明同一任务/操作且用户明确继续时才可合并，否则保留暂停与可见继续入口。
+  2. **已初始化系统日历提醒送达与上游清单归因**：模拟器预装日历未初始化致 `calendar_alerts` 与通知层未见提醒，需先在干净隔离模拟器无账号初始化预装日历（确认仅合成 `LOCAL` 可见与通知渠道开启）补同库对照与改期/取消验单次触发；并独立比对同一会话中 `computer_use` 直接定义、`tool_describe(["computer_use"])` 报错与实际设备调用结果（核实是否上游两份清单口径差异）。
+  3. **测试与观测缺口**：`NotificationQuickReplyDeviceTest` 中 `DashboardSessions` 仍缺无侵入的测试注入缝、未覆盖真进程重启与真实切网（`DailyContinuityAndRetryDeviceTest` 目前覆盖值转移与同进程新实例）；`c20.png` 曾漏标 `有步骤失败`（`NativeToolOutcome` 已在第 16a 批修复，待在实机/真模型重验）且 UI 步数高于原始 tool calls；冷启动应用调 `focus_app` 返无窗口；`run_steps` 第 1 步曾报 `RuntimeError`。
   4. **文案与页面细节**：已开本机日历旁未配对提示、思考档位 `默认 → 中等 → 默认` 漂移、系统英文下聊天外框与证书错误中文残留（含已连时 `Gateway stopped` 指示）。
   5. **历史遗留**：Chrome 地址栏聚焦 `Scroll 4096` 假暂停、WebView 113 内层滚动 AX 陈旧、敏感词整页拦截误伤、日常验收集 `V4-03..V4-07` 与真机闭环、`UiBlocks.kt`/`ApprovalReviewContent.kt` 双入口及 `ColdStartRestoreCoordinator.kt` 残留线性扫描。
 - **长期红线**：授权绑定用户、设备、Bot、能力、操作、范围与有效期，撤权即时生效；主题只用 `HermesThemePackSpec`；
@@ -60,6 +66,6 @@
 
 ## 下一步
 
-1. 第 16 批优先修复记忆重置发前退避/暂缓分类（保留真实发出 `503`/断线核对路径）、`TouchYieldSentinelOverlay` 自触审批卡与桌面搜索栏误判暂停、思考档位漂移、未配对横幅及 `执行过程` 失败角标口径。
-2. 补齐 `NotificationQuickReplyReceiver` API 34 设备测试、综合流式/附件/换网/重开测试、发中 `429 Retry-After` 断线重开测试与 `ModalBottomSheet` 测试，并推进全量英文外框、WebView 113、`V4-03..V4-07` 与整合批 `52 -> 最终 54` 复核。
+1. 先按三路诊断补证：无模型短对照分离 `user_touch`（审批卡点击/空白/拒/拖出/切应用）与 Pixel Launcher 搜索栏 `user_interaction` 具体事件源；干净隔离模拟器无账号初始化预装日历补近时 `LOCAL` 提醒 4 层对照；独立核查 `tool_describe(["computer_use"])` 与实际调用差异。
+2. 定因后推进第 16b 批修复（思考档位漂移、未配对横幅、全量英文外框、`ModalBottomSheet` 测试、WebView 113、`V4-03..V4-07` 与整合批 `52 -> 最终 54` 复核）。
 3. 不重签、不重发 `1.1.2 (53)`，不触碰远端标签与 Releases。
