@@ -4,6 +4,7 @@ import android.app.UiAutomation
 import android.content.ComponentName
 import android.content.Context
 import android.os.ParcelFileDescriptor
+import android.provider.Settings
 import android.util.Log
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityWindowInfo
@@ -222,7 +223,12 @@ class PhoneControlPauseTicketDeviceTest {
         if (!enabledInSettings || service == null) {
             if (!enabledInSettings) {
                 mutatedAccessibilitySettings = true
-                runShell("settings put secure enabled_accessibility_services ${serviceComponent.flattenToString()}")
+                if (!enabledServicesContainTarget(currentServices)) {
+                    val existing = currentServices.takeUnless { it.isBlank() || it == "null" }
+                    val services = listOfNotNull(existing, serviceComponent.flattenToString()).joinToString(":")
+                    require(services.none(Char::isWhitespace))
+                    runShell("settings put secure enabled_accessibility_services $services")
+                }
                 runShell("settings put secure accessibility_enabled 1")
             }
             val deadline = System.currentTimeMillis() + 10_000L
@@ -368,6 +374,211 @@ class PhoneControlPauseTicketDeviceTest {
             }
         } finally {
             restoreAccessibilitySettings()
+        }
+    }
+
+    /** Persist a grant for a fresh local device. The account rejects all network requests. */
+    private inner class SavedGuide(
+        val service: PhoneAssistService,
+        val source: GuideSource,
+        val store: MobileGrantStore,
+        val saved: MobileCapabilityGrant,
+    ) {
+        val subject = saved.subject
+
+        fun sync() = PhoneAssistService.syncAutonomousGuideGrant(source, store, subject)
+
+        fun registered() = PhoneComputerAccess.lookup(subject.accountIdentity, subject.botProfile)
+
+        fun rebind(previous: PhoneAssistService): PhoneAssistService {
+            mutatedAccessibilitySettings = true
+            inst.runOnMainSync { previous.disableSelf() }
+            waitForServiceUnbound("paused guide")
+            ui.waitUntil(10_000L) {
+                !enabledServicesContainTarget(
+                    Settings.Secure.getString(targetCtx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES),
+                )
+            }
+            assertNull(registered())
+            // No explicit sync here. The service must apply the retained spec on connection.
+            return ensureAccessibilityBound().also { assertFalse(it === previous) }
+        }
+
+        fun newRead(access: PhoneComputerAccess): PhoneExecution? {
+            val scope = PhoneCallScope("synth-session", "epoch-1", NativeAdmission(UUID.randomUUID().toString(), 1L))
+            return access.execution(scope, """{"action":"list_apps"}""", valid = { source.authorized() })
+        }
+
+        fun listApps(): JSONObject =
+            runBlocking {
+                withTimeout(10_000L) {
+                    val request = requireNotNull(newRead(requireNotNull(registered())))
+                    // The real driver protocol parses this as data. No command runs in a shell.
+                    val socket = "/tmp/hcua-0123456789.sock"
+                    val payload = """{"session":"hermes-0123456789ab"}"""
+                    val call = "touch $socket.alive; cua-driver call list_apps '$payload' --socket $socket"
+                    val envelope = "source snapshot\neval '" + call.replace("'", "'\\''") + "\n\n__hermes_rc=0'\nexit 0"
+                    try {
+                        val output = request.execute(envelope, null, null, 10)
+                        assertEquals(0, output.getInt("exit_code"))
+                        JSONObject(output.getString("output"))
+                    } finally {
+                        request.dispose()
+                    }
+                }
+            }
+    }
+
+    private fun withSavedGuide(test: SavedGuide.() -> Unit) {
+        val service = ensureAccessibilityBound()
+        val account = remoteAccount("https://guide-rebind.invalid/")
+        val profile = "default"
+        val subject = requireNotNull(resolveLocalScreenControlGrantSubject(targetCtx, account.api, account, profile))
+        val storage = SharedPreferencesMobileGrantStorage(targetCtx)
+        try {
+            val store = MobileGrantStore(storage)
+            val saved = store.upsert(buildUnifiedPhoneControlGrant(subject))
+            val fixture = SavedGuide(service, GuideSource(account, profile), store, saved)
+            inst.runOnMainSync {
+                accountStateField().value = account
+                fixture.sync()
+                assertTrue(service.guiding)
+                assertTrue(service.touchYield.isStandby)
+                assertNotNull(fixture.registered())
+            }
+            fixture.test()
+        } finally {
+            inst.runOnMainSync {
+                PhoneAssistService.clearAutonomousGuideGrant()
+                PhoneAssistService.clearStoppedAutonomousGrants(account.storage.identity)
+            }
+            assertTrue(storage.remove(subject.storageKey()))
+            assertFalse(subject.storageKey() in storage.namespaces())
+            val device = UUID.nameUUIDFromBytes(subject.storageKey().toByteArray())
+            val owner = UUID.nameUUIDFromBytes(account.storage.identity.toByteArray())
+            targetCtx.deleteSharedPreferences(accountPreferenceName("mobile_grant_policy_v2", device))
+            targetCtx.deleteSharedPreferences(accountPreferenceName("screen_control_device", owner))
+        }
+    }
+
+    @Test
+    fun pausedAutonomousGuideRejectsNewRequestsAcrossRebindUntilExplicitResume() {
+        withSavedGuide {
+            val old = requireNotNull(registered())
+            val oldToken = requireNotNull(service.activeGuideToken)
+            val oldEpoch =
+                ui.runOnIdle {
+                    assertTrue(service.touchYield.pause(GuidePauseReason.Manual))
+                    service.guidePauseEpoch
+                }
+            val rebound = rebind(service)
+            val current = requireNotNull(registered())
+            assertFalse(current === old)
+            assertNull(newRead(old))
+            val paused = listApps()
+            assertEquals("paused_by_user", paused.getString("code"))
+            assertEquals("manual", paused.getString("reason"))
+            assertFalse(paused.has("apps"))
+            val restoredToken = requireNotNull(rebound.activeGuideToken)
+            ui.runOnIdle {
+                assertTrue(rebound.guidePaused)
+                assertEquals(GuidePauseReason.Manual, rebound.guidePauseReason)
+                assertFalse(rebound.resumeGuide(oldToken, oldEpoch))
+                assertFalse(rebound.finishSession(oldToken))
+                assertFalse(rebound.resumeGuide(restoredToken, rebound.guidePauseEpoch + 1L))
+                assertTrue(rebound.guidePaused)
+                assertFalse(rebound.touchYield.isMonitorEnabled)
+            }
+            ui.setContent { HermesTheme { GuideRunningRow(subject.accountIdentity) } }
+            ui.onNodeWithText("继续操作").assertIsDisplayed().performClick()
+            ui.runOnIdle {
+                assertSame(restoredToken, rebound.activeGuideToken)
+                assertFalse(rebound.guidePaused)
+                assertTrue(rebound.touchYield.isStandby)
+            }
+            assertNotNull(listApps().optJSONArray("apps"))
+            val resumed = rebind(rebound)
+            ui.runOnIdle {
+                assertFalse(resumed.guidePaused)
+                assertTrue(resumed.touchYield.isStandby)
+                assertTrue(resumed.touchYield.pause(GuidePauseReason.Manual))
+            }
+            ui.onNodeWithText("停止操作").assertIsDisplayed().performClick()
+            ui.runOnIdle {
+                assertFalse(resumed.guiding)
+                sync()
+                assertFalse(resumed.guiding)
+                assertNull(registered())
+            }
+        }
+    }
+
+    @Test
+    fun outsideTouchRemainsPausedWhenTheSavedGrantIsLoadedAgain() {
+        withSavedGuide {
+            val old = requireNotNull(service.activeGuideToken)
+            ui.runOnIdle {
+                assertTrue(service.touchYield.engage())
+                assertTrue(service.touchYield.onOutsideTouch())
+                assertEquals(GuidePauseReason.UserTouch, service.guidePauseReason)
+                PhoneAssistService.clearAutonomousGuideGrant()
+                assertFalse(service.guiding)
+                assertNull(registered())
+                val reopened = MobileGrantStore(SharedPreferencesMobileGrantStorage(targetCtx))
+                assertEquals(saved, reopened.grantById(subject, saved.grantId))
+                PhoneAssistService.syncAutonomousGuideGrant(source, reopened, subject)
+                assertTrue(service.guidePaused)
+                assertFalse(old === service.activeGuideToken)
+                assertEquals(GuidePauseReason.UserTouch, service.guidePauseReason)
+            }
+            val paused = listApps()
+            assertEquals("paused_by_user", paused.getString("code"))
+            assertEquals(GuidePauseReason.UserTouch.wireName, paused.getString("reason"))
+            assertFalse(paused.has("apps"))
+        }
+    }
+
+    @Test
+    fun revokingTheGrantRejectsThePauseTicketBeforeAnyUiRefreshAndAfterRebind() {
+        withSavedGuide {
+            val token = requireNotNull(service.activeGuideToken)
+            ui.runOnIdle {
+                assertTrue(service.touchYield.pause(GuidePauseReason.Manual))
+                val epoch = service.guidePauseEpoch
+                store.revokeGrant(subject, saved.grantId)
+                assertTrue(source.authorized())
+                assertFalse(service.resumeGuide(token, epoch))
+            }
+            val rebound = rebind(service)
+            ui.runOnIdle {
+                assertFalse(rebound.guiding)
+                assertNull(registered())
+                assertFalse(rebound.resumeGuide(token))
+            }
+        }
+    }
+
+    @Test
+    fun aNewGrantGenerationRejectsTheOldTicketEvenWhenItsPauseEpochMatches() {
+        withSavedGuide {
+            val old = requireNotNull(service.activeGuideToken)
+            ui.runOnIdle {
+                assertTrue(service.touchYield.pause(GuidePauseReason.Manual))
+                val priorEpoch = service.guidePauseEpoch
+                val narrowed = store.upsert(saved.copy(dataScope = saved.dataScope.copy(screenAllowTextInput = false)))
+                assertTrue(narrowed.revocationGeneration > saved.revocationGeneration)
+                assertFalse(service.resumeGuide(old, priorEpoch))
+                sync()
+                val current = requireNotNull(service.activeGuideToken)
+                assertFalse(current === old)
+                assertFalse(service.guidePaused)
+                assertTrue(service.touchYield.pause(GuidePauseReason.Manual))
+                val epoch = service.guidePauseEpoch
+                assertFalse(service.resumeGuide(old, epoch))
+                assertFalse(service.finishSession(old))
+                assertTrue(service.resumeGuide(current, epoch))
+            }
+            assertNotNull(listApps().optJSONArray("apps"))
         }
     }
 

@@ -2098,8 +2098,9 @@ internal class MobileExecutionCoordinator(
         grant: MobileCapabilityGrant,
         nowWallMs: Long = clockWallMs(),
         expectedGeneration: Long? = null,
+        transfer: GrantTransfer? = null,
     ): Pair<MobileCapabilityGrant, Int> {
-        val saved = store.upsert(grant, expectedGeneration)
+        val saved = store.upsert(grant, expectedGeneration, transfer)
         val evaluator = MobileGrantPolicyEngine(store, this)
         val cancelled =
             cancelMatching(nowWallMs) { handle ->
@@ -2137,11 +2138,14 @@ internal class MobileExecutionCoordinator(
         subject: MobileGrantSubject,
         grantId: String,
         nowWallMs: Long = clockWallMs(),
+        expected: MobileCapabilityGrant? = null,
     ): Int {
         val targetCapability = store.grantById(subject, grantId)?.capability
         var failure: Throwable? = null
         try {
-            store.revokeGrant(subject, grantId, nowWallMs)
+            store.revokeGrant(subject, grantId, nowWallMs, expected)
+        } catch (changed: GrantTransferChanged) {
+            throw changed
         } catch (error: Throwable) {
             failure = error
         }

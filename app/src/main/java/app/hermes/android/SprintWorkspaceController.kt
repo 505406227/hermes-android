@@ -1461,12 +1461,12 @@ internal class SprintWorkspaceController(
         val requestedSid = session.sessionId ?: return
         val epoch = captureProfileEpoch(profile)
         if (sessionParameters[sessionKey]?.applying == true || compactingSessionKey == sessionKey) return
-        val readToken = controlReads.startControls(sessionKey)
         val sessionEpoch = captureSessionEpoch(sessionKey)
         if (!isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) return
         trackSessionOwner(sessionKey, profile)
         restoreChoice(sessionKey, profile, sessionCanonicalIds[sessionKey] ?: requestedSid)
         val shouldAttach = allowAttach && session.queue.entries.isEmpty()
+        val readToken = controlReads.startControls(sessionKey, includesContext = shouldAttach)
         val attachConsumed =
             java.util.concurrent.atomic
                 .AtomicBoolean(false)
@@ -1616,7 +1616,7 @@ internal class SprintWorkspaceController(
                         }
                     val catalog = modelCatalogFor(profile, authGen)
                     val catalogEfforts = catalog?.effortsFor(provider, model, defaultWhenSilent = true).orEmpty()
-                    if (previous != null && (previous.provider != provider || previous.model != model)) {
+                    if (contextSummaries[sessionKey]?.matchesControlRoute(previous, provider, model) == false) {
                         contextSummaries.remove(sessionKey)
                     }
                     val contextSummary = contextSummaries[sessionKey]
@@ -1741,8 +1741,6 @@ internal class SprintWorkspaceController(
                         sessionControl.readServiceTier(handle.connection, profile, attached.sessionId, model, connGen)
                     val contextRes =
                         sessionControl.readContextSummary(handle.connection, profile, attached.sessionId, connGen)
-                    val worktreesRes =
-                        sessionControl.readWorktrees(handle.connection, profile, attached.sessionId, connGen)
 
                     if (!isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) ||
                         !controlReads.currentControls(sessionKey, readToken)
@@ -1751,13 +1749,19 @@ internal class SprintWorkspaceController(
                     }
 
                     if (pending != choiceReviews.current(profile, attached.sessionId)) return@withAttachedAuthoritySession
-                    val measured = (contextRes as? CachedProbeResult.Available)?.value
-                    val resolvedModel = if (pending == null) model.ifBlank { measured?.model.orEmpty() } else model
+                    val ownsContext = controlReads.currentContext(sessionKey, readToken)
+                    val measured = (contextRes as? CachedProbeResult.Available)?.value?.takeIf { ownsContext }
                     val previous = sessionParameters[sessionKey]
-                    if (previous != null && (previous.provider != provider || previous.model != resolvedModel)) {
+                    val cachedModel =
+                        contextSummaries[sessionKey]?.model?.takeIf {
+                            previous == null || previous.provider.equals(provider, ignoreCase = true)
+                        }
+                    val modelHint = if (ownsContext) measured?.model else cachedModel
+                    val resolvedModel = if (pending == null) model.ifBlank { modelHint.orEmpty() } else model
+                    if (contextSummaries[sessionKey]?.matchesControlRoute(previous, provider, resolvedModel) == false) {
                         contextSummaries.remove(sessionKey)
                     }
-                    if (controlReads.currentContext(sessionKey, readToken)) {
+                    if (ownsContext) {
                         if (measured != null && measured.belongsToModel(resolvedModel)) {
                             contextSummaries[sessionKey] = measured
                         } else if (contextRes is CachedProbeResult.Denied || contextRes == CachedProbeResult.Unsupported) {
@@ -1765,9 +1769,6 @@ internal class SprintWorkspaceController(
                         }
                     }
                     val contextSummary = contextSummaries[sessionKey]
-                    if (worktreesRes is CachedProbeResult.Available) {
-                        worktrees[sessionKey] = worktreesRes.value
-                    }
 
                     val canSwitchReasoning = reasoningRes is CachedProbeResult.Available
                     val reasoningValue = resolveAttachedReasoningEffort(reasoningRes)
@@ -1786,7 +1787,7 @@ internal class SprintWorkspaceController(
                             supportedServiceTiers = tierState?.options.orEmpty(),
                             canToggleFast = tierState?.canToggleFast == true,
                             fastIssue = tierRes.controlIssue(),
-                            contextIssue = contextRes.controlIssue(),
+                            contextIssue = if (ownsContext) contextRes.controlIssue() else previous?.contextIssue,
                             promptCacheHitPercent = computePromptCacheHitPercent(contextSummary),
                             promptCacheWarmUntilEpochSec = contextSummary?.promptCacheWarmUntilEpochSec,
                             applying = false,
@@ -1821,6 +1822,15 @@ internal class SprintWorkspaceController(
                             deferredHints[sessionKey] = remaining
                         }
                     }
+                    controlReads.finishContext(sessionKey, readToken)
+                    val worktreesRes =
+                        sessionControl.readWorktrees(handle.connection, profile, attached.sessionId, connGen)
+                    if (worktreesRes is CachedProbeResult.Available &&
+                        isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) &&
+                        controlReads.currentControls(sessionKey, readToken)
+                    ) {
+                        worktrees[sessionKey] = worktreesRes.value
+                    }
                 }
             }
 
@@ -1854,6 +1864,8 @@ internal class SprintWorkspaceController(
                 val passive = sessionParameters[sessionKey]?.takeIf { issue.canCheck } ?: SessionParameterState()
                 sessionParameters[sessionKey] = passive.withRestrictions(issue, null)
                 if (!issue.canCheck) contextSummaries.remove(sessionKey)
+            } finally {
+                controlReads.finishContext(sessionKey, readToken)
             }
 
             if (!isAuthority || !isAllowedFor(authGen, profile, epoch)) return@launch
@@ -1895,6 +1907,8 @@ internal class SprintWorkspaceController(
         }
     }
 
+    fun contextLoading(sessionKey: String): Boolean = controlReads.contextLoading(sessionKey)
+
     fun refreshContextSummary(
         session: SessionState,
         profile: String,
@@ -1935,21 +1949,24 @@ internal class SprintWorkspaceController(
                     ) {
                         return@withAttachedAuthoritySession
                     }
-                    if (result is CachedProbeResult.Denied || result == CachedProbeResult.Unsupported) {
-                        contextSummaries.remove(sessionKey)
-                        if (contextSessionKey == sessionKey) contextSessionKey = null
-                    }
-                    if (result is CachedProbeResult.Available &&
-                        result.value.belongsToModel(sessionParameters[sessionKey]?.model.orEmpty())
-                    ) {
-                        contextSummaries[sessionKey] = result.value
-                        sessionParameters[sessionKey]?.let { prev ->
-                            sessionParameters[sessionKey] =
-                                prev.copy(
-                                    promptCacheHitPercent = computePromptCacheHitPercent(result.value),
-                                    promptCacheWarmUntilEpochSec = result.value.promptCacheWarmUntilEpochSec,
-                                )
+                    val previous = sessionParameters[sessionKey]
+                    when {
+                        result is CachedProbeResult.Denied || result == CachedProbeResult.Unsupported -> {
+                            contextSummaries.remove(sessionKey)
+                            if (contextSessionKey == sessionKey) contextSessionKey = null
                         }
+                        result is CachedProbeResult.Available && result.value.belongsToModel(previous?.model.orEmpty()) ->
+                            contextSummaries[sessionKey] = result.value
+                        else -> return@withAttachedAuthoritySession
+                    }
+                    if (previous != null) {
+                        val summary = contextSummaries[sessionKey]
+                        sessionParameters[sessionKey] =
+                            previous.copy(
+                                contextIssue = result.controlIssue(),
+                                promptCacheHitPercent = computePromptCacheHitPercent(summary),
+                                promptCacheWarmUntilEpochSec = summary?.promptCacheWarmUntilEpochSec,
+                            )
                     }
                 }
             } catch (cancelled: CancellationException) {
@@ -1958,6 +1975,8 @@ internal class SprintWorkspaceController(
                 if (error.httpCode == 401) onUnauthorized(authGen)
             } catch (_: Exception) {
                 // Optional context summary read failure is non-fatal.
+            } finally {
+                controlReads.finishContext(sessionKey, readToken)
             }
         }
     }

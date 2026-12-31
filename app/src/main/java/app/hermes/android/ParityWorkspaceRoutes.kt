@@ -143,8 +143,10 @@ internal fun deriveSessionLiveMetrics(
         cacheHitRate = overrideMetrics?.cacheHitRate ?: enhanced?.cacheHitRate,
         estimatedCostUsd = overrideMetrics?.estimatedCostUsd ?: enhanced?.estimatedCostUsd,
         actualCostUsd = overrideMetrics?.actualCostUsd ?: enhanced?.actualCostUsd,
-        contextUsedTokens = overrideMetrics?.contextUsedTokens ?: enhanced?.contextUsedTokens,
-        contextWindowTokens = overrideMetrics?.contextWindowTokens ?: enhanced?.contextWindowTokens,
+        // Never pair session usage with a window from the aggregate (or vice versa).
+        contextUsedTokens = if (overrideMetrics != null) overrideMetrics.contextUsedTokens else enhanced?.contextUsedTokens,
+        contextWindowTokens = if (overrideMetrics != null) overrideMetrics.contextWindowTokens else enhanced?.contextWindowTokens,
+        contextEstimated = overrideMetrics?.contextEstimated == true,
         tokensPerSecond = overrideMetrics?.tokensPerSecond ?: enhanced?.avgTokensPerSecond,
     )
 

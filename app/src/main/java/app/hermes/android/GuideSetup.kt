@@ -1,14 +1,10 @@
 package app.hermes.android
 
-import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -422,28 +418,20 @@ internal fun GuideField(
             fallback = true
         }
     }
-    val permission =
-        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-            onAudioPermissionRequestChange(false)
-            if (it && listenAllowed()) {
-                listen()
-            } else if (!it) {
-                fallback = true
-            }
-        }
+    val microphone = rememberDictationPermission(onAudioPermissionRequestChange)
 
     fun start() {
-        if (!available || !listenAllowed()) {
-            if (!available) fallback = true
-        } else if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            listen()
-        } else {
-            onAudioPermissionRequestChange(true)
-            runCatching { permission.launch(Manifest.permission.RECORD_AUDIO) }.onFailure {
-                onAudioPermissionRequestChange(false)
-                fallback = true
-            }
+        if (!available) {
+            fallback = true
+            return
         }
+        fallback = false
+        microphone(
+            DictationAttempt(
+                current = { voice == null && writable && listenAllowed() },
+                record = ::listen,
+            ),
+        )
     }
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val focus =

@@ -44,8 +44,10 @@ internal fun JSONObject.matchesCommandSource(
     profile: String,
     sessionId: String,
     epoch: String? = null,
-): Boolean {
-    if (!matchesActionOwner(profile, sessionId) || !matchesReplayEpoch(epoch)) return false
+): Boolean = matchesActionOwner(profile, sessionId) && matchesReplayEpoch(epoch) && matchesReceiptProfileAliases(profile)
+
+/** Only compare opaque profile ids within this envelope. A home path is not a Bot name. */
+internal fun JSONObject.matchesReceiptProfileAliases(profile: String): Boolean {
     var witness: String? = null
     for (row in listOfNotNull(this, optJSONObject("ref"))) {
         if (listOf("profile_name", "bot_profile").any { row.has(it) && row.opt(it) != profile }) return false

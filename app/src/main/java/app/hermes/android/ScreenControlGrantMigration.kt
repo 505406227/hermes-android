@@ -77,9 +77,9 @@ internal fun markScreenControlGrantStopped(
     profile: String?,
     grant: MobileCapabilityGrant,
     guide: GuideGrant,
-) {
-    if (accountIdentity.isNullOrBlank() || profile.isNullOrBlank()) return
-    PhoneAssistService.markAutonomousStopKey(
+): Boolean {
+    if (accountIdentity.isNullOrBlank() || profile.isNullOrBlank()) return false
+    return PhoneAssistService.markAutonomousStopKey(
         autonomousGuideStopKey(
             accountIdentity = accountIdentity,
             profile = profile,
@@ -141,6 +141,16 @@ private fun arbitrateScreenControlGrants(
                 .activeGrantsFor(subject, nowWallMs)
                 .filter { it.capability == MobileCapability.DEVICE_EXECUTION }
         }
+    return arbitrateActiveScreenGrants(allActive, primarySubject, nowWallMs, activeTaskId, activeSessionId)
+}
+
+private fun arbitrateActiveScreenGrants(
+    allActive: List<MobileCapabilityGrant>,
+    primarySubject: MobileGrantSubject?,
+    nowWallMs: Long,
+    activeTaskId: String?,
+    activeSessionId: String?,
+): ScreenControlArbitration {
     val activeDenies =
         allActive
             .filter { it.duration == MobileGrantDuration.DENY }
@@ -267,12 +277,13 @@ internal fun reconcileScreenControlGrants(
     activeSessionId: String? = null,
     grantIdProvider: () -> String = { UUID.randomUUID().toString() },
     stoppedKeyCheck: (MobileCapabilityGrant, GuideGrant) -> Boolean = { _, _ -> false },
+    pauseStore: GuidePauseStore? = null,
     onPreserveStopped: (
         oldGrant: MobileCapabilityGrant,
         oldGuide: GuideGrant,
         newGrant: MobileCapabilityGrant,
         newGuide: GuideGrant,
-    ) -> Unit = { _, _, _, _ -> },
+    ) -> Boolean = { _, _, _, _ -> false },
 ): ScreenControlReconcileResult {
     val distinctSubjects = (allSubjects + primarySubject).distinctBy { it.storageKey() }
     if (store.isRetired(primarySubject)) {
@@ -295,13 +306,30 @@ internal fun reconcileScreenControlGrants(
             activeSessionId = activeSessionId,
         )
 
+    val expected = mutableMapOf<String, GrantTransferGeneration>()
+
+    fun revokeOriginal(grant: MobileCapabilityGrant): Boolean =
+        try {
+            coordinator.revokeGrant(grant.subject, grant.grantId, nowWallMs, expected = grant)
+            val key = grant.subject.storageKey()
+            expected[key]?.let { expected[key] = it.copy(capability = it.capability + 1L) }
+            true
+        } catch (_: GrantTransferChanged) {
+            false
+        }
+
+    fun unavailable(
+        removedDenies: Int,
+        revoked: Int,
+    ) = ScreenControlReconcileResult(PhoneControlGrantHealth.Inactive, null, null, false, removedDenies, revoked)
+
     val winningDeny = arbitration.winningDeny
     if (arbitration.winningPermitting == null) {
         var revoked = 0
         if (winningDeny != null) {
             for ((grant, _) in arbitration.permittingGrants) {
                 if (grant.createdAtWallMs <= winningDeny.createdAtWallMs) {
-                    coordinator.revokeGrant(grant.subject, grant.grantId, nowWallMs)
+                    if (!revokeOriginal(grant)) return unavailable(0, revoked)
                     revoked++
                 }
             }
@@ -319,6 +347,36 @@ internal fun reconcileScreenControlGrants(
     val (winner, winnerGuide) = arbitration.winningPermitting
     val isFull = isFullUnifiedPhoneControlGrant(winner, nowWallMs)
     val isV49SystemUiOnly = isFullScopeExceptSystemUi(winner, nowWallMs)
+    if (isV49SystemUiOnly || isFull && !winner.subject.matches(primarySubject)) {
+        for (device in listOf(winner.subject, primarySubject).distinctBy { it.storageKey() }) {
+            expected[device.storageKey()] = store.transferGeneration(device, winner.capability) ?: return unavailable(0, 0)
+        }
+    }
+
+    // Guard the normalized target generation before it becomes visible to synchronous grant listeners.
+    fun saveReplacement(target: MobileCapabilityGrant): MobileCapabilityGrant? =
+        try {
+            coordinator
+                .updateGrant(
+                    target,
+                    nowWallMs,
+                    transfer =
+                        GrantTransfer(winner.subject, expected) { current, saved ->
+                            val active = current.filter { it.capability == MobileCapability.DEVICE_EXECUTION && it.isActiveAt(nowWallMs) }
+                            val live = arbitrateActiveScreenGrants(active, primarySubject, nowWallMs, activeTaskId, activeSessionId)
+                            // Legacy tightening already revoked its own winner. Pairing must still see the exact winner.
+                            val sameSelection =
+                                if (isV49SystemUiOnly) {
+                                    live.winningDeny == null && live.winningPermitting == null
+                                } else {
+                                    live.winningPermitting?.first == winner && live.activeDenies.none { it.subject.matches(primarySubject) }
+                                }
+                            sameSelection && pauseStore?.preserve(winner, saved) != false
+                        },
+                ).first
+        } catch (_: GrantTransferChanged) {
+            null
+        }
 
     if (isV49SystemUiOnly) {
         if (store.isRetired(primarySubject)) {
@@ -344,24 +402,25 @@ internal fun reconcileScreenControlGrants(
         val tightenedGuide = requireNotNull(GuideGrant.fromMobileGrant(tightened, nowWallMs = nowWallMs))
         check(isFullUnifiedPhoneControlGrant(tightened, nowWallMs))
         // Record the replacement stop key before revoking/upserting so synchronous listeners never miss it.
-        if (wasStopped) {
-            onPreserveStopped(winner, winnerGuide, tightened, tightenedGuide)
+        if (wasStopped && !onPreserveStopped(winner, winnerGuide, tightened, tightenedGuide)) {
+            return unavailable(0, 0)
         }
         var removedStaleDenies = 0
         for (deny in arbitration.activeDenies) {
-            coordinator.revokeGrant(deny.subject, deny.grantId, nowWallMs)
+            if (!revokeOriginal(deny)) return unavailable(removedStaleDenies, 0)
             removedStaleDenies++
         }
         // Always revoke the old allowSystemUiControl=true grant before inserting the tightened replacement.
-        coordinator.revokeGrant(winner.subject, winner.grantId, nowWallMs)
+        if (!revokeOriginal(winner)) return unavailable(removedStaleDenies, 0)
         var revokedDuplicates = 0
         for ((grant, _) in arbitration.permittingGrants) {
             if (!grant.subject.matches(winner.subject) || grant.grantId != winner.grantId) {
-                coordinator.revokeGrant(grant.subject, grant.grantId, nowWallMs)
+                if (!revokeOriginal(grant)) return unavailable(removedStaleDenies, revokedDuplicates)
                 revokedDuplicates++
             }
         }
-        val saved = coordinator.updateGrant(tightened, nowWallMs).first
+        val saved = saveReplacement(tightened) ?: return unavailable(removedStaleDenies, revokedDuplicates)
+        pauseStore?.forget(winner.guidePauseKey())
         val savedGuide = requireNotNull(GuideGrant.fromMobileGrant(saved, nowWallMs = nowWallMs))
         val health =
             if (wasStopped) {
@@ -384,13 +443,13 @@ internal fun reconcileScreenControlGrants(
         if (winner.subject.matches(primarySubject)) {
             var removedStaleDenies = 0
             for (deny in arbitration.activeDenies) {
-                coordinator.revokeGrant(deny.subject, deny.grantId, nowWallMs)
+                if (!revokeOriginal(deny)) return unavailable(removedStaleDenies, 0)
                 removedStaleDenies++
             }
             var revokedDuplicates = 0
             for ((grant, _) in arbitration.permittingGrants) {
                 if (!grant.subject.matches(winner.subject) || grant.grantId != winner.grantId) {
-                    coordinator.revokeGrant(grant.subject, grant.grantId, nowWallMs)
+                    if (!revokeOriginal(grant)) return unavailable(removedStaleDenies, revokedDuplicates)
                     revokedDuplicates++
                 }
             }
@@ -421,20 +480,6 @@ internal fun reconcileScreenControlGrants(
                 revokedDuplicates = 0,
             )
         }
-        var removedStaleDenies = 0
-        for (deny in arbitration.activeDenies) {
-            if (deny.subject.matches(primarySubject)) {
-                coordinator.revokeGrant(deny.subject, deny.grantId, nowWallMs)
-                removedStaleDenies++
-            }
-        }
-        var revokedDuplicates = 0
-        for ((grant, _) in arbitration.permittingGrants) {
-            if (grant.subject.matches(primarySubject)) {
-                coordinator.revokeGrant(grant.subject, grant.grantId, nowWallMs)
-                revokedDuplicates++
-            }
-        }
         val targetGrantId =
             if (store.grantById(primarySubject, winner.grantId) == null) {
                 winner.grantId
@@ -450,23 +495,44 @@ internal fun reconcileScreenControlGrants(
                 revocationGeneration = 0L,
             )
         val migratedGuide = requireNotNull(GuideGrant.fromMobileGrant(migrated, nowWallMs = nowWallMs))
-        if (wasStopped) {
-            onPreserveStopped(winner, winnerGuide, migrated, migratedGuide)
+        if (wasStopped && !onPreserveStopped(winner, winnerGuide, migrated, migratedGuide)) {
+            return unavailable(0, 0)
         }
-        val saved = coordinator.updateGrant(migrated, nowWallMs).first
+        var removedStaleDenies = 0
+        for (deny in arbitration.activeDenies) {
+            if (deny.subject.matches(primarySubject)) {
+                if (!revokeOriginal(deny)) return unavailable(removedStaleDenies, 0)
+                removedStaleDenies++
+            }
+        }
+        var revokedDuplicates = 0
+        for ((grant, _) in arbitration.permittingGrants) {
+            if (grant.subject.matches(primarySubject)) {
+                if (!revokeOriginal(grant)) return unavailable(removedStaleDenies, revokedDuplicates)
+                revokedDuplicates++
+            }
+        }
+        val saved = saveReplacement(migrated) ?: return unavailable(removedStaleDenies, revokedDuplicates)
         val savedGuide = requireNotNull(GuideGrant.fromMobileGrant(saved, nowWallMs = nowWallMs))
         for (deny in arbitration.activeDenies) {
             if (!deny.subject.matches(primarySubject)) {
-                coordinator.revokeGrant(deny.subject, deny.grantId, nowWallMs)
+                if (!revokeOriginal(deny)) {
+                    revokeOriginal(saved)
+                    return unavailable(removedStaleDenies, revokedDuplicates)
+                }
                 removedStaleDenies++
             }
         }
         for ((grant, _) in arbitration.permittingGrants) {
             if (!grant.subject.matches(primarySubject)) {
-                coordinator.revokeGrant(grant.subject, grant.grantId, nowWallMs)
+                if (!revokeOriginal(grant)) {
+                    revokeOriginal(saved)
+                    return unavailable(removedStaleDenies, revokedDuplicates)
+                }
                 revokedDuplicates++
             }
         }
+        pauseStore?.forget(winner.guidePauseKey())
         val health =
             if (wasStopped) {
                 PhoneControlGrantHealth.StoppedByUser
@@ -492,7 +558,7 @@ internal fun reconcileScreenControlGrants(
     if (!wasStopped && !winnerIsTemporary && !winner.dataScope.allowSystemUiControl) {
         for (deny in arbitration.activeDenies) {
             if (!deny.subject.matches(winner.subject) && deny.createdAtWallMs < winner.createdAtWallMs) {
-                coordinator.revokeGrant(deny.subject, deny.grantId, nowWallMs)
+                if (!revokeOriginal(deny)) return unavailable(removedStaleDenies, 0)
                 removedStaleDenies++
             }
         }
@@ -509,7 +575,7 @@ internal fun reconcileScreenControlGrants(
             if (winnerIsTemporary && protectedByTemporaryWinner) continue
             if (winnerIsDuringTask && grant.duration != MobileGrantDuration.DURING_TASK) continue
             if (grant.createdAtWallMs > winner.createdAtWallMs) continue
-            coordinator.revokeGrant(grant.subject, grant.grantId, nowWallMs)
+            if (!revokeOriginal(grant)) return unavailable(removedStaleDenies, revokedDuplicates)
             revokedDuplicates++
         }
     }

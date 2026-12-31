@@ -576,6 +576,7 @@ internal class ScreenGuideSession(
     private fun live() =
         !closed &&
             !paused &&
+            service.grantPermits(this) &&
             source.authorized() &&
             DashboardSessions.get(service).account === source.account &&
             lease?.invoke() == true
@@ -584,9 +585,7 @@ internal class ScreenGuideSession(
 
     private fun stop() = service.closeTask(this)
 
-    fun onArrived() = publish()
-
-    private fun publish() {
+    fun onArrived(pauseRecord: GuidePauseRecord? = null) {
         if (!source.authorized()) return service.closeTask(this, userInitiated = false)
         if (access == null) {
             val registration =
@@ -602,7 +601,7 @@ internal class ScreenGuideSession(
             access = registration
             registration.register()
         }
-        service.touchYield.onSessionStarted(standby = autonomous)
+        service.touchYield.onSessionStarted(standby = autonomous, pauseRecord = pauseRecord)
     }
 
     // New chat connections announce access on open. Only refresh already connected
@@ -628,7 +627,10 @@ internal class ScreenGuideSession(
     }
 
     private fun resume() {
-        service.resumeGuide()
+        if (!service.resumeGuide(expectedToken = this) && !closed && paused) {
+            // The previous notification ticket was consumed even when restoring permission failed.
+            notice.update(paused = true, watching = false, active = false, pauseReason = service.guidePauseReason)
+        }
     }
 
     internal fun resumeFromUser(): Boolean {
@@ -713,12 +715,11 @@ internal class ScreenGuideSession(
             views.clear()
             notice.update(paused = true, watching = false, active = false, pauseReason = state.pauseReason)
             drainPauseWaiters()
-        } else {
-            if (lease == null) {
-                notice.update(paused = false, watching = false, active = false, pauseReason = null)
-            }
-            if (previous == null || !previous.active || previous.paused) sync()
+        } else if (lease == null) {
+            notice.update(paused = false, watching = false, active = false, pauseReason = null)
         }
+        // A restored pause must answer new requests with paused_by_user from the first call.
+        if (previous == null || !previous.active || previous.paused && !state.paused) sync()
     }
 
     internal fun onBridgeReplaced(
@@ -829,6 +830,7 @@ internal class ScreenGuideSession(
         bridgeId: Long,
     ): JSONObject {
         if (lease != null || closed || !valid()) return restricted()
+        if (!service.grantPermits(this, force = true)) return restricted()
         if (paused) return pausedError()
         lease = valid
         activeLeaseOwner = owner

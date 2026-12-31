@@ -166,6 +166,12 @@ internal fun formatNullableRatePercent(fraction: Double?): String =
         String.format(Locale.US, "%.1f%%", (fraction * 100.0).coerceIn(0.0, 100.0))
     }
 
+internal fun formatContextOccupancy(live: SessionLiveMetrics?): String {
+    val fraction = live?.contextOccupancyFraction ?: return ANALYTICS_UNAVAILABLE_LABEL
+    val percent = formatNullableRatePercent(fraction)
+    return if (live.contextEstimated) "≈$percent" else percent
+}
+
 internal fun formatNullableSpeed(tokensPerSecond: Double?): String =
     if (tokensPerSecond == null || !tokensPerSecond.isFinite() || tokensPerSecond <= 0.0) {
         ANALYTICS_UNAVAILABLE_LABEL
@@ -199,14 +205,7 @@ internal fun formatChatStatusBarChip(
 ): String =
     when (metric) {
         ChatStatusBarMetric.MODEL -> live.model ?: ANALYTICS_UNAVAILABLE_LABEL
-        ChatStatusBarMetric.CONTEXT_OCCUPANCY -> {
-            val pct = live.contextOccupancyFraction
-            if (pct == null) {
-                "上下文 $ANALYTICS_UNAVAILABLE_LABEL"
-            } else {
-                "上下文 ${formatNullableRatePercent(pct)}"
-            }
-        }
+        ChatStatusBarMetric.CONTEXT_OCCUPANCY -> "上下文 ${formatContextOccupancy(live)}"
         ChatStatusBarMetric.GENERATION_SPEED -> formatNullableSpeed(live.tokensPerSecond)
         ChatStatusBarMetric.SESSION_COST -> {
             when {
@@ -548,7 +547,7 @@ internal fun AnalyticsScreen(
                                         )
                                         AnalyticsKpiCard(
                                             label = "实时上下文占用",
-                                            value = formatNullableRatePercent(liveMetrics?.contextOccupancyFraction),
+                                            value = formatContextOccupancy(liveMetrics),
                                             modifier = Modifier.weight(1f),
                                         )
                                     }

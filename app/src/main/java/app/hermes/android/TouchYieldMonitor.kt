@@ -752,6 +752,7 @@ internal class TouchYieldController(
 ) {
     @Volatile
     private var current = TouchYieldState()
+    private var retainedPause: GuidePauseRecord? = null
 
     @Volatile
     var lastPauseDiagnostic: TouchYieldPauseDiagnostic? = null
@@ -774,14 +775,22 @@ internal class TouchYieldController(
 
     fun lastSettledActionSnapshot(): ScreenActionSnapshot? = ledger.lastSettledActionSnapshot()
 
-    fun onSessionStarted(standby: Boolean = false) {
+    fun onSessionStarted(
+        standby: Boolean = false,
+        pauseRecord: GuidePauseRecord? = null,
+    ) {
         lastPauseDiagnostic = null
         ledger.clear()
         ledger.resetHistory()
-        update(TouchYieldState(active = true, paused = false, pauseReason = null, standby = standby))
+        retainedPause = pauseRecord
+        val reason = pauseRecord?.restore()
+        update(TouchYieldState(active = true, paused = reason != null, pauseReason = reason, standby = standby && reason == null))
     }
 
-    fun onSessionStopped() {
+    fun onSessionStopped(stopSaved: Boolean? = null) {
+        if (stopSaved == true) retainedPause?.forget()
+        if (stopSaved == false && !isPaused) retainedPause?.pause(GuidePauseReason.Manual)
+        retainedPause = null
         lastPauseDiagnostic = null
         ledger.clear()
         ledger.resetHistory()
@@ -808,12 +817,14 @@ internal class TouchYieldController(
         if (!current.active || current.paused) return false
         ledger.clear()
         ledger.resetSettledAction()
+        retainedPause?.pause(reason)
         update(TouchYieldState(active = true, paused = true, pauseReason = reason, standby = false))
         return true
     }
 
     fun resume(standby: Boolean = false): Boolean {
         if (!current.active || !current.paused) return false
+        if (retainedPause?.resume() == false) return false
         lastPauseDiagnostic = null
         ledger.clear()
         ledger.resetSettledAction()

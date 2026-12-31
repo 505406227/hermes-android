@@ -380,7 +380,26 @@ class PhoneAssistService : AccessibilityService() {
         val grantId: String?,
         val expiresAtWallMs: Long?,
         val grantCreatedAtWallMs: Long?,
+        private val authorization: AutonomousGuideAuthorization,
     ) {
+        private val changed = AtomicBoolean(true)
+        private val observer = authorization.observe { changed.set(true) }
+
+        fun dispose(replacement: GuideGrant?) {
+            observer.close()
+            if (grant.autonomousPauseKey != replacement?.autonomousPauseKey) {
+                autonomousPauses?.let { authorization.forgetIfRetired(it) }
+            }
+        }
+
+        @Synchronized
+        fun stillCurrent(force: Boolean = false): Boolean {
+            if (!changed.getAndSet(false) && !force) return true
+            if (authorization.current(source.account.storage.identity, source.profile) && !changed.get()) return true
+            changed.set(true)
+            return false
+        }
+
         fun stopKey(): String =
             autonomousGuideStopKey(
                 accountIdentity = source.account.storage.identity,
@@ -405,6 +424,10 @@ class PhoneAssistService : AccessibilityService() {
 
         @Volatile
         private var autonomousDesired: AutonomousGuideSpec? = null
+            set(value) {
+                field?.dispose(value?.grant)
+                field = value
+            }
 
         private const val STOPPED_AUTONOMOUS_PREFS = "phone_assist_stopped_autonomous"
         private const val STOPPED_AUTONOMOUS_KEY = "keys"
@@ -456,6 +479,10 @@ class PhoneAssistService : AccessibilityService() {
         @Volatile
         private var stoppedAutonomousPrefs: SharedPreferences? = null
 
+        @Volatile
+        internal var autonomousPauses: GuidePauseStore? = null
+            private set
+
         private val stoppedAutonomousLoaded = AtomicBoolean(false)
 
         private val stoppedAutonomousKeys: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -479,12 +506,19 @@ class PhoneAssistService : AccessibilityService() {
                     val prefs =
                         context.applicationContext.getSharedPreferences(STOPPED_AUTONOMOUS_PREFS, Context.MODE_PRIVATE)
                     stoppedAutonomousPrefs = prefs
+                    val evidence = DeliveryEvidence(context.applicationContext, STOPPED_AUTONOMOUS_PREFS, "guide")
+                    autonomousPauses =
+                        GuidePauseStore(
+                            read = { prefs.getString(it, null) },
+                            write = { name, value -> prefs.commitRevocation { putString(name, value) } },
+                            matches = evidence::matches,
+                            grant = evidence::grant,
+                            revoke = evidence::revoke,
+                        )
                     val stored = prefs.getStringSet(STOPPED_AUTONOMOUS_KEY, null).orEmpty()
                     val hasUnsavedLocal = stoppedAutonomousKeys.any { it !in stored }
                     val changed = stoppedAutonomousKeys.addAll(stored)
-                    if (hasUnsavedLocal) {
-                        prefs.edit().putStringSet(STOPPED_AUTONOMOUS_KEY, stoppedAutonomousKeys.toSet()).commit()
-                    }
+                    if (hasUnsavedLocal) persistStoppedAutonomousKeys()
                     stoppedAutonomousLoaded.set(true)
                     changed
                 }
@@ -494,11 +528,12 @@ class PhoneAssistService : AccessibilityService() {
             }
         }
 
-        private fun persistStoppedAutonomousKeys() {
+        private fun persistStoppedAutonomousKeys(): Boolean =
             synchronized(stoppedStoreLock) {
-                stoppedAutonomousPrefs?.edit()?.putStringSet(STOPPED_AUTONOMOUS_KEY, stoppedAutonomousKeys.toSet())?.commit()
+                stoppedAutonomousPrefs?.commitRevocation {
+                    putStringSet(STOPPED_AUTONOMOUS_KEY, stoppedAutonomousKeys.toSet())
+                } == true
             }
-        }
 
         private fun runOnMain(block: () -> Unit) {
             val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull()
@@ -517,16 +552,17 @@ class PhoneAssistService : AccessibilityService() {
          *   any active autonomous session while leaving explicit manual [GuideSetup] tasks and
          *   previously user-stopped grant keys untouched.
          */
-        internal fun syncAutonomousGuideGrant(
+        private fun syncAutonomousGuideGrant(
             source: GuideSource?,
             grant: GuideGrant?,
             grantId: String? = null,
             expiresAtWallMs: Long? = null,
             grantCreatedAtWallMs: Long? = null,
+            authorization: AutonomousGuideAuthorization? = null,
         ) {
             runOnMain {
                 val expired = expiresAtWallMs != null && System.currentTimeMillis() >= expiresAtWallMs
-                if (source == null || grant == null || !grant.valid || !source.authorized() || expired) {
+                if (source == null || grant == null || authorization == null || !grant.valid || !source.authorized() || expired) {
                     autonomousDesired = null
                     active?.let { service ->
                         if (service.task?.autonomous == true) {
@@ -535,7 +571,7 @@ class PhoneAssistService : AccessibilityService() {
                     }
                     return@runOnMain
                 }
-                val spec = AutonomousGuideSpec(source, grant, grantId, expiresAtWallMs, grantCreatedAtWallMs)
+                val spec = AutonomousGuideSpec(source, grant, grantId, expiresAtWallMs, grantCreatedAtWallMs, authorization)
                 autonomousDesired = spec
                 active?.applyAutonomousDesired()
             }
@@ -565,26 +601,34 @@ class PhoneAssistService : AccessibilityService() {
             activeTaskId: String? = null,
             activeSessionId: String? = null,
             primarySubject: MobileGrantSubject? = null,
+            expectedGrant: MobileCapabilityGrant? = null,
         ) {
             if (source == null || subjects.isEmpty()) {
                 syncAutonomousGuideGrant(null, null)
                 return
             }
+            val devices = (subjects + listOfNotNull(primarySubject)).distinctBy { it.storageKey() }
             val resolved =
-                activeAutonomousGuideGrant(
-                    store = store,
-                    subjects = subjects,
-                    nowWallMs = nowWallMs,
-                    activeTaskId = activeTaskId,
-                    activeSessionId = activeSessionId,
-                    primarySubject = primarySubject,
-                )?.takeIf { !it.first.dataScope.allowSystemUiControl }
+                runCatching {
+                    activeAutonomousGuideGrant(
+                        store = store,
+                        subjects = devices,
+                        nowWallMs = nowWallMs,
+                        activeTaskId = activeTaskId,
+                        activeSessionId = activeSessionId,
+                        primarySubject = primarySubject,
+                    )
+                }.getOrNull()?.takeIf { !it.first.dataScope.allowSystemUiControl && (expectedGrant == null || it.first == expectedGrant) }
             syncAutonomousGuideGrant(
                 source = source,
                 grant = resolved?.second,
                 grantId = resolved?.first?.grantId,
                 expiresAtWallMs = resolved?.first?.expiresAtWallMs,
                 grantCreatedAtWallMs = resolved?.first?.createdAtWallMs,
+                authorization =
+                    resolved?.let {
+                        AutonomousGuideAuthorization(store, devices, primarySubject, activeTaskId, activeSessionId, it.first)
+                    },
             )
         }
 
@@ -642,6 +686,12 @@ class PhoneAssistService : AccessibilityService() {
         internal fun clearStoppedAutonomousGrants(accountIdentity: String? = null) {
             val changed =
                 synchronized(stoppedStoreLock) {
+                    stoppedAutonomousPrefs?.let { prefs ->
+                        val prefix = guidePausePrefix(accountIdentity)
+                        prefs.all.keys
+                            .filter { it.startsWith(prefix) }
+                            .forEach { autonomousPauses?.forget(it) }
+                    }
                     val removed =
                         if (accountIdentity == null) {
                             val hadKeys = stoppedAutonomousKeys.isNotEmpty()
@@ -657,14 +707,14 @@ class PhoneAssistService : AccessibilityService() {
             if (changed) bumpStoppedAutonomousRevision()
         }
 
-        internal fun markAutonomousStopKey(stopKey: String) {
-            val added =
+        internal fun markAutonomousStopKey(stopKey: String): Boolean {
+            val (added, saved) =
                 synchronized(stoppedStoreLock) {
                     val changed = stoppedAutonomousKeys.add(stopKey)
-                    if (changed) persistStoppedAutonomousKeys()
-                    changed
+                    changed to persistStoppedAutonomousKeys()
                 }
             if (added) bumpStoppedAutonomousRevision()
+            return saved
         }
 
         internal fun isAutonomousStopKeyRecorded(stopKey: String): Boolean = stopKey in stoppedAutonomousKeys
@@ -848,7 +898,10 @@ class PhoneAssistService : AccessibilityService() {
             if (task?.autonomous == true) finishSessionInternal(markAutonomousStopped = false)
             return
         }
-        if (spec.expiresAtWallMs != null && System.currentTimeMillis() >= spec.expiresAtWallMs) {
+        if (!spec.stillCurrent(force = true) ||
+            spec.expiresAtWallMs != null &&
+            System.currentTimeMillis() >= spec.expiresAtWallMs
+        ) {
             autonomousDesired = null
             if (task?.autonomous == true) finishSessionInternal(markAutonomousStopped = false)
             return
@@ -974,7 +1027,11 @@ class PhoneAssistService : AccessibilityService() {
                 client.source.access.onRevoked {
                     handler.post { closeTask(client, userInitiated = false) }
                 }
-            client.onArrived()
+            val pauseRecord =
+                client.grant.autonomousPauseKey
+                    ?.takeIf { autonomous }
+                    ?.let { requireNotNull(autonomousPauses).record(it) }
+            client.onArrived(pauseRecord)
             if (task !== current) return false
             handler.postDelayed(checkGrant, 1000L)
         }
@@ -1134,7 +1191,8 @@ class PhoneAssistService : AccessibilityService() {
         expectedPauseEpoch: Long? = null,
     ): Boolean {
         check(Looper.myLooper() == Looper.getMainLooper())
-        val client = task?.client ?: return false
+        val current = task ?: return false
+        val client = current.client ?: return false
         val matchesTicket =
             matchesGuidePauseTicket(
                 currentToken = client,
@@ -1143,7 +1201,7 @@ class PhoneAssistService : AccessibilityService() {
                 expectedToken = expectedToken,
                 expectedPauseEpoch = expectedPauseEpoch,
             )
-        if (!guidePaused || !matchesTicket) return false
+        if (!guidePaused || !matchesTicket || !grantPermits(client, force = true) || !permitted(current)) return false
         // Ignore only trailing semantic Click events of the user's own Resume tap in Hermes/SystemUI,
         // and treat self-app Scroll events (when sentinel is attached) as programmatic unless user input happens after resume.
         val now = SystemClock.uptimeMillis()
@@ -1201,11 +1259,14 @@ class PhoneAssistService : AccessibilityService() {
         lastWindowChangedPkg = null
         recentScrollEvents.clear()
         guidePauseEpoch = 0L
-        touchYield.onSessionStopped()
+        val stopSaved =
+            if (markAutonomousStopped && ended?.autonomous == true && ended.autonomousStopKey != null) {
+                markAutonomousStopKey(ended.autonomousStopKey)
+            } else {
+                null
+            }
+        touchYield.onSessionStopped(stopSaved)
         touchYieldSentinel.setMonitoringEnabled(false)
-        if (markAutonomousStopped && ended?.autonomous == true && ended.autonomousStopKey != null) {
-            markAutonomousStopKey(ended.autonomousStopKey)
-        }
         ended?.revocation?.dispose()
         handler.removeCallbacks(checkGrant)
         handler.removeCallbacks(expire)
@@ -1232,6 +1293,16 @@ class PhoneAssistService : AccessibilityService() {
         handler.postDelayed(expire, duration - (SystemClock.elapsedRealtime() - current.opened))
     }
 
+    internal fun grantPermits(
+        client: ScreenGuideSession,
+        force: Boolean = false,
+    ): Boolean {
+        val key = client.grant.autonomousPauseKey ?: return true
+        if (!client.autonomous) return true
+        val spec = autonomousDesired ?: return false
+        return task?.client === client && spec.grant.autonomousPauseKey == key && spec.stillCurrent(force)
+    }
+
     private fun permitted(
         current: Task,
         policy: PhoneAssistPolicy = PhoneAssist.policy(this),
@@ -1242,6 +1313,7 @@ class PhoneAssistService : AccessibilityService() {
             DashboardSessions.get(this).account === current.owner &&
             current.owner.api.nativeGateway.authenticationGeneration == current.authentication &&
             current.client?.source?.authorized() != false &&
+            (current.client == null || grantPermits(current.client)) &&
             (current.grant != null || policy.permitsTask(current.reply)) &&
             (
                 current.durationMs?.let { SystemClock.elapsedRealtime() - current.opened in 0L until policy.effectiveDuration(it) }

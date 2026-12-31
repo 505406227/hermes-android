@@ -117,6 +117,21 @@ internal class UnreadableMobileGrantStoreException(
     val subject: MobileGrantSubject,
 ) : IllegalStateException("手机授权记录已损坏，无法读取或更新，请手动重置并重新配对")
 
+internal class GrantTransferChanged : IllegalStateException()
+
+internal data class GrantTransferGeneration(
+    val global: String,
+    val subject: Long,
+    val capability: Long,
+)
+
+/** Only inspect these snapshots and guard independent storage. Never call the grant store from prepare. */
+internal class GrantTransfer(
+    val source: MobileGrantSubject,
+    val expected: Map<String, GrantTransferGeneration>,
+    val prepare: (List<MobileCapabilityGrant>, MobileCapabilityGrant) -> Boolean,
+)
+
 private data class SubjectGrantRecord(
     val subjectGeneration: Long = 0L,
     val retired: Boolean = false,
@@ -262,6 +277,16 @@ internal class MobileGrantStore(
             loadRecord(subject).subjectGeneration
         }
 
+    private fun SubjectGrantRecord.transferGeneration(capability: MobileCapability): GrantTransferGeneration? =
+        loadGlobalRevocationState()?.let {
+            GrantTransferGeneration(it.nonce, subjectGeneration, capabilityGenerations[capability] ?: 0L)
+        }
+
+    internal fun transferGeneration(
+        subject: MobileGrantSubject,
+        capability: MobileCapability,
+    ): GrantTransferGeneration? = synchronized(lock) { loadRecord(subject).transferGeneration(capability) }
+
     fun capabilityGenerationFor(
         subject: MobileGrantSubject,
         capability: MobileCapability,
@@ -347,10 +372,16 @@ internal class MobileGrantStore(
     fun upsert(
         grant: MobileCapabilityGrant,
         expectedGeneration: Long? = null,
+        transfer: GrantTransfer? = null,
     ): MobileCapabilityGrant {
         val saved =
             synchronized(lock) {
                 val record = loadRecord(grant.subject)
+                if (transfer != null &&
+                    (record.retired || grant.subject.storageKey() in runtime.blocked || record.grants.any { it.grantId == grant.grantId })
+                ) {
+                    throw GrantTransferChanged()
+                }
                 check(
                     !record.retired &&
                         grant.subject.storageKey() !in runtime.blocked &&
@@ -374,6 +405,18 @@ internal class MobileGrantStore(
                         currentCapGen
                     }
                 val normalized = grant.copy(revocationGeneration = effectiveCapGen)
+                if (transfer != null) {
+                    val same = transfer.source.matches(grant.subject)
+                    val source = if (same) record else loadRecord(transfer.source)
+                    if (source.retired || transfer.source.storageKey() in runtime.blocked) throw GrantTransferChanged()
+                    if (transfer.expected[transfer.source.storageKey()] != source.transferGeneration(grant.capability) ||
+                        transfer.expected[grant.subject.storageKey()] != record.transferGeneration(grant.capability)
+                    ) {
+                        throw GrantTransferChanged()
+                    }
+                    val current = if (same) record.grants else record.grants + source.grants
+                    if (!transfer.prepare(current, normalized)) throw GrantTransferChanged()
+                }
                 val nextGrants = record.grants.filterNot { it.grantId == normalized.grantId } + normalized
                 saveRecord(
                     grant.subject,
@@ -458,8 +501,10 @@ internal class MobileGrantStore(
         subject: MobileGrantSubject,
         grantId: String,
         nowWallMs: Long = clockWallMs(),
+        expected: MobileCapabilityGrant? = null,
     ): Long {
         var clearedLocation = false
+        var changed = true
         val nextGeneration =
             try {
                 synchronized(lock) {
@@ -470,6 +515,10 @@ internal class MobileGrantStore(
                         throw UnreadableMobileGrantStoreException(subject)
                     }
                     val target = record.grants.firstOrNull { it.grantId == grantId }
+                    if (expected != null && expected != target) {
+                        changed = false
+                        throw GrantTransferChanged()
+                    }
                     clearedLocation = target?.capability == MobileCapability.LOCATION
                     val capGens = record.capabilityGenerations.toMutableMap()
                     val nextGen =
@@ -497,7 +546,7 @@ internal class MobileGrantStore(
                 }
             } finally {
                 if (clearedLocation) clearPhoneCityCache()
-                notifyChanged(subject)
+                if (changed) notifyChanged(subject)
             }
         return nextGeneration
     }

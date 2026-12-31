@@ -785,6 +785,7 @@ class PhoneControlUnifiedTest {
                     },
                     onPreserveStopped = { _, _, newGrant, newGuide ->
                         markScreenControlGrantStopped("acct-v49", "default", newGrant, newGuide)
+                        isScreenControlGrantStopped("acct-v49", "default", newGrant, newGuide)
                     },
                 )
             } finally {
@@ -821,6 +822,7 @@ class PhoneControlUnifiedTest {
                 },
                 onPreserveStopped = { _, _, newGrant, newGuide ->
                     markScreenControlGrantStopped("acct-v49", "default", newGrant, newGuide)
+                    isScreenControlGrantStopped("acct-v49", "default", newGrant, newGuide)
                 },
             )
         assertFalse(second.tightenedLegacySystemUi)

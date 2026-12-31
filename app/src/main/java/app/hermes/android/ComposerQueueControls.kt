@@ -42,13 +42,19 @@ internal fun JSONObject.steerDelivery(
     }
 }
 
-/** v1.0.8 echoes text even for image-only steering. Validate both response scopes against the original run. */
+/** Check ownership independently of success flags. A confirmed refusal can legitimately carry false. */
 internal fun JSONObject.steerDelivery(
     target: RunningTarget,
     text: String,
 ): SteerDelivery {
     val expected = target.admission
-    if (opt("text") != text || nativeInteger("execution_generation") != expected.generation) return SteerDelivery.Unknown
+    if (opt("text") != text ||
+        nativeInteger("execution_generation") != expected.generation ||
+        optJSONObject("ref")?.has("ref") == true ||
+        !matchesReceiptProfileAliases(target.profile)
+    ) {
+        return SteerDelivery.Unknown
+    }
     for (row in listOfNotNull(this, optJSONObject("ref"))) {
         if (row.has("profile") &&
             row.opt("profile") != target.profile ||

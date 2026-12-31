@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.pm.PackageManager
@@ -43,6 +44,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -89,7 +91,7 @@ internal fun FirstLaunchSetupDialog(
     var healthAvailability by remember { mutableStateOf(HealthConnectAvailability.Unavailable) }
     var healthGranted by remember { mutableStateOf<Set<String>>(emptySet()) }
     var healthLoaded by remember { mutableStateOf(false) }
-    var runtimeRequestInFlight by remember { mutableStateOf(false) }
+    var runtimeRequestInFlight by rememberSaveable { mutableStateOf(false) }
     var healthRequestInFlight by remember { mutableStateOf(false) }
     var showHealthDetails by rememberSaveable { mutableStateOf(false) }
     var showInstallDetails by rememberSaveable { mutableStateOf(false) }
@@ -111,6 +113,7 @@ internal fun FirstLaunchSetupDialog(
     val runtimeLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
             runtimeRequestInFlight = false
+            context.recordMicrophoneResult(results)
             val currentGranted = readFirstLaunchRuntimePermissions(context)
             statusNotice = formatRuntimeRequestResultNoticeZh(results, currentGranted)
             refreshTick++
@@ -200,16 +203,24 @@ internal fun FirstLaunchSetupDialog(
         }
 
     val summary = remember(snapshot) { FirstLaunchPermissionsCatalog.summarize(snapshot) }
-    val pendingRuntime = remember(snapshot) { FirstLaunchPermissionsCatalog.pendingRuntimePermissions(snapshot) }
+    val micPermission = remember(context, refreshTick) { context.microphonePermission() }
+    val pendingRuntime = FirstLaunchPermissionsCatalog.pendingRuntimePermissions(snapshot)
+    val batchRuntime = requestableRuntimePermissions(pendingRuntime, micPermission)
+    val micSettings = Manifest.permission.RECORD_AUDIO in pendingRuntime && Manifest.permission.RECORD_AUDIO !in batchRuntime
     val pendingHealth = remember(snapshot) { FirstLaunchPermissionsCatalog.pendingHealthPermissions(snapshot) }
 
     val anyRequestInFlight = runtimeRequestInFlight || healthRequestInFlight
 
     fun launchRuntimeRequest(permissions: List<String>) {
         if (permissions.isEmpty() || runtimeRequestInFlight || healthRequestInFlight) return
+        val requestable = requestableRuntimePermissions(permissions, context.microphonePermission())
+        if (requestable.isEmpty()) {
+            refreshTick++
+            return
+        }
         runtimeRequestInFlight = true
         try {
-            runtimeLauncher.launch(permissions.toTypedArray())
+            runtimeLauncher.launch(requestable.toTypedArray())
         } catch (_: ActivityNotFoundException) {
             runtimeRequestInFlight = false
             permissionCoordinator.launch(SystemPermissionRequest(SystemPermissionDestination.APP_DETAILS))
@@ -374,13 +385,15 @@ internal fun FirstLaunchSetupDialog(
                         ) {
                             HermesButton(
                                 text =
-                                    if (pendingRuntime.isEmpty()) {
+                                    if (batchRuntime.isEmpty() && micSettings) {
+                                        "麦克风需在设置中开启"
+                                    } else if (batchRuntime.isEmpty()) {
                                         "常用权限已处理"
                                     } else {
-                                        "授权全部常用权限（${pendingRuntime.size}）"
+                                        "授权常用权限（${batchRuntime.size}）"
                                     },
-                                onClick = { launchRuntimeRequest(pendingRuntime) },
-                                enabled = pendingRuntime.isNotEmpty() && !anyRequestInFlight,
+                                onClick = { launchRuntimeRequest(batchRuntime) },
+                                enabled = batchRuntime.isNotEmpty() && !anyRequestInFlight,
                                 modifier = Modifier.fillMaxWidth().testTag("first-launch-batch-runtime"),
                                 maxLines = Int.MAX_VALUE,
                                 centerWrappedLabel = true,
@@ -388,18 +401,24 @@ internal fun FirstLaunchSetupDialog(
                             FirstLaunchPermissionsCatalog.runtimeGroups.forEach { group ->
                                 val groupSummary = FirstLaunchPermissionsCatalog.evaluateGroupSummary(group, snapshot)
                                 val groupPending = FirstLaunchPermissionsCatalog.pendingRuntimePermissionsForGroup(group, snapshot)
+                                val openMicSettings =
+                                    group == FirstLaunchPermissionGroup.MICROPHONE &&
+                                        requestableRuntimePermissions(groupPending, micPermission).isEmpty()
                                 FirstLaunchGroupRow(
                                     summary = groupSummary,
                                     stackActions = stackActions,
                                     primaryActionLabel =
                                         when {
                                             groupSummary.grantedCount == groupSummary.totalCount -> null
+                                            openMicSettings -> stringResource(R.string.dictation_open_settings)
                                             groupPending.isNotEmpty() -> "允许"
                                             else -> null
                                         },
                                     primaryActionEnabled = !anyRequestInFlight,
                                     onPrimaryAction = {
-                                        if (groupPending.isNotEmpty()) {
+                                        if (openMicSettings) {
+                                            launchSpecialSettings(SystemPermissionRequest(SystemPermissionDestination.APP_DETAILS))
+                                        } else if (groupPending.isNotEmpty()) {
                                             launchRuntimeRequest(groupPending)
                                         }
                                     },

@@ -53,6 +53,38 @@ class ExplicitImagesTest {
         }
 
     @Test
+    fun anotherBotsImageReceiptKeepsTheFilesForReviewAfterRestart() =
+        runBlocking {
+            val fixture =
+                AuthoritySocketFixture { _, params ->
+                    JSONObject()
+                        .put("status", "queued")
+                        .put("text", params.getString("text"))
+                        .put("execution_generation", 4)
+                        .put("profile_name", "other")
+                }
+            val connection = fixture.attach()
+            try {
+                val staged = connection.stageExplicitImages(fixture.owner, "a", files, { byteArrayOf(1, 2, 3) }) { true }
+                val receipt = connection.steerImages(fixture.owner, fixture.target, "", staged) {}
+                val delivery = receipt.steerDelivery(fixture.target, "")
+                assertEquals(SteerDelivery.Unknown, delivery)
+                val item = QueuedPrompt("image-only", "", files)
+                val pending = ComposerQueue(steering = SteeringPrompt(item, null))
+                val saved = pending.settleSteer(delivery, "new draft")
+                val restored = ComposerQueue.decode(saved.queue.encode())
+                assertEquals("new draft", saved.draft)
+                assertTrue(restored.paused)
+                assertTrue(restored.awaitingReview)
+                assertEquals(item.copy(uncertain = true), restored.entries.single())
+                assertEquals(1, fixture.methods.count { it == "session.steer" })
+                assertFalse("prompt.submit" in fixture.methods)
+            } finally {
+                connection.close()
+            }
+        }
+
+    @Test
     fun lateUploadAndWrongOwnerCannotAttachToAnotherGenerationOrSession() =
         runBlocking {
             val f = AuthoritySocketFixture()

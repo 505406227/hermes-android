@@ -1,0 +1,15 @@
+<resources>
+    <string name="dictation_access">语音输入需要麦克风</string>
+    <string name="dictation_explanation">允许后，系统会把你的语音转成草稿。你也可以继续打字。</string>
+    <string name="dictation_live">录音时会实时传给所选 Bot 转写。取消会停止传输，已传出的声音无法撤回。</string>
+    <string name="dictation_upload">结束录音后，应用会把录音传给所选 Bot 转写。取消录音不会上传。</string>
+    <string name="dictation_auto_send">识别完成后将自动发送本次文字。有其他草稿时只追加文字。</string>
+    <string name="dictation_draft">识别结果只追加到草稿，由你确认发送。</string>
+    <string name="dictation_later">暂不</string>
+    <string name="dictation_allow">允许访问麦克风</string>
+    <string name="dictation_settings_help">可在应用设置的「权限」中允许访问麦克风。回来后点麦克风再开始，或继续打字。</string>
+    <string name="dictation_open_settings">打开应用设置</string>
+    <string name="dictation_denied">麦克风未开启。可继续打字，或再点麦克风查看选项。</string>
+    <string name="dictation_ready">麦克风已允许。点麦克风开始口述。</string>
+    <string name="dictation_settings_unavailable">无法打开应用设置。可在系统设置中找到 Hermes Android，打开「权限」检查麦克风。</string>
+</resources>

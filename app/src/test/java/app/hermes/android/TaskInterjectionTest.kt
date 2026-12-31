@@ -79,7 +79,47 @@ class TaskInterjectionTest {
         assertEquals(SteerDelivery.Unknown, refused.put("ref", JSONObject().put("accepted", true)).read())
     }
 
-    private enum class Change { None, BeforeSend, Revoke, ReplacedTurn, ReplacedCard, Reconnect, Rejected, MissingText }
+    @Test fun steerChecksOptionalBotAliasesBeforeAcceptingOrReleasingTextAndImages() {
+        val target = RunningTarget("default", "a", "epoch", NativeAdmission("turn", 4))
+        for (text in listOf("补充", "")) {
+            for (refused in listOf(false, true)) {
+                val expected = if (refused) SteerDelivery.Rejected else SteerDelivery.Accepted
+
+                fun ack() =
+                    queued().put("text", text).apply {
+                        if (refused) {
+                            put("status", "rejected")
+                            put("delivered", false)
+                            put("ok", false)
+                        } else {
+                            put("submission_id", "a".repeat(32))
+                        }
+                    }
+
+                fun JSONObject.read() = steerDelivery(target, text)
+
+                assertEquals(expected, ack().read())
+                for (field in listOf("profile_name", "bot_profile", "profile_id")) {
+                    assertEquals(expected, ack().put(field, target.profile).read())
+                    assertEquals(expected, ack().put("ref", JSONObject().put(field, target.profile)).read())
+                    for (value in listOf("other", "", JSONObject.NULL, 17)) {
+                        assertEquals(field, SteerDelivery.Unknown, ack().put(field, value).read())
+                        assertEquals(field, SteerDelivery.Unknown, ack().put("ref", JSONObject().put(field, value)).read())
+                    }
+                }
+                val home = ack().put("profile_id", "/fixture/other")
+                assertEquals(expected, home.read())
+                val ref = JSONObject().put("profile_id", "/fixture/other")
+                assertEquals(expected, home.put("ref", ref).read())
+                ref.put("profile_id", "/fixture/default")
+                assertEquals(SteerDelivery.Unknown, home.read())
+                val nested = JSONObject().put("ref", JSONObject().put("bot_profile", "other"))
+                assertEquals(SteerDelivery.Unknown, ack().put("ref", nested).read())
+            }
+        }
+    }
+
+    private enum class Change { None, BeforeSend, Revoke, ReplacedTurn, ReplacedCard, Reconnect, Rejected, MissingText, OtherBot }
 
     private fun exercise(change: Change) =
         runTest {
@@ -119,6 +159,7 @@ class TaskInterjectionTest {
                         Change.Reconnect -> turn.native?.connection = null
                         Change.Rejected -> result.put("status", "rejected").put("delivered", false)
                         Change.MissingText -> result.remove("text")
+                        Change.OtherBot -> result.put("ref", JSONObject().put("bot_profile", "other"))
                         Change.None, Change.BeforeSend -> Unit
                     }
                     result
@@ -190,4 +231,6 @@ class TaskInterjectionTest {
     @Test fun anExplicitRefusalOnlyRestoresTheOriginalText() = exercise(Change.Rejected)
 
     @Test fun missingTextLeavesAnUnconfirmedPausedEntry() = exercise(Change.MissingText)
+
+    @Test fun aDifferentBotCannotConsumeTheStagedInterjection() = exercise(Change.OtherBot)
 }

@@ -1,0 +1,15 @@
+<resources>
+    <string name="dictation_access">استخدام الميكروفون للإملاء</string>
+    <string name="dictation_explanation">سيحوّل الهاتف كلامك إلى مسودة. يمكنك أيضًا متابعة الكتابة.</string>
+    <string name="dictation_live">ينسخ الوكيل المحدد صوتك أثناء التحدث. يوقف الإلغاء البث ولا يمكن سحب الصوت المرسل.</string>
+    <string name="dictation_upload">عند انتهاء التسجيل، يتلقى الوكيل المحدد الصوت لنسخه. يمكنك الإلغاء لمنع رفعه.</string>
+    <string name="dictation_auto_send">سيُرسل النص تلقائيًا. عند وجود مسودة، يُضاف النص إليها فقط.</string>
+    <string name="dictation_draft">يُضاف النص إلى المسودة. أنت تقرر متى ترسله.</string>
+    <string name="dictation_later">ليس الآن</string>
+    <string name="dictation_allow">السماح باستخدام الميكروفون</string>
+    <string name="dictation_settings_help">يمكنك السماح باستخدام الميكروفون ضمن الأذونات. بعد العودة، اضغط على الميكروفون للبدء أو تابع الكتابة.</string>
+    <string name="dictation_open_settings">فتح إعدادات التطبيق</string>
+    <string name="dictation_denied">الوصول إلى الميكروفون متوقف. تابع الكتابة أو اضغط على الميكروفون لعرض الخيارات.</string>
+    <string name="dictation_ready">سُمح باستخدام الميكروفون. اضغط عليه لبدء الإملاء.</string>
+    <string name="dictation_settings_unavailable">تعذّر فتح إعدادات التطبيق. ابحث عن Hermes Android في إعدادات النظام وتحقق من الميكروفون ضمن الأذونات.</string>
+</resources>

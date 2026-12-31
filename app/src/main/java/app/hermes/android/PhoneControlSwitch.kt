@@ -440,6 +440,7 @@ internal fun InlinePhoneControlSwitchRow(
             allSubjects = targets,
             activeTaskId = activeTaskId,
             activeSessionId = activeSessionId,
+            pauseStore = PhoneAssistService.autonomousPauses,
             stoppedKeyCheck = { grant, guide ->
                 isScreenControlGrantStopped(stopAccountId, effectiveProfile, grant, guide)
             },
@@ -472,14 +473,16 @@ internal fun InlinePhoneControlSwitchRow(
                     PhoneAssistService.clearStoppedAutonomousGrant(source, saved, guide)
                 }
             },
-            onSync = { saved, guide ->
+            onSync = { saved, _ ->
                 if (source != null) {
                     PhoneAssistService.syncAutonomousGuideGrant(
                         source = source,
-                        grant = guide,
-                        grantId = saved.grantId,
-                        expiresAtWallMs = saved.expiresAtWallMs,
-                        grantCreatedAtWallMs = saved.createdAtWallMs,
+                        store = effectiveStore,
+                        subjects = targets,
+                        primarySubject = targetPrimary,
+                        activeTaskId = activeTaskId,
+                        activeSessionId = activeSessionId,
+                        expectedGrant = saved,
                     )
                 }
             },

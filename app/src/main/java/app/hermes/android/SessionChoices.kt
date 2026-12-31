@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import androidx.compose.runtime.mutableStateMapOf
 import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
@@ -222,12 +223,44 @@ internal fun ModelCatalogSnapshot.offers(
     model: String,
 ): Boolean = selectableProviders().any { it.slug.equals(provider, ignoreCase = true) && model in it.models }
 
-/** A controls read includes usage. A later usage-only read supersedes only that part of the older reply. */
+internal fun SessionContextSummary.matchesControlRoute(
+    previous: SessionParameterState?,
+    provider: String,
+    activeModel: String,
+): Boolean {
+    if (!belongsToModel(activeModel)) return false
+    if (previous == null) return true
+    if (!previous.provider.equals(provider, ignoreCase = true)) return false
+    return previous.model == activeModel || (activeModel.isNotBlank() && model == activeModel)
+}
+
+/** An attached controls read includes usage. A later usage-only read supersedes only that part of the older reply. */
 internal class SessionControlReads {
     private val controls = mutableMapOf<String, Any>()
-    private val contexts = mutableMapOf<String, Any>()
+    private val contexts = mutableStateMapOf<String, Any>()
 
-    fun startControls(key: String): Any = startContext(key).also { controls[key] = it }
+    fun startControls(
+        key: String,
+        includesContext: Boolean = true,
+    ): Any =
+        Any().also { token ->
+            val previous = controls.put(key, token)
+            if (includesContext) {
+                contexts[key] = token
+            } else if (previous != null) {
+                // Passive session.info reads do not supersede a separate drawer refresh.
+                finishContext(key, previous)
+            }
+        }
+
+    fun contextLoading(key: String): Boolean = key in contexts
+
+    fun finishContext(
+        key: String,
+        token: Any,
+    ) {
+        if (currentContext(key, token)) contexts.remove(key)
+    }
 
     /** Reopen a failed read once. A new read or a mutation retires the old token. */
     suspend fun loadControls(

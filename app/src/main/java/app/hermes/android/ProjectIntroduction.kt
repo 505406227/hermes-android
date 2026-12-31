@@ -1111,7 +1111,11 @@ private fun FirstLaunchCapabilitiesSection(
 
     val runtimeLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
-            if (queue.currentStep !is FirstLaunchQueueStep.RuntimeBatch) return@rememberLauncherForActivityResult
+            context.recordMicrophoneResult(results)
+            if (queue.currentStep !is FirstLaunchQueueStep.RuntimeBatch) {
+                refreshTick++
+                return@rememberLauncherForActivityResult
+            }
             val currentGranted =
                 permissionHarness
                     ?.readSnapshot(context, capabilities)
@@ -1281,7 +1285,13 @@ private fun FirstLaunchCapabilitiesSection(
                     }
                 } else {
                     try {
-                        runtimeLauncher.launch(step.permissions.toTypedArray())
+                        val requestable = requestableRuntimePermissions(step.permissions, context.microphonePermission())
+                        if (requestable.isEmpty()) {
+                            applyNextQueueStep(queue.onRuntimeResult(emptyMap(), readInstallRuntimePermissions(context)))
+                            refreshTick++
+                        } else {
+                            runtimeLauncher.launch(requestable.toTypedArray())
+                        }
                     } catch (_: ActivityNotFoundException) {
                         applyNextQueueStep(queue.failCurrentStep(FirstLaunchStepResolution.DENIED))
                     } catch (_: SecurityException) {
@@ -1577,6 +1587,25 @@ private fun FirstLaunchCapabilitiesSection(
                                 }
                         },
                     )
+                    if (capability == FirstLaunchSelectableCapability.MICROPHONE &&
+                        permissionHarness == null &&
+                        remember(context, refreshTick) { context.microphonePermission() } == RuntimePermissionState.PERMANENTLY_DENIED
+                    ) {
+                        val settingsUnavailable = stringResource(R.string.dictation_settings_unavailable)
+                        TextButton(
+                            enabled = !queue.isActive && !startingQueue,
+                            onClick = {
+                                val request = SystemPermissionRequest(SystemPermissionDestination.APP_DETAILS)
+                                val result = permissionCoordinator.launch(request)
+                                if (result is SystemPermissionLaunchResult.Failed) {
+                                    queueSummaryNoticeZh = settingsUnavailable
+                                    queueSummaryNoticeEn = settingsUnavailable
+                                }
+                            },
+                        ) {
+                            Text(stringResource(R.string.dictation_open_settings))
+                        }
+                    }
                 }
 
                 if (stackActions) {

@@ -81,7 +81,7 @@ internal enum class FirstLaunchPermissionGroup(
         "接收任务完成、审批与待处理追问通知（后台推送需另行开启）",
         FirstLaunchPermissionCategory.RUNTIME_BATCH,
     ),
-    MICROPHONE("microphone", "麦克风", "语音输入与实时语音通话", FirstLaunchPermissionCategory.RUNTIME_BATCH),
+    MICROPHONE("microphone", "麦克风", "用于语音输入和实时通话。使用 Hermes 转写时，录音会发给所选 Bot。", FirstLaunchPermissionCategory.RUNTIME_BATCH),
     SPECIAL_OVERLAY("special_overlay", "悬浮窗", "在聊天外部显示会话气泡与快捷悬浮入口", FirstLaunchPermissionCategory.SPECIAL_OS_SETTINGS),
     SPECIAL_EXACT_ALARM("special_exact_alarm", "闹钟与提醒", "按准确时间触发本地提醒和倒计时", FirstLaunchPermissionCategory.SPECIAL_OS_SETTINGS),
     SPECIAL_ALL_FILES("special_all_files", "所有文件访问", "访问你明确授权的共享存储目录和文件", FirstLaunchPermissionCategory.SPECIAL_OS_SETTINGS),
@@ -124,7 +124,7 @@ internal enum class FirstLaunchPermissionGroup(
                 CALENDAR -> "Read schedules and create events when allowed"
                 CONTACTS -> "Look up contacts by keyword"
                 NOTIFICATIONS -> "Receive task-finished, approval, and pending-question alerts (push when closed needs separate setup)"
-                MICROPHONE -> "Voice input and live voice calls"
+                MICROPHONE -> "For dictation and live calls. Hermes sends your audio to the selected Bot for transcription."
                 SPECIAL_OVERLAY -> "Show bubbles and floating controls outside chat"
                 SPECIAL_EXACT_ALARM -> "Trigger local reminders and timers on time"
                 SPECIAL_ALL_FILES -> "Access shared storage folders and files you authorize"
@@ -336,7 +336,7 @@ internal object FirstLaunchPermissionsCatalog {
                 id = "runtime.record_audio",
                 permissionName = Manifest.permission.RECORD_AUDIO,
                 labelZh = "麦克风录音",
-                purposeZh = "语音输入与实时语音通话",
+                purposeZh = "用于语音输入和实时通话。使用 Hermes 转写时，录音会发给所选 Bot。",
                 category = FirstLaunchPermissionCategory.RUNTIME_BATCH,
                 group = FirstLaunchPermissionGroup.MICROPHONE,
                 requiresUserAction = true,
@@ -789,7 +789,7 @@ internal enum class FirstLaunchSelectableCapability(
     MICROPHONE(
         id = "microphone",
         titleZh = "语音与麦克风",
-        summaryZh = "语音输入与实时通话",
+        summaryZh = "用于语音输入和实时通话。使用 Hermes 转写时，录音会发给所选 Bot。",
         kind = FirstLaunchCapabilityKind.RUNTIME,
         runtimePermissions = listOf(Manifest.permission.RECORD_AUDIO),
         groupIds = setOf(FirstLaunchPermissionGroup.MICROPHONE.id),
@@ -921,7 +921,7 @@ internal enum class FirstLaunchSelectableCapability(
                 NOTIFICATIONS ->
                     "If allowed, your first signed-in account turns on task-finished and pending approval/question alerts " +
                         "(while open; push when closed needs separate setup)"
-                MICROPHONE -> "Voice input and live calls"
+                MICROPHONE -> "For dictation and live calls. Hermes sends your audio to the selected Bot for transcription."
                 MEDIA -> "Pick chat images or allow selected photos"
                 LOCATION -> "Get approximate or precise location on demand"
                 CALENDAR -> "Read schedules and create events when allowed"
@@ -988,7 +988,7 @@ private fun firstLaunchEntryPurposeEn(
         "runtime.read_contacts" -> "Look up contacts by keyword"
         "runtime.post_notifications" ->
             "Receive task-finished, approval, and pending-question alerts (push when closed needs separate setup)"
-        "runtime.record_audio" -> "Voice input and live voice calls"
+        "runtime.record_audio" -> "For dictation and live calls. Hermes sends your audio to the selected Bot for transcription."
         "special.overlay" -> "Show chat bubbles and quick floating controls"
         "special.exact_alarm" -> "Trigger local reminders and timers on time"
         "special.all_files_access" -> "Access shared storage folders and files you authorize"

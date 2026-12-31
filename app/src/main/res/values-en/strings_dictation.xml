@@ -1,0 +1,15 @@
+<resources>
+    <string name="dictation_access">Microphone access for dictation</string>
+    <string name="dictation_explanation">Your phone will turn speech into a draft. You can keep typing instead.</string>
+    <string name="dictation_live">The selected Bot transcribes your audio as you speak. Canceling stops the stream. Audio already sent cannot be recalled.</string>
+    <string name="dictation_upload">When recording ends, the selected Bot receives the audio for transcription. Cancel to prevent upload.</string>
+    <string name="dictation_auto_send">The transcript will be sent automatically. If you have a draft, it will be added there instead.</string>
+    <string name="dictation_draft">The text goes into your draft. You decide when to send it.</string>
+    <string name="dictation_later">Not now</string>
+    <string name="dictation_allow">Allow microphone access</string>
+    <string name="dictation_settings_help">You can allow microphone access under Permissions. After returning, tap the microphone to start or keep typing.</string>
+    <string name="dictation_open_settings">Open app settings</string>
+    <string name="dictation_denied">Microphone access is off. Keep typing or tap the microphone for options.</string>
+    <string name="dictation_ready">Microphone access granted. Tap the microphone to dictate.</string>
+    <string name="dictation_settings_unavailable">Cannot open app settings. In system settings, find Hermes Android and check the microphone under Permissions.</string>
+</resources>

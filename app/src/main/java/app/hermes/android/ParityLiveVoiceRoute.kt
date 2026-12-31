@@ -1,11 +1,7 @@
 package app.hermes.android
 
 import android.Manifest
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
 import android.content.SharedPreferences
-import android.content.pm.PackageManager
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
@@ -213,12 +210,26 @@ internal fun shouldTearDownLiveVoiceOnStop(
     phase: LiveVoiceCallPhase,
 ): Boolean = creatingSession || phase !in setOf(LiveVoiceCallPhase.IDLE, LiveVoiceCallPhase.ENDED, LiveVoiceCallPhase.ERROR)
 
-private tailrec fun Context.findActivityOrNull(): Activity? =
-    when (this) {
-        is Activity -> this
-        is ContextWrapper -> baseContext?.findActivityOrNull()
-        else -> null
+internal class LiveVoiceMicRequest<T>(
+    private val owner: LiveVoiceOwnerScope,
+    private val sessionId: String?,
+    plan: T,
+) {
+    private var pending: T? = plan
+
+    fun take(
+        current: LiveVoiceOwnerScope?,
+        currentSessionId: String?,
+        result: Boolean?,
+        actual: RuntimePermissionState,
+    ): T? {
+        val plan = pending
+        pending = null
+        return plan?.takeIf {
+            owner.matches(current) && sessionId == currentSessionId && result == true && actual == RuntimePermissionState.GRANTED
+        }
     }
+}
 
 @Composable
 internal fun ParityLiveVoiceRoute(
@@ -268,9 +279,10 @@ internal fun ParityLiveVoiceRoute(
         )
     }
 
-    var chainedSessionId by remember(client, profile, sessionId) { mutableStateOf(sessionId) }
+    val chainedSession = remember(client, expectedOwner, sessionId) { AtomicReference(sessionId) }
+    val callSession = remember(client, expectedOwner) { AtomicReference(chainedSession) }
     val mediaSession =
-        remember(api, api.services, context, profile) {
+        remember(api, api.services, context, expectedOwner) {
             LiveVoiceMediaSession(
                 services = api.services,
                 context = context.applicationContext,
@@ -278,12 +290,13 @@ internal fun ParityLiveVoiceRoute(
                 authenticatedClient = api.authenticatedHttpClient,
                 nativeGateway = api.nativeGateway,
                 onChainedUserTurn = { turnProfile, sid, transcript ->
+                    val target = callSession.get()
                     executeChainedVoiceTurn(
                         gateway = api.nativeGateway,
                         profile = turnProfile,
-                        sessionId = chainedSessionId ?: sid,
+                        sessionId = target.get() ?: sid,
                         transcript = transcript,
-                        onSessionResolved = { resolved -> chainedSessionId = resolved },
+                        onSessionResolved = { resolved -> target.set(resolved) },
                     )
                 },
             )
@@ -312,12 +325,15 @@ internal fun ParityLiveVoiceRoute(
     val cancelledDuringStart = remember(client, profile) { AtomicBoolean(false) }
     val refreshGeneration = remember(client, profile) { AtomicLong(0L) }
     var creatingSession by remember(client, profile) { mutableStateOf(false) }
-    var pendingConfirmedPlan by remember(client, profile) { mutableStateOf<LiveVoiceStartPlan.Ready?>(null) }
-    var micRequestedOnce by remember(client, profile) { mutableStateOf(false) }
-    var micGranted by remember(context) {
-        mutableStateOf(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
-    }
-    var micPermanentlyDenied by remember(context, profile) { mutableStateOf(false) }
+    // A changed owner or chat discards the intent, including A -> B -> A. Only the launcher reservation survives recreation.
+    val micOwner = remember(client, expectedOwner, sessionId) { Any() }
+    var pendingStart by remember(micOwner) { mutableStateOf<LiveVoiceStartPlan.Ready?>(null) }
+    var pendingConfirmedPlan by remember(micOwner) { mutableStateOf<LiveVoiceMicRequest<LiveVoiceStartPlan.Ready>?>(null) }
+    var awaitingMicResult by rememberSaveable { mutableStateOf(false) }
+    var micPermission by remember(context) { mutableStateOf(context.microphonePermission()) }
+    val micGranted = micPermission == RuntimePermissionState.GRANTED
+    val micPermanentlyDenied =
+        micPermission == RuntimePermissionState.PERMANENTLY_DENIED || micPermission == RuntimePermissionState.UNAVAILABLE
 
     fun releaseHandleAsync(handle: LiveVoiceReleaseHandle?) {
         if (handle == null || !handle.applicable) return
@@ -340,6 +356,8 @@ internal fun ParityLiveVoiceRoute(
     }
 
     fun endOrCancelActiveCall(reason: String) {
+        pendingStart = null
+        pendingConfirmedPlan = null
         dialGeneration.incrementAndGet()
         cancelledDuringStart.set(true)
         startJobRef.getAndSet(null)?.cancel()
@@ -398,7 +416,8 @@ internal fun ParityLiveVoiceRoute(
         val myDialGen = dialGeneration.incrementAndGet()
         cancelledDuringStart.set(false)
         creatingSession = true
-        uiState = uiState.copy(error = null, pendingStartConfirmation = null)
+        pendingStart = null
+        uiState = uiState.copy(error = null)
         val job =
             scope.launch {
                 var callReleaseHandle: LiveVoiceReleaseHandle? = null
@@ -456,6 +475,7 @@ internal fun ParityLiveVoiceRoute(
                                 }
                                 return@launch
                             }
+                            callSession.set(chainedSession)
                             mediaSession.start(
                                 grant = outcome.grant,
                                 profile = profile,
@@ -494,31 +514,27 @@ internal fun ParityLiveVoiceRoute(
     val hasActivityResultRegistry = LocalActivityResultRegistryOwner.current != null
     val micPermissionLauncher =
         if (hasActivityResultRegistry) {
-            rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-                micRequestedOnce = true
-                micGranted = granted
-                if (granted) {
-                    micPermanentlyDenied = false
+            rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+                context.recordMicrophoneResult(results)
+                val actual = context.microphonePermission()
+                micPermission = actual
+                if (!awaitingMicResult) return@rememberLauncherForActivityResult
+                awaitingMicResult = false
+                val request = pendingConfirmedPlan ?: return@rememberLauncherForActivityResult
+                pendingConfirmedPlan = null
+                val owner = currentOwnerScope()
+                if (!expectedOwner.matches(owner)) return@rememberLauncherForActivityResult
+                val queued = request.take(owner, sessionId, results[Manifest.permission.RECORD_AUDIO], actual)
+                if (queued != null) {
                     uiState = uiState.copy(error = null)
-                    val queued = pendingConfirmedPlan
-                    pendingConfirmedPlan = null
-                    if (queued != null) {
-                        launchConfirmedPlan(queued)
-                    }
+                    launchConfirmedPlan(queued)
+                } else if (actual == RuntimePermissionState.GRANTED) {
+                    uiState = uiState.copy(error = "授权请求已中断，请重新发起通话")
                 } else {
-                    pendingConfirmedPlan = null
-                    val activity = context.findActivityOrNull()
-                    val showRationale = activity?.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) == true
-                    micPermanentlyDenied =
-                        classifyRuntimePermissionState(
-                            granted = false,
-                            shouldShowRationale = showRationale,
-                            previouslyRequested = micRequestedOnce,
-                        ) == RuntimePermissionState.PERMANENTLY_DENIED
                     uiState =
                         uiState.copy(
                             error =
-                                if (micPermanentlyDenied) {
+                                if (actual == RuntimePermissionState.PERMANENTLY_DENIED) {
                                     "麦克风权限已被拒绝且不再弹窗，请前往系统设置开启后返回"
                                 } else {
                                     "需要麦克风权限才能发起实时语音通话"
@@ -531,33 +547,38 @@ internal fun ParityLiveVoiceRoute(
         }
 
     fun requestMicAndLaunch(plan: LiveVoiceStartPlan.Ready) {
-        val grantedNow = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        micGranted = grantedNow
-        if (grantedNow) {
-            micPermanentlyDenied = false
+        if (awaitingMicResult || creatingSession) return
+        if (!expectedOwner.matches(currentOwnerScope())) {
+            uiState = uiState.copy(error = "当前账号或连接已切换，请重新发起通话")
+            return
+        }
+        val actual = context.microphonePermission()
+        micPermission = actual
+        if (actual == RuntimePermissionState.GRANTED) {
             launchConfirmedPlan(plan)
             return
         }
-        if (micPermanentlyDenied) {
+        if (actual == RuntimePermissionState.PERMANENTLY_DENIED) {
             uiState = uiState.copy(error = "麦克风权限已被拒绝且不再弹窗，请前往系统设置开启后返回")
             return
         }
         val launcher = micPermissionLauncher
         if (launcher == null) {
             pendingConfirmedPlan = null
-            micPermanentlyDenied = true
+            micPermission = RuntimePermissionState.UNAVAILABLE
             uiState = uiState.copy(error = "无法拉起麦克风权限授权界面，请前往系统设置开启权限")
             return
         }
-        pendingConfirmedPlan = plan
-        safeLaunchActivityContract(
-            onLaunch = { launcher.launch(Manifest.permission.RECORD_AUDIO) },
-            onUnavailable = {
-                pendingConfirmedPlan = null
-                micPermanentlyDenied = true
-                uiState = uiState.copy(error = "无法拉起麦克风权限授权界面，请前往系统设置开启权限")
-            },
-        )
+        pendingConfirmedPlan = LiveVoiceMicRequest(expectedOwner, sessionId, plan)
+        awaitingMicResult = true
+        try {
+            launcher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+        } catch (_: RuntimeException) {
+            awaitingMicResult = false
+            pendingConfirmedPlan = null
+            micPermission = RuntimePermissionState.UNAVAILABLE
+            uiState = uiState.copy(error = "无法拉起麦克风权限授权界面，请前往系统设置开启权限")
+        }
     }
 
     fun refresh() {
@@ -616,15 +637,13 @@ internal fun ParityLiveVoiceRoute(
         }
     }
     LaunchedEffect(client, profile) { refresh() }
-    DisposableEffect(lifecycleOwner, context) {
+    DisposableEffect(lifecycleOwner, context, micOwner) {
         val observer =
             LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
-                    val grantedNow =
-                        context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                    micGranted = grantedNow
-                    if (grantedNow) {
-                        micPermanentlyDenied = false
+                    val actual = context.microphonePermission()
+                    micPermission = actual
+                    if (actual == RuntimePermissionState.GRANTED) {
                         if (uiState.error?.contains("麦克风") == true) {
                             uiState = uiState.copy(error = null)
                         }
@@ -674,6 +693,7 @@ internal fun ParityLiveVoiceRoute(
     val liveUiState =
         uiState.copy(
             phase = resolvedPhase,
+            pendingStartConfirmation = pendingStart,
             captions = mediaSnapshot.captions,
             muted = mediaSnapshot.muted,
             speakerphone = mediaSnapshot.speakerphone,
@@ -685,6 +705,7 @@ internal fun ParityLiveVoiceRoute(
     LiveVoiceCallScreen(
         state = liveUiState,
         onStartCall = {
+            if (awaitingMicResult) return@LiveVoiceCallScreen
             when (val plan = currentStartPlan) {
                 null -> {
                     uiState = uiState.copy(error = "正在获取实时语音服务状态，请稍候重试")
@@ -694,7 +715,8 @@ internal fun ParityLiveVoiceRoute(
                 }
                 is LiveVoiceStartPlan.Ready -> {
                     if (plan.disclosure.requiresExplicitStartConfirmation) {
-                        uiState = uiState.copy(pendingStartConfirmation = plan, error = null)
+                        pendingStart = plan
+                        uiState = uiState.copy(error = null)
                     } else {
                         requestMicAndLaunch(plan)
                     }
@@ -702,14 +724,14 @@ internal fun ParityLiveVoiceRoute(
             }
         },
         onConfirmStartCall = {
-            val plan = uiState.pendingStartConfirmation ?: return@LiveVoiceCallScreen
-            uiState = uiState.copy(pendingStartConfirmation = null)
+            val plan = pendingStart ?: return@LiveVoiceCallScreen
+            pendingStart = null
             requestMicAndLaunch(plan)
         },
-        onDismissStartConfirmation = {
-            uiState = uiState.copy(pendingStartConfirmation = null)
-        },
+        onDismissStartConfirmation = { pendingStart = null },
         onOpenMicSettings = {
+            if (awaitingMicResult) return@LiveVoiceCallScreen
+            pendingStart = null
             val plan =
                 SystemPermissionRouter.planIntents(
                     context.packageName,
@@ -729,7 +751,9 @@ internal fun ParityLiveVoiceRoute(
         onToggleMute = { mediaSession.toggleMute() },
         onToggleSpeakerphone = { mediaSession.toggleSpeakerphone() },
         onSelectMode = { mode ->
-            val next = uiState.copy(selectedMode = mode, pendingStartConfirmation = null, error = null)
+            pendingStart = null
+            pendingConfirmedPlan = null
+            val next = uiState.copy(selectedMode = mode, error = null)
             uiState = next
             persistVoiceSelection(next)
         },

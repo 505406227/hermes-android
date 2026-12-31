@@ -59,8 +59,6 @@ import java.util.concurrent.atomic.AtomicReference
  * Note on deferred integration assertions (require Coordinator wiring in untouched files):
  * - Held `BotScreenGatewaySession` keeping `/api/ws` alive across `display.observe`/`acquire`/`release`
  *   depends on `NativeGateway.openParityToolConnection`.
- * - `NativeGateway.withVoiceSocket(..., VoiceStreamPurpose.Conversation)` pre-ticket `requireRead`
- *   depends on `NativeGateway.kt` update.
  * - `NativeGatewaySocket` completing `session.resume` with `maybeAccepted = false` on disconnect
  *   depends on `NativeGatewaySocket.kt` update.
  */

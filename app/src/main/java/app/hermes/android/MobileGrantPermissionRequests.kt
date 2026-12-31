@@ -1284,6 +1284,27 @@ private fun recordPromptHistory(
     }
 }
 
+/** Only a returned permission result counts as an answer. A dismissed request can be empty. */
+internal fun Context.recordMicrophoneResult(results: Map<String, Boolean>) {
+    when (results[Manifest.permission.RECORD_AUDIO]) {
+        true -> recordPromptHistory(this, clearKeys = listOf(Manifest.permission.RECORD_AUDIO))
+        false -> recordPromptHistory(this, addKeys = listOf(Manifest.permission.RECORD_AUDIO))
+        null -> Unit
+    }
+}
+
+internal fun Context.microphonePermission(): RuntimePermissionState {
+    val mic = Manifest.permission.RECORD_AUDIO
+    val granted = checkSelfPermission(mic) == PackageManager.PERMISSION_GRANTED
+    val requested = mic in readPromptHistory(this)
+    if (granted && requested) recordPromptHistory(this, clearKeys = listOf(mic))
+    return classifyRuntimePermissionState(
+        granted = granted,
+        shouldShowRationale = !granted && findGrantHostActivityOrNull()?.shouldShowRequestPermissionRationale(mic) == true,
+        previouslyRequested = requested,
+    )
+}
+
 internal fun readAndroidGrantOsPermissionSnapshot(
     context: Context,
     activity: Activity?,

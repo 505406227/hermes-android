@@ -4,19 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.MediaRecorder
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -482,53 +470,4 @@ internal class AndroidMediaVoiceRecorder(
     }
 
     private fun createMediaRecorder(): MediaRecorder = MediaRecorder(context.applicationContext)
-}
-
-@Composable
-internal fun VoicePermissionRationaleDialog(
-    message: String,
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val scheme = MaterialTheme.colorScheme
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(28.dp),
-        containerColor = scheme.surfaceContainerHigh,
-        title = {
-            Text(
-                text = "开启麦克风用于语音输入",
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = scheme.onSurface,
-            )
-        },
-        text = {
-            Text(
-                text = message,
-                fontSize = 13.5.sp,
-                lineHeight = 20.sp,
-                color = scheme.onSurfaceVariant,
-            )
-        },
-        confirmButton = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                HermesButton(
-                    text = "暂不",
-                    style = HermesButtonStyle.Tonal,
-                    onClick = onDismiss,
-                    modifier = Modifier.weight(1f),
-                )
-                HermesButton(
-                    text = "允许麦克风",
-                    style = HermesButtonStyle.Primary,
-                    onClick = onConfirm,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        },
-    )
 }

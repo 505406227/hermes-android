@@ -1,5 +1,59 @@
 package app.hermes.android
 
+internal fun guidePausePrefix(accountIdentity: String?): String =
+    if (accountIdentity == null) "paused:" else "paused:${phoneTextDigest(accountIdentity)}:"
+
+internal fun MobileCapabilityGrant.guidePauseKey(): String =
+    guidePausePrefix(subject.accountIdentity) +
+        phoneTextDigest("${subject.storageKey()}\u0000$grantId\u0000$createdAtWallMs\u0000$revocationGeneration")
+
+/** Re-resolve the same selection, including sibling deny and task scope, before using a cached guide. */
+internal class AutonomousGuideAuthorization(
+    private val store: MobileGrantStore,
+    private val subjects: List<MobileGrantSubject>,
+    private val primarySubject: MobileGrantSubject?,
+    private val activeTaskId: String?,
+    private val activeSessionId: String?,
+    private val expected: MobileCapabilityGrant,
+) {
+    fun current(
+        account: String,
+        profile: String,
+        nowWallMs: Long = System.currentTimeMillis(),
+    ): Boolean =
+        expected.subject.accountIdentity == account &&
+            expected.subject.botProfile == profile &&
+            runCatching {
+                activeAutonomousGuideGrant(
+                    store,
+                    subjects,
+                    nowWallMs,
+                    activeTaskId,
+                    activeSessionId,
+                    primarySubject,
+                )?.first == expected
+            }.getOrDefault(false)
+
+    fun observe(onChanged: () -> Unit): AutoCloseable =
+        store.addListener { subject ->
+            if (subject == null || subjects.any { it.matches(subject) }) onChanged()
+        }
+
+    /** Switching bots, a temporary deny or an unreadable store do not retire a pause. */
+    fun forgetIfRetired(
+        pauses: GuidePauseStore,
+        nowWallMs: Long = System.currentTimeMillis(),
+    ) {
+        val current = runCatching { store.grantById(expected.subject, expected.grantId) }.getOrNull()
+        if (expected.isExpired(nowWallMs) ||
+            current != null &&
+            (current.isRevoked || current.revocationGeneration != expected.revocationGeneration)
+        ) {
+            pauses.forget(expected.guidePauseKey())
+        }
+    }
+}
+
 /**
  * Runtime screen-control grant consumed by [PhoneAssistService] and [ScreenGuideSession].
  * May originate from either a foreground [GuideSetup] choice or a persisted autonomous
@@ -16,6 +70,7 @@ internal data class GuideGrant(
     val allowSelfAppControl: Boolean = allowSelfApp && controlAll,
     val allowSystemUiControl: Boolean = allowSystemUi && controlAll,
     val readOnlyPackages: Set<String> = emptySet(),
+    val autonomousPauseKey: String? = null,
 ) {
     val valid: Boolean
         get() {
@@ -142,6 +197,7 @@ internal data class GuideGrant(
                     allowSystemUi = allowSystemUi,
                     allowSelfAppControl = allowSelfAppControl,
                     allowSystemUiControl = allowSystemUiControl,
+                    autonomousPauseKey = grant.guidePauseKey(),
                 )
             val resolved =
                 if (!selfPackageName.isNullOrBlank() || systemUiPackages.isNotEmpty()) {

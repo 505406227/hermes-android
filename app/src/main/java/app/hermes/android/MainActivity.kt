@@ -8995,7 +8995,7 @@ internal fun Root(
                             }
                         val activeContextSummary =
                             if (isPrivateAuthority) {
-                                sprint.contextSummaries[session.key]
+                                sprint.contextSummaries[session.key]?.takeIf { it.belongsToModel(activeParamState?.model.orEmpty()) }
                             } else {
                                 null
                             }
@@ -9390,8 +9390,9 @@ internal fun Root(
                                             reasoningEffort = activeParamState?.reasoningEffort,
                                             cacheReadTokens = activeContextSummary?.cacheReadTokens,
                                             cacheHitRate = activeParamState?.promptCacheHitPercent?.let { it / 100.0 },
-                                            contextUsedTokens = activeContextSummary?.usedTokens,
-                                            contextWindowTokens = activeContextSummary?.maxTokens,
+                                            contextUsedTokens = activeContextSummary?.knownUsedTokens,
+                                            contextWindowTokens = activeContextSummary?.maxTokens?.takeIf { it > 0 },
+                                            contextEstimated = activeContextSummary?.estimated == true,
                                             tokensPerSecond = activeContextSummary?.tokensPerSecond,
                                         )
                                     ParityAnalyticsSplitPane(
@@ -9586,7 +9587,7 @@ internal fun Root(
                         }
                         val canRefreshPanelContext =
                             isPrivateAuthority && activeChatProfile != null && session.sessionId != null && !session.placeholderSid
-                        val panelContextLoading = canRefreshPanelContext && activeContextSummary == null
+                        val panelContextLoading = canRefreshPanelContext && sprint.contextLoading(session.key)
                         ChatSidePanel(
                             scheduleNavigation = scheduleNavigation,
                             owner = "$uiAuth:${session.key}:${currentRoom?.key.orEmpty()}",
@@ -10318,8 +10319,9 @@ internal fun Root(
                                                         reasoningEffort = activeParamState?.reasoningEffort,
                                                         cacheReadTokens = activeContextSummary?.cacheReadTokens,
                                                         cacheHitRate = activeParamState?.promptCacheHitPercent?.let { it / 100.0 },
-                                                        contextUsedTokens = activeContextSummary?.usedTokens,
-                                                        contextWindowTokens = activeContextSummary?.maxTokens,
+                                                        contextUsedTokens = activeContextSummary?.knownUsedTokens,
+                                                        contextWindowTokens = activeContextSummary?.maxTokens?.takeIf { it > 0 },
+                                                        contextEstimated = activeContextSummary?.estimated == true,
                                                         tokensPerSecond = activeContextSummary?.tokensPerSecond,
                                                     )
                                                 val reviewedTask = taskAccess.locate(session)
@@ -13639,6 +13641,7 @@ internal fun Root(
                         allSubjects = (subjects + primarySubject).distinctBy { it.storageKey() },
                         activeTaskId = latestTaskId,
                         activeSessionId = latestSessionId,
+                        pauseStore = PhoneAssistService.autonomousPauses,
                         stoppedKeyCheck = { grant, guide ->
                             isScreenControlGrantStopped(account.storage.identity, parityBot, grant, guide)
                         },
@@ -13662,13 +13665,18 @@ internal fun Root(
                     },
                 )
             val syncedRecord = syncedPair?.first
-            val syncedGrant = syncedPair?.second
+            if (syncedRecord == null) {
+                PhoneAssistService.clearAutonomousGuideGrant()
+                return@LaunchedEffect
+            }
             PhoneAssistService.syncAutonomousGuideGrant(
                 source = source,
-                grant = syncedGrant,
-                grantId = syncedRecord?.grantId,
-                expiresAtWallMs = syncedRecord?.expiresAtWallMs,
-                grantCreatedAtWallMs = syncedRecord?.createdAtWallMs,
+                store = parity.mobileGrantStore,
+                subjects = subjects,
+                primarySubject = primarySubject,
+                activeTaskId = latestTaskId,
+                activeSessionId = latestSessionId,
+                expectedGrant = syncedRecord,
             )
         }
         val localAgentProgressRuns by

@@ -858,12 +858,13 @@ internal data class SessionLiveMetrics(
     val contextUsedTokens: Long? = null,
     val contextWindowTokens: Long? = null,
     val tokensPerSecond: Double? = null,
+    val contextEstimated: Boolean = false,
 ) {
     val contextOccupancyFraction: Double?
         get() {
             val used = contextUsedTokens ?: return null
             val win = contextWindowTokens ?: return null
-            if (win <= 0L) return null
+            if (used < 0L || win <= 0L) return null
             return (used.toDouble() / win.toDouble()).coerceIn(0.0, 1.0)
         }
 }
@@ -1281,6 +1282,7 @@ internal fun parseSessionLiveMetrics(json: JSONObject): SessionLiveMetrics {
         actualCostUsd = json.optNonNegDouble("actual_cost", "actual_cost_usd", "settled_cost"),
         contextUsedTokens = json.optNonNegLong("context_used_tokens", "context_tokens", "used_tokens"),
         contextWindowTokens = json.optNonNegLong("context_window_tokens", "context_window", "max_tokens"),
+        contextEstimated = json.opt("context_estimated") == true,
         tokensPerSecond = json.optNonNegDouble("tokens_per_second", "generation_speed", "tok_per_sec"),
     )
 }

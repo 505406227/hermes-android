@@ -1558,6 +1558,9 @@ internal class NativeGateway private constructor(
         val profile = routeProfile ?: throw ApiException("请选择语音 Bot")
         val generation = authenticationGeneration
         val account = family.accountIdentity() ?: throw nativeAuthenticationChanged()
+        val services = family.services?.invoke()
+        val target = services?.socket(profile, stream)
+        val route = if (services != null && target != null) services.epochFor(target) else null
 
         fun checkScope() {
             if (!permitted() || family.accountIdentity() != account) throw nativeAuthenticationChanged()
@@ -1569,14 +1572,23 @@ internal class NativeGateway private constructor(
                 }
             }
         }
+
+        suspend fun checkDial() {
+            currentCoroutineContext().ensureActive()
+            checkScope()
+            if (services == null || target == null) return
+            if (family.services?.invoke() !== services) throw nativeAuthenticationChanged()
+            if (services.epochFor(target) != route) throw ServiceReadDeferred(ServiceIssue.INTERRUPTED, null)
+            services.requireRead(target, manual = true)
+        }
         if (!permitted()) throw nativeAuthenticationChanged()
         if (synchronized(poolLock) { family.directory == null }) profileDirectory()
-        checkScope()
+        // A ticket is single-use. A failed second check discards it without opening or retrying the stream.
+        checkDial()
         val url = buildVoiceStreamUrl(base, stream, profile, purpose)
         val request = ticketedRequest(url)
-        checkScope()
-        val channel =
-            NativeVoiceSocket(stream, ::checkScope, family.services?.invoke()?.let { it.begin(it.socket(profile, stream)) })
+        checkDial()
+        val channel = NativeVoiceSocket(stream, ::checkScope, services?.begin(requireNotNull(target)))
         try {
             synchronized(poolLock) {
                 requireAuthentication(generation)

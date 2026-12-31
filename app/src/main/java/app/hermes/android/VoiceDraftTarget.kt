@@ -1,11 +1,9 @@
 package app.hermes.android
 
-import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.speech.RecognizerIntent
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
@@ -36,10 +34,10 @@ internal class VoiceDraftTarget(
     private var sendRequested = options.sendFinal && onSend != null && cleanTarget()
     val sendFinal: Boolean get() = sendRequested && cleanTarget()
 
-    fun permissionMessage(): String {
-        val capture = if (options.liveInput) "录音时会实时传给所选 Bot 转写。取消会停止传输，已传出的声音无法撤回。" else "结束录音后，应用会把录音传给所选 Bot 转写。取消录音不会上传。"
-        val send = if (sendFinal) "识别完成后将自动发送本次文字。有其他草稿时只追加文字。" else "识别结果只追加到草稿，由你确认发送。"
-        return capture + send
+    fun permissionMessage(context: Context): String {
+        val capture = if (options.liveInput) R.string.dictation_live else R.string.dictation_upload
+        val send = if (sendFinal) R.string.dictation_auto_send else R.string.dictation_draft
+        return context.getString(capture) + "\n" + context.getString(send)
     }
 
     private fun cleanTarget(): Boolean =
@@ -233,7 +231,6 @@ internal fun rememberVoiceInput(
             grant = grant,
             canRecord = ::selected,
         )
-    var confirming by remember(controller) { mutableStateOf<VoiceDraftTarget?>(null) }
     var waiting by remember(controller) { mutableStateOf<VoiceDraftTarget?>(null) }
 
     DisposableEffect(
@@ -249,54 +246,34 @@ internal fun rememberVoiceInput(
         allowed,
     ) {
         onDispose {
-            confirming?.cancel()
-            confirming = null
             waiting?.cancel()
+            waiting = null
             controller.resetVoiceForSessionSwitch()
         }
     }
 
-    val request =
-        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            val target = waiting
-            waiting = null
-            if (target?.current() == true && granted) {
-                controller.startVoiceRecording(target, onUnauthorized)
-            } else {
-                target?.cancel()
-            }
-        }
-    confirming?.let { target ->
-        VoicePermissionRationaleDialog(
-            message = target.permissionMessage(),
-            onConfirm = {
-                confirming = null
-                if (target.current()) {
-                    if (!target.sendFinal) target.keepAsDraft()
-                    waiting = target
-                    runCatching { request.launch(Manifest.permission.RECORD_AUDIO) }.onFailure {
-                        waiting = null
-                        target.cancel()
-                        Toast.makeText(context, "无法申请录音权限", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            },
-            onDismiss = {
-                confirming = null
-                target.cancel()
-            },
-        )
-    }
+    val microphone = rememberDictationPermission()
     if (!allowed) return null
     if (system) return VoiceCaptureAction(options.sendFinal, dictate).takeIf { controller.voiceState == VoiceDictationState.Idle }
     return VoiceCaptureAction(options.sendFinal) {
-        if (confirming == null && waiting == null && selected()) {
+        if (waiting == null && selected()) {
             val target = VoiceDraftTarget(state, session, profile, options, sendConfirmed, grant) { selected() }
-            if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                controller.startVoiceRecording(target, onUnauthorized)
-            } else {
-                confirming = target
-            }
+            waiting = target
+            microphone(
+                DictationAttempt(
+                    disclosure = target.permissionMessage(context),
+                    current = { waiting === target && target.current() },
+                    beforeRequest = { if (!target.sendFinal) target.keepAsDraft() },
+                    cancel = {
+                        if (waiting === target) waiting = null
+                        target.cancel()
+                    },
+                    record = {
+                        waiting = null
+                        controller.startVoiceRecording(target, onUnauthorized)
+                    },
+                ),
+            )
         }
     }
 }
