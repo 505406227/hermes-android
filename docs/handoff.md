@@ -73,21 +73,19 @@
 | Android `tar` 与覆盖升级 | `52 -> 54` 与 `53 -> 54` 均通过 | Android 14 `/system/bin/tar -xzf -` 合成归档验证通过；早期 `53 -> 54`（`a9b16b53`）与 `52 -> 54`（`a9b16e52`，`3b1e039d` `v1.1.1-52` → `68dc4aa4` `v1.1.2-54`，飞行模式）均通过（旧 `52` 复现崩溃，升级后冷开 `×2` 零崩溃/零重发、草稿与 SQLite 完好；真实远端 HTTPS 登录 `52` 升级仍未覆盖） |
 | 无模型触控实测 | 通过 | 第 16b 批 `emulator-5554` 零 `uiautomator dump` 实测：审批卡即时 `user_touch` 暂停且继续栏固定在卡片下方、二步允许不隐式恢复；零人工触控完成桌面搜索零误暂停（搜索浮层 `no_window`） |
 | 临近时刻日历提醒对照 | 对照 A/B 完成 | 真实本机 Hermes `deepseek-v4.1-flash:1214` 删 `35`、改 `36`、保 `34`，后台 CP1/CP2 均按新时刻触发 `1` 次（预装日历直投 `CpEventKey`，未回写 `calendar_alerts`）；现场已清 |
-| 真模型日历与多能力实测（`Ollama deepseek-v4.1-flash:1214`） | `V4-01..04`/`06`/`07` 写入/复验通过；`V4-05` 已建 Cron | `V4-01`/`V4-02`（`readback=YES`）、`V4-03`（联系人+日历，`56s`/`8` 步/`readback=YES`）、`V4-04`（定位+日历+提醒，`40s`/`readback=false`）、`V4-05`（零追问创建 Hermes 定时任务 `d726fdd1cb91`，`21.53s`/`readback=false`，实际节假日触发跳过与通知实发待验；`2.0.4` `mobile_reminder_create` 无重复、`mobile_alarm_create` 有 `time+weekdays` 无节假日参数，Android `MobileActionFlow` 已有周重复跳假日）、`V4-06`（第 16l 批 `b12af27a` 干净复验通过：`44.01s`/`17` 工具/0 额外交互，`readback=YES`，新建 7 个下周运动日程 `_id=57..63`，缺失指标返 `null` 非 `0`，体重精准 `72.1..72.6` kg；定向追问 `23s` 确认 `resting_energy` 全周 `null` / `total: null` 彻底阻断 AOSP 14 `32.4M kcal` 误算，膳食 `15,110 kcal`、饮水 `14,100 ml`、蛋白 `0 g` 如实标注无宏量字段）、`V4-07`（16h 包，避开 6 场会议排 5 个 2 小时学习时段，`79.65s`/`OVERLAPS=0`/`readback=YES`）；现场已全清（`REVERSE_LIST=''`、`CALENDARS=No result found.`、`EVENTS=No result found.`、`PM_CLEAR=Success`、冻结 `53` 未动、`SCANNED=2891 REAL_KEY_HITS=0`） |
+| 真模型日历与多能力实测（`Ollama deepseek-v4.1-flash:1214`） | `V4-01..07` 模拟器 L07 全过（`V4-05`「此手机」实发/元旦跳过/冷进程通过） | `V4-01`/`V4-02`（`readback=YES`）、`V4-03`（联系人+日历，`56s`/`8` 步/`readback=YES`）、`V4-04`（定位+日历+提醒，`40s`/`readback=false`）、`V4-05`（已建 Cron `d726fdd1cb91` 待触发；第 16p 批 `5edf879d`「此手机」`Asia/Shanghai` `2027-01-01` 元旦 `17.3s`/0 额外交互建 3 条，`WeeklyReport` `1/4 09:00`、`NormalFriFire` `1/1 02:14`、`SkipFriHoliday` 跳至 `1/8 02:14`；Home + `am kill` 后 `pid` 为空，`02:14:00.888` 冷进程 `10070` 零服务零模型准点投递 `NormalFriFire` 并续排 `1/8`、`SkipFriHoliday` 未误发；冷重开保草稿并按原 ID `6.1s` 取消归零；现场与时区已恢复 `GMT`）、`V4-06`（第 16l 批 `b12af27a` 干净复验通过：`44.01s`/`17` 工具/0 额外交互，`readback=YES`，7 日程 `_id=57..63`，`resting_energy` 全周 `null` 阻断 `32.4M kcal` 误算）、`V4-07`（避开 6 场会议排 5 个 2 小时学习时段，`79.65s`/`OVERLAPS=0`/`readback=YES`） |
 | 真模型手机操控实测 | 待新批复验 | 早期 `88ff5aec` 暴露审批自触与桌面搜索误暂停；第 16b/16f/16j 批已完成零位移收敛、暂停持久化与单次超时原子锁加固，待新批真模型复验 |
-| 未覆盖范围 | 未覆盖 | 真实网关冷启动、FCM 与第三方渠道、官方连接器 `2.0.4` 日历提醒/修改路径、ARM64 真机与厂商触控回声/功耗、`52` 真实远端 HTTPS 登录升级、同 `54` 照片附件连续性、`V4-05`「此手机」实际节假日触发跳过/通知实发与进程回收冷开（`am kill`）及四模拟 App 录屏现场 |
+| 未覆盖范围 | 未覆盖 | 真实网关冷启动、FCM 与第三方渠道、官方连接器 `2.0.4` 日历提醒/修改路径、ARM64 真机与厂商触控回声/功耗、`52` 真实远端 HTTPS 登录升级、同 `54` 照片附件连续性、`V4-05` Cron 路径触发与四模拟 App 录屏现场 |
 
 ### 已知问题与长期红线
 
 - **已知待处理（后续批次）**：
-  1. **「此手机」`V4-05` 实发与冷进程收尾进行中**：第 16p 批（`5edf879d`）已修复 `GuideNotice.kt` `buildList` 遮蔽，并在 `emulator-5554`（`Asia/Shanghai` `2027-01-01` 元旦）一次创建三条提醒成功（`17.3s`、0 额外交互：`WeeklyReport` `2027-01-04 09:00`、`NormalFriFire` `2027-01-01 02:14`、`SkipFriHoliday` `2027-01-08 02:14`）；到点投递、元旦跳过实证、`am kill` 冷进程提醒与现场清理收尾中。
-  2. **既有低危与环境缺口**：`phonefire` 中危注记（活进程非周项跳过 `scheduled()`）留作后续加固；API 34 模拟器 Health Connect（模块 `340818080`）经第 16l 批已正确识别并显示 `可用项已授权`、`Partly unavailable` 及卡片角标 `部分不可用`；无身高记录时 AOSP 14 `DeriveBasalCaloriesBurnedHelper` 仍按 `Integer.MAX_VALUE` ms 算出约 `32.4M kcal`（客户端证明守卫已实测拦截返 `null`）；`V4-05` 逐词输入期间模拟器高 CPU 曾触发调试包 `ChatComposer` 重组 ANR（第 16k 批逐字 `RHYTHM_OK` 零 ANR，待真机/发布包复核）；Chrome 地址栏聚焦 `Scroll 4096` 假暂停、WebView 113 内层滚动 AX 陈旧、敏感词整页拦截误伤与 `p3_capture_s4_r39` 搜索浮层 `no_window`。
+  1. **既有低危与环境缺口**：`phonefire` 中危注记（活进程非周项跳过 `scheduled()`）留作后续加固；API 34 模拟器 Health Connect（模块 `340818080`）经第 16l 批已正确识别并显示 `可用项已授权`、`Partly unavailable` 及卡片角标 `部分不可用`；无身高记录时 AOSP 14 `DeriveBasalCaloriesBurnedHelper` 仍按 `Integer.MAX_VALUE` ms 算出约 `32.4M kcal`（客户端证明守卫已实测拦截返 `null`）；`V4-05` 逐词输入期间模拟器高 CPU 曾触发调试包 `ChatComposer` 重组 ANR（第 16k 批逐字 `RHYTHM_OK` 零 ANR，待真机/发布包复核）；Chrome 地址栏聚焦 `Scroll 4096` 假暂停、WebView 113 内层滚动 AX 陈旧、敏感词整页拦截误伤与 `p3_capture_s4_r39` 搜索浮层 `no_window`。
 - **长期红线**：授权绑定用户、设备、Bot、能力、操作、范围与有效期，撤权即时生效；主题只用 `HermesThemePackSpec`；
   首启与关于页保留非官方身份、Nous Research 致谢与官方入口，关于页永久保留[项目缘起](design-system/plain-language.md#项目缘起)、
   许可原文与[第三方声明](../THIRD_PARTY_NOTICES.md)。
 
 ## 下一步
 
-1. 完成第 16p 批「此手机」`V4-05` 到点投递、元旦跳过实证、`am kill` 冷进程提醒与时区/现场清理。
-2. 补验同 `54` 照片附件连续性。
-3. 按拍摄脚本录制四模拟 App 主片（`screenrecord` 显式 `--time-limit` + `real_take.py`）；不重签、不重发 `1.1.2 (53)`，不触碰远端标签与 Releases。
+1. 补验同 `54` 照片附件连续性。
+2. 按拍摄脚本录制四模拟 App 主片（`screenrecord` 显式 `--time-limit` + `real_take.py`）；不重签、不重发 `1.1.2 (53)`，不触碰远端标签与 Releases。
