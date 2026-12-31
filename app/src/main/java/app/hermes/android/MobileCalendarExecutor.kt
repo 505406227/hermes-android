@@ -1272,6 +1272,86 @@ internal fun normalizeCalendarInstanceTime(
         .toEpochMilli()
 }
 
+internal fun mapAvailability(value: Int): String =
+    when (value) {
+        Events.AVAILABILITY_FREE -> "free"
+        Events.AVAILABILITY_TENTATIVE -> "tentative"
+        else -> "busy"
+    }
+
+internal fun decodeCalendarInstanceRow(
+    cursor: android.database.Cursor,
+    fallbackZone: ZoneId,
+    remindersForEvent: (Long) -> List<Int>,
+): MobileCalendarEventRecord? {
+    if ((!cursor.isNull(11) && cursor.getInt(11) == Events.STATUS_CANCELED) ||
+        cursor.getInt(12) == Attendees.ATTENDEE_STATUS_DECLINED
+    ) {
+        return null
+    }
+    val eventId = cursor.getLong(0)
+    val calId = cursor.getLong(1)
+    val allDay = cursor.getInt(7) != 0
+    val eventZone = resolveCalendarEventZone(cursor.getString(8), fallbackZone)
+    val beginMs = normalizeCalendarInstanceTime(cursor.getLong(5), allDay, eventZone)
+    val endMs = normalizeCalendarInstanceTime(cursor.getLong(6), allDay, eventZone)
+    val rawReminders = remindersForEvent(eventId)
+    return MobileCalendarEventRecord(
+        id = eventId.toString(),
+        calendarId = calId.toString(),
+        title = cursor.getString(2).orEmpty(),
+        start = Instant.ofEpochMilli(beginMs),
+        end = Instant.ofEpochMilli(maxOf(endMs, beginMs)),
+        allDay = allDay,
+        notes = cursor.getString(3)?.takeIf { it.isNotEmpty() },
+        location = cursor.getString(4)?.takeIf { it.isNotEmpty() },
+        timezone = eventZone.id,
+        rrule = cursor.getString(9)?.takeIf { it.isNotEmpty() },
+        reminderMinutes = normalizeAlertReminderMinutes(rawReminders),
+        availability = mapAvailability(cursor.getInt(10)),
+        status = mapCalendarEventStatus(if (cursor.isNull(11)) null else cursor.getInt(11)),
+        rawAlertReminderMinutes = rawReminders,
+    )
+}
+
+internal fun decodeCalendarEventRow(
+    cursor: android.database.Cursor,
+    fallbackZone: ZoneId,
+    remindersForEvent: (Long) -> List<Int>,
+): MobileCalendarEventRecord? {
+    if (cursor.getInt(12) != 0) return null
+    val eventId = cursor.getLong(0)
+    val allDay = cursor.getInt(7) != 0
+    val eventZone = resolveCalendarEventZone(cursor.getString(8), fallbackZone)
+    val rawStartMs = cursor.getLong(5)
+    val rawEndMs =
+        if (!cursor.isNull(6)) {
+            cursor.getLong(6)
+        } else {
+            val durationMs = parseCalendarProviderDurationMillis(cursor.getString(13)) ?: 0L
+            rawStartMs + durationMs
+        }
+    val startMs = normalizeCalendarInstanceTime(rawStartMs, allDay, eventZone)
+    val endMs = normalizeCalendarInstanceTime(rawEndMs, allDay, eventZone)
+    val rawReminders = remindersForEvent(eventId)
+    return MobileCalendarEventRecord(
+        id = eventId.toString(),
+        calendarId = cursor.getLong(1).toString(),
+        title = cursor.getString(2).orEmpty(),
+        start = Instant.ofEpochMilli(startMs),
+        end = Instant.ofEpochMilli(maxOf(endMs, startMs)),
+        allDay = allDay,
+        notes = cursor.getString(3)?.takeIf { it.isNotEmpty() },
+        location = cursor.getString(4)?.takeIf { it.isNotEmpty() },
+        timezone = eventZone.id,
+        rrule = cursor.getString(9)?.takeIf { it.isNotEmpty() },
+        reminderMinutes = normalizeAlertReminderMinutes(rawReminders),
+        availability = mapAvailability(cursor.getInt(10)),
+        status = mapCalendarEventStatus(if (cursor.isNull(11)) null else cursor.getInt(11)),
+        rawAlertReminderMinutes = rawReminders,
+    )
+}
+
 internal class AndroidCalendarProviderBackend(
     context: Context,
     private val zoneProvider: () -> ZoneId = ZoneId::systemDefault,
@@ -1374,36 +1454,7 @@ internal class AndroidCalendarProviderBackend(
             ).use { cursor ->
                 buildList {
                     while (cursor.moveToNext()) {
-                        if ((!cursor.isNull(11) && cursor.getInt(11) == Events.STATUS_CANCELED) ||
-                            cursor.getInt(12) == Attendees.ATTENDEE_STATUS_DECLINED
-                        ) {
-                            continue
-                        }
-                        val eventId = cursor.getLong(0)
-                        val calId = cursor.getLong(1)
-                        val allDay = cursor.getInt(7) != 0
-                        val eventZone = resolveCalendarEventZone(cursor.getString(8), zone)
-                        val beginMs = normalizeCalendarInstanceTime(cursor.getLong(5), allDay, eventZone)
-                        val endMs = normalizeCalendarInstanceTime(cursor.getLong(6), allDay, eventZone)
-                        val rawReminders = queryEventRemindersRaw(eventId)
-                        add(
-                            MobileCalendarEventRecord(
-                                id = eventId.toString(),
-                                calendarId = calId.toString(),
-                                title = cursor.getString(2).orEmpty(),
-                                start = Instant.ofEpochMilli(beginMs),
-                                end = Instant.ofEpochMilli(maxOf(endMs, beginMs)),
-                                allDay = allDay,
-                                notes = cursor.getString(3)?.takeIf { it.isNotEmpty() },
-                                location = cursor.getString(4)?.takeIf { it.isNotEmpty() },
-                                timezone = eventZone.id,
-                                rrule = cursor.getString(9)?.takeIf { it.isNotEmpty() },
-                                reminderMinutes = normalizeAlertReminderMinutes(rawReminders),
-                                availability = mapAvailability(cursor.getInt(10)),
-                                status = mapCalendarEventStatus(if (cursor.isNull(11)) null else cursor.getInt(11)),
-                                rawAlertReminderMinutes = rawReminders,
-                            ),
-                        )
+                        decodeCalendarInstanceRow(cursor, zone, ::queryEventRemindersRaw)?.let(::add)
                     }
                 }
             }
@@ -1432,36 +1483,8 @@ internal class AndroidCalendarProviderBackend(
                     Events.DURATION,
                 )
             resolver.query(uri, projection, null, null, null)?.use { cursor ->
-                if (!cursor.moveToFirst() || cursor.getInt(12) != 0) return@use null
-                val allDay = cursor.getInt(7) != 0
-                val eventZone = resolveCalendarEventZone(cursor.getString(8), zoneProvider())
-                val rawStartMs = cursor.getLong(5)
-                val rawEndMs =
-                    if (!cursor.isNull(6)) {
-                        cursor.getLong(6)
-                    } else {
-                        val durationMs = parseCalendarProviderDurationMillis(cursor.getString(13)) ?: 0L
-                        rawStartMs + durationMs
-                    }
-                val startMs = normalizeCalendarInstanceTime(rawStartMs, allDay, eventZone)
-                val endMs = normalizeCalendarInstanceTime(rawEndMs, allDay, eventZone)
-                val rawReminders = queryEventRemindersRaw(numericId)
-                MobileCalendarEventRecord(
-                    id = cursor.getLong(0).toString(),
-                    calendarId = cursor.getLong(1).toString(),
-                    title = cursor.getString(2).orEmpty(),
-                    start = Instant.ofEpochMilli(startMs),
-                    end = Instant.ofEpochMilli(maxOf(endMs, startMs)),
-                    allDay = allDay,
-                    notes = cursor.getString(3)?.takeIf { it.isNotEmpty() },
-                    location = cursor.getString(4)?.takeIf { it.isNotEmpty() },
-                    timezone = eventZone.id,
-                    rrule = cursor.getString(9)?.takeIf { it.isNotEmpty() },
-                    reminderMinutes = normalizeAlertReminderMinutes(rawReminders),
-                    availability = mapAvailability(cursor.getInt(10)),
-                    status = mapCalendarEventStatus(if (cursor.isNull(11)) null else cursor.getInt(11)),
-                    rawAlertReminderMinutes = rawReminders,
-                )
+                if (!cursor.moveToFirst()) return@use null
+                decodeCalendarEventRow(cursor, zoneProvider(), ::queryEventRemindersRaw)
             }
         }
 
@@ -1678,11 +1701,4 @@ internal class AndroidCalendarProviderBackend(
                     }
                 }
             }.orEmpty()
-
-    private fun mapAvailability(value: Int): String =
-        when (value) {
-            Events.AVAILABILITY_FREE -> "free"
-            Events.AVAILABILITY_TENTATIVE -> "tentative"
-            else -> "busy"
-        }
 }

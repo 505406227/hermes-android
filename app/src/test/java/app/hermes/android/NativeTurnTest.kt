@@ -428,6 +428,93 @@ class NativeTurnTest {
     }
 
     @Test
+    fun nativeToolFailedScopesComputerUseFailuresPreservesRefusalAndDeliveryContracts() {
+        val pausedJson =
+            """{"ok":false,"action":"drag","code":"paused_by_user",""" +
+                """"message":"paused_by_user (user_touch): Screen control is paused.",""" +
+                """"meta":{"isError":true,"ok":false}}"""
+        // 1. Live tool.complete (is_error=false AND omitted) and flat history flag computer_use paused_by_user.
+        apply(
+            20,
+            "tool.complete",
+            JSONObject()
+                .put("tool_id", "cu-live-false")
+                .put("name", "computer_use")
+                .put("is_error", false)
+                .put("result", pausedJson),
+        )
+        apply(
+            21,
+            "tool.complete",
+            JSONObject()
+                .put("tool_id", "cu-live-omitted")
+                .put("name", "computer_use")
+                .put("result", pausedJson),
+        )
+        val cuTools = turn.parts.filterIsInstance<Part.Tool>().associateBy { it.callId }
+        assertTrue(cuTools.getValue("cu-live-false").failed)
+        assertTrue(cuTools.getValue("cu-live-omitted").failed)
+        assertTrue(nativeToolFailed("computer_use", pausedJson))
+        assertTrue(nativeToolFailed("computer_use", pausedJson, verdict = false))
+        assertTrue(nativeToolFailed("computer_use", """{"ok":false,"code":"not_allowed"}"""))
+        assertFalse(nativeToolFailed("computer_use", """{"ok":true,"action":"press_key","message":"ok"}"""))
+        assertFalse(nativeToolFailed("computer_use", """{"ok":false}"""))
+
+        // 2. User decline and guardrail refusal are never failures (live or flat history).
+        val declinedJson = """{"success":false,"declined":true,"error":"User declined"}"""
+        apply(
+            22,
+            "tool.complete",
+            JSONObject().put("tool_id", "cron-declined").put("name", "cronjob").put("result", declinedJson),
+        )
+        assertFalse(
+            turn.parts
+                .filterIsInstance<Part.Tool>()
+                .single { it.callId == "cron-declined" }
+                .failed,
+        )
+        assertFalse(nativeToolFailed("cronjob", declinedJson))
+        assertFalse(nativeToolFailed("computer_use", """{"ok":false,"code":"x","declined":true}""", verdict = false))
+        assertFalse(nativeToolFailed("read_file", """{"is_error":true,"guardrail_refusal":true}"""))
+
+        // 3. Nested meta.isError or ok=false on non-computer_use tools must never flag failure or drop delivered files.
+        val writeJson = """{"bytes_written":42,"path":"report.md","meta":{"isError":true}}"""
+        assertFalse(nativeToolFailed("write_file", writeJson))
+        val writePart =
+            Part.Tool(
+                callId = "w1",
+                name = "write_file",
+                status = "completed",
+                preview = "",
+                result = writeJson,
+                durationMs = 0L,
+                failed = nativeToolFailed("write_file", writeJson),
+                serverMessageId = 10L,
+            )
+        assertFalse(writePart.failed)
+        assertTrue(discoverArtifactsFromMessage("", listOf(writePart), messageId = 10L).isNotEmpty())
+
+        val officeId = "0123456789abcdef0123456789abcdef"
+        val officeJson = """{"id":"$officeId","meta":{"isError":true}}"""
+        assertFalse(nativeToolFailed("phone_office", officeJson))
+        val officePart =
+            Part.Tool(
+                callId = "off-1",
+                name = "phone_office",
+                status = "completed",
+                preview = "",
+                result = officeJson,
+                durationMs = 0L,
+                failed = nativeToolFailed("phone_office", officeJson),
+            )
+        assertEquals(listOf(officeId), referencedOfficeFiles(listOf(officePart)))
+
+        val nestedErr = """{"ok":false,"message":"page err","meta":{"isError":true}}"""
+        assertFalse(nativeToolFailed("browser_cdp", nestedErr))
+        assertFalse(nativeToolFailed("custom_tool", """{"isError":true}"""))
+    }
+
+    @Test
     fun sameNameToolsCompletingOutOfOrderKeepTheirOwnIdsWhenAStartIsMissing() {
         fun tool(id: String) = JSONObject().put("tool_id", id).put("name", "terminal")
 

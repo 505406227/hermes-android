@@ -89,6 +89,13 @@ internal fun isUncertainMemoryNodeMutationError(err: Throwable): Boolean =
         err !is AuthRefreshBackoffApiException &&
         !(err.httpCode == 401 || err.httpCode == 403)
 
+internal fun isUncertainMemoryResetError(err: Throwable): Boolean {
+    if (err !is ApiException) return false
+    if (err is ServiceReadDeferred || err is AuthRefreshBackoffApiException) return false
+    if (err.httpCode == 401 || err.httpCode == 403) return false
+    return err.maybeAccepted || err.httpCode == 408 || (err.httpCode in 500..599 && err.httpCode != 501)
+}
+
 internal data class MemoryResetConfirmation(
     val token: Int,
     val profile: String,
@@ -106,9 +113,10 @@ internal suspend fun executeSingleUseMemoryReset(
     onSuccess: (String) -> Unit,
     onFailure: (String) -> Unit,
     onFinish: () -> Unit,
+    reset: suspend () -> MemoryResetOutcome = { client.resetMemory(profile, target) },
 ) {
     try {
-        val outcome = client.resetMemory(profile, target)
+        val outcome = reset()
         if (!outcome.ok) {
             onFailure("服务端未确认重置完成（可能已部分删除），正在重新读取当前记忆，请核对剩余项后再决定。")
         } else {
@@ -130,19 +138,21 @@ internal suspend fun executeSingleUseMemoryReset(
             onAccessDenied()
             return
         }
-        val apiErr = err as? ApiException
-        val maybePartial =
-            apiErr?.maybeAccepted == true ||
-                (apiErr != null && (apiErr.httpCode == 408 || (apiErr.httpCode in 500..599 && apiErr.httpCode != 501)))
+        val maybePartial = isUncertainMemoryResetError(err)
+        val isPreSendDeferred = err is ServiceReadDeferred || err is AuthRefreshBackoffApiException
         val message =
-            if (maybePartial) {
-                "重置未完整完成（可能已部分删除），正在重新读取当前记忆，请核对剩余项后再决定。"
-            } else {
-                err.message ?: "重置记忆失败"
+            when {
+                maybePartial -> "重置未完整完成（可能已部分删除），正在重新读取当前记忆，请核对剩余项后再决定。"
+                err is ServiceReadDeferred ->
+                    serverRetryHint(err.retryAtMs)?.let { "当前暂缓操作。$it。" } ?: connectionProblem(err.issue)
+                isPreSendDeferred -> err.message ?: "重置请求尚未发出，请稍后重试"
+                else -> err.message ?: "重置记忆失败"
             }
         onFailure(message)
         onFinish()
-        onReloadAfter()
+        if (!isPreSendDeferred) {
+            onReloadAfter()
+        }
     }
 }
 

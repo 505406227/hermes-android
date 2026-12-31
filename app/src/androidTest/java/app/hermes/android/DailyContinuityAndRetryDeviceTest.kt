@@ -655,4 +655,200 @@ class DailyContinuityAndRetryDeviceTest {
             context.deleteSharedPreferences(prefName)
         }
     }
+
+    @Test
+    fun combinedLargeHistoryMultiAttachmentDraftNetworkSwitchAndColdReopenPreservesState() =
+        runBlocking {
+            val context = appContext()
+            val seed = UUID.randomUUID().toString()
+            val accountKey = "b16-combined-$seed"
+            val otherAccountKey = "b16-other-$seed"
+            val draftPrefName = isolatedPrefName("composer_drafts", accountKey)
+            val otherDraftPrefName = isolatedPrefName("composer_drafts", otherAccountKey)
+            val posPrefName = isolatedPrefName("readingPositions", accountKey)
+            val draftPrefs = context.getSharedPreferences(draftPrefName, Context.MODE_PRIVATE)
+            val otherDraftPrefs = context.getSharedPreferences(otherDraftPrefName, Context.MODE_PRIVATE)
+            val posPrefs = context.getSharedPreferences(posPrefName, Context.MODE_PRIVATE)
+            val clock = AtomicLong(10_000L)
+            val bot = "default"
+            val sessionA = "sess-a-$seed"
+            val sessionB = "sess-b-$seed"
+            val slotA = localSessionSlot(bot, sessionA, localArchive = false)
+            val slotB = localSessionSlot(bot, sessionB, localArchive = false)
+            val attachments =
+                listOf(
+                    ComposerAttachment("att-1-$seed", "report.pdf", "application/pdf", 2048L),
+                    ComposerAttachment("att-2-$seed", "photo.jpg", "image/jpeg", 4096L),
+                )
+            val draftText = "长历史多附件草稿-$seed"
+
+            try {
+                // Persist large-history reading positions and multi-attachment draft before network switch.
+                val posStore = ChatReadingPositionStore(posPrefs, accountKey, now = { clock.incrementAndGet() })
+                val expectedPosA = readingPosition(server = 1_500L, scroll = 840, part = "part-9")
+                val expectedPosB = readingPosition(server = 42L, scroll = 12)
+                posStore.save(bot, sessionA, expectedPosA)
+                posStore.save(bot, sessionB, expectedPosB)
+
+                val draftStore = ComposerDraftStore(draftPrefs, accountKey = accountKey)
+                assertTrue(draftStore.save(slotA, ComposerQueue(), draftText, attachments))
+
+                // Exercise real DeviceNetwork.watch lifecycle alongside NetworkEnvironment transitions.
+                val observed =
+                    withTimeoutOrNull(3_000L) {
+                        DeviceNetwork.watch(context).first { it.kind != RouteKind.UNKNOWN }
+                    }
+                assertNotNull(observed)
+                val wifi =
+                    NetworkEnvironment(kind = RouteKind.WIFI, internet = true, validated = true, metered = false)
+                val offline = wifi.transition(NetworkEnvironment(kind = RouteKind.NONE), changedRoute = true)
+                val onlineAgain = offline.transition(wifi, changedRoute = true)
+                assertTrue(offline.disconnected)
+                assertTrue(onlineAgain.mayHaveInternet)
+
+                // Cold reopen with brand-new store instances + isolated sibling account.
+                val reopenedDraftStore =
+                    ComposerDraftStore(
+                        context.getSharedPreferences(draftPrefName, Context.MODE_PRIVATE),
+                        accountKey = accountKey,
+                    )
+                val siblingDraftStore =
+                    ComposerDraftStore(
+                        context.getSharedPreferences(otherDraftPrefName, Context.MODE_PRIVATE),
+                        accountKey = otherAccountKey,
+                    )
+                val reopenedPosStore =
+                    ChatReadingPositionStore(
+                        context.getSharedPreferences(posPrefName, Context.MODE_PRIVATE),
+                        accountKey,
+                        now = { clock.incrementAndGet() },
+                    )
+
+                assertEquals(draftText, reopenedDraftStore.read(slotA))
+                assertEquals(attachments, reopenedDraftStore.readAttachments(slotA))
+                assertEquals("", reopenedDraftStore.read(slotB))
+                assertTrue(reopenedDraftStore.readAttachments(slotB).isEmpty())
+                assertEquals("", siblingDraftStore.read(slotA))
+                assertTrue(siblingDraftStore.readAttachments(slotA).isEmpty())
+                assertEquals(expectedPosA, reopenedPosStore.peek(bot, sessionA))
+                assertEquals(expectedPosB, reopenedPosStore.peek(bot, sessionB))
+            } finally {
+                context.deleteSharedPreferences(draftPrefName)
+                context.deleteSharedPreferences(otherDraftPrefName)
+                context.deleteSharedPreferences(posPrefName)
+            }
+        }
+
+    @Test
+    fun inFlight429RetryAfterPreservesDraftAndCancelsWorkWithoutAutoResendAcrossOfflineReopen() =
+        runBlocking {
+            val context = appContext()
+            val workManager = WorkManager.getInstance(context)
+            val seed = UUID.randomUUID().toString()
+            val accountKey = "b16-429-$seed"
+            val retryPrefName = isolatedPrefName("retry_after_tasks", accountKey)
+            val draftPrefName = isolatedPrefName("composer_drafts", accountKey)
+            val retryPrefs = context.accountPreferences("retry_after_tasks", accountKey)
+            val draftPrefs = context.getSharedPreferences(draftPrefName, Context.MODE_PRIVATE)
+            val now = System.currentTimeMillis()
+            val sessionId = "sess-429-$seed"
+            val slot = localSessionSlot("default", sessionId, localArchive = false)
+            val unsentText = "未发送的 429 稿件-$seed"
+            val policy =
+                RetryLifecyclePolicy(
+                    restartPolicy = RetryRestartPolicy.INVALIDATE_ON_RESTART,
+                    maxOverdueWindowMs = 30_000L,
+                )
+            var uniqueWorkName: String? = null
+            val executorCalls = AtomicInteger(0)
+
+            try {
+                // Save unsent draft and arm a 429 Retry-After retry job.
+                val draftStore = ComposerDraftStore(draftPrefs, accountKey = accountKey)
+                assertTrue(draftStore.save(slot, ComposerQueue(), unsentText))
+
+                val backend = WorkManagerRetryAfterBackend(context)
+                val scheduler =
+                    RetryAfterScheduler(
+                        store = SharedPreferencesRetryAfterTaskStore(retryPrefs),
+                        backend = backend,
+                        policy = policy,
+                        nowProvider = { now },
+                    )
+                val controller = ErrorRecoveryController(scheduler) { now }
+                val scope = retryScope(accountKey, sessionId = sessionId)
+                controller.presentError(
+                    ErrorSignal(
+                        httpStatus = 429,
+                        headers = mapOf("Retry-After" to "3600"),
+                        nowMs = now,
+                        partialState = ErrorPartialExecutionState(ErrorDeliveryState.NOT_SENT),
+                    ),
+                )
+                val armed =
+                    controller.armRetryOnce(
+                        scope = scope,
+                        turnOrRequestId = "req-429-$seed",
+                        payloadText = unsentText,
+                        allowBackgroundExecution = true,
+                    ) as ArmRetryOutcome.Armed
+                uniqueWorkName = RetryAfterScheduler.workName(armed.task.taskId)
+
+                val enqueued =
+                    awaitWorkInfo(workManager, uniqueWorkName) { infos ->
+                        infos.size == 1 && infos.first().state == WorkInfo.State.ENQUEUED
+                    }
+                assertEquals(WorkInfo.State.ENQUEUED, enqueued.single().state)
+
+                // Simulate offline transition and process restart before reconnecting.
+                val offline = NetworkEnvironment(kind = RouteKind.NONE)
+                assertTrue(offline.disconnected)
+                val restartedScheduler =
+                    RetryAfterScheduler(
+                        store = SharedPreferencesRetryAfterTaskStore(retryPrefs),
+                        backend = backend,
+                        policy = policy,
+                        nowProvider = { now + 5_000L },
+                    )
+                ErrorRecoveryController(restartedScheduler) { now + 5_000L }.invalidateUnwitnessedJobs()
+                val reconnected =
+                    offline.transition(
+                        NetworkEnvironment(kind = RouteKind.WIFI, internet = true, validated = true, metered = false),
+                        changedRoute = true,
+                    )
+                assertTrue(reconnected.mayHaveInternet)
+
+                val cancelled =
+                    awaitWorkInfo(workManager, uniqueWorkName) { infos ->
+                        infos.isNotEmpty() && infos.all { it.state == WorkInfo.State.CANCELLED }
+                    }
+                assertEquals(WorkInfo.State.CANCELLED, cancelled.single().state)
+                val due =
+                    restartedScheduler.triggerDueTask(
+                        taskId = armed.task.taskId,
+                        context = retryContext(scope),
+                        executor = {
+                            executorCalls.incrementAndGet()
+                            Result.success(Unit)
+                        },
+                        nowMs = armed.task.retryAtEpochMs + 1_000L,
+                    )
+                assertTrue(due is RetryExecutionOutcome.SkippedAlreadyHandled)
+                assertEquals(0, executorCalls.get())
+
+                // Draft survives offline reopen untouched with zero auto-resend.
+                val reopenedDraftStore =
+                    ComposerDraftStore(
+                        context.getSharedPreferences(draftPrefName, Context.MODE_PRIVATE),
+                        accountKey = accountKey,
+                    )
+                assertEquals(unsentText, reopenedDraftStore.read(slot))
+            } finally {
+                uniqueWorkName?.let { workName ->
+                    runCatching { workManager.cancelUniqueWork(workName).result.get(5, TimeUnit.SECONDS) }.let { Unit }
+                }
+                context.deleteSharedPreferences(retryPrefName)
+                context.deleteSharedPreferences(draftPrefName)
+            }
+        }
 }

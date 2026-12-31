@@ -973,4 +973,74 @@ class MobileCalendarExecutorTest {
             assertEquals(zoneId, updateOp.eventTimezone)
         }
     }
+
+    @Test
+    fun decodeCalendarRowsTreatsSqlNullStatusAsUnspecifiedAndPreservesNumericStatuses() {
+        fun cursorForRow(
+            status: Int?,
+            deleted: Int = 0,
+            attendeeStatus: Int = 0,
+        ): android.database.Cursor {
+            val values =
+                arrayOf<Any?>(
+                    42L, // 0: _ID / EVENT_ID
+                    1L, // 1: CALENDAR_ID
+                    "Cursor Event", // 2: TITLE
+                    "Notes", // 3: DESCRIPTION
+                    "Room A", // 4: LOCATION
+                    1_798_784_400_000L, // 5: BEGIN / DTSTART
+                    1_798_788_000_000L, // 6: END / DTEND
+                    0, // 7: ALL_DAY
+                    "UTC", // 8: EVENT_TIMEZONE
+                    null, // 9: RRULE
+                    0, // 10: AVAILABILITY
+                    status, // 11: STATUS
+                    if (deleted != 0) deleted else attendeeStatus, // 12: DELETED (Events) / SELF_ATTENDEE_STATUS (Instances)
+                    null, // 13: DURATION
+                )
+            return java.lang.reflect.Proxy.newProxyInstance(
+                android.database.Cursor::class.java.classLoader,
+                arrayOf(android.database.Cursor::class.java),
+            ) { _, method, args ->
+                val idx = (args?.firstOrNull() as? Int) ?: -1
+                when (method.name) {
+                    "isNull" -> values[idx] == null
+                    "getInt" -> (values[idx] as? Number)?.toInt() ?: 0
+                    "getLong" -> (values[idx] as? Number)?.toLong() ?: 0L
+                    "getString" -> values[idx]?.toString()
+                    "close" -> null
+                    else -> 0
+                }
+            } as android.database.Cursor
+        }
+
+        val cases =
+            listOf(
+                null to "unspecified",
+                0 to "tentative",
+                1 to "confirmed",
+                2 to "canceled",
+            )
+        for ((rawStatus, expected) in cases) {
+            val eventRecord =
+                decodeCalendarEventRow(cursorForRow(rawStatus, deleted = 0), shanghai) { emptyList() }
+            assertEquals("getEventById status for $rawStatus", expected, eventRecord?.status)
+
+            val instanceRecord =
+                decodeCalendarInstanceRow(cursorForRow(rawStatus, attendeeStatus = 0), shanghai) { emptyList() }
+            if (rawStatus == 2) {
+                assertNull("Canceled instance must be filtered out", instanceRecord)
+            } else {
+                assertEquals("queryEvents instance status for $rawStatus", expected, instanceRecord?.status)
+            }
+        }
+        assertNull(
+            "Deleted event must be filtered out",
+            decodeCalendarEventRow(cursorForRow(1, deleted = 1), shanghai) { emptyList() },
+        )
+        assertNull(
+            "Declined instance must be filtered out",
+            decodeCalendarInstanceRow(cursorForRow(1, attendeeStatus = 2), shanghai) { emptyList() },
+        )
+    }
 }

@@ -934,6 +934,195 @@ class MemoryEditorTest {
             }
         }
 
+    @Test
+    fun executeSingleUseMemoryResetSeparatesPreSendBackoffFromRealSentFailuresWithoutRetrying() =
+        runTest {
+            val backoffErr = AuthRefreshBackoffApiException(AuthRefreshBackoffException(503, 15_000L))
+            val deferredErr = ServiceReadDeferred(ServiceIssue.SERVER, 12_345L)
+            assertFalse(isUncertainMemoryResetError(backoffErr))
+            assertFalse(isUncertainMemoryResetError(deferredErr))
+            assertFalse(isUncertainMemoryResetError(ApiException("denied", 401, maybeAccepted = true)))
+            assertFalse(isUncertainMemoryResetError(ApiException("forbidden", 403, maybeAccepted = true)))
+            assertFalse(isUncertainMemoryResetError(ApiException("not implemented", 501, maybeAccepted = false)))
+            assertFalse(isUncertainMemoryResetError(ApiException("bad request", 400, maybeAccepted = false)))
+            assertTrue(isUncertainMemoryResetError(ApiException("sent 503", 503, retryable = true, maybeAccepted = true)))
+            assertTrue(isUncertainMemoryResetError(ApiException("timeout", 408, retryable = true, maybeAccepted = false)))
+            assertTrue(isUncertainMemoryResetError(ApiException("disconnect", 502, retryable = false, maybeAccepted = true)))
+
+            withDashboardTestApi { server, api ->
+                val client = api.capabilities.memoryEditor()
+
+                // 1. Pre-send AuthRefreshBackoffApiException: never claims partial deletion, never reloads into backoff, never retries.
+                var calls = 0
+                var reloads = 0
+                var finishes = 0
+                var denied = 0
+                var failureMsg: String? = null
+                executeSingleUseMemoryReset(
+                    profile = "alpha",
+                    target = MemoryResetTarget.ALL,
+                    client = client,
+                    onReloadAfter = { reloads++ },
+                    onAccessDenied = { denied++ },
+                    onSuccess = { error("unexpected success: $it") },
+                    onFailure = { failureMsg = it },
+                    onFinish = { finishes++ },
+                    reset = {
+                        calls++
+                        throw backoffErr
+                    },
+                )
+                assertEquals(1, calls)
+                assertEquals(0, reloads)
+                assertEquals(1, finishes)
+                assertEquals(0, denied)
+                assertFalse("Pre-send refresh 503 must not report partial deletion: $failureMsg", failureMsg.orEmpty().contains("可能已部分删除"))
+
+                // 2. Pre-send ServiceReadDeferred: same non-partial behavior with zero reload and zero retry.
+                calls = 0
+                reloads = 0
+                finishes = 0
+                failureMsg = null
+                executeSingleUseMemoryReset(
+                    profile = "alpha",
+                    target = MemoryResetTarget.MEMORY,
+                    client = client,
+                    onReloadAfter = { reloads++ },
+                    onAccessDenied = { denied++ },
+                    onSuccess = { error("unexpected success: $it") },
+                    onFailure = { failureMsg = it },
+                    onFinish = { finishes++ },
+                    reset = {
+                        calls++
+                        throw deferredErr
+                    },
+                )
+                assertEquals(1, calls)
+                assertEquals(0, reloads)
+                assertEquals(1, finishes)
+                assertEquals(0, denied)
+                assertFalse("Deferred pre-send must not report partial deletion: $failureMsg", failureMsg.orEmpty().contains("可能已部分删除"))
+
+                // 3. Real-sent HTTP 503 via MockWebServer: preserves unknown-outcome warning + readback reload, zero auto-retry.
+                val startReqCount = server.requestCount
+                server.enqueue(MockResponse().setResponseCode(503).setBody("""{"detail":"upstream error"}"""))
+                reloads = 0
+                finishes = 0
+                failureMsg = null
+                executeSingleUseMemoryReset(
+                    profile = "alpha",
+                    target = MemoryResetTarget.ALL,
+                    client = client,
+                    onReloadAfter = { reloads++ },
+                    onAccessDenied = { denied++ },
+                    onSuccess = { error("unexpected success: $it") },
+                    onFailure = { failureMsg = it },
+                    onFinish = { finishes++ },
+                )
+                assertEquals(startReqCount + 1, server.requestCount)
+                assertEquals(1, reloads)
+                assertEquals(1, finishes)
+                assertEquals(0, denied)
+                assertTrue("Real-sent 503 must warn of possible partial deletion: $failureMsg", failureMsg.orEmpty().contains("可能已部分删除"))
+
+                // 4. Real-sent disconnect after request: preserves unknown-outcome warning + readback reload, zero auto-retry.
+                val discStartCount = server.requestCount
+                server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST))
+                reloads = 0
+                finishes = 0
+                failureMsg = null
+                executeSingleUseMemoryReset(
+                    profile = "alpha",
+                    target = MemoryResetTarget.USER,
+                    client = client,
+                    onReloadAfter = { reloads++ },
+                    onAccessDenied = { denied++ },
+                    onSuccess = { error("unexpected success: $it") },
+                    onFailure = { failureMsg = it },
+                    onFinish = { finishes++ },
+                )
+                assertEquals(discStartCount + 1, server.requestCount)
+                assertEquals(1, reloads)
+                assertEquals(1, finishes)
+                assertEquals(0, denied)
+                assertTrue("Disconnect must warn of possible partial deletion: $failureMsg", failureMsg.orEmpty().contains("可能已部分删除"))
+
+                // 5. HTTP 401 (injected to avoid triggering auth-refresh round-trip) and 403 (real MockWebServer)
+                // route to onAccessDenied without failure, reload, or retry.
+                calls = 0
+                reloads = 0
+                finishes = 0
+                denied = 0
+                failureMsg = null
+                executeSingleUseMemoryReset(
+                    profile = "alpha",
+                    target = MemoryResetTarget.MEMORY,
+                    client = client,
+                    onReloadAfter = { reloads++ },
+                    onAccessDenied = { denied++ },
+                    onSuccess = { error("unexpected success: $it") },
+                    onFailure = { failureMsg = it },
+                    onFinish = { finishes++ },
+                    reset = {
+                        calls++
+                        throw ApiException("denied", 401)
+                    },
+                )
+                assertEquals(1, calls)
+                assertEquals(1, denied)
+                assertEquals(0, reloads)
+                assertEquals(0, finishes)
+                assertEquals(null, failureMsg)
+
+                val deniedReqBefore = server.requestCount
+                server.enqueue(MockResponse().setResponseCode(403).setBody("""{"detail":"denied"}"""))
+                reloads = 0
+                finishes = 0
+                denied = 0
+                failureMsg = null
+                executeSingleUseMemoryReset(
+                    profile = "alpha",
+                    target = MemoryResetTarget.MEMORY,
+                    client = client,
+                    onReloadAfter = { reloads++ },
+                    onAccessDenied = { denied++ },
+                    onSuccess = { error("unexpected success: $it") },
+                    onFailure = { failureMsg = it },
+                    onFinish = { finishes++ },
+                )
+                assertEquals(deniedReqBefore + 1, server.requestCount)
+                assertEquals(1, denied)
+                assertEquals(0, reloads)
+                assertEquals(0, finishes)
+                assertEquals(null, failureMsg)
+
+                // 6. HTTP 501 and 400 show definite error without partial-deletion warning and reload once without retrying.
+                for (code in listOf(501, 400)) {
+                    val reqBefore = server.requestCount
+                    server.enqueue(MockResponse().setResponseCode(code).setBody("""{"detail":"not allowed"}"""))
+                    reloads = 0
+                    finishes = 0
+                    denied = 0
+                    failureMsg = null
+                    executeSingleUseMemoryReset(
+                        profile = "alpha",
+                        target = MemoryResetTarget.MEMORY,
+                        client = client,
+                        onReloadAfter = { reloads++ },
+                        onAccessDenied = { denied++ },
+                        onSuccess = { error("unexpected success: $it") },
+                        onFailure = { failureMsg = it },
+                        onFinish = { finishes++ },
+                    )
+                    assertEquals(reqBefore + 1, server.requestCount)
+                    assertEquals(1, reloads)
+                    assertEquals(1, finishes)
+                    assertEquals(0, denied)
+                    assertFalse("HTTP $code must not claim partial deletion: $failureMsg", failureMsg.orEmpty().contains("可能已部分删除"))
+                }
+            }
+        }
+
     private fun jsonResponse(body: String): MockResponse =
         MockResponse()
             .setResponseCode(200)

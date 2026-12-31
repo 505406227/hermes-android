@@ -29,24 +29,36 @@ internal fun nativeToolObject(result: Any?): JSONObject? {
  * retain the result. Follow Hermes agent.display's structured checks without
  * treating words in a file, nested error fields or progress text as failures.
  */
+private fun isComputerUseFailurePayload(data: JSONObject): Boolean =
+    data.opt("ok") == false && (data.hasValue("code") || data.hasValue("message"))
+
 internal fun nativeToolFailed(
     name: String,
     result: Any?,
     verdict: Boolean? = null,
 ): Boolean {
-    if (verdict != null) return verdict
-    val data = nativeToolObject(result) ?: return false
-    if (data.opt("is_error") == true) return true
-    if (data.opt("guardrail_refusal") == true) return false
+    if (verdict == true) return true
+    if (verdict == false && name != "computer_use") return false
+    val data = nativeToolObject(result)
+    if (verdict == false) {
+        return data != null &&
+            data.opt("guardrail_refusal") != true &&
+            data.opt("declined") != true &&
+            isComputerUseFailurePayload(data)
+    }
+    if (data == null) return false
+    if (data.opt("guardrail_refusal") == true || data.opt("declined") == true) return false
     val error = data.hasValue("error")
     if (!error && (name == "write_file" && data.has("bytes_written") || name == "patch" && data.opt("success") == true)) {
         return false
     }
+    if (data.opt("is_error") == true) return true
     if (data.hasValue("user_summary")) return true
     if (name == "terminal") {
         val exit = data.opt("exit_code") as? Number ?: return false
         return exit.toLong() != 0L
     }
+    if (name == "computer_use" && isComputerUseFailurePayload(data)) return true
     if (error || data.opt("success") == false && data.hasValue("message")) return true
     when (data.nativeText("status").lowercase()) {
         "error", "failed" -> return true
