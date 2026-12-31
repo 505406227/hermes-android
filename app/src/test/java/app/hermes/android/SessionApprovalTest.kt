@@ -834,11 +834,17 @@ class SessionApprovalTest {
                     formatApprovalSandboxBadges(part, locale).map { it.first } +
                     listOf(
                         formatApprovalRunsOn("device", locale).orEmpty(),
+                        formatPromptCountdownLabel(300L, locale),
+                        formatPromptCountdownLabel(61L, locale),
+                        formatPromptCountdownLabel(45L, locale),
                         "a".repeat(501).denialReasonIssue(locale).orEmpty(),
                     )
             allCardStrings.forEach { text ->
                 assertFalse("Unexpected CJK in $locale: $text", text.any { it in '\u4e00'..'\u9fff' })
             }
+            assertEquals("About 5 min left", formatPromptCountdownLabel(300L, locale))
+            assertEquals("About 2 min left", formatPromptCountdownLabel(61L, locale))
+            assertEquals("45s left", formatPromptCountdownLabel(45L, locale))
             assertEquals("Allow", BubbleDirectApproval("r1", "s", canApproveInline = true, locale = locale).allowLabel)
             assertEquals(
                 "View edit",
@@ -859,6 +865,8 @@ class SessionApprovalTest {
             assertTrue(enBubble.summary.contains("Runs on: Your device"))
             assertTrue(enBubble.summary.contains("Why asked: Manual approval is active"))
         }
+        assertEquals("剩余约 5 分钟", formatPromptCountdownLabel(300L, HermesLocale.ZH_CN))
+        assertEquals("还剩 45 秒", formatPromptCountdownLabel(45L, HermesLocale.ZH_CN))
         assertEquals("允许", BubbleDirectApproval("z1", "s", canApproveInline = true, locale = HermesLocale.ZH_CN).allowLabel)
         assertEquals(
             "查看修改",

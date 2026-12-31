@@ -136,17 +136,31 @@ internal fun ChatWithPrompts(
                         .padding(horizontal = promptHorizontalPadding, vertical = 4.dp),
                 ) {
                     if (requests.size > 1) {
+                        val zh = LocalHermesLocale.current == HermesLocale.ZH_CN
                         TextButton(
                             modifier =
                                 Modifier
                                     .align(Alignment.End)
                                     .heightIn(min = HandTarget)
                                     .semantics {
-                                        contentDescription = "切换待处理请求，当前第 ${index + 1} 项，共 ${requests.size} 项"
+                                        contentDescription =
+                                            if (zh) {
+                                                "切换待处理请求，当前第 ${index + 1} 项，共 ${requests.size} 项"
+                                            } else {
+                                                "Switch pending request, ${index + 1} of ${requests.size}"
+                                            }
                                     },
                             enabled = busy == null,
                             onClick = { onSelect(requests[(index + 1) % requests.size].promptSection()) },
-                        ) { Text("请求 ${index + 1} / ${requests.size} · 切换") }
+                        ) {
+                            Text(
+                                if (zh) {
+                                    "请求 ${index + 1} / ${requests.size} · 切换"
+                                } else {
+                                    "Request ${index + 1} / ${requests.size} · Switch"
+                                },
+                            )
+                        }
                     }
                     val notice = notices.singleOrNull { it.time == live.startedAt && it.section == part.promptSection() }
                     TargetPromptCard(
@@ -196,6 +210,7 @@ internal fun ComposerPromptMorphBody(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (requests.size > 1) {
+                val zh = LocalHermesLocale.current == HermesLocale.ZH_CN
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -211,11 +226,23 @@ internal fun ComposerPromptMorphBody(
                                     .heightIn(min = 38.dp)
                                     .semantics {
                                         contentDescription =
-                                            "切换待处理请求，当前第 ${activeIndex + 1} 项，共 ${requests.size} 项"
+                                            if (zh) {
+                                                "切换待处理请求，当前第 ${activeIndex + 1} 项，共 ${requests.size} 项"
+                                            } else {
+                                                "Switch pending request, ${activeIndex + 1} of ${requests.size}"
+                                            }
                                     },
                             enabled = morph.busy == null,
                             onClick = { morph.onSelect(requests[(activeIndex + 1) % requests.size].promptSection()) },
-                        ) { Text("请求 ${activeIndex + 1} / ${requests.size} · 切换") }
+                        ) {
+                            Text(
+                                if (zh) {
+                                    "请求 ${activeIndex + 1} / ${requests.size} · 切换"
+                                } else {
+                                    "Request ${activeIndex + 1} / ${requests.size} · Switch"
+                                },
+                            )
+                        }
                     }
                     ComposerPromptMinimizePill(onClick = onMinimize)
                 }
@@ -256,21 +283,23 @@ internal fun ComposerPromptMorphBody(
     }
 }
 
-/** Subtle top-right minimize pill ("收起") on the morphed Approval / Clarification surface. */
+/** Subtle top-right minimize pill ("收起" / "Minimize") on the morphed Approval / Clarification surface. */
 @Composable
 internal fun ComposerPromptMinimizePill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val zh = LocalHermesLocale.current == HermesLocale.ZH_CN
+    val a11y = if (zh) "收起待处理请求" else "Minimize pending request"
     val pillShape = RoundedCornerShape(12.dp)
     Box(
         modifier =
             modifier
                 .heightIn(min = 36.dp)
                 .clip(pillShape)
-                .clickable(role = Role.Button, onClickLabel = "收起待处理请求", onClick = onClick)
-                .semantics { contentDescription = "收起待处理请求" }
+                .clickable(role = Role.Button, onClickLabel = a11y, onClick = onClick)
+                .semantics { contentDescription = a11y }
                 .testTag("composer-prompt-minimize"),
         contentAlignment = Alignment.Center,
     ) {
@@ -286,7 +315,7 @@ internal fun ComposerPromptMinimizePill(
         ) {
             AppIcon(name = AppIconName.ChevronDown, size = 12.dp, tint = scheme.onSurfaceVariant)
             Text(
-                text = "收起",
+                text = if (zh) "收起" else "Minimize",
                 style = MaterialTheme.typography.labelMedium,
                 color = scheme.onSurfaceVariant,
                 maxLines = 1,
@@ -324,9 +353,13 @@ internal fun ComposerPromptMinimizedBar(
                         ?.question
                         ?.trim()
                         .orEmpty()
-                if (q.isNotBlank()) "待澄清 · $q" else "需要澄清"
+                if (q.isNotBlank()) {
+                    if (zh) "待澄清 · $q" else "Needs clarification · $q"
+                } else {
+                    if (zh) "需要澄清" else "Needs clarification"
+                }
             }
-            else -> "待处理请求"
+            else -> if (zh) "待处理请求" else "Pending request"
         }
     val shape = RoundedCornerShape(14.dp)
     Row(
@@ -338,8 +371,11 @@ internal fun ComposerPromptMinimizedBar(
                 .clip(shape)
                 .background(scheme.surfaceContainerLow, shape)
                 .border(0.75.dp, accent.copy(alpha = 0.45f), shape)
-                .clickable(role = Role.Button, onClickLabel = "展开待处理请求", onClick = onExpand)
-                .padding(start = 12.dp, end = 8.dp, top = 4.dp, bottom = 4.dp)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = if (zh) "展开待处理请求" else "Expand pending request",
+                    onClick = onExpand,
+                ).padding(start = 12.dp, end = 8.dp, top = 4.dp, bottom = 4.dp)
                 .testTag("composer-prompt-minimized-bar"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -361,7 +397,7 @@ internal fun ComposerPromptMinimizedBar(
         )
         if (requestCount > 1) {
             Text(
-                text = "$requestCount 项",
+                text = if (zh) "$requestCount 项" else "$requestCount items",
                 style = MaterialTheme.typography.labelSmall.tabular(),
                 color = scheme.onSurfaceVariant,
                 maxLines = 1,
@@ -377,7 +413,7 @@ internal fun ComposerPromptMinimizedBar(
         }
         val expandShape = RoundedCornerShape(10.dp)
         Text(
-            text = "展开",
+            text = if (zh) "展开" else "Expand",
             modifier =
                 Modifier
                     .clip(expandShape)
@@ -607,11 +643,26 @@ private data class PromptTimingState(
     val expired: Boolean,
 )
 
+internal fun formatPromptCountdownLabel(
+    seconds: Long,
+    locale: HermesLocale = HermesLocale.ZH_CN,
+): String {
+    val zh = locale == HermesLocale.ZH_CN
+    return if (seconds > 60) {
+        val mins = (seconds + 59) / 60
+        if (zh) "剩余约 $mins 分钟" else "About $mins min left"
+    } else {
+        if (zh) "还剩 $seconds 秒" else "${seconds}s left"
+    }
+}
+
 @Composable
 private fun rememberPromptTiming(
     live: LiveTurn,
     part: Part,
 ): PromptTimingState {
+    val locale = LocalHermesLocale.current
+    val zh = locale == HermesLocale.ZH_CN
     val deadline = part.promptExpiry()
     val restored = part is Part.Clarify && part.restored
     val state by produceState(
@@ -619,6 +670,7 @@ private fun rememberPromptTiming(
         live,
         part,
         deadline,
+        locale,
     ) {
         if (deadline == null) {
             value = PromptTimingState(label = "", expired = false)
@@ -632,14 +684,15 @@ private fun rememberPromptTiming(
                 break
             }
             val seconds = (ms - 1L) / 1000L + 1L
-            val left = if (seconds > 60) "剩余约 ${(seconds + 59) / 60} 分钟" else "还剩 $seconds 秒"
+            val left = formatPromptCountdownLabel(seconds, locale)
             value = PromptTimingState(label = left, expired = false)
             delay(if (seconds > 60) (ms - 1L) % 60_000L + 1L else (ms - 1L) % 1_000L + 1L)
         }
     }
     val text =
         listOfNotNull(
-            "服务已恢复，回答将作为下一条消息排队".takeIf { restored },
+            (if (zh) "服务已恢复，回答将作为下一条消息排队" else "Service restored; answer will queue as the next message")
+                .takeIf { restored },
             state.label.takeIf { it.isNotEmpty() },
         ).joinToString(" · ")
     return PromptTimingState(label = text, expired = state.expired)

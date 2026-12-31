@@ -758,25 +758,30 @@ class SessionApprovalDeviceTest {
         ui.setContent {
             HermesTheme {
                 ProvideHermesLocaleLayoutDirection(effectiveLocale = locale.value) {
-                    Column(Modifier.verticalScroll(rememberScrollState())) {
-                        if (morphMode.value) {
-                            ApprovalMorphContent(
-                                p = LocalPalette.current,
-                                part = prompt,
-                                busy = false,
-                                available = true,
-                                allowSession = true,
-                                allowPermanent = true,
-                            ) {}
-                        } else {
-                            ApprovalCard(
-                                p = LocalPalette.current,
-                                part = prompt,
-                                busy = false,
-                                available = true,
-                                allowSession = true,
-                                allowPermanent = true,
-                            ) {}
+                    val reviewContext =
+                        ApprovalReviewContext(countdownText = formatPromptCountdownLabel(300L, locale.value))
+                    CompositionLocalProvider(LocalApprovalReviewContext provides reviewContext) {
+                        Column(Modifier.verticalScroll(rememberScrollState())) {
+                            if (morphMode.value) {
+                                ApprovalMorphContent(
+                                    p = LocalPalette.current,
+                                    part = prompt,
+                                    busy = false,
+                                    available = true,
+                                    allowSession = true,
+                                    allowPermanent = true,
+                                    headerTrailing = { ComposerPromptMinimizePill(onClick = {}) },
+                                ) {}
+                            } else {
+                                ApprovalCard(
+                                    p = LocalPalette.current,
+                                    part = prompt,
+                                    busy = false,
+                                    available = true,
+                                    allowSession = true,
+                                    allowPermanent = true,
+                                ) {}
+                            }
                         }
                     }
                 }
@@ -785,6 +790,7 @@ class SessionApprovalDeviceTest {
 
         // ZH_CN: card chrome & description are both Chinese.
         ui.onNodeWithText("操作审批").assertExists()
+        ui.onNodeWithText("剩余约 5 分钟").assertExists()
         ui.onNodeWithText("这台手机").assertExists()
         ui.onNodeWithText("允许选定要操作的窗口吗？").performScrollTo().assertIsDisplayed()
         ui.onAllNodesWithText("查看原样").assertCountEquals(2)
@@ -808,6 +814,10 @@ class SessionApprovalDeviceTest {
                 locale.value = HermesLocale.EN
             }
             ui.onNodeWithText("Action approval").assertExists()
+            ui.onNodeWithText("About 5 min left").assertExists()
+            if (isMorph) {
+                ui.onNodeWithText("Minimize").assertExists()
+            }
             ui.onNodeWithText("This phone").assertExists()
             ui.onNodeWithText("Allow selecting the target window?").performScrollTo().assertIsDisplayed()
             ui.onAllNodesWithText("View original").assertCountEquals(2)
@@ -820,7 +830,7 @@ class SessionApprovalDeviceTest {
             ui.onNodeWithText("Hide original").assertExists()
             ui.onNodeWithTag("approval-summary-detail-toggle").performScrollTo().performClick()
             ui.onAllNodesWithText("View original").assertCountEquals(2)
-            for (zhText in listOf("操作审批", "查看原样", "收起原样", "拒绝", "允许一次", "本会话允许", "触发原因", "运行位置", "这台手机")) {
+            for (zhText in listOf("操作审批", "剩余约", "还剩", "收起", "查看原样", "拒绝", "允许一次", "本会话允许", "触发原因", "运行位置", "这台手机")) {
                 ui.onNodeWithText(zhText, substring = true).assertDoesNotExist()
             }
             ui.onNodeWithText("Allow for session").performScrollTo().performClick()
