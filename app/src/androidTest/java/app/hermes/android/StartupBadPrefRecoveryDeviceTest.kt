@@ -381,7 +381,7 @@ class StartupBadPrefRecoveryDeviceTest {
             assertEquals("solo-draft", raw.getString("mo_composer_draft:new", null))
         }
 
-        // Wrong-typed KEY_DRAFT is removed without affecting sibling sessions or composer drafts.
+        // Inspection must not erase a wrong-typed table. Only a confirmed new draft may replace it.
         withIsolatedPrefFile { _, _, raw ->
             val validSessions =
                 JSONArray()
@@ -395,8 +395,24 @@ class StartupBadPrefRecoveryDeviceTest {
                     .putString("mo_composer_draft:new", "draft-ok")
                     .commit(),
             )
+            val storage = ChatPreferences.of(raw)
+            val fresh = PendingDraft("新稿", "fresh", slot = "fresh", native = true, botProfile = "default")
             assertTrue(readDraftTableWithout(raw, "").isEmpty())
-            assertFalse(raw.contains(KEY_DRAFT))
+            assertTrue(readDraftTableWithout(storage, "").isEmpty())
+            assertEquals(77, raw.getInt(KEY_DRAFT, -1))
+            storage.writing {
+                val stale = storage.edit()
+                assertFalse(stale.removeMatchingDrafts(storage, listOf(fresh)))
+                assertTrue(stale.commit())
+                assertEquals(77, raw.getInt(KEY_DRAFT, -1))
+
+                val writer = storage.edit()
+                assertEquals(fresh, writer.putDraftSlot(storage, fresh))
+                assertEquals(77, raw.getInt(KEY_DRAFT, -1))
+                assertTrue(writer.commit())
+            }
+            assertEquals(listOf(fresh), readDraftTableWithout(raw, ""))
+            assertEquals(listOf(fresh), readDraftTableWithout(storage, ""))
             assertEquals(validSessions, raw.getString(KEY_SESSIONS, null))
             assertEquals("draft-ok", raw.getString("mo_composer_draft:new", null))
         }
@@ -1092,6 +1108,9 @@ class StartupBadPrefRecoveryDeviceTest {
                     writeSavedSessionIndex(edit, listOf(older, newer, legacy), readSavedSessionIndex(prefs))
                 }
                 assertTrue(edit.commit())
+                // Each recovered group goes to the front. A moved edit is matched after the local edits.
+                val expected = if (moved) listOf("原稿", "修订", "旧编辑") else listOf("旧编辑", "原稿", "修订")
+                var firstIds = emptyList<String>()
                 repeat(2) { attempt ->
                     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
                     val state = ChatState(ComposerDraftStore(context, storage)).apply { logged = true }
@@ -1120,7 +1139,10 @@ class StartupBadPrefRecoveryDeviceTest {
                         }
                         assertEquals("receipt", editor.nativePending?.admissionId)
                         assertEquals("新消息", editor.pendingText)
-                        assertEquals(listOf("原稿", "修订", "旧编辑"), editor.queue.entries.map { it.text })
+                        assertEquals(expected, editor.queue.entries.map { it.text })
+                        val ids = editor.queue.entries.map { it.id }
+                        assertEquals(expected.size, ids.distinct().size)
+                        if (attempt == 0) firstIds = ids else assertEquals(firstIds, ids)
                         assertTrue(editor.queue.paused && editor.queue.entries.all { it.draftOnly && it.separateDraft })
                         assertTrue(readSavedSessionIndex(prefs).retainedEdits.isEmpty())
                         assertTrue(readDraftTableWithout(prefs, "").isEmpty())

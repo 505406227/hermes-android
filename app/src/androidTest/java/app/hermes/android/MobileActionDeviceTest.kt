@@ -1408,12 +1408,37 @@ class MobileActionDeviceTest {
             val receipts = MobileReceiptLog(app, fixture.scope, profile)
             val ledger = MobileEffectLedger(app, fixture.scope, profile)
             val owner = mobileReminderOwner(fixture.account, profile)
+
+            fun clearTimer(id: String) {
+                // A failed assertion may outlive this timer. Only its own history belongs to this fixture.
+                val rows = app.getSharedPreferences("mobile-reminders-v1", Context.MODE_PRIVATE)
+                synchronized(rows) {
+                    try {
+                        reminders.cancelPending(id)
+                    } finally {
+                        val edit = rows.edit().remove(id).remove(MobileReminderRecord.key(id))
+                        check(edit.commit())
+                    }
+                }
+            }
+
+            val login = requireNotNull(fixture.api.identity)
+            val space = fixture.scope.identity
+            check(AccountStorageScope.forAccount(fixture.origin, login).identity == space)
+            val spaces = app.getSharedPreferences("mo_dashboard_local_spaces", Context.MODE_PRIVATE)
+            // Register this loopback account through the same index as a signed-in server.
+            synchronized(spaces) {
+                check(!spaces.contains(space))
+                LocalDataMigration(app).open(fixture.origin, login)
+            }
+            var reminderId: String? = null
             try {
                 reg.prepare(binding.id, withdrawing = false)
                 reg.temporary(binding.id)
                 assertTrue(ledger.reserve(binding, taskA))
-                reminders.schedule(owner, profile, MobileAction.Timer(seconds = 60L, label = "合成提醒A")) {}
-                assertEquals(1, reminders.current(owner).size)
+                val timer = reminders.schedule(owner, profile, MobileAction.Timer(seconds = 60L, label = "合成提醒A")) {}
+                reminderId = timer.getString("id")
+                assertEquals(reminderId, reminders.current(owner).single().id)
                 receipts.prepare(binding, taskA, mobileResult("succeeded"), parallel = true)
                 reg.clearTemporary(binding.id)
                 assertNotNull(ledger.unconfirmed)
@@ -1454,9 +1479,13 @@ class MobileActionDeviceTest {
                 assertFalse(ledger.canReserve(binding, taskA))
                 assertNull(receipts.reserve(binding, taskA))
                 assertTrue(ledger.canReserve(binding, taskB))
-                assertEquals(1, reminders.current(owner).size)
+                assertEquals(reminderId, reminders.current(owner).single().id)
             } finally {
-                reminders.current(owner).forEach { reminders.cancel(owner, it.id) {} }
+                try {
+                    reminderId?.let(::clearTimer)
+                } finally {
+                    check(spaces.edit().remove(space).commit())
+                }
             }
         }
     }
