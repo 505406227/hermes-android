@@ -261,12 +261,90 @@ class EarlierMessageSearchTest {
         controller.loadEarlier(testScope, target, "新词", fetcher) { true }
         testScope.advanceUntilIdle()
         assertEquals(3, callIndex)
-        assertTrue(controller.state.phase is EarlierSearchPhase.Failed)
+        val interrupted = controller.state.phase as EarlierSearchPhase.Failed
+        assertNull(interrupted.issue.message(HermesLocale.EN))
+        assertTrue(interrupted.retryable)
 
         // Reconnecting does NOT auto-fire a fetch.
         controller.syncScope("acct-2", online = true, restricted = false, directoryDenied = false, directoryVerified = true)
         testScope.advanceUntilIdle()
         assertEquals(3, callIndex)
+        assertEquals(interrupted, controller.state.phase)
+        assertEquals(target.key, controller.state.selectedTargetKey)
+        assertNull(interrupted.issue.message(HermesLocale.AR))
+    }
+
+    @Test
+    fun earlierFailuresFollowTheDisplayLanguageWithoutFetchingOrExposingTransportErrors() {
+        val scope = TestScope(dispatcher)
+        val target = EarlierMessageTarget("alpha", "alpha/chat", "alpha/root", "A", 1L, 20, false, "cli")
+        val controller = EarlierMessageSearchController()
+        controller.syncScope("account", online = true, restricted = false, directoryDenied = false, directoryVerified = true)
+        val hint = "Try again at 12:30 · 7%"
+        var calls = 0
+        val fetcher =
+            object : EarlierHistoryPageFetcher {
+                override suspend fun loadPage(
+                    target: EarlierMessageTarget,
+                    offset: Int,
+                    stillCurrent: () -> Boolean,
+                ): SessionMessagesOutcome =
+                    when (++calls) {
+                        1 -> throw ServiceReadDeferred(ServiceIssue.RATE_LIMITED, 62_000L)
+                        2 -> SessionMessagesOutcome.Failure(hint, retryable = true, httpCode = 429)
+                        3 -> SessionMessagesOutcome.Failure("private", retryable = true, httpCode = 503)
+                        4 -> SessionMessagesOutcome.Unauthorized
+                        else -> SessionMessagesOutcome.Failure("private", retryable = false, httpCode = 404)
+                    }
+            }
+
+        fun load(): EarlierSearchIssue {
+            controller.loadEarlier(scope, target, "query", fetcher) { true }
+            scope.advanceUntilIdle()
+            return (controller.state.phase as EarlierSearchPhase.Failed).issue
+        }
+
+        val pause = load()
+        assertEquals("暂缓读取。2 分钟后重试。", pause.message(HermesLocale.ZH_CN, 1_000L))
+        assertEquals("Loading paused. Retry in 1 s.", pause.message(HermesLocale.EN, 61_001L))
+        val retry = serverRetryHint(62_000L, 41_000L, HermesLocale.AR)
+        assertTrue(pause.message(HermesLocale.AR, 41_000L).orEmpty().contains(requireNotNull(retry)))
+        assertEquals(AppStrings.resolve(HermesLocale.EN, AppStringKey.GUIDE_RATE_LIMITED), pause.message(HermesLocale.EN, 62_000L))
+        assertEquals(1, calls)
+        val limited = load()
+        assertTrue(limited.message(HermesLocale.AR).orEmpty().contains("\u2068$hint\u2069"))
+        assertEquals("$hint，本机已加载结果和草稿不受影响。", limited.message(HermesLocale.ZH_CN))
+        val failed = load()
+        assertEquals("暂时无法读取历史消息，本机已加载结果和草稿不受影响。", failed.message(HermesLocale.ZH_CN))
+        assertFalse(failed.message(HermesLocale.EN).orEmpty().contains("private"))
+        assertTrue(load().message(HermesLocale.EN).orEmpty().startsWith("Sign in again"))
+        assertTrue(load().message(HermesLocale.AR).orEmpty().startsWith("هذه المحادثة"))
+        assertTrue(target.key in controller.state.deniedTargets)
+        assertNull(controller.state.selectedTargetKey)
+        assertEquals(5, calls)
+    }
+
+    @Test
+    fun dashboardErrorsKeepRetryTimingWithoutFreezingTheSearchLanguage() {
+        fun ApiException.issue() = historyFailure(now = 1_000L).earlierSearchIssue()
+
+        val busy = DashboardHttpFailure(429, null, null).issue()
+        assertTrue(busy.message(HermesLocale.EN).orEmpty().startsWith("The server is busy. Try again later"))
+        assertTrue(busy.message(HermesLocale.AR).orEmpty().startsWith("الخادم مشغول"))
+        val response = DashboardHttpFailure(429, "Wed, 21 Oct 2015 07:29:01 GMT", "Wed, 21 Oct 2015 07:28:00 GMT", now = 1_000L)
+        val timed = response.historyFailure(now = 1_500L).earlierSearchIssue()
+        assertTrue(timed.message(HermesLocale.ZH_CN, 1_500L).orEmpty().contains("2 分钟后重试"))
+        assertTrue(timed.message(HermesLocale.EN, 61_001L).orEmpty().contains("Retry in 1 s"))
+        assertEquals(busy.message(HermesLocale.EN), timed.message(HermesLocale.EN, 62_000L))
+
+        val pause = ServiceReadDeferred(ServiceIssue.RATE_LIMITED, 62_000L)
+        assertEquals(EarlierSearchIssue.Deferred(pause.issue, pause.retryAtMs), pause.issue())
+        for (code in listOf(429, 503)) {
+            val login = AuthRefreshBackoffApiException(AuthRefreshBackoffException(code, 61_000L, "private")).issue()
+            assertTrue(login.message(HermesLocale.EN, 61_001L).orEmpty().startsWith("Couldn't refresh your sign-in. Retry in 1 s"))
+            assertFalse(login.message(HermesLocale.AR, 1_000L).orEmpty().contains("private"))
+            assertFalse(login.message(HermesLocale.EN, 62_000L).orEmpty().contains("Retry in"))
+        }
     }
 
     @Test

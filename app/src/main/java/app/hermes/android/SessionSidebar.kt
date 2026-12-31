@@ -1820,6 +1820,7 @@ private fun SessionSidebar(
         if (showArchived && supportsCloudArchive) onLoadArchivedSessions?.invoke()
     }
 
+    val labels = LocalHermesLocale.current.sidebarLabels
     val destinations = LocalDrawerDestinations.current
     val showScopeTabs = destinations != null && !destinations.minimal
     LaunchedEffect(drawerVisible, showScopeTabs, sidebarScopeTab) {
@@ -1970,7 +1971,7 @@ private fun SessionSidebar(
             )
             if (showScopeTabs && !editingSearch && !serverSwitcherOpen && !showArchived) {
                 HermesSegmentedControl(
-                    options = listOf("私聊", "群聊", "项目"),
+                    options = labels.tabs,
                     selectedIndex = sidebarScopeTab.coerceIn(0, 2),
                     onSelect = { idx ->
                         revealedRowKey = null
@@ -2148,8 +2149,8 @@ private fun SessionSidebar(
                 botLabels = botLabels,
                 emptyMessage =
                     when {
-                        showArchived -> "暂无已归档会话"
-                        showScopeTabs && sidebarScopeTab == 1 -> "暂无群聊会话"
+                        showArchived -> labels.emptyArchive
+                        showScopeTabs && sidebarScopeTab == 1 -> labels.emptyGroups
                         else -> null
                     },
                 revealedRowKey = revealedRowKey,
@@ -2732,6 +2733,7 @@ private fun SidebarProjectList(
     onManageProjects: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
+    val labels = LocalHermesLocale.current.sidebarLabels
     val scheme = MaterialTheme.colorScheme
     val pull = rememberPullToRefreshState()
     var refreshing by remember { mutableStateOf(false) }
@@ -2785,7 +2787,7 @@ private fun SidebarProjectList(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = if (filteredProjects.isEmpty()) "项目列表" else "共 ${filteredProjects.size} 个项目",
+                        text = labels.projectCount(filteredProjects.size),
                         style = MaterialTheme.typography.labelMedium.tabular(),
                         color = scheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f),
@@ -2794,7 +2796,7 @@ private fun SidebarProjectList(
                     )
                     if (onCreateProject != null) {
                         HermesButton(
-                            text = "新建",
+                            text = labels.create,
                             onClick = onCreateProject,
                             style = HermesButtonStyle.Text,
                             leadingIcon = AppIconName.Add,
@@ -2803,7 +2805,7 @@ private fun SidebarProjectList(
                     }
                     if (onManageProjects != null) {
                         HermesButton(
-                            text = if (onCreateProject == null) "管理项目" else "管理",
+                            text = if (onCreateProject == null) labels.manageProjects else labels.manage,
                             onClick = onManageProjects,
                             style = HermesButtonStyle.Text,
                             modifier = Modifier.testTag("sidebar-projects-manage"),
@@ -2834,7 +2836,7 @@ private fun SidebarProjectList(
                             color = scheme.onSurfaceVariant,
                         )
                         HermesButton(
-                            text = "重新加载",
+                            text = labels.reload,
                             onClick = onRefresh,
                             style = HermesButtonStyle.Tonal,
                         )
@@ -2849,14 +2851,14 @@ private fun SidebarProjectList(
                     ) {
                         HermesEmptyStateArt(size = 96.dp)
                         Text(
-                            text = "暂无项目",
+                            text = labels.emptyProjects,
                             style = MaterialTheme.typography.bodySmall,
                             color = scheme.onSurfaceVariant,
                         )
                         val emptyAction = onCreateProject ?: onManageProjects
                         if (emptyAction != null) {
                             HermesButton(
-                                text = if (onCreateProject != null) "新建项目" else "管理项目",
+                                text = if (onCreateProject != null) labels.newProject else labels.manageProjects,
                                 onClick = emptyAction,
                                 style = HermesButtonStyle.Tonal,
                                 leadingIcon = AppIconName.Add,
@@ -2916,6 +2918,8 @@ private fun SidebarProjectGroupCard(
     onRevealedRowKeyChange: (String?) -> Unit,
     onToggleExpanded: () -> Unit,
 ) {
+    val locale = LocalHermesLocale.current
+    val labels = locale.sidebarLabels
     val scheme = MaterialTheme.colorScheme
     val reducedMotion = rememberReducedMotion()
     val cardShape = RoundedCornerShape(16.dp)
@@ -2924,11 +2928,17 @@ private fun SidebarProjectGroupCard(
     val botLabel = project.botLabel?.ifBlank { null } ?: project.profile?.let { botLabels[it]?.ifBlank { it } ?: it }
     val kindLabel =
         when (project.kind) {
-            ProjectKind.Repository -> "代码库"
-            ProjectKind.Unassigned -> "未归属"
+            ProjectKind.Repository -> labels.repository
+            ProjectKind.Unassigned -> labels.unassigned
             ProjectKind.Saved -> null
         }
-    val metaLine = listOfNotNull(botLabel, kindLabel, countLabel, project.subtitle?.ifBlank { null }).joinToString(" · ")
+    val metaLine =
+        listOfNotNull(
+            botLabel?.let(locale::isolateTitle),
+            kindLabel,
+            countLabel,
+            project.subtitle?.takeIf(String::isNotBlank)?.let(locale::isolateTitle),
+        ).joinToString(" · ")
 
     Column(
         modifier =
@@ -2946,7 +2956,7 @@ private fun SidebarProjectGroupCard(
                     .heightIn(min = HandTarget)
                     .clickable(role = Role.Button, onClick = onToggleExpanded)
                     .semantics {
-                        stateDescription = if (expanded) "已展开" else "已收起"
+                        stateDescription = if (expanded) labels.expanded else labels.collapsed
                     }.padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2982,7 +2992,7 @@ private fun SidebarProjectGroupCard(
             if (project.onOpenProject != null) {
                 HermesIconButton(
                     icon = AppIconName.ChevronRight,
-                    contentDescription = "打开项目 ${project.name}",
+                    contentDescription = labels.openProject(project.name),
                     compact = true,
                     onClick = project.onOpenProject,
                 )
@@ -3012,7 +3022,7 @@ private fun SidebarProjectGroupCard(
                 )
                 if (sessions.isEmpty()) {
                     Text(
-                        text = "暂无关联会话",
+                        text = labels.noLinkedChats,
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -3053,6 +3063,7 @@ private fun ArchivedViewHeader(
     loading: Boolean,
     onBack: () -> Unit,
 ) {
+    val backToChats = LocalHermesLocale.current.sidebarLabels.backToChats
     val scheme = MaterialTheme.colorScheme
     Row(
         modifier =
@@ -3071,10 +3082,10 @@ private fun ArchivedViewHeader(
             name = AppIconName.Back,
             size = 18.dp,
             tint = scheme.onPrimaryContainer,
-            contentDescription = "返回常用会话",
+            contentDescription = backToChats,
         )
         Text(
-            text = "返回常用会话",
+            text = backToChats,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
             color = scheme.onPrimaryContainer,
@@ -3155,12 +3166,13 @@ private fun SidebarArchiveToggle(
     onToggle: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val labels = LocalHermesLocale.current.sidebarLabels
     val label =
         when {
-            expanded -> "返回常用会话"
-            supportsCloudArchive && archivedCount > 0 -> "已归档会话（$archivedCount）"
-            supportsCloudArchive -> "查看已归档会话"
-            else -> "本机归档（$archivedCount）"
+            expanded -> labels.backToChats
+            supportsCloudArchive && archivedCount > 0 -> labels.archiveCount(archivedCount)
+            supportsCloudArchive -> labels.showArchive
+            else -> labels.localArchiveCount(archivedCount)
         }
     HermesListRow(
         title = label,
@@ -3202,6 +3214,7 @@ private fun SessionHistoryList(
     footerItem: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val labels = LocalHermesLocale.current.sidebarLabels
     val pull = rememberPullToRefreshState()
     val rows = rememberSidebarRows(items, list, drawerOpen, headerCount = shortcuts.size)
     val trackEntry = drawerOpen && reportViewport && !multiSelectMode
@@ -3330,9 +3343,9 @@ private fun SessionHistoryList(
             val feedback =
                 when {
                     items.isNotEmpty() || rows.isNotEmpty() -> null
-                    directory.error != null -> "暂时无法打开会话"
+                    directory.error != null -> labels.chatsUnavailable
                     emptyMessage != null -> emptyMessage
-                    directory.hasResult -> "暂无会话"
+                    directory.hasResult -> labels.emptyChats
                     else -> null
                 }
             if (feedback == null && directory.loading && items.isEmpty() && rows.isEmpty()) {
@@ -3359,7 +3372,7 @@ private fun SessionHistoryList(
                                 style = MaterialTheme.typography.bodySmall,
                             )
                             HermesButton(
-                                text = "重新加载",
+                                text = labels.reload,
                                 onClick = { refreshManually() },
                                 style = HermesButtonStyle.Tonal,
                             )
@@ -3863,7 +3876,10 @@ internal fun SidebarSessionRow(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         val subLabel =
-                            listOfNotNull(botDisplay, externalLabel).joinToString(" · ")
+                            listOfNotNull(
+                                botDisplay?.let(sidebarLocale::isolateTitle),
+                                externalLabel?.let(sidebarLocale::isolateTitle),
+                            ).joinToString(" · ")
                         if (subLabel.isNotEmpty()) {
                             Text(
                                 text = subLabel,
@@ -3876,10 +3892,10 @@ internal fun SidebarSessionRow(
                             )
                         }
                         if (showLocalOnlyPill) {
-                            HermesTonalBadge(text = "仅本机", tone = HermesBadgeTone.Neutral, tabular = false)
+                            HermesTonalBadge(text = sidebarLocale.sidebarLabels.localOnly, tone = HermesBadgeTone.Neutral, tabular = false)
                         }
                         if (showArchivedTag) {
-                            HermesTonalBadge(text = "已归档", tone = HermesBadgeTone.Neutral, tabular = false)
+                            HermesTonalBadge(text = sidebarLocale.sidebarLabels.archived, tone = HermesBadgeTone.Neutral, tabular = false)
                         }
                     }
                 }
@@ -4045,7 +4061,7 @@ private fun SidebarSessionStatusLabel(
             )
         }
         Text(
-            text = status,
+            text = LocalHermesLocale.current.sidebarLabels.rowStatus(status),
             color = textColor,
             fontSize = 11.sp,
             lineHeight = 14.sp,

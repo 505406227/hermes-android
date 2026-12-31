@@ -626,7 +626,8 @@ internal fun SidebarSearchField(
     cloudSearchEnabled: Boolean = false,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val searchLabel = if (cloudSearchEnabled) "搜索本机或当前实例" else "搜索本机会话"
+    val labels = LocalHermesLocale.current.sidebarLabels
+    val searchLabel = if (cloudSearchEnabled) labels.searchBoth else labels.searchDevice
     val field =
         Modifier
             .padding(horizontal = 14.dp, vertical = 6.dp)
@@ -710,7 +711,7 @@ private fun SidebarSearchRow(
             IconButton(onClick = onClear, modifier = Modifier.size(48.dp)) {
                 Icon(
                     painterResource(R.drawable.ic_session_search_clear),
-                    "清空搜索",
+                    LocalHermesLocale.current.sidebarLabels.clear,
                     Modifier.size(18.dp),
                     tint = iconTint,
                 )
@@ -770,8 +771,8 @@ internal fun SidebarSearchResults(
     val queryAllowed = query.fitsRemoteSessionSearch()
     val participants = remoteSearch?.participants.orEmpty().filter { selectedBotProfile == null || it == selectedBotProfile }
     val serverReady = participants.isNotEmpty() && queryAllowed && !isOffline
-    val range = selectedBotProfile?.let { botLabels[it] ?: it } ?: "${participants.size} 个 Bot"
-    val channels = if (includeExternalChannels) "私聊和外部渠道" else "私聊"
+    val locale = LocalHermesLocale.current
+    val labels = locale.sidebarLabels
     var remoteRetryTick by remember(remoteSearch, query, selectedBotProfile, includeExternalChannels, serverReady) {
         mutableIntStateOf(0)
     }
@@ -933,19 +934,19 @@ internal fun SidebarSearchResults(
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         if (!queryAllowed && query.isNotBlank()) {
-            item(key = "search:limit") { Text("服务器搜索限 200 字。已搜索本机记录。", style = typography.bodySmall) }
+            item(key = "search:limit") { Text(labels.limit, style = typography.bodySmall) }
         }
         if (serverReady) {
             item(key = "search:range") {
                 Text(
-                    "实例搜索范围 · $range · $channels，含已归档",
+                    labels.scope(selectedBotProfile, botLabels, participants.size, includeExternalChannels),
                     style = typography.bodySmall,
                     color = scheme.onSurfaceVariant,
                 )
             }
         } else if (queryAllowed) {
             item(key = "search:local-only") {
-                Text("当前仅搜索本机记录", style = typography.bodySmall, color = scheme.onSurfaceVariant)
+                Text(labels.searchingDevice, style = typography.bodySmall, color = scheme.onSurfaceVariant)
             }
         }
         if (mode == SidebarSearchMode.LocalResults || (onSearchEarlier != null && earlierMessageSearch == null && query.isNotBlank())) {
@@ -957,14 +958,14 @@ internal fun SidebarSearchResults(
                 ) {
                     if (mode == SidebarSearchMode.LocalResults) {
                         HermesButton(
-                            text = "在当前实例中搜索",
+                            text = labels.searchServer,
                             style = HermesButtonStyle.Tonal,
                             onClick = { remoteRetryTick++ },
                         )
                     }
                     if (earlierMessageSearch == null && onSearchEarlier != null && query.isNotBlank()) {
                         HermesButton(
-                            text = "查找更早消息",
+                            text = labels.findEarlier,
                             style = HermesButtonStyle.Text,
                             onClick = { onSearchEarlier(query) },
                         )
@@ -989,13 +990,13 @@ internal fun SidebarSearchResults(
                     modifier = Modifier.padding(vertical = 4.dp),
                 ) {
                     Text(
-                        "部分记录未能读取。",
+                        labels.partial,
                         style = typography.bodySmall,
                         color = scheme.onSurfaceVariant,
                         modifier = Modifier.align(Alignment.CenterVertically),
                     )
                     HermesButton(
-                        text = "重新搜索",
+                        text = labels.retry,
                         style = HermesButtonStyle.Tonal,
                         onClick = { remoteRetryTick++ },
                     )
@@ -1016,7 +1017,7 @@ internal fun SidebarSearchResults(
 
         if (matched.isNotEmpty() && messageHits.isNotEmpty()) {
             item(key = "search:header-sessions") {
-                SettingsSectionHeader("会话 · ${matched.size}")
+                SettingsSectionHeader(labels.chats(matched.size))
             }
         }
 
@@ -1055,7 +1056,7 @@ internal fun SidebarSearchResults(
 
         if (messageHits.isNotEmpty()) {
             item(key = "search:header-messages") {
-                SettingsSectionHeader("消息 · ${messageHits.size}")
+                SettingsSectionHeader(labels.messages(messageHits.size))
             }
             items(messageHits, key = { it.stableKey() }) { hit ->
                 val profile = hit.entry.sessionId.sessionProfile()
@@ -1069,24 +1070,30 @@ internal fun SidebarSearchResults(
                 val lineageKey = hit.entry.searchLineage(searchChildren)
                 val physicalTag =
                     if (lineageKey in multiHistoryLineages) {
-                        "历史 ${hit.entry.storedSessionId.rawSessionId().takeLast(6)}"
+                        labels.history(
+                            hit.entry.storedSessionId
+                                .rawSessionId()
+                                .takeLast(6),
+                        )
                     } else {
                         null
                     }
                 val roleLabel =
                     when (hit.role) {
-                        "user" -> "我"
-                        "assistant" -> "助手"
+                        "user" -> labels.me
+                        "assistant" -> labels.assistant
                         else -> null
                     }
                 val summary =
                     listOfNotNull(
                         roleLabel,
-                        botDisplay,
-                        hit.entry.title.takeIf(String::isNotBlank),
+                        botDisplay?.let(locale::isolateTitle),
+                        hit.entry.title
+                            .takeIf(String::isNotBlank)
+                            ?.let(locale::isolateTitle),
                         physicalTag,
-                        "已归档".takeIf { hit.entry.searchArchived(archiveLabels) },
-                        "仅本机".takeIf { hit.messageId == null },
+                        labels.archived.takeIf { hit.entry.searchArchived(archiveLabels) },
+                        labels.localOnly.takeIf { hit.messageId == null },
                     ).joinToString(" · ")
                 val snippetText = hit.snippet ?: hit.entry.title
                 val annotatedBody =
@@ -1134,19 +1141,19 @@ internal fun SidebarSearchResults(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = "本机记录暂时无法读取。",
+                        text = labels.unavailable,
                         color = scheme.onSurfaceVariant,
                         style = typography.bodySmall,
                     )
                     Text(
-                        text = "请重试读取本机索引，或检查手机存储空间。",
+                        text = labels.storageHint,
                         color = scheme.onSurfaceVariant,
                         style = typography.bodySmall,
                     )
                     TextButton(
                         onClick = { localRetryTick++ },
                         modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text("重新搜索本机") }
+                    ) { Text(labels.retryDevice) }
                 }
             }
         } else if (finished && matched.isEmpty() && messageHits.isEmpty()) {
@@ -1157,9 +1164,9 @@ internal fun SidebarSearchResults(
                 ) {
                     val empty =
                         when (mode) {
-                            SidebarSearchMode.CloudFullText -> "没有匹配的会话"
-                            SidebarSearchMode.LocalErrorFallback -> "已读取的记录中没有匹配项"
-                            else -> "本机没有匹配的会话"
+                            SidebarSearchMode.CloudFullText -> labels.emptyServer
+                            SidebarSearchMode.LocalErrorFallback -> labels.emptyPartial
+                            else -> labels.emptyDevice
                         }
                     Text(text = empty, color = scheme.onSurfaceVariant, style = typography.bodySmall)
                     if (selectedBotProfile != null && onClearBotFilter != null) {
@@ -1167,7 +1174,7 @@ internal fun SidebarSearchResults(
                             onClick = onClearBotFilter,
                             modifier = Modifier.heightIn(min = 48.dp),
                         ) {
-                            Text("在全部 Bot 中搜索")
+                            Text(labels.searchAll)
                         }
                     }
                 }

@@ -43,7 +43,14 @@ sealed interface SessionMessagesOutcome {
         val message: String,
         val retryable: Boolean,
         val httpCode: Int = 0,
+        internal val retry: Retry? = null,
     ) : SessionMessagesOutcome
+
+    class Retry internal constructor(
+        internal val atMs: Long?,
+        internal val deferredIssue: ServiceIssue? = null,
+        internal val renewingLogin: Boolean = false,
+    )
 }
 
 class Api internal constructor(
@@ -512,7 +519,7 @@ class Api internal constructor(
             if (failure.httpCode == 401) {
                 SessionMessagesOutcome.Unauthorized
             } else {
-                SessionMessagesOutcome.Failure(failure.message.orEmpty(), failure.retryable, failure.httpCode)
+                failure.historyFailure()
             }
         }
     }
@@ -748,6 +755,32 @@ internal class DashboardTransportFailure(
 private fun dashboardTransportError(error: IOException): ApiException =
     if (error is AuthRefreshBackoffException) AuthRefreshBackoffApiException(error) else DashboardTransportFailure(error)
 
+internal class DashboardHttpFailure(
+    code: Int,
+    retryAfter: String?,
+    date: String?,
+    now: Long = System.nanoTime() / 1_000_000L,
+) : ApiException(httpMessage(code), code, retryable = code == 429 || code in 500..599) {
+    // Start the wait on receipt. Resuming the caller later must not restart it.
+    val retryAtMs = if (code == 429 || code == 503) historyRetryAt(now, retryAfterMillis(retryAfter, date)) else null
+}
+
+private fun historyRetryAt(
+    now: Long,
+    delayMs: Long?,
+) = delayMs?.takeIf { it > 0L }?.let { now + it }
+
+internal fun ApiException.historyFailure(now: Long = System.nanoTime() / 1_000_000L): SessionMessagesOutcome.Failure {
+    val retry =
+        when (this) {
+            is ServiceReadDeferred -> SessionMessagesOutcome.Retry(retryAtMs, issue)
+            is AuthRefreshBackoffApiException -> SessionMessagesOutcome.Retry(historyRetryAt(now, retryAfterMs), renewingLogin = true)
+            is DashboardHttpFailure -> if (httpCode == 429 || retryAtMs != null) SessionMessagesOutcome.Retry(retryAtMs) else null
+            else -> null
+        }
+    return SessionMessagesOutcome.Failure(message.orEmpty(), retryable, httpCode, retry)
+}
+
 private suspend fun OkHttpClient.dashboardObject(
     url: HttpUrl,
     beforeSend: (() -> Unit)? = null,
@@ -762,11 +795,7 @@ private suspend fun OkHttpClient.dashboardObject(
     ).awaitResponse(onFailure = ::dashboardTransportError) { response ->
         try {
             if (!response.isSuccessful) {
-                throw ApiException(
-                    httpMessage(response.code),
-                    response.code,
-                    retryable = response.code == 429 || response.code in 500..599,
-                )
+                throw DashboardHttpFailure(response.code, response.header("Retry-After"), response.header("Date"))
             }
             JSONObject(response.body.string())
         } catch (failure: ApiException) {

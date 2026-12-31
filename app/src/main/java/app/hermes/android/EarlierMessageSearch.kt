@@ -80,9 +80,99 @@ internal sealed interface EarlierSearchPhase {
 
     data class Failed(
         val targetKey: String,
-        val message: String,
+        val issue: EarlierSearchIssue,
         val retryable: Boolean,
     ) : EarlierSearchPhase
+}
+
+internal sealed interface EarlierSearchIssue {
+    data object Network : EarlierSearchIssue
+
+    data object Denied : EarlierSearchIssue
+
+    data object AccessChanged : EarlierSearchIssue
+
+    data object SignIn : EarlierSearchIssue
+
+    data object Unavailable : EarlierSearchIssue
+
+    data class Deferred(
+        val issue: ServiceIssue,
+        val retryAtMs: Long?,
+    ) : EarlierSearchIssue
+
+    data class History(
+        val httpCode: Int? = null,
+        val rateLimitHint: String? = null,
+        val retryAtMs: Long? = null,
+        val renewingLogin: Boolean = false,
+    ) : EarlierSearchIssue
+
+    fun message(
+        locale: HermesLocale,
+        now: Long = System.nanoTime() / 1_000_000L,
+    ): String? {
+        fun text(
+            zh: String,
+            en: String,
+            ar: String,
+        ) = when (locale) {
+            HermesLocale.ZH_CN, HermesLocale.SYSTEM -> zh
+            HermesLocale.AR -> ar
+            else -> en
+        }
+
+        return when (this) {
+            // The panel shows the current network state once. Reconnecting leaves the manual retry in place.
+            Network -> null
+            Denied ->
+                text(
+                    "没有查看权限。请刷新名单或联系管理员恢复权限，本机草稿与阅读位置已保留。",
+                    "You don't have access. Refresh the assistant list or contact an administrator. Your draft and reading position are saved.",
+                    "لا تملك صلاحية العرض. حدّث قائمة المساعدين أو تواصل مع المسؤول. تم الاحتفاظ بالمسودة وموضع القراءة.",
+                )
+            AccessChanged -> text("访问权限已变化，请重新选择。", "Access changed. Choose a chat again.", "تغيّرت صلاحيات الوصول. اختر محادثة من جديد.")
+            SignIn -> text("请重新登录后再查找更早消息。", "Sign in again to search older messages.", "سجّل الدخول مجددًا للبحث في الرسائل الأقدم.")
+            Unavailable ->
+                text(
+                    "暂时无法查看这段对话，可能已删除或权限已变更。",
+                    "This chat is unavailable. It may have been deleted or your access may have changed.",
+                    "هذه المحادثة غير متاحة. ربما حُذفت أو تغيّرت صلاحيات الوصول إليها.",
+                )
+            is Deferred ->
+                serverRetryHint(retryAtMs, now, locale)?.let { text("暂缓读取。$it。", "Loading paused. $it.", "توقّف التحميل مؤقتًا. $it.") }
+                    ?: AppStrings.resolve(locale, connectionProblemKey(issue))
+            is History -> {
+                val wait = serverRetryHint(retryAtMs, now, locale)
+                val hint =
+                    when {
+                        renewingLogin -> {
+                            val retry = wait ?: text("请稍后重试", "Try again later", "أعِد المحاولة لاحقًا")
+                            text("暂时无法续期登录。$retry", "Couldn't refresh your sign-in. $retry", "تعذّر تجديد تسجيل الدخول. $retry")
+                        }
+                        wait != null -> text("服务正忙。$wait", "The server is busy. $wait", "الخادم مشغول. $wait")
+                        httpCode == null -> text("暂时无法读取更早消息", "Couldn't load older messages", "تعذّر تحميل الرسائل الأقدم")
+                        httpCode == 401 -> text("请重新登录", "Sign in again", "سجّل الدخول مجددًا")
+                        httpCode == 429 ->
+                            rateLimitHint?.let(locale::isolateTitle)
+                                ?: text("服务正忙，稍后再试", "The server is busy. Try again later", "الخادم مشغول. أعِد المحاولة لاحقًا")
+                        else -> text("暂时无法读取历史消息", "Couldn't load chat history", "تعذّر تحميل سجلّ المحادثة")
+                    }
+                text(
+                    "$hint，本机已加载结果和草稿不受影响。",
+                    "$hint. Your results on this device and your draft are unchanged.",
+                    "$hint. لم تتغيّر النتائج المحمّلة على الهاتف ولا مسودتك.",
+                )
+            }
+        }
+    }
+}
+
+internal fun SessionMessagesOutcome.Failure.earlierSearchIssue(): EarlierSearchIssue {
+    retry?.deferredIssue?.let { return EarlierSearchIssue.Deferred(it, retry.atMs) }
+    // Only an external 429 hint can be displayed verbatim. Dashboard and login messages use the current locale.
+    val hint = message.takeIf { retry == null && httpCode == 429 && it.isNotBlank() }
+    return EarlierSearchIssue.History(httpCode, hint, retry?.atMs, retry?.renewingLogin == true)
 }
 
 internal data class EarlierSearchUiState(
@@ -287,12 +377,7 @@ internal class EarlierMessageSearchController {
                 requestToken++
                 EarlierSearchPhase.Failed(
                     targetKey = loading.targetKey,
-                    message =
-                        when {
-                            directoryDenied -> "没有查看权限。请刷新名单或联系管理员恢复权限，本机草稿与阅读位置已保留。"
-                            restricted -> "已限制联网访问。请在系统设置恢复网络权限后再手动查找更早消息。"
-                            else -> "当前离线，仅显示本机已加载命中。恢复网络后可手动重试。"
-                        },
+                    issue = if (directoryDenied) EarlierSearchIssue.Denied else EarlierSearchIssue.Network,
                     retryable = !directoryDenied,
                 )
             } else {
@@ -397,37 +482,18 @@ internal class EarlierMessageSearchController {
                     phase =
                         EarlierSearchPhase.Failed(
                             targetKey = target.key,
-                            message = "没有查看权限。请刷新名单或联系管理员恢复权限，本机草稿与阅读位置已保留。",
+                            issue = EarlierSearchIssue.Denied,
                             retryable = false,
                         ),
                 )
             return
         }
-        if (state.restricted) {
+        if (state.restricted || !state.online) {
             state =
                 state.copy(
                     expanded = true,
                     selectedTargetKey = target.key,
-                    phase =
-                        EarlierSearchPhase.Failed(
-                            targetKey = target.key,
-                            message = "已限制联网访问。请在系统设置恢复网络权限后再手动查找更早消息。",
-                            retryable = true,
-                        ),
-                )
-            return
-        }
-        if (!state.online) {
-            state =
-                state.copy(
-                    expanded = true,
-                    selectedTargetKey = target.key,
-                    phase =
-                        EarlierSearchPhase.Failed(
-                            targetKey = target.key,
-                            message = "当前离线，仅显示本机已加载命中。恢复网络后可手动重试。",
-                            retryable = true,
-                        ),
+                    phase = EarlierSearchPhase.Failed(target.key, EarlierSearchIssue.Network, retryable = true),
                 )
             return
         }
@@ -473,7 +539,7 @@ internal class EarlierMessageSearchController {
                             phase =
                                 EarlierSearchPhase.Failed(
                                     targetKey = target.key,
-                                    message = "访问权限已变化，请重新选择。",
+                                    issue = EarlierSearchIssue.AccessChanged,
                                     retryable = false,
                                 ),
                         )
@@ -492,13 +558,13 @@ internal class EarlierMessageSearchController {
                         throw cancelled
                     } catch (error: Exception) {
                         if (!isCurrent()) return@launch
-                        val message =
+                        val issue =
                             if (error is ServiceReadDeferred) {
-                                error.message ?: "服务暂缓读取，请稍后重试。"
+                                EarlierSearchIssue.Deferred(error.issue, error.retryAtMs)
                             } else {
-                                "暂时无法读取更早消息，本机已加载结果和草稿不受影响。"
+                                EarlierSearchIssue.History()
                             }
-                        state = state.copy(phase = EarlierSearchPhase.Failed(target.key, message, retryable = true))
+                        state = state.copy(phase = EarlierSearchPhase.Failed(target.key, issue, retryable = true))
                         return@launch
                     }
                 if (!isCurrent()) return@launch
@@ -506,7 +572,7 @@ internal class EarlierMessageSearchController {
                     is SessionMessagesOutcome.Unauthorized -> {
                         state =
                             state.copy(
-                                phase = EarlierSearchPhase.Failed(target.key, "请重新登录后再查找更早消息。", retryable = false),
+                                phase = EarlierSearchPhase.Failed(target.key, EarlierSearchIssue.SignIn, retryable = false),
                             )
                     }
                     is SessionMessagesOutcome.Failure -> {
@@ -519,21 +585,17 @@ internal class EarlierMessageSearchController {
                                     phase =
                                         EarlierSearchPhase.Failed(
                                             targetKey = target.key,
-                                            message = "暂时无法查看这段对话，可能已删除或权限已变更。",
+                                            issue = EarlierSearchIssue.Unavailable,
                                             retryable = false,
                                         ),
                                 )
                         } else {
-                            val hint =
-                                outcome.message
-                                    .takeIf { outcome.httpCode == 429 && it.isNotBlank() }
-                                    ?: historyErrorMessage(outcome.httpCode, outcome.message)
                             state =
                                 state.copy(
                                     phase =
                                         EarlierSearchPhase.Failed(
                                             targetKey = target.key,
-                                            message = "$hint，本机已加载结果和草稿不受影响。",
+                                            issue = outcome.earlierSearchIssue(),
                                             retryable = outcome.retryable,
                                         ),
                                 )
@@ -581,6 +643,8 @@ internal fun EarlierMessageSearchPanel(
     includeExternalChannels: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val locale = LocalHermesLocale.current
+    val labels = locale.sidebarLabels
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
     val scaled = HermesDesign.windowProfile.metrics.isFontScaled
@@ -650,14 +714,14 @@ internal fun EarlierMessageSearchPanel(
                 onClick = controller::toggleExpanded,
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text(if (ui.expanded) "收起更早消息" else "查找更早消息")
+                Text(if (ui.expanded) labels.hideEarlier else labels.findEarlier)
             }
             if (selected != null && !ui.expanded && selectedProgress?.reachedStart != true) {
                 TextButton(
                     onClick = { controller.loadEarlier(scope, selected, query, host.fetcher, host::isTargetAllowed) },
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
-                    Text("查找更早一页")
+                    Text(labels.earlierPage)
                 }
             }
         }
@@ -672,25 +736,25 @@ internal fun EarlierMessageSearchPanel(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    "仅检索所选会话更早内容，不改动草稿或阅读位置。",
+                    labels.earlierHint,
                     style = typography.bodySmall,
                     color = colors.onSurfaceVariant,
                 )
                 if (ui.restricted) {
                     Text(
-                        "已限制联网访问。请在系统设置恢复网络权限后再手动查找更早消息。",
+                        labels.restricted,
                         style = typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
                 } else if (!ui.online) {
                     Text(
-                        "当前离线，仅显示本机已加载命中。恢复网络后可手动重试。",
+                        labels.offline,
                         style = typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
                 } else if (!ui.directoryVerified) {
                     Text(
-                        "Bot 名单尚未核实，仅列出当前已知会话。请检查网络后刷新目录。",
+                        labels.unverified,
                         style = typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
@@ -701,34 +765,28 @@ internal fun EarlierMessageSearchPanel(
                         TextButton(
                             onClick = controller::cancelActive,
                             modifier = Modifier.heightIn(min = 48.dp),
-                        ) { Text("取消读取") }
+                        ) { Text(labels.cancel) }
                     }
                     is EarlierSearchPhase.Loaded -> {
-                        val title = selected?.title ?: "所选会话"
-                        val text =
-                            when {
-                                phase.pageCount == 0 && phase.reachedStart -> "已到「$title」开头。"
-                                phase.reachedStart -> "已读「$title」更早 ${phase.pageCount} 条（命中 ${phase.matchedCount} 条），已到开头。"
-                                else -> "已读「$title」更早 ${phase.pageCount} 条（命中 ${phase.matchedCount} 条），本机搜索已更新。"
-                            }
+                        val text = labels.earlierResult(selected?.title, phase.pageCount, phase.matchedCount, phase.reachedStart)
                         Text(text, style = typography.bodySmall, color = colors.onSurfaceVariant)
                     }
                     is EarlierSearchPhase.Failed -> {
-                        Text(phase.message, style = typography.bodySmall, color = colors.error)
+                        phase.issue.message(locale)?.let { Text(it, style = typography.bodySmall, color = colors.error) }
                     }
                     EarlierSearchPhase.Idle -> Unit
                 }
                 if (selected != null) {
                     val physicalTag =
-                        if (selected.multiHistory) "历史 ${selected.storedSessionId.rawSessionId().takeLast(6)}" else null
+                        if (selected.multiHistory) labels.history(selected.storedSessionId.rawSessionId().takeLast(6)) else null
                     val meta =
                         listOfNotNull(
-                            selected.botLabel,
+                            locale.isolateTitle(selected.botLabel),
                             physicalTag,
-                            "已归档".takeIf { selected.archived },
-                            if (selected.localMatched) "本机已命中" else "需联网读历史",
-                            selectedProgress?.takeIf { it.pagesLoaded > 0 }?.let { "已读 ${it.pagesLoaded} 页" },
-                            "已到开头".takeIf { selectedProgress?.reachedStart == true },
+                            labels.archived.takeIf { selected.archived },
+                            if (selected.localMatched) labels.matched else labels.needsConnection,
+                            selectedProgress?.takeIf { it.pagesLoaded > 0 }?.let { labels.pages(it.pagesLoaded) },
+                            labels.atStart.takeIf { selectedProgress?.reachedStart == true },
                         ).joinToString(" · ")
                     Text(
                         selected.title,
@@ -748,24 +806,24 @@ internal fun EarlierMessageSearchPanel(
                                 enabled = ui.online && !ui.restricted,
                                 modifier = Modifier.heightIn(min = 48.dp),
                             ) {
-                                Text(if (ui.phase is EarlierSearchPhase.Failed) "重试这一页" else "查找更早一页")
+                                Text(if (ui.phase is EarlierSearchPhase.Failed) labels.retryPage else labels.earlierPage)
                             }
                         }
                         TextButton(
                             onClick = controller::chooseAnotherTarget,
                             modifier = Modifier.heightIn(min = 48.dp),
-                        ) { Text("换一条会话") }
+                        ) { Text(labels.chooseChat) }
                     }
                 } else if (targets.isEmpty()) {
                     Text(
-                        "当前没有可读取更早历史的有权会话。",
+                        labels.noneAvailable,
                         style = typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
                 } else {
                     if (localTargets.isNotEmpty()) {
                         Text(
-                            "本机已命中 · 可手动查更早",
+                            labels.deviceMatches,
                             modifier = Modifier.semantics { heading() },
                             style = typography.labelMedium,
                             color = colors.onSurfaceVariant,
@@ -778,7 +836,7 @@ internal fun EarlierMessageSearchPanel(
                     }
                     if (remoteTargets.isNotEmpty()) {
                         Text(
-                            "其他可选会话 · 需联网读历史",
+                            labels.otherChats,
                             modifier = Modifier.semantics { heading() },
                             style = typography.labelMedium,
                             color = colors.onSurfaceVariant,
@@ -793,7 +851,7 @@ internal fun EarlierMessageSearchPanel(
                         TextButton(
                             onClick = controller::showAllTargets,
                             modifier = Modifier.heightIn(min = 48.dp),
-                        ) { Text("展开其余 ${targets.size - visibleTargets.size} 条会话") }
+                        ) { Text(labels.remaining(targets.size - visibleTargets.size)) }
                     }
                 }
             }
@@ -809,17 +867,19 @@ private fun EarlierTargetRow(
     scaled: Boolean,
     onClick: () -> Unit,
 ) {
+    val locale = LocalHermesLocale.current
+    val labels = locale.sidebarLabels
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
-    val physicalTag = if (target.multiHistory) "历史 ${target.storedSessionId.rawSessionId().takeLast(6)}" else null
+    val physicalTag = if (target.multiHistory) labels.history(target.storedSessionId.rawSessionId().takeLast(6)) else null
     val meta =
         listOfNotNull(
-            target.botLabel,
+            locale.isolateTitle(target.botLabel),
             physicalTag,
-            "已归档".takeIf { target.archived },
-            if (target.localMatched) "本机已命中" else "需联网读历史",
-            progress?.takeIf { it.pagesLoaded > 0 }?.let { "已读 ${it.pagesLoaded} 页" },
-            "已到开头".takeIf { progress?.reachedStart == true },
+            labels.archived.takeIf { target.archived },
+            if (target.localMatched) labels.matched else labels.needsConnection,
+            progress?.takeIf { it.pagesLoaded > 0 }?.let { labels.pages(it.pagesLoaded) },
+            labels.atStart.takeIf { progress?.reachedStart == true },
         ).joinToString(" · ")
     Column(
         modifier =

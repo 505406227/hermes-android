@@ -20,6 +20,27 @@ import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.ensureMinimumContrast
 
+internal fun SessionDisplayStatus.localizedLabel(locale: HermesLocale): String? {
+    fun translated(
+        en: String,
+        ar: String,
+    ): String? =
+        when (locale) {
+            HermesLocale.ZH_CN, HermesLocale.SYSTEM -> label
+            HermesLocale.AR -> ar
+            else -> en
+        }
+
+    return when (this) {
+        SessionDisplayStatus.Thinking -> translated("Thinking", "جارٍ التفكير")
+        SessionDisplayStatus.NeedsConfirmation -> translated("Needs confirmation", "بانتظار التأكيد")
+        SessionDisplayStatus.Unsent -> translated("Unsent", "لم يُرسل")
+        SessionDisplayStatus.Unconfirmed -> translated("Delivery unknown", "التسليم غير مؤكد")
+        SessionDisplayStatus.Failed -> translated("Failed", "فشل")
+        SessionDisplayStatus.Syncing, SessionDisplayStatus.Idle, SessionDisplayStatus.ReadOnly -> null
+    }
+}
+
 /** Keep the recipient and the instance independently legible even for long user-supplied names. */
 @Composable
 internal fun TranscriptDisplayTitle(
@@ -33,41 +54,7 @@ internal fun TranscriptDisplayTitle(
 ) {
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
-    val locale = LocalHermesLocale.current
-    val status =
-        when (execution) {
-            SessionDisplayStatus.Thinking ->
-                when (locale) {
-                    HermesLocale.EN -> "Thinking"
-                    HermesLocale.AR -> "جارٍ التفكير"
-                    else -> "思考中"
-                }
-            SessionDisplayStatus.NeedsConfirmation ->
-                when (locale) {
-                    HermesLocale.EN -> "Needs confirmation"
-                    HermesLocale.AR -> "بانتظار التأكيد"
-                    else -> "待确认"
-                }
-            SessionDisplayStatus.Unsent ->
-                when (locale) {
-                    HermesLocale.EN -> "Unsent"
-                    HermesLocale.AR -> "لم يُرسل"
-                    else -> "未发出"
-                }
-            SessionDisplayStatus.Unconfirmed ->
-                when (locale) {
-                    HermesLocale.EN -> "Unconfirmed"
-                    HermesLocale.AR -> "غير مؤكد"
-                    else -> "送达待核对"
-                }
-            SessionDisplayStatus.Failed ->
-                when (locale) {
-                    HermesLocale.EN -> "Failed"
-                    HermesLocale.AR -> "فشل"
-                    else -> "失败"
-                }
-            SessionDisplayStatus.Syncing, SessionDisplayStatus.Idle, SessionDisplayStatus.ReadOnly, null -> null
-        }
+    val status = execution?.localizedLabel(LocalHermesLocale.current)
     val narrow = LocalDensity.current.fontScale > 1.45f
     Column(
         modifier
