@@ -106,6 +106,24 @@ class SessionBubbleTest {
         assertFalse(target.matches(s))
     }
 
+    @Test fun bubbleTargetKeyChangesWhenInitialComposerBindsBotProfile() {
+        val editor = SessionState("editor-0")
+        val initialKey = bubbleTargetRememberKey(editor, authGeneration = 1)
+        val staleTarget = BubbleTarget(editor)
+        assertFalse(staleTarget.matches(editor))
+
+        editor.botProfile = "default"
+        val boundKey = bubbleTargetRememberKey(editor, authGeneration = 1)
+        assertTrue(initialKey != boundKey)
+        assertFalse(staleTarget.matches(editor))
+
+        val reboundTarget = BubbleTarget(editor)
+        assertTrue(reboundTarget.matches(editor))
+        editor.botProfile = "other"
+        assertFalse(reboundTarget.matches(editor))
+        assertTrue(boundKey != bubbleTargetRememberKey(editor, authGeneration = 1))
+    }
+
     @Test fun interruptedDraftRequiresExplicitRecoveryInTheSameAccountProfileAndSession() =
         runBlocking {
             val context = OfflineComposerFixture()

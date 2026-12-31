@@ -418,6 +418,25 @@ internal suspend fun executeFallbackSwipeScroll(
 
 internal fun resolvePreReadMode(callMode: String): String = callMode
 
+// The native focus_app matcher strips both names. Python also treats NEXT LINE as whitespace.
+private fun String.focusName() = trim { it.isWhitespace() || it == '\u0085' }.lowercase(Locale.ROOT)
+
+internal fun <T> List<T>.singleLaunchTarget(
+    request: JSONObject,
+    visibleLabel: (T) -> String?,
+    canControl: (T) -> Boolean,
+): T? {
+    val app = request.opt("app") as? String ?: return null
+    if (request.opt("action") != "focus_app" || request.opt("raise_window") != true) {
+        // Foreground inputs and older drivers retain their exact, untrimmed match.
+        return singleOrNull { canControl(it) && visibleLabel(it).equals(app, ignoreCase = true) }
+    }
+    val name = app.focusName()
+    if (name.isEmpty()) return null
+    // A readable namesake is ambiguous even if only one of the two apps permits control.
+    return singleOrNull { visibleLabel(it)?.focusName() == name }?.takeIf(canControl)
+}
+
 internal data class ListedAppEntry(
     val pkg: String,
     val label: String,
@@ -934,6 +953,9 @@ internal class ScreenGuideSession(
         args.nativeInteger("pid") == pid(frame.packageName).toLong() &&
             (!args.has("window_id") || args.nativeInteger("window_id") == frame.window.toLong() + 1L)
 
+    private fun List<PhoneAssistTarget>.launcherFor(request: JSONObject) =
+        singleLaunchTarget(request, { if (grant.canRead(it.pkg)) it.label else null }) { grant.canControl(it.pkg) }
+
     private suspend fun windows(
         page: GuideWindow?,
         call: PhoneComputerCall,
@@ -941,9 +963,8 @@ internal class ScreenGuideSession(
         val list = JSONArray()
         val available = allowedApps()
         if (paused) return pausedError()
-        val app = call.request.optString("app")
         val focus = call.request.opt("action") == "focus_app" && requestsRaiseWindow(call.request)
-        val launch = available.singleOrNull { it.label.equals(app, true) && grant.canControl(it.pkg) }
+        val launch = if (focus) available.launcherFor(call.request) else null
         if (page != null) {
             list.put(
                 JSONObject()
@@ -954,7 +975,7 @@ internal class ScreenGuideSession(
                     .put("is_on_screen", true),
             )
         }
-        if (focus && launch != null && launch.pkg != page?.pkg) {
+        if (launch != null && launch.pkg != page?.pkg) {
             list.put(
                 JSONObject()
                     .put("pid", pid(launch.pkg))
@@ -992,14 +1013,14 @@ internal class ScreenGuideSession(
             if (!grant.canControl(front.pkg)) return restricted()
             return accepted()
         }
-        val label = call.request.opt("app") as? String ?: return restricted()
+        if (call.request.opt("app") !is String) return restricted()
         val target =
             withContext(Dispatchers.IO) {
                 phoneAssistTargets(
                     service,
                     allowSelfApp = grant.allowSelfApp,
                     allowSystemUi = grant.allowSystemUi,
-                ).singleOrNull { grant.canControl(it.pkg) && it.label.equals(label, true) }
+                ).launcherFor(call.request)
             } ?: return pausedOr(::restricted)
         if (paused) return pausedError()
         if (!live() || call.args.nativeInteger("pid") != pid(target.pkg).toLong()) return pausedOr(::stale)

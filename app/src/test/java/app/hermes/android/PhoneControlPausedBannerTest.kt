@@ -11,7 +11,7 @@ class PhoneControlPausedBannerTest {
         mapOf(
             GuidePauseReason.Manual to Triple("已手动暂停", "Paused manually", "تم الإيقاف يدويًا"),
             GuidePauseReason.UserTouch to Triple("检测到你的触碰", "Touch detected", "تم اكتشاف لمسك"),
-            GuidePauseReason.UserInteraction to Triple("检测到你的操作", "Interaction detected", "تم اكتشاف تفاعلك"),
+            GuidePauseReason.UserInteraction to Triple("检测到页面操作", "Interaction detected", "تم رصد تفاعل على الشاشة"),
             GuidePauseReason.GestureCancelled to Triple("手势已被打断", "Gesture interrupted", "تمت مقاطعة الإيماءة"),
         )
 

@@ -784,7 +784,7 @@
     <string name="parity_phone_control_stop">إيقاف</string>
     <string name="parity_phone_control_pause_reason_manual">تم الإيقاف يدويًا</string>
     <string name="parity_phone_control_pause_reason_user_touch">تم اكتشاف لمسك</string>
-    <string name="parity_phone_control_pause_reason_user_interaction">تم اكتشاف تفاعلك</string>
+    <string name="parity_phone_control_pause_reason_user_interaction">تم رصد تفاعل على الشاشة</string>
     <string name="parity_phone_control_pause_reason_gesture_cancelled">تمت مقاطعة الإيماءة</string>
     <string name="parity_phone_control_pause">إيقاف مؤقت</string>
     <string name="parity_guide_notice_channel_name">التحكم بالهاتف</string>

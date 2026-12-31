@@ -1070,6 +1070,11 @@ internal class SessionBubbleHost(
     }
 }
 
+internal fun bubbleTargetRememberKey(
+    session: SessionState,
+    authGeneration: Int,
+): Triple<SessionState, String?, Int> = Triple(session, session.botProfile, authGeneration)
+
 @Composable
 internal fun rememberBubbleAction(
     activity: MainActivity,
@@ -1084,7 +1089,7 @@ internal fun rememberBubbleAction(
     val deliver by rememberUpdatedState(send)
     val navigate by rememberUpdatedState(visit)
     val policy by rememberUpdatedState(preference)
-    val captured = remember(session, state.authGeneration) { BubbleTarget(session) }
+    val captured = remember(bubbleTargetRememberKey(session, state.authGeneration)) { BubbleTarget(session) }
 
     fun show() {
         if (!captured.matches(session) || !authorized(session)) return

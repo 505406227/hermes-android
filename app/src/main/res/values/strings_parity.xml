@@ -784,7 +784,7 @@
     <string name="parity_phone_control_stop">停止</string>
     <string name="parity_phone_control_pause_reason_manual">已手动暂停</string>
     <string name="parity_phone_control_pause_reason_user_touch">检测到你的触碰</string>
-    <string name="parity_phone_control_pause_reason_user_interaction">检测到你的操作</string>
+    <string name="parity_phone_control_pause_reason_user_interaction">检测到页面操作</string>
     <string name="parity_phone_control_pause_reason_gesture_cancelled">手势已被打断</string>
     <string name="parity_phone_control_pause">暂停</string>
     <string name="parity_guide_notice_channel_name">手机操作</string>
