@@ -437,6 +437,52 @@ internal fun <T> List<T>.singleLaunchTarget(
     return singleOrNull { visibleLabel(it)?.focusName() == name }?.takeIf(canControl)
 }
 
+internal class NamedWindow<T>(
+    val launch: T? = null,
+    val failure: JSONObject? = null,
+)
+
+private val captureAliases = setOf("desktop", "screen", "fullscreen", "full screen", "all")
+
+internal fun <T> List<T>.resolveNamedWindow(
+    call: PhoneComputerCall,
+    foreground: String?,
+    pid: Int?,
+    windowId: Long?,
+    visibleLabel: (T) -> String?,
+    canControl: (T) -> Boolean,
+): NamedWindow<T> {
+    val request = call.request
+    val action = request.opt("action")
+    if (call.after || action == "list_windows" || action == "list_apps") return NamedWindow()
+    val name = (request.opt("app") as? String)?.focusName() ?: return NamedWindow()
+    if (name.isEmpty() || foreground?.focusName() == name) return NamedWindow()
+    if (action == "capture" && name in captureAliases) return NamedWindow()
+    if (action != "focus_app") {
+        // The driver fills call.args with IDs even when the user requested only an app name.
+        val window = request.nativeInteger("window_id")
+        val process = request.nativeInteger("pid")
+        if (window != null && window > 0 && window == windowId) return NamedWindow()
+        if (window == null && process != null && process > 0 && process == pid?.toLong()) return NamedWindow()
+    }
+
+    // The driver also accepts substrings. Never substitute a different window for a known exact name.
+    val exact = count { visibleLabel(it)?.focusName() == name }
+    if (exact > 1) {
+        return NamedWindow(failure = computerFailure("no_window", "Multiple apps match this name. No window was selected."))
+    }
+    val launch =
+        if (action == "focus_app" && requestsRaiseWindow(request)) {
+            singleLaunchTarget(request, visibleLabel, canControl)
+        } else {
+            null
+        }
+    if (exact == 1 && launch?.let(visibleLabel)?.focusName() != name) {
+        return NamedWindow(failure = computerFailure("no_window", "No window is available for the matching app."))
+    }
+    return NamedWindow(launch)
+}
+
 internal data class ListedAppEntry(
     val pkg: String,
     val label: String,
@@ -818,8 +864,10 @@ internal class ScreenGuideSession(
 
     private fun pid(pkg: String) = appIds.getOrPut(pkg) { appIds.size + 1 }
 
-    private fun title(pkg: String): String =
-        apps?.firstOrNull { it.pkg == pkg }?.label?.take(96)
+    private fun title(pkg: String): String = appLabel(pkg).take(96)
+
+    private fun appLabel(pkg: String): String =
+        apps?.firstOrNull { it.pkg == pkg }?.label
             ?: when {
                 pkg == service.packageName -> "Hermes"
                 pkg == "com.android.systemui" -> "系统界面"
@@ -900,8 +948,9 @@ internal class ScreenGuideSession(
             if (paused) return pausedError()
             if (call.name == "list_windows") return windows(page, call)
             if (page == null || !live()) return pausedOr(::unavailable)
-            allowedApps()
+            val available = allowedApps()
             if (paused) return pausedError()
+            if (call.request.has("app")) available.namedWindow(call, page).failure?.let { return it }
             val frame = reader.read() ?: return pausedOr(::unavailable)
             if (paused) return pausedError()
             if (!live() || frame.packageName != page.pkg || frame.window != page.id) return pausedOr(::stale)
@@ -956,6 +1005,18 @@ internal class ScreenGuideSession(
     private fun List<PhoneAssistTarget>.launcherFor(request: JSONObject) =
         singleLaunchTarget(request, { if (grant.canRead(it.pkg)) it.label else null }) { grant.canControl(it.pkg) }
 
+    private fun List<PhoneAssistTarget>.namedWindow(
+        call: PhoneComputerCall,
+        page: GuideWindow?,
+    ) = resolveNamedWindow(
+        call,
+        page?.let { appLabel(it.pkg) },
+        page?.let { appIds[it.pkg] },
+        page?.let { it.id + 1L },
+        { it.label },
+        { grant.canControl(it.pkg) },
+    )
+
     private suspend fun windows(
         page: GuideWindow?,
         call: PhoneComputerCall,
@@ -963,8 +1024,9 @@ internal class ScreenGuideSession(
         val list = JSONArray()
         val available = allowedApps()
         if (paused) return pausedError()
-        val focus = call.request.opt("action") == "focus_app" && requestsRaiseWindow(call.request)
-        val launch = if (focus) available.launcherFor(call.request) else null
+        val target = available.namedWindow(call, page)
+        target.failure?.let { return it }
+        val launch = target.launch
         if (page != null) {
             list.put(
                 JSONObject()
