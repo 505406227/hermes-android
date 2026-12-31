@@ -78,7 +78,8 @@ internal data class CalendarLabel(
     val time: String,
 ) {
     fun spoken(event: ReplyCalendarEvent): String {
-        return listOfNotNull(event.title, fullDay.format(day), time, event.location).joinToString("，")
+        val parts = listOfNotNull(event.title, fullDay.format(day), time, event.location)
+        return parts.joinToString("，")
     }
 }
 
