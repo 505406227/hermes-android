@@ -526,6 +526,8 @@ class AppLocaleTest {
                 "GUIDE_",
                 "SETUP_",
                 "TOOLS_",
+                "TOOL_",
+                "SIDEBAR_",
                 "EFFORT_",
                 "TOP_",
                 "FIND_",

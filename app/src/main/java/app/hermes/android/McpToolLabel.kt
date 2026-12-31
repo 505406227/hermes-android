@@ -5,21 +5,22 @@ import org.json.JSONObject
 private val mcpQualifiedName = Regex("""mcp__([a-zA-Z0-9_.-]{1,96}?)__([a-zA-Z0-9_.-]{1,128})""")
 
 /** Describe what a tool requested. Neither a matching name nor a successful call proves an effect on the device. */
-internal fun Part.Tool.mcpLabel(): String? {
+internal fun Part.Tool.mcpLabel(locale: HermesLocale): String? {
     if (!name.startsWith("mcp__")) return null
-    val (source, tool) = mcpQualifiedName.matchEntire(name)?.destructured ?: return "MCP 工具"
-    val action =
+    val (source, tool) = mcpQualifiedName.matchEntire(name)?.destructured ?: return AppStrings.resolve(locale, AppStringKey.TOOL_MCP)
+    val key =
         when (tool) {
-            "phone_observe" -> "观察页面"
-            "phone_act" -> phoneActionLabel(preview)
-            "phone_finish" -> "结束协助"
-            else -> tool
+            "phone_observe" -> AppStringKey.TOOL_OBSERVE
+            "phone_act" -> phoneActionKey(preview)
+            "phone_finish" -> AppStringKey.TOOL_FINISH
+            else -> null
         }
-    return "$action · $source"
+    val action = if (key == null) locale.isolateTitle(tool) else AppStrings.resolve(locale, key)
+    return AppStrings.resolve(locale, AppStringKey.TOOL_MCP_SOURCE, action, source)
 }
 
-private fun phoneActionLabel(preview: String): String {
-    if (preview.isBlank() || preview.length > 8192) return "手机操作"
+private fun phoneActionKey(preview: String): AppStringKey {
+    if (preview.isBlank() || preview.length > 8192) return AppStringKey.MOBILE_OP_GENERIC
     val action =
         try {
             val root = StrictJsonReader(preview, maxDepth = 5, maxKeys = 24, maxItems = 24).read() as? JSONObject
@@ -29,9 +30,9 @@ private fun phoneActionLabel(preview: String): String {
             null
         }
     return when (action) {
-        "scroll_forward" -> "滚动页面"
-        "click" -> "点按控件"
-        "insert_text" -> "填入文字"
-        else -> "手机操作"
+        "scroll_forward" -> AppStringKey.TOOL_SCROLL
+        "click" -> AppStringKey.TOOL_TAP
+        "insert_text" -> AppStringKey.TOOL_INSERT
+        else -> AppStringKey.MOBILE_OP_GENERIC
     }
 }

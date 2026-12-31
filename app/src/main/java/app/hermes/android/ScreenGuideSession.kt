@@ -558,6 +558,7 @@ internal class ScreenGuideSession(
     private var homePackages: Set<String> = emptySet()
     private var access: PhoneComputerAccess? = null
     private var lease: (() -> Boolean)? = null
+    private var commandDeadline: PhoneComputerDeadline? = null
     private val engagedTurns = LinkedHashMap<PhoneCallScope, Long>()
     private var activeLeaseOwner: PhoneCallScope? = null
     private var lastTouchYieldState: TouchYieldState? = null
@@ -580,6 +581,9 @@ internal class ScreenGuideSession(
             source.authorized() &&
             DashboardSessions.get(service).account === source.account &&
             lease?.invoke() == true
+
+    /** Call immediately before each Android input, including every step of a repeated gesture. */
+    internal fun beginInput(): Boolean = live() && commandDeadline?.beginInput() != false
 
     private fun covered(rect: Rect) = SessionBubbleHost.covers(rect)
 
@@ -709,6 +713,7 @@ internal class ScreenGuideSession(
         val previous = lastTouchYieldState
         lastTouchYieldState = state
         if (closed || !state.active) return
+        access?.onTouchYieldStateChanged(state)
         if (state.paused) {
             // Keep PhoneComputerAccess registered while paused so subsequent screen calls receive
             // paused_by_user without disrupting unrelated non-screen tasks or session progress.
@@ -783,7 +788,12 @@ internal class ScreenGuideSession(
 
     private fun restricted() = computerFailure("not_allowed", "Unavailable in this app or screen.")
 
-    private fun unknown() = computerFailure("timeout_outcome_unknown", "Input may have arrived. The outcome is unknown.")
+    private fun unknown() =
+        if (commandDeadline?.inputSubmitted == false) {
+            restricted()
+        } else {
+            computerFailure("timeout_outcome_unknown", "Input may have arrived. The outcome is unknown.")
+        }
 
     private fun accepted() = JSONObject().put("ok", true).put("message", "Action accepted by Android.")
 
@@ -833,6 +843,7 @@ internal class ScreenGuideSession(
         if (!service.grantPermits(this, force = true)) return restricted()
         if (paused) return pausedError()
         lease = valid
+        commandDeadline = call.deadline
         activeLeaseOwner = owner
         try {
             if (paused) return pausedError()
@@ -895,6 +906,7 @@ internal class ScreenGuideSession(
             return apply(call, seen, frame)
         } finally {
             lease = null
+            commandDeadline = null
             activeLeaseOwner = null
             acting = false
             imaging = false
@@ -1010,6 +1022,10 @@ internal class ScreenGuideSession(
         if (!live() || !grant.canControl(target.pkg)) return pausedOr(::restricted)
         val token = service.touchYield.beginAction(ScreenActionKind.AppLaunch, target.pkg)
         try {
+            if (!beginInput()) {
+                service.touchYield.cancelAction(token)
+                return pausedOr(::restricted)
+            }
             target.launch(service)
             service.touchYield.finishAction(token)
         } catch (_: RuntimeException) {
@@ -1622,7 +1638,7 @@ internal class ScreenGuideSession(
         val token = service.touchYield.beginAction(ScreenActionKind.GlobalAction, packageName, windowId = windowId)
         val ok =
             try {
-                service.performGlobalAction(action)
+                beginInput() && service.performGlobalAction(action)
             } catch (error: RuntimeException) {
                 service.touchYield.cancelAction(token)
                 throw error
@@ -1671,7 +1687,7 @@ internal class ScreenGuideSession(
                         synchronized(pauseWaiters) { pauseWaiters.remove(waiter) }
                         settle(cancelled = true)
                     }
-                    if (paused || closed) {
+                    if (paused || closed || !beginInput()) {
                         synchronized(pauseWaiters) { pauseWaiters.remove(waiter) }
                         waiter()
                         return@suspendCancellableCoroutine

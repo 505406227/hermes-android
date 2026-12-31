@@ -12,23 +12,41 @@ import okhttp3.OkHttpClient
 
 internal const val HTTPS_LOGIN_REQUIRED = "登录需要 HTTPS。请使用服务器的 HTTPS 地址。"
 
-internal fun connectionProblem(issue: ServiceIssue?): String =
+internal fun connectionProblemKey(issue: ServiceIssue?): AppStringKey =
     when (issue) {
-        ServiceIssue.AUTHENTICATION -> "服务器要求验证身份。请检查登录方式。"
-        ServiceIssue.PERMISSION -> "服务器拒绝访问。请联系管理员。"
-        ServiceIssue.UNSUPPORTED -> "服务器不支持此项。请检查地址。"
-        ServiceIssue.REJECTED -> "服务器未接受请求。请检查地址。"
-        ServiceIssue.INVALID_RESPONSE -> "无法识别服务器回复。请检查地址。"
-        else -> guidanceReadProblem(issue) ?: "暂时无法连接。请重试。"
+        ServiceIssue.AUTHENTICATION -> AppStringKey.START_LINK_AUTH
+        ServiceIssue.PERMISSION -> AppStringKey.START_LINK_PERMISSION
+        ServiceIssue.UNSUPPORTED -> AppStringKey.START_LINK_UNSUPPORTED
+        ServiceIssue.REJECTED -> AppStringKey.START_LINK_REJECTED
+        ServiceIssue.INVALID_RESPONSE -> AppStringKey.START_LINK_RESPONSE
+        else -> guidanceReadKey(issue) ?: AppStringKey.START_LINK_FAILED
     }
+
+internal fun connectionProblem(issue: ServiceIssue?): String = AppStrings.resolve(HermesLocale.ZH_CN, connectionProblemKey(issue))
+
+internal fun discoveryFailure(
+    issue: ServiceIssue,
+    code: Int,
+    retryAtMs: Long?,
+): NativeSignInException {
+    val unsupported = issue == ServiceIssue.UNSUPPORTED
+    val key = if (unsupported) AppStringKey.START_NOT_SUPPORTED else connectionProblemKey(issue)
+    val message = if (unsupported) "此服务器不支持手机登录。" else connectionProblem(issue)
+    return NativeSignInException(message, code, issue, retryAtMs = retryAtMs, discoveryLabel = key)
+}
 
 internal fun serverRetryHint(
     retryAtMs: Long?,
     now: Long = System.nanoTime() / 1_000_000L,
+    locale: HermesLocale = HermesLocale.ZH_CN,
 ): String? {
     if (retryAtMs == null || retryAtMs <= now) return null
     val seconds = (retryAtMs - now + 999L) / 1_000L
-    return if (seconds < 60) "$seconds 秒后重试" else "${(seconds + 59L) / 60L} 分钟后重试"
+    return if (seconds < 60) {
+        AppStrings.resolve(locale, AppStringKey.START_LINK_SECONDS, seconds)
+    } else {
+        AppStrings.resolve(locale, AppStringKey.START_LINK_MINUTES, (seconds + 59L) / 60L)
+    }
 }
 
 internal val DashboardServer.networkPath: ServicePath
@@ -88,11 +106,12 @@ internal class LoginRequests(
         if (services.shouldCheck(target, manual = true)) return null
         val retry = serverRetryHint(state.retryAtMs)
         val message = if (retry == null) connectionProblem(state.issue) else "暂时无法连接。$retry。"
-        return NativeSignInException(message, issue = state.issue, retryAtMs = state.retryAtMs)
+        val label = if (target.action == ServiceAction.DISCOVER) connectionProblemKey(state.issue) else null
+        return NativeSignInException(message, issue = state.issue, retryAtMs = state.retryAtMs, discoveryLabel = label)
     }
 
     suspend fun discover(server: DashboardServer): List<DashboardAuthProviderOption> {
-        if (server.isCleartextHttp) throw NativeSignInException(HTTPS_LOGIN_REQUIRED)
+        if (server.isCleartextHttp) throw NativeSignInException(HTTPS_LOGIN_REQUIRED, discoveryLabel = AppStringKey.START_LINK_HTTPS)
         val target = server.loginTarget(ServiceAction.DISCOVER)
         val route = services.routeEpoch
         return pending.join(scope, target, route) {
@@ -119,8 +138,7 @@ internal class LoginRequests(
                 observation.failure(issue, typed?.retryAfterMs)
                 val state = services.state(target)
                 val retry = state.retryAtMs?.takeIf { !services.shouldCheck(target, manual = true) }
-                val message = if (issue == ServiceIssue.UNSUPPORTED) "此服务器不支持手机登录。" else connectionProblem(issue)
-                throw NativeSignInException(message, code, issue, retryAtMs = retry)
+                throw discoveryFailure(issue, code, retry)
             }
         }
     }

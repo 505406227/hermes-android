@@ -35,27 +35,38 @@ internal fun localizeLiveProcessLabel(
 internal enum class ToolAction(
     val label: String,
     val enLabel: String,
-    val arLabel: String,
+    val enTitle: String,
+    val arTitle: String,
     val icon: AppIconName,
 ) {
-    Command("执行命令", "Running command", "جارٍ تنفيذ أمر", AppIconName.Terminal),
-    Code("运行代码", "Running code", "جارٍ تشغيل الشيفرة", AppIconName.Source),
-    Read("读取文件", "Reading file", "جارٍ قراءة ملف", AppIconName.Doc),
-    Edit("修改文件", "Editing file", "جارٍ تعديل ملف", AppIconName.Edit),
-    Find("查找文件", "Finding files", "جارٍ البحث عن ملفات", AppIconName.Search),
-    Control("操作界面", "Operating screen", "جارٍ التحكم بالشاشة", AppIconName.Pointer),
-    Office("处理文档", "Processing document", "جارٍ معالجة مستند", AppIconName.Doc),
-    Folder("访问文件夹", "Accessing folder", "جارٍ الوصول إلى مجلد", AppIconName.Library),
-    Search("搜索网页", "Searching web", "جارٍ البحث في الويب", AppIconName.Search),
-    Link(LinkReaderLabel, "Reading link", "جارٍ قراءة رابط", AppIconName.Browser),
-    Session("查找会话", "Searching sessions", "جارٍ البحث في المحادثات", AppIconName.Search),
-    Delegate("分派任务", "Delegating task", "جارٍ تفويض مهمة", AppIconName.Branch),
-    CreateImage("生成图片", "Generating image", "جارٍ إنشاء صورة", AppIconName.Photo),
-    ViewImage("查看图片", "Viewing image", "جارٍ عرض صورة", AppIconName.Photo),
-    Todo("整理待办", "Updating tasks", "جارٍ تحديث المهام", AppIconName.Check),
-    Memory("整理记忆", "Updating memory", "جارٍ تحديث الذاكرة", AppIconName.Archive),
-    Browser("浏览网页", "Browsing web", "جارٍ تصفح الويب", AppIconName.Browser),
-    Other("使用工具", "Using tool", "جارٍ استخدام أداة", AppIconName.Tool),
+    Command("执行命令", "Running command", "Run command", "تنفيذ أمر", AppIconName.Terminal),
+    Code("运行代码", "Running code", "Run code", "تشغيل الشيفرة", AppIconName.Source),
+    Read("读取文件", "Reading file", "Read file", "قراءة ملف", AppIconName.Doc),
+    Edit("修改文件", "Editing file", "Edit file", "تعديل ملف", AppIconName.Edit),
+    Find("查找文件", "Finding files", "Find files", "البحث عن ملفات", AppIconName.Search),
+    Control("操作界面", "Operating screen", "Control screen", "التحكم بالشاشة", AppIconName.Pointer),
+    Office("处理文档", "Processing document", "Process document", "معالجة مستند", AppIconName.Doc),
+    Folder("访问文件夹", "Accessing folder", "Access folder", "الوصول إلى مجلد", AppIconName.Library),
+    Search("搜索网页", "Searching web", "Search the web", "البحث في الويب", AppIconName.Search),
+    Link(LinkReaderLabel, "Reading link", "Read link", "قراءة رابط", AppIconName.Browser),
+    Session("查找会话", "Searching sessions", "Search chats", "البحث في المحادثات", AppIconName.Search),
+    Delegate("分派任务", "Delegating task", "Delegate task", "تفويض مهمة", AppIconName.Branch),
+    CreateImage("生成图片", "Generating image", "Generate image", "إنشاء صورة", AppIconName.Photo),
+    ViewImage("查看图片", "Viewing image", "View image", "عرض صورة", AppIconName.Photo),
+    Todo("整理待办", "Updating tasks", "Update tasks", "تحديث المهام", AppIconName.Check),
+    Memory("整理记忆", "Updating memory", "Update memory", "تحديث الذاكرة", AppIconName.Archive),
+    Browser("浏览网页", "Browsing web", "Browse the web", "تصفح الويب", AppIconName.Browser),
+    Other("使用工具", "Using tool", "Use tool", "استخدام أداة", AppIconName.Tool),
+    ;
+
+    val arLabel: String get() = "جارٍ $arTitle"
+
+    fun title(locale: HermesLocale): String =
+        when (locale) {
+            HermesLocale.ZH_CN, HermesLocale.SYSTEM -> label
+            HermesLocale.AR -> arTitle
+            else -> enTitle
+        }
 }
 
 internal fun Part.Tool.action(): ToolAction =

@@ -26,9 +26,24 @@ import org.json.JSONObject
 enum class ToolDevice(
     val zh: String,
     val en: String,
+    private val ar: String,
+    private val mixedZh: String,
+    private val mixedEn: String,
+    private val mixedAr: String,
 ) {
-    Phone("这台手机", "This phone"),
-    User("用户设备", "Your device"),
+    Phone("这台手机", "This phone", "هذا الهاتف", "含手机操作", "Includes this phone", "يشمل هذا الهاتف"),
+    User("用户设备", "Your device", "جهازك", "含设备操作", "Includes your device", "يشمل جهازك"),
+    ;
+
+    internal fun label(
+        locale: HermesLocale,
+        mixed: Boolean = false,
+    ): String =
+        when (locale) {
+            HermesLocale.ZH_CN, HermesLocale.SYSTEM -> if (mixed) mixedZh else zh
+            HermesLocale.AR -> if (mixed) mixedAr else ar
+            else -> if (mixed) mixedEn else en
+        }
 }
 
 /** Only these built-in tools define device=user. A plugin may use the same argument for something unrelated. */
@@ -381,23 +396,19 @@ internal fun rememberToolLocations(
     }
 }
 
-internal fun ToolDevice.label(
-    english: Boolean,
-    mixed: Boolean,
-): String =
-    if (!mixed) {
-        if (english) en else zh
-    } else {
-        when (this) {
-            ToolDevice.Phone -> if (english) "Includes phone" else "含手机操作"
-            ToolDevice.User -> if (english) "Includes device" else "含设备操作"
-        }
+internal fun toolHeaderDescription(
+    locale: HermesLocale,
+    name: String,
+    target: ToolDevice?,
+    state: String,
+): String {
+    val label = locale.isolateTitle(name)
+    val device = target?.label(locale)
+    return when (locale) {
+        HermesLocale.ZH_CN, HermesLocale.SYSTEM -> listOfNotNull("工具 $label", device, state).joinToString("，")
+        HermesLocale.AR -> listOfNotNull(label, device, state).joinToString("، ")
+        else -> listOfNotNull(label, device, state).joinToString(", ")
     }
-
-@Composable
-internal fun ToolDevice.displayLabel(mixed: Boolean = false): String {
-    val locale = LocalHermesLocale.current
-    return label(english = locale != HermesLocale.ZH_CN && locale != HermesLocale.SYSTEM, mixed = mixed)
 }
 
 @Composable
@@ -408,7 +419,7 @@ internal fun DeviceBadge(
     locale: HermesLocale = LocalHermesLocale.current,
 ) {
     if (device == null) return
-    val text = device.label(english = locale != HermesLocale.ZH_CN && locale != HermesLocale.SYSTEM, mixed = mixed)
+    val text = device.label(locale, mixed)
     Box(
         modifier =
             Modifier

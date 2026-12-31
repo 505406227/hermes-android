@@ -2100,7 +2100,7 @@ private fun SessionSidebar(
                                 SidebarWorkspaceNavItem(
                                     key = "sidebar:nav:results",
                                     icon = AppIconName.Sparkle,
-                                    label = "新结果",
+                                    label = AppStringKey.SIDEBAR_RESULTS,
                                     count = drawerCounts.unreadResultCount,
                                     showDot = false,
                                     onClick = onOpenResults,
@@ -2112,7 +2112,7 @@ private fun SessionSidebar(
                                 SidebarWorkspaceNavItem(
                                     key = "sidebar:nav:branches",
                                     icon = AppIconName.Doc,
-                                    label = "已有分支",
+                                    label = AppStringKey.SIDEBAR_BRANCHES,
                                     count = drawerCounts.branchCount,
                                     showDot = false,
                                     onClick = onOpenBranchesLibrary,
@@ -2254,6 +2254,7 @@ private fun SidebarServerHeader(
     val scheme = MaterialTheme.colorScheme
     val statusDotColor = status?.dotColor() ?: scheme.onSurfaceVariant
     val locale = LocalHermesLocale.current
+    val closeLabel = hermesString(AppStringKey.SIDEBAR_CLOSE)
     val switchLabel = hermesString(AppStringKey.SITE_CHOOSER, locale.isolateTitle(serverName))
     val expansion = hermesString(if (expanded) AppStringKey.SETUP_EXPANDED else AppStringKey.SETUP_COLLAPSED)
     val connection = status?.text ?: hermesString(AppStringKey.SITE_NONE)
@@ -2263,7 +2264,7 @@ private fun SidebarServerHeader(
             Modifier
                 .fillMaxWidth()
                 .semantics {
-                    dismiss("收起会话栏") {
+                    dismiss(closeLabel) {
                         onClose()
                         true
                     }
@@ -2329,7 +2330,7 @@ private fun SidebarServerHeader(
         }
         HermesIconButton(
             icon = AppIconName.NewChat,
-            contentDescription = "新建会话",
+            contentDescription = hermesString(AppStringKey.CHAT_NEW),
             onClick = onNewChat,
         )
     }
@@ -2480,19 +2481,19 @@ internal fun SidebarWorkbenchStrip(
     val scheme = MaterialTheme.colorScheme
     val entries =
         listOf(
-            Triple("动态", HermesIcon.Inbox, "drawer-Activity") to {
+            Triple(hermesString(AppStringKey.MENU_ACTIVITY), HermesIcon.Inbox, "drawer-Activity") to {
                 onClose()
                 destinations.select(HomeTab.Activity)
             },
-            Triple("资料", HermesIcon.Folder, "drawer-Resources") to {
+            Triple(hermesString(AppStringKey.MENU_RESOURCES), HermesIcon.Folder, "drawer-Resources") to {
                 onClose()
                 destinations.select(HomeTab.Resources)
             },
-            Triple("定时", HermesIcon.Clock, "drawer-Schedule") to {
+            Triple(hermesString(AppStringKey.SIDEBAR_SCHEDULE), HermesIcon.Clock, "drawer-Schedule") to {
                 onClose()
                 (destinations.onOpenSchedule ?: { destinations.select(HomeTab.Activity) }).invoke()
             },
-            Triple("看板", HermesIcon.Columns, "drawer-Kanban") to {
+            Triple(hermesString(AppStringKey.SIDEBAR_KANBAN), HermesIcon.Columns, "drawer-Kanban") to {
                 onClose()
                 (destinations.onOpenKanban ?: { destinations.select(HomeTab.Activity) }).invoke()
             },
@@ -2509,6 +2510,7 @@ internal fun SidebarWorkbenchStrip(
         entries.forEachIndexed { idx, (meta, action) ->
             val (label, icon, tag) = meta
             val badgeCount = if (idx == 0) destinations.pendingActivityCount else 0
+            val reviewCount = if (badgeCount > 0) hermesString(AppStringKey.SIDEBAR_REVIEW_COUNT, badgeCount) else null
             val tileShape = RoundedCornerShape(14.dp)
             Box(
                 modifier =
@@ -2521,9 +2523,7 @@ internal fun SidebarWorkbenchStrip(
                         .testTag(tag)
                         .clickable(role = Role.Button, onClick = action)
                         .semantics {
-                            if (badgeCount > 0) {
-                                stateDescription = "$badgeCount 项待处理"
-                            }
+                            if (reviewCount != null) stateDescription = reviewCount
                         }.padding(horizontal = 6.dp, vertical = 7.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -2551,7 +2551,7 @@ internal fun SidebarWorkbenchStrip(
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Medium,
                         color = scheme.onSurface,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -2608,14 +2608,16 @@ private fun SidebarFilterBar(
         }
         if (showExternalToggle) {
             item(key = "filter:external") {
+                val description = hermesString(AppStringKey.SIDEBAR_SHOW_CHANNELS)
+                val state = hermesString(if (includeExternal) AppStringKey.CONTROL_ACTIVE else AppStringKey.CONTROL_OFF)
                 HermesFilterChip(
-                    label = if (includeExternal) "含其他渠道" else "其他渠道",
+                    label = hermesString(if (includeExternal) AppStringKey.SIDEBAR_WITH_CHANNELS else AppStringKey.SIDEBAR_CHANNELS),
                     selected = includeExternal,
                     onClick = { onToggleExternal(!includeExternal) },
                     modifier =
                         Modifier.semantics {
-                            contentDescription = "显示其他渠道会话"
-                            stateDescription = if (includeExternal) "已开启" else "已关闭"
+                            contentDescription = description
+                            stateDescription = state
                         },
                 )
             }
@@ -2694,7 +2696,7 @@ private fun SidebarAllFilterMorphSlot(
                 )
             } else if (showChipWhenZero) {
                 HermesFilterChip(
-                    label = "全部",
+                    label = hermesString(AppStringKey.SIDEBAR_ALL),
                     selected = selected,
                     onClick = onSelectAll,
                 )
@@ -2917,7 +2919,8 @@ private fun SidebarProjectGroupCard(
     val scheme = MaterialTheme.colorScheme
     val reducedMotion = rememberReducedMotion()
     val cardShape = RoundedCornerShape(16.dp)
-    val countLabel = (project.sessionCount ?: sessions.size).takeIf { it > 0 }?.let { "$it 条会话" }
+    val count = project.sessionCount ?: sessions.size
+    val countLabel = if (count > 0) hermesString(AppStringKey.SIDEBAR_CHAT_COUNT, count) else null
     val botLabel = project.botLabel?.ifBlank { null } ?: project.profile?.let { botLabels[it]?.ifBlank { it } ?: it }
     val kindLabel =
         when (project.kind) {
@@ -3084,7 +3087,7 @@ private fun ArchivedViewHeader(
 private data class SidebarWorkspaceNavItem(
     val key: String,
     val icon: AppIconName,
-    val label: String,
+    val label: AppStringKey,
     val count: Int,
     val showDot: Boolean,
     val onClick: () -> Unit,
@@ -3097,12 +3100,14 @@ private fun SidebarWorkspaceNavRow(
 ) {
     val scheme = MaterialTheme.colorScheme
     val actionAccent = LocalActionAccent.current
+    val label = hermesString(item.label)
+    val count = if (item.count > 0) hermesString(AppStringKey.SIDEBAR_ITEM_COUNT, item.count) else null
     HermesListRow(
-        title = item.label,
+        title = label,
         modifier =
             modifier.semantics {
-                contentDescription = item.label
-                if (item.count > 0) stateDescription = "${item.count} 条"
+                contentDescription = label
+                if (count != null) stateDescription = count
             },
         leadingContent = {
             Box(modifier = Modifier.size(22.dp), contentAlignment = Alignment.Center) {
@@ -3258,6 +3263,7 @@ private fun SessionHistoryList(
         return true
     }
 
+    val refreshLabel = hermesString(AppStringKey.SIDEBAR_REFRESH)
     val refreshing = minimumRefreshVisible || directory.manualRefreshing
     PullToRefreshBox(
         isRefreshing = refreshing,
@@ -3278,7 +3284,7 @@ private fun SessionHistoryList(
                     .nestedScroll(userScrollObserver)
                     .testTag("session-history-list")
                     .semantics {
-                        customActions = listOf(CustomAccessibilityAction("刷新会话列表", ::refreshManually))
+                        customActions = listOf(CustomAccessibilityAction(refreshLabel, ::refreshManually))
                     },
             state = list,
             verticalArrangement = Arrangement.spacedBy(2.dp),

@@ -320,6 +320,7 @@ internal class ScreenGuideReader(
                 if (!service.permitsControl(client, PhoneStep.Insert, current.packageName, current.window)) {
                     return@visit PhoneSubmission.Stale
                 }
+                if (!client.beginInput()) return@visit PhoneSubmission.Stale
                 if (focused.performAction(AccessibilityAction.ACTION_IME_ENTER.id)) {
                     PhoneSubmission.Accepted
                 } else {
@@ -408,12 +409,14 @@ internal class ScreenGuideReader(
 
         fun submit(action: Int): PhoneSubmission {
             if (node.actionList.none { it.id == action } || !allowed()) return PhoneSubmission.Stale
+            if (!client.beginInput()) return PhoneSubmission.Stale
             return if (node.performAction(action)) PhoneSubmission.Accepted else PhoneSubmission.Unconfirmed
         }
 
         fun submitFirst(vararg actions: Int): PhoneSubmission {
             val chosen = actions.firstOrNull { id -> node.actionList.any { it.id == id } } ?: return PhoneSubmission.Stale
             if (!allowed()) return PhoneSubmission.Stale
+            if (!client.beginInput()) return PhoneSubmission.Stale
             return if (node.performAction(chosen)) PhoneSubmission.Accepted else PhoneSubmission.Unconfirmed
         }
 
@@ -480,7 +483,7 @@ internal class ScreenGuideReader(
                 val proof = element.editor ?: return PhoneSubmission.Stale
                 if (node.hasSensitiveEditableLabel()) return PhoneSubmission.Stale
                 if (text.isNullOrBlank() || privateGuideLabel(text) || !allowed()) return PhoneSubmission.Stale
-                val result = fillPhoneAssistField(root, pkg, text, node, proof)
+                val result = fillPhoneAssistField(root, pkg, text, node, proof, client::beginInput)
                 when {
                     result.accepted -> PhoneSubmission.Accepted
                     result == PhoneAssistFillResult.Rejected -> PhoneSubmission.Unconfirmed

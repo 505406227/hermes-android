@@ -60,7 +60,9 @@ internal fun BotProfileFooter(
     val name =
         profile?.takeIf { !store.directoryDenied && (directory == null || it in directory.profiles) }
             ?: directory?.defaultProfile
-    val label = name?.let { store.summaries[it]?.label ?: it } ?: "默认 Bot"
+    val locale = LocalHermesLocale.current
+    val label = name?.let { locale.isolateTitle(store.summaries[it]?.label ?: it) } ?: hermesString(AppStringKey.SIDEBAR_DEFAULT_ASSISTANT)
+    val switchAssistant = hermesString(AppStringKey.SIDEBAR_ASSISTANT)
 
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
@@ -73,7 +75,7 @@ internal fun BotProfileFooter(
                 Modifier
                     .weight(1f)
                     .heightIn(min = 52.dp)
-                    .semantics { contentDescription = "切换 Bot" },
+                    .semantics { contentDescription = switchAssistant },
             shape = MaterialTheme.shapes.medium,
             color = scheme.surfaceContainerHigh,
             contentColor = scheme.onSurface,
@@ -101,7 +103,7 @@ internal fun BotProfileFooter(
             }
         }
         Box {
-            HermesIconTouchButton(HermesIcon.Settings, "设置", onOpenSettings)
+            HermesIconTouchButton(HermesIcon.Settings, hermesString(AppStringKey.NAV_SETTINGS), onOpenSettings)
             if (showUpdateDot && !LocalSidebarUpdateBannerVisible.current) {
                 UpdateDot(Modifier.align(Alignment.TopEnd))
             }

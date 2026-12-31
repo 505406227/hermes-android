@@ -91,7 +91,12 @@ internal fun serverConnectionStatus(
             null -> AppStringKey.SITE_NONE
         }
     if (check.checking || check.issue != null) {
-        val status = text(if (check.checking) AppStringKey.SITE_CHECKING else AppStringKey.SITE_FAILED)
+        val status =
+            when {
+                check.checking -> text(AppStringKey.SITE_CHECKING)
+                check.issue == ServiceIssue.TLS -> text(AppStringKey.SITE_SECURE_FAILED)
+                else -> text(AppStringKey.SITE_FAILED)
+            }
         val detail =
             if (health?.checkedAt != null && health.state != ServerHealthState.CHECKING) {
                 AppStrings.resolve(locale, AppStringKey.SITE_PRIOR, status, text(key))

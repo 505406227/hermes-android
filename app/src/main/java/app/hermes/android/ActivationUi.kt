@@ -45,12 +45,13 @@ internal fun ProtectSetupSecrets(active: Boolean) {
 
 @Composable
 internal fun rememberServerRetryHint(retryAtMs: Long?): String? {
-    var hint by remember(retryAtMs) { mutableStateOf(serverRetryHint(retryAtMs)) }
-    LaunchedEffect(retryAtMs) {
+    val locale = LocalHermesLocale.current
+    var hint by remember(retryAtMs, locale) { mutableStateOf(serverRetryHint(retryAtMs, locale = locale)) }
+    LaunchedEffect(retryAtMs, locale) {
         if (retryAtMs == null) return@LaunchedEffect
         while (true) {
             val now = System.nanoTime() / 1_000_000L
-            hint = serverRetryHint(retryAtMs, now) ?: break
+            hint = serverRetryHint(retryAtMs, now, locale) ?: break
             val remaining = retryAtMs - now
             delay(minOf(remaining, if (remaining < 60_000L) 1_000L else 60_000L))
         }

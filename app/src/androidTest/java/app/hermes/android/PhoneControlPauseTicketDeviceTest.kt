@@ -410,13 +410,18 @@ class PhoneControlPauseTicketDeviceTest {
         }
 
         fun listApps(): JSONObject =
+            driverResult(requireNotNull(newRead(requireNotNull(registered()))), "list_apps", """{"session":"hermes-0123456789ab"}""")
+
+        fun driverResult(
+            request: PhoneExecution,
+            action: String,
+            payload: String,
+        ): JSONObject =
             runBlocking {
                 withTimeout(10_000L) {
-                    val request = requireNotNull(newRead(requireNotNull(registered())))
                     // The real driver protocol parses this as data. No command runs in a shell.
                     val socket = "/tmp/hcua-0123456789.sock"
-                    val payload = """{"session":"hermes-0123456789ab"}"""
-                    val call = "touch $socket.alive; cua-driver call list_apps '$payload' --socket $socket"
+                    val call = "touch $socket.alive; cua-driver call $action '$payload' --socket $socket"
                     val envelope = "source snapshot\neval '" + call.replace("'", "'\\''") + "\n\n__hermes_rc=0'\nexit 0"
                     try {
                         val output = request.execute(envelope, null, null, 10)
@@ -510,6 +515,31 @@ class PhoneControlPauseTicketDeviceTest {
                 assertFalse(resumed.guiding)
                 assertNull(registered())
             }
+        }
+    }
+
+    @Test
+    fun resumedGuideKeepsItsRegistrationButRejectsThePreTouchBatch() {
+        withSavedGuide {
+            val issuer = requireNotNull(registered())
+            val scope = PhoneCallScope("synth-session", "epoch-1", NativeAdmission(UUID.randomUUID().toString(), 1L))
+            val detail = """{"action":"run_steps","steps":[{"action":"key","keys":"enter"}]}"""
+            val issued = requireNotNull(issuer.execution(scope, detail, valid = { source.authorized() }))
+            ui.runOnIdle {
+                assertTrue(service.touchYield.engage())
+                assertTrue(service.touchYield.onOutsideTouch())
+                assertTrue(service.resumeGuide(service.activeGuideToken, service.guidePauseEpoch))
+                assertFalse(service.guidePaused)
+                assertSame(issuer, registered())
+            }
+            // No capture and no valid window. Even a regression cannot send Enter to an app.
+            val payload = """{"session":"hermes-0123456789ab","window_id":0,"pid":0,"key":"enter"}"""
+            val stopped = driverResult(issued, "press_key", payload)
+            assertEquals("paused_by_user", stopped.getString("code"))
+            assertEquals("user_touch", stopped.getString("reason"))
+            assertTrue(stopped.getBoolean("batch_stopped"))
+            assertEquals(0, stopped.getInt("batch_actions_accepted"))
+            assertNotNull(listApps().optJSONArray("apps"))
         }
     }
 

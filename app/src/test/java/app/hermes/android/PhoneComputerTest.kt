@@ -2,8 +2,18 @@ package app.hermes.android
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -365,6 +375,186 @@ class PhoneComputerTest {
             assertNotNull(
                 phoneComputerExecution("""{"action":"run_steps","steps":[{"action":"wait","seconds":1.5}]}""", { true }) { JSONObject() },
             )
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun resumingAfterTouchCannotTypeOrPressEnterInTheNewlyFocusedEditor() =
+        runBlocking {
+            val detail =
+                """{"action":"run_steps","capture_after":true,"steps":[{"action":"click","element":1},""" +
+                    """{"action":"wait","seconds":1},{"action":"type","text":"hello"},{"action":"key","keys":"enter"}]}"""
+            val type = script("type_text", """{"session":"hermes-0123456789ab","window_id":2,"pid":3,"text":"hello"}""")
+            val enter = script("press_key", """{"session":"hermes-0123456789ab","window_id":2,"pid":3,"key":"enter"}""")
+            val scope = PhoneCallScope("session", "epoch", NativeAdmission("run", 1))
+            val inputs = mutableListOf<String>()
+            var editor = "first"
+            val issuer =
+                PhoneComputerAccess("account", "iris", "phone", PhoneProfileAccess()) { _, call, valid, _ ->
+                    check(valid())
+                    inputs += "${call.name}@$editor"
+                    JSONObject().put("ok", true)
+                }
+            val monitor = TouchYieldController(onStateChanged = issuer::onTouchYieldStateChanged)
+
+            fun issue() = requireNotNull(issuer.execution(scope, detail, valid = { true }))
+
+            Dispatchers.setMain(Dispatchers.Unconfined)
+            try {
+                issuer.register()
+                monitor.onSessionStarted()
+                val old = issue()
+                old.run(click)
+                // The wait is upstream. No driver call observes the intervening pause.
+                assertTrue(monitor.onOutsideTouch())
+                editor = "second"
+                val queuedDuringPause = issue()
+                assertTrue(monitor.resume())
+                for (command in listOf(type, enter, get)) {
+                    val stopped = JSONObject(old.run(command).getString("output"))
+                    assertEquals("paused_by_user", stopped.getString("code"))
+                    assertEquals("user_touch", stopped.getString("reason"))
+                    assertTrue(stopped.getBoolean("batch_stopped"))
+                    assertEquals(1, stopped.getInt("batch_actions_accepted"))
+                    assertFalse(stopped.has("effect"))
+                }
+                val late = JSONObject(queuedDuringPause.run(click).getString("output"))
+                assertEquals("paused_by_user", late.getString("code"))
+                assertEquals(0, late.getInt("batch_actions_accepted"))
+                assertEquals(listOf("click@first"), inputs)
+                val next = issue()
+                next.run(click)
+                next.run(type)
+                next.run(enter)
+                assertEquals(listOf("click@first", "click@second", "type_text@second", "press_key@second"), inputs)
+            } finally {
+                issuer.close()
+                Dispatchers.resetMain()
+            }
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun pauseInvalidatesSuspendedBatchBeforeRapidResumeAndPreservesUnknownInputOutcome() =
+        runBlocking {
+            val scope = PhoneCallScope("session", "epoch", NativeAdmission("run", 1))
+            val entered = CompletableDeferred<Unit>()
+            val finish = CompletableDeferred<Unit>()
+            var inputs = 0
+            val issuer =
+                PhoneComputerAccess("account", "iris", "phone", PhoneProfileAccess()) { _, _, valid, _ ->
+                    inputs++
+                    entered.complete(Unit)
+                    finish.await()
+                    assertFalse(valid())
+                    computerFailure("timeout_outcome_unknown", "Input may have reached Android.")
+                }
+            val monitor = TouchYieldController(onStateChanged = issuer::onTouchYieldStateChanged)
+            Dispatchers.setMain(Dispatchers.Unconfined)
+            try {
+                issuer.register()
+                monitor.onSessionStarted()
+                val detail = """{"action":"run_steps","steps":[{"action":"click","element":1},{"action":"type","text":"hi"}]}"""
+                val old = requireNotNull(issuer.execution(scope, detail, valid = { true }))
+                val first = async { old.run(click) }
+                entered.await()
+                assertTrue(monitor.pause())
+                assertTrue(monitor.resume())
+                finish.complete(Unit)
+                val stopped = JSONObject(first.await().getString("output"))
+                assertEquals("paused_by_user", stopped.getString("code"))
+                assertEquals("manual", stopped.getString("reason"))
+                assertEquals(0, stopped.getInt("batch_actions_accepted"))
+                assertEquals("unverifiable", stopped.getString("effect"))
+                assertFalse(stopped.getBoolean("verified"))
+                assertEquals("timeout_outcome_unknown", stopped.getString("input_code"))
+                old.run(script("type_text", """{"session":"hermes-0123456789ab","text":"hi"}"""))
+                assertEquals(1, inputs)
+            } finally {
+                finish.complete(Unit)
+                issuer.close()
+                Dispatchers.resetMain()
+            }
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun anExpiredActionCannotReleaseItsQueuedCaptureBeforeTheTimeoutIsRecorded() =
+        runTest {
+            val detail = """{"action":"run_steps","capture_after":true,"steps":[{"action":"click","element":1}]}"""
+            val calls = mutableListOf<String>()
+
+            fun issue() =
+                requireNotNull(
+                    phoneComputerExecution(detail, { true }) { call ->
+                        calls += call.name
+                        if (call.name == "click") {
+                            check(requireNotNull(call.deadline).beginInput())
+                            delay(2_000)
+                        }
+                        JSONObject().put("ok", true)
+                    },
+                )
+
+            val old = issue()
+            val first = async(start = CoroutineStart.UNDISPATCHED) { old.execute(click, null, null, 1) }
+            // A lock waiter can run immediately on unlock, before the previous coroutine returns.
+            val capture = async(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) { old.run(get) }
+            assertFalse(capture.isCompleted)
+            advanceTimeBy(1_000)
+            runCurrent()
+            assertEquals("timeout_outcome_unknown", JSONObject(first.await().getString("output")).getString("code"))
+            assertEquals(1, capture.await().getInt("exit_code"))
+            assertEquals(listOf("click"), calls)
+
+            val fresh = issue()
+            assertEquals(0, fresh.run(click).getInt("exit_code"))
+            assertEquals(0, fresh.run(get).getInt("exit_code"))
+            assertEquals(listOf("click", "click", "get_window_state"), calls)
+        }
+
+    @Test
+    fun crossingTheDeadlineWhileEncodingTheFirstResultStopsOnlyThatGrant() =
+        runTest {
+            val detail = """{"action":"run_steps","steps":[{"action":"key","keys":"back"},{"action":"key","keys":"back"}]}"""
+            val back = script("press_key", """{"session":"hermes-0123456789ab","window_id":2,"pid":3,"key":"back"}""")
+            for (encodedAt in listOf(999L, 1_000L)) {
+                val release = CompletableDeferred<Unit>()
+                var now = 0L
+                var sent = 0
+                val request =
+                    requireNotNull(
+                        phoneComputerExecution(detail, { true }) { call ->
+                            check(requireNotNull(call.deadline).beginInput())
+                            sent++
+                            release.await()
+                            object : JSONObject() {
+                                override fun toString(): String {
+                                    now = encodedAt
+                                    return super.toString()
+                                }
+                            }.put("ok", true)
+                        },
+                    )
+                val first =
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        withContext(PhoneComputerDeadline(1, { now })) { request.run(back) }
+                    }
+                val second = async(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) { request.run(back) }
+                assertFalse(second.isCompleted)
+                release.complete(Unit)
+                val initial = JSONObject(first.await().getString("output"))
+                val followUp = second.await()
+                if (encodedAt == 999L) {
+                    assertTrue(initial.getBoolean("ok"))
+                    assertEquals(0, followUp.getInt("exit_code"))
+                    assertEquals(2, sent)
+                } else {
+                    assertEquals("timeout_outcome_unknown", initial.getString("code"))
+                    assertEquals(1, followUp.getInt("exit_code"))
+                    assertEquals(1, sent)
+                }
+            }
         }
 
     @Test fun openingAnotherGrantDoesNotReviveAnEarlierRequest() =

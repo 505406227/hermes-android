@@ -6,9 +6,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -24,6 +29,40 @@ import org.junit.Test
 /** Regression test for #1060: bot IDs named "external" or "all" must not collide with static LazyRow keys. */
 class SessionSidebarFilterKeyDeviceTest {
     @get:Rule val ui = createComposeRule()
+
+    @Test
+    fun activityCountFollowsLocaleAndClearsWithoutChangingTheDestination() {
+        val locale = mutableStateOf(HermesLocale.EN)
+        val count = mutableStateOf(2)
+        val selected = mutableListOf<HomeTab>()
+        ui.setContent {
+            HermesTheme {
+                CompositionLocalProvider(LocalHermesLocale provides locale.value) {
+                    SidebarWorkbenchStrip(
+                        destinations =
+                            DrawerDestinations(
+                                total = UnreadSnapshot(),
+                                rows = emptyMap(),
+                                prepareMark = { null },
+                                select = { selected.add(it) },
+                                pendingActivityCount = count.value,
+                            ),
+                        onClose = {},
+                    )
+                }
+            }
+        }
+        val activity = ui.onNodeWithTag("drawer-Activity")
+        activity.assert(hasStateDescription("To review (2)"))
+        ui.runOnIdle { locale.value = HermesLocale.AR }
+        ui.onNodeWithText("النشاط").performClick()
+        activity.assert(hasStateDescription(AppStrings.resolve(HermesLocale.AR, AppStringKey.SIDEBAR_REVIEW_COUNT, 2)))
+        ui.runOnIdle {
+            assertEquals(listOf(HomeTab.Activity), selected)
+            count.value = 0
+        }
+        assertTrue(SemanticsProperties.StateDescription !in activity.fetchSemanticsNode().config)
+    }
 
     @Test
     fun botIdsNamedExternalAndAllRenderScrollAndSwitchWithoutDuplicateKeyCrash() {

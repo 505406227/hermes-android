@@ -53,6 +53,7 @@ internal fun SessionSidebarRefresh(
     val showProgress = refreshing || keepProgressUntilHidden
 
     if (showProgress) {
+        val description = hermesString(AppStringKey.SIDEBAR_REFRESHING)
         if (reducedMotion) {
             PullToRefreshDefaults.IndicatorBox(
                 state = state,
@@ -69,7 +70,7 @@ internal fun SessionSidebarRefresh(
                         Modifier
                             .align(Alignment.Center)
                             .size(24.dp)
-                            .semantics { contentDescription = "正在刷新会话" },
+                            .semantics { contentDescription = description },
                     color = palette.accent,
                 )
             }
@@ -77,7 +78,7 @@ internal fun SessionSidebarRefresh(
             PullToRefreshDefaults.LoadingIndicator(
                 state = state,
                 isRefreshing = refreshing,
-                modifier = modifier.semantics { contentDescription = "正在刷新会话" },
+                modifier = modifier.semantics { contentDescription = description },
                 containerColor = scheme.surfaceContainerHighest,
                 color = scheme.primary,
                 elevation = 1.dp,
@@ -109,7 +110,7 @@ internal fun SessionSidebarRefresh(
                     color = scheme.primary,
                 )
                 Text(
-                    text = "松开即可刷新",
+                    text = hermesString(AppStringKey.SIDEBAR_RELEASE),
                     color = scheme.onSurface,
                     style = MaterialTheme.typography.labelMedium,
                     maxLines = 1,

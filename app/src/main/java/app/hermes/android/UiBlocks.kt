@@ -181,14 +181,20 @@ internal fun toolIsRunning(part: Part.Tool): Boolean {
     return !terminal
 }
 
-internal fun toolDisplayStateLabel(part: Part.Tool): String =
-    when {
-        toolIsRunning(part) -> "运行中"
-        toolIsPaused(part) -> "已暂停"
-        toolIsDeclined(part) -> "已拒绝"
-        toolIsFailed(part) -> "失败"
-        else -> "完成"
-    }
+internal fun toolDisplayStateLabel(
+    part: Part.Tool,
+    locale: HermesLocale = HermesLocale.ZH_CN,
+): String =
+    AppStrings.resolve(
+        locale,
+        when {
+            toolIsRunning(part) -> AppStringKey.TOP_RUNNING
+            toolIsPaused(part) -> AppStringKey.TOOL_PAUSED
+            toolIsDeclined(part) -> AppStringKey.MOBILE_STATUS_DENIED
+            toolIsFailed(part) -> AppStringKey.MOBILE_STATUS_FAILED
+            else -> AppStringKey.TOOL_DONE
+        },
+    )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -216,10 +222,11 @@ fun ToolBlock(
     val paused = toolIsPaused(part)
     val declined = toolIsDeclined(part)
     val running = toolIsRunning(part)
-    val mcp = remember(part.name, part.preview) { part.mcpLabel() }
     val link = part.name == LinkReaderTool
     val action = part.action()
-    val toolName = mcp ?: action.label
+    val locale = LocalHermesLocale.current
+    val mcp = remember(part.name, part.preview, locale) { part.mcpLabel(locale) }
+    val toolName = mcp ?: action.title(locale)
     val sourceHost = remember(link, part.preview) { if (link) linkHost(part.preview) else null }
     val reading =
         remember(link, part.result, fullOutputText, failed, open) {
@@ -242,10 +249,10 @@ fun ToolBlock(
             failed -> semantic.danger
             else -> semantic.success
         }
-    val stateText = toolDisplayStateLabel(part)
+    val stateText = toolDisplayStateLabel(part, locale)
     val target = LocalToolLocations.current.resolve(part.target())
-    val targetText = target?.label(english = false, mixed = false)?.let { "，$it" }.orEmpty()
-    val actionText = if (open) "收起" else "展开"
+    val description = toolHeaderDescription(locale, toolName, target, stateText)
+    val actionText = hermesString(if (open) AppStringKey.TOOL_HIDE_DETAILS else AppStringKey.TOOL_SHOW_DETAILS)
     // Expanded details retain the command, error, and result. Never put raw wire data in a one-line preview.
     val summary =
         if (!open && link && display.mode == TranscriptDisplayMode.Partial) {
@@ -265,7 +272,7 @@ fun ToolBlock(
             Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .semantics { contentDescription = "工具 $toolName$targetText，$stateText，$actionText" }
+                .semantics { contentDescription = description }
                 .clickable(role = Role.Button, onClickLabel = actionText) {
                     holdReading()
                     onToggle()
@@ -282,7 +289,7 @@ fun ToolBlock(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    DeviceBadge(p, target, locale = HermesLocale.ZH_CN)
+                    DeviceBadge(p, target, locale = locale)
                 }
                 if (summary.isNotBlank()) {
                     Text(
@@ -300,7 +307,7 @@ fun ToolBlock(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    HermesTonalBadge(text = "运行中", tone = HermesBadgeTone.Primary, tabular = false)
+                    HermesTonalBadge(text = stateText, tone = HermesBadgeTone.Primary, tabular = false)
                     RunningDotOrIndicator(p)
                 }
             } else {
@@ -347,7 +354,7 @@ fun ToolBlock(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (mcp != null) {
-                    DetailLabel(p, "工具名称")
+                    DetailLabel(p, hermesString(AppStringKey.TOOL_NAME))
                     Text(part.name, color = p.ink2, style = typography.bodySmall)
                 }
                 if (sourceHost != null) {
@@ -386,7 +393,7 @@ fun ToolBlock(
                         if (expandedFull) {
                             HermesIconButton(
                                 icon = AppIconName.Copy,
-                                contentDescription = "复制完整工具输出",
+                                contentDescription = hermesString(AppStringKey.TOOL_COPY_FULL_OUTPUT),
                                 compact = true,
                                 tint = if (copiedFlash > 0) actionAccent else Color.Unspecified,
                                 onClick = {
@@ -484,7 +491,7 @@ fun ToolBlock(
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "$toolName · 完整输出",
+                        text = hermesString(AppStringKey.TOOL_FULL_OUTPUT, locale.isolateTitle(toolName)),
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f),
@@ -493,7 +500,7 @@ fun ToolBlock(
                     )
                     HermesIconButton(
                         icon = AppIconName.Copy,
-                        contentDescription = "复制完整输出",
+                        contentDescription = hermesString(AppStringKey.TOOL_COPY_FULL_OUTPUT),
                         compact = true,
                         tint = if (copiedFlash > 0) actionAccent else Color.Unspecified,
                         onClick = {

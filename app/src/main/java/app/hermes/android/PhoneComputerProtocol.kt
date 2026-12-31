@@ -1,7 +1,9 @@
 package app.hermes.android
 
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -17,6 +19,8 @@ internal class PhoneComputerCall(
     val request: JSONObject,
     val batchStep: Boolean = false,
     val isPreRead: Boolean = false,
+    val inBatch: Boolean = false,
+    val deadline: PhoneComputerDeadline? = null,
 ) {
     override fun toString() = "PhoneComputerCall($name)"
 }
@@ -258,13 +262,42 @@ private class PhoneComputerProtocol(
     private val lock = Mutex()
 
     @Volatile private var closed = false
+
+    @Volatile private var timedOut = false
     private var stepCursor = 0
     private var lastPreReadStep = -1
     private var batchStopped = false
+    private var interruptedBatch: String? = null
     private var captured = false
     private var driver: String? = null
     private var listWindowsCount = 0
     private var broughtToFront = false
+
+    // Each native device.exec has its own budget. Publish a timeout before releasing this
+    // tool grant's lock, including when encoding the result crosses the deadline.
+    private suspend fun withCommandLock(
+        deadline: PhoneComputerDeadline,
+        command: suspend (PhoneComputerDeadline) -> JSONObject,
+    ): JSONObject {
+        var acquired = false
+        try {
+            val result =
+                withTimeoutOrNull(deadline.remainingMs()) {
+                    lock.lock()
+                    acquired = true
+                    command(deadline)
+                }
+            currentCoroutineContext().ensureActive()
+            if (!valid() || closed) throw SecurityException()
+            if (result != null && deadline.remainingMs() > 0L) return result
+            timedOut = true
+            val error = deadline.failure()
+            if (action == "run_steps") error.put("batch_stopped", true)
+            return ok(error.toString())
+        } finally {
+            if (acquired) lock.unlock()
+        }
+    }
 
     override suspend fun execute(
         command: String,
@@ -272,9 +305,10 @@ private class PhoneComputerProtocol(
         input: String?,
         seconds: Int,
     ): JSONObject =
-        lock.withLock {
+        withCommandLock(currentCoroutineContext()[PhoneComputerDeadline] ?: PhoneComputerDeadline(seconds)) { deadline ->
             if (!valid() || closed) throw SecurityException()
-            if (command.length > 96_000 || input != null && input.length > 4096) return@withLock refused()
+            if (deadline.remainingMs() == 0L) return@withCommandLock refused()
+            if (command.length > 96_000 || input != null && input.length > 4096) return@withCommandLock refused()
             val line =
                 command
                     .lineSequence()
@@ -283,7 +317,7 @@ private class PhoneComputerProtocol(
                     ?.replace("'\\''", "'")
             if (line == null) {
                 // The upstream DeviceEnvironment initializes its working directory before discovery.
-                return@withLock if (command.startsWith("umask 077\n__hermes_snap_tmp=$(mktemp /tmp/hermes-snap-") &&
+                return@withCommandLock if (command.startsWith("umask 077\n__hermes_snap_tmp=$(mktemp /tmp/hermes-snap-") &&
                     command.contains("__HERMES_CWD_") &&
                     input == null
                 ) {
@@ -296,7 +330,7 @@ private class PhoneComputerProtocol(
                 socket.matches(line.substringAfter(" --socket ")) &&
                 input?.contains("\"tools/list\"") == true
             ) {
-                return@withLock ok(driverTools())
+                return@withCommandLock ok(driverTools())
             }
             if (input == null && line.startsWith("cua-driver stop --socket ")) {
                 val rest = line.removePrefix("cua-driver stop --socket ")
@@ -307,31 +341,35 @@ private class PhoneComputerProtocol(
                             rest == stopPath ||
                                 rest == "$stopPath >/dev/null 2>&1; rm -f $stopPath.alive '$stopPath.log'"
                         )
-                return@withLock if (validStop) ok("") else refused()
+                return@withCommandLock if (validStop) ok("") else refused()
             }
-            if (input != null || !line.startsWith("touch ")) return@withLock refused()
+            if (input != null || !line.startsWith("touch ")) return@withCommandLock refused()
             val path = line.removePrefix("touch ").substringBefore(".alive; ")
-            if (!socket.matches(path)) return@withLock refused()
+            if (!socket.matches(path)) return@withCommandLock refused()
             val prefix = "touch $path.alive; cua-driver "
-            if (line.startsWith(prefix + "status --socket $path >/dev/null 2>&1 || ")) return@withLock ok("")
-            if (!line.startsWith(prefix + "call ") || !line.endsWith(" --socket $path")) return@withLock refused()
+            if (line.startsWith(prefix + "status --socket $path >/dev/null 2>&1 || ")) return@withCommandLock ok("")
+            if (!line.startsWith(prefix + "call ") || !line.endsWith(" --socket $path")) return@withCommandLock refused()
             val call = line.removePrefix(prefix + "call ").removeSuffix(" --socket $path")
             val name = call.substringBefore(" ")
+            if (timedOut && name != "end_session") return@withCommandLock refused()
             val encoded = call.substringAfter(" ", "")
-            if (encoded.length < 4 || !encoded.startsWith("'{") || !encoded.endsWith("}'")) return@withLock refused()
+            if (encoded.length < 4 || !encoded.startsWith("'{") || !encoded.endsWith("}'")) return@withCommandLock refused()
             val payload = encoded.drop(1).dropLast(1).replace("'\"'\"'", "'")
-            if ("'" in encoded.drop(1).dropLast(1).replace("'\"'\"'", "")) return@withLock refused()
-            val params = computerObject(payload) ?: return@withLock refused()
+            if ("'" in encoded.drop(1).dropLast(1).replace("'\"'\"'", "")) return@withCommandLock refused()
+            val params = computerObject(payload) ?: return@withCommandLock refused()
             if (name != "bring_to_front" || params.has("session")) {
-                val id = params.opt("session") as? String ?: return@withLock refused()
-                if (!sessionId.matches(id) || driver?.let { it != id } == true) return@withLock refused()
+                val id = params.opt("session") as? String ?: return@withCommandLock refused()
+                if (!sessionId.matches(id) || driver?.let { it != id } == true) return@withCommandLock refused()
                 driver = id
+            }
+            if (name in controlActions.values || name == "get_window_state" || name == "get_desktop_state") {
+                interruptedBatch?.let { return@withCommandLock ok(it) }
             }
             val matchedStep: JSONObject
             var isPreReadCall = false
             when (name) {
-                "start_session", "end_session", "set_config" -> return@withLock ok("""{"ok":true}""")
-                "get_config" -> return@withLock ok("""{"capture_scope":"window"}""")
+                "start_session", "end_session", "set_config" -> return@withCommandLock ok("""{"ok":true}""")
+                "get_config" -> return@withCommandLock ok("""{"capture_scope":"window"}""")
                 "list_apps", "list_windows" -> {
                     if (
                         action == "wait" ||
@@ -339,10 +377,10 @@ private class PhoneComputerProtocol(
                         (listWindowsCount >= 2 && name == "list_windows") ||
                         action !in readerActions
                     ) {
-                        return@withLock refused()
+                        return@withCommandLock refused()
                     }
                     if (name == "list_windows") listWindowsCount++
-                    if (name == "list_apps" && action != "list_apps" && request.optString("app").isBlank()) return@withLock refused()
+                    if (name == "list_apps" && action != "list_apps" && request.optString("app").isBlank()) return@withCommandLock refused()
                     matchedStep = request
                 }
                 "get_window_state", "get_desktop_state" -> {
@@ -376,7 +414,7 @@ private class PhoneComputerProtocol(
                         isPreReadCall = true
                         matchedStep = expectedSteps[stepCursor]
                     } else {
-                        return@withLock refused()
+                        return@withCommandLock refused()
                     }
                 }
                 else -> {
@@ -402,14 +440,14 @@ private class PhoneComputerProtocol(
                             broughtToFront = true
                         } else {
                             if (action == "run_steps" || lastPreReadStep >= 0) batchStopped = true
-                            return@withLock refused()
+                            return@withCommandLock refused()
                         }
                     } else {
-                        if (batchStopped || stepCursor >= expectedSteps.size) return@withLock refused()
+                        if (batchStopped || stepCursor >= expectedSteps.size) return@withCommandLock refused()
                         val expected = expectedSteps[stepCursor]
                         if (!matchesStep(expected, name, params)) {
                             if (action == "run_steps" || lastPreReadStep == stepCursor) batchStopped = true
-                            return@withLock refused()
+                            return@withCommandLock refused()
                         }
                         matchedStep = expected
                         stepCursor++
@@ -421,7 +459,7 @@ private class PhoneComputerProtocol(
             if (name == "drag" && params.hasDragElements() && !params.hasBothDragReferences()) {
                 batchStopped = true
                 val failure = computerFailure("stale_element", "The driver did not supply both drag references.")
-                return@withLock ok(failure.toString())
+                return@withCommandLock ok(failure.toString())
             }
             val mutating = name !in setOf("list_apps", "list_windows", "get_window_state", "get_desktop_state")
             val sealsSubsequentWrites =
@@ -444,6 +482,8 @@ private class PhoneComputerProtocol(
                             matchedStep,
                             batchStep = isFollowUp,
                             isPreRead = isPreReadCall,
+                            inBatch = action == "run_steps",
+                            deadline = deadline,
                         ),
                     ).also {
                         val effect = it.opt("effect") as? String
@@ -460,7 +500,10 @@ private class PhoneComputerProtocol(
             val data = result.toString()
             if (data.length > 1_048_576 || data.toByteArray().size > 1_048_576) {
                 if (sealsSubsequentWrites) batchStopped = true
-                return@withLock refused()
+                return@withCommandLock refused()
+            }
+            if (action == "run_steps" && result.opt("batch_stopped") == true && result.opt("code") == "paused_by_user") {
+                interruptedBatch = data
             }
             ok(data)
         }

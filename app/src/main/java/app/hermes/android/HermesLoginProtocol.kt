@@ -82,6 +82,7 @@ internal class NativeSignInException(
     val issue: ServiceIssue? = httpCode.takeIf { it > 0 }?.let(::httpIssue),
     val retryAfterMs: Long? = null,
     val retryAtMs: Long? = null,
+    val discoveryLabel: AppStringKey? = null,
 ) : IOException(message)
 
 internal class AuthRefreshBackoffException(

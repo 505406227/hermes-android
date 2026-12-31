@@ -15,6 +15,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
@@ -33,9 +34,7 @@ import org.junit.Test
 class ToolLocationsDeviceTest {
     @get:Rule val ui = createComposeRule()
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
-    private val english =
-        context.resources.configuration.locales[0]
-            .language == "en"
+    private val locale = mutableStateOf(HermesLocale.ZH_CN)
     private val tool = Part.Tool("same", "terminal", "completed", "", "ok", 0, false, device = ToolDevice.User)
     private val host = tool.copy(callId = "host", device = null)
     private val remote = tool.copy(callId = "remote", name = "computer_use", device = ToolDevice.User)
@@ -43,7 +42,7 @@ class ToolLocationsDeviceTest {
     private fun badge(
         device: ToolDevice,
         mixed: Boolean = false,
-    ) = ui.onNodeWithText(device.label(english, mixed), useUnmergedTree = true)
+    ) = ui.onNodeWithText(device.label(locale.value, mixed), useUnmergedTree = true)
 
     private fun assertCompleteBadge(
         device: ToolDevice,
@@ -52,7 +51,7 @@ class ToolLocationsDeviceTest {
         val layouts = mutableListOf<TextLayoutResult>()
         badge(device, mixed).assertIsDisplayed().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
         val result = layouts.single()
-        val text = device.label(english, mixed)
+        val text = device.label(locale.value, mixed)
         val detail =
             "badge=$text size=${result.size} max=${result.layoutInput.constraints.maxWidth} " +
                 "paragraph=${result.multiParagraph.width} left=${result.getLineLeft(0)} right=${result.getLineRight(0)} " +
@@ -69,16 +68,39 @@ class ToolLocationsDeviceTest {
         val prompt = mutableStateOf(Part.Approval("approval", "测试命令", "", listOf("once", "deny"), toolName = "terminal"))
         ui.setContent {
             HermesTheme {
-                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.5f)) {
+                CompositionLocalProvider(
+                    LocalHermesLocale provides locale.value,
+                    LocalDensity provides Density(LocalDensity.current.density, 1.5f),
+                ) {
                     Column(Modifier.width(280.dp)) {
                         ApprovalCard(LocalPalette.current, prompt.value, busy = false) {}
                     }
                 }
             }
         }
-        ui.onAllNodesWithText(ToolDevice.User.label(english, false)).assertCountEquals(0)
+        ui.onAllNodesWithText(ToolDevice.User.label(locale.value, false)).assertCountEquals(0)
         ui.runOnIdle { prompt.value = prompt.value.copy(device = ToolDevice.User) }
         assertCompleteBadge(ToolDevice.User)
+        ui.runOnIdle { locale.value = HermesLocale.AR }
+        ui.onNodeWithText("جهازك").assertIsDisplayed()
+        ui.onAllNodesWithText("Your device").assertCountEquals(0)
+    }
+
+    @Test
+    fun languageChangesUpdateTheVisibleAndSpokenMcpActionInPlace() {
+        val call = host.copy(name = "mcp__Office_1__phone_act", preview = """{"action":"click"}""")
+        ui.setContent {
+            CompositionLocalProvider(LocalHermesLocale provides locale.value) {
+                HermesTheme { ToolBlock(LocalPalette.current, call) {} }
+            }
+        }
+        for (language in listOf(HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR)) {
+            ui.runOnIdle { locale.value = language }
+            val label = requireNotNull(call.mcpLabel(language))
+            ui.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()
+            val spoken = toolHeaderDescription(language, label, null, toolDisplayStateLabel(call, language))
+            ui.onNodeWithContentDescription(spoken).assertIsDisplayed()
+        }
     }
 
     @Test fun aSplitRequestEnrichesTheCachedResultWithoutGrowingTheOfflineTranscript() {
@@ -117,6 +139,7 @@ class ToolLocationsDeviceTest {
         val locations = ToolLocations { (id, name) -> id == tool.callId && name == tool.name }
         ui.setContent {
             CompositionLocalProvider(
+                LocalHermesLocale provides locale.value,
                 LocalDensity provides Density(LocalDensity.current.density, 1.55f),
                 LocalToolLocations provides locations,
             ) {
@@ -133,11 +156,20 @@ class ToolLocationsDeviceTest {
                 }
             }
         }
-        assertCompleteBadge(ToolDevice.Phone, true)
-        ui.onNodeWithText("执行过程", substring = true).performClick()
-        ui.onAllNodesWithText(ToolDevice.Phone.label(english, true), useUnmergedTree = true).assertCountEquals(0)
-        assertCompleteBadge(ToolDevice.Phone)
-        assertCompleteBadge(ToolDevice.User)
+        for ((language, title) in listOf(HermesLocale.ZH_CN to "执行过程", HermesLocale.EN to "Process", HermesLocale.AR to "التنفيذ")) {
+            ui.runOnIdle {
+                locale.value = language
+                open.value = false
+            }
+            assertCompleteBadge(ToolDevice.Phone, true)
+            ui.onNodeWithText(title, substring = true).performClick()
+            ui.onAllNodesWithText(ToolDevice.Phone.label(language, true), useUnmergedTree = true).assertCountEquals(0)
+            assertCompleteBadge(ToolDevice.Phone)
+            assertCompleteBadge(ToolDevice.User)
+            val spoken =
+                toolHeaderDescription(language, tool.action().title(language), ToolDevice.Phone, toolDisplayStateLabel(tool, language))
+            ui.onNodeWithContentDescription(spoken).assertIsDisplayed()
+        }
     }
 
     @Test fun receiptFollowsTheReadableAccountSessionAndExactToolWithoutAssistAccess() {

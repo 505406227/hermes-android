@@ -16,8 +16,7 @@ internal fun privatePhoneAssistInput(inputType: Int): Boolean {
     }
 }
 
-internal fun AccessibilityNodeInfo.sensitive(): Boolean =
-    isPassword || privatePhoneAssistInput(inputType) || isAccessibilityDataSensitive
+internal fun AccessibilityNodeInfo.sensitive(): Boolean = isPassword || privatePhoneAssistInput(inputType) || isAccessibilityDataSensitive
 
 internal fun capturePhoneAssistPage(
     root: AccessibilityNodeInfo,
@@ -98,6 +97,7 @@ internal fun fillPhoneAssistField(
     reply: String,
     selected: AccessibilityNodeInfo? = null,
     expected: PhoneEditorProof? = null,
+    beginInput: () -> Boolean = { true },
 ): PhoneAssistFillResult {
     val node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return PhoneAssistFillResult.PickField
     try {
@@ -119,6 +119,7 @@ internal fun fillPhoneAssistField(
         val value = insertPhoneAssistText(original, reply, node.textSelectionStart, node.textSelectionEnd)
         if (value.length > 64_000 || (node.maxTextLength >= 0 && value.length > node.maxTextLength)) return PhoneAssistFillResult.TooLong
         val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value) }
+        if (!beginInput()) return PhoneAssistFillResult.PickField
         if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return PhoneAssistFillResult.Rejected
         return if (node.refresh() && node.text?.toString() == value) PhoneAssistFillResult.Filled else PhoneAssistFillResult.Requested
     } finally {
@@ -127,19 +128,35 @@ internal fun fillPhoneAssistField(
 }
 
 /** Scroll one vertical container in the page the user selected. Never tap a "next" link. */
-internal fun scrollReadingPage(root: AccessibilityNodeInfo, pkg: String): Boolean {
+internal fun scrollReadingPage(
+    root: AccessibilityNodeInfo,
+    pkg: String,
+): Boolean {
     var left = 500
-    fun visit(node: AccessibilityNodeInfo, depth: Int): Boolean {
-        if (--left < 0 || depth > 50 || node.packageName?.toString() != pkg || node.windowId != root.windowId ||
-            !node.isVisibleToUser || node.isEditable || node.sensitive()
-        ) return false
+
+    fun visit(
+        node: AccessibilityNodeInfo,
+        depth: Int,
+    ): Boolean {
+        if (--left < 0 ||
+            depth > 50 ||
+            node.packageName?.toString() != pkg ||
+            node.windowId != root.windowId ||
+            !node.isVisibleToUser ||
+            node.isEditable ||
+            node.sensitive()
+        ) {
+            return false
+        }
         if (node.isEnabled && node.isScrollable) {
             val down = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id
             val actions = node.actionList
             if (actions.any { it.id == down }) return node.performAction(down)
             if (actions.none { it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT.id } &&
                 actions.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD }
-            ) return node.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+            ) {
+                return node.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+            }
         }
         for (i in 0 until node.childCount) {
             if (left <= 0) break

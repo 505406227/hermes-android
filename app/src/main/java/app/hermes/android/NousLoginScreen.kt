@@ -113,6 +113,21 @@ internal fun restorableServerAddress(input: String): String {
     return if (parsed is DashboardServerInput.Valid) input else ""
 }
 
+internal class LoginDiscoveryProblem(
+    private val issue: ServiceIssue?,
+    private val detail: String? = null,
+    private val label: AppStringKey? = if (issue == ServiceIssue.TLS) AppStringKey.GUIDE_TLS else null,
+) {
+    constructor(failure: NativeSignInException) : this(failure.issue, failure.message, failure.discoveryLabel)
+
+    fun message(locale: HermesLocale): String =
+        when {
+            label != null -> AppStrings.resolve(locale, label)
+            detail != null -> detail
+            else -> AppStrings.resolve(locale, connectionProblemKey(issue))
+        }
+}
+
 private val serverAddressSaver =
     Saver<String, String>(
         save = { restorableServerAddress(it) },
@@ -159,7 +174,7 @@ internal fun NousLoginScreen(
     var retry by remember { mutableIntStateOf(0) }
     var removal by remember { mutableStateOf<DashboardServer?>(null) }
     var providers by remember(loginSite, retry) { mutableStateOf<List<DashboardAuthProviderOption>?>(null) }
-    var discoveryError by remember(loginSite, retry) { mutableStateOf<String?>(null) }
+    var discoveryError by remember(loginSite, retry) { mutableStateOf<LoginDiscoveryProblem?>(null) }
     val modeState = resolveLoginAuthModeUiState(providers.orEmpty(), signInWithPassword != null)
     var selectedProvider by rememberSaveable(loginSite?.originKey) { mutableStateOf(loginSite?.let(lastProvider)) }
     val activeTab =
@@ -186,9 +201,9 @@ internal fun NousLoginScreen(
             throw cancelled
         } catch (failure: NativeSignInException) {
             retryAtMs = failure.retryAtMs
-            discoveryError = failure.message ?: connectionProblem(failure.issue)
+            discoveryError = LoginDiscoveryProblem(failure)
         } catch (failure: Exception) {
-            discoveryError = connectionProblem(transportIssue(failure))
+            discoveryError = LoginDiscoveryProblem(transportIssue(failure))
         }
     }
 
@@ -466,7 +481,7 @@ internal fun NousLoginScreen(
                 when {
                     discoveryError != null ->
                         SettingsNoticeCard(
-                            text = discoveryError.orEmpty(),
+                            text = discoveryError?.message(LocalHermesLocale.current).orEmpty(),
                             tone = HermesBadgeTone.Danger,
                         )
                     providers == null ->

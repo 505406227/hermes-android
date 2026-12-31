@@ -19,6 +19,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
@@ -740,6 +741,7 @@ internal class PhoneBridge(
     private class Execution(
         val grant: Grant,
         val id: String,
+        val commandDeadline: PhoneComputerDeadline?,
     )
 
     init {
@@ -901,6 +903,7 @@ internal class PhoneBridge(
     fun receive(frame: JSONObject) {
         val id = deviceRequestId(frame) ?: return
         val method = frame.opt("method") as? String ?: return
+        val receivedAt = if (method == "device.exec") clock() else 0L
         val params = frame.optJSONObject("params")
         if (params == null || params.opt("device_id") != device) return error(id, 4404)
         val sid =
@@ -948,7 +951,16 @@ internal class PhoneBridge(
                 if ((owner to execId) in cancelled || pending.values.any { it.execution?.id == execId }) {
                     return error(id, 4403, PHONE_OUTCOME_INVALID_REASON, PHONE_OUTCOME_INVALID_CODE)
                 }
-                Execution(grant, execId)
+                // The native DeviceEnvironment sends a per-command timeout in 1..86400 seconds.
+                // The independent grant and turn checks can always end it sooner.
+                val deadline =
+                    if (grant.tool == "computer_use") {
+                        val seconds = params.nativeInteger("timeout_s")?.coerceIn(1L, 86_400L)?.toInt() ?: 90
+                        PhoneComputerDeadline(seconds, clock, receivedAt)
+                    } else {
+                        null
+                    }
+                Execution(grant, execId, deadline)
             } else {
                 null
             }
@@ -1270,7 +1282,6 @@ internal class PhoneBridge(
         val command = p.opt("command") as? String ?: throw SecurityException()
         val input = p.opt("stdin") as? String
         val cwd = p.opt("cwd") as? String
-        val seconds = p.nativeInteger("timeout_s")?.coerceIn(1L, 90L)?.toInt() ?: 90
         if (grant.executions.size >= 128 || !grant.executions.add(id)) throw SecurityException()
         try {
             currentCoroutineContext().ensureActive()
@@ -1288,7 +1299,14 @@ internal class PhoneBridge(
             var completed = false
             try {
                 enteredExec.set(true)
-                val result = grant.execution.execute(command, cwd, input, seconds)
+                val deadline = operation.commandDeadline
+                val result =
+                    if (deadline != null) {
+                        withContext(deadline) { grant.execution.execute(command, cwd, input, deadline.seconds) }
+                    } else {
+                        val seconds = p.nativeInteger("timeout_s")?.coerceIn(1L, 90L)?.toInt() ?: 90
+                        grant.execution.execute(command, cwd, input, seconds)
+                    }
                 currentCoroutineContext().ensureActive()
                 if (!grant.valid()) {
                     recordDiagnostic(PhoneBridgeDiagnosticEvent.GRANT_INVALID_AT_EXEC)
