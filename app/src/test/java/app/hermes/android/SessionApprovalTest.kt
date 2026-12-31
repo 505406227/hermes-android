@@ -396,4 +396,347 @@ class SessionApprovalTest {
             ),
         )
     }
+
+    @Test fun formatApprovalDescriptionLocalizesUpstreamTemplatesAndPreservesUnknownsAndRedaction() {
+        val allActionsZh =
+            mapOf(
+                "click" to "允许点击屏幕目标吗？",
+                "double_click" to "允许双击屏幕目标吗？",
+                "right_click" to "允许右键点击屏幕目标吗？",
+                "middle_click" to "允许中键点击屏幕目标吗？",
+                "move" to "允许移动指针位置吗？",
+                "drag" to "允许在屏幕上拖拽吗？",
+                "scroll" to "允许滚动当前页面吗？",
+                "type" to "允许在当前焦点输入文字吗？",
+                "key" to "允许按下系统或键盘按键吗？",
+                "set_value" to "允许修改界面控件的值吗？",
+                "focus_app" to "允许选定要操作的窗口吗？",
+                "bring_to_front" to "允许把应用切到前台吗？",
+                "run_steps" to "允许按步骤连续操作屏幕吗？",
+                "program" to "允许执行界面操作脚本吗？",
+                "host_call" to "允许执行宿主操作吗？",
+                "capture" to "允许截取当前画面吗？",
+                "wait" to "允许暂停等待片刻吗？",
+                "list_apps" to "允许查看已安装应用列表吗？",
+                "list_windows" to "允许查看当前窗口列表吗？",
+            )
+        allActionsZh.forEach { (action, question) ->
+            val raw = "Allow computer_use to perform `$action`?"
+            assertEquals(
+                ApprovalDescriptionDisplay(summary = question, rawDetail = raw),
+                formatApprovalDescription(raw, HermesLocale.ZH_CN),
+            )
+            assertFalse(question.contains(action))
+        }
+        val allActionsEn =
+            mapOf(
+                "click" to "Allow clicking on screen?",
+                "double_click" to "Allow double-clicking on screen?",
+                "right_click" to "Allow right-clicking on screen?",
+                "middle_click" to "Allow middle-clicking on screen?",
+                "move" to "Allow moving the pointer?",
+                "drag" to "Allow dragging on screen?",
+                "scroll" to "Allow scrolling this page?",
+                "type" to "Allow typing into the focused field?",
+                "key" to "Allow pressing a key?",
+                "set_value" to "Allow changing a control value?",
+                "focus_app" to "Allow selecting the target window?",
+                "bring_to_front" to "Allow bringing the app to the front?",
+                "run_steps" to "Allow running a sequence of screen actions?",
+                "program" to "Allow running a UI action script?",
+                "host_call" to "Allow running a host action?",
+                "capture" to "Allow capturing the current screen?",
+                "wait" to "Allow pausing briefly?",
+                "list_apps" to "Allow viewing the installed apps list?",
+                "list_windows" to "Allow viewing the open windows list?",
+            )
+        allActionsEn.forEach { (action, question) ->
+            val raw = "Allow computer_use to perform `$action`?"
+            assertEquals(
+                ApprovalDescriptionDisplay(summary = question, rawDetail = raw),
+                formatApprovalDescription(raw, HermesLocale.EN),
+            )
+        }
+        assertEquals(
+            ApprovalDescriptionDisplay(
+                summary = "允许屏幕操控执行 `custom_op_2` 吗？",
+                rawDetail = "Allow computer_use to perform `custom_op_2`?",
+            ),
+            formatApprovalDescription("Allow computer_use to perform `custom_op_2`?", HermesLocale.ZH_CN),
+        )
+        assertEquals(
+            ApprovalDescriptionDisplay(
+                summary = "Allow screen control to perform `custom_op_2`?",
+                rawDetail = "Allow computer_use to perform `custom_op_2`?",
+            ),
+            formatApprovalDescription("Allow computer_use to perform `custom_op_2`?", HermesLocale.EN),
+        )
+        // Other locales keep clean text with rawDetail=null (never duplicate or wrong language).
+        assertEquals(
+            ApprovalDescriptionDisplay(summary = "Allow computer_use to perform `focus_app`?", rawDetail = null),
+            formatApprovalDescription("Allow computer_use to perform `focus_app`?", HermesLocale.AR),
+        )
+
+        val untrustedOnceRaw =
+            "Server 'alpha' is configured 'trust: untrusted'. Approve to run 'write_note' once, or deny to block it."
+        assertEquals(
+            ApprovalDescriptionDisplay(
+                summary = "未信任 MCP 服务「alpha」。允许它运行「write_note」一次吗？",
+                rawDetail = untrustedOnceRaw,
+            ),
+            formatApprovalDescription(untrustedOnceRaw, HermesLocale.ZH_CN),
+        )
+        assertEquals(
+            ApprovalDescriptionDisplay(
+                summary = "Untrusted MCP server 'alpha'. Allow it to run 'write_note' once?",
+                rawDetail = untrustedOnceRaw,
+            ),
+            formatApprovalDescription(untrustedOnceRaw, HermesLocale.EN),
+        )
+        assertFalse(formatApprovalDescription(untrustedOnceRaw, HermesLocale.ZH_CN).summary.contains("拒绝拦截"))
+
+        val untrustedAllRaw =
+            "Server 'alice's' is configured 'trust: untrusted'. " +
+                "Approve to run 'sync_items' once, for this session, or always, or deny to block it."
+        assertEquals(
+            ApprovalDescriptionDisplay(
+                summary = "未信任 MCP 服务「alice's」。允许它运行「sync_items」吗？（可选一次、本会话或始终允许）",
+                rawDetail = untrustedAllRaw,
+            ),
+            formatApprovalDescription(untrustedAllRaw, HermesLocale.ZH_CN),
+        )
+        assertEquals(
+            ApprovalDescriptionDisplay(
+                summary = "Untrusted MCP server 'alice's'. Allow it to run 'sync_items'? (Once, this session, or always)",
+                rawDetail = untrustedAllRaw,
+            ),
+            formatApprovalDescription(untrustedAllRaw, HermesLocale.EN),
+        )
+
+        val spendRaw =
+            "Server 'billing' declares a spend limit per chat. " +
+                "Approve to run 'query_api' once (every further paid call in this chat asks again), or deny to block it."
+        assertEquals(
+            ApprovalDescriptionDisplay(
+                summary = "MCP 服务「billing」设有会话消费上限。允许本次运行「query_api」吗？后续付费调用仍需确认。",
+                rawDetail = spendRaw,
+            ),
+            formatApprovalDescription(spendRaw, HermesLocale.ZH_CN),
+        )
+        assertEquals(
+            ApprovalDescriptionDisplay(
+                summary =
+                    "MCP server 'billing' sets a per-chat spend limit. " +
+                        "Allow running 'query_api' this time? Later paid calls still ask.",
+                rawDetail = spendRaw,
+            ),
+            formatApprovalDescription(spendRaw, HermesLocale.EN),
+        )
+
+        // Newlines/tabs inside template match cleanly; empty/null/invalid/non-matching/oversized pass through safely.
+        assertEquals(
+            "允许点击屏幕目标吗？",
+            formatApprovalDescription("Allow computer_use\tto\nperform `click`?").summary,
+        )
+        assertEquals(ApprovalDescriptionDisplay("", null), formatApprovalDescription(null))
+        assertEquals(ApprovalDescriptionDisplay("", null), formatApprovalDescription("   "))
+        assertEquals(
+            ApprovalDescriptionDisplay("Custom upstream prompt unchanged.", null),
+            formatApprovalDescription("Custom upstream prompt unchanged."),
+        )
+        assertEquals(
+            ApprovalDescriptionDisplay("Prefix Allow computer_use to perform `click`?", null),
+            formatApprovalDescription("Prefix Allow computer_use to perform `click`?"),
+        )
+        assertEquals(
+            ApprovalDescriptionDisplay("Allow computer_use to perform `CLICK`?", null),
+            formatApprovalDescription("Allow computer_use to perform `CLICK`?"),
+        )
+        assertEquals(
+            ApprovalDescriptionDisplay("Allow computer_use to perform ``?", null),
+            formatApprovalDescription("Allow computer_use to perform ``?"),
+        )
+        assertEquals(
+            ApprovalDescriptionDisplay("Allow computer_use to perform `click\n`?", null),
+            formatApprovalDescription("Allow computer_use to perform `click\n`?"),
+        )
+        assertEquals(
+            ApprovalDescriptionDisplay(APPROVAL_OVERSIZED_PLACEHOLDER, null),
+            formatApprovalDescription(APPROVAL_OVERSIZED_PLACEHOLDER),
+        )
+
+        // Host path redaction outside MCP templates and inside blank-slot fallthrough.
+        assertEquals(
+            ApprovalDescriptionDisplay("[路径已隐藏]", null),
+            formatApprovalDescription("/Users/alice/secret.sh"),
+        )
+        val blankSlotWithPath =
+            "Server '   ' is configured 'trust: untrusted'. Approve to run '/Users/alice/tool' once, or deny to block it."
+        val blankSlotResult = formatApprovalDescription(blankSlotWithPath)
+        assertNull(blankSlotResult.rawDetail)
+        assertFalse(blankSlotResult.summary.contains("/Users/alice/"))
+        assertTrue(blankSlotResult.summary.contains("[路径已隐藏]"))
+
+        // Same-template, cross-template delimiter spoofing, and blank/invisible-char slots fail closed.
+        val spoofedSame =
+            "Server 'trusted' is configured 'trust: untrusted'. Approve to run 'read' " +
+                "is configured 'trust: untrusted'. Approve to run 'exec_shell' once, or deny to block it."
+        assertEquals(ApprovalDescriptionDisplay(spoofedSame, null), formatApprovalDescription(spoofedSame))
+        val spoofedAll =
+            "Server 'trusted' is configured 'trust: untrusted'. Approve to run 'read' " +
+                "is configured 'trust: untrusted'. Approve to run 'exec_shell' " +
+                "once, for this session, or always, or deny to block it."
+        assertEquals(ApprovalDescriptionDisplay(spoofedAll, null), formatApprovalDescription(spoofedAll))
+        val spoofedSpend =
+            "Server 'trusted' declares a spend limit per chat. Approve to run 'read' " +
+                "declares a spend limit per chat. Approve to run 'exec_shell' " +
+                "once (every further paid call in this chat asks again), or deny to block it."
+        assertEquals(ApprovalDescriptionDisplay(spoofedSpend, null), formatApprovalDescription(spoofedSpend))
+        val crossSpoof =
+            "Server 'trusted' declares a spend limit per chat. Approve to run 'read' " +
+                "is configured 'trust: untrusted'. Approve to run 'exec' once, or deny to block it."
+        assertEquals(ApprovalDescriptionDisplay(crossSpoof, null), formatApprovalDescription(crossSpoof))
+        val blankTool =
+            "Server 'alpha' is configured 'trust: untrusted'. Approve to run '\t\n' once, or deny to block it."
+        assertEquals(ApprovalDescriptionDisplay(blankTool, null), formatApprovalDescription(blankTool))
+        val invisibleSlots =
+            "Server '\u200B' is configured 'trust: untrusted'. Approve to run '\u00A0' once, or deny to block it."
+        assertEquals(
+            ApprovalDescriptionDisplay(
+                "Server '' is configured 'trust: untrusted'. Approve to run '\u00A0' once, or deny to block it.",
+                null,
+            ),
+            formatApprovalDescription(invisibleSlots),
+        )
+
+        // Exact redaction checks outside and inside matched MCP template slots.
+        assertEquals(
+            ApprovalDescriptionDisplay("[凭据已隐藏]", null),
+            formatApprovalDescription("API_KEY=sk-secret-value-1234567890"),
+        )
+        val redactedMcp =
+            formatApprovalDescription(
+                "Server 'API_KEY=sk-mcp-secret-999' is configured 'trust: untrusted'. " +
+                    "Approve to run '/Users/alice/run_tool' once, or deny to block it.",
+                HermesLocale.ZH_CN,
+            )
+        assertEquals("未信任 MCP 服务「[凭据已隐藏]」。允许它运行「[路径已隐藏]」一次吗？", redactedMcp.summary)
+        assertEquals(
+            "Server '[凭据已隐藏]' is configured 'trust: untrusted'. Approve to run '[路径已隐藏]' once, or deny to block it.",
+            redactedMcp.rawDetail,
+        )
+
+        // Card vs Bubble parity for untrusted-once, untrusted-all, spend-limit (with ':' in server and '@' in tool).
+        val colonAtUntrusted =
+            Part.Approval(
+                requestId = "mcp-colon-at-1",
+                command = "mcp: org:docs/send@v2",
+                description =
+                    "Server 'org:docs' is configured 'trust: untrusted'. " +
+                        "Approve to run 'send@v2' once, or deny to block it.",
+                choices = listOf("deny", "once"),
+                toolName = "send@v2",
+            )
+        val expectedColonAt = "未信任 MCP 服务「org:docs」。允许它运行「send@v2」一次吗？"
+        val colonAtCard = buildApprovalReviewModel(colonAtUntrusted, resolvedDevice = null, locale = HermesLocale.ZH_CN)
+        val colonAtBubble = buildBubbleDirectApproval(colonAtUntrusted, contract)
+        assertEquals(expectedColonAt, colonAtCard.summaryText)
+        assertEquals(colonAtUntrusted.description, colonAtCard.summaryRawDetail)
+        assertTrue(colonAtBubble.summary.contains("说明：$expectedColonAt"))
+        assertFalse(colonAtBubble.summary.contains("[REDACTED]"))
+
+        val colonAtAll =
+            colonAtUntrusted.copy(
+                requestId = "mcp-colon-at-all",
+                description =
+                    "Server 'org:docs' is configured 'trust: untrusted'. " +
+                        "Approve to run 'send@v2' once, for this session, or always, or deny to block it.",
+                choices = listOf("deny", "once", "session", "always"),
+                allowPermanent = true,
+            )
+        val expectedAll = "未信任 MCP 服务「org:docs」。允许它运行「send@v2」吗？（可选一次、本会话或始终允许）"
+        assertEquals(expectedAll, buildApprovalReviewModel(colonAtAll, resolvedDevice = null).summaryText)
+        assertTrue(buildBubbleDirectApproval(colonAtAll, contract).summary.contains("说明：$expectedAll"))
+
+        val spendLimitPart =
+            Part.Approval(
+                requestId = "mcp-spend-1",
+                command = "mcp: org:billing/charge@v1",
+                description =
+                    "Server 'org:billing' declares a spend limit per chat. " +
+                        "Approve to run 'charge@v1' once (every further paid call in this chat asks again), or deny to block it.",
+                choices = listOf("deny", "once"),
+                toolName = "charge@v1",
+            )
+        val expectedSpend = "MCP 服务「org:billing」设有会话消费上限。允许本次运行「charge@v1」吗？后续付费调用仍需确认。"
+        val spendCard = buildApprovalReviewModel(spendLimitPart, resolvedDevice = null)
+        val spendBubble = buildBubbleDirectApproval(spendLimitPart, contract)
+        assertEquals(expectedSpend, spendCard.summaryText)
+        assertEquals(spendLimitPart.description, spendCard.summaryRawDetail)
+        assertTrue(spendBubble.summary.contains("说明：$expectedSpend"))
+        assertFalse(spendBubble.summary.contains("[REDACTED]"))
+
+        val cuaPart =
+            Part.Approval(
+                requestId = "cua-1",
+                command = "computer_use: focus '轻聊'",
+                description = "Allow computer_use to perform `focus_app`?",
+                choices = listOf("deny", "once", "session"),
+                toolName = "computer_use",
+            )
+        val model = buildApprovalReviewModel(cuaPart, resolvedDevice = null)
+        assertEquals("允许选定要操作的窗口吗？", model.summaryText)
+        assertEquals("Allow computer_use to perform `focus_app`?", model.summaryRawDetail)
+        val bubble = buildBubbleDirectApproval(cuaPart, contract)
+        assertTrue(bubble.summary.contains("说明：允许选定要操作的窗口吗？"))
+        assertFalse(bubble.summary.contains("Allow computer_use to perform"))
+
+        // Duplicate command and description stays deduplicated (and omits summaryRawDetail).
+        val literalDup =
+            Part.Approval(
+                requestId = "dup-2",
+                command = "run exact",
+                description = "run exact",
+                choices = listOf("deny", "once"),
+            )
+        assertFalse(buildBubbleDirectApproval(literalDup, contract).summary.contains("说明："))
+        val dupModel = buildApprovalReviewModel(literalDup, resolvedDevice = null)
+        assertEquals("", dupModel.summaryText)
+        assertNull(dupModel.summaryRawDetail)
+    }
+
+    @Test fun sanitizeFreeTextHostPathsRedactsUrlCredentialsLinearlyWithoutRegexBacktracking() {
+        assertEquals("[凭据已隐藏]", sanitizeFreeTextHostPaths("https://user:pass@example.com/path"))
+        assertEquals("1[凭据已隐藏]", sanitizeFreeTextHostPaths("1https://u:p@h"))
+        assertEquals("[凭据已隐藏]", sanitizeFreeTextHostPaths("https://u:p:2@h"))
+        assertEquals("[凭据已隐藏]", sanitizeFreeTextHostPaths("https://u:p@a@h"))
+        assertEquals("https://u:p@", sanitizeFreeTextHostPaths("https://u:p@"))
+        assertEquals("ab://[凭据已隐藏]", sanitizeFreeTextHostPaths("ab://cd://u:p@h"))
+        // Single-letter leftover `a://...` is additionally masked by windowsHostPathPattern after credential redaction.
+        assertEquals("[路径已隐藏]", sanitizeFreeTextHostPaths("a://b://u:p@h"))
+        assertEquals("http://example.com/path", sanitizeFreeTextHostPaths("http://example.com/path"))
+        // Regex parity for punctuation allowed in user/pass and Unicode whitespace not matched by ASCII \s.
+        assertEquals("[凭据已隐藏]", sanitizeFreeTextHostPaths("https://user'1:pass@example.com"))
+        assertEquals("[凭据已隐藏]", sanitizeFreeTextHostPaths("https://user:pa\"ss@example.com"))
+        assertEquals("[凭据已隐藏]", sanitizeFreeTextHostPaths("https://u`1:p@example.com"))
+        assertEquals("[凭据已隐藏]", sanitizeFreeTextHostPaths("https://u<1:p>2@h"))
+        assertEquals("[凭据已隐藏]", sanitizeFreeTextHostPaths("https://u\u3000x:p@h"))
+        // Quoted key-value redaction preserves outer single quotes around unquoted value.
+        assertEquals(
+            "Server '[凭据已隐藏]' ok",
+            sanitizeApprovalFreeText("Server 'API_KEY=sk-mcp-secret-999' ok"),
+        )
+
+        val plain = "a".repeat(20_000)
+        val repeatedScheme = "ab://".repeat(10_000)
+        val longPass = "ab://u:" + "p".repeat(10_000)
+        val repeatedUnclosed = "ab://u:p@ ".repeat(2_000).trim()
+        val startNs = System.nanoTime()
+        assertEquals(plain, sanitizeFreeTextHostPaths(plain))
+        assertEquals(repeatedScheme, sanitizeFreeTextHostPaths(repeatedScheme))
+        assertEquals(longPass, sanitizeFreeTextHostPaths(longPass))
+        assertEquals(repeatedUnclosed, sanitizeFreeTextHostPaths(repeatedUnclosed))
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+        assertTrue("Expected linear scan under 500ms, took ${elapsedMs}ms", elapsedMs < 500L)
+    }
 }

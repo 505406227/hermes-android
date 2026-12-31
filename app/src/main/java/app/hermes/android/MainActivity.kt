@@ -5822,7 +5822,7 @@ internal fun Root(
             state.logged &&
                 state.authGeneration == auth &&
                 state.current === session &&
-                (session.botProfile ?: primaryBot) == profile &&
+                (session.botProfile ?: profiles.directory?.defaultProfile) == profile &&
                 !isSessionDenied(session)
 
         fun refresh() {
@@ -9158,6 +9158,7 @@ internal fun Root(
                                         if (state.logged &&
                                             state.authGeneration == uiAuth &&
                                             state.current === session &&
+                                            (session.botProfile ?: profiles.directory?.defaultProfile) == activeChatProfile &&
                                             !isSessionDenied(session) &&
                                             modelRouteIssue == null &&
                                             profiles.directoryVerified &&

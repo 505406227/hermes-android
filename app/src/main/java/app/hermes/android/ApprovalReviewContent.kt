@@ -334,6 +334,177 @@ internal fun formatApprovalWhyReason(rawWhy: String?): ApprovalWhyDisplay? {
     )
 }
 
+internal data class ApprovalDescriptionDisplay(
+    val summary: String,
+    val rawDetail: String?,
+)
+
+private val APPROVAL_COMPUTER_USE_ACTION_QUESTIONS_ZH =
+    mapOf(
+        "click" to "允许点击屏幕目标吗？",
+        "double_click" to "允许双击屏幕目标吗？",
+        "right_click" to "允许右键点击屏幕目标吗？",
+        "middle_click" to "允许中键点击屏幕目标吗？",
+        "move" to "允许移动指针位置吗？",
+        "drag" to "允许在屏幕上拖拽吗？",
+        "scroll" to "允许滚动当前页面吗？",
+        "type" to "允许在当前焦点输入文字吗？",
+        "key" to "允许按下系统或键盘按键吗？",
+        "set_value" to "允许修改界面控件的值吗？",
+        "focus_app" to "允许选定要操作的窗口吗？",
+        "bring_to_front" to "允许把应用切到前台吗？",
+        "run_steps" to "允许按步骤连续操作屏幕吗？",
+        "program" to "允许执行界面操作脚本吗？",
+        "host_call" to "允许执行宿主操作吗？",
+        "capture" to "允许截取当前画面吗？",
+        "wait" to "允许暂停等待片刻吗？",
+        "list_apps" to "允许查看已安装应用列表吗？",
+        "list_windows" to "允许查看当前窗口列表吗？",
+    )
+
+private val APPROVAL_COMPUTER_USE_ACTION_QUESTIONS_EN =
+    mapOf(
+        "click" to "Allow clicking on screen?",
+        "double_click" to "Allow double-clicking on screen?",
+        "right_click" to "Allow right-clicking on screen?",
+        "middle_click" to "Allow middle-clicking on screen?",
+        "move" to "Allow moving the pointer?",
+        "drag" to "Allow dragging on screen?",
+        "scroll" to "Allow scrolling this page?",
+        "type" to "Allow typing into the focused field?",
+        "key" to "Allow pressing a key?",
+        "set_value" to "Allow changing a control value?",
+        "focus_app" to "Allow selecting the target window?",
+        "bring_to_front" to "Allow bringing the app to the front?",
+        "run_steps" to "Allow running a sequence of screen actions?",
+        "program" to "Allow running a UI action script?",
+        "host_call" to "Allow running a host action?",
+        "capture" to "Allow capturing the current screen?",
+        "wait" to "Allow pausing briefly?",
+        "list_apps" to "Allow viewing the installed apps list?",
+        "list_windows" to "Allow viewing the open windows list?",
+    )
+
+private val APPROVAL_DESCRIPTION_WHITESPACE = Regex("""[\r\n\t]+""")
+private val APPROVAL_DESCRIPTION_COMPUTER_USE = Regex("""^Allow computer_use to perform `([a-z0-9_]+)`\?$""")
+private const val APPROVAL_MCP_PREFIX = "Server '"
+private const val APPROVAL_MCP_UNTRUSTED_SEP = "' is configured 'trust: untrusted'. Approve to run '"
+private const val APPROVAL_MCP_UNTRUSTED_ONCE_SUFFIX = "' once, or deny to block it."
+private const val APPROVAL_MCP_UNTRUSTED_ALL_SUFFIX = "' once, for this session, or always, or deny to block it."
+private const val APPROVAL_MCP_SPEND_LIMIT_SEP = "' declares a spend limit per chat. Approve to run '"
+private const val APPROVAL_MCP_SPEND_LIMIT_SUFFIX =
+    "' once (every further paid call in this chat asks again), or deny to block it."
+
+private fun matchApprovalMcpTemplate(
+    matchSource: String,
+    sep: String,
+    suffix: String,
+): Pair<String, String>? {
+    if (!matchSource.startsWith(APPROVAL_MCP_PREFIX) || !matchSource.endsWith(suffix)) return null
+    val bodyEnd = matchSource.length - suffix.length
+    if (bodyEnd <= APPROVAL_MCP_PREFIX.length) return null
+    val body = matchSource.substring(APPROVAL_MCP_PREFIX.length, bodyEnd)
+    val sepIdx = body.indexOf(sep)
+    if (sepIdx <= 0 || body.indexOf(sep, sepIdx + 1) >= 0) return null
+    val otherSep =
+        if (sep == APPROVAL_MCP_UNTRUSTED_SEP) {
+            APPROVAL_MCP_SPEND_LIMIT_SEP
+        } else {
+            APPROVAL_MCP_UNTRUSTED_SEP
+        }
+    if (body.contains(otherSep)) return null
+    val rawServer = body.substring(0, sepIdx)
+    val rawTool = body.substring(sepIdx + sep.length)
+    if (rawServer.isEmpty() || rawTool.isEmpty()) return null
+    return rawServer to rawTool
+}
+
+internal fun formatApprovalDescription(
+    rawDescription: String?,
+    locale: HermesLocale = HermesLocale.ZH_CN,
+): ApprovalDescriptionDisplay {
+    val clean =
+        sanitizeApprovalFreeText(rawDescription.orEmpty())
+            .trimApprovalSpaces()
+    if (clean.isEmpty() || clean == APPROVAL_OVERSIZED_PLACEHOLDER) {
+        return ApprovalDescriptionDisplay(summary = clean, rawDetail = null)
+    }
+    val matchSource = clean.replace(APPROVAL_DESCRIPTION_WHITESPACE, " ")
+    APPROVAL_DESCRIPTION_COMPUTER_USE.matchEntire(matchSource)?.let { hit ->
+        val action = hit.groupValues[1]
+        val localized =
+            when (locale) {
+                HermesLocale.EN ->
+                    APPROVAL_COMPUTER_USE_ACTION_QUESTIONS_EN[action]
+                        ?: "Allow screen control to perform `$action`?"
+                HermesLocale.ZH_CN ->
+                    APPROVAL_COMPUTER_USE_ACTION_QUESTIONS_ZH[action]
+                        ?: "允许屏幕操控执行 `$action` 吗？"
+                else -> return ApprovalDescriptionDisplay(summary = clean, rawDetail = null)
+            }
+        return ApprovalDescriptionDisplay(summary = localized, rawDetail = clean.takeIf { it != localized })
+    }
+    matchApprovalMcpTemplate(
+        matchSource,
+        APPROVAL_MCP_UNTRUSTED_SEP,
+        APPROVAL_MCP_UNTRUSTED_ONCE_SUFFIX,
+    )?.let { (rawServer, rawTool) ->
+        val server = rawServer.trimApprovalSpaces()
+        val tool = rawTool.trimApprovalSpaces()
+        if (server.isEmpty() || tool.isEmpty()) {
+            return ApprovalDescriptionDisplay(summary = clean, rawDetail = null)
+        }
+        val localized =
+            when (locale) {
+                HermesLocale.EN -> "Untrusted MCP server '$server'. Allow it to run '$tool' once?"
+                HermesLocale.ZH_CN -> "未信任 MCP 服务「$server」。允许它运行「$tool」一次吗？"
+                else -> return ApprovalDescriptionDisplay(summary = clean, rawDetail = null)
+            }
+        return ApprovalDescriptionDisplay(summary = localized, rawDetail = clean.takeIf { it != localized })
+    }
+    matchApprovalMcpTemplate(
+        matchSource,
+        APPROVAL_MCP_UNTRUSTED_SEP,
+        APPROVAL_MCP_UNTRUSTED_ALL_SUFFIX,
+    )?.let { (rawServer, rawTool) ->
+        val server = rawServer.trimApprovalSpaces()
+        val tool = rawTool.trimApprovalSpaces()
+        if (server.isEmpty() || tool.isEmpty()) {
+            return ApprovalDescriptionDisplay(summary = clean, rawDetail = null)
+        }
+        val localized =
+            when (locale) {
+                HermesLocale.EN ->
+                    "Untrusted MCP server '$server'. Allow it to run '$tool'? (Once, this session, or always)"
+                HermesLocale.ZH_CN ->
+                    "未信任 MCP 服务「$server」。允许它运行「$tool」吗？（可选一次、本会话或始终允许）"
+                else -> return ApprovalDescriptionDisplay(summary = clean, rawDetail = null)
+            }
+        return ApprovalDescriptionDisplay(summary = localized, rawDetail = clean.takeIf { it != localized })
+    }
+    matchApprovalMcpTemplate(
+        matchSource,
+        APPROVAL_MCP_SPEND_LIMIT_SEP,
+        APPROVAL_MCP_SPEND_LIMIT_SUFFIX,
+    )?.let { (rawServer, rawTool) ->
+        val server = rawServer.trimApprovalSpaces()
+        val tool = rawTool.trimApprovalSpaces()
+        if (server.isEmpty() || tool.isEmpty()) {
+            return ApprovalDescriptionDisplay(summary = clean, rawDetail = null)
+        }
+        val localized =
+            when (locale) {
+                HermesLocale.EN ->
+                    "MCP server '$server' sets a per-chat spend limit. Allow running '$tool' this time? Later paid calls still ask."
+                HermesLocale.ZH_CN ->
+                    "MCP 服务「$server」设有会话消费上限。允许本次运行「$tool」吗？后续付费调用仍需确认。"
+                else -> return ApprovalDescriptionDisplay(summary = clean, rawDetail = null)
+            }
+        return ApprovalDescriptionDisplay(summary = localized, rawDetail = clean.takeIf { it != localized })
+    }
+    return ApprovalDescriptionDisplay(summary = clean, rawDetail = null)
+}
+
 internal data class ApprovalReviewModel(
     val title: String,
     val contextFacts: List<ApprovalReviewFact>,
@@ -341,6 +512,7 @@ internal data class ApprovalReviewModel(
     val commandText: String,
     val summaryText: String,
     val missingAction: Boolean,
+    val summaryRawDetail: String? = null,
 )
 
 internal fun extractApprovalRiskDetail(rawRisk: String?): String? {
@@ -371,6 +543,7 @@ internal fun buildApprovalReviewModel(
     part: Part.Approval,
     resolvedDevice: ToolDevice?,
     context: ApprovalReviewContext? = null,
+    locale: HermesLocale = HermesLocale.ZH_CN,
 ): ApprovalReviewModel {
     val normalizedKind = part.kind?.trim()?.lowercase()
     val title =
@@ -643,16 +816,26 @@ internal fun buildApprovalReviewModel(
             }
         }
 
+    val descDisplay =
+        if (part.edit == null && !part.editUnavailable) {
+            formatApprovalDescription(part.description, locale)
+        } else {
+            null
+        }
     val rawSummary =
         when {
             part.edit != null -> part.safeSummary()
             part.editUnavailable -> ""
-            else -> redactApprovalCredentialsAndAddresses(part.description)
+            else -> descDisplay?.summary.orEmpty()
         }
+    val trimmedSummary = rawSummary.trimApprovalSpaces()
+    val summaryRawDetail =
+        descDisplay
+            ?.rawDetail
+            ?.takeIf { trimmedSummary.isNotEmpty() && trimmedSummary != commandText }
     val riskDetail = extractApprovalRiskDetail(part.risk)
     val summaryText =
         buildList {
-            val trimmedSummary = rawSummary.trimApprovalSpaces()
             if (trimmedSummary.isNotEmpty() && trimmedSummary != commandText) {
                 add(trimmedSummary)
             }
@@ -676,6 +859,7 @@ internal fun buildApprovalReviewModel(
         commandText = commandText,
         summaryText = summaryText,
         missingAction = missingAction,
+        summaryRawDetail = summaryRawDetail,
     )
 }
 
@@ -753,6 +937,59 @@ internal fun ApprovalReviewHeader(
                 DeviceBadge(p, target)
                 sandboxBadges.forEach { (label, tone) ->
                     HermesTonalBadge(text = label, tone = tone, tabular = false)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ApprovalSummarySection(
+    summaryText: String,
+    rawDetail: String?,
+) {
+    if (summaryText.isBlank()) return
+    val scheme = MaterialTheme.colorScheme
+    val typography = MaterialTheme.typography
+    var showDetail by remember(rawDetail) { mutableStateOf(false) }
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = summaryText,
+            color = scheme.onSurfaceVariant,
+            fontSize = 12.sp,
+            lineHeight = 18.sp,
+        )
+        if (rawDetail != null) {
+            TextButton(
+                onClick = { showDetail = !showDetail },
+                modifier =
+                    Modifier
+                        .heightIn(min = HandTarget)
+                        .testTag("approval-summary-detail-toggle"),
+            ) {
+                Text(
+                    text = if (showDetail) "收起原样" else "查看原样",
+                    style = typography.labelSmall,
+                )
+            }
+            if (showDetail) {
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(scheme.surfaceContainerHigh, RoundedCornerShape(8.dp))
+                            .padding(8.dp)
+                            .testTag("approval-summary-detail-raw"),
+                ) {
+                    Text(
+                        text = rawDetail,
+                        color = scheme.onSurfaceVariant,
+                        style = typography.bodySmall,
+                    )
                 }
             }
         }
@@ -1548,7 +1785,11 @@ internal fun ApprovalMorphContent(
     val locations = LocalToolLocations.current
     val target = part.toolName?.let { locations.resolve(ToolTarget("", it, part.device)) }
     val reviewContext = LocalApprovalReviewContext.current
-    val reviewModel = remember(part, target, reviewContext) { buildApprovalReviewModel(part, target, reviewContext) }
+    val locale = LocalHermesLocale.current
+    val reviewModel =
+        remember(part, target, reviewContext, locale) {
+            buildApprovalReviewModel(part, target, reviewContext, locale = locale)
+        }
     val editPreviewState = if (part.edit != null) rememberAsyncUnifiedDiffPreview(part.edit) else null
     val editDiffUnsafe =
         part.edit != null &&
@@ -1702,14 +1943,10 @@ internal fun ApprovalMorphContent(
             )
         }
 
-        if (reviewModel.summaryText.isNotBlank()) {
-            Text(
-                text = reviewModel.summaryText,
-                color = scheme.onSurfaceVariant,
-                fontSize = 12.sp,
-                lineHeight = 18.sp,
-            )
-        }
+        ApprovalSummarySection(
+            summaryText = reviewModel.summaryText,
+            rawDetail = reviewModel.summaryRawDetail,
+        )
 
         val statusNote =
             when {

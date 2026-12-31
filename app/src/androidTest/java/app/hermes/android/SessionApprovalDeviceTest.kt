@@ -653,4 +653,86 @@ class SessionApprovalDeviceTest {
             .performClick()
         ui.runOnIdle { assertEquals(listOf("always", "always", "always"), choices) }
     }
+
+    @Test fun computerUseApprovalDescriptionIsLocalizedInReviewCard() {
+        val raw = "Allow computer_use to perform `focus_app`?"
+        val prompt =
+            Part.Approval(
+                requestId = "cua-desc-1",
+                command = "computer_use: focus '轻聊'",
+                description = raw,
+                choices = listOf("deny", "once", "session"),
+                toolName = "computer_use",
+            )
+        val locale = mutableStateOf(HermesLocale.ZH_CN)
+        ui.setContent {
+            HermesTheme {
+                CompositionLocalProvider(LocalHermesLocale provides locale.value) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        ApprovalMorphContent(
+                            p = LocalPalette.current,
+                            part = prompt,
+                            busy = false,
+                            available = true,
+                            allowSession = true,
+                            allowPermanent = false,
+                        ) {}
+                    }
+                }
+            }
+        }
+        ui
+            .onNodeWithText("允许选定要操作的窗口吗？")
+            .performScrollTo()
+            .assertIsDisplayed()
+        ui.onNodeWithText(raw, substring = true).assertDoesNotExist()
+        ui.onNodeWithTag("approval-summary-detail-toggle").performScrollTo().performClick()
+        ui.onNodeWithTag("approval-summary-detail-raw").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText(raw, substring = true).assertExists()
+
+        ui.runOnIdle { locale.value = HermesLocale.EN }
+        ui
+            .onNodeWithText("Allow selecting the target window?")
+            .performScrollTo()
+            .assertIsDisplayed()
+    }
+
+    @Test fun mcpApprovalDescriptionWithColonAndAtIsLocalizedInReviewCard() {
+        val raw =
+            "Server 'org:docs' is configured 'trust: untrusted'. " +
+                "Approve to run 'send@v2' once, or deny to block it."
+        val prompt =
+            Part.Approval(
+                requestId = "mcp-desc-1",
+                command = "mcp: org:docs/send@v2",
+                description = raw,
+                choices = listOf("deny", "once"),
+                toolName = "send@v2",
+            )
+        ui.setContent {
+            HermesTheme {
+                CompositionLocalProvider(LocalHermesLocale provides HermesLocale.ZH_CN) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        ApprovalMorphContent(
+                            p = LocalPalette.current,
+                            part = prompt,
+                            busy = false,
+                            available = true,
+                            allowSession = false,
+                            allowPermanent = false,
+                        ) {}
+                    }
+                }
+            }
+        }
+        ui
+            .onNodeWithText("未信任 MCP 服务「org:docs」。允许它运行「send@v2」一次吗？")
+            .performScrollTo()
+            .assertIsDisplayed()
+        ui.onNodeWithText("trust: untrusted", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("[REDACTED]", substring = true).assertDoesNotExist()
+        ui.onNodeWithTag("approval-summary-detail-toggle").performScrollTo().performClick()
+        ui.onNodeWithTag("approval-summary-detail-raw").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText(raw, substring = true).assertExists()
+    }
 }

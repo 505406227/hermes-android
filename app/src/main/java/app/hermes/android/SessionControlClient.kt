@@ -64,7 +64,6 @@ private val windowsHostPathPattern = Regex("""(?<![\p{L}\p{N}_])[A-Za-z]:[\\/][^
 private val homeRelativePathPattern = Regex("""(?<![\p{L}\p{N}_])~[\\/][^\s'"`<>，。！？；：（）【】、]+""")
 private val uncPathPattern = Regex("""\\\\[^\s'"`<>，。！？；：（）【】、]+""")
 private val fileUriPattern = Regex("""file://[^\s'"`<>，。！？；：（）【】、]+""", RegexOption.IGNORE_CASE)
-private val urlCredentialPattern = Regex("""[A-Za-z][A-Za-z0-9+.-]*://[^\s/@:]+:[^\s/@]+@[^\s'"`<>]+""")
 private val bearerTokenPattern = Regex("""(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}""")
 private const val REDACTED_CREDENTIAL = "[凭据已隐藏]"
 private const val AUTH_OR_COOKIE_HEADER_KEY = """(?:proxy[_-]?authorization|authorization|set[_-]cookie|cookie)"""
@@ -341,7 +340,7 @@ private fun containsAuthOrCookieHeader(text: String): Boolean {
 
 private val credentialKvPattern =
     Regex(
-        """(?i)(?:\\?['"]\s*)?\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|secret(?:[_-]?key)?|password|passwd|pwd|token|private[_-]?key|client[_-]?secret|x[_-]api[_-]key)\b(?:\s*\\?['"])?\s*[:=]\s*(?:"(?:\\.|[^"\\\r\n])*(?:"|(?=\r|\n|$))|'(?:\\.|[^'\\\r\n])*(?:'|(?=\r|\n|$))|\\"(?:[^"\\\r\n]|\\(?!"))*\\"|\\'(?:[^'\\\r\n]|\\(?!'))*\\'|(?:(?:Bearer|Basic|Token|ApiKey)\s+)?(?:"(?:\\.|[^"\\\r\n])*(?:"|(?=\r|\n|$))|'(?:\\.|[^'\\\r\n])*(?:'|(?=\r|\n|$))|[^\s'",;}\]]+))""",
+        """(?i)(?:"\s*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|secret(?:[_-]?key)?|password|passwd|pwd|token|private[_-]?key|client[_-]?secret|x[_-]api[_-]key)\s*"|'\s*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|secret(?:[_-]?key)?|password|passwd|pwd|token|private[_-]?key|client[_-]?secret|x[_-]api[_-]key)\s*'|\\"\s*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|secret(?:[_-]?key)?|password|passwd|pwd|token|private[_-]?key|client[_-]?secret|x[_-]api[_-]key)\s*\\"|\\'\s*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|secret(?:[_-]?key)?|password|passwd|pwd|token|private[_-]?key|client[_-]?secret|x[_-]api[_-]key)\s*\\'|\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|secret(?:[_-]?key)?|password|passwd|pwd|token|private[_-]?key|client[_-]?secret|x[_-]api[_-]key)\b)\s*[:=]\s*(?:"(?:\\.|[^"\\\r\n])*(?:"|(?=\r|\n|$))|'(?:\\.|[^'\\\r\n])*(?:'|(?=\r|\n|$))|\\"(?:[^"\\\r\n]|\\(?!"))*\\"|\\'(?:[^'\\\r\n]|\\(?!'))*\\'|(?:(?:Bearer|Basic|Token|ApiKey)\s+)?(?:"(?:\\.|[^"\\\r\n])*(?:"|(?=\r|\n|$))|'(?:\\.|[^'\\\r\n])*(?:'|(?=\r|\n|$))|\[REDACTED\]|[^\s'",;}\]]+))""",
     )
 private val knownSecretTokenPattern =
     Regex(
@@ -367,10 +366,73 @@ internal fun validatePhysicalSessionIdForMutation(sessionId: String): String? {
     return null
 }
 
+private fun isAsciiLetter(ch: Char): Boolean = ch in 'a'..'z' || ch in 'A'..'Z'
+
+private fun isUrlCredSchemeChar(ch: Char): Boolean = isAsciiLetter(ch) || ch in '0'..'9' || ch == '+' || ch == '.' || ch == '-'
+
+private fun isUrlCredAsciiSpace(ch: Char): Boolean = ch == ' ' || ch == '\t' || ch == '\n' || ch == '\u000B' || ch == '\u000C' || ch == '\r'
+
+private fun isUrlCredTokenStop(ch: Char): Boolean =
+    isUrlCredAsciiSpace(ch) || ch == '\'' || ch == '"' || ch == '`' || ch == '<' || ch == '>'
+
+private fun redactUrlCredentialsLinear(text: String): String {
+    if (!text.contains("://")) return text
+    val len = text.length
+    val out = StringBuilder(len)
+    var copiedUntil = 0
+    var searchFrom = 0
+    while (searchFrom < len) {
+        val sep = text.indexOf("://", searchFrom)
+        if (sep < 0) break
+        var schemeStart = sep
+        while (schemeStart > copiedUntil && isUrlCredSchemeChar(text[schemeStart - 1])) {
+            schemeStart--
+        }
+        while (schemeStart < sep && !isAsciiLetter(text[schemeStart])) {
+            schemeStart++
+        }
+        if (schemeStart == sep) {
+            searchFrom = sep + 3
+            continue
+        }
+        var i = sep + 3
+        while (i < len && !isUrlCredAsciiSpace(text[i]) && text[i] != ':' && text[i] != '/' && text[i] != '@') {
+            i++
+        }
+        if (i <= sep + 3 || i >= len || text[i] != ':') {
+            searchFrom = sep + 3
+            continue
+        }
+        var j = i + 1
+        while (j < len && !isUrlCredAsciiSpace(text[j]) && text[j] != '@' && text[j] != '/') {
+            j++
+        }
+        if (j <= i + 1 || j >= len || text[j] != '@') {
+            searchFrom = sep + 3
+            continue
+        }
+        var tokenEnd = j + 1
+        while (tokenEnd < len && !isUrlCredTokenStop(text[tokenEnd])) {
+            tokenEnd++
+        }
+        if (tokenEnd <= j + 1) {
+            searchFrom = sep + 3
+            continue
+        }
+        out.append(text, copiedUntil, schemeStart)
+        out.append(REDACTED_CREDENTIAL)
+        copiedUntil = tokenEnd
+        searchFrom = tokenEnd
+    }
+    if (copiedUntil == 0) return text
+    out.append(text, copiedUntil, len)
+    return out.toString()
+}
+
 internal fun sanitizeFreeTextHostPaths(raw: String): String {
     if (raw.isBlank()) return ""
     var cleaned = raw.trim()
-    cleaned = urlCredentialPattern.replace(cleaned, REDACTED_CREDENTIAL)
+    cleaned = redactUrlCredentialsLinear(cleaned)
     cleaned = redactAuthOrCookieHeaders(cleaned)
     cleaned = credentialKvPattern.replace(cleaned, REDACTED_CREDENTIAL)
     cleaned = bearerTokenPattern.replace(cleaned, REDACTED_CREDENTIAL)
@@ -400,7 +462,7 @@ internal fun sanitizeBtwResponse(
             text.startsWith("Traceback", ignoreCase = true) ||
             text.startsWith("Exception:", ignoreCase = true) ||
             hostPathAssignmentPattern.containsMatchIn(text) ||
-            urlCredentialPattern.containsMatchIn(text) ||
+            redactUrlCredentialsLinear(text) != text ||
             containsAuthOrCookieHeader(text) ||
             credentialKvPattern.containsMatchIn(text) ||
             bearerTokenPattern.containsMatchIn(text) ||

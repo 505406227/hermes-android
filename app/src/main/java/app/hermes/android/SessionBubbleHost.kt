@@ -210,7 +210,12 @@ internal fun buildBubbleDirectApproval(
             ?.zh
             ?.let(::sanitizeAndRedactMeta)
             ?.takeIf { !isBubbleVisuallyBlank(it) }
-    val cleanDescription = sanitizeAndRedactMultiline(prompt.description)
+    val cleanDescription =
+        trimBubbleSpaces(
+            sanitizeBubbleApprovalText(
+                formatApprovalDescription(prompt.description).summary,
+            ),
+        )
     val cleanRunsOn =
         formatApprovalRunsOn(prompt.runsOn)
             ?.let(::sanitizeSingleLineMeta)
@@ -401,13 +406,7 @@ internal fun buildBubbleDirectApproval(
             if (cleanWhy.isNotEmpty()) {
                 val formatted = formatApprovalWhyReason(cleanWhy)
                 if (formatted != null) {
-                    val line =
-                        if (formatted.rawDetail != null) {
-                            "触发原因：${formatted.shortSummary}（原文：${formatted.rawDetail}）"
-                        } else {
-                            "触发原因：${formatted.shortSummary}"
-                        }
-                    add(line)
+                    add("触发原因：${formatted.shortSummary}")
                 }
             }
             effectLine?.let { add("操作影响：$it") }

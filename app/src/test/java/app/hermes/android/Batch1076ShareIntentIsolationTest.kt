@@ -264,7 +264,7 @@ class Batch1076ShareIntentIsolationTest {
         assertFalse(secretFormatted.rawDetail.orEmpty().contains(secret))
         assertTrue(secretFormatted.rawDetail.orEmpty().contains("[凭据已隐藏]"))
 
-        // Floating bubble summary shows localized short reason while preserving raw English detail.
+        // Floating bubble summary shows concise localized reason without repeating raw text inline.
         val bubble =
             buildBubbleDirectApproval(
                 Part.Approval(
@@ -276,6 +276,7 @@ class Batch1076ShareIntentIsolationTest {
                 ),
                 NativeChatContract.SessionAuthority,
             )
-        assertTrue(bubble.summary.contains("触发原因：当前为人工审批，且暂无匹配授权（原文：$enManual）"))
+        assertTrue(bubble.summary.contains("触发原因：当前为人工审批，且暂无匹配授权"))
+        assertFalse(bubble.summary.contains("（原文："))
     }
 }

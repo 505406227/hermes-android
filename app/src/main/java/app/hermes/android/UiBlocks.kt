@@ -634,7 +634,11 @@ fun ApprovalCard(
     val locations = LocalToolLocations.current
     val target = part.toolName?.let { locations.resolve(ToolTarget("", it, part.device)) }
     val reviewContext = LocalApprovalReviewContext.current
-    val reviewModel = remember(part, target, reviewContext) { buildApprovalReviewModel(part, target, reviewContext) }
+    val locale = LocalHermesLocale.current
+    val reviewModel =
+        remember(part, target, reviewContext, locale) {
+            buildApprovalReviewModel(part, target, reviewContext, locale = locale)
+        }
     val editPreviewState =
         if (part.edit != null) {
             rememberAsyncUnifiedDiffPreview(part.edit)
@@ -800,14 +804,10 @@ fun ApprovalCard(
             )
         }
 
-        if (reviewModel.summaryText.isNotBlank()) {
-            Text(
-                text = reviewModel.summaryText,
-                color = scheme.onSurfaceVariant,
-                fontSize = 12.sp,
-                lineHeight = 18.sp,
-            )
-        }
+        ApprovalSummarySection(
+            summaryText = reviewModel.summaryText,
+            rawDetail = reviewModel.summaryRawDetail,
+        )
 
         val statusNote =
             when {
