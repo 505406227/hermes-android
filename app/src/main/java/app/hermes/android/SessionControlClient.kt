@@ -339,7 +339,8 @@ private fun containsAuthOrCookieHeader(text: String): Boolean {
 }
 
 private const val CREDENTIAL_KV_KEY =
-    """(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|secret(?:[_-]?key)?|password|passwd|pwd|token|private[_-]?key|client[_-]?secret|x[_-]api[_-]key)"""
+    "(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|" +
+        "secret(?:[_-]?key)?|password|passwd|pwd|token|private[_-]?key|client[_-]?secret|x[_-]api[_-]key)"
 
 private val credentialKvPattern =
     Regex(

@@ -886,7 +886,7 @@ internal class ScreenGuideSession(
                     allowSelfApp = grant.allowSelfApp,
                     allowSystemUi = grant.allowSystemUi,
                 ).singleOrNull { grant.canControl(it.pkg) && it.label.equals(label, true) }
-            } ?: return restricted()
+            } ?: return pausedOr(::restricted)
         if (paused) return pausedError()
         if (!live() || call.args.nativeInteger("pid") != pid(target.pkg).toLong()) return pausedOr(::stale)
         val window = call.args.nativeInteger("window_id")

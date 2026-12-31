@@ -209,6 +209,8 @@ private class SelfAppInputWindowCallback(
     }
 }
 
+internal const val UNDEFINED_ACCESSIBILITY_WINDOW_ID = -1
+
 internal data class SelfAppWindowSnapshot(
     val id: Int,
     val type: Int,
@@ -223,7 +225,7 @@ internal fun isSingleRootSelfAppActivityWindow(
     selfPkg: String,
     windows: List<SelfAppWindowSnapshot>,
 ): Boolean {
-    if (eventWindowId == AccessibilityWindowInfo.UNDEFINED_WINDOW_ID || selfPkg.isBlank()) return false
+    if (eventWindowId < 0 || selfPkg.isBlank()) return false
     val eventWindow = windows.firstOrNull { it.id == eventWindowId } ?: return false
     if (eventWindow.type != AccessibilityWindowInfo.TYPE_APPLICATION) return false
     if (eventWindow.displayId != Display.DEFAULT_DISPLAY) return false
@@ -348,8 +350,9 @@ class PhoneAssistService : AccessibilityService() {
             }
         }
 
-        internal fun hasFocusedTrackedSelfAppWindow(): Boolean =
-            synchronized(trackedSelfAppWindowLock) {
+        internal fun hasFocusedTrackedSelfAppWindow(): Boolean {
+            if (Looper.myLooper() != Looper.getMainLooper()) return false
+            return synchronized(trackedSelfAppWindowLock) {
                 val iter = focusedTrackedSelfAppWindows.iterator()
                 var anyFocused = false
                 while (iter.hasNext()) {
@@ -363,6 +366,7 @@ class PhoneAssistService : AccessibilityService() {
                 }
                 anyFocused
             }
+        }
 
         @Volatile
         private var stoppedAutonomousPrefs: SharedPreferences? = null
@@ -1188,7 +1192,7 @@ class PhoneAssistService : AccessibilityService() {
         val pausedBySemantic = touchYield.onSemanticInteraction(kind, eventPkg, bounds)
         if (pausedBySemantic && TouchYieldDiagnosticsSink.isEnabled(this)) {
             val lastActionBefore = touchYield.lastActionSnapshot()
-            val eventWindowId = event.windowId.takeIf { it != AccessibilityWindowInfo.UNDEFINED_WINDOW_ID }
+            val eventWindowId = event.windowId.takeIf { it != UNDEFINED_ACCESSIBILITY_WINDOW_ID && it >= 0 }
             val diag =
                 buildTouchYieldPauseDiagnostic(
                     reason = (touchYield.pauseReason ?: GuidePauseReason.UserInteraction).wireName,
@@ -1244,21 +1248,24 @@ class PhoneAssistService : AccessibilityService() {
             for (layer in layers) {
                 val root = runCatching { layer.root }.getOrNull()
                 val parent = runCatching { layer.parent }.getOrNull()
-                try {
-                    snapshots.add(
-                        SelfAppWindowSnapshot(
-                            id = layer.id,
-                            type = layer.type,
-                            packageName = root?.packageName?.toString(),
-                            displayId = layer.displayId,
-                            hasParent = parent != null,
-                            childCount = layer.childCount,
-                        ),
-                    )
-                } finally {
-                    runCatching { root?.recycle() }
-                    runCatching { parent?.recycle() }
-                }
+                val snapshot =
+                    try {
+                        runCatching {
+                            SelfAppWindowSnapshot(
+                                id = layer.id,
+                                type = layer.type,
+                                packageName = root?.packageName?.toString(),
+                                displayId = layer.displayId,
+                                hasParent = parent != null,
+                                childCount = layer.childCount,
+                            )
+                        }.getOrNull()
+                    } finally {
+                        runCatching { root?.recycle() }
+                        runCatching { parent?.recycle() }
+                    }
+                if (snapshot == null) return false
+                snapshots.add(snapshot)
             }
         } finally {
             layers.forEach { runCatching { it.recycle() } }

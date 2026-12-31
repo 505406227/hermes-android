@@ -531,7 +531,7 @@ internal class ScreenActionLedger(
             lastActionBounds = entry.bounds
             lastActionWindowId = entry.windowId
             val semWindow = (semanticEchoWindowMs ?: entry.kind.semanticEchoWindowMs).coerceAtLeast(0L)
-            entry.semanticExpiresAtMs = now + semWindow
+            entry.semanticExpiresAtMs = if (semWindow == 0L) Long.MIN_VALUE else now + semWindow
             when {
                 entry.remainingOutsideEchoes <= 0 -> {
                     entry.remainingOutsideEchoes = 0

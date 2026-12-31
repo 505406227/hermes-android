@@ -2264,198 +2264,221 @@ class TouchYieldRealInteractionDeviceTest {
         }
     }
 
+    private fun hasFocusedTrackedSelfAppWindowOnMain(): Boolean {
+        var focused = false
+        inst.runOnMainSync { focused = PhoneAssistService.hasFocusedTrackedSelfAppWindow() }
+        return focused
+    }
+
     @Test
     fun scenario7_standaloneDialogTouchAndNonTouchScrollFailClosedAndRestoreOnDismiss() {
         val mainWindow = rule.activity.window
         inst.runOnMainSync { installSelfAppInputWindowCallback(mainWindow) }
-        Thread.sleep(150L)
-        assertTrue(
-            "tracked focused activity window must register focus",
-            PhoneAssistService.hasFocusedTrackedSelfAppWindow(),
-        )
-
-        withLiveGuideSession { service, session, _ ->
-            val listApps = PhoneComputerCall("list_apps", JSONObject(), "ax", false, JSONObject())
-            var peekWithoutLease: String? = "unset"
-            inst.runOnMainSync { peekWithoutLease = service.peekAuthorizedForegroundPackage(session) }
-            assertNull("peek without an active lease must fail closed", peekWithoutLease)
-
-            val appsWhenVisible = handleOnMain(session, listApps)
-            assertFalse("list_apps must succeed: $appsWhenVisible", appsWhenVisible.optBoolean("isError", false))
-            val visibleArray = appsWhenVisible.getJSONArray("apps")
-            assertTrue("list_apps must return installed apps", visibleArray.length() > 0)
-            var foundActiveSelf = false
-            for (i in 0 until visibleArray.length()) {
-                val item = visibleArray.getJSONObject(i)
-                assertTrue("visible foreground must prove active flag on $item", item.has("active"))
-                assertFalse("list_apps must never fabricate running flag on $item", item.has("running"))
-                if (item.getBoolean("active")) foundActiveSelf = true
-            }
-            assertTrue("expected an active foreground app entry in $visibleArray", foundActiveSelf)
-
-            var acquiredWindowAfterListApps: Any? = "unset"
-            inst.runOnMainSync {
-                val taskField = PhoneAssistService::class.java.getDeclaredField("task\$delegate").apply { isAccessible = true }
-
-                @Suppress("UNCHECKED_CAST")
-                val taskState = taskField.get(service) as MutableState<Any?>
-                val taskVal = taskState.value
-                acquiredWindowAfterListApps =
-                    taskVal?.let {
-                        it.javaClass.getDeclaredField("window").apply { isAccessible = true }.get(it)
-                    }
-            }
-            assertNull("list_apps peek must never acquire or mutate Task.window", acquiredWindowAfterListApps)
-
-            val protectedToken = SelfAppControlGuard.enter()
-            val appsWhenProtected =
-                try {
-                    handleOnMain(session, listApps)
-                } finally {
-                    protectedToken.close()
-                }
-            assertFalse("list_apps under guard must still succeed: $appsWhenProtected", appsWhenProtected.optBoolean("isError", false))
-            val protectedArray = appsWhenProtected.getJSONArray("apps")
-            for (i in 0 until protectedArray.length()) {
-                val item = protectedArray.getJSONObject(i)
-                assertFalse("protected foreground must omit active flag on $item", item.has("active"))
-                assertFalse("list_apps must never fabricate running flag on $item", item.has("running"))
-            }
-
-            var dialog: AlertDialog? = null
-            var scrollViewRef: ScrollView? = null
-            try {
-                inst.runOnMainSync {
-                    val content =
-                        LinearLayout(rule.activity).apply {
-                            orientation = LinearLayout.VERTICAL
-                            setPadding(32, 32, 32, 32)
-                        }
-                    repeat(28) { idx ->
-                        content.addView(
-                            TextView(rule.activity).apply {
-                                text = "Dialog row $idx"
-                                textSize = 18f
-                                setPadding(16, 28, 16, 28)
-                            },
-                        )
-                    }
-                    val scroller =
-                        ScrollView(rule.activity).apply {
-                            addView(
-                                content,
-                                LinearLayout.LayoutParams(
-                                    LinearLayout.LayoutParams.MATCH_PARENT,
-                                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                                ),
-                            )
-                        }
-                    scrollViewRef = scroller
-                    dialog =
-                        AlertDialog
-                            .Builder(rule.activity)
-                            .setTitle("Standalone Dialog")
-                            .setView(scroller)
-                            .setNegativeButton("Close", null)
-                            .create()
-                            .also { it.show() }
-                }
-                val liveScroller = requireNotNull(scrollViewRef)
-                val focusDeadline = SystemClock.uptimeMillis() + 3_000L
-                while (SystemClock.uptimeMillis() < focusDeadline && PhoneAssistService.hasFocusedTrackedSelfAppWindow()) {
-                    Thread.sleep(50L)
-                }
-                assertFalse(
-                    "activity window must drop tracked focus while standalone Dialog is open",
-                    PhoneAssistService.hasFocusedTrackedSelfAppWindow(),
-                )
-                assertTrue("sentinel must stay attached while Dialog opens", isSentinelAttached(service))
-
-                // Part A: real touch inside Dialog passes through and pauses with UserTouch via ACTION_OUTSIDE.
-                val loc = IntArray(2)
-                inst.runOnMainSync { liveScroller.getLocationOnScreen(loc) }
-                val dx = (loc[0] + liveScroller.width / 2).coerceAtLeast(100)
-                val dy = (loc[1] + liveScroller.height / 2).coerceAtLeast(200)
-                injectTap(dx.toFloat(), dy.toFloat(), holdMs = 45L)
-                val touchPausedAt = awaitPaused(service, timeoutMs = 1_500L)
-                assertNotNull("touch inside standalone Dialog must pause guide", touchPausedAt)
-                assertEquals(GuidePauseReason.UserTouch, service.guidePauseReason)
-
-                // Resume explicitly, verify Dialog still holds focus (not main activity).
-                ensureResumed(service)
-                assertFalse(
-                    "activity must remain unfocused after resuming with Dialog open",
-                    PhoneAssistService.hasFocusedTrackedSelfAppWindow(),
-                )
-
-                // Part B: non-touch scroll inside Dialog generates TYPE_VIEW_SCROLLED with zero ACTION_OUTSIDE
-                // and must NOT be suppressed as a self-app programmatic scroll.
-                val now = SystemClock.uptimeMillis()
-                val props =
-                    arrayOf(
-                        MotionEvent.PointerProperties().apply {
-                            id = 0
-                            toolType = MotionEvent.TOOL_TYPE_MOUSE
-                        },
-                    )
-                val coords =
-                    arrayOf(
-                        MotionEvent.PointerCoords().apply {
-                            x = dx.toFloat()
-                            y = dy.toFloat()
-                            setAxisValue(MotionEvent.AXIS_VSCROLL, -5f)
-                        },
-                    )
-                val wheelEv =
-                    MotionEvent.obtain(
-                        now,
-                        now,
-                        MotionEvent.ACTION_SCROLL,
-                        1,
-                        props,
-                        coords,
-                        0,
-                        0,
-                        1f,
-                        1f,
-                        0,
-                        0,
-                        InputDevice.SOURCE_MOUSE,
-                        0,
-                    )
-                try {
-                    val injected = auto.injectInputEvent(wheelEv, true)
-                    if (!injected) {
-                        inst.runOnMainSync {
-                            liveScroller.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, null)
-                        }
-                    }
-                } finally {
-                    wheelEv.recycle()
-                }
-                val scrollPausedAt = awaitPaused(service, timeoutMs = 1_500L)
-                if (scrollPausedAt == null) {
-                    inst.runOnMainSync {
-                        liveScroller.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, null)
-                    }
-                }
-                val finalPausedAt = scrollPausedAt ?: awaitPaused(service, timeoutMs = 1_500L)
-                assertNotNull("non-touch scroll inside standalone Dialog must pause guide", finalPausedAt)
-                assertEquals(GuidePauseReason.UserInteraction, service.guidePauseReason)
-            } finally {
-                inst.runOnMainSync {
-                    dialog?.dismiss()
-                }
-            }
-
-            val restoreDeadline = SystemClock.uptimeMillis() + 3_000L
-            while (SystemClock.uptimeMillis() < restoreDeadline && !PhoneAssistService.hasFocusedTrackedSelfAppWindow()) {
+        try {
+            val initialFocusDeadline = SystemClock.uptimeMillis() + 3_000L
+            while (SystemClock.uptimeMillis() < initialFocusDeadline && !hasFocusedTrackedSelfAppWindowOnMain()) {
                 Thread.sleep(50L)
             }
             assertTrue(
-                "tracked activity window focus must restore after Dialog dismisses",
-                PhoneAssistService.hasFocusedTrackedSelfAppWindow(),
+                "tracked focused activity window must register focus",
+                hasFocusedTrackedSelfAppWindowOnMain(),
             )
+
+            withLiveGuideSession { service, session, _ ->
+                val listApps = PhoneComputerCall("list_apps", JSONObject(), "ax", false, JSONObject())
+                var peekWithoutLease: String? = "unset"
+                inst.runOnMainSync { peekWithoutLease = service.peekAuthorizedForegroundPackage(session) }
+                assertNull("peek without an active lease must fail closed", peekWithoutLease)
+
+                val appsWhenVisible = handleOnMain(session, listApps)
+                assertFalse("list_apps must succeed: $appsWhenVisible", appsWhenVisible.optBoolean("isError", false))
+                val visibleArray = appsWhenVisible.getJSONArray("apps")
+                assertTrue("list_apps must return installed apps", visibleArray.length() > 0)
+                val selfLabel = targetCtx.applicationInfo.loadLabel(targetCtx.packageManager).toString()
+                var selfActiveCount = 0
+                var otherActiveCount = 0
+                for (i in 0 until visibleArray.length()) {
+                    val item = visibleArray.getJSONObject(i)
+                    assertTrue("visible foreground must prove active flag on $item", item.has("active"))
+                    assertFalse("list_apps must never fabricate running flag on $item", item.has("running"))
+                    if (item.getBoolean("active")) {
+                        if (item.getString("name").equals(selfLabel.take(96), ignoreCase = true)) {
+                            selfActiveCount++
+                        } else {
+                            otherActiveCount++
+                        }
+                    }
+                }
+                assertEquals("expected self app '$selfLabel' active in $visibleArray", 1, selfActiveCount)
+                assertEquals("no other app may be active in $visibleArray", 0, otherActiveCount)
+
+                var taskPresent = false
+                var acquiredWindowAfterListApps: Any? = "unset"
+                inst.runOnMainSync {
+                    val taskField = PhoneAssistService::class.java.getDeclaredField("task\$delegate").apply { isAccessible = true }
+
+                    @Suppress("UNCHECKED_CAST")
+                    val taskState = taskField.get(service) as MutableState<Any?>
+                    val taskVal = taskState.value
+                    taskPresent = taskVal != null
+                    acquiredWindowAfterListApps =
+                        taskVal?.let {
+                            it.javaClass.getDeclaredField("window").apply { isAccessible = true }.get(it)
+                        }
+                }
+                assertTrue("active task must exist during live guide session", taskPresent)
+                assertNull("list_apps peek must never acquire or mutate Task.window", acquiredWindowAfterListApps)
+
+                val protectedToken = SelfAppControlGuard.enter()
+                val appsWhenProtected =
+                    try {
+                        handleOnMain(session, listApps)
+                    } finally {
+                        protectedToken.close()
+                    }
+                assertFalse("list_apps under guard must still succeed: $appsWhenProtected", appsWhenProtected.optBoolean("isError", false))
+                val protectedArray = appsWhenProtected.getJSONArray("apps")
+                for (i in 0 until protectedArray.length()) {
+                    val item = protectedArray.getJSONObject(i)
+                    assertFalse("protected foreground must omit active flag on $item", item.has("active"))
+                    assertFalse("list_apps must never fabricate running flag on $item", item.has("running"))
+                }
+
+                var dialog: AlertDialog? = null
+                var scrollViewRef: ScrollView? = null
+                try {
+                    inst.runOnMainSync {
+                        val content =
+                            LinearLayout(rule.activity).apply {
+                                orientation = LinearLayout.VERTICAL
+                                setPadding(32, 32, 32, 32)
+                            }
+                        repeat(28) { idx ->
+                            content.addView(
+                                TextView(rule.activity).apply {
+                                    text = "Dialog row $idx"
+                                    textSize = 18f
+                                    setPadding(16, 28, 16, 28)
+                                },
+                            )
+                        }
+                        val scroller =
+                            ScrollView(rule.activity).apply {
+                                addView(
+                                    content,
+                                    LinearLayout.LayoutParams(
+                                        LinearLayout.LayoutParams.MATCH_PARENT,
+                                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                                    ),
+                                )
+                            }
+                        scrollViewRef = scroller
+                        dialog =
+                            AlertDialog
+                                .Builder(rule.activity)
+                                .setTitle("Standalone Dialog")
+                                .setView(scroller)
+                                .setNegativeButton("Close", null)
+                                .create()
+                                .also { it.show() }
+                    }
+                    val liveScroller = requireNotNull(scrollViewRef)
+                    val focusDeadline = SystemClock.uptimeMillis() + 3_000L
+                    while (SystemClock.uptimeMillis() < focusDeadline && hasFocusedTrackedSelfAppWindowOnMain()) {
+                        Thread.sleep(50L)
+                    }
+                    assertFalse(
+                        "activity window must drop tracked focus while standalone Dialog is open",
+                        hasFocusedTrackedSelfAppWindowOnMain(),
+                    )
+                    assertTrue("sentinel must stay attached while Dialog opens", isSentinelAttached(service))
+
+                    // Part A: real touch inside Dialog passes through and pauses with UserTouch via ACTION_OUTSIDE.
+                    val loc = IntArray(2)
+                    inst.runOnMainSync { liveScroller.getLocationOnScreen(loc) }
+                    val dx = (loc[0] + liveScroller.width / 2).coerceAtLeast(100)
+                    val dy = (loc[1] + liveScroller.height / 2).coerceAtLeast(200)
+                    injectTap(dx.toFloat(), dy.toFloat(), holdMs = 45L)
+                    val touchPausedAt = awaitPaused(service, timeoutMs = 1_500L)
+                    assertNotNull("touch inside standalone Dialog must pause guide", touchPausedAt)
+                    assertEquals(GuidePauseReason.UserTouch, service.guidePauseReason)
+
+                    // Resume explicitly, verify Dialog still holds focus (not main activity).
+                    ensureResumed(service)
+                    assertFalse(
+                        "activity must remain unfocused after resuming with Dialog open",
+                        hasFocusedTrackedSelfAppWindowOnMain(),
+                    )
+
+                    // Part B: mouse-wheel ACTION_SCROLL inside Dialog must not be suppressed as programmatic scroll.
+                    val now = SystemClock.uptimeMillis()
+                    val props =
+                        arrayOf(
+                            MotionEvent.PointerProperties().apply {
+                                id = 0
+                                toolType = MotionEvent.TOOL_TYPE_MOUSE
+                            },
+                        )
+                    val coords =
+                        arrayOf(
+                            MotionEvent.PointerCoords().apply {
+                                x = dx.toFloat()
+                                y = dy.toFloat()
+                                setAxisValue(MotionEvent.AXIS_VSCROLL, -5f)
+                            },
+                        )
+                    val wheelEv =
+                        MotionEvent.obtain(
+                            now,
+                            now,
+                            MotionEvent.ACTION_SCROLL,
+                            1,
+                            props,
+                            coords,
+                            0,
+                            0,
+                            1f,
+                            1f,
+                            0,
+                            0,
+                            InputDevice.SOURCE_MOUSE,
+                            0,
+                        )
+                    val wheelInjected =
+                        try {
+                            auto.injectInputEvent(wheelEv, true)
+                        } finally {
+                            wheelEv.recycle()
+                        }
+                    assertTrue("wheel ACTION_SCROLL must inject cleanly into Dialog", wheelInjected)
+                    val wheelPausedAt = awaitPaused(service, timeoutMs = 1_500L)
+                    assertNotNull("wheel scroll inside standalone Dialog must pause guide", wheelPausedAt)
+                    assertEquals(GuidePauseReason.UserInteraction, service.guidePauseReason)
+
+                    // Part C: accessibility scroll action inside Dialog must also fail closed and pause.
+                    ensureResumed(service)
+                    var scrolledForward = false
+                    inst.runOnMainSync {
+                        scrolledForward = liveScroller.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, null)
+                    }
+                    assertTrue("Dialog ScrollView must accept ACTION_SCROLL_FORWARD", scrolledForward)
+                    val axScrollPausedAt = awaitPaused(service, timeoutMs = 1_500L)
+                    assertNotNull("accessibility scroll inside standalone Dialog must pause guide", axScrollPausedAt)
+                    assertEquals(GuidePauseReason.UserInteraction, service.guidePauseReason)
+                } finally {
+                    inst.runOnMainSync { dialog?.dismiss() }
+                }
+
+                val restoreDeadline = SystemClock.uptimeMillis() + 3_000L
+                while (SystemClock.uptimeMillis() < restoreDeadline && !hasFocusedTrackedSelfAppWindowOnMain()) {
+                    Thread.sleep(50L)
+                }
+                assertTrue(
+                    "tracked activity window focus must restore after Dialog dismisses",
+                    hasFocusedTrackedSelfAppWindowOnMain(),
+                )
+            }
+        } finally {
             inst.runOnMainSync {
                 PhoneAssistService.updateTrackedSelfAppWindowFocus(mainWindow, false)
             }

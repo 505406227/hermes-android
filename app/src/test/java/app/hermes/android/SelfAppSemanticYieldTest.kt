@@ -631,7 +631,7 @@ class SelfAppSemanticYieldTest {
                 listOf(mainWin.copy(packageName = null)),
             ),
         )
-        assertFalse(isSingleRootSelfAppActivityWindow(AccessibilityWindowInfo.UNDEFINED_WINDOW_ID, selfPkg, listOf(mainWin)))
+        assertFalse(isSingleRootSelfAppActivityWindow(UNDEFINED_ACCESSIBILITY_WINDOW_ID, selfPkg, listOf(mainWin)))
         assertFalse(isSingleRootSelfAppActivityWindow(99, selfPkg, listOf(mainWin)))
     }
 }
