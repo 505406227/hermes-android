@@ -392,12 +392,22 @@ class RegionalHolidayCalendarTest {
         assertTrue(overridden.isWorkingDay(LocalDate.of(2027, 2, 13), "CN"))
         assertTrue(overridden.isHoliday(LocalDate.of(2027, 6, 10), "CN"))
 
-        // Unverified future years/regions never claim verified coverage or fabricate CN multi-day holidays.
-        assertTrue(calendar.hasVerifiedBuiltinCoverage(2027, "CN"))
-        assertTrue(calendar.hasVerifiedBuiltinCoverage(2027, "SG"))
-        assertFalse(calendar.hasVerifiedBuiltinCoverage(2028, "CN"))
-        assertFalse(calendar.hasVerifiedBuiltinCoverage(2028, "SG"))
-        assertFalse(calendar.hasVerifiedBuiltinCoverage(2027, "ZZ"))
-        assertNull(calendar.holidayName(LocalDate.of(2028, 10, 1), "CN"))
+        // Outside verified annual schedules (2025..2027), keep fixed Gregorian statutory days
+        // per State Council Decree No. 795 Article 2 without extending or guessing makeup workdays.
+        assertEquals("元旦", calendar.holidayName(LocalDate.of(2028, 1, 1), "CN"))
+        assertEquals("劳动节", calendar.holidayName(LocalDate.of(2028, 5, 1), "CN"))
+        assertEquals("劳动节", calendar.holidayName(LocalDate.of(2028, 5, 2), "CN"))
+        assertNull(calendar.holidayName(LocalDate.of(2028, 5, 3), "CN"))
+        assertEquals("劳动节", calendar.holidayName(LocalDate.of(2024, 5, 1), "CN"))
+        assertNull(calendar.holidayName(LocalDate.of(2024, 5, 2), "CN"))
+        val oct2Mon2028 = LocalDate.of(2028, 10, 2)
+        val oct4Wed2028 = LocalDate.of(2028, 10, 4)
+        assertEquals("国庆节", calendar.holidayName(oct2Mon2028, "CN"))
+        assertTrue(calendar.isHoliday(oct2Mon2028, "CN"))
+        assertFalse(calendar.isWorkingDay(oct2Mon2028, "CN"))
+        assertNull(calendar.holidayName(oct4Wed2028, "CN"))
+        assertFalse(calendar.isHoliday(oct4Wed2028, "CN"))
+        assertTrue(calendar.isWorkingDay(oct4Wed2028, "CN"))
+        assertNull(calendar.holidayName(LocalDate.of(2028, 10, 7), "CN"))
     }
 }

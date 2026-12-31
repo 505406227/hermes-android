@@ -1838,6 +1838,90 @@ class LocalCalendarBridgeTest {
         assertEquals(200, namedCreate.status)
         assertEquals("Asia/Kolkata", namedCreate.body.getJSONObject("event").getString("timezone"))
 
+        // Counter-example 1 (#1445): "只记日程，不要提醒我" -> create with empty reminders.
+        val noRemCreate =
+            handler.handle(
+                ownership(callId = "rem-none-create", idempotencyKey = "idem-rem-none-create"),
+                JSONObject()
+                    .put("action", "create")
+                    .put("calendar_id", "cal-1")
+                    .put("title", "无提醒会议")
+                    .put("start", "2027-01-04T09:00:00Z")
+                    .put("end", "2027-01-04T10:00:00Z")
+                    .put("reminder_minutes", JSONArray()),
+            )
+        assertEquals(200, noRemCreate.status)
+        assertEquals(emptyList<String>(), noRemCreate.body.getJSONArray("planned_alert_times").toList())
+        assertEquals(emptyList<String>(), noRemCreate.body.getJSONArray("active_alert_times").toList())
+        assertEquals("no_reminders_scheduled", noRemCreate.body.getString("delivery_status"))
+        val noRemReplay =
+            restartedHandler.handle(
+                ownership(callId = "rem-none-create", idempotencyKey = "idem-rem-none-create"),
+                JSONObject()
+                    .put("action", "create")
+                    .put("calendar_id", "cal-1")
+                    .put("title", "无提醒会议")
+                    .put("start", "2027-01-04T09:00:00Z")
+                    .put("end", "2027-01-04T10:00:00Z")
+                    .put("reminder_minutes", JSONArray()),
+            )
+        assertEquals(200, noRemReplay.status)
+        assertTrue(noRemReplay.body.getBoolean("replayed"))
+        assertEquals(emptyList<String>(), noRemReplay.body.getJSONArray("planned_alert_times").toList())
+        assertEquals("no_reminders_scheduled", noRemReplay.body.getString("delivery_status"))
+
+        // Deleting a reminder-less event reports no_reminders_scheduled (nothing removed).
+        val noRemEventId = noRemCreate.body.getJSONObject("event").getString("id")
+        val noRemDelete =
+            handler.handle(
+                ownership(callId = "rem-none-del", idempotencyKey = "idem-rem-none-del"),
+                JSONObject().put("action", "delete").put("event_id", noRemEventId),
+            )
+        assertEquals(200, noRemDelete.status)
+        assertEquals(emptyList<String>(), noRemDelete.body.getJSONArray("removed_alert_times").toList())
+        assertEquals("no_reminders_scheduled", noRemDelete.body.getString("delivery_status"))
+
+        // Counter-example 2 (#1445): "去掉提醒，保留会议" -> clear existing reminders via update.
+        val withRemCreate =
+            handler.handle(
+                ownership(callId = "rem-clear-src", idempotencyKey = "idem-rem-clear-src"),
+                JSONObject()
+                    .put("action", "create")
+                    .put("calendar_id", "cal-1")
+                    .put("title", "保留会议去提醒")
+                    .put("start", "2027-01-05T10:00:00Z")
+                    .put("end", "2027-01-05T11:00:00Z")
+                    .put("reminder_minutes", JSONArray(listOf(10))),
+            )
+        assertEquals(200, withRemCreate.status)
+        val clearEventId = withRemCreate.body.getJSONObject("event").getString("id")
+        val cleared =
+            handler.handle(
+                ownership(callId = "rem-clear-upd", idempotencyKey = "idem-rem-clear-upd"),
+                JSONObject()
+                    .put("action", "update")
+                    .put("event_id", clearEventId)
+                    .put("reminder_minutes", JSONArray()),
+            )
+        assertEquals(200, cleared.status)
+        assertEquals(emptyList<String>(), cleared.body.getJSONArray("planned_alert_times").toList())
+        assertEquals(emptyList<String>(), cleared.body.getJSONArray("active_alert_times").toList())
+        assertEquals(listOf("2027-01-05T09:50:00Z"), cleared.body.getJSONArray("removed_alert_times").toList())
+        assertEquals("removed_from_calendar_db", cleared.body.getString("delivery_status"))
+        val clearedReplay =
+            restartedHandler.handle(
+                ownership(callId = "rem-clear-upd", idempotencyKey = "idem-rem-clear-upd"),
+                JSONObject()
+                    .put("action", "update")
+                    .put("event_id", clearEventId)
+                    .put("reminder_minutes", JSONArray()),
+            )
+        assertEquals(200, clearedReplay.status)
+        assertTrue(clearedReplay.body.getBoolean("replayed"))
+        assertEquals(emptyList<String>(), clearedReplay.body.getJSONArray("planned_alert_times").toList())
+        assertEquals(listOf("2027-01-05T09:50:00Z"), clearedReplay.body.getJSONArray("removed_alert_times").toList())
+        assertEquals("removed_from_calendar_db", clearedReplay.body.getString("delivery_status"))
+
         // Unsupported parameter lists allowed keys for that action and never echoes unknown keys or values.
         val secretKey = "private_param_999"
         val secretVal = "secret_value_abc"

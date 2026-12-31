@@ -1617,7 +1617,7 @@ internal class PhoneCalendarTaskHandler(
             .put("event", eventJson(created))
             .put("active_alert_times", JSONArray(createdAlerts))
             .put("planned_alert_times", JSONArray(createdAlerts))
-            .put("delivery_status", "scheduled_in_calendar_db")
+            .put("delivery_status", reminderDeliveryStatus(createdAlerts))
     }
 
     private suspend fun handleReschedule(
@@ -1735,7 +1735,7 @@ internal class PhoneCalendarTaskHandler(
             .put("planned_alert_times", JSONArray(activeAlertTimes))
             .put("silenced_alert_times", JSONArray(removedAlertTimes))
             .put("removed_alert_times", JSONArray(removedAlertTimes))
-            .put("delivery_status", "scheduled_in_calendar_db")
+            .put("delivery_status", reminderDeliveryStatus(activeAlertTimes, removedAlertTimes))
             .put("applied_scope", target.appliedScope)
     }
 
@@ -1974,7 +1974,7 @@ internal class PhoneCalendarTaskHandler(
             .put("planned_alert_times", JSONArray(activeAlertTimes))
             .put("silenced_alert_times", JSONArray(removedAlertTimes))
             .put("removed_alert_times", JSONArray(removedAlertTimes))
-            .put("delivery_status", "scheduled_in_calendar_db")
+            .put("delivery_status", reminderDeliveryStatus(activeAlertTimes, removedAlertTimes))
             .put("applied_scope", target.appliedScope)
     }
 
@@ -2044,7 +2044,7 @@ internal class PhoneCalendarTaskHandler(
             .put("planned_alert_times", JSONArray())
             .put("silenced_alert_times", JSONArray(silencedAlerts))
             .put("removed_alert_times", JSONArray(silencedAlerts))
-            .put("delivery_status", "removed_from_calendar_db")
+            .put("delivery_status", reminderDeliveryStatus(emptyList(), silencedAlerts))
     }
 
     private fun executeUpdate(
@@ -3050,6 +3050,16 @@ internal class PhoneCalendarTaskHandler(
         }
         return runCatching { ZoneId.of(trimmed) }.getOrDefault(ZoneId.of("UTC"))
     }
+
+    private fun reminderDeliveryStatus(
+        plannedAlertTimes: List<String>,
+        removedAlertTimes: List<String> = emptyList(),
+    ): String =
+        when {
+            plannedAlertTimes.isNotEmpty() -> "scheduled_in_calendar_db"
+            removedAlertTimes.isNotEmpty() -> "removed_from_calendar_db"
+            else -> "no_reminders_scheduled"
+        }
 
     private fun normalizedReminders(minutes: List<Int>): List<Int> =
         minutes

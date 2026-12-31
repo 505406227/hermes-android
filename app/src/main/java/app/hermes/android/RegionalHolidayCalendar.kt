@@ -99,11 +99,6 @@ internal interface RegionalHolidayCalendar {
         region: String,
     ): Boolean = false
 
-    fun hasVerifiedBuiltinCoverage(
-        year: Int,
-        region: String,
-    ): Boolean = false
-
     fun isWorkingDay(
         date: LocalDate,
         region: String,
@@ -399,16 +394,6 @@ internal class DefaultRegionalHolidayCalendar(
         region: String,
     ): Boolean = evaluateDay(date, region).isWorkingDay
 
-    override fun hasVerifiedBuiltinCoverage(
-        year: Int,
-        region: String,
-    ): Boolean =
-        when (normalizeHolidayRegion(region)) {
-            "CN", "SG" -> year in 2025..2027
-            "US", "JP", "UK", "DE" -> year in 2021..2099
-            else -> false
-        }
-
     override fun evaluateDay(
         date: LocalDate,
         region: String,
@@ -534,7 +519,21 @@ internal class DefaultRegionalHolidayCalendar(
             else -> null
         }
 
-    private fun cnStatutoryHoliday(date: LocalDate): String? = CN_STATUTORY_HOLIDAYS_2025_2027[date]
+    private fun cnStatutoryHoliday(date: LocalDate): String? {
+        CN_STATUTORY_HOLIDAYS_2025_2027[date]?.let { return it }
+        if (date.year in 2025..2027) return null
+        // Outside verified annual schedules, keep only fixed Gregorian statutory days
+        // per State Council Decree No. 795 Article 2:
+        // https://app.www.gov.cn/govdata/gov/202411/12/521605/article.html
+        // Jan 1, May 1..2 from 2025 onward (May 1 before 2025), Oct 1..3;
+        // never extend to 5/5, 10/7, or guess makeup workdays.
+        return when {
+            date.month == Month.JANUARY && date.dayOfMonth == 1 -> "元旦"
+            date.month == Month.MAY && (date.dayOfMonth == 1 || (date.year >= 2025 && date.dayOfMonth == 2)) -> "劳动节"
+            date.month == Month.OCTOBER && date.dayOfMonth in 1..3 -> "国庆节"
+            else -> null
+        }
+    }
 
     private fun usFederalHolidayWithObserved(date: LocalDate): String? {
         val year = date.year

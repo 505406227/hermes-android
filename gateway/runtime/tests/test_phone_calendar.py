@@ -350,6 +350,7 @@ class PhoneCalendarValidationTest(unittest.TestCase):
         self.assertIn("removed_alert_times", desc)
         self.assertIn("scheduled_in_calendar_db", desc)
         self.assertIn("removed_from_calendar_db", desc)
+        self.assertIn("no_reminders_scheduled", desc)
         self.assertIn("legacy calendar-database deletion flag", desc)
         self.assertIn("unspecified", desc)
         self.assertIn("do not confirm that OS alarms were silenced", desc)
