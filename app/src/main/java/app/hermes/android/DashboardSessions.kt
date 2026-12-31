@@ -236,12 +236,16 @@ internal class DashboardSessions(
     private val accountProbeBackoff = AccountProbeBackoff(elapsedMs)
     private val store = DashboardServerStore(context)
     private var loginRequests = LoginRequests(discoveryTransportProvider)
-    internal var lostPhone = false
+
+    @Volatile internal var lostPhone = false
         private set
     private val phonePrefs = context.getSharedPreferences("phone_entry", Context.MODE_PRIVATE)
+
+    @Volatile private var phoneReminderLogin: PhoneReminderLogin? = null
     internal var phoneSheet by mutableStateOf(false)
         private set
-    internal var resumeHome: String? = null
+
+    @Volatile internal var resumeHome: String? = null
         private set
     internal var phoneStartupBots by mutableStateOf<Set<String>?>(null)
         private set
@@ -270,7 +274,8 @@ internal class DashboardSessions(
         private set
     var selected by mutableStateOf(store.active)
         private set
-    private var api: Api? = null
+
+    @Volatile private var api: Api? = null
     private val secondary = mutableMapOf<DashboardServer, Api>()
     private val switchGate = SwitchSequenceGate()
     var switching by mutableStateOf<DashboardServer?>(null)
@@ -306,6 +311,9 @@ internal class DashboardSessions(
 
     init {
         selected?.let { site ->
+            // A saved server selection can outlive a process killed mid-switch, before the phone XML was cleared.
+            phoneReminderLogin = phonePrefs.savedPhoneEntry().login
+            if (phoneReminderLogin != null) forgetPhoneLogin()
             if (site.isCleartextHttp) {
                 // An older address selection could mark a site active before constructing its TLS account.
                 store.deselect()
@@ -315,18 +323,60 @@ internal class DashboardSessions(
             }
         }
         if (account == null && legacyOffer == null) {
-            resumeHome = if (selected == null) phonePrefs.getString("active", null) else null
-            val mode = if (phonePrefs.contains("setup_local")) phonePrefs.getBoolean("setup_local", false) else null
-            phoneSheet = resumePhoneSetup(false, resumeHome, mode, selected == null && servers.isEmpty())
+            val saved = phonePrefs.savedPhoneEntry()
+            if (selected == null) {
+                resumeHome = saved.home
+                phoneReminderLogin = saved.login
+            }
+            phoneSheet = resumePhoneSetup(false, resumeHome, saved.mode, selected == null && servers.isEmpty())
         }
+    }
+
+    /** No DashboardSessions monitor here. Delivery already holds the reminders lock. */
+    internal fun coldReminderRecipient(entry: MobileReminder): MobileReminderRecipient? {
+        val login = phoneReminderLogin ?: return null
+        val profile = entry.profile ?: return null
+
+        fun current(): Boolean {
+            if (login !== phoneReminderLogin ||
+                selected != null ||
+                switching != null ||
+                legacyOffer != null ||
+                lostPhone ||
+                phoneStartupBots?.contains(profile) == false ||
+                reminderExits.forOwner(login.identity) != null
+            ) {
+                return false
+            }
+            // A normal foreground reopen may finish during this delivery. Never transfer to a fresh login.
+            val live = account
+            if (live == null && (!phoneSheet || resumeHome != login.home)) return false
+            val target = live?.api ?: api ?: return true
+            val phone = target.phone ?: return false
+            if (!phone.binding.alive || target.identity?.userId != login.home || target.identity?.provider != "device") return false
+            if (live != null && (live.storage.identity != login.identity || !live.signedInForReminders())) return false
+            return target.nativeGateway.phoneProfileAccess(profile).current
+        }
+
+        if (!current()) return null
+        return login.recipient(context, phonePrefs, entry)?.takeIf { current() }
+    }
+
+    private fun forgetPhoneLogin() {
+        val login = phoneReminderLogin
+        phoneReminderLogin = null
+        login?.end(context, phonePrefs)
+        phonePrefs.edit {
+            remove("active")
+            remove(PHONE_REMINDER_LOGIN)
+        }
+        if (login != null && account == null) MobileReminderNotifications.hide(context)
     }
 
     private fun setupMode(local: Boolean) {
         if (account == null && legacyOffer == null) {
-            phonePrefs.edit {
-                remove("active")
-                putBoolean("setup_local", local)
-            }
+            forgetPhoneLogin()
+            phonePrefs.edit { putBoolean("setup_local", local) }
         }
         pendingPhoneStartupHandoff = null
         phoneStartupBots = null
@@ -360,11 +410,14 @@ internal class DashboardSessions(
     ) {
         check(phoneSheet && source === account && switching == null)
         val target = Api(context, access)
+        val opening = phoneReminderLogin
+        var issued: PhoneReminderLogin? = null
         try {
             val identity = checkNotNull(target.identity)
             val storage = AccountStorageScope.forAccount(phoneOrigin, identity)
 
-            fun stillOpening() = phoneSheet && source === account && switching == null && access.binding.alive
+            fun stillOpening() =
+                phoneSheet && source === account && switching == null && access.binding.alive && opening === phoneReminderLogin
             val directory =
                 readPhoneStartupDirectory(target.nativeGateway, storage) { allowed ->
                     if (source == null && stillOpening() && resumeHome == identity.userId) {
@@ -375,9 +428,16 @@ internal class DashboardSessions(
             currentCoroutineContext().ensureActive()
             if (!stillOpening()) throw GatewayIssue("changed")
             // Persist verified ownership off the UI thread. The live directory remains authoritative.
-            withContext(Dispatchers.IO) {
-                runCatching { BotProfileCache(context, storage.key).saveDirectory(directory) }
-            }
+            val login =
+                withContext(Dispatchers.IO) {
+                    runCatching { BotProfileCache(context, storage.key).saveDirectory(directory) }
+                    opening?.takeIf {
+                        source == null && it.home == identity.userId && it.identity == storage.identity && it.confirmed(context, phonePrefs)
+                    } ?: PhoneReminderLogin(identity.userId, storage.identity).also {
+                        issued = it
+                        it.issue(context)
+                    }
+                }
             currentCoroutineContext().ensureActive()
             if (!stillOpening()) throw GatewayIssue("changed")
             // Keep the active IME and composing text in place until the user finishes the edit.
@@ -395,7 +455,7 @@ internal class DashboardSessions(
                 }
             pendingPhoneStartupHandoff = null
             phoneStartupBots = null
-            release()
+            release(continuing = login)
             store.deselect()
             selected = null
             api = target
@@ -403,8 +463,13 @@ internal class DashboardSessions(
                 DashboardAccount(target, storage, identity.userId).apply {
                     startupHandoff = handoff
                 }
+            phoneReminderLogin = login
             enter(next)
-            phonePrefs.edit { putString("active", identity.userId) }
+            if (account !== next) throw GatewayIssue("changed")
+            phonePrefs.edit {
+                putString("active", identity.userId)
+                putString(PHONE_REMINDER_LOGIN, login.epoch)
+            }
             access.binding.onLost = {
                 if (api === target) {
                     chooseAnother()
@@ -416,6 +481,7 @@ internal class DashboardSessions(
             phoneSheet = false
             resumeHome = null
         } finally {
+            issued?.takeUnless { it === phoneReminderLogin }?.end(context)
             if (api !== target) target.deactivate()
         }
     }
@@ -794,7 +860,7 @@ internal class DashboardSessions(
         loginRequests = LoginRequests(discoveryTransportProvider)
         next.api.nativeGateway.activatePhoneAccess(true)
         if (next.api.phone == null) {
-            phonePrefs.edit { remove("active") }
+            forgetPhoneLogin()
             next.api.identity?.let { store.recordProvider(DashboardServer(next.api.origin), it.provider) }
         }
         ResultInboxStore.get(context, next.storage.key).activate(next)
@@ -976,12 +1042,14 @@ internal class DashboardSessions(
         }
     }
 
-    private fun suspendAccount() {
+    private fun suspendAccount(continuing: PhoneReminderLogin? = null) {
         reminderExits = reminderExits.endExitContext()
         credentialRevision++
+        if (account?.api?.phone != null || (phoneReminderLogin != null && phoneReminderLogin !== continuing)) {
+            forgetPhoneLogin()
+        }
         pendingPhoneStartupHandoff = null
         phoneStartupBots = null
-        if (account?.api?.phone != null) phonePrefs.edit { remove("active") }
         switchGate.invalidate()
         switching = null
         val retired = secondary.values.toList()
@@ -1001,11 +1069,11 @@ internal class DashboardSessions(
         ResultInboxStore.get(context, previous.storage.key).deactivate()
     }
 
-    private fun release() {
+    private fun release(continuing: PhoneReminderLogin? = null) {
         api?.let { current ->
             accountProbeBackoff.preserveFrom(current.origin.toString(), current, null)
         }
-        suspendAccount()
+        suspendAccount(continuing)
         legacyOffer = null
         api?.deactivate()
         api = null
@@ -1019,6 +1087,13 @@ internal class DashboardSessions(
 
         /** The reminders lock must never wait on get(), which may itself be retiring an expired login. */
         val publishedReminderAccount: DashboardAccount? get() = instance?.account
+
+        fun publishedPhoneReminderLogin(): PhoneReminderLogin? {
+            val dashboard = instance ?: return null
+            val live = dashboard.account ?: return null
+            if (live.api.phone == null || !live.signedInForReminders()) return null
+            return dashboard.phoneReminderLogin?.takeIf { it.identity == live.storage.identity }
+        }
 
         val pendingReminderExits: ReminderExitReviews? get() = instance?.reminderExits
 

@@ -207,6 +207,7 @@ internal fun rescheduleMobileRemindersAfterBoot(
                     zoneId = entry.zoneId,
                     skipHolidays = entry.skipHolidays,
                     holidayRegion = entry.holidayRegion,
+                    phoneLogin = entry.phoneLogin,
                 )
 
             val plan = BootReminderPlan(entry, updatedEntry, checkRenewal)

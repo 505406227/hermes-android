@@ -120,10 +120,12 @@ internal class MobileReminderAccess(
     private val entry: MobileReminder,
     private val current: () -> MobileReminderRecipient?,
     private val notificationsAllowed: () -> Boolean,
+    private val scheduled: () -> Boolean = { true },
 ) {
     private val original = current()?.takeIf { it.owner == entry.owner }
 
     fun unavailable(): MobileReminderOutcome? {
+        if (!scheduled()) return MobileReminderOutcome.Interrupted
         val owner = original ?: return MobileReminderOutcome.Inactive
         val actor = current() ?: return MobileReminderOutcome.Inactive
         return when {
@@ -138,34 +140,38 @@ internal class MobileReminderAccess(
             else -> null
         }
     }
+
+    /** A successful notify() only indicates submission to Android, never that someone saw it. */
+    fun deliver(
+        post: () -> Unit,
+        retract: () -> Unit,
+    ): MobileReminderOutcome {
+        unavailable()?.let { return it }
+        return try {
+            post()
+            unavailable()?.let {
+                retract()
+                return it
+            }
+            MobileReminderOutcome.Submitted
+        } catch (_: Exception) {
+            runCatching(retract)
+            if (runCatching(
+                    notificationsAllowed,
+                ).getOrDefault(true)
+            ) {
+                MobileReminderOutcome.Unknown
+            } else {
+                MobileReminderOutcome.Blocked
+            }
+        }
+    }
 }
 
-/** A successful notify() only indicates submission to Android, never that someone saw it. */
 internal fun deliverMobileReminder(
     entry: MobileReminder,
     current: () -> MobileReminderRecipient?,
     notificationsAllowed: () -> Boolean,
     post: () -> Unit,
     retract: () -> Unit,
-): MobileReminderOutcome {
-    val access = MobileReminderAccess(entry, current, notificationsAllowed)
-    access.unavailable()?.let { return it }
-    return try {
-        post()
-        access.unavailable()?.let {
-            retract()
-            return it
-        }
-        MobileReminderOutcome.Submitted
-    } catch (_: Exception) {
-        runCatching(retract)
-        if (runCatching(
-                notificationsAllowed,
-            ).getOrDefault(true)
-        ) {
-            MobileReminderOutcome.Unknown
-        } else {
-            MobileReminderOutcome.Blocked
-        }
-    }
-}
+): MobileReminderOutcome = MobileReminderAccess(entry, current, notificationsAllowed).deliver(post, retract)

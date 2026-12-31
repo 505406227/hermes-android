@@ -68,6 +68,7 @@ internal object MobileReminderNotifications {
         if (account == null || !account.signedInForReminders()) return null
         val owner = mobileReminderOwner(account, profile)
         if (owner != entry.owner) return null
+        if (entry.phoneLogin != null && DashboardSessions.publishedPhoneReminderLogin()?.epoch != entry.phoneLogin) return null
         return MobileReminderRecipient(
             account,
             owner,
@@ -88,19 +89,34 @@ internal object MobileReminderNotifications {
             recipient(context, DashboardSessions.publishedReminderAccount, entry)
         }, { notificationsAllowed(context) })
 
-    @Synchronized
-    fun submit(
+    /** Only the receiver may use a saved phone login. Boot and list reads still require the live account. */
+    fun deliveryAccess(
         context: Context,
         dashboard: DashboardSessions,
         entry: MobileReminder,
+        scheduled: () -> Boolean,
+    ): MobileReminderAccess {
+        val cold = dashboard.account == null
+        return MobileReminderAccess(
+            entry,
+            current = {
+                if (cold) dashboard.coldReminderRecipient(entry) else recipient(context, dashboard.account, entry)
+            },
+            notificationsAllowed = { notificationsAllowed(context) },
+            scheduled = { (!cold && !entry.weekly) || scheduled() },
+        )
+    }
+
+    @Synchronized
+    fun submit(
+        context: Context,
+        entry: MobileReminder,
+        access: MobileReminderAccess,
     ): MobileReminderOutcome {
         if (entry.profile == null) return MobileReminderOutcome.Unknown
         val manager = context.getSystemService(NotificationManager::class.java)
         val tag = PREFIX + entry.id
-        return deliverMobileReminder(
-            entry,
-            current = { recipient(context, dashboard.account, entry) },
-            notificationsAllowed = { notificationsAllowed(context) },
+        return access.deliver(
             post = {
                 manager.notify(tag, ID, notification(context, entry.id))
                 posted.add(tag)
