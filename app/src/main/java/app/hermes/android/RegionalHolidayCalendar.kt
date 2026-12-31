@@ -394,6 +394,11 @@ internal class DefaultRegionalHolidayCalendar(
         region: String,
     ): Boolean = evaluateDay(date, region).isMakeupWorkday
 
+    override fun isWorkingDay(
+        date: LocalDate,
+        region: String,
+    ): Boolean = evaluateDay(date, region).isWorkingDay
+
     override fun hasVerifiedBuiltinCoverage(
         year: Int,
         region: String,

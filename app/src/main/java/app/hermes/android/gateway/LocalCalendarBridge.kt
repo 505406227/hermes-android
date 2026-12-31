@@ -826,10 +826,11 @@ internal fun buildCalendarConfirmationSummary(
     if (newTitle != null && newTitle != ev.title) {
         lines.add("标题：${ev.title} → $newTitle")
     }
-    val tzChanged =
-        spec.explicitTimezoneChange != null &&
-            spec.explicitTimezoneChange.toCalendarProviderTimezoneId() != oldTimezoneId
-    if (finalStart != ev.start || finalEnd != ev.end || tzChanged) {
+    val changedTzId =
+        spec.explicitTimezoneChange
+            ?.toCalendarProviderTimezoneId()
+            ?.takeIf { it != oldTimezoneId }
+    if (finalStart != ev.start || finalEnd != ev.end || changedTzId != null) {
         lines.add("时间：$oldRange → ${fmt(finalStart, newZone)} 至 ${fmt(finalEnd, newZone)}")
     }
     if (spec.allDay != null && spec.allDay != ev.allDay) {
@@ -837,8 +838,8 @@ internal fun buildCalendarConfirmationSummary(
         val afterAllDay = if (spec.allDay) "是" else "否"
         lines.add("全天：$beforeAllDay → $afterAllDay")
     }
-    if (tzChanged && spec.explicitTimezoneChange != null) {
-        lines.add("时区：$oldTimezoneId → ${spec.explicitTimezoneChange.toCalendarProviderTimezoneId()}")
+    if (changedTzId != null) {
+        lines.add("时区：$oldTimezoneId → $changedTzId")
     }
     when {
         spec.clearLocation && !ev.location.isNullOrBlank() ->
