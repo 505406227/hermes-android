@@ -2783,6 +2783,13 @@ internal fun Root(
                             )
                         turn.artifactSource = reanchoredSource ?: turn.artifactSource
                         sprint.recordAttachmentSnapshot(s.key, attached, target)
+                        sprint.seedSessionParametersFromAttachment(
+                            s.key,
+                            target,
+                            attached,
+                            checkpoint.firstTurn,
+                            firstTurnVerified = !checkpoint.maybeAccepted && checkpoint.admissionId.isBlank(),
+                        )
                         s.searchEntry(state.directory)?.storedSessionId?.let { boundStoredId ->
                             if (turn.searchInvalidationStoredId != boundStoredId) {
                                 turn.searchInvalidationStoredId = boundStoredId
@@ -3451,6 +3458,7 @@ internal fun Root(
                                 allowCaptureAfterVerifiedResume = true,
                             )
                         sprint.recordAttachmentSnapshot(s.key, attached, target)
+                        sprint.seedSessionParametersFromAttachment(s.key, target, attached, firstTurn = null)
                         if (s.pendingForkSnapshot == attached.sessionId) {
                             state.appScope.launch {
                                 val confirmed =

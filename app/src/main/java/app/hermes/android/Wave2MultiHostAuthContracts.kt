@@ -28,6 +28,7 @@ internal data class ServerHealthSnapshot(
     val version: String? = null,
     val latencyMs: Long? = null,
     val checkedAt: Long? = null,
+    val webappConnected: Boolean = false,
 )
 
 @Immutable

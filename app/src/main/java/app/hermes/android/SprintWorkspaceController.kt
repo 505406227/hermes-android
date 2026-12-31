@@ -1087,6 +1087,46 @@ internal class SprintWorkspaceController(
         return out
     }
 
+    fun seedSessionParametersFromAttachment(
+        sessionKey: String,
+        profile: String,
+        attached: NativeAttachment,
+        firstTurn: FirstTurnModel?,
+        firstTurnVerified: Boolean = false,
+    ) {
+        if (attached.contract != NativeChatContract.SessionAuthority) return
+        val existing = sessionParameters[sessionKey]
+        if (
+            existing != null &&
+            (
+                existing.model.isNotBlank() ||
+                    existing.reasoningEffort != null ||
+                    existing.modelIssue != null ||
+                    existing.reasoningIssue != null ||
+                    existing.applying
+            )
+        ) {
+            return
+        }
+        val verifiedFirstTurn = firstTurn?.takeIf { firstTurnVerified && it.profile == profile }
+        val (snapProvider, snapModel) = extractSessionModelAndProvider(attached.snapshot)
+        val effort = resolveSeededReasoningEffort(attached.snapshot, verifiedFirstTurn)
+        val model = snapModel.ifBlank { verifiedFirstTurn?.model.orEmpty() }
+        val provider = snapProvider.ifBlank { verifiedFirstTurn?.provider.orEmpty() }
+        if (model.isBlank() && effort == null) return
+        val authGen = currentAuthGeneration()
+        sessionParameters[sessionKey] =
+            SessionParameterState(
+                visible = true,
+                provider = provider,
+                model = model,
+                canSwitchModel = true,
+                reasoningEffort = effort,
+                canSwitchReasoning = false,
+                applying = false,
+            ).forCatalog(modelCatalogFor(profile, authGen))
+    }
+
     fun recordAttachmentSnapshot(
         sessionKey: String,
         attached: NativeAttachment,
@@ -1554,10 +1594,11 @@ internal class SprintWorkspaceController(
                                 (previous?.model?.ifBlank { fallbackModel } ?: fallbackModel)
                         }
                     val infoObj = displaySnapshot?.optJSONObject("info")
-                    val rawEffort =
-                        (displaySnapshot?.opt("reasoning_effort") as? String)?.trim()?.takeIf { it in sessionReasoningEfforts }
-                            ?: (infoObj?.opt("reasoning_effort") as? String)?.trim()?.takeIf { it in sessionReasoningEfforts }
-                            ?: previous?.reasoningEffort
+                    val sameModel =
+                        previous != null &&
+                            previous.provider.equals(provider, ignoreCase = true) &&
+                            previous.model == model
+                    val rawEffort = resolvePassiveReasoningEffort(displaySnapshot, previous, provider, model)
                     val rawTier =
                         (displaySnapshot?.opt("service_tier") as? String)?.trim()?.ifEmpty { null }
                             ?: (infoObj?.opt("service_tier") as? String)?.trim()?.ifEmpty { null }
@@ -1586,8 +1627,16 @@ internal class SprintWorkspaceController(
                             model = model,
                             canSwitchModel = true,
                             reasoningEffort = rawEffort,
-                            canSwitchReasoning = rawEffort != null || catalogEfforts.isNotEmpty() || previous?.canSwitchReasoning == true,
-                            reasoningIssue = if (rawEffort != null || catalogEfforts.isNotEmpty()) null else previous?.reasoningIssue,
+                            canSwitchReasoning =
+                                rawEffort != null ||
+                                    catalogEfforts.isNotEmpty() ||
+                                    (sameModel && previous?.canSwitchReasoning == true),
+                            reasoningIssue =
+                                if (rawEffort != null || catalogEfforts.isNotEmpty()) {
+                                    null
+                                } else {
+                                    previous?.reasoningIssue?.takeIf { sameModel }
+                                },
                             serviceTier = tierValue,
                             supportedServiceTiers = previous?.supportedServiceTiers.orEmpty(),
                             canToggleFast = canToggleFast,
@@ -1610,10 +1659,7 @@ internal class SprintWorkspaceController(
                     // Only a fresh session.info receipt may confirm or clear a deferred selection.
                     if (pending != null && freshInfoSnapshot != null) {
                         val (actualProvider, actualModel) = extractSessionModelAndProvider(freshInfoSnapshot)
-                        val freshInfoObj = freshInfoSnapshot.optJSONObject("info")
-                        val freshEffort =
-                            (freshInfoSnapshot.opt("reasoning_effort") as? String)?.trim()?.takeIf { it in sessionReasoningEfforts }
-                                ?: (freshInfoObj?.opt("reasoning_effort") as? String)?.trim()?.takeIf { it in sessionReasoningEfforts }
+                        val freshEffort = resolveSeededReasoningEffort(freshInfoSnapshot, null)
                         val readback =
                             updated.copy(
                                 provider = actualProvider,
@@ -1724,7 +1770,7 @@ internal class SprintWorkspaceController(
                     }
 
                     val canSwitchReasoning = reasoningRes is CachedProbeResult.Available
-                    val reasoningValue = (reasoningRes as? CachedProbeResult.Available)?.value
+                    val reasoningValue = resolveAttachedReasoningEffort(reasoningRes)
                     val tierState = (tierRes as? CachedProbeResult.Available)?.value
 
                     sessionParameters[sessionKey] =
@@ -4761,4 +4807,69 @@ internal suspend fun detectExternalActivitySinceRewind(
         fresh.key.profile != profile ||
         fresh.runtimeRevision != rewoundRevision ||
         fresh.runtimeGeneration != expectedGeneration
+}
+
+private fun JSONObject?.reasoningEffortSignal(): Pair<Boolean, String?> {
+    if (this == null) return false to null
+    if (has("reasoning_effort")) {
+        val value = (opt("reasoning_effort") as? String)?.trim()?.takeIf { it in sessionReasoningEfforts }
+        return true to value
+    }
+    val infoObj = optJSONObject("info")
+    if (infoObj?.has("reasoning_effort") == true) {
+        val value = (infoObj.opt("reasoning_effort") as? String)?.trim()?.takeIf { it in sessionReasoningEfforts }
+        return true to value
+    }
+    return false to null
+}
+
+/**
+ * Resolves the authoritative attached reasoning effort from `config.get("reasoning")`.
+ * Explicit empty/null replies mean provider default (`null`), `"none"` stays `"none"`,
+ * and non-`Available` results never fall back to a stale local value.
+ */
+internal fun resolveAttachedReasoningEffort(result: CachedProbeResult<String?>): String? =
+    (result as? CachedProbeResult.Available)
+        ?.value
+        ?.trim()
+        ?.takeIf { it in sessionReasoningEfforts }
+
+/**
+ * Resolves the passive snapshot reasoning effort without letting a previous explicit value
+ * override an explicit server default (`""` / `null`) or leak across model switches.
+ */
+internal fun resolvePassiveReasoningEffort(
+    displaySnapshot: JSONObject?,
+    previous: SessionParameterState?,
+    provider: String,
+    model: String,
+): String? {
+    val (hasSignal, snapshotEffort) = displaySnapshot.reasoningEffortSignal()
+    val sameModel =
+        previous != null &&
+            previous.provider.equals(provider, ignoreCase = true) &&
+            previous.model == model
+    return when {
+        snapshotEffort != null -> snapshotEffort
+        hasSignal -> null
+        sameModel -> previous?.reasoningEffort
+        else -> null
+    }
+}
+
+/**
+ * Resolves the initial seeded reasoning effort from an attachment snapshot.
+ * If the snapshot carries `reasoning_effort` (even `""` or `null`), that server value wins
+ * over `verifiedFirstTurn` so an explicit default is never overwritten.
+ */
+internal fun resolveSeededReasoningEffort(
+    snapshot: JSONObject,
+    verifiedFirstTurn: FirstTurnModel?,
+): String? {
+    val (hasSignal, snapshotEffort) = snapshot.reasoningEffortSignal()
+    return if (hasSignal) {
+        snapshotEffort
+    } else {
+        verifiedFirstTurn?.effort?.trim()?.takeIf { it in sessionReasoningEfforts }
+    }
 }

@@ -274,6 +274,7 @@
     <string name="parity_site_online">在线</string>
     <string name="parity_site_latency">在线 · %1$d 毫秒</string>
     <string name="parity_site_stopped">网关服务已停止</string>
+    <string name="parity_site_connected_gateway_off">已连接 · 后台网关未运行</string>
     <string name="parity_site_degraded">服务受限</string>
     <string name="parity_site_unreachable">无法连接</string>
     <string name="parity_site_unknown">暂未确认</string>

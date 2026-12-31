@@ -594,30 +594,49 @@ internal fun ChatComposer(
                             session.canSubmitInDirectory()
                     }
             }
+    val composerLocale = LocalHermesLocale.current
+
+    fun localized(
+        zh: String,
+        en: String,
+        ar: String,
+    ): String =
+        when (composerLocale) {
+            HermesLocale.EN -> en
+            HermesLocale.AR -> ar
+            else -> zh
+        }
     val placeholder =
         when (val policy = session.writePolicy) {
             is SessionWritePolicy.ReadOnly ->
                 when (policy.reason) {
                     ReadOnlyReason.ExternalChannel ->
-                        (policy.channelLabel ?: externalChannelLabel)?.takeIf { it.isNotBlank() }?.let { "$it · 只读" } ?: "只读"
-                    ReadOnlyReason.Archived -> "已归档 · 只读"
-                    ReadOnlyReason.LegacyUnattachable -> "历史会话 · 只读"
-                    ReadOnlyReason.LocalArchiveOnly -> "本机归档 · 仅查看"
-                    ReadOnlyReason.ProfileMissing -> "缺少 Bot · 仅查看"
+                        (policy.channelLabel ?: externalChannelLabel)?.takeIf { it.isNotBlank() }?.let {
+                            localized("$it · 只读", "$it · Read-only", "$it · للقراءة فقط")
+                        } ?: localized("只读", "Read-only", "للقراءة فقط")
+                    ReadOnlyReason.Archived -> localized("已归档 · 只读", "Archived · Read-only", "مؤرشف · للقراءة فقط")
+                    ReadOnlyReason.LegacyUnattachable -> localized("历史会话 · 只读", "History · Read-only", "السجل · للقراءة فقط")
+                    ReadOnlyReason.LocalArchiveOnly -> localized("本机归档 · 仅查看", "Local archive · View only", "أرشيف محلي · للعرض فقط")
+                    ReadOnlyReason.ProfileMissing -> localized("缺少 Bot · 仅查看", "Missing Bot · View only", "البوت مفقود · للعرض فقط")
                 }
-            SessionWritePolicy.PendingSourceVerification -> "确认权限中…"
+            SessionWritePolicy.PendingSourceVerification ->
+                localized("确认权限中…", "Checking permissions…", "جارٍ التحقق من الأذونات…")
             SessionWritePolicy.Writable ->
                 when {
-                    !allowSend && allowDraft -> "保存草稿"
-                    !allowSend -> "暂时无法发送"
-                    btwModeActive -> "输入问题"
+                    !allowSend && allowDraft -> localized("保存草稿", "Save draft", "حفظ المسودة")
+                    !allowSend -> localized("暂时无法发送", "Cannot send yet", "يتعذر الإرسال حاليًا")
+                    btwModeActive -> localized("输入问题", "Ask a side question", "اطرح سؤالًا جانبيًا")
                     running && !needsAnswer ->
-                        if (delivery.delivery(canSteer, hasAttachments, queue) == RunningInput.Interject) "输入文字插话" else "输入下一条消息"
-                    needsAnswer && native != null -> "输入下一条消息"
-                    pendingClarify -> "等待回答"
-                    pendingApproval -> "等待审批"
-                    locationSharingRoom != null -> "发消息，@ 成员"
-                    else -> "发消息"
+                        if (delivery.delivery(canSteer, hasAttachments, queue) == RunningInput.Interject) {
+                            localized("输入文字插话", "Type to interject", "اكتب للتدخل")
+                        } else {
+                            localized("输入下一条消息", "Type next message", "اكتب الرسالة التالية")
+                        }
+                    needsAnswer && native != null -> localized("输入下一条消息", "Type next message", "اكتب الرسالة التالية")
+                    pendingClarify -> localized("等待回答", "Waiting for reply", "بانتظار الرد")
+                    pendingApproval -> localized("等待审批", "Waiting for approval", "بانتظار الموافقة")
+                    locationSharingRoom != null -> localized("发消息，@ 成员", "Message, @ member", "رسالة، @ عضو")
+                    else -> localized("发消息", "Message", "رسالة")
                 }
         }
     var frame by remember { mutableStateOf(Rect.Zero) }

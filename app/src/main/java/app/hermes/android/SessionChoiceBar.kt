@@ -369,9 +369,24 @@ internal fun SessionChoiceBar(
                 else -> 36.dp
             }
         val measurer = rememberTextMeasurer()
+        val locale = LocalHermesLocale.current
         val rawEffort = state.reasoningEffort?.trim().orEmpty()
-        val level = if (rawEffort.isEmpty()) "默认" else reasoningEffortLabel(rawEffort)
-        val effortLabel = "思考 · $level"
+        val level =
+            if (rawEffort.isEmpty()) {
+                when (locale) {
+                    HermesLocale.EN -> "Default"
+                    HermesLocale.AR -> "افتراضي"
+                    else -> "默认"
+                }
+            } else {
+                reasoningEffortLabel(rawEffort, locale)
+            }
+        val effortLabel =
+            when (locale) {
+                HermesLocale.EN -> "Thinking · $level"
+                HermesLocale.AR -> "التفكير · $level"
+                else -> "思考 · $level"
+            }
         val effortStatus = resolveEffortStatus(controls)
         val modelButton =
             remember(state.provider, state.model, state.serviceTier, controls.catalog) {

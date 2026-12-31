@@ -629,8 +629,13 @@ internal fun ParityMobileGrantsRoute(
                 )
             }
             SettingsNoticeCard(
-                text = "当前 Bot（$activeProfileLabel）尚未完成手机配对。完成本机配对后，还可管理日历、提醒、通讯录、健康、定位等自主授权策略。",
-                tone = HermesBadgeTone.Warning,
+                text =
+                    if (localCalendarSubject != null) {
+                        "当前 Bot（$activeProfileLabel）尚未完成手机配对；本机日历无需配对即可直接使用。完成本机配对后，还可管理提醒、通讯录、健康、定位等自主授权策略。"
+                    } else {
+                        "当前 Bot（$activeProfileLabel）尚未完成手机配对。完成本机配对后，还可管理日历、提醒、通讯录、健康、定位等自主授权策略。"
+                    },
+                tone = if (localCalendarSubject != null) HermesBadgeTone.Neutral else HermesBadgeTone.Warning,
             )
             HermesButton(
                 text = if (showPairingPanel) "刷新配对状态" else "立即配对本机手机",

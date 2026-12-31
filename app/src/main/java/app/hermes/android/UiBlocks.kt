@@ -244,7 +244,7 @@ fun ToolBlock(
         }
     val stateText = toolDisplayStateLabel(part)
     val target = LocalToolLocations.current.resolve(part.target())
-    val targetText = target?.displayLabel()?.let { "，$it" }.orEmpty()
+    val targetText = target?.label(english = false, mixed = false)?.let { "，$it" }.orEmpty()
     val actionText = if (open) "收起" else "展开"
     // Expanded details retain the command, error, and result. Never put raw wire data in a one-line preview.
     val summary =
@@ -282,7 +282,7 @@ fun ToolBlock(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    DeviceBadge(p, target)
+                    DeviceBadge(p, target, locale = HermesLocale.ZH_CN)
                 }
                 if (summary.isNotBlank()) {
                     Text(

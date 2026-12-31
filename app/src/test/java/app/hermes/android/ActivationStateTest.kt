@@ -293,6 +293,51 @@ class ActivationStateTest {
         val online = ServerHealthSnapshot("a", ServerHealthState.HEALTHY, latencyMs = 0L)
         assertEquals("Online · 0 ms", quick.copy(health = online).connectionStatus(HermesLocale.EN).text)
         assertEquals("Online", quick.copy(health = online.copy(latencyMs = -1L)).connectionStatus(HermesLocale.EN).text)
+
+        val webappOnly = projectServerHealth("a", JSONObject().put("ok", true).put("gateway_running", false), 5L)
+        assertEquals(ServerHealthState.GATEWAY_STOPPED, webappOnly.state)
+        assertTrue(webappOnly.webappConnected)
+        val webappStatusEn = quick.copy(health = webappOnly).connectionStatus(HermesLocale.EN)
+        assertEquals(HermesStateTone.Neutral, webappStatusEn.tone)
+        assertEquals("Connected · gateway off", webappStatusEn.text)
+        val webappStatusZh = settings.copy(health = webappOnly).connectionStatus(HermesLocale.ZH_CN)
+        assertEquals(HermesStateTone.Neutral, webappStatusZh.tone)
+        assertEquals("已连接 · 后台网关未运行", webappStatusZh.text)
+        val webappStatusAr = settings.copy(health = webappOnly).connectionStatus(HermesLocale.AR)
+        assertEquals(HermesStateTone.Neutral, webappStatusAr.tone)
+        assertFalse(webappStatusAr.text.isBlank())
+
+        val degradedWhileOff =
+            projectServerHealth(
+                "a",
+                JSONObject().put("ok", true).put("gateway_running", false).put("overall", "degraded"),
+                5L,
+            )
+        assertFalse(degradedWhileOff.webappConnected)
+        assertEquals(HermesStateTone.Warn, quick.copy(health = degradedWhileOff).connectionStatus(HermesLocale.EN).tone)
+
+        val errorStateWhileOff =
+            projectServerHealth(
+                "a",
+                JSONObject().put("ok", true).put("gateway_running", false).put("gateway_state", "error"),
+                5L,
+            )
+        assertFalse(errorStateWhileOff.webappConnected)
+
+        val explicitStopped =
+            projectServerHealth(
+                "a",
+                JSONObject().put("ok", true).put("gateway_running", false).put("gateway_state", "stopped"),
+                5L,
+            )
+        assertFalse(explicitStopped.webappConnected)
+        assertEquals(HermesStateTone.Warn, quick.copy(health = explicitStopped).connectionStatus(HermesLocale.EN).tone)
+
+        val trulyStopped = projectServerHealth("a", JSONObject().put("ok", false).put("gateway_running", false), 5L)
+        assertEquals(ServerHealthState.GATEWAY_STOPPED, trulyStopped.state)
+        assertFalse(trulyStopped.webappConnected)
+        assertEquals(HermesStateTone.Warn, quick.copy(health = trulyStopped).connectionStatus(HermesLocale.EN).tone)
+        assertEquals("Gateway stopped", quick.copy(health = trulyStopped).connectionStatus(HermesLocale.EN).text)
     }
 
     @Test

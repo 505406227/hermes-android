@@ -92,7 +92,7 @@ internal fun ConversationPane(
                 fontWeight = FontWeight.Bold,
             )
             HermesIconButton(AppIconName.Menu, "全部对话和筛选", showAll)
-            HermesIconButton(AppIconName.NewChat, "新对话", onNew)
+            HermesIconButton(AppIconName.NewChat, hermesString(AppStringKey.CHAT_NEW), onNew)
         }
         Box(Modifier.weight(1f).readingWallpaper(HermesWallpaperArea.Messages)) {
             MessageList(

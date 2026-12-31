@@ -478,5 +478,14 @@ class GuideVisualTest {
         for (reason in listOf("fingerprint_null", "png_encode_null", "unsafe_visual_text", "ocr_timeout")) {
             assertEquals(reason, PhoneViewEncodeResult.Failed(reason).reason)
         }
+        val cropFail = SelectedImageResult.Failed("crop_null", retryable = true)
+        assertEquals("crop_null", cropFail.reason)
+        assertTrue(cropFail.retryable)
+        assertEquals(360L, cropFail.retryDelayMs)
+        val intervalFail = SelectedImageResult.Failed("screenshot_failed_3", retryable = true, retryDelayMs = 550L)
+        assertEquals(550L, intervalFail.retryDelayMs)
+        val nonRetryable = SelectedImageResult.Failed("screenshot_failed_2", retryable = false)
+        assertFalse(nonRetryable.retryable)
+        assertEquals(360L, nonRetryable.retryDelayMs)
     }
 }

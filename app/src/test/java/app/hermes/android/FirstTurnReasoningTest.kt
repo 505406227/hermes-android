@@ -185,4 +185,87 @@ class FirstTurnReasoningTest {
         assertEquals(setOf("key", "profile"), wire.keys().asSequence().toSet())
         assertEquals("alpha", wire.getString("profile"))
     }
+
+    @Test
+    fun attachedAndPassiveReasoningNeverOverrideExplicitDefaultOrLeakAcrossModels() {
+        val prevHigh =
+            SessionParameterState(
+                visible = true,
+                provider = "one",
+                model = "a",
+                reasoningEffort = "high",
+                canSwitchReasoning = true,
+            )
+
+        // Authoritative attached probe: explicit empty/null clears to default, "none" stays off, errors return null.
+        assertEquals("high", resolveAttachedReasoningEffort(CachedProbeResult.Available("high")))
+        assertEquals("none", resolveAttachedReasoningEffort(CachedProbeResult.Available("none")))
+        assertNull(resolveAttachedReasoningEffort(CachedProbeResult.Available("")))
+        assertNull(resolveAttachedReasoningEffort(CachedProbeResult.Available("   ")))
+        assertNull(resolveAttachedReasoningEffort(CachedProbeResult.Available(null)))
+        assertNull(resolveAttachedReasoningEffort(CachedProbeResult.Denied("forbidden")))
+        assertNull(resolveAttachedReasoningEffort(CachedProbeResult.Unsupported))
+        assertNull(resolveAttachedReasoningEffort(CachedProbeResult.ResourceUnavailable("missing")))
+
+        // Passive snapshot: explicit empty or JSONObject.NULL means provider default (never keeps previous "high").
+        assertNull(resolvePassiveReasoningEffort(JSONObject().put("reasoning_effort", ""), prevHigh, "one", "a"))
+        assertNull(resolvePassiveReasoningEffort(JSONObject().put("reasoning_effort", JSONObject.NULL), prevHigh, "one", "a"))
+        assertNull(
+            resolvePassiveReasoningEffort(
+                JSONObject().put("info", JSONObject().put("reasoning_effort", "")),
+                prevHigh,
+                "one",
+                "a",
+            ),
+        )
+        // Top-level explicit default beats nested info stale value.
+        assertNull(
+            resolvePassiveReasoningEffort(
+                JSONObject()
+                    .put("reasoning_effort", "")
+                    .put("info", JSONObject().put("reasoning_effort", "medium")),
+                prevHigh,
+                "one",
+                "a",
+            ),
+        )
+        assertNull(
+            resolveSeededReasoningEffort(
+                JSONObject()
+                    .put("reasoning_effort", JSONObject.NULL)
+                    .put("info", JSONObject().put("reasoning_effort", "medium")),
+                null,
+            ),
+        )
+        // "none" stays explicitly off rather than collapsing to default null.
+        assertEquals("none", resolvePassiveReasoningEffort(JSONObject().put("reasoning_effort", "none"), prevHigh, "one", "a"))
+        assertEquals(
+            "none",
+            resolvePassiveReasoningEffort(
+                JSONObject().put("info", JSONObject().put("reasoning_effort", "none")),
+                prevHigh,
+                "one",
+                "a",
+            ),
+        )
+        // Omitted field preserves same-model explicit level, but never leaks across model or provider switches.
+        assertEquals("high", resolvePassiveReasoningEffort(JSONObject(), prevHigh, "ONE", "a"))
+        assertNull(resolvePassiveReasoningEffort(JSONObject(), prevHigh, "one", "b"))
+        assertNull(resolvePassiveReasoningEffort(JSONObject(), prevHigh, "two", "a"))
+        assertNull(resolvePassiveReasoningEffort(null, prevHigh, "one", "b"))
+
+        // Explicit choice -> reset to default -> reopen/seed round trip.
+        val firstTurnHigh = FirstTurnModel("alpha", "one", "a", "high")
+        assertNull(resolveSeededReasoningEffort(JSONObject().put("reasoning_effort", ""), firstTurnHigh))
+        assertNull(resolveSeededReasoningEffort(JSONObject().put("reasoning_effort", JSONObject.NULL), firstTurnHigh))
+        assertNull(
+            resolveSeededReasoningEffort(
+                JSONObject().put("info", JSONObject().put("reasoning_effort", "")),
+                firstTurnHigh,
+            ),
+        )
+        assertEquals("none", resolveSeededReasoningEffort(JSONObject().put("reasoning_effort", "none"), firstTurnHigh))
+        assertEquals("high", resolveSeededReasoningEffort(JSONObject(), firstTurnHigh))
+        assertNull(resolveSeededReasoningEffort(JSONObject(), null))
+    }
 }

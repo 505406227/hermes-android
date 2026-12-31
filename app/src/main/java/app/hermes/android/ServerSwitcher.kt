@@ -79,10 +79,11 @@ internal fun serverConnectionStatus(
         }
     }
     val health = sample?.takeIf { it.originKey == origin }
+    val webappDaemonOff = health?.state == ServerHealthState.GATEWAY_STOPPED && health.webappConnected
     val key =
         when (health?.state) {
             ServerHealthState.HEALTHY -> AppStringKey.SITE_ONLINE
-            ServerHealthState.GATEWAY_STOPPED -> AppStringKey.SITE_STOPPED
+            ServerHealthState.GATEWAY_STOPPED -> if (webappDaemonOff) AppStringKey.SITE_CONNECTED_GATEWAY_OFF else AppStringKey.SITE_STOPPED
             ServerHealthState.DEGRADED -> AppStringKey.SITE_DEGRADED
             ServerHealthState.UNREACHABLE -> AppStringKey.SITE_UNREACHABLE
             ServerHealthState.UNKNOWN -> AppStringKey.SITE_UNKNOWN
@@ -102,7 +103,8 @@ internal fun serverConnectionStatus(
     val tone =
         when (health?.state) {
             ServerHealthState.HEALTHY -> HermesStateTone.Ok
-            ServerHealthState.GATEWAY_STOPPED, ServerHealthState.DEGRADED -> HermesStateTone.Warn
+            ServerHealthState.GATEWAY_STOPPED -> if (webappDaemonOff) HermesStateTone.Neutral else HermesStateTone.Warn
+            ServerHealthState.DEGRADED -> HermesStateTone.Warn
             ServerHealthState.UNREACHABLE -> HermesStateTone.Error
             ServerHealthState.UNKNOWN, ServerHealthState.CHECKING, null -> HermesStateTone.Neutral
         }

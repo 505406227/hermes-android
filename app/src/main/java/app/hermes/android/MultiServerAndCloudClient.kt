@@ -491,11 +491,14 @@ internal fun projectServerHealth(
             ok == true || gatewayRunning == true || overall in setOf("ok", "healthy") -> ServerHealthState.HEALTHY
             else -> ServerHealthState.UNKNOWN
         }
+    val degraded = overall == "degraded" || gatewayState in setOf("degraded", "error")
+    val webappConnected = ok == true && gatewayRunning == false && !stopped && !degraded
     return ServerHealthSnapshot(
         originKey = originKey,
         state = state,
         version = version,
         latencyMs = latencyMs,
+        webappConnected = webappConnected,
     )
 }
 

@@ -1179,7 +1179,7 @@ internal class ScreenGuideSession(
                 return PixelCapture.Restricted
             }
         if (!before.sameWindow(frame)) return PixelCapture.Stale
-        val proof =
+        val firstProof =
             service.visualEvidence(
                 this,
                 null,
@@ -1189,15 +1189,56 @@ internal class ScreenGuideSession(
                 logCaptureRestricted(captureRestrictedReason("visual_evidence_null"), startMs)
                 return PixelCapture.Restricted
             }
-        val area = proof.geometry.visible
+        var activeRead = before
+        var proof = firstProof
+        var area = proof.geometry.visible
         nextCapture = SystemClock.uptimeMillis() + 360L
-        val image =
-            service.selectedImage(proof, area) ?: run {
-                logCaptureRestricted(captureRestrictedReason("selected_image_null"), startMs, area.width, area.height)
+        var imgResult = service.selectedImageDetailed(proof, area)
+        if (imgResult is SelectedImageResult.Failed && imgResult.retryable && live() && canCapture) {
+            // Post-transition calls (e.g. immediately after ACTION_SEND) may briefly stall or mismatch geometry; retry once.
+            delay(imgResult.retryDelayMs)
+            if (!live() || !canCapture) {
+                logCaptureRestricted(captureRestrictedReason("not_live_or_no_capture"), startMs)
                 return PixelCapture.Restricted
             }
+            val retryRead =
+                reader.read() ?: run {
+                    logCaptureRestricted(captureRestrictedReason("reader_null"), startMs)
+                    return PixelCapture.Restricted
+                }
+            if (!retryRead.sameWindow(frame)) return PixelCapture.Stale
+            val retryProof =
+                service.visualEvidence(
+                    this,
+                    null,
+                    viewport = true,
+                    allowSamePackageTooltip = allowSamePackageTooltip,
+                ) ?: run {
+                    logCaptureRestricted(captureRestrictedReason("visual_evidence_null"), startMs)
+                    return PixelCapture.Restricted
+                }
+            activeRead = retryRead
+            proof = retryProof
+            area = retryProof.geometry.visible
+            nextCapture = SystemClock.uptimeMillis() + 360L
+            imgResult = service.selectedImageDetailed(proof, area)
+        }
+        val image =
+            when (imgResult) {
+                is SelectedImageResult.Ready -> imgResult.bitmap
+                is SelectedImageResult.Failed -> {
+                    logCaptureRestricted(
+                        captureRestrictedReason("selected_image_null:${imgResult.reason}"),
+                        startMs,
+                        area.width,
+                        area.height,
+                    )
+                    return PixelCapture.Restricted
+                }
+            }
         return try {
-            val hasVisibleEditable = before.hasVisibleEditable || proof.hasVisibleEditable || frame.hasVisibleEditable
+            val hasVisibleEditable =
+                before.hasVisibleEditable || activeRead.hasVisibleEditable || proof.hasVisibleEditable || frame.hasVisibleEditable
             val encoded =
                 when (
                     val encodeResult =

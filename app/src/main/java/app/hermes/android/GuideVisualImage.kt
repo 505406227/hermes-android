@@ -1,7 +1,6 @@
 package app.hermes.android
 
-import android.accessibilityservice.AccessibilityService.ScreenshotResult
-import android.accessibilityservice.AccessibilityService.TakeScreenshotCallback
+import android.accessibilityservice.AccessibilityService
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -58,7 +57,7 @@ internal fun Bitmap.redactScreenBoxes(
 }
 
 /** The hardware buffer stays inside the callback. Only a 1:1 redacted software crop can leave it. */
-private fun ScreenshotResult.selectedImage(
+private fun AccessibilityService.ScreenshotResult.selectedImage(
     geometry: GuideVisualGeometry,
     selection: GuideVisualBox,
     viewport: Boolean,
@@ -88,15 +87,27 @@ private fun ScreenshotResult.selectedImage(
     }
 }
 
-private suspend fun PhoneAssistService.awaitSelectedImage(
+internal sealed interface SelectedImageResult {
+    data class Ready(
+        val bitmap: Bitmap,
+    ) : SelectedImageResult
+
+    data class Failed(
+        val reason: String,
+        val retryable: Boolean,
+        val retryDelayMs: Long = 360L,
+    ) : SelectedImageResult
+}
+
+internal suspend fun PhoneAssistService.awaitSelectedImageResult(
     evidence: GuideVisualEvidence,
     selection: GuideVisualBox,
-): Bitmap? =
+): SelectedImageResult =
     suspendCancellableCoroutine { waiting ->
         val callback =
-            object : TakeScreenshotCallback {
-                override fun onSuccess(screenshot: ScreenshotResult) {
-                    var failedByException = false
+            object : AccessibilityService.TakeScreenshotCallback {
+                override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
+                    var failedReason: String? = null
                     val image =
                         try {
                             screenshot.selectedImage(
@@ -106,7 +117,7 @@ private suspend fun PhoneAssistService.awaitSelectedImage(
                                 evidence.redactedBoxes,
                             ) { waiting.isActive }
                         } catch (error: RuntimeException) {
-                            failedByException = true
+                            failedReason = "crop_exc_${error.javaClass.simpleName}"
                             Log.w(
                                 CAPTURE_LOG_TAG,
                                 "screenshot_wrap_or_crop_null errorType=${error.javaClass.simpleName} " +
@@ -114,44 +125,75 @@ private suspend fun PhoneAssistService.awaitSelectedImage(
                             )
                             null
                         }
-                    if (image == null && !failedByException && waiting.isActive) {
-                        Log.w(CAPTURE_LOG_TAG, "screenshot_wrap_or_crop_null sel=${selection.width}x${selection.height}")
+                    if (image != null) {
+                        waiting.resume(SelectedImageResult.Ready(image)) { _, value, _ ->
+                            if (value is SelectedImageResult.Ready) value.bitmap.recycle()
+                        }
+                    } else {
+                        val reason = failedReason ?: "crop_null"
+                        val retryable =
+                            failedReason == null ||
+                                (
+                                    failedReason != "crop_exc_SecurityException" &&
+                                        failedReason != "crop_exc_IllegalArgumentException" &&
+                                        failedReason != "crop_exc_IllegalStateException"
+                                )
+                        if (failedReason == null && waiting.isActive) {
+                            Log.w(CAPTURE_LOG_TAG, "screenshot_wrap_or_crop_null sel=${selection.width}x${selection.height}")
+                        }
+                        waiting.resume(SelectedImageResult.Failed(reason, retryable = retryable))
                     }
-                    waiting.resume(image) { _, value, _ -> value?.recycle() }
                 }
 
                 override fun onFailure(errorCode: Int) {
                     // Includes protected windows and rate limits. There is deliberately no display fallback.
                     Log.w(CAPTURE_LOG_TAG, "screenshot_failed errorCode=$errorCode")
-                    waiting.resume(null)
+                    val retryable = errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT
+                    val retryDelayMs = if (retryable) 550L else 360L
+                    waiting.resume(
+                        SelectedImageResult.Failed(
+                            "screenshot_failed_$errorCode",
+                            retryable = retryable,
+                            retryDelayMs = retryDelayMs,
+                        ),
+                    )
                 }
             }
         try {
             takeScreenshotOfWindow(evidence.owner.page.id, Dispatchers.Default.asExecutor(), callback)
         } catch (error: RuntimeException) {
             Log.w(CAPTURE_LOG_TAG, "screenshot_failed errorType=${error.javaClass.simpleName}")
-            if (waiting.isActive) waiting.resume(null)
+            if (waiting.isActive) {
+                waiting.resume(SelectedImageResult.Failed("screenshot_exc_${error.javaClass.simpleName}", retryable = false))
+            }
         }
     }
+
+internal suspend fun PhoneAssistService.selectedImageDetailed(
+    evidence: GuideVisualEvidence,
+    selection: GuideVisualBox,
+): SelectedImageResult {
+    var pending: SelectedImageResult? = null
+    try {
+        val done =
+            withTimeoutOrNull(5000L) {
+                pending = awaitSelectedImageResult(evidence, selection)
+                true
+            }
+        if (done == null) {
+            Log.w(CAPTURE_LOG_TAG, "screenshot_timeout timeoutMs=5000 sel=${selection.width}x${selection.height}")
+            return SelectedImageResult.Failed("screenshot_timeout", retryable = false)
+        }
+        return checkNotNull(pending).also { pending = null }
+    } finally {
+        (pending as? SelectedImageResult.Ready)?.bitmap?.recycle()
+    }
+}
 
 internal suspend fun PhoneAssistService.selectedImage(
     evidence: GuideVisualEvidence,
     selection: GuideVisualBox,
-): Bitmap? {
-    var pending: Bitmap? = null
-    try {
-        withTimeoutOrNull(5000L) {
-            pending = awaitSelectedImage(evidence, selection)
-            true
-        } ?: run {
-            Log.w(CAPTURE_LOG_TAG, "screenshot_timeout timeoutMs=5000 sel=${selection.width}x${selection.height}")
-            return null
-        }
-        return pending.also { pending = null }
-    } finally {
-        pending?.recycle()
-    }
-}
+): Bitmap? = (selectedImageDetailed(evidence, selection) as? SelectedImageResult.Ready)?.bitmap
 
 /**
  * Single row-by-row pass computing both the full-image SHA-256 digest and an 8x24 tile grid of

@@ -33,13 +33,39 @@ internal fun TranscriptDisplayTitle(
 ) {
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
+    val locale = LocalHermesLocale.current
     val status =
         when (execution) {
-            SessionDisplayStatus.Thinking -> "思考中"
-            SessionDisplayStatus.NeedsConfirmation -> "待确认"
-            SessionDisplayStatus.Unsent -> "未发出"
-            SessionDisplayStatus.Unconfirmed -> "送达待核对"
-            SessionDisplayStatus.Failed -> "失败"
+            SessionDisplayStatus.Thinking ->
+                when (locale) {
+                    HermesLocale.EN -> "Thinking"
+                    HermesLocale.AR -> "جارٍ التفكير"
+                    else -> "思考中"
+                }
+            SessionDisplayStatus.NeedsConfirmation ->
+                when (locale) {
+                    HermesLocale.EN -> "Needs confirmation"
+                    HermesLocale.AR -> "بانتظار التأكيد"
+                    else -> "待确认"
+                }
+            SessionDisplayStatus.Unsent ->
+                when (locale) {
+                    HermesLocale.EN -> "Unsent"
+                    HermesLocale.AR -> "لم يُرسل"
+                    else -> "未发出"
+                }
+            SessionDisplayStatus.Unconfirmed ->
+                when (locale) {
+                    HermesLocale.EN -> "Unconfirmed"
+                    HermesLocale.AR -> "غير مؤكد"
+                    else -> "送达待核对"
+                }
+            SessionDisplayStatus.Failed ->
+                when (locale) {
+                    HermesLocale.EN -> "Failed"
+                    HermesLocale.AR -> "فشل"
+                    else -> "失败"
+                }
             SessionDisplayStatus.Syncing, SessionDisplayStatus.Idle, SessionDisplayStatus.ReadOnly, null -> null
         }
     val narrow = LocalDensity.current.fontScale > 1.45f
@@ -50,7 +76,7 @@ internal fun TranscriptDisplayTitle(
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             Text(
-                title.ifBlank { "新对话" },
+                title.ifBlank { hermesString(AppStringKey.CHAT_NEW) },
                 Modifier.weight(1f, fill = false),
                 style = if (compactHeight || narrow) typography.titleSmall else typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
