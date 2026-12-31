@@ -338,9 +338,12 @@ private fun containsAuthOrCookieHeader(text: String): Boolean {
     return redactAuthOrCookieHeaders(text) != text
 }
 
+private const val CREDENTIAL_KV_KEY =
+    """(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|secret(?:[_-]?key)?|password|passwd|pwd|token|private[_-]?key|client[_-]?secret|x[_-]api[_-]key)"""
+
 private val credentialKvPattern =
     Regex(
-        """(?i)(?:"\s*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|secret(?:[_-]?key)?|password|passwd|pwd|token|private[_-]?key|client[_-]?secret|x[_-]api[_-]key)\s*"|'\s*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|secret(?:[_-]?key)?|password|passwd|pwd|token|private[_-]?key|client[_-]?secret|x[_-]api[_-]key)\s*'|\\"\s*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|secret(?:[_-]?key)?|password|passwd|pwd|token|private[_-]?key|client[_-]?secret|x[_-]api[_-]key)\s*\\"|\\'\s*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|secret(?:[_-]?key)?|password|passwd|pwd|token|private[_-]?key|client[_-]?secret|x[_-]api[_-]key)\s*\\'|\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|secret(?:[_-]?key)?|password|passwd|pwd|token|private[_-]?key|client[_-]?secret|x[_-]api[_-]key)\b)\s*[:=]\s*(?:"(?:\\.|[^"\\\r\n])*(?:"|(?=\r|\n|$))|'(?:\\.|[^'\\\r\n])*(?:'|(?=\r|\n|$))|\\"(?:[^"\\\r\n]|\\(?!"))*\\"|\\'(?:[^'\\\r\n]|\\(?!'))*\\'|(?:(?:Bearer|Basic|Token|ApiKey)\s+)?(?:"(?:\\.|[^"\\\r\n])*(?:"|(?=\r|\n|$))|'(?:\\.|[^'\\\r\n])*(?:'|(?=\r|\n|$))|\[REDACTED\]|[^\s'",;}\]]+))""",
+        """(?i)(?:"\s*$CREDENTIAL_KV_KEY\s*"|'\s*$CREDENTIAL_KV_KEY\s*'|\\"\s*$CREDENTIAL_KV_KEY\s*\\"|\\'\s*$CREDENTIAL_KV_KEY\s*\\'|\b$CREDENTIAL_KV_KEY\b)\s*[:=]\s*(?:"(?:\\.|[^"\\\r\n])*(?:"|(?=\r|\n|$))|'(?:\\.|[^'\\\r\n])*(?:'|(?=\r|\n|$))|\\"(?:[^"\\\r\n]|\\(?!"))*\\"|\\'(?:[^'\\\r\n]|\\(?!'))*\\'|(?:(?:Bearer|Basic|Token|ApiKey)\s+)?(?:"(?:\\.|[^"\\\r\n])*(?:"|(?=\r|\n|$))|'(?:\\.|[^'\\\r\n])*(?:'|(?=\r|\n|$))|\[REDACTED\](?=[\s'",;}\]]|$)|[^\s'",;}\]]+))""",
     )
 private val knownSecretTokenPattern =
     Regex(

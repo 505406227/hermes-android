@@ -28,6 +28,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.lang.ref.WeakReference
+import java.util.Collections
+import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -135,13 +138,19 @@ internal fun shouldNoteSelfAppKeyAction(action: Int): Boolean = action == KeyEve
 
 internal fun installSelfAppInputWindowCallback(window: Window) {
     val current = window.callback ?: return
-    if (current is SelfAppInputWindowCallback) return
-    window.callback = SelfAppInputWindowCallback(current)
+    if (current !is SelfAppInputWindowCallback) {
+        window.callback = SelfAppInputWindowCallback(current, window)
+    }
+    val focused = runCatching { window.peekDecorView()?.hasWindowFocus() == true }.getOrDefault(false)
+    PhoneAssistService.updateTrackedSelfAppWindowFocus(window, focused)
 }
 
 private class SelfAppInputWindowCallback(
     private val delegate: Window.Callback,
+    window: Window,
 ) : Window.Callback by delegate {
+    private val windowRef = WeakReference(window)
+
     override fun dispatchTouchEvent(event: MotionEvent?): Boolean {
         if (event != null && shouldNoteSelfAppTouchAction(event.actionMasked)) {
             PhoneAssistService.noteSelfAppUserInteraction()
@@ -177,6 +186,16 @@ private class SelfAppInputWindowCallback(
         return delegate.dispatchKeyShortcutEvent(event)
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        windowRef.get()?.let { PhoneAssistService.updateTrackedSelfAppWindowFocus(it, hasFocus) }
+        delegate.onWindowFocusChanged(hasFocus)
+    }
+
+    override fun onDetachedFromWindow() {
+        windowRef.get()?.let { PhoneAssistService.updateTrackedSelfAppWindowFocus(it, false) }
+        delegate.onDetachedFromWindow()
+    }
+
     override fun onPointerCaptureChanged(hasCapture: Boolean) {
         delegate.onPointerCaptureChanged(hasCapture)
     }
@@ -190,6 +209,35 @@ private class SelfAppInputWindowCallback(
     }
 }
 
+internal data class SelfAppWindowSnapshot(
+    val id: Int,
+    val type: Int,
+    val packageName: String?,
+    val displayId: Int = Display.DEFAULT_DISPLAY,
+    val hasParent: Boolean = false,
+    val childCount: Int = 0,
+)
+
+internal fun isSingleRootSelfAppActivityWindow(
+    eventWindowId: Int,
+    selfPkg: String,
+    windows: List<SelfAppWindowSnapshot>,
+): Boolean {
+    if (eventWindowId == AccessibilityWindowInfo.UNDEFINED_WINDOW_ID || selfPkg.isBlank()) return false
+    val eventWindow = windows.firstOrNull { it.id == eventWindowId } ?: return false
+    if (eventWindow.type != AccessibilityWindowInfo.TYPE_APPLICATION) return false
+    if (eventWindow.displayId != Display.DEFAULT_DISPLAY) return false
+    if (eventWindow.packageName != selfPkg) return false
+    if (eventWindow.hasParent || eventWindow.childCount > 0) return false
+    val selfAppApplicationWindows =
+        windows.filter {
+            it.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+                it.displayId == Display.DEFAULT_DISPLAY &&
+                it.packageName == selfPkg
+        }
+    return selfAppApplicationWindows.size == 1 && selfAppApplicationWindows[0].id == eventWindowId
+}
+
 internal fun shouldIgnoreSelfAppSemanticEvent(
     kind: SemanticInteractionKind,
     eventPkg: String?,
@@ -200,6 +248,7 @@ internal fun shouldIgnoreSelfAppSemanticEvent(
     lastResumeAtMs: Long,
     lastSelfAppInteractionAtMs: Long,
     lastMonitorEnabledAtMs: Long = 0L,
+    isSoleFocusedTrackedSelfAppWindow: Boolean = false,
 ): Boolean =
     when (kind) {
         SemanticInteractionKind.Click ->
@@ -208,6 +257,7 @@ internal fun shouldIgnoreSelfAppSemanticEvent(
         SemanticInteractionKind.Scroll -> {
             val interactionBaselineMs = maxOf(lastResumeAtMs, lastMonitorEnabledAtMs)
             sentinelAttached &&
+                isSoleFocusedTrackedSelfAppWindow &&
                 eventPkg == selfPkg &&
                 !(
                     lastSelfAppInteractionAtMs > interactionBaselineMs &&
@@ -275,6 +325,8 @@ class PhoneAssistService : AccessibilityService() {
         internal const val SELF_APP_USER_INTERACTION_WINDOW_MS = 500L
         internal const val MAX_RECENT_SCROLL_EVENTS = 64
         private val stoppedStoreLock = Any()
+        private val trackedSelfAppWindowLock = Any()
+        private val focusedTrackedSelfAppWindows: MutableSet<Window> = Collections.newSetFromMap(WeakHashMap())
 
         @Volatile
         private var lastSelfAppUserInteractionAtMs = 0L
@@ -282,6 +334,35 @@ class PhoneAssistService : AccessibilityService() {
         internal fun noteSelfAppUserInteraction(nowUptimeMs: Long = SystemClock.uptimeMillis()) {
             lastSelfAppUserInteractionAtMs = nowUptimeMs
         }
+
+        internal fun updateTrackedSelfAppWindowFocus(
+            window: Window,
+            hasFocus: Boolean,
+        ) {
+            synchronized(trackedSelfAppWindowLock) {
+                if (hasFocus) {
+                    focusedTrackedSelfAppWindows.add(window)
+                } else {
+                    focusedTrackedSelfAppWindows.remove(window)
+                }
+            }
+        }
+
+        internal fun hasFocusedTrackedSelfAppWindow(): Boolean =
+            synchronized(trackedSelfAppWindowLock) {
+                val iter = focusedTrackedSelfAppWindows.iterator()
+                var anyFocused = false
+                while (iter.hasNext()) {
+                    val window = iter.next()
+                    val focused = runCatching { window.peekDecorView()?.hasWindowFocus() == true }.getOrDefault(false)
+                    if (!focused) {
+                        iter.remove()
+                    } else {
+                        anyFocused = true
+                    }
+                }
+                anyFocused
+            }
 
         @Volatile
         private var stoppedAutonomousPrefs: SharedPreferences? = null
@@ -829,6 +910,14 @@ class PhoneAssistService : AccessibilityService() {
         return page
     }
 
+    /** Pure read-only foreground peek for `list_apps`; never mutates [Task.window], focus, or binding. */
+    internal fun peekAuthorizedForegroundPackage(client: ScreenGuideSession): String? {
+        if (Looper.myLooper() != Looper.getMainLooper()) return null
+        val current = task?.takeIf { it.client === client } ?: return null
+        if (!client.followsWindows || !permitted(current)) return null
+        return foreground(current)?.pkg
+    }
+
     internal fun resumeGuide(): Boolean = resumeGuide(expectedToken = null, expectedPauseEpoch = null)
 
     internal fun resumeGuide(
@@ -1074,6 +1163,11 @@ class PhoneAssistService : AccessibilityService() {
         val lastResumeAtBefore = lastResumeAtMs
         val lastMonitorEnabledAtBefore = lastMonitorEnabledAtMs
         val lastSelfInteractionAtBefore = lastSelfAppUserInteractionAtMs
+        val soleFocusedTrackedSelfAppWindow =
+            kind == SemanticInteractionKind.Scroll &&
+                sentinelAttachedBefore &&
+                eventPkg == packageName &&
+                isSoleFocusedTrackedSelfAppScrollWindow(event.windowId)
         if (shouldIgnoreSelfAppSemanticEvent(
                 kind = kind,
                 eventPkg = eventPkg,
@@ -1084,6 +1178,7 @@ class PhoneAssistService : AccessibilityService() {
                 lastResumeAtMs = lastResumeAtBefore,
                 lastSelfAppInteractionAtMs = lastSelfInteractionAtBefore,
                 lastMonitorEnabledAtMs = lastMonitorEnabledAtBefore,
+                isSoleFocusedTrackedSelfAppWindow = soleFocusedTrackedSelfAppWindow,
             )
         ) {
             return
@@ -1093,6 +1188,7 @@ class PhoneAssistService : AccessibilityService() {
         val pausedBySemantic = touchYield.onSemanticInteraction(kind, eventPkg, bounds)
         if (pausedBySemantic && TouchYieldDiagnosticsSink.isEnabled(this)) {
             val lastActionBefore = touchYield.lastActionSnapshot()
+            val eventWindowId = event.windowId.takeIf { it != AccessibilityWindowInfo.UNDEFINED_WINDOW_ID }
             val diag =
                 buildTouchYieldPauseDiagnostic(
                     reason = (touchYield.pauseReason ?: GuidePauseReason.UserInteraction).wireName,
@@ -1113,6 +1209,12 @@ class PhoneAssistService : AccessibilityService() {
                     msSinceLastAction = lastActionBefore?.let { elapsedSinceOrNull(now, it.updatedAtMs) },
                     lastActionKind = lastActionBefore?.kind,
                     lastActionPkg = lastActionBefore?.packageName,
+                    scrollDeltaX = event.scrollDeltaX,
+                    scrollDeltaY = event.scrollDeltaY,
+                    eventBounds = bounds,
+                    lastActionBounds = lastActionBefore?.bounds,
+                    eventWindowId = eventWindowId,
+                    lastActionWindowId = lastActionBefore?.windowId,
                 )
             touchYield.recordPauseDiagnostic(diag)
             TouchYieldDiagnosticsSink.emit(this, diag)
@@ -1132,6 +1234,36 @@ class PhoneAssistService : AccessibilityService() {
                 ),
             )
         }
+    }
+
+    private fun isSoleFocusedTrackedSelfAppScrollWindow(eventWindowId: Int): Boolean {
+        if (!hasFocusedTrackedSelfAppWindow()) return false
+        val layers = runCatching { windows }.getOrNull() ?: return false
+        val snapshots = ArrayList<SelfAppWindowSnapshot>(layers.size)
+        try {
+            for (layer in layers) {
+                val root = runCatching { layer.root }.getOrNull()
+                val parent = runCatching { layer.parent }.getOrNull()
+                try {
+                    snapshots.add(
+                        SelfAppWindowSnapshot(
+                            id = layer.id,
+                            type = layer.type,
+                            packageName = root?.packageName?.toString(),
+                            displayId = layer.displayId,
+                            hasParent = parent != null,
+                            childCount = layer.childCount,
+                        ),
+                    )
+                } finally {
+                    runCatching { root?.recycle() }
+                    runCatching { parent?.recycle() }
+                }
+            }
+        } finally {
+            layers.forEach { runCatching { it.recycle() } }
+        }
+        return isSingleRootSelfAppActivityWindow(eventWindowId, packageName, snapshots)
     }
 
     private fun elapsedSinceOrNull(

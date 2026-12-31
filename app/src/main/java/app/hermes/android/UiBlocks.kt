@@ -807,6 +807,7 @@ fun ApprovalCard(
         ApprovalSummarySection(
             summaryText = reviewModel.summaryText,
             rawDetail = reviewModel.summaryRawDetail,
+            resetKey = part.requestId,
         )
 
         val statusNote =

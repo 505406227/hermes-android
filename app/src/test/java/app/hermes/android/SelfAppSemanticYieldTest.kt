@@ -1,7 +1,9 @@
 package app.hermes.android
 
+import android.view.Display
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.accessibility.AccessibilityWindowInfo
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -27,6 +29,7 @@ class SelfAppSemanticYieldTest {
                 resumeClickGraceUntilMs = graceUntil,
                 lastResumeAtMs = resumeAt,
                 lastSelfAppInteractionAtMs = resumeAt - 20L,
+                isSoleFocusedTrackedSelfAppWindow = true,
             ),
         )
         assertTrue(
@@ -39,6 +42,7 @@ class SelfAppSemanticYieldTest {
                 resumeClickGraceUntilMs = graceUntil,
                 lastResumeAtMs = resumeAt,
                 lastSelfAppInteractionAtMs = resumeAt,
+                isSoleFocusedTrackedSelfAppWindow = true,
             ),
         )
     }
@@ -55,6 +59,7 @@ class SelfAppSemanticYieldTest {
                 resumeClickGraceUntilMs = 0L,
                 lastResumeAtMs = 0L,
                 lastSelfAppInteractionAtMs = 0L,
+                isSoleFocusedTrackedSelfAppWindow = true,
             ),
         )
         assertTrue(
@@ -67,6 +72,7 @@ class SelfAppSemanticYieldTest {
                 resumeClickGraceUntilMs = 10_250L,
                 lastResumeAtMs = 10_000L,
                 lastSelfAppInteractionAtMs = 0L,
+                isSoleFocusedTrackedSelfAppWindow = true,
             ),
         )
         assertFalse(
@@ -223,6 +229,7 @@ class SelfAppSemanticYieldTest {
                 resumeClickGraceUntilMs = resumeAt + 250L,
                 lastResumeAtMs = resumeAt,
                 lastSelfAppInteractionAtMs = interactionAt,
+                isSoleFocusedTrackedSelfAppWindow = true,
             ),
         )
         assertTrue(
@@ -235,6 +242,7 @@ class SelfAppSemanticYieldTest {
                 resumeClickGraceUntilMs = resumeAt + 250L,
                 lastResumeAtMs = resumeAt,
                 lastSelfAppInteractionAtMs = interactionAt,
+                isSoleFocusedTrackedSelfAppWindow = true,
             ),
         )
     }
@@ -325,6 +333,7 @@ class SelfAppSemanticYieldTest {
                     lastResumeAtMs = resumeAt,
                     lastSelfAppInteractionAtMs = tapAt,
                     lastMonitorEnabledAtMs = monitorEnabledAt,
+                    isSoleFocusedTrackedSelfAppWindow = true,
                 ),
             )
             assertFalse(
@@ -391,6 +400,7 @@ class SelfAppSemanticYieldTest {
                 lastResumeAtMs = resumeAt,
                 lastSelfAppInteractionAtMs = resumeAt - 200L,
                 lastMonitorEnabledAtMs = monitorEnabledAt,
+                isSoleFocusedTrackedSelfAppWindow = true,
             ),
         )
         assertFalse(
@@ -542,7 +552,86 @@ class SelfAppSemanticYieldTest {
                 lastResumeAtMs = nowMs - 1_000L,
                 lastSelfAppInteractionAtMs = 0L,
                 lastMonitorEnabledAtMs = nowMs - 200L,
+                isSoleFocusedTrackedSelfAppWindow = true,
             ),
         )
+    }
+
+    @Test
+    fun scrollSuppressionFailsClosedWhenWindowIsNotSoleFocusedTrackedSelfAppWindow() {
+        assertFalse(
+            shouldIgnoreSelfAppSemanticEvent(
+                kind = SemanticInteractionKind.Scroll,
+                eventPkg = selfPkg,
+                selfPkg = selfPkg,
+                sentinelAttached = true,
+                nowUptimeMs = 5_000L,
+                resumeClickGraceUntilMs = 0L,
+                lastResumeAtMs = 0L,
+                lastSelfAppInteractionAtMs = 0L,
+            ),
+        )
+        assertFalse(
+            shouldIgnoreSelfAppSemanticEvent(
+                kind = SemanticInteractionKind.Scroll,
+                eventPkg = selfPkg,
+                selfPkg = selfPkg,
+                sentinelAttached = true,
+                nowUptimeMs = 5_000L,
+                resumeClickGraceUntilMs = 0L,
+                lastResumeAtMs = 0L,
+                lastSelfAppInteractionAtMs = 0L,
+                isSoleFocusedTrackedSelfAppWindow = false,
+            ),
+        )
+    }
+
+    @Test
+    fun singleRootSelfAppActivityWindowGuardRejectsDialogsPopupsAndOverlays() {
+        val mainWin = SelfAppWindowSnapshot(id = 10, type = AccessibilityWindowInfo.TYPE_APPLICATION, packageName = selfPkg)
+        val overlay =
+            SelfAppWindowSnapshot(id = 11, type = AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY, packageName = selfPkg)
+        val systemBar =
+            SelfAppWindowSnapshot(id = 12, type = AccessibilityWindowInfo.TYPE_SYSTEM, packageName = systemUiPkg)
+        val otherApp =
+            SelfAppWindowSnapshot(id = 13, type = AccessibilityWindowInfo.TYPE_APPLICATION, packageName = targetPkg)
+        assertTrue(isSingleRootSelfAppActivityWindow(10, selfPkg, listOf(mainWin, overlay, systemBar, otherApp)))
+        assertFalse(isSingleRootSelfAppActivityWindow(11, selfPkg, listOf(mainWin, overlay, systemBar)))
+        assertFalse(isSingleRootSelfAppActivityWindow(12, selfPkg, listOf(mainWin, systemBar)))
+
+        val dialogWin = SelfAppWindowSnapshot(id = 14, type = AccessibilityWindowInfo.TYPE_APPLICATION, packageName = selfPkg)
+        assertFalse(isSingleRootSelfAppActivityWindow(10, selfPkg, listOf(mainWin, dialogWin)))
+        assertFalse(isSingleRootSelfAppActivityWindow(14, selfPkg, listOf(mainWin, dialogWin)))
+
+        assertFalse(
+            isSingleRootSelfAppActivityWindow(
+                10,
+                selfPkg,
+                listOf(mainWin.copy(hasParent = true)),
+            ),
+        )
+        assertFalse(
+            isSingleRootSelfAppActivityWindow(
+                10,
+                selfPkg,
+                listOf(mainWin.copy(childCount = 1)),
+            ),
+        )
+        assertFalse(
+            isSingleRootSelfAppActivityWindow(
+                10,
+                selfPkg,
+                listOf(mainWin.copy(displayId = Display.DEFAULT_DISPLAY + 1)),
+            ),
+        )
+        assertFalse(
+            isSingleRootSelfAppActivityWindow(
+                10,
+                selfPkg,
+                listOf(mainWin.copy(packageName = null)),
+            ),
+        )
+        assertFalse(isSingleRootSelfAppActivityWindow(AccessibilityWindowInfo.UNDEFINED_WINDOW_ID, selfPkg, listOf(mainWin)))
+        assertFalse(isSingleRootSelfAppActivityWindow(99, selfPkg, listOf(mainWin)))
     }
 }

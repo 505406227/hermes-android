@@ -95,6 +95,9 @@ class TouchYieldDiagnosticsSinkTest {
                     "lastActionKind",
                     "lastActionOrigin",
                     "lastActionRelation",
+                    "scrollAxis",
+                    "lastActionRegionRelation",
+                    "sameWindowAsLastAction",
                 ),
                 json.keys().asSequence().toSet(),
             )
@@ -103,6 +106,9 @@ class TouchYieldDiagnosticsSinkTest {
             assertEquals("none", json.getString("windowChangeRelation"))
             assertEquals("target", json.getString("lastActionOrigin"))
             assertEquals("different_from_event", json.getString("lastActionRelation"))
+            assertEquals("unknown", json.getString("scrollAxis"))
+            assertEquals("missing", json.getString("lastActionRegionRelation"))
+            assertEquals("unknown", json.getString("sameWindowAsLastAction"))
             assertTrue(json.getBoolean("sentinelAttached"))
         } finally {
             TouchYieldDiagnosticsSink.resetForTest()

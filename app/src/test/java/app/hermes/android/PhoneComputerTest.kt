@@ -3488,4 +3488,42 @@ class PhoneComputerTest {
                 assertFalse(msg.contains("retrying"))
             }
         }
+
+    @Test fun listAppsPayloadIncludesActiveOnlyWhenForegroundIsProven() {
+        val apps =
+            listOf(
+                ListedAppEntry("com.example.chat", "轻聊"),
+                ListedAppEntry("com.example.notes", "便签"),
+            )
+        val pidFor: (String) -> Int = { pkg -> if (pkg == "com.example.chat") 7 else 9 }
+
+        val proven = buildListAppsPayload(apps, pidFor, provenForegroundPackage = "com.example.chat").getJSONArray("apps")
+        assertEquals(2, proven.length())
+        assertTrue(proven.getJSONObject(0).getBoolean("active"))
+        assertFalse(proven.getJSONObject(0).has("running"))
+        assertFalse(proven.getJSONObject(1).getBoolean("active"))
+        assertFalse(proven.getJSONObject(1).has("running"))
+
+        val otherForeground = buildListAppsPayload(apps, pidFor, provenForegroundPackage = "com.example.home").getJSONArray("apps")
+        assertFalse(otherForeground.getJSONObject(0).getBoolean("active"))
+        assertFalse(otherForeground.getJSONObject(1).getBoolean("active"))
+        assertFalse(otherForeground.getJSONObject(0).has("running"))
+
+        val unknown = buildListAppsPayload(apps, pidFor, provenForegroundPackage = null).getJSONArray("apps")
+        assertFalse(unknown.getJSONObject(0).has("active"))
+        assertFalse(unknown.getJSONObject(1).has("active"))
+        assertFalse(unknown.getJSONObject(0).has("running"))
+        assertFalse(unknown.getJSONObject(1).has("running"))
+    }
+
+    @Test fun pixelCaptureFailureReportsPausedBeforeStaleOrRestricted() {
+        val pausedErr = { JSONObject().put("code", "paused_by_user") }
+        val staleErr = { JSONObject().put("code", "stale_element") }
+        val restrictedErr = { JSONObject().put("code", "not_allowed") }
+
+        assertEquals("paused_by_user", resolvePixelCaptureFailure(true, false, pausedErr, staleErr, restrictedErr).getString("code"))
+        assertEquals("paused_by_user", resolvePixelCaptureFailure(true, true, pausedErr, staleErr, restrictedErr).getString("code"))
+        assertEquals("stale_element", resolvePixelCaptureFailure(false, true, pausedErr, staleErr, restrictedErr).getString("code"))
+        assertEquals("not_allowed", resolvePixelCaptureFailure(false, false, pausedErr, staleErr, restrictedErr).getString("code"))
+    }
 }

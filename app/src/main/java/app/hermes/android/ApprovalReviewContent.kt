@@ -947,11 +947,12 @@ internal fun ApprovalReviewHeader(
 internal fun ApprovalSummarySection(
     summaryText: String,
     rawDetail: String?,
+    resetKey: Any? = null,
 ) {
     if (summaryText.isBlank()) return
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
-    var showDetail by remember(rawDetail) { mutableStateOf(false) }
+    var showDetail by remember(resetKey, rawDetail) { mutableStateOf(false) }
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1946,6 +1947,7 @@ internal fun ApprovalMorphContent(
         ApprovalSummarySection(
             summaryText = reviewModel.summaryText,
             rawDetail = reviewModel.summaryRawDetail,
+            resetKey = part.requestId,
         )
 
         val statusNote =

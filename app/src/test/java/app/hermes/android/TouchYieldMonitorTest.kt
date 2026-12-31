@@ -825,6 +825,7 @@ class TouchYieldMonitorTest {
             )
 
         assertEquals(0L, ScreenActionKind.AppLaunch.semanticEchoWindowMs)
+        assertEquals(0L, ScreenActionKind.Focus.semanticEchoWindowMs)
         controller.onSessionStarted()
 
         // AppLaunch records lastActionSnapshot while suppressing zero semantic or outside events.
@@ -869,8 +870,13 @@ class TouchYieldMonitorTest {
                     controller.cancelAction(token)
                     assertTrue(controller.resume())
                 }
-                val token = controller.beginAction(ScreenActionKind.Focus, "com.example.target", focusBounds)
+                val token = controller.beginAction(ScreenActionKind.Focus, "com.example.target", focusBounds, windowId = 42)
                 controller.finishAction(token)
+                assertEquals(0, controller.activeLedgerCount())
+                assertEquals(
+                    ScreenActionSnapshot(ScreenActionKind.Focus, "com.example.target", clock.nowMs, focusBounds, 42),
+                    controller.lastActionSnapshot(),
+                )
                 assertTrue(controller.onSemanticInteraction(kind, pkg, intersecting))
                 assertEquals(GuidePauseReason.UserInteraction, controller.pauseReason)
                 assertTrue(controller.resume())
@@ -1092,6 +1098,12 @@ class TouchYieldMonitorTest {
                 msSinceLastAction = lastActionBefore?.let { clock.nowMs - it.updatedAtMs },
                 lastActionKind = lastActionBefore?.kind,
                 lastActionPkg = lastActionBefore?.packageName,
+                scrollDeltaX = 0,
+                scrollDeltaY = 120,
+                eventBounds = TouchYieldBounds(10, 10, 100, 100),
+                lastActionBounds = TouchYieldBounds(50, 50, 150, 150),
+                eventWindowId = 12,
+                lastActionWindowId = 12,
             )
         controller.recordPauseDiagnostic(diag)
         assertEquals(diag, controller.lastPauseDiagnostic)
@@ -1138,6 +1150,9 @@ class TouchYieldMonitorTest {
                 "lastActionKind",
                 "lastActionOrigin",
                 "lastActionRelation",
+                "scrollAxis",
+                "lastActionRegionRelation",
+                "sameWindowAsLastAction",
             )
         assertEquals(expectedKeys, json.keys().asSequence().toSet())
         assertEquals("user_interaction", json.getString("reason"))
@@ -1156,6 +1171,17 @@ class TouchYieldMonitorTest {
         assertEquals("AppLaunch", json.getString("lastActionKind"))
         assertEquals("target", json.getString("lastActionOrigin"))
         assertEquals("same_as_event", json.getString("lastActionRelation"))
+        assertEquals("none", json.getString("scrollAxis"))
+        assertEquals("intersects", json.getString("lastActionRegionRelation"))
+        assertEquals("same", json.getString("sameWindowAsLastAction"))
+        assertEquals("horizontal", classifyTouchYieldScrollAxis(SemanticInteractionKind.Scroll, 40, 0))
+        assertEquals("vertical", classifyTouchYieldScrollAxis(SemanticInteractionKind.Scroll, 0, -40))
+        assertEquals("both", classifyTouchYieldScrollAxis(SemanticInteractionKind.Scroll, 12, 34))
+        assertEquals("unknown", classifyTouchYieldScrollAxis(SemanticInteractionKind.Scroll, 0, 0))
+        assertEquals("disjoint", classifyTouchYieldRegionRelation(TouchYieldBounds(0, 0, 10, 10), TouchYieldBounds(20, 20, 30, 30)))
+        assertEquals("missing", classifyTouchYieldRegionRelation(null, TouchYieldBounds(20, 20, 30, 30)))
+        assertEquals("different", classifyTouchYieldWindowRelation(5, 9))
+        assertEquals("unknown", classifyTouchYieldWindowRelation(-1, 9))
 
         assertTrue(controller.resume())
         assertTrue(sentinelAttached)

@@ -38,6 +38,7 @@ class TouchYieldEventSourceDeviceTest {
         val controller = TouchYieldController(ScreenActionLedger(clockMs = SystemClock::uptimeMillis))
         controller.onSessionStarted()
         assertEquals(0L, ScreenActionKind.AppLaunch.semanticEchoWindowMs)
+        assertEquals(0L, ScreenActionKind.Focus.semanticEchoWindowMs)
 
         val launchToken = controller.beginAction(ScreenActionKind.AppLaunch, "com.example.alpha")
         controller.finishAction(launchToken)
@@ -227,6 +228,9 @@ class TouchYieldEventSourceDeviceTest {
                     "lastActionKind",
                     "lastActionOrigin",
                     "lastActionRelation",
+                    "scrollAxis",
+                    "lastActionRegionRelation",
+                    "sameWindowAsLastAction",
                 ),
                 keys,
             )
@@ -239,6 +243,9 @@ class TouchYieldEventSourceDeviceTest {
             assertEquals("GlobalAction", json.getString("lastActionKind"))
             assertEquals("target", json.getString("lastActionOrigin"))
             assertEquals("different_from_event", json.getString("lastActionRelation"))
+            assertEquals("none", json.getString("scrollAxis"))
+            assertEquals("missing", json.getString("lastActionRegionRelation"))
+            assertEquals("unknown", json.getString("sameWindowAsLastAction"))
             assertTrue(json.isNull("msSinceWindowChange"))
             assertTrue(json.isNull("msSinceSelfInteraction"))
         }

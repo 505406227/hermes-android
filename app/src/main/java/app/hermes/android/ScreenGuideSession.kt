@@ -418,6 +418,43 @@ internal suspend fun executeFallbackSwipeScroll(
 
 internal fun resolvePreReadMode(callMode: String): String = callMode
 
+internal data class ListedAppEntry(
+    val pkg: String,
+    val label: String,
+)
+
+internal fun buildListAppsPayload(
+    apps: List<ListedAppEntry>,
+    pidForPackage: (String) -> Int,
+    provenForegroundPackage: String?,
+): JSONObject {
+    val list = JSONArray()
+    for (app in apps) {
+        val item =
+            JSONObject()
+                .put("name", app.label.take(96))
+                .put("pid", pidForPackage(app.pkg))
+        if (provenForegroundPackage != null) {
+            item.put("active", app.pkg == provenForegroundPackage)
+        }
+        list.put(item)
+    }
+    return JSONObject().put("apps", list)
+}
+
+internal fun resolvePixelCaptureFailure(
+    paused: Boolean,
+    isStale: Boolean,
+    pausedError: () -> JSONObject,
+    staleError: () -> JSONObject,
+    restrictedError: () -> JSONObject,
+): JSONObject =
+    when {
+        paused -> pausedError()
+        isStale -> staleError()
+        else -> restrictedError()
+    }
+
 internal fun shouldCaptureVisualSafetyPixels(
     mode: String,
     canCapture: Boolean,
@@ -713,10 +750,13 @@ internal class ScreenGuideSession(
                 )
             notice.update(paused = false, watching = true, active = acting)
             if (call.name == "list_apps") {
-                val list = JSONArray()
-                for (app in allowedApps()) list.put(JSONObject().put("name", app.label.take(96)).put("pid", pid(app.pkg)))
+                val allowed = allowedApps()
                 if (paused) return pausedError()
-                return JSONObject().put("apps", list)
+                if (!live()) return pausedOr(::restricted)
+                val activePkg = service.peekAuthorizedForegroundPackage(this)
+                if (paused) return pausedError()
+                if (!live()) return pausedOr(::restricted)
+                return buildListAppsPayload(allowed.map { ListedAppEntry(it.pkg, it.label) }, ::pid, activePkg)
             }
             if (call.name == "bring_to_front") return launchApp(call)
             if (call.name == "get_window_state" || call.name == "get_desktop_state") {
@@ -732,7 +772,7 @@ internal class ScreenGuideSession(
             if (paused) return pausedError()
             val frame = reader.read() ?: return pausedOr(::unavailable)
             if (paused) return pausedError()
-            if (!live() || frame.packageName != page.pkg || frame.window != page.id) return stale()
+            if (!live() || frame.packageName != page.pkg || frame.window != page.id) return pausedOr(::stale)
             if (call.name == "get_window_state" || call.name == "get_desktop_state") {
                 if (call.name == "get_window_state" && !call.after && !matches(params, frame)) return stale()
                 val effectiveMode = resolvePreReadMode(call.mode)
@@ -786,6 +826,7 @@ internal class ScreenGuideSession(
     ): JSONObject {
         val list = JSONArray()
         val available = allowedApps()
+        if (paused) return pausedError()
         val app = call.request.optString("app")
         val focus = call.request.opt("action") == "focus_app" && requestsRaiseWindow(call.request)
         val launch = available.singleOrNull { it.label.equals(app, true) && grant.canControl(it.pkg) }
@@ -824,10 +865,10 @@ internal class ScreenGuideSession(
                 return restricted()
             }
             if (paused) return pausedError()
-            if (!live()) return restricted()
-            val front = foreground(false) ?: return stale()
+            if (!live()) return pausedOr(::restricted)
+            val front = foreground(false) ?: return pausedOr(::stale)
             if (paused) return pausedError()
-            if (!live()) return restricted()
+            if (!live()) return pausedOr(::restricted)
             if (
                 call.args.nativeInteger("pid") != pid(front.pkg).toLong() ||
                 (call.args.has("window_id") && call.args.nativeInteger("window_id") != front.id + 1L)
@@ -846,15 +887,16 @@ internal class ScreenGuideSession(
                     allowSystemUi = grant.allowSystemUi,
                 ).singleOrNull { grant.canControl(it.pkg) && it.label.equals(label, true) }
             } ?: return restricted()
-        if (!live() || call.args.nativeInteger("pid") != pid(target.pkg).toLong()) return stale()
+        if (paused) return pausedError()
+        if (!live() || call.args.nativeInteger("pid") != pid(target.pkg).toLong()) return pausedOr(::stale)
         val window = call.args.nativeInteger("window_id")
         if (window != launcherWindow(target.pkg)) {
-            val front = foreground(false) ?: return stale()
-            if (front.pkg != target.pkg || front.id + 1L != window) return stale()
+            val front = foreground(false) ?: return pausedOr(::stale)
+            if (front.pkg != target.pkg || front.id + 1L != window) return pausedOr(::stale)
             return accepted()
         }
         if (paused) return pausedError()
-        if (!live()) return restricted()
+        if (!live()) return pausedOr(::restricted)
         val token = service.touchYield.beginAction(ScreenActionKind.AppLaunch, target.pkg)
         return try {
             target.launch(service)
@@ -888,7 +930,7 @@ internal class ScreenGuideSession(
                 repeat(5) {
                     delay(300L)
                     if (paused) return pausedError()
-                    if (!live()) return stale()
+                    if (!live()) return pausedOr(::stale)
                     val refreshed = reader.read() ?: return pausedOr(::stale)
                     if (!refreshed.sameWindow(activeFrame)) return pausedOr(::stale)
                     val refreshedCount = minOf(refreshed.elements.size, maxElements)
@@ -915,13 +957,13 @@ internal class ScreenGuideSession(
         if (needSafetyPixels) {
             when (captureResult) {
                 is PixelCapture.Captured -> Unit
-                PixelCapture.Stale -> return stale()
-                PixelCapture.Restricted, null -> return restricted()
+                PixelCapture.Stale -> return resolvePixelCaptureFailure(paused, true, ::pausedError, ::stale, ::restricted)
+                PixelCapture.Restricted, null -> return resolvePixelCaptureFailure(paused, false, ::pausedError, ::stale, ::restricted)
             }
         }
         val captured = captureResult as? PixelCapture.Captured
         val latest = reader.read()
-        if (!live() || latest == null || !latest.sameWindow(activeFrame)) return stale()
+        if (!live() || latest == null || !latest.sameWindow(activeFrame)) return pausedOr(::stale)
         if (captured == null && activeCount == 0) {
             if (mode == "ax") {
                 val sensitive =
@@ -978,6 +1020,8 @@ internal class ScreenGuideSession(
         data object Restricted : PixelCapture
     }
 
+    private fun captureRestrictedReason(fallback: String): String = if (paused) "paused" else fallback
+
     private fun logCaptureRestricted(
         reason: String,
         startMs: Long,
@@ -1002,12 +1046,12 @@ internal class ScreenGuideSession(
         val wait = nextCapture - startMs
         if (wait > 0L) delay(wait)
         if (!live() || !canCapture) {
-            logCaptureRestricted("not_live_or_no_capture", startMs)
+            logCaptureRestricted(captureRestrictedReason("not_live_or_no_capture"), startMs)
             return PixelCapture.Restricted
         }
         val before =
             reader.read() ?: run {
-                logCaptureRestricted("reader_null", startMs)
+                logCaptureRestricted(captureRestrictedReason("reader_null"), startMs)
                 return PixelCapture.Restricted
             }
         if (!before.sameWindow(frame)) return PixelCapture.Stale
@@ -1018,14 +1062,14 @@ internal class ScreenGuideSession(
                 viewport = true,
                 allowSamePackageTooltip = allowSamePackageTooltip,
             ) ?: run {
-                logCaptureRestricted("visual_evidence_null", startMs)
+                logCaptureRestricted(captureRestrictedReason("visual_evidence_null"), startMs)
                 return PixelCapture.Restricted
             }
         val area = proof.geometry.visible
         nextCapture = SystemClock.uptimeMillis() + 360L
         val image =
             service.selectedImage(proof, area) ?: run {
-                logCaptureRestricted("selected_image_null", startMs, area.width, area.height)
+                logCaptureRestricted(captureRestrictedReason("selected_image_null"), startMs, area.width, area.height)
                 return PixelCapture.Restricted
             }
         return try {
@@ -1045,7 +1089,7 @@ internal class ScreenGuideSession(
                 ) {
                     is PhoneViewEncodeResult.Encoded -> encodeResult
                     is PhoneViewEncodeResult.Failed -> {
-                        logCaptureRestricted(encodeResult.reason, startMs, image.width, image.height)
+                        logCaptureRestricted(captureRestrictedReason(encodeResult.reason), startMs, image.width, image.height)
                         return PixelCapture.Restricted
                     }
                 }
@@ -1058,8 +1102,8 @@ internal class ScreenGuideSession(
                 )
             when {
                 !live() || !canCapture || after == null -> {
-                    val reason = if (!live() || !canCapture) "not_live_or_no_capture" else "post_evidence_null"
-                    logCaptureRestricted(reason, startMs, image.width, image.height)
+                    val fallback = if (!live() || !canCapture) "not_live_or_no_capture" else "post_evidence_null"
+                    logCaptureRestricted(captureRestrictedReason(fallback), startMs, image.width, image.height)
                     PixelCapture.Restricted
                 }
                 !after.sameWindowAndSecurity(proof) -> PixelCapture.Stale
@@ -1113,8 +1157,8 @@ internal class ScreenGuideSession(
                         )
                     ) {
                         PixelCheck.Verified -> Unit
-                        PixelCheck.Stale -> return stale()
-                        PixelCheck.Restricted -> return restricted()
+                        PixelCheck.Stale -> return resolvePixelCaptureFailure(paused, true, ::pausedError, ::stale, ::restricted)
+                        PixelCheck.Restricted -> return resolvePixelCaptureFailure(paused, false, ::pausedError, ::stale, ::restricted)
                     }
                 }
             }
@@ -1128,11 +1172,11 @@ internal class ScreenGuideSession(
                 }
                 return when (key) {
                     "back", "escape", "esc" ->
-                        performTrackedGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK, liveFrame.packageName)
+                        performTrackedGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK, liveFrame.packageName, liveFrame.window)
                     "home" ->
-                        performTrackedGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME, liveFrame.packageName)
+                        performTrackedGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME, liveFrame.packageName, liveFrame.window)
                     "recents", "overview" ->
-                        performTrackedGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS, liveFrame.packageName)
+                        performTrackedGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS, liveFrame.packageName, liveFrame.window)
                     "enter", "return" -> {
                         if (!grant.fill) return restricted()
                         val seenPixels = seen?.pixels
@@ -1155,11 +1199,13 @@ internal class ScreenGuideSession(
                                     ) {
                                         is PixelCapture.Captured -> {
                                             val latest = reader.read() ?: return pausedOr(::restricted)
-                                            if (!latest.sameWindow(liveFrame)) return stale()
+                                            if (!latest.sameWindow(liveFrame)) return pausedOr(::stale)
                                             !isDestructiveScreen(latest, cap.pixels)
                                         }
-                                        PixelCapture.Stale -> return stale()
-                                        PixelCapture.Restricted -> return pausedOr(::restricted)
+                                        PixelCapture.Stale ->
+                                            return resolvePixelCaptureFailure(paused, true, ::pausedError, ::stale, ::restricted)
+                                        PixelCapture.Restricted ->
+                                            return resolvePixelCaptureFailure(paused, false, ::pausedError, ::stale, ::restricted)
                                     }
                                 } finally {
                                     imaging = prevImaging
@@ -1172,7 +1218,13 @@ internal class ScreenGuideSession(
                                 .firstOrNull { it.focused }
                                 ?.box()
                                 ?.toTouchYieldBounds()
-                        val token = service.touchYield.beginAction(ScreenActionKind.TextInput, liveFrame.packageName, editorBounds)
+                        val token =
+                            service.touchYield.beginAction(
+                                ScreenActionKind.TextInput,
+                                liveFrame.packageName,
+                                editorBounds,
+                                windowId = liveFrame.window,
+                            )
                         val outcome =
                             try {
                                 reader.imeEnter(liveFrame)
@@ -1295,7 +1347,7 @@ internal class ScreenGuideSession(
         }
         // Fallback to a safe-area swipe gesture only on non-Home screens with no AX scroll containers.
         // Uses viewportSafety() so scrolling works even in ax-only mode (canCapture == false).
-        val safety = service.viewportSafety(this) ?: return restricted()
+        val safety = service.viewportSafety(this) ?: return pausedOr(::restricted)
         val box = safety.visible
         if (!box.valid || box.width < 120 || box.height < 120) return restricted()
         val cx = box.left + box.width / 2
@@ -1367,6 +1419,7 @@ internal class ScreenGuideSession(
                     guideSwipeGesture(fx, fy, tx, ty),
                     packageName = frame.packageName,
                     bounds = swipeBox.toTouchYieldBounds(),
+                    windowId = frame.window,
                 )
             },
             settle = { delay(120L) },
@@ -1396,9 +1449,10 @@ internal class ScreenGuideSession(
     private fun performTrackedGlobalAction(
         action: Int,
         packageName: String,
+        windowId: Int? = null,
     ): JSONObject {
         if (paused) return pausedError()
-        val token = service.touchYield.beginAction(ScreenActionKind.GlobalAction, packageName)
+        val token = service.touchYield.beginAction(ScreenActionKind.GlobalAction, packageName, windowId = windowId)
         val ok =
             try {
                 service.performGlobalAction(action)
@@ -1416,10 +1470,11 @@ internal class ScreenGuideSession(
         packageName: String? = null,
         bounds: TouchYieldBounds? = null,
         outsidePlan: GestureOutsidePlan? = null,
+        windowId: Int? = null,
     ): Boolean {
         if (paused || closed) return false
         val plan = outsidePlan ?: gesture.toOutsidePlan()
-        val token = service.touchYield.beginAction(ScreenActionKind.Gesture, packageName, bounds, plan)
+        val token = service.touchYield.beginAction(ScreenActionKind.Gesture, packageName, bounds, plan, windowId = windowId)
         val settled = AtomicBoolean(false)
         var registeredWaiter: (() -> Unit)? = null
 
@@ -1818,13 +1873,13 @@ internal class ScreenGuideSession(
                 )
             ) {
                 PixelCheck.Verified -> Unit
-                PixelCheck.Stale -> return stale()
-                PixelCheck.Restricted -> return restricted()
+                PixelCheck.Stale -> return resolvePixelCaptureFailure(paused, true, ::pausedError, ::stale, ::restricted)
+                PixelCheck.Restricted -> return resolvePixelCaptureFailure(paused, false, ::pausedError, ::stale, ::restricted)
             }
             return submit(liveFrame, liveMatched, PhoneStep.LongClick, null)
         }
         if (item != null && !isSafeGestureElement(item)) return restricted()
-        val resolved = resolveGesturePoint(view, item, args) ?: return stale()
+        val resolved = resolveGesturePoint(view, item, args) ?: return pausedOr(::stale)
         val (px, py) = resolved.point
         val area = resolved.area
         val areaRect = area.rect()
@@ -1835,9 +1890,9 @@ internal class ScreenGuideSession(
             val pixels = view.pixels ?: return stale()
             if (!canCapture) return restricted()
             val localArea = visibleLocalTargetBox(pixels.area, area, px, py) ?: return stale()
-            val fresh = picture(liveFrame, 0, false) ?: return stale()
+            val fresh = picture(liveFrame, 0, false) ?: return pausedOr(::stale)
             if (fresh.area != pixels.area || !pixels.regionMatches(fresh, localArea)) return stale()
-            val latest = reader.read() ?: return stale()
+            val latest = reader.read() ?: return pausedOr(::stale)
             if (!latest.sameWindow(liveFrame) ||
                 latest.redactedBoxes.any { it.intersects(area) || it.contains(px, py) } ||
                 hasForbiddenVisualOverlap(latest, fresh, px, py, area, resolved.checkable) ||
@@ -1854,8 +1909,8 @@ internal class ScreenGuideSession(
                 )
             ) {
                 PixelCheck.Verified -> Unit
-                PixelCheck.Stale -> return stale()
-                PixelCheck.Restricted -> return restricted()
+                PixelCheck.Stale -> return resolvePixelCaptureFailure(paused, true, ::pausedError, ::stale, ::restricted)
+                PixelCheck.Restricted -> return resolvePixelCaptureFailure(paused, false, ::pausedError, ::stale, ::restricted)
             }
         }
         if (service.visualEvidence(this, area, px to py) == null ||
@@ -1872,6 +1927,7 @@ internal class ScreenGuideSession(
                 timeoutMs = 1500L,
                 packageName = liveFrame.packageName,
                 bounds = area.toTouchYieldBounds(),
+                windowId = liveFrame.window,
             )
         return if (ok) accepted() else pausedOr(::unknown)
     }
@@ -1884,7 +1940,7 @@ internal class ScreenGuideSession(
     ): JSONObject {
         val frame = view.frame
         if (item != null && !isSafeGestureElement(item)) return restricted()
-        val resolved = resolveGesturePoint(view, item, args) ?: return stale()
+        val resolved = resolveGesturePoint(view, item, args) ?: return pausedOr(::stale)
         val (px, py) = resolved.point
         val area = resolved.area
         val areaRect = area.rect()
@@ -1895,9 +1951,9 @@ internal class ScreenGuideSession(
             val pixels = view.pixels ?: return stale()
             if (!canCapture) return restricted()
             val localArea = visibleLocalTargetBox(pixels.area, area, px, py) ?: return stale()
-            val fresh = picture(liveFrame, 0, false) ?: return stale()
+            val fresh = picture(liveFrame, 0, false) ?: return pausedOr(::stale)
             if (fresh.area != pixels.area || !pixels.regionMatches(fresh, localArea)) return stale()
-            val latest = reader.read() ?: return stale()
+            val latest = reader.read() ?: return pausedOr(::stale)
             if (!latest.sameWindow(liveFrame) ||
                 latest.redactedBoxes.any { it.intersects(area) || it.contains(px, py) } ||
                 hasForbiddenVisualOverlap(latest, fresh, px, py, area, resolved.checkable) ||
@@ -1914,8 +1970,8 @@ internal class ScreenGuideSession(
                 )
             ) {
                 PixelCheck.Verified -> Unit
-                PixelCheck.Stale -> return stale()
-                PixelCheck.Restricted -> return restricted()
+                PixelCheck.Stale -> return resolvePixelCaptureFailure(paused, true, ::pausedError, ::stale, ::restricted)
+                PixelCheck.Restricted -> return resolvePixelCaptureFailure(paused, false, ::pausedError, ::stale, ::restricted)
             }
         }
         if (service.visualEvidence(this, area, px to py) == null ||
@@ -1932,6 +1988,7 @@ internal class ScreenGuideSession(
                 timeoutMs = 1200L,
                 packageName = liveFrame.packageName,
                 bounds = area.toTouchYieldBounds(),
+                windowId = liveFrame.window,
             )
         return if (ok) accepted() else pausedOr(::unknown)
     }
@@ -1951,7 +2008,7 @@ internal class ScreenGuideSession(
         if (args.hasDragElements()) {
             val (fromItem, toItem) = view.locateDrag(args) ?: return stale()
             if (!isSafeGestureElement(fromItem) || !isSafeGestureElement(toItem)) return restricted()
-            val latest = reader.read() ?: return stale()
+            val latest = reader.read() ?: return pausedOr(::stale)
             if (!latest.sameWindow(frame)) return stale()
             val freshFromIdx = locateTargetElementIndex(fromItem, latest.elements) ?: return stale()
             val freshToIdx = locateTargetElementIndex(toItem, latest.elements) ?: return stale()
@@ -1969,8 +2026,8 @@ internal class ScreenGuideSession(
                 )
             when (verifyElementGesturePixels(latest, view.pixels, dragTargets)) {
                 PixelCheck.Verified -> Unit
-                PixelCheck.Stale -> return stale()
-                PixelCheck.Restricted -> return restricted()
+                PixelCheck.Stale -> return resolvePixelCaptureFailure(paused, true, ::pausedError, ::stale, ::restricted)
+                PixelCheck.Restricted -> return resolvePixelCaptureFailure(paused, false, ::pausedError, ::stale, ::restricted)
             }
             latestRedacted = latest.redactedBoxes
             usedCoords = false
@@ -1991,14 +2048,14 @@ internal class ScreenGuideSession(
             val toLocal =
                 visibleLocalTargetBox(pixels.area, resolvedTo.box, toPoint.first, toPoint.second)
                     ?: return stale()
-            val fresh = picture(frame, 0, false) ?: return stale()
+            val fresh = picture(frame, 0, false) ?: return pausedOr(::stale)
             if (fresh.area != pixels.area ||
                 !pixels.regionMatches(fresh, fromLocal) ||
                 !pixels.regionMatches(fresh, toLocal)
             ) {
                 return stale()
             }
-            val latest = reader.read() ?: return stale()
+            val latest = reader.read() ?: return pausedOr(::stale)
             if (!latest.sameWindow(frame)) return stale()
             if (hasForbiddenVisualOverlap(
                     latest,
@@ -2040,7 +2097,7 @@ internal class ScreenGuideSession(
             !fromEv.sameWindowAndSecurity(toEv) ||
             toEv.redactedBoxes.any { it.intersects(dragSweep) }
         ) {
-            return if (usedCoords) stale() else restricted()
+            return resolvePixelCaptureFailure(paused, usedCoords, ::pausedError, ::stale, ::restricted)
         }
         if (!service.permitsControl(this, PhoneStep.Open, frame.packageName, frame.window) ||
             !live() ||
@@ -2060,6 +2117,7 @@ internal class ScreenGuideSession(
                 packageName = frame.packageName,
                 bounds = dragBounds,
                 outsidePlan = holdGesture.toOutsidePlan(),
+                windowId = frame.window,
             )
         if (!holdOk || paused || closed || !live()) return pausedOr(::unknown)
         currentCoroutineContext().ensureActive()
@@ -2071,6 +2129,7 @@ internal class ScreenGuideSession(
                 packageName = frame.packageName,
                 bounds = dragBounds,
                 outsidePlan = GestureOutsidePlan(expectedDownCount = 0, maxDownStartDelayMs = 0L),
+                windowId = frame.window,
             )
         return if (ok) accepted() else pausedOr(::unknown)
     }
@@ -2083,7 +2142,13 @@ internal class ScreenGuideSession(
         allowSameButtonRetry: Boolean,
         allowSomReverify: Boolean,
     ): PhoneSubmission {
-        val token = service.touchYield.beginAction(step.toScreenActionKind(), frame.packageName, target.box()?.toTouchYieldBounds())
+        val token =
+            service.touchYield.beginAction(
+                step.toScreenActionKind(),
+                frame.packageName,
+                target.box()?.toTouchYieldBounds(),
+                windowId = frame.window,
+            )
         val outcome =
             try {
                 reader.apply(
@@ -2115,7 +2180,7 @@ internal class ScreenGuideSession(
         somSeenPixels: PhonePixels? = null,
     ): JSONObject {
         if (paused) return pausedError()
-        if (!live() || step !in target.steps) return restricted()
+        if (!live() || step !in target.steps) return pausedOr(::restricted)
         return when (
             applyTracked(
                 frame,
@@ -2158,7 +2223,7 @@ internal class ScreenGuideSession(
                     PixelCheck.Restricted -> return pausedOr(::restricted)
                 }
                 if (paused) return pausedError()
-                if (!live() || step !in freshTarget.steps) return restricted()
+                if (!live() || step !in freshTarget.steps) return pausedOr(::restricted)
                 when (
                     applyTracked(
                         freshFrame,
@@ -2213,8 +2278,8 @@ internal class ScreenGuideSession(
                 )
             ) {
                 PixelCheck.Verified -> Unit
-                PixelCheck.Stale -> return stale()
-                PixelCheck.Restricted -> return restricted()
+                PixelCheck.Stale -> return resolvePixelCaptureFailure(paused, true, ::pausedError, ::stale, ::restricted)
+                PixelCheck.Restricted -> return resolvePixelCaptureFailure(paused, false, ::pausedError, ::stale, ::restricted)
             }
             return submit(frame, interactiveHit, PhoneStep.Open, null)
         }
@@ -2252,8 +2317,8 @@ internal class ScreenGuideSession(
             return restricted()
         }
         if (covered(area)) return restricted()
-        val fresh = picture(frame, 0, false) ?: return stale()
-        val latest = reader.read() ?: return stale()
+        val fresh = picture(frame, 0, false) ?: return pausedOr(::stale)
+        val latest = reader.read() ?: return pausedOr(::stale)
         if (!latest.sameWindow(frame) ||
             fresh.area != pixels.area ||
             !pixels.regionMatches(fresh, localArea)
@@ -2279,6 +2344,7 @@ internal class ScreenGuideSession(
                 timeoutMs = 1200L,
                 packageName = frame.packageName,
                 bounds = areaBox.toTouchYieldBounds(),
+                windowId = frame.window,
             )
         return if (ok) accepted() else pausedOr(::unknown)
     }

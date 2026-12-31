@@ -726,6 +726,9 @@ class SessionApprovalTest {
             "Server '[凭据已隐藏]' ok",
             sanitizeApprovalFreeText("Server 'API_KEY=sk-mcp-secret-999' ok"),
         )
+        // [REDACTED] token boundary prevents leaking adjacent suffix or stray brackets.
+        assertEquals("token=[凭据已隐藏]", sanitizeFreeTextHostPaths("token=[REDACTED]"))
+        assertEquals("token=[凭据已隐藏]", sanitizeFreeTextHostPaths("token=[REDACTED]leakedTail"))
 
         val plain = "a".repeat(20_000)
         val repeatedScheme = "ab://".repeat(10_000)

@@ -36,7 +36,7 @@ internal enum class ScreenActionKind(
     LongClick(semanticEchoWindowMs = 450L),
     Scroll(semanticEchoWindowMs = 650L),
     TextInput(semanticEchoWindowMs = 400L),
-    Focus(semanticEchoWindowMs = 300L),
+    Focus(semanticEchoWindowMs = 0L),
     Gesture(semanticEchoWindowMs = 550L, outsideTouchEchoWindowMs = 150L),
     GlobalAction(semanticEchoWindowMs = 350L),
     AppLaunch(semanticEchoWindowMs = 0L),
@@ -46,6 +46,8 @@ internal data class ScreenActionSnapshot(
     val kind: ScreenActionKind,
     val packageName: String?,
     val updatedAtMs: Long,
+    val bounds: TouchYieldBounds? = null,
+    val windowId: Int? = null,
 )
 
 internal fun classifyTouchYieldPackageOrigin(
@@ -75,6 +77,38 @@ internal fun classifyTouchYieldPackageRelation(
         else -> "different_from_event"
     }
 
+internal fun classifyTouchYieldScrollAxis(
+    interactionKind: SemanticInteractionKind,
+    scrollDeltaX: Int,
+    scrollDeltaY: Int,
+): String =
+    when {
+        interactionKind != SemanticInteractionKind.Scroll -> "none"
+        scrollDeltaX != 0 && scrollDeltaY != 0 -> "both"
+        scrollDeltaX != 0 -> "horizontal"
+        scrollDeltaY != 0 -> "vertical"
+        else -> "unknown"
+    }
+
+internal fun classifyTouchYieldRegionRelation(
+    eventBounds: TouchYieldBounds?,
+    lastActionBounds: TouchYieldBounds?,
+): String {
+    val event = eventBounds?.takeIf(TouchYieldBounds::valid) ?: return "missing"
+    val last = lastActionBounds?.takeIf(TouchYieldBounds::valid) ?: return "missing"
+    return if (event.intersects(last)) "intersects" else "disjoint"
+}
+
+internal fun classifyTouchYieldWindowRelation(
+    eventWindowId: Int?,
+    lastActionWindowId: Int?,
+): String =
+    when {
+        eventWindowId == null || eventWindowId < 0 || lastActionWindowId == null || lastActionWindowId < 0 -> "unknown"
+        eventWindowId == lastActionWindowId -> "same"
+        else -> "different"
+    }
+
 internal data class TouchYieldPauseDiagnostic(
     val reason: String,
     val interactionKind: String,
@@ -92,6 +126,9 @@ internal data class TouchYieldPauseDiagnostic(
     val lastActionKind: String?,
     val lastActionOrigin: String,
     val lastActionRelation: String,
+    val scrollAxis: String = "none",
+    val lastActionRegionRelation: String = "missing",
+    val sameWindowAsLastAction: String = "unknown",
 ) {
     fun toLogJson(): String =
         JSONObject()
@@ -111,6 +148,9 @@ internal data class TouchYieldPauseDiagnostic(
             .put("lastActionKind", lastActionKind ?: JSONObject.NULL)
             .put("lastActionOrigin", lastActionOrigin)
             .put("lastActionRelation", lastActionRelation)
+            .put("scrollAxis", scrollAxis)
+            .put("lastActionRegionRelation", lastActionRegionRelation)
+            .put("sameWindowAsLastAction", sameWindowAsLastAction)
             .toString()
 }
 
@@ -133,6 +173,12 @@ internal fun buildTouchYieldPauseDiagnostic(
     msSinceLastAction: Long?,
     lastActionKind: ScreenActionKind?,
     lastActionPkg: String?,
+    scrollDeltaX: Int = 0,
+    scrollDeltaY: Int = 0,
+    eventBounds: TouchYieldBounds? = null,
+    lastActionBounds: TouchYieldBounds? = null,
+    eventWindowId: Int? = null,
+    lastActionWindowId: Int? = null,
 ): TouchYieldPauseDiagnostic {
     val normalizedEventPkg = eventPkg?.takeIf(String::isNotBlank)
     val normalizedWindowChangePkg = windowChangePkg?.takeIf(String::isNotBlank)
@@ -183,6 +229,9 @@ internal fun buildTouchYieldPauseDiagnostic(
                 pkg = normalizedLastActionPkg,
                 eventPkg = normalizedEventPkg,
             ),
+        scrollAxis = classifyTouchYieldScrollAxis(interactionKind, scrollDeltaX, scrollDeltaY),
+        lastActionRegionRelation = classifyTouchYieldRegionRelation(eventBounds, lastActionBounds),
+        sameWindowAsLastAction = classifyTouchYieldWindowRelation(eventWindowId, lastActionWindowId),
     )
 }
 
@@ -399,6 +448,7 @@ internal class ScreenActionLedger(
         val kind: ScreenActionKind,
         val packageName: String?,
         val bounds: TouchYieldBounds?,
+        val windowId: Int?,
         var inFlight: Boolean,
         var semanticExpiresAtMs: Long,
         var outsideExpiresAtMs: Long,
@@ -411,12 +461,15 @@ internal class ScreenActionLedger(
     private var lastActionKind: ScreenActionKind? = null
     private var lastActionPackage: String? = null
     private var lastActionUpdatedAtMs: Long = 0L
+    private var lastActionBounds: TouchYieldBounds? = null
+    private var lastActionWindowId: Int? = null
 
     fun begin(
         kind: ScreenActionKind,
         packageName: String?,
         bounds: TouchYieldBounds? = null,
         outsidePlan: GestureOutsidePlan? = null,
+        windowId: Int? = null,
     ): Long =
         synchronized(lock) {
             val now = clockMs()
@@ -426,9 +479,13 @@ internal class ScreenActionLedger(
             }
             val token = nextToken++
             val normalizedPackage = packageName?.takeIf(String::isNotBlank)
+            val normalizedBounds = bounds?.takeIf(TouchYieldBounds::valid)
+            val normalizedWindowId = windowId?.takeIf { it >= 0 }
             lastActionKind = kind
             lastActionPackage = normalizedPackage
             lastActionUpdatedAtMs = now
+            lastActionBounds = normalizedBounds
+            lastActionWindowId = normalizedWindowId
             val remainingOutsideEchoes =
                 if (kind == ScreenActionKind.Gesture) {
                     (outsidePlan?.expectedDownCount ?: 1).coerceAtLeast(0)
@@ -447,7 +504,8 @@ internal class ScreenActionLedger(
                     token = token,
                     kind = kind,
                     packageName = normalizedPackage,
-                    bounds = bounds?.takeIf(TouchYieldBounds::valid),
+                    bounds = normalizedBounds,
+                    windowId = normalizedWindowId,
                     inFlight = true,
                     semanticExpiresAtMs = now + DEFAULT_IN_FLIGHT_MAX_MS,
                     outsideExpiresAtMs = outsideExpiresAtMs,
@@ -470,6 +528,8 @@ internal class ScreenActionLedger(
             lastActionKind = entry.kind
             lastActionPackage = entry.packageName
             lastActionUpdatedAtMs = now
+            lastActionBounds = entry.bounds
+            lastActionWindowId = entry.windowId
             val semWindow = (semanticEchoWindowMs ?: entry.kind.semanticEchoWindowMs).coerceAtLeast(0L)
             entry.semanticExpiresAtMs = now + semWindow
             when {
@@ -513,6 +573,8 @@ internal class ScreenActionLedger(
             lastActionKind = null
             lastActionPackage = null
             lastActionUpdatedAtMs = 0L
+            lastActionBounds = null
+            lastActionWindowId = null
         }
     }
 
@@ -523,6 +585,8 @@ internal class ScreenActionLedger(
                 kind = kind,
                 packageName = lastActionPackage,
                 updatedAtMs = lastActionUpdatedAtMs,
+                bounds = lastActionBounds,
+                windowId = lastActionWindowId,
             )
         }
 
@@ -712,7 +776,8 @@ internal class TouchYieldController(
         packageName: String?,
         bounds: TouchYieldBounds? = null,
         outsidePlan: GestureOutsidePlan? = null,
-    ): Long = ledger.begin(kind, packageName, bounds, outsidePlan)
+        windowId: Int? = null,
+    ): Long = ledger.begin(kind, packageName, bounds, outsidePlan, windowId)
 
     fun finishAction(
         token: Long,
