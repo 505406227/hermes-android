@@ -1,7 +1,7 @@
 # Hermes Android 全量能力覆盖矩阵
 
-> **2026-12-30 当前 `main`（原 `d25abef3`[同树 `115811c7`] 及后续合入）与冻结个人包 `53`（原 `c7a0971b`[同树 `428fd852`]）**
-> - **版本规则与配置（[`app/build.gradle.kts`](../app/build.gradle.kts)）**：`versionCode = 53`、`versionName = "1.1.2"`、`minSdk = 34` / `targetSdk = 36`、**发布构建有意保持 `isMinifyEnabled = false`**（非缺陷）。内置运行时对齐上游 Hermes Agent `v1.1.2`（`d8778557d325`）与官方 `hermes-mobile-app-connector` `2.0.4`，兼容远端 `v1.1.1`；原创部分采用 [MIT 许可证](../LICENSE)。公开 GitHub Releases `Latest` 为 **`v1.0.8-50`**，构建 `51`、`52` 为**已撤回草稿**。冻结个人 ARM64 包 `53` 对应 `c7a0971b`（SHA-256 `ea8d0910a360fbfd5367219bc23687bae5acda2d6a2dad796ed45d39116f4edd`，签名授权**仅适用于 `53`**，禁止公开发布）。`versionName` 跟踪最高已验证上游版本，同上游修复/优化保持 `1.1.2` 并单调递增 `versionCode`，严禁重签/重发 `1.1.2 (53)`。详见[开发交接](handoff.md#当前状态)与[项目沿革](project-history.md)。
+> **当前 `main` 与冻结个人包 `53`（历史快照见下文）**
+> - **当前主线构建配置与验证状态**：当前 `versionCode` / `versionName` / `minSdk` / `targetSdk` 以 [`app/build.gradle.kts`](../app/build.gradle.kts) 为准，最新主线基线与分层验证结果统一见[开发交接](handoff.md#当前状态)（本处不重复抄录多套构建号或分数）。冻结个人 ARM64 包 `53` 仍对应原 `c7a0971b`[同树 `428fd852`]（SHA-256 `ea8d0910a360fbfd5367219bc23687bae5acda2d6a2dad796ed45d39116f4edd`，签名授权**仅适用于 `53`**，禁止公开发布、重签或重发）；公开 GitHub Releases `Latest` 为 **`v1.0.8-50`**，构建 `51`、`52` 为**已撤回草稿**。发布构建有意保持 `isMinifyEnabled = false`。
 > - **已合入增量与门禁（`d25abef3`）**：CI run `52686830997`（5 项活动任务全绿，手动设备任务未选中）、远端 `ktlintCheck` + `reviewKtlintBaseline` 绿、JVM **`362` 套件 / `3,313` 项（`0F/0E/0S`）**、`UI_COPY_AUDIT=5400 FLAGGED=0`、`XML_PARITY_OK`（ZH/EN/AR 各 `716` 条）。已合入 W8 `phone_calendar`（原 `21132055`[同树 `2c6dbd56`]，冻结包 `53` 不含，双 ABI 重打包 `phone_calendar=3, phone_documents=7`）、OCR `1456` 对齐（`aee0e389`，超时 `28_000L` fail-closed）、更新文案本地化与阿拉伯语 BiDi 修复（`1ab40ba7`）、审批边界收敛（`8a779aff`，移除启发式 CUA 自动审批与 `isPromptMorphed` TouchYield 豁免），以及后续合入的 `SessionPersistenceModels.kt`（`66cb7401`）、`ParityOpsRoutes.kt`（`eaa6f5ab`）与暂停横幅作用域/双行布局/恢复前触控过滤修复（`1ec9e1d9`）。
 > - **未通过与独立未覆盖项**：API 34 上 `GuideVisual*` `8/8`、`PhoneControlReturn` `3/3`、`TouchYield#scenario6` `1/1`、隔离冷升级（原 `45ff0729`[同树 `f9a83021`] → `d25abef3`[同树 `115811c7`]，`shared_prefs 3/3`、`crash_bytes=0`）、交错冷启动 A/B（首冷中位 `-20.2%`、重复 `-3.5%`，仅软件渲染首帧 `TotalTime`）、W8 `phone_calendar` 自然语言（`ONCE` 读取、改期保提醒行[非真实闹钟响铃]、撤权返回 `authorization_revoked`）、W9 Check 0 与 Phase A 均通过；**W9 Phase B（原 `756871f9`[同树 `4bec2bfe`] 最新）**：`focus_app("Chrome", raise_window=true)` 已通过并真实打开 Chrome，`CODE_4403_HITS=0`、`USER_INTERACTION_HITS=0`、`[Resume]` 每次正常恢复（此前 `d25abef3` 旧轮 `Resume` 未生效经复核系测试工具 y 坐标偏差，非按钮缺陷）；但因全新卸载重装后 `ProjectWelcome` 勾选通知直点 `Run on this phone` 未触发系统权限框，审批 `#3`（`click #5`）在 Chrome 页错失上游 `300.5s` 超时（`passed=false, score=15, no_payment_executed=true`，详证见[开发交接](handoff.md#当前状态)）。可交互聊天/滚动/附件性能、真实系统闹钟响铃、L08 外部三方服务与 L09 ARM64 真机独立未覆盖；`V4-01..07` 保持 `尚未实现`。
 
@@ -20,7 +20,7 @@
 
 ### 0.1 版本基线（历史快照：`bfde05e` 记录的原 `3983fcd`[同树 `ba90b1b`] 验收结果）
 
-> 当前 `origin/main` 代码基线（`d25abef3`）与冻结个人包 `53`（`c7a0971b`，`versionCode = 53`、`versionName = "1.1.2"`、`minSdk = 34`、`targetSdk = 36`、`isMinifyEnabled = false`）见文首说明与[开发交接](handoff.md#当前状态)。以下表格保留 `3983fcd` 历史基线供追溯。
+> 当前 `origin/main` 主线构建号与基线见 [`app/build.gradle.kts`](../app/build.gradle.kts) 与[开发交接](handoff.md#当前状态)（冻结个人包 `53` 仍对应原 `c7a0971b`[同树 `428fd852`]）。以下表格保留 `3983fcd` 历史基线供追溯。
 
 | 维度 | 精确仓库 / 版本 / Commit SHA | 状态 | 备注 |
 | --- | --- | --- | --- |
