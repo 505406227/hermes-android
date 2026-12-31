@@ -17,14 +17,14 @@
   签名授权**仅限 `53`**（禁公开发布、严禁重签/重发、暂无新签名授权）。
   试用仅限本机恢复聊天覆盖升级：请避免新填本地密钥，暂勿启用手机操控。
 - **历史同树对照**：原包 53=`c7a0971b`（现主线同树 `428fd852`）、冷启动修复 `418b32de`（同树 `0b69cfdd`）、原 `756871f9`（同树 `4bec2bfe`）。
-- **当前 `main` 基线**：**`be432dd3`**（基于 `b4c0656a` / `0ebf92d5` CI `52808704700` 全绿基线）。
+- **当前 `main` 基线**：**`351fdd6f`**（基于 `c165c2fb` / `be432dd3` / `b4c0656a` / `0ebf92d5` CI `52808704700` 全绿基线）。
   Wave 9 Batch 8 在 [`app/build.gradle.kts`](../app/build.gradle.kts) 保持 `minSdk = 34` / `targetSdk = 36`、
   `versionName = "1.1.2"`，并将 `versionCode` 递增至 **`54`**（仅源码与调试验证，不动冻结包 `53`、密钥、标签或 Releases）。
   发布构建有意保持 `isMinifyEnabled = false`。内置运行时对齐 Hermes Agent `v1.1.2` 与官方连接器 `2.0.4`（兼容远端 `v1.1.1`）；
   原创部分采用 [MIT 许可证](../LICENSE)。
 - **长期版本规则**：`versionName` 跟踪最高已验证上游（`1.1.2`）；
   同上游修复保持 `1.1.2` 并单调递增 `versionCode`，标签与文件名保留构建号，不改历史标签。
-- **模块拆分规模**：`MainActivity.kt` **14,150** 行（已抽离 `ColdStartRestoreCoordinator.kt`、`SessionNavigationCoordinator.kt` 与共享 `ChatStateColdStartAdapter`）；`ParityWorkspaceRoutes.kt` **1,714** 行。
+- **模块拆分规模**：`MainActivity.kt` **14,151** 行（已抽离 `ColdStartRestoreCoordinator.kt`、`SessionNavigationCoordinator.kt` 与共享 `ChatStateColdStartAdapter`）；`ParityWorkspaceRoutes.kt` **1,714** 行。
 
 ### 自冻结包 `53` 以来的主要增量
 
@@ -38,6 +38,14 @@
   `ApprovalReviewContent`、`UiBlocks`、`ApprovalSettings`、`BotManagementScreen` 永久授权范围与撤销边界白话提示；
   `Window.Callback` 公开委托取代 `onUserInteraction()` 假触发（解决冷启动切应用假暂停）；
   单目标嵌套 `AXScrollArea` 滚动、共享 `executeAxScroll` 回执及冷空 AX 树有界只读轮询（客观返回 `view_not_ready`）。
+- **Wave 9 Batch 12（`351fdd6f`，保持 `versionCode = 54`）**：
+  按上游 `v1.1.2` `computer_use/tool.py:660` 与 `mcp/policy.py:209,213` 模板本地化审批描述并消除双重否定与内联原文重复，同时修复 URL 凭据正则回溯与 `recheck` 动态默认 Bot 围栏：
+  [`ApprovalReviewContent.kt`](../app/src/main/java/app/hermes/android/ApprovalReviewContent.kt) 新增 `ApprovalDescriptionDisplay`、严格 `O(n)` 的 `matchApprovalMcpTemplate`（拒绝同模板与跨模板分隔符伪造及纯空白槽位）与 `formatApprovalDescription`（覆盖全部 19 项 `computer_use` 动作的中英文简短问句，区分 `focus_app`「选定要操作的窗口」与 `bring_to_front`「把应用切到前台」，已知动作不重复接口名，MCP 模板去除「或拒绝拦截」双重否定，输入端单次执行 `sanitizeApprovalFreeText`），并新增 `ApprovalSummarySection` 提供按需展开的「查看原样」/「收起原样」详情（`approval-summary-detail-toggle` / `approval-summary-detail-raw`）；
+  [`UiBlocks.kt`](../app/src/main/java/app/hermes/android/UiBlocks.kt) 复用 `ApprovalSummarySection` 并传递 `LocalHermesLocale.current`；
+  [`SessionBubbleHost.kt`](../app/src/main/java/app/hermes/android/SessionBubbleHost.kt) 移除气泡外层二次地址脱敏与 `（原文：...）` 内联重复；
+  [`SessionControlClient.kt`](../app/src/main/java/app/hermes/android/SessionControlClient.kt) 以严格 `O(n)` 且保持 ASCII `\s` / 用户密码标点语义一致的 `redactUrlCredentialsLinear` 替换 `urlCredentialPattern`（含 `sanitizeBtwResponse`），并收敛 `credentialKvPattern` 为成对引号键名与原子 `\[REDACTED\]` 匹配（避免吃掉外层单引号或产生 `[凭据已隐藏]]`）；
+  [`MainActivity.kt`](../app/src/main/java/app/hermes/android/MainActivity.kt) 在 `sameSession()` 与已有聊天 `recheck` 中改用实时 `profiles.directory?.defaultProfile`；
+  补齐 [`SessionApprovalTest.kt`](../app/src/test/java/app/hermes/android/SessionApprovalTest.kt)、[`Batch1076ShareIntentIsolationTest.kt`](../app/src/test/java/app/hermes/android/Batch1076ShareIntentIsolationTest.kt) 与 [`SessionApprovalDeviceTest.kt`](../app/src/androidTest/java/app/hermes/android/SessionApprovalDeviceTest.kt) 双语/脱敏/伪造/线性耗时与按需展开测试。
 - **Wave 9 Batch 11（`be432dd3`，保持 `versionCode = 54`）**：
   修复无缓存且目录已失败、无在途请求时 `ControlIssue.Unknown` 被误判为加载中而无限闪烁的问题，并修正 `ComposerViewportDeviceTest` 占位测量口径：
   [`ControlAvailability.kt`](../app/src/main/java/app/hermes/android/ControlAvailability.kt) 新增 `ChoiceAvailability`、`resolveChoiceAvailability`、`resolveFirstTurnHydrating` 与 `resolveExistingChatHydrating`；
@@ -71,13 +79,14 @@
 
 | 验证层 | 状态 | 关键证据与边界 |
 | --- | --- | --- |
-| 静态门禁 | 全绿 | `be432dd3`：`ui_copy_audit 5614/0`、`matrix_test 23/23 OK`、`matrix_facts 5095/0`；`CR=0`、`git diff --check` 无告警 |
-| 主机 Gradle / CI | 全绿 | `be432dd3` 专用构建机：全 6 源集 `:app:ktlintCheck`、`:app:reviewKtlintBaseline`、`:app:lintDebug`（`errors=0 warnings=268 hints=30`）、`:app:assembleDebug`、`:app:assembleDebugAndroidTest`、`:app:testDebugUnitTest` **`376` 套件 / `3,470` 项 / `0F/0E/0S`**（`ControlAvailabilityTest` `10/10`）；`0ebf92d5` Actions CI `52808704700` 为 `375` 套件 / `3,452` 项 / `0F/0E/0S` |
-| API 34 隔离实测（`be432dd3` / `b4c0656a` / `0ebf92d5`） | 全绿 | `be432dd3` **`hav-a9b11001` `59/59 PASS`**（8 类：审批披露 `5`、会话审批 `13`、暂停票据 `7`、视口与终态 `5`[含 `:259`/`:384` 及新增 `unknownTerminalFailure...`]、路由投递 `18`、让手事件源 `2`、真实交互 `7`、菜单搜索 `2`；`b4c0656a` **`hav-a9b10002`** `56/58`，仅该 2 处视口占位用例失败）。`0ebf92d5` 4 会话基线 **`283/283 PASS`**（51 类）：`hav-a9b70003` **`19/19`**、`hav-a9b80001` **`40/40`**、`hav-a9b80002` **`90/90`**、`hav-a9b80003` **`134/134`** |
+| 静态门禁 | 全绿 | `351fdd6f`：`ui_copy_audit 5618/0`、`matrix_test 23/23 OK`、`matrix_facts 5095/0`；`CR=0`、`git diff --check` 无告警 |
+| 主机 Gradle / CI | 全绿 | `351fdd6f` 专用构建机：全 6 源集 `:app:ktlintCheck`、`:app:reviewKtlintBaseline`、`:app:lintDebug`（`errors=0 warnings=268 hints=30`）、`:app:assembleDebug`、`:app:assembleDebugAndroidTest`、`:app:testDebugUnitTest` **`376` 套件 / `3,472` 项 / `0F/0E/0S`**（`SessionApprovalTest` `13/13`）；`0ebf92d5` Actions CI `52808704700` 为 `375` 套件 / `3,452` 项 / `0F/0E/0S` |
+| API 34 隔离实测（`351fdd6f` / `be432dd3` / `0ebf92d5`） | 全绿 | `351fdd6f` **`hav-a9b12002` `61/61 PASS`**（8 类：审批披露 `5`、会话审批 `15`[含 `computerUseApprovalDescription...` 双语切换与 `mcpApprovalDescriptionWithColonAndAt...` 按需原样]、暂停票据 `7`、视口与终态 `5`、路由投递 `18`、让手事件源 `2`、真实交互 `7`、菜单搜索 `2`；`be432dd3` `hav-a9b11001` `59/59`，`b4c0656a` `hav-a9b10002` `56/58`）。`0ebf92d5` 4 会话基线 **`283/283 PASS`**（51 类）：`hav-a9b70003` **`19/19`**、`hav-a9b80001` **`40/40`**、`hav-a9b80002` **`90/90`**、`hav-a9b80003` **`134/134`** |
 | 合成回环冷启动（`0ebf92d5`） | 通过（非真实网关） | `hav-a9b80004` `cold-start --runs 2 --loopback-gateway` `RC=0`：请求数由 `0bd32e77` 的 `13` 降至 **`9`**（移除冷启动未消费 `/api/analytics/usage ×3` 与重复 `/api/cron/jobs`）；Run 1 `am_start=2255ms` / `gateway_ready=2837.24ms` / `composer_visible=5126.65ms`；Run 2 `am_start=2257ms` / `gateway_ready=2866.57ms` / `composer_visible=5098.09ms`；`POST /api/auth/ws-ticket` 按预期 `405` |
 | 原 `v1.1.1-52` 离线升级复现 | 通过（合成离线） | `3b1e039d` 合成调试签名预置离线会话索引与草稿：旧 `52` 离线冷开精确复现 `BotProfileProblem` 崩溃；覆盖安装至 `a0674879`（保留 `firstInstallTime`）后连续 **`×2`** 离线冷开零崩溃，缓存消息与草稿完好。真实远端 HTTPS 登录升级因旧 `52` 无回环传输仍留未验 |
 | `53 -> 54` 升级验证 | 全绿（`ae28b962`） | 独立于 `52` 升级路径：`hav-a9b90053` 以 `c7a0971b` (`53`) 的同调试签名调试包覆盖安装至 `ae28b962` (`54`)，`firstInstallTime` 保持 `20:39:02` 不变（`lastUpdateTime` 更新为 `20:40:15`）；`old53` 与 `×2` 连续离线冷开 `54` 均零崩溃、零自动重发，登录态、SQLite 历史、草稿及未确定回执完好（离线冷开观测到 `sourceChannel` 在 `53` 与 `54` 均为 `cli`） |
-| L07 真实模型与端到端 | 部分通过（`b4c0656a` 分桶 2） | `approvals.mode=manual`、纯截图检测（零 `uiautomator dump`）：`w9_54_a5`（配对前）`44.2s` / 9 工具 / 0 审批如实拒绝不幻觉，分享副标题干净；`w9_54_a6`（正常人工 `2.5s` 节奏）总 `543.6s`（审批等待 `12.98s`、恢复等待 `4.62s`、推理与执行 `526.02s`；11 工具、2 次审批点击、1 次显式恢复），确认按钮固定且暂停横幅零重叠，本地化 `触发原因` + `查看原样` 生效，无隐式恢复（核准至显式恢复间如实返回 `paused_by_user`），恢复后第 2 次 `focus_app` 0 审批复用，`key(home)` 与 `drag` 按动作独立审批；`w9_54_b`（同会话新轮次，0 审批/0 恢复）`61.2s` / 5 工具 / `ty=0`，`focus_app` 0 审批跨轮复用（仍受默认 `raise_window=false` 返回 `No on-screen window found`）。四应用端到端完赛待处理 `focus_app` 等既有限制后复跑 |
+| 脚本对照（非真模型成绩，`be432dd3`） | 已完成对照 | 隔离原版 `v1.1.2` + 确定性本地 mock（`approvals.mode=manual`，无真实 API 密钥、严格单列不计入真模型成绩）：`focus_app(app="轻聊", raise_window=false)` 返回 `No on-screen window found`；无 `app` 传 `pid=24` 返回 `focus_app requires app`；同会话授予 `focus_app` + 独立 `bring_to_front` 许可并点显式 `Resume` 后，`focus_app(app="轻聊", raise_window=true)` 返回 `ok=true`（`target_selected=true`）且实测拉起 `com.hermeslab.chat` 至前台；紧跟 `capture` 返回 `not_allowed`（`logcat`: `ocr_ok hits=0` → `capture_restricted reason=not_live_or_no_capture`，待 Batch 13 排查）。另观测第 1 轮在 `approvals.mode=manual` 下手工点 `允许一次` 批准 `focus_app`/`bring_to_front` 会触发 `TouchYield` 暂停，导致后续调用如实返回 `paused_by_user` |
+| L07 真实模型与端到端 | 部分通过（`b4c0656a` 分桶 2） | `approvals.mode=manual`、纯截图检测（零 `uiautomator dump`）：`w9_54_a5`（配对前）`44.2s` / 9 工具 / 0 审批如实拒绝不幻觉，分享副标题干净；`w9_54_a6`（正常人工 `2.5s` 节奏）总 `543.6s`（已记审批点击等待 `12.98s`、恢复等待 `4.62s`，其余 `526.02s` 为未分解余额[含另一张 `key` 卡片 `300s` 超时]；11 工具、2 次审批点击、1 次显式恢复），确认按钮固定且暂停横幅零重叠，本地化 `触发原因` + `查看原样` 生效，无隐式恢复（核准至显式恢复间如实返回 `paused_by_user`），恢复后第 2 次 `focus_app` 0 审批复用，`key(home)` 与 `drag` 按动作独立审批；`w9_54_b`（同会话新轮次，0 审批/0 恢复）`61.2s` / 5 工具 / `ty=0`，`focus_app` 0 审批跨轮复用（仍受默认 `raise_window=false` 返回 `No on-screen window found`）。 |
 | L08 / L09 / 未覆盖 | 未覆盖 | 真实网关冷启动、L08 外部服务（FCM、Nous Portal、三方渠道）、真实闹钟响铃、L09 ARM64 真机 / OPPO 触控回声与功耗、原 `52` 真实远端 HTTPS 登录升级 |
 | L10 签名与资产 | 仅冻结包 `53` | `c7a0971b`：`V3` 单签、`178/178` 16 KiB 对齐、`zipalign` RC=0、`80` 锁定源文件通过 |
 
@@ -98,7 +107,7 @@
 
 ## 下一步
 
-1. 跟进 `w9_54_a6`/`w9_54_b` 新暴露的轻体验项：本地化 `触发原因` 下方的上游英文描述行（`Allow computer_use to perform ...?`）及 `focus_app` 默认 `raise_window=false` 在无窗口时的交互指引，评估在 `54` 上复跑完整四应用比价任务。
-2. 推进 Chrome 地址栏 `Focus -> Scroll 4096` 独立浏览器回归、WebView 113 内层滚动 AX 陈旧排查、Compose 独立 `Dialog` / `ModalBottomSheet` 盲区、`GuideVisualPolicy` 敏感词误伤及 `feature-coverage.md` 其余未验缺口。
+1. 评估原生 `list_apps` `active` 前台事实（仅在授权与现有可见事实能证明前台时返回，未知省略，并用批准模型实测取舍）并排查脚本对照中 `focus_app(raise_window=true)` 紧跟 `capture` 出现的 `capture_restricted reason=not_live_or_no_capture`。
+2. 推进 Chrome 地址栏 `Focus -> Scroll 4096` 诊断（`Focus.semanticEchoWindowMs` 归零 + 调试分类字段）、Compose 独立 `Dialog` / `ModalBottomSheet` 失败关闭窗口作用域与实时弹窗设备测试、WebView 113 内层滚动 AX 陈旧排查、`GuideVisualPolicy` 敏感词误伤及 `feature-coverage.md` 其余未验缺口。
 3. 在最终 `54` 上复核 `52 -> 最终 54` 调试升级路径与跨平台/真实设备缺口跟踪。
 4. 严格遵守签名边界：不重签、不重发 `1.1.2 (53)`，不触碰远端标签与 Releases。
