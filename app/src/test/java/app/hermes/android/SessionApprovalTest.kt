@@ -730,6 +730,7 @@ class SessionApprovalTest {
         assertEquals("[凭据已隐藏]", sanitizeFreeTextHostPaths("token=[REDACTED]"))
         assertEquals("[凭据已隐藏]", sanitizeFreeTextHostPaths("token=[REDACTED]leakedTail"))
         assertEquals("[[凭据已隐藏]]", sanitizeFreeTextHostPaths("[token=[REDACTED]]"))
+        assertEquals("[凭据已隐藏]&mode=fast", sanitizeFreeTextHostPaths("token=[REDACTED]&mode=fast"))
 
         val plain = "a".repeat(20_000)
         val repeatedScheme = "ab://".repeat(10_000)
