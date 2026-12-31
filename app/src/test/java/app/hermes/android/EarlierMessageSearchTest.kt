@@ -420,4 +420,80 @@ class EarlierMessageSearchTest {
         assertFalse(multiPart.matchesSearchTerms(listOf("alpha", "beta")))
         assertEquals(2, countMatchesInHistoryPage(listOf(multiPart, structured, tool, notice), listOf("alpha", "gamma")))
     }
+
+    @Test
+    fun panelMessageDeduplicatesMatchingDeferredOfflineAndRestrictedBannersOnly() {
+        val online = EarlierSearchUiState(online = true, restricted = false)
+        val offline = EarlierSearchUiState(online = false, restricted = false)
+        val restricted = EarlierSearchUiState(online = false, restricted = true)
+        val restrictedOnline = EarlierSearchUiState(online = true, restricted = true)
+
+        val deferredOffline = EarlierSearchIssue.Deferred(ServiceIssue.OFFLINE, retryAtMs = null)
+        assertNull(deferredOffline.panelMessage(HermesLocale.ZH_CN, offline, now = 1_000L))
+        assertNull(deferredOffline.panelMessage(HermesLocale.EN, offline, now = 1_000L))
+        assertNull(deferredOffline.panelMessage(HermesLocale.AR, offline, now = 1_000L))
+        assertEquals(
+            AppStrings.resolve(HermesLocale.ZH_CN, AppStringKey.GUIDE_OFFLINE),
+            deferredOffline.panelMessage(HermesLocale.ZH_CN, online, now = 1_000L),
+        )
+        assertEquals(
+            AppStrings.resolve(HermesLocale.EN, AppStringKey.GUIDE_OFFLINE),
+            deferredOffline.panelMessage(HermesLocale.EN, online, now = 1_000L),
+        )
+        assertEquals(
+            AppStrings.resolve(HermesLocale.AR, AppStringKey.GUIDE_OFFLINE),
+            deferredOffline.panelMessage(HermesLocale.AR, online, now = 1_000L),
+        )
+        assertEquals(
+            AppStrings.resolve(HermesLocale.EN, AppStringKey.GUIDE_OFFLINE),
+            deferredOffline.panelMessage(HermesLocale.EN, restricted, now = 1_000L),
+        )
+
+        val deferredRestricted = EarlierSearchIssue.Deferred(ServiceIssue.APP_RESTRICTED, retryAtMs = null)
+        assertNull(deferredRestricted.panelMessage(HermesLocale.ZH_CN, restricted, now = 1_000L))
+        assertNull(deferredRestricted.panelMessage(HermesLocale.EN, restrictedOnline, now = 1_000L))
+        assertNull(deferredRestricted.panelMessage(HermesLocale.AR, restricted, now = 1_000L))
+        assertEquals(
+            AppStrings.resolve(HermesLocale.EN, AppStringKey.GUIDE_APP_RESTRICTED),
+            deferredRestricted.panelMessage(HermesLocale.EN, offline, now = 1_000L),
+        )
+        assertEquals(
+            AppStrings.resolve(HermesLocale.ZH_CN, AppStringKey.GUIDE_APP_RESTRICTED),
+            deferredRestricted.panelMessage(HermesLocale.ZH_CN, online, now = 1_000L),
+        )
+
+        // Active wait durations must never be folded even if the banner matches; expired waits fold cleanly.
+        val timedOffline = EarlierSearchIssue.Deferred(ServiceIssue.OFFLINE, retryAtMs = 62_000L)
+        assertTrue(timedOffline.panelMessage(HermesLocale.EN, offline, now = 41_000L).orEmpty().contains("Retry in 21 s"))
+        assertNull(timedOffline.panelMessage(HermesLocale.EN, offline, now = 62_000L))
+        val timedRestricted = EarlierSearchIssue.Deferred(ServiceIssue.APP_RESTRICTED, retryAtMs = 62_000L)
+        val expectedArRetry = requireNotNull(serverRetryHint(62_000L, 41_000L, HermesLocale.AR))
+        assertTrue(timedRestricted.panelMessage(HermesLocale.AR, restricted, now = 41_000L).orEmpty().contains(expectedArRetry))
+        assertNull(timedRestricted.panelMessage(HermesLocale.AR, restricted, now = 62_000L))
+
+        // Non-matching errors must never be swallowed while offline or restricted.
+        val rateLimited = EarlierSearchIssue.Deferred(ServiceIssue.RATE_LIMITED, retryAtMs = null)
+        assertEquals(
+            AppStrings.resolve(HermesLocale.EN, AppStringKey.GUIDE_RATE_LIMITED),
+            rateLimited.panelMessage(HermesLocale.EN, offline, now = 1_000L),
+        )
+        assertEquals(
+            AppStrings.resolve(HermesLocale.EN, AppStringKey.GUIDE_RATE_LIMITED),
+            rateLimited.panelMessage(HermesLocale.EN, restricted, now = 1_000L),
+        )
+        for (other in listOf(
+            EarlierSearchIssue.Denied,
+            EarlierSearchIssue.AccessChanged,
+            EarlierSearchIssue.SignIn,
+            EarlierSearchIssue.Unavailable,
+            EarlierSearchIssue.History(httpCode = 429),
+            EarlierSearchIssue.History(httpCode = 500),
+            EarlierSearchIssue.History(httpCode = 503, retryAtMs = 62_000L),
+            EarlierSearchIssue.History(httpCode = 503, renewingLogin = true),
+        )) {
+            assertEquals(other.message(HermesLocale.ZH_CN, 1_000L), other.panelMessage(HermesLocale.ZH_CN, offline, 1_000L))
+            assertEquals(other.message(HermesLocale.EN, 1_000L), other.panelMessage(HermesLocale.EN, restricted, 1_000L))
+            assertEquals(other.message(HermesLocale.AR, 1_000L), other.panelMessage(HermesLocale.AR, restricted, 1_000L))
+        }
+    }
 }

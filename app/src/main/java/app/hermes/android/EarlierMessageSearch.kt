@@ -168,6 +168,18 @@ internal sealed interface EarlierSearchIssue {
     }
 }
 
+internal fun EarlierSearchIssue.panelMessage(
+    locale: HermesLocale,
+    ui: EarlierSearchUiState,
+    now: Long = System.nanoTime() / 1_000_000L,
+): String? {
+    if (this is EarlierSearchIssue.Deferred && serverRetryHint(retryAtMs, now, locale) == null) {
+        if (ui.restricted && issue == ServiceIssue.APP_RESTRICTED) return null
+        if (!ui.restricted && !ui.online && issue == ServiceIssue.OFFLINE) return null
+    }
+    return message(locale, now)
+}
+
 internal fun SessionMessagesOutcome.Failure.earlierSearchIssue(): EarlierSearchIssue {
     retry?.deferredIssue?.let { return EarlierSearchIssue.Deferred(it, retry.atMs) }
     // Only an external 429 hint can be displayed verbatim. Dashboard and login messages use the current locale.
@@ -772,7 +784,7 @@ internal fun EarlierMessageSearchPanel(
                         Text(text, style = typography.bodySmall, color = colors.onSurfaceVariant)
                     }
                     is EarlierSearchPhase.Failed -> {
-                        phase.issue.message(locale)?.let { Text(it, style = typography.bodySmall, color = colors.error) }
+                        phase.issue.panelMessage(locale, ui)?.let { Text(it, style = typography.bodySmall, color = colors.error) }
                     }
                     EarlierSearchPhase.Idle -> Unit
                 }
