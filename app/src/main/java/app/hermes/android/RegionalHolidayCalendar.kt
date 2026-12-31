@@ -712,11 +712,9 @@ internal class DefaultRegionalHolidayCalendar(
         nth: Int,
     ): LocalDate = LocalDate.of(year, month, 1).with(TemporalAdjusters.dayOfWeekInMonth(nth, dayOfWeek))
 
-    private fun jpVernalEquinoxDay(year: Int): Int =
-        (20.8431 + 0.242194 * (year - 1980) - ((year - 1980) / 4)).toInt()
+    private fun jpVernalEquinoxDay(year: Int): Int = (20.8431 + 0.242194 * (year - 1980) - ((year - 1980) / 4)).toInt()
 
-    private fun jpAutumnalEquinoxDay(year: Int): Int =
-        (23.2488 + 0.242194 * (year - 1980) - ((year - 1980) / 4)).toInt()
+    private fun jpAutumnalEquinoxDay(year: Int): Int = (23.2488 + 0.242194 * (year - 1980) - ((year - 1980) / 4)).toInt()
 
     companion object {
         private val CN_STATUTORY_HOLIDAYS_2025_2027: Map<LocalDate, String> =

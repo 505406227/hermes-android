@@ -33,20 +33,29 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import kotlinx.coroutines.delay
 
 internal fun isCalendarLanguage(info: String): Boolean =
-    info.trim().takeWhile { !it.isWhitespace() }.substringBefore(';').lowercase(Locale.ROOT) in
+    info
+        .trim()
+        .takeWhile { !it.isWhitespace() }
+        .substringBefore(';')
+        .lowercase(Locale.ROOT) in
         setOf("ics", "ical", "icalendar", "text/calendar", "vcalendar")
 
 internal fun String.startsWithCalendar(): Boolean {
-    val first = trimStart().removePrefix("\uFEFF").lineSequence().firstOrNull()?.trim()
+    val first =
+        trimStart()
+            .removePrefix("\uFEFF")
+            .lineSequence()
+            .firstOrNull()
+            ?.trim()
     return first.equals("BEGIN:VCALENDAR", true) || first.equals("BEGIN:VEVENT", true)
 }
 
@@ -68,8 +77,9 @@ internal data class CalendarLabel(
     val day: LocalDate,
     val time: String,
 ) {
-    fun spoken(event: ReplyCalendarEvent): String =
-        listOfNotNull(event.title, fullDay.format(day), time, event.location).joinToString("，")
+    fun spoken(event: ReplyCalendarEvent): String {
+        return listOfNotNull(event.title, fullDay.format(day), time, event.location).joinToString("，")
+    }
 }
 
 /** Timed events are presented on the phone's clock. All-day end dates are exclusive. */
@@ -80,29 +90,39 @@ internal fun ReplyCalendarEvent.labelIn(localZone: ZoneId): CalendarLabel {
     val date = from.toLocalDate()
     val last = until.toLocalDate().let { if (start.allDay) it.minusDays(1) else it }
     val endDate = (if (date.year == last.year) monthDay else fullDay).format(last)
-    val span = when {
-        start.allDay && date == last -> "全天"
-        start.allDay -> "至${endDate} · 全天"
-        end.millis == start.millis -> timeOnly.format(from)
-        date == last -> "${timeOnly.format(from)}–${timeOnly.format(until)}"
-        else -> "${timeOnly.format(from)} 至 $endDate ${timeOnly.format(until)}"
-    }
+    val span =
+        when {
+            start.allDay && date == last -> "全天"
+            start.allDay -> "至$endDate · 全天"
+            end.millis == start.millis -> timeOnly.format(from)
+            date == last -> "${timeOnly.format(from)}–${timeOnly.format(until)}"
+            else -> "${timeOnly.format(from)} 至 $endDate ${timeOnly.format(until)}"
+        }
     val local = !start.allDay && from.offset != from.withZoneSameInstant(start.zone).offset
-    val time = buildString {
-        append(weekday.format(date))
-        append("  ")
-        append(span)
-        if (local) append(" · 本地时间")
-        if (recurrenceRule != null) append(" · 重复")
-    }
+    val time =
+        buildString {
+            append(weekday.format(date))
+            append("  ")
+            append(span)
+            if (local) append(" · 本地时间")
+            if (recurrenceRule != null) append(" · 重复")
+        }
     return CalendarLabel(date, time)
 }
 
 internal fun String.calendarFile(): ByteArray {
-    val calendar = removePrefix("\uFEFF").trimIndent().trim().lineSequence().joinToString("\r\n")
-    val complete = if (calendar.startsWith("BEGIN:VEVENT", ignoreCase = true)) {
-        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Hermes Android//Calendar//ZH\r\n$calendar\r\nEND:VCALENDAR"
-    } else calendar
+    val calendar =
+        removePrefix("\uFEFF")
+            .trimIndent()
+            .trim()
+            .lineSequence()
+            .joinToString("\r\n")
+    val complete =
+        if (calendar.startsWith("BEGIN:VEVENT", ignoreCase = true)) {
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Hermes Android//Calendar//ZH\r\n$calendar\r\nEND:VCALENDAR"
+        } else {
+            calendar
+        }
     return "$complete\r\n".toByteArray(Charsets.UTF_8)
 }
 
@@ -123,9 +143,17 @@ internal fun ReplyCalendarCard(
     var visibleCount by remember(raw) { mutableIntStateOf(3) }
     var copied by remember(raw) { mutableStateOf(false) }
     var showSource by remember(raw) { mutableStateOf(false) }
-    LaunchedEffect(copied) { if (copied) { delay(1200); copied = false } }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1200)
+            copied = false
+        }
+    }
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(p.surface)
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(p.surface)
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -133,7 +161,8 @@ internal fun ReplyCalendarCard(
             Text(
                 if (events.size == 1) "日程" else "${events.size} 项日程",
                 Modifier.weight(1f).padding(start = 4.dp),
-                style = typography.labelLarge, color = p.ink2,
+                style = typography.labelLarge,
+                color = p.ink2,
             )
             DisableSelection {
                 if (interactive) {
@@ -141,17 +170,20 @@ internal fun ReplyCalendarCard(
                         if (copied) AppIconName.Check else AppIconName.Copy,
                         if (copied) "日历原文已复制" else "复制日历原文",
                         onClick = { copied = copyCode(context, raw) },
-                        compact = true, tint = if (copied) accent else p.ink2,
+                        compact = true,
+                        tint = if (copied) accent else p.ink2,
                     )
                 }
                 if (saver != null) {
                     HermesIconButton(
-                        AppIconName.Download, "保存日历文件",
+                        AppIconName.Download,
+                        "保存日历文件",
                         onClick = {
                             val day = events.first().labelIn(localZone).day
                             saver("日程-$day.ics", "text/calendar") { raw.calendarFile() }
                         },
-                        compact = true, tint = p.ink2,
+                        compact = true,
+                        tint = p.ink2,
                     )
                 }
             }
@@ -159,22 +191,40 @@ internal fun ReplyCalendarCard(
         for (event in events.take(visibleCount)) {
             val label = remember(event, localZone) { event.labelIn(localZone) }
             val add = interactive && !calendar.exportOnly
-            val action = if (add) Modifier.clickable(
-                role = Role.Button, onClickLabel = "加入系统日历",
-                onClick = { openCalendarDraft(context, event) },
-            ) else Modifier
+            val action =
+                if (add) {
+                    Modifier.clickable(
+                        role = Role.Button,
+                        onClickLabel = "加入系统日历",
+                        onClick = { openCalendarDraft(context, event) },
+                    )
+                } else {
+                    Modifier
+                }
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).then(action).padding(vertical = 8.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .then(action)
+                    .padding(vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(
-                    Modifier.widthIn(min = 64.dp).clip(RoundedCornerShape(14.dp))
-                        .background(p.accentSoft).padding(horizontal = 7.dp, vertical = 7.dp),
+                    Modifier
+                        .widthIn(min = 64.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(p.accentSoft)
+                        .padding(horizontal = 7.dp, vertical = 7.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text("${label.day.year}.${label.day.monthValue}", style = typography.labelSmall, color = p.accentInk)
-                    Text(label.day.dayOfMonth.toString(), style = typography.headlineSmall, color = p.accentInk, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        label.day.dayOfMonth.toString(),
+                        style = typography.headlineSmall,
+                        color = p.accentInk,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(event.title, style = typography.titleMedium, color = p.ink, maxLines = 3, overflow = TextOverflow.Ellipsis)
@@ -185,8 +235,11 @@ internal fun ReplyCalendarCard(
                 }
                 if (add) {
                     AppIcon(
-                        name = AppIconName.Add, tint = accent, size = 20.dp,
-                        contentDescription = "加入系统日历", modifier = Modifier.padding(end = 6.dp),
+                        name = AppIconName.Add,
+                        tint = accent,
+                        size = 20.dp,
+                        contentDescription = "加入系统日历",
+                        modifier = Modifier.padding(end = 6.dp),
                     )
                 }
             }
@@ -209,7 +262,10 @@ internal fun ReplyCalendarCard(
 }
 
 @Composable
-private fun CalendarLink(text: String, action: () -> Unit) {
+private fun CalendarLink(
+    text: String,
+    action: () -> Unit,
+) {
     androidx.compose.material3.TextButton(onClick = action) { Text(text) }
 }
 
