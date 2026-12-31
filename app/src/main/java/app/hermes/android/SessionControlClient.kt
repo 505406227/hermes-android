@@ -344,7 +344,7 @@ private const val CREDENTIAL_KV_KEY =
 
 private val credentialKvPattern =
     Regex(
-        """(?i)(?:"\s*$CREDENTIAL_KV_KEY\s*"|'\s*$CREDENTIAL_KV_KEY\s*'|\\"\s*$CREDENTIAL_KV_KEY\s*\\"|\\'\s*$CREDENTIAL_KV_KEY\s*\\'|\b$CREDENTIAL_KV_KEY\b)\s*[:=]\s*(?:"(?:\\.|[^"\\\r\n])*(?:"|(?=\r|\n|$))|'(?:\\.|[^'\\\r\n])*(?:'|(?=\r|\n|$))|\\"(?:[^"\\\r\n]|\\(?!"))*\\"|\\'(?:[^'\\\r\n]|\\(?!'))*\\'|(?:(?:Bearer|Basic|Token|ApiKey)\s+)?(?:"(?:\\.|[^"\\\r\n])*(?:"|(?=\r|\n|$))|'(?:\\.|[^'\\\r\n])*(?:'|(?=\r|\n|$))|\[REDACTED\](?=[\s'",;}\]]|$)|[^\s'",;}\]]+))""",
+        """(?i)(?:"\s*$CREDENTIAL_KV_KEY\s*"|'\s*$CREDENTIAL_KV_KEY\s*'|\\"\s*$CREDENTIAL_KV_KEY\s*\\"|\\'\s*$CREDENTIAL_KV_KEY\s*\\'|\b$CREDENTIAL_KV_KEY\b)\s*[:=]\s*(?:"(?:\\.|[^"\\\r\n])*(?:"|(?=\r|\n|$))|'(?:\\.|[^'\\\r\n])*(?:'|(?=\r|\n|$))|\\"(?:[^"\\\r\n]|\\(?!"))*\\"|\\'(?:[^'\\\r\n]|\\(?!'))*\\'|(?:(?:Bearer|Basic|Token|ApiKey)\s+)?(?:"(?:\\.|[^"\\\r\n])*(?:"|(?=\r|\n|$))|'(?:\\.|[^'\\\r\n])*(?:'|(?=\r|\n|$))|\[REDACTED\][^\s'",;}\]]*|[^\s'",;}\]]+))""",
     )
 private val knownSecretTokenPattern =
     Regex(

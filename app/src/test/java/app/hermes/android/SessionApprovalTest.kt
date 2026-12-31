@@ -729,6 +729,7 @@ class SessionApprovalTest {
         // [REDACTED] token boundary prevents leaking adjacent suffix or stray brackets.
         assertEquals("[凭据已隐藏]", sanitizeFreeTextHostPaths("token=[REDACTED]"))
         assertEquals("[凭据已隐藏]", sanitizeFreeTextHostPaths("token=[REDACTED]leakedTail"))
+        assertEquals("[[凭据已隐藏]]", sanitizeFreeTextHostPaths("[token=[REDACTED]]"))
 
         val plain = "a".repeat(20_000)
         val repeatedScheme = "ab://".repeat(10_000)
