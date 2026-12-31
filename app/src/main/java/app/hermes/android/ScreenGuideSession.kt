@@ -455,6 +455,67 @@ internal fun resolvePixelCaptureFailure(
         else -> restrictedError()
     }
 
+internal const val LAUNCH_READY_TIMEOUT_MS = 5_000L
+internal const val LAUNCH_READY_POLL_MS = 100L
+
+internal sealed interface LaunchReadinessResult {
+    data object Ready : LaunchReadinessResult
+
+    data object Paused : LaunchReadinessResult
+
+    data object Restricted : LaunchReadinessResult
+
+    data object TakenOver : LaunchReadinessResult
+
+    data object TimedOut : LaunchReadinessResult
+}
+
+internal fun launchOutcomeUnconfirmed(takenOver: Boolean = false): JSONObject =
+    computerFailure(
+        code = "timeout_outcome_unknown",
+        message =
+            if (takenOver) {
+                "Launch was sent, but another window took the foreground before the requested app became ready."
+            } else {
+                "Launch was sent, but the requested app window was not confirmed ready in the foreground before timeout."
+            },
+    ).put("effect", "unverifiable")
+        .put("verified", false)
+        .put("target_selected", false)
+
+internal suspend fun awaitLaunchTargetReady(
+    timeoutMs: Long = LAUNCH_READY_TIMEOUT_MS,
+    pollIntervalMs: Long = LAUNCH_READY_POLL_MS,
+    isPaused: () -> Boolean,
+    isLive: () -> Boolean,
+    isTargetControlAllowed: () -> Boolean,
+    observeForeground: () -> LaunchForegroundObservation,
+    nowUptimeMs: () -> Long,
+    awaitSignal: suspend (maxWaitMs: Long) -> Unit,
+): LaunchReadinessResult {
+    val deadlineMs = nowUptimeMs() + timeoutMs.coerceAtLeast(0L)
+    while (true) {
+        currentCoroutineContext().ensureActive()
+        if (isPaused()) return LaunchReadinessResult.Paused
+        if (!isLive() || !isTargetControlAllowed()) return LaunchReadinessResult.Restricted
+        when (observeForeground()) {
+            LaunchForegroundObservation.TargetReady -> {
+                if (isPaused()) return LaunchReadinessResult.Paused
+                if (!isLive() || !isTargetControlAllowed()) return LaunchReadinessResult.Restricted
+                return LaunchReadinessResult.Ready
+            }
+            LaunchForegroundObservation.TargetBlocked ->
+                return if (isPaused()) LaunchReadinessResult.Paused else LaunchReadinessResult.Restricted
+            LaunchForegroundObservation.OtherForegroundTakenOver ->
+                return if (isPaused()) LaunchReadinessResult.Paused else LaunchReadinessResult.TakenOver
+            LaunchForegroundObservation.Pending -> Unit
+        }
+        val remainingMs = deadlineMs - nowUptimeMs()
+        if (remainingMs <= 0L) return LaunchReadinessResult.TimedOut
+        awaitSignal(minOf(pollIntervalMs.coerceAtLeast(1L), remainingMs))
+    }
+}
+
 internal fun shouldCaptureVisualSafetyPixels(
     mode: String,
     canCapture: Boolean,
@@ -494,6 +555,7 @@ internal class ScreenGuideSession(
     private val reader = ScreenGuideReader(service, this, ::covered)
     private val views = LinkedHashMap<PhoneCallScope, PhoneComputerView>()
     private val pauseWaiters = mutableListOf<() -> Unit>()
+    private val launchWaiters = mutableListOf<() -> Unit>()
     private val appIds = mutableMapOf<String, Int>()
     private var apps: List<PhoneAssistTarget>? = null
     private var homePackages: Set<String> = emptySet()
@@ -601,6 +663,47 @@ internal class ScreenGuideSession(
                 pauseWaiters.toList().also { pauseWaiters.clear() }
             }
         snapshot.forEach { it() }
+        drainLaunchWaiters()
+    }
+
+    private fun drainLaunchWaiters() {
+        val snapshot =
+            synchronized(launchWaiters) {
+                launchWaiters.toList().also { launchWaiters.clear() }
+            }
+        snapshot.forEach { it() }
+    }
+
+    internal fun onWindowStateChanged() {
+        drainLaunchWaiters()
+    }
+
+    internal suspend fun awaitLaunchSignal(maxWaitMs: Long) {
+        if (maxWaitMs <= 0L || paused || closed || !live()) return
+        var registeredWaiter: (() -> Unit)? = null
+        try {
+            withTimeoutOrNull(maxWaitMs) {
+                suspendCancellableCoroutine<Unit> { cont ->
+                    val resumed = AtomicBoolean(false)
+                    val waiter: () -> Unit = {
+                        if (resumed.compareAndSet(false, true) && cont.isActive) {
+                            cont.resume(Unit)
+                        }
+                    }
+                    registeredWaiter = waiter
+                    synchronized(launchWaiters) { launchWaiters.add(waiter) }
+                    cont.invokeOnCancellation {
+                        synchronized(launchWaiters) { launchWaiters.remove(waiter) }
+                    }
+                    if (paused || closed || !live()) {
+                        synchronized(launchWaiters) { launchWaiters.remove(waiter) }
+                        waiter()
+                    }
+                }
+            }
+        } finally {
+            registeredWaiter?.let { waiter -> synchronized(launchWaiters) { launchWaiters.remove(waiter) } }
+        }
     }
 
     internal fun onTouchYieldStateChanged(state: TouchYieldState) {
@@ -896,15 +999,54 @@ internal class ScreenGuideSession(
             return accepted()
         }
         if (paused) return pausedError()
-        if (!live()) return pausedOr(::restricted)
+        if (!live() || !grant.canControl(target.pkg)) return pausedOr(::restricted)
+        val initial = service.captureInitialLaunchForegroundState(this)
+        when (
+            service.observeLaunchForeground(
+                this,
+                target.pkg,
+                initial.rawPkg,
+                initialFocusedSystemPresent = initial.focusedSystemWindowPresent,
+            )
+        ) {
+            LaunchForegroundObservation.TargetReady -> return accepted()
+            LaunchForegroundObservation.TargetBlocked -> return pausedOr(::restricted)
+            LaunchForegroundObservation.Pending,
+            LaunchForegroundObservation.OtherForegroundTakenOver,
+            -> Unit
+        }
+        if (paused) return pausedError()
+        if (!live() || !grant.canControl(target.pkg)) return pausedOr(::restricted)
         val token = service.touchYield.beginAction(ScreenActionKind.AppLaunch, target.pkg)
-        return try {
+        try {
             target.launch(service)
             service.touchYield.finishAction(token)
-            accepted()
         } catch (_: RuntimeException) {
             service.touchYield.cancelAction(token)
-            unavailable()
+            return pausedOr(::unavailable)
+        }
+        return when (
+            awaitLaunchTargetReady(
+                isPaused = { paused },
+                isLive = ::live,
+                isTargetControlAllowed = { grant.canControl(target.pkg) },
+                observeForeground = {
+                    service.observeLaunchForeground(
+                        this,
+                        target.pkg,
+                        initial.rawPkg,
+                        initialFocusedSystemPresent = initial.focusedSystemWindowPresent,
+                    )
+                },
+                nowUptimeMs = SystemClock::uptimeMillis,
+                awaitSignal = ::awaitLaunchSignal,
+            )
+        ) {
+            LaunchReadinessResult.Ready -> accepted()
+            LaunchReadinessResult.Paused -> pausedError()
+            LaunchReadinessResult.Restricted -> pausedOr(::restricted)
+            LaunchReadinessResult.TakenOver -> launchOutcomeUnconfirmed(takenOver = true)
+            LaunchReadinessResult.TimedOut -> launchOutcomeUnconfirmed(takenOver = false)
         }
     }
 

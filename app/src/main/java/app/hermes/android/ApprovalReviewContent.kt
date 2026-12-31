@@ -228,12 +228,374 @@ internal data class ApprovalReviewFact(
     val detail: String? = null,
 )
 
+internal data class ApprovalUiCopy(
+    val zh: Boolean,
+    val unspecified: String,
+    val unspecifiedIncomplete: String,
+    val titleEdit: String,
+    val titleAccess: String,
+    val titleNetwork: String,
+    val titleCommand: String,
+    val titleSchedule: String,
+    val titleScheduleEdit: String,
+    val titleAction: String,
+    val botLabel: String,
+    val sessionLabel: String,
+    val targetFilesLabel: String,
+    val pathLabel: String,
+    val targetHostLabel: String,
+    val targetLabel: String,
+    val runsOnLabel: String,
+    val executionBoundaryLabel: String,
+    val whyLabel: String,
+    val impactLabel: String,
+    val relatedJobsLabel: String,
+    val ruleSuggestionLabel: String,
+    val toolLabel: String,
+    val accessLabel: String,
+    val riskLabel: String,
+    val bubbleDeviceLabel: String,
+    val bubbleCommandLabel: String,
+    val bubbleHostLabel: String,
+    val bubbleDescriptionLabel: String,
+    val bubbleFallbackConfirm: String,
+    val colon: String,
+    val kvSep: String,
+    val listSep: String,
+    val whyJoiner: String,
+    val unknown: String,
+    val sourceVerified: String,
+    val sourceConfigured: String,
+    val availabilityUnavailable: String,
+    val boundaryToolHost: String,
+    val boundaryDevice: String,
+    val mountsHost: String,
+    val mountsDevice: String,
+    val mountsListedTruncated: String,
+    val mountsListedEmpty: String,
+    val mountsUnknown: String,
+    val hostAccessSuffix: String,
+    val networkUnrestricted: String,
+    val networkOn: String,
+    val networkOff: String,
+    val networkUnknown: String,
+    val effectSend: String,
+    val effectDraft: String,
+    val effectDelete: String,
+    val effectRecipientsTruncated: String,
+    val effectRecipientsUnknown: String,
+    val effectReversible: String,
+    val effectIrreversible: String,
+    val effectReversibleUnknown: String,
+    val effectUnreadableTruncated: String,
+    val jobsUnavailable: String,
+    val jobFallbackName: String,
+    val runsOnDevice: String,
+    val viewOriginal: String,
+    val hideOriginal: String,
+    val expandFullAction: String,
+    val collapseFullAction: String,
+    val deny: String,
+    val allowOnce: String,
+    val addDenialReason: String,
+    val moreOptions: String,
+    val allowForSession: String,
+    val alwaysAllow: String,
+    val cancel: String,
+    val confirmAlwaysAllow: String,
+    val confirmHeadingAlways: String,
+    val confirmHeadingSession: String,
+    val confirmImpactAlways: String,
+    val confirmImpactSession: String,
+    val confirmDetailsHeader: String,
+    val confirmScopeLabel: String,
+    val confirmScopeAlways: String,
+    val confirmScopeSession: String,
+    val confirmCommandLabel: String,
+    val accessReadOnly: String,
+    val accessReadWrite: String,
+    val selectAll: String,
+    val clearAll: String,
+    val untitledJob: String,
+    val editUnavailable: String,
+    val pendingActionLabel: String,
+    val missingActionText: String,
+    val statusSubmitting: String,
+    val statusExpired: String,
+    val statusJobsUnavailable: String,
+    val statusBlankTargetJob: String,
+    val statusJobsChecklistUnsupported: String,
+    val statusJobsNoneSelected: String,
+    val statusUnavailable: String,
+    val statusBlocked: String,
+    val statusExpansionBlocked: String,
+) {
+    fun mountsListed(
+        head: String,
+        tail: String,
+    ): String = if (zh) "仅列出路径：$head$tail" else "Listed paths only: $head$tail"
+
+    fun andMoreCount(
+        count: Int,
+        more: Boolean,
+    ): String =
+        if (zh) {
+            " 等 $count${if (more) "+" else ""} 项"
+        } else {
+            " ($count${if (more) "+" else ""} total)"
+        }
+
+    fun effectRecipients(text: String): String = if (zh) "对象：$text" else "To: $text"
+
+    fun effectAccount(text: String): String = if (zh) "账号：$text" else "Account: $text"
+
+    fun effectUnreadable(text: String): String = if (zh) "未读取：$text" else "Unread: $text"
+
+    fun jobsMore(count: Int): String =
+        if (zh) " 等共 $count 项（需核对全部任务）" else " ($count total; review all jobs)"
+
+    fun jobsMoreBubble(count: Int): String = if (zh) " 等共 $count 项" else " ($count total)"
+
+    fun ruleProposal(count: Int): String =
+        if (zh) {
+            "可在桌面端保存 $count 条当前 Bot 匹配规则"
+        } else {
+            "$count matching rule(s) can be saved on desktop for this Bot"
+        }
+
+    fun allowSelected(count: Int): String = if (zh) "允许所选 ($count)" else "Allow selected ($count)"
+
+    fun jobsChecklistHeader(
+        selected: Int,
+        total: Int,
+    ): String = if (zh) "定时任务（已选 $selected / $total）" else "Scheduled jobs ($selected / $total selected)"
+}
+
+private val APPROVAL_UI_COPY_ZH =
+    ApprovalUiCopy(
+        zh = true,
+        unspecified = APPROVAL_UNSPECIFIED,
+        unspecifiedIncomplete = "未提供（预览不完整）",
+        titleEdit = "文件修改审批",
+        titleAccess = "目录访问审批",
+        titleNetwork = "网络访问审批",
+        titleCommand = "命令执行审批",
+        titleSchedule = "定时任务审批",
+        titleScheduleEdit = "定时任务修改审批",
+        titleAction = "操作审批",
+        botLabel = "Bot",
+        sessionLabel = "会话",
+        targetFilesLabel = "目标文件",
+        pathLabel = "路径",
+        targetHostLabel = "目标主机",
+        targetLabel = "目标",
+        runsOnLabel = "运行位置",
+        executionBoundaryLabel = "执行边界",
+        whyLabel = "触发原因",
+        impactLabel = "操作影响",
+        relatedJobsLabel = "关联任务",
+        ruleSuggestionLabel = "规则建议",
+        toolLabel = "工具",
+        accessLabel = "权限",
+        riskLabel = "风险",
+        bubbleDeviceLabel = "设备",
+        bubbleCommandLabel = "命令",
+        bubbleHostLabel = "主机",
+        bubbleDescriptionLabel = "说明",
+        bubbleFallbackConfirm = "确认执行此操作？",
+        colon = "：",
+        kvSep = "：",
+        listSep = "、",
+        whyJoiner = "；",
+        unknown = "未知",
+        sourceVerified = "已核实",
+        sourceConfigured = "已配置",
+        availabilityUnavailable = "不可用",
+        boundaryToolHost = "工具宿主",
+        boundaryDevice = "用户设备",
+        mountsHost = "可见宿主目录",
+        mountsDevice = "可见设备目录",
+        mountsListedTruncated = "仅列出路径（含更多未显示项）",
+        mountsListedEmpty = "仅列出路径（0）",
+        mountsUnknown = "挂载未知",
+        hostAccessSuffix = "（含宿主访问权限）",
+        networkUnrestricted = "网络不受限",
+        networkOn = "允许联网",
+        networkOff = "离线",
+        networkUnknown = "网络未知",
+        effectSend = "发送",
+        effectDraft = "起草",
+        effectDelete = "删除",
+        effectRecipientsTruncated = "对象：未知（含更多未显示项）",
+        effectRecipientsUnknown = "对象：未知",
+        effectReversible = "可撤销",
+        effectIrreversible = "不可撤销",
+        effectReversibleUnknown = "是否可撤销：未知",
+        effectUnreadableTruncated = "未读取：含更多未显示项",
+        jobsUnavailable = "不可用（请打开原会话核对）",
+        jobFallbackName = "任务",
+        runsOnDevice = "你的设备",
+        viewOriginal = "查看原样",
+        hideOriginal = "收起原样",
+        expandFullAction = "展开完整内容",
+        collapseFullAction = "收起",
+        deny = "拒绝",
+        allowOnce = "允许一次",
+        addDenialReason = "附带拒绝原因",
+        moreOptions = "更多授权选项",
+        allowForSession = "本会话允许",
+        alwaysAllow = "始终允许",
+        cancel = "取消",
+        confirmAlwaysAllow = "确认始终允许",
+        confirmHeadingAlways = "高风险：确认始终允许同类操作",
+        confirmHeadingSession = "确认本会话允许同类操作",
+        confirmImpactAlways =
+            "当前 Bot 以后执行同类操作可能不再询问，也可能涉及其他应用；" +
+                "规则未能保存时，本次运行期间仍可能生效。" +
+                "切回人工审批会保留规则。撤销需在该 Bot 的 Hermes 配置里移除。",
+        confirmImpactSession = "允许后，Hermes 在本会话中执行同类操作时将不再询问。设备操作按动作和前台或后台执行方式区分，可能涉及本会话中的其他设备。",
+        confirmDetailsHeader = "本次扩大授权将影响以下内容",
+        confirmScopeLabel = "授权范围",
+        confirmScopeAlways = "当前 Bot 的后续同类操作",
+        confirmScopeSession = "当前会话同类操作",
+        confirmCommandLabel = "完整操作（请核对末尾）",
+        accessReadOnly = "只读",
+        accessReadWrite = "读写",
+        selectAll = "全选",
+        clearAll = "全不选",
+        untitledJob = "未命名任务",
+        editUnavailable = "修改内容显示不全",
+        pendingActionLabel = "待执行操作",
+        missingActionText = "操作内容：$APPROVAL_UNSPECIFIED",
+        statusSubmitting = "提交中…",
+        statusExpired = "审批已超时，无法再提交。",
+        statusJobsUnavailable = "任务清单数据不完整或校验失败，为防误放行已禁止批准，请点击「拒绝」或重新发起。",
+        statusBlankTargetJob = "任务清单中存在缺少名称或说明的记录，为防误放行已禁止批准，请点击「拒绝」或重新发起。",
+        statusJobsChecklistUnsupported = "当前入口暂不支持逐项勾选，请打开原会话处理或点击「拒绝」。",
+        statusJobsNoneSelected = "未勾选任何任务。请至少勾选一项，或点击「拒绝」全部放弃。",
+        statusUnavailable = "暂时无法提交。请核对原会话和连接。",
+        statusBlocked = "请先核对上一项操作。",
+        statusExpansionBlocked = "动作或目标未核实，不允许扩大授权范围。",
+    )
+
+private val APPROVAL_UI_COPY_EN =
+    ApprovalUiCopy(
+        zh = false,
+        unspecified = "Not provided",
+        unspecifiedIncomplete = "Not provided (incomplete preview)",
+        titleEdit = "Edit approval",
+        titleAccess = "Access approval",
+        titleNetwork = "Network approval",
+        titleCommand = "Command approval",
+        titleSchedule = "Schedule approval",
+        titleScheduleEdit = "Schedule edit approval",
+        titleAction = "Action approval",
+        botLabel = "Bot",
+        sessionLabel = "Session",
+        targetFilesLabel = "Target files",
+        pathLabel = "Path",
+        targetHostLabel = "Target host",
+        targetLabel = "Target",
+        runsOnLabel = "Runs on",
+        executionBoundaryLabel = "Execution boundary",
+        whyLabel = "Why asked",
+        impactLabel = "Impact",
+        relatedJobsLabel = "Related jobs",
+        ruleSuggestionLabel = "Rule suggestion",
+        toolLabel = "Tool",
+        accessLabel = "Access",
+        riskLabel = "Risk",
+        bubbleDeviceLabel = "Device",
+        bubbleCommandLabel = "Command",
+        bubbleHostLabel = "Host",
+        bubbleDescriptionLabel = "Details",
+        bubbleFallbackConfirm = "Allow this action?",
+        colon = ":",
+        kvSep = ": ",
+        listSep = ", ",
+        whyJoiner = "; ",
+        unknown = "Unknown",
+        sourceVerified = "Verified",
+        sourceConfigured = "Configured",
+        availabilityUnavailable = "Unavailable",
+        boundaryToolHost = "Tool host",
+        boundaryDevice = "Your device",
+        mountsHost = "Host directories visible",
+        mountsDevice = "Device directories visible",
+        mountsListedTruncated = "Listed paths only (more omitted)",
+        mountsListedEmpty = "Listed paths only (0)",
+        mountsUnknown = "Mounts unknown",
+        hostAccessSuffix = " (with host access)",
+        networkUnrestricted = "Unrestricted network",
+        networkOn = "Network on",
+        networkOff = "Offline",
+        networkUnknown = "Network unknown",
+        effectSend = "Send",
+        effectDraft = "Draft",
+        effectDelete = "Delete",
+        effectRecipientsTruncated = "To: Unknown (more omitted)",
+        effectRecipientsUnknown = "To: Unknown",
+        effectReversible = "Reversible",
+        effectIrreversible = "Irreversible",
+        effectReversibleUnknown = "Reversible: Unknown",
+        effectUnreadableTruncated = "Unread: more omitted",
+        jobsUnavailable = "Unavailable (check original chat)",
+        jobFallbackName = "Job",
+        runsOnDevice = "Your device",
+        viewOriginal = "View original",
+        hideOriginal = "Hide original",
+        expandFullAction = "Show full action",
+        collapseFullAction = "Collapse",
+        deny = "Deny",
+        allowOnce = "Allow once",
+        addDenialReason = "Add denial reason",
+        moreOptions = "More options",
+        allowForSession = "Allow for session",
+        alwaysAllow = "Always allow",
+        cancel = "Cancel",
+        confirmAlwaysAllow = "Confirm always allow",
+        confirmHeadingAlways = "High risk: confirm always allow",
+        confirmHeadingSession = "Confirm session approval",
+        confirmImpactAlways =
+            "Similar actions by this Bot may run without asking, including across other apps; " +
+                "if saving fails, it may still apply for this run. " +
+                "Switching back to manual keeps saved rules. Remove it in this Bot's Hermes config to revoke.",
+        confirmImpactSession =
+            "Hermes won't ask again for similar actions in this chat. " +
+                "Device actions are scoped by action and foreground/background mode and may cover other devices in this chat.",
+        confirmDetailsHeader = "What this broader approval covers",
+        confirmScopeLabel = "Scope",
+        confirmScopeAlways = "Future similar actions for this Bot",
+        confirmScopeSession = "Similar actions in this chat",
+        confirmCommandLabel = "Full action (check the end)",
+        accessReadOnly = "Read-only",
+        accessReadWrite = "Read & write",
+        selectAll = "Select all",
+        clearAll = "Clear all",
+        untitledJob = "Untitled job",
+        editUnavailable = "Edit preview incomplete",
+        pendingActionLabel = "Pending action",
+        missingActionText = "Action: Not provided",
+        statusSubmitting = "Submitting…",
+        statusExpired = "Approval expired and can no longer be submitted.",
+        statusJobsUnavailable = "Job list is incomplete or failed verification. Approval is blocked; deny or retry.",
+        statusBlankTargetJob = "Some jobs are missing a name or summary. Approval is blocked; deny or retry.",
+        statusJobsChecklistUnsupported = "Per-job selection is unavailable here. Handle it in the original chat or deny.",
+        statusJobsNoneSelected = "No jobs selected. Select at least one job, or deny to skip all.",
+        statusUnavailable = "Cannot submit right now. Check the original chat and connection.",
+        statusBlocked = "Finish reviewing the previous action first.",
+        statusExpansionBlocked = "Action or target is unverified; broader approval is disabled.",
+    )
+
+internal fun approvalUiCopy(locale: HermesLocale): ApprovalUiCopy =
+    if (locale == HermesLocale.ZH_CN) APPROVAL_UI_COPY_ZH else APPROVAL_UI_COPY_EN
+
 internal data class ApprovalWhyDisplay(
     val shortSummary: String,
     val rawDetail: String?,
 )
 
-private val APPROVAL_WHY_LAYER_PREFIXES =
+private val APPROVAL_WHY_LAYER_PREFIXES_ZH =
     listOf(
         "Asked because approvals are set to Manual and no saved approval for this chat or profile covers this. " +
             "A session approval covers only the chat it was given in." to "当前为人工审批，且暂无匹配授权",
@@ -245,6 +607,28 @@ private val APPROVAL_WHY_LAYER_PREFIXES =
         "之所以询问，是因为智能审查判定其有风险，因此只提供一次性回答。" to "智能审批判定有风险，仅支持单次确认",
         "Asked because this kind of command is approved one run at a time, so saved approvals never cover it." to "此类操作每次均需单独确认",
         "之所以询问，是因为此类命令每次运行都需单独审批，已保存的审批永远不会涵盖它。" to "此类操作每次均需单独确认",
+    )
+
+private val APPROVAL_WHY_LAYER_PREFIXES_EN =
+    listOf(
+        "Asked because approvals are set to Manual and no saved approval for this chat or profile covers this. " +
+            "A session approval covers only the chat it was given in." to
+            "Manual approval is active, and no saved approval covers this",
+        "之所以询问，是因为审批设为手动，且此聊天或配置文件没有已保存的审批涵盖此项。会话审批只适用于给出它的那个聊天。" to
+            "Manual approval is active, and no saved approval covers this",
+        "Asked because smart review could not clear this on its own and no saved approval for this chat or profile covers it. " +
+            "A session approval covers only the chat it was given in." to
+            "Smart review could not auto-approve, and no saved approval covers this",
+        "之所以询问，是因为智能审查无法自行放行，且此聊天或配置文件没有已保存的审批涵盖它。会话审批只适用于给出它的那个聊天。" to
+            "Smart review could not auto-approve, and no saved approval covers this",
+        "Asked because smart review judged this risky, so only a one-time answer is offered." to
+            "Smart review marked this risky; only one-time approval is offered",
+        "之所以询问，是因为智能审查判定其有风险，因此只提供一次性回答。" to
+            "Smart review marked this risky; only one-time approval is offered",
+        "Asked because this kind of command is approved one run at a time, so saved approvals never cover it." to
+            "This action requires one-time approval each run",
+        "之所以询问，是因为此类命令每次运行都需单独审批，已保存的审批永远不会涵盖它。" to
+            "This action requires one-time approval each run",
     )
 
 private val APPROVAL_WHY_CHAINED_EN =
@@ -280,28 +664,39 @@ private val APPROVAL_WHY_PARTIAL_ZH_SCOPED =
 private val APPROVAL_WHY_PARTIAL_ZH =
     Regex("""^已保存的审批已涵盖 (.+?)，但不涵盖 (.+)。$""", RegexOption.DOT_MATCHES_ALL)
 
-internal fun formatApprovalWhyReason(rawWhy: String?): ApprovalWhyDisplay? {
+internal fun formatApprovalWhyReason(
+    rawWhy: String?,
+    locale: HermesLocale = HermesLocale.ZH_CN,
+): ApprovalWhyDisplay? {
     val clean =
         rawWhy
             ?.let(::sanitizeApprovalFreeText)
             ?.trimApprovalSpaces()
             ?.takeIf(String::isNotEmpty)
             ?: return null
+    val zh = locale == HermesLocale.ZH_CN
     val matchSource = clean.replace(Regex("""[\r\n\t]+"""), " ")
+    val prefixes = if (zh) APPROVAL_WHY_LAYER_PREFIXES_ZH else APPROVAL_WHY_LAYER_PREFIXES_EN
     val matchedLayer =
-        APPROVAL_WHY_LAYER_PREFIXES.firstOrNull { (prefix, _) ->
+        prefixes.firstOrNull { (prefix, _) ->
             matchSource == prefix || matchSource.startsWith("$prefix ")
         } ?: return ApprovalWhyDisplay(shortSummary = clean, rawDetail = null)
     val parts = mutableListOf(matchedLayer.second)
     var middle = matchSource.removePrefix(matchedLayer.first).trimApprovalSpaces()
     var trailingClause: String? = null
     if (middle.isNotEmpty()) {
+        val chainedRender: (String) -> String = { rule ->
+            if (zh) "已保存规则 `$rule` 不适用于串联命令" else "Saved rule `$rule` does not apply to chained commands"
+        }
+        val nearRender: (String) -> String = { rule ->
+            if (zh) "已保存规则 `$rule` 未完全匹配" else "Saved rule `$rule` does not match exactly"
+        }
         val trailingMatchers =
             listOf(
-                APPROVAL_WHY_CHAINED_EN to { rule: String -> "已保存规则 `$rule` 不适用于串联命令" },
-                APPROVAL_WHY_CHAINED_ZH to { rule: String -> "已保存规则 `$rule` 不适用于串联命令" },
-                APPROVAL_WHY_NEAR_EN to { rule: String -> "已保存规则 `$rule` 未完全匹配" },
-                APPROVAL_WHY_NEAR_ZH to { rule: String -> "已保存规则 `$rule` 未完全匹配" },
+                APPROVAL_WHY_CHAINED_EN to chainedRender,
+                APPROVAL_WHY_CHAINED_ZH to chainedRender,
+                APPROVAL_WHY_NEAR_EN to nearRender,
+                APPROVAL_WHY_NEAR_ZH to nearRender,
             )
         for ((regex, render) in trailingMatchers) {
             val hit = regex.find(middle)
@@ -319,7 +714,8 @@ internal fun formatApprovalWhyReason(rawWhy: String?): ApprovalWhyDisplay? {
                 ?: APPROVAL_WHY_PARTIAL_ZH_SCOPED.find(middle)
                 ?: APPROVAL_WHY_PARTIAL_ZH.find(middle)
         if (partialHit != null) {
-            parts.add("尚未涵盖：${partialHit.groupValues[2].trimApprovalSpaces()}")
+            val uncovered = partialHit.groupValues[2].trimApprovalSpaces()
+            parts.add(if (zh) "尚未涵盖：$uncovered" else "Not covered: $uncovered")
         } else {
             parts.add(middle)
         }
@@ -327,7 +723,7 @@ internal fun formatApprovalWhyReason(rawWhy: String?): ApprovalWhyDisplay? {
     if (trailingClause != null) {
         parts.add(trailingClause)
     }
-    val shortSummary = parts.joinToString("；")
+    val shortSummary = parts.joinToString(if (zh) "；" else "; ")
     return ApprovalWhyDisplay(
         shortSummary = shortSummary,
         rawDetail = clean.takeIf { it != shortSummary },
@@ -434,13 +830,12 @@ internal fun formatApprovalDescription(
         val action = hit.groupValues[1]
         val localized =
             when (locale) {
-                HermesLocale.EN ->
-                    APPROVAL_COMPUTER_USE_ACTION_QUESTIONS_EN[action]
-                        ?: "Allow screen control to perform `$action`?"
                 HermesLocale.ZH_CN ->
                     APPROVAL_COMPUTER_USE_ACTION_QUESTIONS_ZH[action]
                         ?: "允许屏幕操控执行 `$action` 吗？"
-                else -> return ApprovalDescriptionDisplay(summary = clean, rawDetail = null)
+                else ->
+                    APPROVAL_COMPUTER_USE_ACTION_QUESTIONS_EN[action]
+                        ?: "Allow screen control to perform `$action`?"
             }
         return ApprovalDescriptionDisplay(summary = localized, rawDetail = clean.takeIf { it != localized })
     }
@@ -456,9 +851,8 @@ internal fun formatApprovalDescription(
         }
         val localized =
             when (locale) {
-                HermesLocale.EN -> "Untrusted MCP server '$server'. Allow it to run '$tool' once?"
                 HermesLocale.ZH_CN -> "未信任 MCP 服务「$server」。允许它运行「$tool」一次吗？"
-                else -> return ApprovalDescriptionDisplay(summary = clean, rawDetail = null)
+                else -> "Untrusted MCP server '$server'. Allow it to run '$tool' once?"
             }
         return ApprovalDescriptionDisplay(summary = localized, rawDetail = clean.takeIf { it != localized })
     }
@@ -474,11 +868,10 @@ internal fun formatApprovalDescription(
         }
         val localized =
             when (locale) {
-                HermesLocale.EN ->
-                    "Untrusted MCP server '$server'. Allow it to run '$tool'? (Once, this session, or always)"
                 HermesLocale.ZH_CN ->
                     "未信任 MCP 服务「$server」。允许它运行「$tool」吗？（可选一次、本会话或始终允许）"
-                else -> return ApprovalDescriptionDisplay(summary = clean, rawDetail = null)
+                else ->
+                    "Untrusted MCP server '$server'. Allow it to run '$tool'? (Once, this session, or always)"
             }
         return ApprovalDescriptionDisplay(summary = localized, rawDetail = clean.takeIf { it != localized })
     }
@@ -494,11 +887,10 @@ internal fun formatApprovalDescription(
         }
         val localized =
             when (locale) {
-                HermesLocale.EN ->
-                    "MCP server '$server' sets a per-chat spend limit. Allow running '$tool' this time? Later paid calls still ask."
                 HermesLocale.ZH_CN ->
                     "MCP 服务「$server」设有会话消费上限。允许本次运行「$tool」吗？后续付费调用仍需确认。"
-                else -> return ApprovalDescriptionDisplay(summary = clean, rawDetail = null)
+                else ->
+                    "MCP server '$server' sets a per-chat spend limit. Allow running '$tool' this time? Later paid calls still ask."
             }
         return ApprovalDescriptionDisplay(summary = localized, rawDetail = clean.takeIf { it != localized })
     }
@@ -533,10 +925,13 @@ internal fun extractApprovalRiskDetail(rawRisk: String?): String? {
     return safe
 }
 
-internal fun formatApprovalRunsOn(raw: String?): String? {
+internal fun formatApprovalRunsOn(
+    raw: String?,
+    locale: HermesLocale = HermesLocale.ZH_CN,
+): String? {
     val clean = raw?.let(::sanitizeApprovalFreeText)?.trimApprovalSpaces().orEmpty()
     if (clean.isEmpty()) return null
-    return if (clean.equals("device", ignoreCase = true)) "你的设备" else clean
+    return if (clean.equals("device", ignoreCase = true)) approvalUiCopy(locale).runsOnDevice else clean
 }
 
 internal fun buildApprovalReviewModel(
@@ -545,16 +940,17 @@ internal fun buildApprovalReviewModel(
     context: ApprovalReviewContext? = null,
     locale: HermesLocale = HermesLocale.ZH_CN,
 ): ApprovalReviewModel {
+    val copy = approvalUiCopy(locale)
     val normalizedKind = part.kind?.trim()?.lowercase()
     val title =
         when {
-            part.edit != null || part.editUnavailable -> "文件修改审批"
-            normalizedKind == "access" -> "目录访问审批"
-            normalizedKind == "network" -> "网络访问审批"
-            normalizedKind == "command" -> "命令执行审批"
-            normalizedKind == "schedule" -> "定时任务审批"
-            normalizedKind == "schedule_edit" -> "定时任务修改审批"
-            else -> "操作审批"
+            part.edit != null || part.editUnavailable -> copy.titleEdit
+            normalizedKind == "access" -> copy.titleAccess
+            normalizedKind == "network" -> copy.titleNetwork
+            normalizedKind == "command" -> copy.titleCommand
+            normalizedKind == "schedule" -> copy.titleSchedule
+            normalizedKind == "schedule_edit" -> copy.titleScheduleEdit
+            else -> copy.titleAction
         }
 
     val contextFacts =
@@ -564,14 +960,14 @@ internal fun buildApprovalReviewModel(
             val bot =
                 context.botName?.trim()?.takeIf(String::isNotEmpty)
                     ?: context.botProfile?.trim()?.takeIf(String::isNotEmpty)
-                    ?: APPROVAL_UNSPECIFIED
+                    ?: copy.unspecified
             val sessionDisplay = context.sessionLabel?.trim()?.takeIf(String::isNotEmpty)
             val sessionId = context.sessionId?.trim()?.takeIf(String::isNotEmpty)
-            val session = sessionDisplay ?: sessionId ?: APPROVAL_UNSPECIFIED
+            val session = sessionDisplay ?: sessionId ?: copy.unspecified
             listOf(
-                ApprovalReviewFact("Bot", redactApprovalCredentialsAndAddresses(bot)),
+                ApprovalReviewFact(copy.botLabel, redactApprovalCredentialsAndAddresses(bot)),
                 ApprovalReviewFact(
-                    label = "会话",
+                    label = copy.sessionLabel,
                     value = redactApprovalCredentialsAndAddresses(session),
                     monospace = sessionDisplay == null && sessionId != null,
                 ),
@@ -613,29 +1009,29 @@ internal fun buildApprovalReviewModel(
                             }.distinct()
                     add(
                         ApprovalReviewFact(
-                            label = "目标文件",
-                            value = files.joinToString("、").ifBlank { APPROVAL_UNSPECIFIED },
+                            label = copy.targetFilesLabel,
+                            value = files.joinToString(copy.listSep).ifBlank { copy.unspecified },
                             monospace = files.isNotEmpty(),
                         ),
                     )
                 }
                 part.editUnavailable -> {
-                    add(ApprovalReviewFact("目标文件", "未提供（预览不完整）"))
+                    add(ApprovalReviewFact(copy.targetFilesLabel, copy.unspecifiedIncomplete))
                 }
                 else -> {
                     if (safePath != null) {
-                        add(ApprovalReviewFact("路径", safePath, monospace = true))
+                        add(ApprovalReviewFact(copy.pathLabel, safePath, monospace = true))
                     } else if (pathOversized) {
-                        add(ApprovalReviewFact("路径", APPROVAL_OVERSIZED_PLACEHOLDER))
+                        add(ApprovalReviewFact(copy.pathLabel, APPROVAL_OVERSIZED_PLACEHOLDER))
                     } else if (normalizedKind == "access") {
-                        add(ApprovalReviewFact("路径", APPROVAL_UNSPECIFIED))
+                        add(ApprovalReviewFact(copy.pathLabel, copy.unspecified))
                     }
                     if (safeHost != null) {
-                        add(ApprovalReviewFact("目标主机", safeHost, monospace = true))
+                        add(ApprovalReviewFact(copy.targetHostLabel, safeHost, monospace = true))
                     } else if (hostOversized) {
-                        add(ApprovalReviewFact("目标主机", APPROVAL_OVERSIZED_PLACEHOLDER))
+                        add(ApprovalReviewFact(copy.targetHostLabel, APPROVAL_OVERSIZED_PLACEHOLDER))
                     } else if (normalizedKind == "network") {
-                        add(ApprovalReviewFact("目标主机", APPROVAL_UNSPECIFIED))
+                        add(ApprovalReviewFact(copy.targetHostLabel, copy.unspecified))
                     }
                     if (safePath == null &&
                         !pathOversized &&
@@ -646,90 +1042,90 @@ internal fun buildApprovalReviewModel(
                         normalizedKind != "access" &&
                         normalizedKind != "network"
                     ) {
-                        add(ApprovalReviewFact("目标", APPROVAL_UNSPECIFIED))
+                        add(ApprovalReviewFact(copy.targetLabel, copy.unspecified))
                     }
                 }
             }
-            formatApprovalRunsOn(part.runsOn)?.let { label ->
-                add(ApprovalReviewFact("运行位置", label))
+            formatApprovalRunsOn(part.runsOn, locale)?.let { label ->
+                add(ApprovalReviewFact(copy.runsOnLabel, label))
             }
             part.boundary?.let { b ->
                 val hostLabel =
                     when (b.host) {
-                        "tool_host" -> "工具宿主"
-                        "device" -> "用户设备"
+                        "tool_host" -> copy.boundaryToolHost
+                        "device" -> copy.boundaryDevice
                         else -> sanitizeApprovalFreeText(b.host)
                     }
                 val availLabel =
                     when (b.availability) {
-                        "verified" -> "已核实"
-                        "configured" -> "已配置"
-                        "unavailable" -> "不可用"
-                        else -> "未知"
+                        "verified" -> copy.sourceVerified
+                        "configured" -> copy.sourceConfigured
+                        "unavailable" -> copy.availabilityUnavailable
+                        else -> copy.unknown
                     }
                 val mountSrc =
                     when (b.mounts.source) {
-                        "verified" -> "已核实"
-                        "configured" -> "已配置"
-                        else -> "未知"
+                        "verified" -> copy.sourceVerified
+                        "configured" -> copy.sourceConfigured
+                        else -> copy.unknown
                     }
                 val mountLabel =
                     buildString {
                         append(
                             when (b.mounts.scope) {
-                                "host" -> "可见宿主目录"
-                                "device" -> "可见设备目录"
+                                "host" -> copy.mountsHost
+                                "device" -> copy.mountsDevice
                                 "listed" -> {
                                     val safePaths =
                                         b.mounts.paths.mapNotNull {
                                             sanitizeApprovalFreeText(it).trimApprovalSpaces().takeIf(String::isNotEmpty)?.take(80)
                                         }
                                     if (safePaths.isNotEmpty()) {
-                                        val head = safePaths.take(4).joinToString("、")
+                                        val head = safePaths.take(4).joinToString(copy.listSep)
                                         val more = b.mounts.pathsTruncated
                                         val tail =
                                             if (safePaths.size > 4 || more) {
-                                                " 等 ${safePaths.size}${if (more) "+" else ""} 项"
+                                                copy.andMoreCount(safePaths.size, more)
                                             } else {
                                                 ""
                                             }
-                                        "仅列出路径：$head$tail"
+                                        copy.mountsListed(head, tail)
                                     } else if (b.mounts.pathsTruncated) {
-                                        "仅列出路径（含更多未显示项）"
+                                        copy.mountsListedTruncated
                                     } else {
-                                        "仅列出路径（0）"
+                                        copy.mountsListedEmpty
                                     }
                                 }
-                                else -> "挂载未知"
+                                else -> copy.mountsUnknown
                             },
                         )
-                        if (b.mounts.hostAccess == true) append("（含宿主访问权限）")
+                        if (b.mounts.hostAccess == true) append(copy.hostAccessSuffix)
                         append("[$mountSrc]")
                     }
                 val netSrc =
                     when (b.network.source) {
-                        "verified" -> "已核实"
-                        "configured" -> "已配置"
-                        else -> "未知"
+                        "verified" -> copy.sourceVerified
+                        "configured" -> copy.sourceConfigured
+                        else -> copy.unknown
                     }
                 val netLabel =
                     when (b.network.policy) {
-                        "unrestricted" -> "网络不受限"
-                        "on" -> "允许联网"
-                        "off" -> "离线"
-                        else -> "网络未知"
+                        "unrestricted" -> copy.networkUnrestricted
+                        "on" -> copy.networkOn
+                        "off" -> copy.networkOff
+                        else -> copy.networkUnknown
                     } + "[$netSrc]"
-                add(ApprovalReviewFact("执行边界", "$hostLabel · $availLabel · $mountLabel · $netLabel"))
+                add(ApprovalReviewFact(copy.executionBoundaryLabel, "$hostLabel · $availLabel · $mountLabel · $netLabel"))
             }
-            formatApprovalWhyReason(part.why)?.let { whyDisplay ->
-                add(ApprovalReviewFact("触发原因", whyDisplay.shortSummary, detail = whyDisplay.rawDetail))
+            formatApprovalWhyReason(part.why, locale)?.let { whyDisplay ->
+                add(ApprovalReviewFact(copy.whyLabel, whyDisplay.shortSummary, detail = whyDisplay.rawDetail))
             }
             part.effect?.let { ef ->
                 val act =
                     when (ef.action) {
-                        "send" -> "发送"
-                        "draft" -> "起草"
-                        "delete" -> "删除"
+                        "send" -> copy.effectSend
+                        "draft" -> copy.effectDraft
+                        "delete" -> copy.effectDelete
                         else -> sanitizeApprovalFreeText(ef.action)
                     }
                 val detail =
@@ -740,19 +1136,19 @@ internal fun buildApprovalReviewModel(
                                 sanitizeApprovalHost(it).trimApprovalSpaces().takeIf(String::isNotEmpty)
                             }
                         if (safeRecips.isNotEmpty()) {
-                            val head = safeRecips.take(4).joinToString("、") { it.take(80) }
+                            val head = safeRecips.take(4).joinToString(copy.listSep) { it.take(80) }
                             val more = ef.recipientsTruncated
                             val tail =
                                 if (safeRecips.size > 4 || more) {
-                                    " 等 ${safeRecips.size}${if (more) "+" else ""} 项"
+                                    copy.andMoreCount(safeRecips.size, more)
                                 } else {
                                     ""
                                 }
-                            add("对象：$head$tail")
+                            add(copy.effectRecipients("$head$tail"))
                         } else if (ef.recipientsTruncated) {
-                            add("对象：未知（含更多未显示项）")
+                            add(copy.effectRecipientsTruncated)
                         } else {
-                            add("对象：未知")
+                            add(copy.effectRecipientsUnknown)
                         }
                         val safeAccount =
                             ef.account
@@ -760,13 +1156,13 @@ internal fun buildApprovalReviewModel(
                                 ?.trimApprovalSpaces()
                                 ?.takeIf(String::isNotEmpty)
                                 ?.take(80)
-                                ?: "未知"
-                        add("账号：$safeAccount")
+                                ?: copy.unknown
+                        add(copy.effectAccount(safeAccount))
                         add(
                             when (ef.reversible) {
-                                true -> "可撤销"
-                                false -> "不可撤销"
-                                null -> "是否可撤销：未知"
+                                true -> copy.effectReversible
+                                false -> copy.effectIrreversible
+                                null -> copy.effectReversibleUnknown
                             },
                         )
                         val safeUnreadable =
@@ -774,45 +1170,45 @@ internal fun buildApprovalReviewModel(
                                 sanitizeApprovalFreeText(it).trimApprovalSpaces().takeIf(String::isNotEmpty)
                             }
                         if (safeUnreadable.isNotEmpty()) {
-                            val head = safeUnreadable.take(4).joinToString("、") { it.take(80) }
+                            val head = safeUnreadable.take(4).joinToString(copy.listSep) { it.take(80) }
                             val more = ef.unreadableTruncated
                             val tail =
                                 if (safeUnreadable.size > 4 || more) {
-                                    " 等 ${safeUnreadable.size}${if (more) "+" else ""} 项"
+                                    copy.andMoreCount(safeUnreadable.size, more)
                                 } else {
                                     ""
                                 }
-                            add("未读取：$head$tail")
+                            add(copy.effectUnreadable("$head$tail"))
                         } else if (ef.unreadableTruncated) {
-                            add("未读取：含更多未显示项")
+                            add(copy.effectUnreadableTruncated)
                         }
                     }.joinToString(" · ")
-                add(ApprovalReviewFact("操作影响", detail))
+                add(ApprovalReviewFact(copy.impactLabel, detail))
             }
             when {
                 part.jobsUnavailable -> {
-                    add(ApprovalReviewFact("关联任务", "不可用（请打开原会话核对）"))
+                    add(ApprovalReviewFact(copy.relatedJobsLabel, copy.jobsUnavailable))
                 }
                 part.jobs.isNotEmpty() -> {
                     val preview =
                         part.jobs
                             .take(3)
-                            .joinToString("、") { job ->
+                            .joinToString(copy.listSep) { job ->
                                 val label =
                                     listOf(
                                         sanitizeApprovalFreeText(job.name).trimApprovalSpaces().take(40),
                                         sanitizeApprovalFreeText(job.summary).trimApprovalSpaces().take(60),
                                     ).filter { !it.isApprovalVisuallyBlank() }
-                                        .joinToString("：")
-                                        .ifBlank { "任务" }
+                                        .joinToString(copy.colon)
+                                        .ifBlank { copy.jobFallbackName }
                                 "#${job.index} $label"
                             }
-                    val more = if (part.jobs.size > 3) " 等共 ${part.jobs.size} 项（需核对全部任务）" else ""
-                    add(ApprovalReviewFact("关联任务", "$preview$more"))
+                    val more = if (part.jobs.size > 3) copy.jobsMore(part.jobs.size) else ""
+                    add(ApprovalReviewFact(copy.relatedJobsLabel, "$preview$more"))
                 }
             }
             part.ruleProposal?.let { prop ->
-                add(ApprovalReviewFact("规则建议", "可在桌面端保存 ${prop.patternKeys.size} 条当前 Bot 匹配规则"))
+                add(ApprovalReviewFact(copy.ruleSuggestionLabel, copy.ruleProposal(prop.patternKeys.size)))
             }
         }
 
@@ -824,7 +1220,7 @@ internal fun buildApprovalReviewModel(
         }
     val rawSummary =
         when {
-            part.edit != null -> part.safeSummary()
+            part.edit != null -> part.safeSummary(locale)
             part.editUnavailable -> ""
             else -> descDisplay?.summary.orEmpty()
         }
@@ -929,12 +1325,13 @@ internal fun ApprovalReviewHeader(
             headerTrailing?.invoke()
         }
         if (target != null || sandboxBadges.isNotEmpty()) {
+            val locale = LocalHermesLocale.current
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
                 itemVerticalAlignment = Alignment.CenterVertically,
             ) {
-                DeviceBadge(p, target)
+                DeviceBadge(p, target, locale = locale)
                 sandboxBadges.forEach { (label, tone) ->
                     HermesTonalBadge(text = label, tone = tone, tabular = false)
                 }
@@ -952,6 +1349,7 @@ internal fun ApprovalSummarySection(
     if (summaryText.isBlank()) return
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
+    val copy = approvalUiCopy(LocalHermesLocale.current)
     var showDetail by remember(resetKey, rawDetail) { mutableStateOf(false) }
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -972,7 +1370,7 @@ internal fun ApprovalSummarySection(
                         .testTag("approval-summary-detail-toggle"),
             ) {
                 Text(
-                    text = if (showDetail) "收起原样" else "查看原样",
+                    text = if (showDetail) copy.hideOriginal else copy.viewOriginal,
                     style = typography.labelSmall,
                 )
             }
@@ -1006,6 +1404,7 @@ internal fun ApprovalFactList(
     if (facts.isEmpty()) return
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
+    val copy = approvalUiCopy(LocalHermesLocale.current)
     val stackVertically = LocalDensity.current.fontScale >= 1.25f || compact
 
     Column(
@@ -1015,7 +1414,10 @@ internal fun ApprovalFactList(
         facts.forEach { fact ->
             val valueStyle = if (fact.monospace) HermesCodeTextStyle else typography.bodySmall
             val valueColor =
-                if (fact.value == APPROVAL_UNSPECIFIED || fact.value.startsWith("未提供")) {
+                if (fact.value == copy.unspecified ||
+                    fact.value == copy.unspecifiedIncomplete ||
+                    (copy.zh && fact.value.startsWith("未提供"))
+                ) {
                     scheme.onSurfaceVariant
                 } else {
                     scheme.onSurface
@@ -1050,7 +1452,7 @@ internal fun ApprovalFactList(
                         verticalAlignment = Alignment.Top,
                     ) {
                         Text(
-                            text = "${fact.label}：",
+                            text = "${fact.label}${copy.colon}",
                             color = scheme.onSurfaceVariant,
                             style = typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
@@ -1072,7 +1474,7 @@ internal fun ApprovalFactList(
                                 .testTag("approval-fact-detail-toggle-${fact.label}"),
                     ) {
                         Text(
-                            text = if (showDetail) "收起原样" else "查看原样",
+                            text = if (showDetail) copy.hideOriginal else copy.viewOriginal,
                             style = typography.labelSmall,
                         )
                     }
@@ -1150,8 +1552,9 @@ internal fun ApprovalCommandPreview(
             )
         }
         if (longCommand) {
+            val copy = approvalUiCopy(LocalHermesLocale.current)
             HermesButton(
-                text = if (expanded) "收起" else "展开完整内容",
+                text = if (expanded) copy.collapseFullAction else copy.expandFullAction,
                 style = HermesButtonStyle.Text,
                 onClick = { expanded = !expanded },
                 modifier = Modifier.align(Alignment.Start),
@@ -1167,7 +1570,7 @@ internal fun ApprovalDecisionButtons(
     hasOnce: Boolean,
     enabled: Boolean,
     denyEnabled: Boolean,
-    onceLabel: String = "允许一次",
+    onceLabel: String = approvalUiCopy(LocalHermesLocale.current).allowOnce,
     onceEnabled: Boolean = true,
     onDeny: () -> Unit,
     onOnce: () -> Unit,
@@ -1175,6 +1578,7 @@ internal fun ApprovalDecisionButtons(
     val semantic = LocalHermesSemanticColors.current
     val haptic = LocalHapticFeedback.current
     val fontScale = LocalDensity.current.fontScale
+    val copy = approvalUiCopy(LocalHermesLocale.current)
 
     if (hasDeny || hasOnce) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -1186,7 +1590,7 @@ internal fun ApprovalDecisionButtons(
                 ) {
                     if (hasDeny) {
                         HermesButton(
-                            text = "拒绝",
+                            text = copy.deny,
                             style = HermesButtonStyle.Tonal,
                             enabled = enabled && denyEnabled,
                             onClick = {
@@ -1219,7 +1623,7 @@ internal fun ApprovalDecisionButtons(
                 ) {
                     if (hasDeny) {
                         HermesButton(
-                            text = "拒绝",
+                            text = copy.deny,
                             style = HermesButtonStyle.Tonal,
                             enabled = enabled && denyEnabled,
                             onClick = {
@@ -1265,6 +1669,7 @@ internal fun ApprovalSecondaryActionsRow(
     ) {
         return
     }
+    val copy = approvalUiCopy(LocalHermesLocale.current)
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
@@ -1272,14 +1677,14 @@ internal fun ApprovalSecondaryActionsRow(
     ) {
         if (showReasonToggle) {
             HermesButton(
-                text = "附带拒绝原因",
+                text = copy.addDenialReason,
                 style = HermesButtonStyle.Text,
                 onClick = onShowReason,
             )
         }
         if (expansionVisibility.showMoreToggle) {
             HermesButton(
-                text = "更多授权选项",
+                text = copy.moreOptions,
                 style = HermesButtonStyle.Text,
                 modifier = Modifier.testTag("approval-more-options"),
                 onClick = onShowLongerOptions,
@@ -1287,14 +1692,14 @@ internal fun ApprovalSecondaryActionsRow(
         }
         if (expansionVisibility.showSession) {
             HermesButton(
-                text = "本会话允许",
+                text = copy.allowForSession,
                 style = HermesButtonStyle.Text,
                 onClick = { onExpandScope(ApprovalExpansionScope.Session) },
             )
         }
         if (expansionVisibility.showAlways) {
             HermesButton(
-                text = "始终允许",
+                text = copy.alwaysAllow,
                 style = HermesButtonStyle.Text,
                 destructive = true,
                 onClick = { onExpandScope(ApprovalExpansionScope.Always) },
@@ -1322,6 +1727,7 @@ internal fun ApprovalExpansionConfirmPanel(
     val typography = MaterialTheme.typography
     val haptic = LocalHapticFeedback.current
     val fontScale = LocalDensity.current.fontScale
+    val copy = approvalUiCopy(LocalHermesLocale.current)
     val isPermanent = scope == ApprovalExpansionScope.Always
     val panelShape = RoundedCornerShape(16.dp)
     val containerColor = if (isPermanent) semantic.dangerContainer else semantic.warningContainer
@@ -1329,43 +1735,36 @@ internal fun ApprovalExpansionConfirmPanel(
     val accentBorder = if (isPermanent) semantic.danger else semantic.warning
 
     val scopeFact =
-        remember(isPermanent) {
+        remember(isPermanent, copy) {
             ApprovalReviewFact(
-                label = "授权范围",
-                value = if (isPermanent) "当前 Bot 的后续同类操作" else "当前会话同类操作",
+                label = copy.confirmScopeLabel,
+                value = if (isPermanent) copy.confirmScopeAlways else copy.confirmScopeSession,
             )
         }
     val secondaryFacts =
-        remember(part, model) {
+        remember(part, model, copy) {
             buildList {
                 addAll(model.contextFacts)
                 part.toolName?.takeIf(String::isNotBlank)?.let {
-                    add(ApprovalReviewFact("工具", redactApprovalCredentials(it), monospace = true))
+                    add(ApprovalReviewFact(copy.toolLabel, redactApprovalCredentials(it), monospace = true))
                 }
                 part.access?.takeIf(String::isNotBlank)?.let { access ->
                     val label =
                         when (access.lowercase()) {
-                            "read" -> "只读"
-                            "read_write" -> "读写"
-                            else -> access
+                            "read" -> copy.accessReadOnly
+                            "read_write" -> copy.accessReadWrite
+                            else -> redactApprovalCredentials(access)
                         }
-                    add(ApprovalReviewFact("权限", label))
+                    add(ApprovalReviewFact(copy.accessLabel, label))
                 }
                 part.risk?.takeIf(String::isNotBlank)?.let {
-                    add(ApprovalReviewFact("风险", redactApprovalCredentials(it)))
+                    add(ApprovalReviewFact(copy.riskLabel, redactApprovalCredentials(it)))
                 }
                 addAll(model.scopeFacts)
             }
         }
-    val headingText = if (isPermanent) "高风险：确认始终允许同类操作" else "确认本会话允许同类操作"
-    val impactText =
-        if (isPermanent) {
-            "当前 Bot 以后执行同类操作可能不再询问，也可能涉及其他应用；" +
-                "规则未能保存时，本次运行期间仍可能生效。" +
-                "切回人工审批会保留规则。撤销需在该 Bot 的 Hermes 配置里移除。"
-        } else {
-            "允许后，Hermes 在本会话中执行同类操作时将不再询问。设备操作按动作和前台或后台执行方式区分，可能涉及本会话中的其他设备。"
-        }
+    val headingText = if (isPermanent) copy.confirmHeadingAlways else copy.confirmHeadingSession
+    val impactText = if (isPermanent) copy.confirmImpactAlways else copy.confirmImpactSession
     val spacing = if (compact) 8.dp else 10.dp
 
     @Composable
@@ -1391,7 +1790,7 @@ internal fun ApprovalExpansionConfirmPanel(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = "本次扩大授权将影响以下内容",
+                text = copy.confirmDetailsHeader,
                 color = scheme.onSurfaceVariant,
                 style = typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
@@ -1399,7 +1798,7 @@ internal fun ApprovalExpansionConfirmPanel(
             ApprovalFactList(facts = listOf(scopeFact), compact = compact)
             if (model.commandText.isNotBlank()) {
                 ApprovalCommandPreview(
-                    label = "完整操作（请核对末尾）",
+                    label = copy.confirmCommandLabel,
                     command = model.commandText,
                     compact = compact,
                     testTag = "approval-confirm-command",
@@ -1414,7 +1813,7 @@ internal fun ApprovalExpansionConfirmPanel(
 
     @Composable
     fun ActionButtons(stackButtons: Boolean) {
-        val confirmLabel = if (isPermanent) "确认始终允许" else "本会话允许"
+        val confirmLabel = if (isPermanent) copy.confirmAlwaysAllow else copy.allowForSession
         val confirmStyle = if (isPermanent) HermesButtonStyle.Danger else HermesButtonStyle.Primary
         val triggerConfirm = {
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1426,7 +1825,7 @@ internal fun ApprovalExpansionConfirmPanel(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 HermesButton(
-                    text = "取消",
+                    text = copy.cancel,
                     style = HermesButtonStyle.Tonal,
                     enabled = true,
                     onClick = onCancel,
@@ -1449,7 +1848,7 @@ internal fun ApprovalExpansionConfirmPanel(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 HermesButton(
-                    text = "取消",
+                    text = copy.cancel,
                     style = HermesButtonStyle.Tonal,
                     enabled = true,
                     onClick = onCancel,
@@ -1596,6 +1995,7 @@ internal fun ApprovalJobsChecklist(
     onClearAll: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val copy = approvalUiCopy(LocalHermesLocale.current)
     val selectedCount = jobs.count { it.index in selectedIndices }
     val shape = RoundedCornerShape(12.dp)
     Column(
@@ -1614,7 +2014,7 @@ internal fun ApprovalJobsChecklist(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
-                text = "定时任务（已选 $selectedCount / ${jobs.size}）",
+                text = copy.jobsChecklistHeader(selectedCount, jobs.size),
                 style = MaterialTheme.typography.labelMedium.tabular(),
                 fontWeight = FontWeight.SemiBold,
                 color = scheme.onSurface,
@@ -1625,14 +2025,14 @@ internal fun ApprovalJobsChecklist(
                 onClick = onSelectAll,
                 modifier = Modifier.testTag("approval-jobs-select-all"),
             ) {
-                Text("全选")
+                Text(copy.selectAll)
             }
             TextButton(
                 enabled = enabled && selectedCount > 0,
                 onClick = onClearAll,
                 modifier = Modifier.testTag("approval-jobs-clear-all"),
             ) {
-                Text("全不选")
+                Text(copy.clearAll)
             }
         }
         jobs.forEach { job ->
@@ -1640,7 +2040,7 @@ internal fun ApprovalJobsChecklist(
             val cleanName =
                 sanitizeApprovalFreeText(job.name)
                     .trimApprovalSpaces()
-                    .ifBlank { "未命名任务" }
+                    .ifBlank { copy.untitledJob }
             val cleanSummary =
                 sanitizeApprovalFreeText(job.summary)
                     .trimApprovalSpaces()
@@ -1738,6 +2138,8 @@ internal fun ApprovalMorphContent(
     val scheme = MaterialTheme.colorScheme
     val semantic = LocalHermesSemanticColors.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val locale = LocalHermesLocale.current
+    val copy = remember(locale) { approvalUiCopy(locale) }
     val resolved = part.resolved
     if (resolved == null) {
         SelfAppControlGuard.ProtectScreen()
@@ -1754,7 +2156,7 @@ internal fun ApprovalMorphContent(
                 color = scheme.outlineVariant.copy(alpha = 0.65f),
             )
             Text(
-                text = formatResolvedApprovalDividerText(resolved),
+                text = formatResolvedApprovalDividerText(resolved, locale),
                 color = scheme.onSurfaceVariant,
                 fontSize = 11.sp,
                 lineHeight = 14.sp,
@@ -1786,7 +2188,6 @@ internal fun ApprovalMorphContent(
     val locations = LocalToolLocations.current
     val target = part.toolName?.let { locations.resolve(ToolTarget("", it, part.device)) }
     val reviewContext = LocalApprovalReviewContext.current
-    val locale = LocalHermesLocale.current
     val reviewModel =
         remember(part, target, reviewContext, locale) {
             buildApprovalReviewModel(part, target, reviewContext, locale = locale)
@@ -1815,7 +2216,7 @@ internal fun ApprovalMorphContent(
             !reviewModel.missingAction &&
             "once" in part.choices
     val onceEnabled = !hasJobs || validInclude.isNotEmpty()
-    val onceLabel = if (showJobsChecklist) "允许所选 (${validInclude.size})" else "允许一次"
+    val onceLabel = if (showJobsChecklist) copy.allowSelected(validInclude.size) else copy.allowOnce
     val hasDeny = "deny" in part.choices
     val canExpand = part.canExpandScope() && !editBlocked && part.edit == null
     val hasSession = allowSession && canExpand && "session" in part.choices
@@ -1823,14 +2224,14 @@ internal fun ApprovalMorphContent(
     val enabled = available && !busy && !blocked && !expired
     var showReasonInput by remember(part) { mutableStateOf(false) }
     var denialReason by remember(part) { mutableStateOf("") }
-    val denialIssue = remember(denialReason) { denialReason.trim().denialReasonIssue() }
+    val denialIssue = remember(denialReason, locale) { denialReason.trim().denialReasonIssue(locale) }
     var confirming by remember(part, enabled, hasSession, hasAlways, progressiveLongerApproval) {
         mutableStateOf<ApprovalExpansionScope?>(null)
     }
     var longerOptionsExpanded by remember(part, enabled, hasSession, hasAlways, progressiveLongerApproval) {
         mutableStateOf(false)
     }
-    val sandboxBadges = remember(part) { formatApprovalSandboxBadges(part) }
+    val sandboxBadges = remember(part, locale) { formatApprovalSandboxBadges(part, locale) }
 
     fun submitDecision(
         choice: String,
@@ -1838,7 +2239,7 @@ internal fun ApprovalMorphContent(
     ) {
         if (!enabled || expired) return
         keyboard?.hide()
-        val cleanReason = if (choice == "deny") reason.checkedDenialReason() else null
+        val cleanReason = if (choice == "deny") reason.checkedDenialReason(locale) else null
         if (hasJobs && choice != "deny") {
             if (onSubmitWithInclude != null && !hasBlankTargetJob && validInclude.isNotEmpty()) {
                 onSubmitWithInclude(choice, null, validInclude)
@@ -1893,7 +2294,7 @@ internal fun ApprovalMorphContent(
             part.edit != null -> EditApprovalPreview(p, part.edit, previewState = editPreviewState)
             part.editUnavailable -> {
                 Text(
-                    text = "修改内容显示不全",
+                    text = copy.editUnavailable,
                     color = semantic.danger,
                     fontSize = 13.5.sp,
                     lineHeight = 20.sp,
@@ -1901,7 +2302,7 @@ internal fun ApprovalMorphContent(
             }
             reviewModel.commandText.isNotBlank() -> {
                 ApprovalCommandPreview(
-                    label = "待执行操作",
+                    label = copy.pendingActionLabel,
                     command = reviewModel.commandText,
                     compact = compact,
                     testTag = "approval-command-preview",
@@ -1910,7 +2311,7 @@ internal fun ApprovalMorphContent(
             }
             reviewModel.missingAction -> {
                 Text(
-                    text = "操作内容：$APPROVAL_UNSPECIFIED",
+                    text = copy.missingActionText,
                     color = semantic.warning,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -1923,7 +2324,7 @@ internal fun ApprovalMorphContent(
             } else {
                 reviewModel.scopeFacts
             }
-        val factsToDisplay = if (showJobsChecklist) rawFacts.filterNot { it.label == "关联任务" } else rawFacts
+        val factsToDisplay = if (showJobsChecklist) rawFacts.filterNot { it.label == copy.relatedJobsLabel } else rawFacts
         ApprovalFactList(facts = factsToDisplay, compact = compact)
 
         if (showJobsChecklist) {
@@ -1952,17 +2353,17 @@ internal fun ApprovalMorphContent(
 
         val statusNote =
             when {
-                busy -> "提交中…"
-                expired -> "审批已超时，无法再提交。"
-                part.jobsUnavailable -> "任务清单数据不完整或校验失败，为防误放行已禁止批准，请点击「拒绝」或重新发起。"
-                hasBlankTargetJob -> "任务清单中存在缺少名称或说明的记录，为防误放行已禁止批准，请点击「拒绝」或重新发起。"
-                hasJobs && onSubmitWithInclude == null -> "当前入口暂不支持逐项勾选，请打开原会话处理或点击「拒绝」。"
-                showJobsChecklist && validInclude.isEmpty() -> "未勾选任何任务。请至少勾选一项，或点击「拒绝」全部放弃。"
+                busy -> copy.statusSubmitting
+                expired -> copy.statusExpired
+                part.jobsUnavailable -> copy.statusJobsUnavailable
+                hasBlankTargetJob -> copy.statusBlankTargetJob
+                hasJobs && onSubmitWithInclude == null -> copy.statusJobsChecklistUnsupported
+                showJobsChecklist && validInclude.isEmpty() -> copy.statusJobsNoneSelected
                 !feedback.isNullOrBlank() -> feedback
-                !available -> "暂时无法提交。请核对原会话和连接。"
-                blocked -> "请先核对上一项操作。"
+                !available -> copy.statusUnavailable
+                blocked -> copy.statusBlocked
                 !canExpand && ("session" in part.choices || "always" in part.choices) && part.edit == null && !part.editUnavailable ->
-                    "动作或目标未核实，不允许扩大授权范围。"
+                    copy.statusExpansionBlocked
                 else -> null
             }
         if (statusNote != null) {
@@ -1975,6 +2376,7 @@ internal fun ApprovalMorphContent(
                 value = denialReason,
                 issue = denialIssue,
                 enabled = enabled,
+                locale = locale,
             ) { denialReason = it }
         }
 

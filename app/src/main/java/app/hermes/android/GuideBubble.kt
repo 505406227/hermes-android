@@ -61,14 +61,17 @@ internal data class BubbleDirectApproval(
     val allowChoice: String = "once",
     val canDenyInline: Boolean = true,
     val isEditPreview: Boolean = false,
+    val locale: HermesLocale = HermesLocale.ZH_CN,
 ) {
     val allowLabel: String
-        get() =
-            when {
-                canApproveInline -> "允许"
-                isEditPreview -> "查看修改"
-                else -> "查看详情"
+        get() {
+            val zh = locale == HermesLocale.ZH_CN
+            return when {
+                canApproveInline -> if (zh) "允许" else "Allow"
+                isEditPreview -> if (zh) "查看修改" else "View edit"
+                else -> if (zh) "查看详情" else "View details"
             }
+        }
 }
 
 internal data class BubbleDirectClarify(
@@ -1153,8 +1156,8 @@ internal class GuideBubble(
         val key =
             when {
                 approval != null ->
-                    "a:$colorSig:$busy:$suppressed:${approval.requestId.length}:${approval.requestId}:${approval.canApproveInline}:" +
-                        "${approval.allowChoice}:${approval.canDenyInline}:${approval.isEditPreview}"
+                    "a:$colorSig:$busy:$suppressed:${approval.locale.bcp47Tag}:${approval.requestId.length}:${approval.requestId}:" +
+                        "${approval.canApproveInline}:${approval.allowChoice}:${approval.canDenyInline}:${approval.isEditPreview}"
                 clarify != null -> {
                     val encodedRaw = clarify.rawOptions.joinToString(",") { "${it.length}:$it" }
                     val encodedDisplay = clarify.options.joinToString(",") { "${it.length}:$it" }
@@ -1180,9 +1183,10 @@ internal class GuideBubble(
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
                     }
+                val zh = approval.locale == HermesLocale.ZH_CN
                 val denyBtn =
                     TextView(context).apply {
-                        text = "拒绝"
+                        text = if (zh) "拒绝" else "Deny"
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
                         typeface = Typeface.create(typeface, Typeface.BOLD)
                         gravity = Gravity.CENTER
@@ -1203,7 +1207,7 @@ internal class GuideBubble(
                         isEnabled = denyEnabled
                         alpha = if (denyEnabled) 1f else 0.45f
                         filterTouchesWhenObscured = true
-                        contentDescription = "拒绝该请求"
+                        contentDescription = if (zh) "拒绝该请求" else "Deny this request"
                         val denyObscurity = wirePartialObscurityGuard(this)
                         setOnClickListener {
                             if (consumeObscuredClick(denyObscurity)) {
@@ -1236,9 +1240,9 @@ internal class GuideBubble(
                         filterTouchesWhenObscured = true
                         contentDescription =
                             when {
-                                canAllowInline -> "允许该请求"
-                                approval.isEditPreview -> "打开会话查看修改"
-                                else -> "打开会话查看详情"
+                                canAllowInline -> if (zh) "允许该请求" else "Allow this request"
+                                approval.isEditPreview -> if (zh) "打开会话查看修改" else "Open chat to view edit"
+                                else -> if (zh) "打开会话查看详情" else "Open chat to view details"
                             }
                         val allowObscurity = wirePartialObscurityGuard(this)
                         setOnClickListener {

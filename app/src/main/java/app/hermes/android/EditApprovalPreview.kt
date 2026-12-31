@@ -91,6 +91,8 @@ internal fun EditApprovalPreview(
     allowFullscreen: Boolean = true,
     previewState: EditDiffPreviewState? = null,
 ) {
+    val locale = LocalHermesLocale.current
+    val zh = locale == HermesLocale.ZH_CN
     val resolvedState = if (previewState != null) previewState else rememberAsyncUnifiedDiffPreview(edit)
     var fullscreenOpen by remember(edit) { mutableStateOf(false) }
 
@@ -105,13 +107,13 @@ internal fun EditApprovalPreview(
 
     if (!preview.safeToApprove) {
         SettingsNoticeCard(
-            text = "无法确认完整改动，只能拒绝",
+            text = if (zh) "无法确认完整改动，只能拒绝" else "Cannot verify full changes; deny only",
             tone = HermesBadgeTone.Danger,
         )
         return
     }
 
-    val headerPath = preview.displayPaths.firstOrNull() ?: "未知文件"
+    val headerPath = preview.displayPaths.firstOrNull() ?: if (zh) "未知文件" else "Unknown file"
     val inlineLines =
         remember(preview) {
             if (preview.lines.size > DIFF_DEFAULT_MAX_LINES) {
@@ -127,6 +129,7 @@ internal fun EditApprovalPreview(
             p = p,
             preview = preview,
             showFullscreenButton = allowFullscreen,
+            locale = locale,
             onOpenFullscreen = { fullscreenOpen = true },
         )
         UnifiedDiffViewport(
@@ -135,10 +138,16 @@ internal fun EditApprovalPreview(
             lines = inlineLines,
             headerPath = headerPath,
             maxHeightDp = 260,
+            locale = locale,
         )
         if (inlineTruncated) {
             Text(
-                text = "仅显示前 ${inlineLines.size} 行，共 ${preview.totalLines} 行",
+                text =
+                    if (zh) {
+                        "仅显示前 ${inlineLines.size} 行，共 ${preview.totalLines} 行"
+                    } else {
+                        "Showing first ${inlineLines.size} of ${preview.totalLines} lines"
+                    },
                 color = p.ink2,
                 style = MaterialTheme.typography.labelSmall.tabular(),
             )
@@ -169,6 +178,7 @@ internal fun EditApprovalPreview(
                     p = p,
                     preview = preview,
                     showFullscreenButton = false,
+                    locale = locale,
                     onOpenFullscreen = {},
                 )
                 Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -178,11 +188,17 @@ internal fun EditApprovalPreview(
                         lines = preview.lines,
                         headerPath = headerPath,
                         maxHeightDp = null,
+                        locale = locale,
                     )
                 }
                 if (preview.truncated) {
                     Text(
-                        text = "仅显示前 ${preview.lines.size} 行，共 ${preview.totalLines} 行",
+                        text =
+                            if (zh) {
+                                "仅显示前 ${preview.lines.size} 行，共 ${preview.totalLines} 行"
+                            } else {
+                                "Showing first ${preview.lines.size} of ${preview.totalLines} lines"
+                            },
                         color = p.ink2,
                         style = MaterialTheme.typography.labelSmall.tabular(),
                     )
@@ -197,9 +213,11 @@ private fun EditDiffHeaderBar(
     p: Palette,
     preview: UnifiedDiffPreview,
     showFullscreenButton: Boolean,
+    locale: HermesLocale = LocalHermesLocale.current,
     onOpenFullscreen: () -> Unit,
 ) {
-    val headerPath = preview.displayPaths.joinToString(" · ").ifBlank { "未知文件" }
+    val zh = locale == HermesLocale.ZH_CN
+    val headerPath = preview.displayPaths.joinToString(" · ").ifBlank { if (zh) "未知文件" else "Unknown file" }
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -217,10 +235,14 @@ private fun EditDiffHeaderBar(
                     .horizontalScroll(rememberScrollState()),
         )
         if (preview.isNewFile) {
-            HermesTonalBadge(text = "新建文件", tone = HermesBadgeTone.Success, tabular = false)
+            HermesTonalBadge(text = if (zh) "新建文件" else "New file", tone = HermesBadgeTone.Success, tabular = false)
         }
         if (preview.fileCount > 1) {
-            HermesTonalBadge(text = "${preview.fileCount} 个文件", tone = HermesBadgeTone.Neutral, tabular = true)
+            HermesTonalBadge(
+                text = if (zh) "${preview.fileCount} 个文件" else "${preview.fileCount} files",
+                tone = HermesBadgeTone.Neutral,
+                tabular = true,
+            )
         }
         if (preview.addedCount > 0) {
             HermesTonalBadge(text = "+${preview.addedCount}", tone = HermesBadgeTone.Success, tabular = true)
@@ -235,7 +257,7 @@ private fun EditDiffHeaderBar(
             ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_fullscreen),
-                    contentDescription = "放大查看修改差异",
+                    contentDescription = if (zh) "放大查看修改差异" else "Expand diff preview",
                     modifier = Modifier.size(18.dp),
                     tint = p.ink2,
                 )
@@ -288,7 +310,9 @@ private fun UnifiedDiffViewport(
     lines: List<DiffLine>,
     headerPath: String,
     maxHeightDp: Int?,
+    locale: HermesLocale = LocalHermesLocale.current,
 ) {
+    val zh = locale == HermesLocale.ZH_CN
     val semantic = LocalHermesSemanticColors.current
     val shape = RoundedCornerShape(12.dp)
     val diffColors = remember(p, semantic) { resolveEditDiffPalette(p, semantic) }
@@ -313,7 +337,11 @@ private fun UnifiedDiffViewport(
                 .background(baseBg, shape)
                 .semantics {
                     contentDescription =
-                        "文件修改预览，$headerPath，新增 ${preview.addedCount} 行，删除 ${preview.removedCount} 行"
+                        if (zh) {
+                            "文件修改预览，$headerPath，新增 ${preview.addedCount} 行，删除 ${preview.removedCount} 行"
+                        } else {
+                            "File edit preview, $headerPath, ${preview.addedCount} added, ${preview.removedCount} removed"
+                        }
                 }.verticalScroll(rememberScrollState())
                 .horizontalScroll(rememberScrollState())
                 .padding(vertical = 6.dp),
@@ -331,14 +359,14 @@ private fun UnifiedDiffViewport(
                         symbolInk = addedSymbolInk
                         textInk = addedInk
                         boldSymbol = true
-                        semanticPrefix = "新增"
+                        semanticPrefix = if (zh) "新增" else "Added"
                     }
                     DiffLineKind.Removed -> {
                         rowBg = removedBg
                         symbolInk = removedSymbolInk
                         textInk = removedInk
                         boldSymbol = true
-                        semanticPrefix = "删除"
+                        semanticPrefix = if (zh) "删除" else "Removed"
                     }
                     DiffLineKind.Hunk, DiffLineKind.FileHeader -> {
                         rowBg = hunkBg

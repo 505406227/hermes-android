@@ -196,7 +196,10 @@ internal fun buildBubbleDirectApproval(
     prompt: Part.Approval,
     contract: NativeChatContract?,
     canAnswer: Boolean = true,
+    locale: HermesLocale = HermesLocale.ZH_CN,
 ): BubbleDirectApproval {
+    val zh = locale == HermesLocale.ZH_CN
+    val copy = approvalUiCopy(locale)
     val isEdit = prompt.edit != null || prompt.editUnavailable
     val requiresFullReview = approvalRequiresFullReview(prompt)
     val cleanToolName = prompt.toolName?.let(::sanitizeAndRedactMeta).orEmpty()
@@ -207,17 +210,17 @@ internal fun buildBubbleDirectApproval(
     val cleanRisk = prompt.risk?.let(::sanitizeAndRedactMeta).orEmpty()
     val cleanDevice =
         prompt.device
-            ?.zh
+            ?.let { if (zh) it.zh else it.en }
             ?.let(::sanitizeAndRedactMeta)
             ?.takeIf { !isBubbleVisuallyBlank(it) }
     val cleanDescription =
         trimBubbleSpaces(
             sanitizeBubbleApprovalText(
-                formatApprovalDescription(prompt.description).summary,
+                formatApprovalDescription(prompt.description, locale).summary,
             ),
         )
     val cleanRunsOn =
-        formatApprovalRunsOn(prompt.runsOn)
+        formatApprovalRunsOn(prompt.runsOn, locale)
             ?.let(::sanitizeSingleLineMeta)
             .orEmpty()
     val cleanWhy =
@@ -229,65 +232,65 @@ internal fun buildBubbleDirectApproval(
         prompt.boundary?.let { b ->
             val hostLabel =
                 when (b.host) {
-                    "tool_host" -> "工具宿主"
-                    "device" -> "用户设备"
+                    "tool_host" -> copy.boundaryToolHost
+                    "device" -> copy.boundaryDevice
                     else -> sanitizeSingleLineMeta(sanitizeApprovalFreeText(b.host))
                 }
             val availLabel =
                 when (b.availability) {
-                    "verified" -> "已核实"
-                    "configured" -> "已配置"
-                    "unavailable" -> "不可用"
-                    else -> "未知"
+                    "verified" -> copy.sourceVerified
+                    "configured" -> copy.sourceConfigured
+                    "unavailable" -> copy.availabilityUnavailable
+                    else -> copy.unknown
                 }
             val mountSrc =
                 when (b.mounts.source) {
-                    "verified" -> "已核实"
-                    "configured" -> "已配置"
-                    else -> "未知"
+                    "verified" -> copy.sourceVerified
+                    "configured" -> copy.sourceConfigured
+                    else -> copy.unknown
                 }
             val mountLabel =
                 buildString {
                     append(
                         when (b.mounts.scope) {
-                            "host" -> "可见宿主目录"
-                            "device" -> "可见设备目录"
+                            "host" -> copy.mountsHost
+                            "device" -> copy.mountsDevice
                             "listed" -> {
                                 val safePaths = sanitizeBubbleMountPaths(b.mounts.paths).map { it.take(60) }
                                 if (safePaths.isNotEmpty()) {
-                                    val head = safePaths.take(2).joinToString("、")
+                                    val head = safePaths.take(2).joinToString(copy.listSep)
                                     val more = b.mounts.pathsTruncated
                                     val tail =
                                         if (safePaths.size > 2 || more) {
-                                            " 等 ${safePaths.size}${if (more) "+" else ""} 项"
+                                            copy.andMoreCount(safePaths.size, more)
                                         } else {
                                             ""
                                         }
-                                    "仅列出路径：$head$tail"
+                                    copy.mountsListed(head, tail)
                                 } else if (b.mounts.pathsTruncated) {
-                                    "仅列出路径（含更多未显示项）"
+                                    copy.mountsListedTruncated
                                 } else {
-                                    "仅列出路径（0）"
+                                    copy.mountsListedEmpty
                                 }
                             }
-                            else -> "挂载未知"
+                            else -> copy.mountsUnknown
                         },
                     )
-                    if (b.mounts.hostAccess == true) append("（含宿主访问权限）")
+                    if (b.mounts.hostAccess == true) append(copy.hostAccessSuffix)
                     append("[$mountSrc]")
                 }
             val netSrc =
                 when (b.network.source) {
-                    "verified" -> "已核实"
-                    "configured" -> "已配置"
-                    else -> "未知"
+                    "verified" -> copy.sourceVerified
+                    "configured" -> copy.sourceConfigured
+                    else -> copy.unknown
                 }
             val netLabel =
                 when (b.network.policy) {
-                    "unrestricted" -> "网络不受限"
-                    "on" -> "允许联网"
-                    "off" -> "离线"
-                    else -> "网络未知"
+                    "unrestricted" -> copy.networkUnrestricted
+                    "on" -> copy.networkOn
+                    "off" -> copy.networkOff
+                    else -> copy.networkUnknown
                 } + "[$netSrc]"
             "$hostLabel · $availLabel · $mountLabel · $netLabel"
         }
@@ -295,9 +298,9 @@ internal fun buildBubbleDirectApproval(
         prompt.effect?.let { ef ->
             val act =
                 when (ef.action) {
-                    "send" -> "发送"
-                    "draft" -> "起草"
-                    "delete" -> "删除"
+                    "send" -> copy.effectSend
+                    "draft" -> copy.effectDraft
+                    "delete" -> copy.effectDelete
                     else -> sanitizeSingleLineMeta(sanitizeApprovalFreeText(ef.action))
                 }
             val detail =
@@ -308,32 +311,32 @@ internal fun buildBubbleDirectApproval(
                             sanitizeAndRedactHost(it).takeIf { s -> !isBubbleVisuallyBlank(s) }
                         }
                     if (safeRecips.isNotEmpty()) {
-                        val head = safeRecips.take(2).joinToString("、") { it.take(60) }
+                        val head = safeRecips.take(2).joinToString(copy.listSep) { it.take(60) }
                         val more = ef.recipientsTruncated
                         val tail =
                             if (safeRecips.size > 2 || more) {
-                                " 等 ${safeRecips.size}${if (more) "+" else ""} 项"
+                                copy.andMoreCount(safeRecips.size, more)
                             } else {
                                 ""
                             }
-                        add("对象：$head$tail")
+                        add(copy.effectRecipients("$head$tail"))
                     } else if (ef.recipientsTruncated) {
-                        add("对象：未知（含更多未显示项）")
+                        add(copy.effectRecipientsTruncated)
                     } else {
-                        add("对象：未知")
+                        add(copy.effectRecipientsUnknown)
                     }
                     val accountText =
                         ef.account
                             ?.let(::sanitizeAndRedactHost)
                             ?.takeIf { it.isNotEmpty() }
                             ?.take(60)
-                            ?: "未知"
-                    add("账号：$accountText")
+                            ?: copy.unknown
+                    add(copy.effectAccount(accountText))
                     add(
                         when (ef.reversible) {
-                            true -> "可撤销"
-                            false -> "不可撤销"
-                            null -> "是否可撤销：未知"
+                            true -> copy.effectReversible
+                            false -> copy.effectIrreversible
+                            null -> copy.effectReversibleUnknown
                         },
                     )
                     val safeUnreadable =
@@ -341,77 +344,78 @@ internal fun buildBubbleDirectApproval(
                             sanitizeSingleLineMeta(sanitizeApprovalFreeText(it)).takeIf { s -> !isBubbleVisuallyBlank(s) }
                         }
                     if (safeUnreadable.isNotEmpty()) {
-                        val head = safeUnreadable.take(2).joinToString("、") { it.take(60) }
+                        val head = safeUnreadable.take(2).joinToString(copy.listSep) { it.take(60) }
                         val more = ef.unreadableTruncated
                         val tail =
                             if (safeUnreadable.size > 2 || more) {
-                                " 等 ${safeUnreadable.size}${if (more) "+" else ""} 项"
+                                copy.andMoreCount(safeUnreadable.size, more)
                             } else {
                                 ""
                             }
-                        add("未读取：$head$tail")
+                        add(copy.effectUnreadable("$head$tail"))
                     } else if (ef.unreadableTruncated) {
-                        add("未读取：含更多未显示项")
+                        add(copy.effectUnreadableTruncated)
                     }
                 }.joinToString(" · ")
             detail
         }
     val jobsLine =
         when {
-            prompt.jobsUnavailable -> "不可用（请打开原会话核对）"
+            prompt.jobsUnavailable -> copy.jobsUnavailable
             prompt.jobs.isNotEmpty() -> {
                 val head =
                     prompt.jobs
                         .take(2)
-                        .joinToString("、") { job ->
+                        .joinToString(copy.listSep) { job ->
                             val label =
                                 listOf(
                                     sanitizeSingleLineMeta(sanitizeApprovalFreeText(job.name)).take(32),
                                     sanitizeSingleLineMeta(sanitizeApprovalFreeText(job.summary)).take(48),
                                 ).filter(String::isNotBlank)
-                                    .joinToString("：")
-                                    .ifBlank { "任务" }
+                                    .joinToString(copy.colon)
+                                    .ifBlank { copy.jobFallbackName }
                             "#${job.index} $label"
                         }
-                val tail = if (prompt.jobs.size > 2) " 等共 ${prompt.jobs.size} 项" else ""
+                val tail = if (prompt.jobs.size > 2) copy.jobsMoreBubble(prompt.jobs.size) else ""
                 "$head$tail"
             }
             else -> null
         }
-    val ruleProposalLine = prompt.ruleProposal?.let { "可在桌面端保存 ${it.patternKeys.size} 条当前 Bot 匹配规则" }
+    val ruleProposalLine = prompt.ruleProposal?.let { copy.ruleProposal(it.patternKeys.size) }
+    val sep = copy.kvSep
     val lines =
         buildList {
             if (isEdit) {
-                add(sanitizeAndRedactMeta(buildEditApprovalSafeSummary(prompt.edit, prompt.editUnavailable)))
-                cleanDevice?.let { add("设备：$it") }
-                if (cleanRisk.isNotEmpty()) add("风险：$cleanRisk")
+                add(sanitizeAndRedactMeta(buildEditApprovalSafeSummary(prompt.edit, prompt.editUnavailable, locale)))
+                cleanDevice?.let { add("${copy.bubbleDeviceLabel}$sep$it") }
+                if (cleanRisk.isNotEmpty()) add("${copy.riskLabel}$sep$cleanRisk")
             } else {
                 if (cleanToolName.isNotEmpty() && cleanToolName != cleanCommand.trim()) {
-                    add("工具：$cleanToolName")
+                    add("${copy.toolLabel}$sep$cleanToolName")
                 }
                 if (!isBubbleVisuallyBlank(cleanCommand)) {
-                    add("命令：${cleanCommand.replace("\n", "\n  ")}")
+                    add("${copy.bubbleCommandLabel}$sep${cleanCommand.replace("\n", "\n  ")}")
                 }
-                if (cleanPath.isNotEmpty()) add("路径：$cleanPath")
-                if (cleanAccess.isNotEmpty()) add("权限：$cleanAccess")
-                if (cleanHost.isNotEmpty()) add("主机：$cleanHost")
-                cleanDevice?.let { add("设备：$it") }
-                if (cleanRisk.isNotEmpty()) add("风险：$cleanRisk")
+                if (cleanPath.isNotEmpty()) add("${copy.pathLabel}$sep$cleanPath")
+                if (cleanAccess.isNotEmpty()) add("${copy.accessLabel}$sep$cleanAccess")
+                if (cleanHost.isNotEmpty()) add("${copy.bubbleHostLabel}$sep$cleanHost")
+                cleanDevice?.let { add("${copy.bubbleDeviceLabel}$sep$it") }
+                if (cleanRisk.isNotEmpty()) add("${copy.riskLabel}$sep$cleanRisk")
                 if (!isBubbleVisuallyBlank(cleanDescription) && cleanDescription.trim() != cleanCommand.trim()) {
-                    add("说明：${cleanDescription.replace("\n", "\n  ")}")
+                    add("${copy.bubbleDescriptionLabel}$sep${cleanDescription.replace("\n", "\n  ")}")
                 }
             }
-            if (cleanRunsOn.isNotEmpty()) add("运行位置：$cleanRunsOn")
-            boundaryLine?.let { add("执行边界：$it") }
+            if (cleanRunsOn.isNotEmpty()) add("${copy.runsOnLabel}$sep$cleanRunsOn")
+            boundaryLine?.let { add("${copy.executionBoundaryLabel}$sep$it") }
             if (cleanWhy.isNotEmpty()) {
-                val formatted = formatApprovalWhyReason(cleanWhy)
+                val formatted = formatApprovalWhyReason(cleanWhy, locale)
                 if (formatted != null) {
-                    add("触发原因：${formatted.shortSummary}")
+                    add("${copy.whyLabel}$sep${formatted.shortSummary}")
                 }
             }
-            effectLine?.let { add("操作影响：$it") }
-            jobsLine?.let { add("关联任务：$it") }
-            ruleProposalLine?.let { add("规则建议：$it") }
+            effectLine?.let { add("${copy.impactLabel}$sep$it") }
+            jobsLine?.let { add("${copy.relatedJobsLabel}$sep$it") }
+            ruleProposalLine?.let { add("${copy.ruleSuggestionLabel}$sep$it") }
         }
     val hasTargetContext =
         !isEdit &&
@@ -421,7 +425,7 @@ internal fun buildBubbleDirectApproval(
                     isConcreteApprovalTarget(cleanHost)
             )
     val sanitizedSummary = lines.joinToString("\n").trim()
-    val finalSummary = sanitizedSummary.ifEmpty { "确认执行此操作？" }
+    val finalSummary = sanitizedSummary.ifEmpty { copy.bubbleFallbackConfirm }
     val canRespondNow = canAnswer && contract != null
     val canInline =
         canRespondNow &&
@@ -438,6 +442,7 @@ internal fun buildBubbleDirectApproval(
         allowChoice = "once",
         canDenyInline = canDeny,
         isEditPreview = isEdit,
+        locale = locale,
     )
 }
 
@@ -510,6 +515,8 @@ internal class SessionBubbleHost(
     private var opListener: AppOpsManager.OnOpChangedListener? = null
     private var overlay: GuideBubble? = null
     private var watcher: Job? = null
+    private var localeWatcher: Job? = null
+    private var bubbleLocale by mutableStateOf(activity.localeManager.effectiveLocale.value)
     private var registered = false
     private var editor by mutableStateOf<String?>(null)
     private var shownInlineAction: ComposerAction? = null
@@ -609,6 +616,14 @@ internal class SessionBubbleHost(
                 return
             }
         }
+        localeWatcher?.cancel()
+        bubbleLocale = activity.localeManager.effectiveLocale.value
+        localeWatcher =
+            state.appScope.launch {
+                activity.localeManager.effectiveLocale.collect { next ->
+                    bubbleLocale = next
+                }
+            }
         watcher =
             state.appScope.launch {
                 try {
@@ -653,7 +668,13 @@ internal class SessionBubbleHost(
                                         val nativeStream = currentTurn?.native
                                         val contract = nativeStream?.connection?.contract
                                         val canAnswer = nativeStream?.connection != null && nativeStream.canAnswer(prompt)
-                                        val direct = buildBubbleDirectApproval(prompt, contract, canAnswer = canAnswer)
+                                        val direct =
+                                            buildBubbleDirectApproval(
+                                                prompt,
+                                                contract,
+                                                canAnswer = canAnswer,
+                                                locale = bubbleLocale,
+                                            )
                                         BubbleEmission(
                                             presentation =
                                                 BubblePresentation(
@@ -1009,6 +1030,8 @@ internal class SessionBubbleHost(
         }
         watcher?.cancel()
         watcher = null
+        localeWatcher?.cancel()
+        localeWatcher = null
     }
 
     companion object {

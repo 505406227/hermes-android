@@ -394,7 +394,7 @@ internal fun ToolDevice.label(
         }
     }
 
-// ToolBlock and ApprovalCard render Chinese copy even on English OS locales; keep badges aligned.
+// ToolBlock renders Chinese copy; ApprovalCard passes LocalHermesLocale so badges stay aligned.
 @Composable
 internal fun ToolDevice.displayLabel(mixed: Boolean = false): String = label(english = false, mixed = mixed)
 
@@ -403,8 +403,10 @@ internal fun DeviceBadge(
     p: Palette,
     device: ToolDevice?,
     mixed: Boolean = false,
+    locale: HermesLocale = HermesLocale.ZH_CN,
 ) {
     if (device == null) return
+    val text = if (locale == HermesLocale.ZH_CN) device.displayLabel(mixed) else device.label(english = true, mixed = mixed)
     Box(
         modifier =
             Modifier
@@ -413,7 +415,7 @@ internal fun DeviceBadge(
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = device.displayLabel(mixed),
+            text = text,
             // Use the same content width for painting and accessibility's reconstructed paragraph.
             modifier = Modifier.width(IntrinsicSize.Max),
             color = p.ink2,

@@ -533,21 +533,30 @@ fun InterimBlock(
 //    - 处理后原位缩成居中细分隔线文字（「已允许一次」/「已拒绝」）
 // ============================================================================
 
-internal fun formatResolvedApprovalDividerText(resolved: String): String =
-    when (resolved.trim().lowercase()) {
-        "once" -> "已允许一次"
-        "deny" -> "已拒绝"
-        "session" -> "本会话已允许"
-        "always" -> "已提交「始终允许」"
-        "invalid" -> "审批已失效"
-        else -> if (resolved.startsWith("已")) resolved else "已处理"
+internal fun formatResolvedApprovalDividerText(
+    resolved: String,
+    locale: HermesLocale = HermesLocale.ZH_CN,
+): String {
+    val zh = locale == HermesLocale.ZH_CN
+    return when (resolved.trim().lowercase()) {
+        "once" -> if (zh) "已允许一次" else "Allowed once"
+        "deny" -> if (zh) "已拒绝" else "Denied"
+        "session" -> if (zh) "本会话已允许" else "Allowed for session"
+        "always" -> if (zh) "已提交「始终允许」" else "Submitted Always allow"
+        "invalid" -> if (zh) "审批已失效" else "Approval expired"
+        else -> if (zh) (if (resolved.startsWith("已")) resolved else "已处理") else "Handled"
     }
+}
 
-internal fun formatApprovalSandboxBadges(part: Part.Approval): List<Pair<String, HermesBadgeTone>> =
-    buildList {
+internal fun formatApprovalSandboxBadges(
+    part: Part.Approval,
+    locale: HermesLocale = HermesLocale.ZH_CN,
+): List<Pair<String, HermesBadgeTone>> {
+    val zh = locale == HermesLocale.ZH_CN
+    return buildList {
         part.access?.takeIf(String::isNotBlank)?.let { access ->
             if (access.equals("read_write", ignoreCase = true)) {
-                add("读写" to HermesBadgeTone.Warning)
+                add((if (zh) "读写" else "Read & write") to HermesBadgeTone.Warning)
             } else if (!access.equals("read", ignoreCase = true)) {
                 add(redactApprovalCredentials(access) to HermesBadgeTone.Neutral)
             }
@@ -557,12 +566,13 @@ internal fun formatApprovalSandboxBadges(part: Part.Approval): List<Pair<String,
             val lower = safeRisk.lowercase()
             when {
                 "high" in lower || "critical" in lower || "高" in safeRisk ->
-                    add("高风险" to HermesBadgeTone.Danger)
+                    add((if (zh) "高风险" else "High risk") to HermesBadgeTone.Danger)
                 "medium" in lower || "warn" in lower || "中" in safeRisk ->
-                    add("中风险" to HermesBadgeTone.Warning)
+                    add((if (zh) "中风险" else "Medium risk") to HermesBadgeTone.Warning)
             }
         }
     }
+}
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -585,6 +595,8 @@ fun ApprovalCard(
     val scheme = MaterialTheme.colorScheme
     val semantic = LocalHermesSemanticColors.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val locale = LocalHermesLocale.current
+    val copy = remember(locale) { approvalUiCopy(locale) }
     val resolved = part.resolved
     if (resolved == null) {
         SelfAppControlGuard.ProtectScreen()
@@ -602,7 +614,7 @@ fun ApprovalCard(
                 color = scheme.outlineVariant.copy(alpha = 0.65f),
             )
             Text(
-                text = formatResolvedApprovalDividerText(resolved),
+                text = formatResolvedApprovalDividerText(resolved, locale),
                 color = scheme.onSurfaceVariant,
                 fontSize = 11.sp,
                 lineHeight = 14.sp,
@@ -634,7 +646,6 @@ fun ApprovalCard(
     val locations = LocalToolLocations.current
     val target = part.toolName?.let { locations.resolve(ToolTarget("", it, part.device)) }
     val reviewContext = LocalApprovalReviewContext.current
-    val locale = LocalHermesLocale.current
     val reviewModel =
         remember(part, target, reviewContext, locale) {
             buildApprovalReviewModel(part, target, reviewContext, locale = locale)
@@ -668,7 +679,12 @@ fun ApprovalCard(
             !reviewModel.missingAction &&
             "once" in part.choices
     val onceEnabled = !hasJobs || validInclude.isNotEmpty()
-    val onceLabel = if (showJobsChecklist) "允许所选 (${validInclude.size})" else "允许一次"
+    val onceLabel =
+        if (showJobsChecklist) {
+            copy.allowSelected(validInclude.size)
+        } else {
+            copy.allowOnce
+        }
     val hasDeny = "deny" in part.choices
     val canExpand = part.canExpandScope() && !editBlocked && part.edit == null
     val hasSession = allowSession && canExpand && "session" in part.choices
@@ -677,7 +693,7 @@ fun ApprovalCard(
     val cardShape = RoundedCornerShape(16.dp)
     var showReasonInput by remember(part) { mutableStateOf(false) }
     var denialReason by remember(part) { mutableStateOf("") }
-    val denialIssue = remember(denialReason) { denialReason.trim().denialReasonIssue() }
+    val denialIssue = remember(denialReason, locale) { denialReason.trim().denialReasonIssue(locale) }
     // 断连、撤权、忙碌或超时后立即撤销未完成的扩大授权二次确认与已展开的更长授权选项，绝不自动续做。
     var confirming by remember(part, enabled, hasSession, hasAlways, progressiveLongerApproval) {
         mutableStateOf<ApprovalExpansionScope?>(null)
@@ -685,7 +701,7 @@ fun ApprovalCard(
     var longerOptionsExpanded by remember(part, enabled, hasSession, hasAlways, progressiveLongerApproval) {
         mutableStateOf(false)
     }
-    val sandboxBadges = remember(part) { formatApprovalSandboxBadges(part) }
+    val sandboxBadges = remember(part, locale) { formatApprovalSandboxBadges(part, locale) }
 
     fun submitDecision(
         choice: String,
@@ -693,7 +709,7 @@ fun ApprovalCard(
     ) {
         if (!enabled || expired) return
         keyboard?.hide()
-        val cleanReason = if (choice == "deny") reason.checkedDenialReason() else null
+        val cleanReason = if (choice == "deny") reason.checkedDenialReason(locale) else null
         if (hasJobs && choice != "deny") {
             if (onSubmitWithInclude != null && !hasBlankTargetJob && validInclude.isNotEmpty()) {
                 onSubmitWithInclude(choice, null, validInclude)
@@ -751,7 +767,7 @@ fun ApprovalCard(
             }
             part.editUnavailable -> {
                 Text(
-                    text = "修改内容显示不全",
+                    text = copy.editUnavailable,
                     color = semantic.danger,
                     fontSize = 13.5.sp,
                     lineHeight = 20.sp,
@@ -759,7 +775,7 @@ fun ApprovalCard(
             }
             reviewModel.commandText.isNotBlank() -> {
                 ApprovalCommandPreview(
-                    label = "待执行操作",
+                    label = copy.pendingActionLabel,
                     command = reviewModel.commandText,
                     compact = compact,
                     testTag = "approval-command-preview",
@@ -767,7 +783,7 @@ fun ApprovalCard(
             }
             reviewModel.missingAction -> {
                 Text(
-                    text = "操作内容：$APPROVAL_UNSPECIFIED",
+                    text = copy.missingActionText,
                     color = semantic.warning,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -780,7 +796,7 @@ fun ApprovalCard(
             } else {
                 reviewModel.scopeFacts
             }
-        val factsToDisplay = if (showJobsChecklist) rawFacts.filterNot { it.label == "关联任务" } else rawFacts
+        val factsToDisplay = if (showJobsChecklist) rawFacts.filterNot { it.label == copy.relatedJobsLabel } else rawFacts
         ApprovalFactList(
             facts = factsToDisplay,
             compact = compact,
@@ -812,17 +828,17 @@ fun ApprovalCard(
 
         val statusNote =
             when {
-                busy -> "提交中…"
-                expired -> "审批已超时，无法再提交。"
-                part.jobsUnavailable -> "任务清单数据不完整或校验失败，为防误放行已禁止批准，请点击「拒绝」或重新发起。"
-                hasBlankTargetJob -> "任务清单中存在缺少名称或说明的记录，为防误放行已禁止批准，请点击「拒绝」或重新发起。"
-                hasJobs && onSubmitWithInclude == null -> "当前入口暂不支持逐项勾选，请打开原会话处理或点击「拒绝」。"
-                showJobsChecklist && validInclude.isEmpty() -> "未勾选任何任务。请至少勾选一项，或点击「拒绝」全部放弃。"
+                busy -> copy.statusSubmitting
+                expired -> copy.statusExpired
+                part.jobsUnavailable -> copy.statusJobsUnavailable
+                hasBlankTargetJob -> copy.statusBlankTargetJob
+                hasJobs && onSubmitWithInclude == null -> copy.statusJobsChecklistUnsupported
+                showJobsChecklist && validInclude.isEmpty() -> copy.statusJobsNoneSelected
                 !feedback.isNullOrBlank() -> feedback
-                !available -> "暂时无法提交。请核对原会话和连接。"
-                blocked -> "请先核对上一项操作。"
+                !available -> copy.statusUnavailable
+                blocked -> copy.statusBlocked
                 !canExpand && ("session" in part.choices || "always" in part.choices) && part.edit == null && !part.editUnavailable ->
-                    "动作或目标未核实，不允许扩大授权范围。"
+                    copy.statusExpansionBlocked
                 else -> null
             }
         if (statusNote != null) {
@@ -835,6 +851,7 @@ fun ApprovalCard(
                 value = denialReason,
                 issue = denialIssue,
                 enabled = enabled,
+                locale = locale,
             ) { denialReason = it }
         }
 

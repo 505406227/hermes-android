@@ -1,9 +1,13 @@
 package app.hermes.android
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
@@ -3526,4 +3530,240 @@ class PhoneComputerTest {
         assertEquals("stale_element", resolvePixelCaptureFailure(false, true, pausedErr, staleErr, restrictedErr).getString("code"))
         assertEquals("not_allowed", resolvePixelCaptureFailure(false, false, pausedErr, staleErr, restrictedErr).getString("code"))
     }
+
+    @Test fun classifyLaunchForegroundObservationCoversReadyPendingBlockedAndTakeover() {
+        assertSame(
+            LaunchForegroundObservation.TargetReady,
+            classifyLaunchForegroundObservation("com.example.chat", "com.example.home", "com.example.chat", false, "com.example.chat"),
+        )
+        assertSame(
+            LaunchForegroundObservation.TargetReady,
+            classifyLaunchForegroundObservation("com.example.chat", "com.example.home", "com.example.chat", true, "com.example.chat"),
+        )
+        assertSame(
+            LaunchForegroundObservation.Pending,
+            classifyLaunchForegroundObservation("com.example.chat", "com.example.home", "com.example.home", false, "com.example.home"),
+        )
+        assertSame(
+            LaunchForegroundObservation.Pending,
+            classifyLaunchForegroundObservation("com.example.chat", "com.example.home", null, false, null),
+        )
+        assertSame(
+            LaunchForegroundObservation.Pending,
+            classifyLaunchForegroundObservation("com.example.chat", "com.example.home", "   ", false, null),
+        )
+        assertSame(
+            LaunchForegroundObservation.TargetBlocked,
+            classifyLaunchForegroundObservation("com.example.chat", "com.example.home", "com.example.chat", false, null),
+        )
+        assertSame(
+            LaunchForegroundObservation.OtherForegroundTakenOver,
+            classifyLaunchForegroundObservation("com.example.chat", "com.example.home", "com.example.shop", false, "com.example.shop"),
+        )
+        assertSame(
+            LaunchForegroundObservation.OtherForegroundTakenOver,
+            classifyLaunchForegroundObservation("com.example.chat", null, "com.example.home", false, "com.example.home"),
+        )
+        assertSame(
+            LaunchForegroundObservation.OtherForegroundTakenOver,
+            classifyLaunchForegroundObservation("com.example.chat", "com.example.home", null, true, null),
+        )
+        assertSame(
+            LaunchForegroundObservation.Pending,
+            classifyLaunchForegroundObservation(
+                "com.example.chat",
+                null,
+                null,
+                focusedSystemWindowPresent = true,
+                authorizedForegroundPkg = null,
+                initialFocusedSystemPresent = true,
+            ),
+        )
+        assertSame(
+            LaunchForegroundObservation.Pending,
+            classifyLaunchForegroundObservation(
+                "com.example.chat",
+                null,
+                "com.example.home",
+                focusedSystemWindowPresent = false,
+                authorizedForegroundPkg = "com.example.home",
+                initialFocusedSystemPresent = true,
+            ),
+        )
+    }
+
+    @Test fun awaitLaunchTargetReadyCoversWarmColdAbortTimeoutCancellationAndHonestFailure() =
+        runBlocking {
+            // Warm / already-ready fast path returns immediately with zero waits.
+            var warmWaits = 0
+            assertSame(
+                LaunchReadinessResult.Ready,
+                awaitLaunchTargetReady(
+                    isPaused = { false },
+                    isLive = { true },
+                    isTargetControlAllowed = { true },
+                    observeForeground = { LaunchForegroundObservation.TargetReady },
+                    nowUptimeMs = { 100L },
+                    awaitSignal = { warmWaits++ },
+                ),
+            )
+            assertEquals(0, warmWaits)
+
+            // Cold transition waits on signals until target becomes ready.
+            val coldStates =
+                ArrayDeque(
+                    listOf(
+                        LaunchForegroundObservation.Pending,
+                        LaunchForegroundObservation.Pending,
+                        LaunchForegroundObservation.TargetReady,
+                    ),
+                )
+            var coldTime = 0L
+            var coldWaits = 0
+            assertSame(
+                LaunchReadinessResult.Ready,
+                awaitLaunchTargetReady(
+                    timeoutMs = 5_000L,
+                    pollIntervalMs = 100L,
+                    isPaused = { false },
+                    isLive = { true },
+                    isTargetControlAllowed = { true },
+                    observeForeground = { coldStates.removeFirst() },
+                    nowUptimeMs = { coldTime },
+                    awaitSignal = { maxWait ->
+                        coldWaits++
+                        coldTime += maxWait
+                    },
+                ),
+            )
+            assertEquals(2, coldWaits)
+
+            // Pause / touch-yield aborts immediately.
+            var paused = false
+            assertSame(
+                LaunchReadinessResult.Paused,
+                awaitLaunchTargetReady(
+                    isPaused = { paused },
+                    isLive = { true },
+                    isTargetControlAllowed = { true },
+                    observeForeground = { LaunchForegroundObservation.Pending },
+                    nowUptimeMs = { 0L },
+                    awaitSignal = { paused = true },
+                ),
+            )
+
+            // Revocation / control loss aborts immediately.
+            var allowed = true
+            assertSame(
+                LaunchReadinessResult.Restricted,
+                awaitLaunchTargetReady(
+                    isPaused = { false },
+                    isLive = { true },
+                    isTargetControlAllowed = { allowed },
+                    observeForeground = { LaunchForegroundObservation.Pending },
+                    nowUptimeMs = { 0L },
+                    awaitSignal = { allowed = false },
+                ),
+            )
+            assertSame(
+                LaunchReadinessResult.Restricted,
+                awaitLaunchTargetReady(
+                    isPaused = { false },
+                    isLive = { false },
+                    isTargetControlAllowed = { true },
+                    observeForeground = { LaunchForegroundObservation.TargetReady },
+                    nowUptimeMs = { 0L },
+                    awaitSignal = {},
+                ),
+            )
+
+            // Blocked target screen fails immediately without waiting for timeout.
+            var blockedWaits = 0
+            assertSame(
+                LaunchReadinessResult.Restricted,
+                awaitLaunchTargetReady(
+                    isPaused = { false },
+                    isLive = { true },
+                    isTargetControlAllowed = { true },
+                    observeForeground = { LaunchForegroundObservation.TargetBlocked },
+                    nowUptimeMs = { 0L },
+                    awaitSignal = { blockedWaits++ },
+                ),
+            )
+            assertEquals(0, blockedWaits)
+
+            // Another foreground window taking over returns TakenOver immediately.
+            var takeoverWaits = 0
+            assertSame(
+                LaunchReadinessResult.TakenOver,
+                awaitLaunchTargetReady(
+                    isPaused = { false },
+                    isLive = { true },
+                    isTargetControlAllowed = { true },
+                    observeForeground = { LaunchForegroundObservation.OtherForegroundTakenOver },
+                    nowUptimeMs = { 0L },
+                    awaitSignal = { takeoverWaits++ },
+                ),
+            )
+            assertEquals(0, takeoverWaits)
+
+            // Bounded timeout expires honestly.
+            var timeoutClock = 1_000L
+            var timeoutWaits = 0
+            assertSame(
+                LaunchReadinessResult.TimedOut,
+                awaitLaunchTargetReady(
+                    timeoutMs = 250L,
+                    pollIntervalMs = 100L,
+                    isPaused = { false },
+                    isLive = { true },
+                    isTargetControlAllowed = { true },
+                    observeForeground = { LaunchForegroundObservation.Pending },
+                    nowUptimeMs = { timeoutClock },
+                    awaitSignal = { maxWait ->
+                        timeoutWaits++
+                        timeoutClock += maxWait
+                    },
+                ),
+            )
+            assertEquals(3, timeoutWaits)
+            assertEquals(1_250L, timeoutClock)
+
+            // Coroutine cancellation propagates cleanly.
+            val entered = CompletableDeferred<Unit>()
+            val gate = CompletableDeferred<Unit>()
+            val job =
+                async {
+                    awaitLaunchTargetReady(
+                        isPaused = { false },
+                        isLive = { true },
+                        isTargetControlAllowed = { true },
+                        observeForeground = { LaunchForegroundObservation.Pending },
+                        nowUptimeMs = { 0L },
+                        awaitSignal = {
+                            entered.complete(Unit)
+                            gate.await()
+                        },
+                    )
+                }
+            entered.await()
+            job.cancel()
+            val cancelled = runCatching { job.await() }.exceptionOrNull()
+            assertTrue("Expected CancellationException, got $cancelled", cancelled is CancellationException)
+
+            // Unconfirmed launch responses never claim target_selected=true or verified=true.
+            val timedOutPayload = launchOutcomeUnconfirmed(takenOver = false)
+            val takenOverPayload = launchOutcomeUnconfirmed(takenOver = true)
+            for (payload in listOf(timedOutPayload, takenOverPayload)) {
+                assertTrue(payload.getBoolean("isError"))
+                assertFalse(payload.getBoolean("ok"))
+                assertEquals("timeout_outcome_unknown", payload.getString("code"))
+                assertEquals("unverifiable", payload.getString("effect"))
+                assertFalse(payload.getBoolean("verified"))
+                assertFalse(payload.getBoolean("target_selected"))
+            }
+            assertNotEquals(timedOutPayload.getString("message"), takenOverPayload.getString("message"))
+            assertTrue(timedOutPayload.getString("message").contains("timeout"))
+            assertTrue(takenOverPayload.getString("message").contains("another window"))
+        }
 }

@@ -40,6 +40,51 @@ internal data class GuideWindow(
     val id: Int,
 )
 
+internal enum class LaunchForegroundObservation {
+    TargetReady,
+    Pending,
+    OtherForegroundTakenOver,
+    TargetBlocked,
+}
+
+internal data class LaunchInitialForeground(
+    val rawPkg: String?,
+    val focusedSystemWindowPresent: Boolean,
+)
+
+internal fun classifyLaunchForegroundObservation(
+    targetPkg: String,
+    initialRawPkg: String?,
+    rawForegroundPkg: String?,
+    focusedSystemWindowPresent: Boolean,
+    authorizedForegroundPkg: String?,
+    initialFocusedSystemPresent: Boolean = false,
+): LaunchForegroundObservation {
+    if (focusedSystemWindowPresent) {
+        return when {
+            authorizedForegroundPkg == targetPkg -> LaunchForegroundObservation.TargetReady
+            initialFocusedSystemPresent -> LaunchForegroundObservation.Pending
+            else -> LaunchForegroundObservation.OtherForegroundTakenOver
+        }
+    }
+    if (authorizedForegroundPkg == targetPkg) {
+        return LaunchForegroundObservation.TargetReady
+    }
+    if (rawForegroundPkg.isNullOrBlank()) {
+        return LaunchForegroundObservation.Pending
+    }
+    if (rawForegroundPkg == targetPkg) {
+        return LaunchForegroundObservation.TargetBlocked
+    }
+    if (initialRawPkg != null && rawForegroundPkg == initialRawPkg) {
+        return LaunchForegroundObservation.Pending
+    }
+    if (initialRawPkg == null && initialFocusedSystemPresent) {
+        return LaunchForegroundObservation.Pending
+    }
+    return LaunchForegroundObservation.OtherForegroundTakenOver
+}
+
 /**
  * Ironclad anti-self-escalation guard for Hermes Android (`context.packageName`).
  * While any permission/grant policy editor or confirmation surface is active
@@ -922,6 +967,111 @@ class PhoneAssistService : AccessibilityService() {
         return foreground(current)?.pkg
     }
 
+    /** Strictly read-only snapshot of the active window before dispatching a launch intent. */
+    internal fun captureInitialLaunchForegroundState(client: ScreenGuideSession): LaunchInitialForeground {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            return LaunchInitialForeground(rawPkg = null, focusedSystemWindowPresent = false)
+        }
+        val current = task?.takeIf { it.client === client } ?: return LaunchInitialForeground(null, false)
+        if (!client.followsWindows || !permitted(current)) return LaunchInitialForeground(null, false)
+        return readStrictLaunchWindowState(current) { _, rawPkg, focusedSystemWindowPresent, _ ->
+            LaunchInitialForeground(
+                rawPkg = if (focusedSystemWindowPresent && current.grant?.allowSystemUi != true) null else rawPkg,
+                focusedSystemWindowPresent = focusedSystemWindowPresent,
+            )
+        } ?: LaunchInitialForeground(rawPkg = null, focusedSystemWindowPresent = false)
+    }
+
+    /** Strictly read-only snapshot of the active window package before dispatching a launch intent. */
+    internal fun captureInitialLaunchForegroundPackage(client: ScreenGuideSession): String? =
+        captureInitialLaunchForegroundState(client).rawPkg
+
+    /** Strictly read-only readiness probe for an explicitly requested and authorized launch target. */
+    internal fun observeLaunchForeground(
+        client: ScreenGuideSession,
+        targetPkg: String,
+        initialRawPkg: String?,
+        initialFocusedSystemPresent: Boolean = false,
+    ): LaunchForegroundObservation {
+        if (Looper.myLooper() != Looper.getMainLooper()) return LaunchForegroundObservation.TargetBlocked
+        val current = task?.takeIf { it.client === client } ?: return LaunchForegroundObservation.TargetBlocked
+        if (!client.followsWindows || !permitted(current)) return LaunchForegroundObservation.TargetBlocked
+        return readStrictLaunchWindowState(current) { _, rawPkg, focusedSystemWindowPresent, authorizedPkg ->
+            classifyLaunchForegroundObservation(
+                targetPkg = targetPkg,
+                initialRawPkg = initialRawPkg,
+                rawForegroundPkg = rawPkg,
+                focusedSystemWindowPresent = focusedSystemWindowPresent,
+                authorizedForegroundPkg = authorizedPkg,
+                initialFocusedSystemPresent = initialFocusedSystemPresent,
+            )
+        } ?: LaunchForegroundObservation.Pending
+    }
+
+    private inline fun <T> readStrictLaunchWindowState(
+        current: Task,
+        use: (
+            window: AccessibilityWindowInfo?,
+            rawPkg: String?,
+            focusedSystemWindowPresent: Boolean,
+            authorizedPkg: String?,
+        ) -> T,
+    ): T? {
+        val layers = runCatching { windows }.getOrNull() ?: return null
+        try {
+            val activeSystem =
+                layers
+                    .filter {
+                        runCatching {
+                            it.type == AccessibilityWindowInfo.TYPE_SYSTEM &&
+                                (it.isFocused || it.isActive) &&
+                                it.displayId == Display.DEFAULT_DISPLAY
+                        }.getOrDefault(false)
+                    }.sortedByDescending { runCatching { it.layer }.getOrDefault(Int.MIN_VALUE) }
+            val focusedSystem =
+                activeSystem.firstOrNull { runCatching { it.isActive && it.isFocused }.getOrDefault(false) }
+                    ?: activeSystem.firstOrNull { runCatching { it.isFocused }.getOrDefault(false) }
+                    ?: activeSystem.firstOrNull()
+            if (focusedSystem != null) {
+                if (current.grant?.allowSystemUi != true) {
+                    return use(focusedSystem, null, true, null)
+                }
+                val root = runCatching { focusedSystem.root }.getOrNull()
+                return try {
+                    val validRoot = root?.takeIf { runCatching { it.windowId == focusedSystem.id }.getOrDefault(false) }
+                    val rawPkg = validRoot?.let { runCatching { it.packageName?.toString() }.getOrNull() }
+                    val approvedPkg = validRoot?.let { runCatching { approved(current, it)?.pkg }.getOrNull() }
+                    use(focusedSystem, rawPkg, true, approvedPkg)
+                } finally {
+                    runCatching { root?.recycle() }
+                }
+            }
+            val apps =
+                layers.filter {
+                    runCatching {
+                        it.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+                            it.displayId == Display.DEFAULT_DISPLAY
+                    }.getOrDefault(false)
+                }
+            val window =
+                apps.firstOrNull { runCatching { it.isActive && it.isFocused }.getOrDefault(false) }
+                    ?: apps.firstOrNull { runCatching { it.isFocused }.getOrDefault(false) }
+                    ?: apps.firstOrNull { runCatching { it.isActive }.getOrDefault(false) }
+                    ?: return use(null, null, false, null)
+            val root = runCatching { window.root }.getOrNull()
+            return try {
+                val validRoot = root?.takeIf { runCatching { it.windowId == window.id }.getOrDefault(false) }
+                val rawPkg = validRoot?.let { runCatching { it.packageName?.toString() }.getOrNull() }
+                val approvedPkg = validRoot?.let { runCatching { approved(current, it)?.pkg }.getOrNull() }
+                use(window, rawPkg, false, approvedPkg)
+            } finally {
+                runCatching { root?.recycle() }
+            }
+        } finally {
+            layers.forEach { runCatching { it.recycle() } }
+        }
+    }
+
     internal fun resumeGuide(): Boolean = resumeGuide(expectedToken = null, expectedPauseEpoch = null)
 
     internal fun resumeGuide(
@@ -1152,8 +1302,9 @@ class PhoneAssistService : AccessibilityService() {
             } else {
                 // Navigation invalidates the current observation, never the user's grant,
                 // and never auto-resumes a paused session.
-                val previous = current.window ?: return
-                if (previous.page != foreground(current)) current.window = null
+                val previous = current.window
+                if (previous != null && previous.page != foreground(current)) current.window = null
+                current.client.onWindowStateChanged()
             }
             return
         }

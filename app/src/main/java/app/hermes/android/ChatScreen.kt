@@ -2924,8 +2924,15 @@ private fun HistoryPart(
                 fullOutputTooLarge = toolFullOutput?.tooLarge == true,
                 onLoadFullOutput = onLoadToolFullOutput,
             )
-        is Part.Approval ->
-            ApprovalCard(p, part, busy = false, available = false, feedback = "历史记录。请在原任务中查看请求。", onSubmit = {})
+        is Part.Approval -> {
+            val feedbackText =
+                if (LocalHermesLocale.current == HermesLocale.ZH_CN) {
+                    "历史记录。请在原任务中查看请求。"
+                } else {
+                    "Historical record. Check the original task."
+                }
+            ApprovalCard(p, part, busy = false, available = false, feedback = feedbackText, onSubmit = {})
+        }
         is Part.Clarify ->
             ClarificationCard(p, part, emptyMap(), false, "历史记录。请在原任务中查看问题。", { _, _ -> }, onSubmit = {})
         is Part.Error ->

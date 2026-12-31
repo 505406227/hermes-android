@@ -735,4 +735,89 @@ class SessionApprovalDeviceTest {
         ui.onNodeWithTag("approval-summary-detail-raw").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText(raw, substring = true).assertExists()
     }
+
+    @Test fun approvalCardAndMorphUnifyLanguageWithInAppLocale() {
+        val rawDesc = "Allow computer_use to perform `focus_app`?"
+        val rawWhy =
+            "Asked because approvals are set to Manual and no saved approval for this chat or profile covers this. " +
+                "A session approval covers only the chat it was given in."
+        val prompt =
+            Part.Approval(
+                requestId = "locale-unify-1",
+                command = "computer_use: focus 'ChatApp'",
+                description = rawDesc,
+                why = rawWhy,
+                runsOn = "device",
+                choices = listOf("deny", "once", "session", "always"),
+                allowPermanent = true,
+                toolName = "computer_use",
+                device = ToolDevice.Phone,
+            )
+        val locale = mutableStateOf(HermesLocale.ZH_CN)
+        val morphMode = mutableStateOf(false)
+        ui.setContent {
+            HermesTheme {
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = locale.value) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        if (morphMode.value) {
+                            ApprovalMorphContent(
+                                p = LocalPalette.current,
+                                part = prompt,
+                                busy = false,
+                                available = true,
+                                allowSession = true,
+                                allowPermanent = true,
+                            ) {}
+                        } else {
+                            ApprovalCard(
+                                p = LocalPalette.current,
+                                part = prompt,
+                                busy = false,
+                                available = true,
+                                allowSession = true,
+                                allowPermanent = true,
+                            ) {}
+                        }
+                    }
+                }
+            }
+        }
+
+        // ZH_CN: card chrome & description are both Chinese.
+        ui.onNodeWithText("操作审批").assertExists()
+        ui.onNodeWithText("这台手机").assertExists()
+        ui.onNodeWithText("允许选定要操作的窗口吗？").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("查看原样").assertExists()
+        ui.onNodeWithText("拒绝").assertExists()
+        ui.onNodeWithText("允许一次").assertExists()
+        ui.onNodeWithText("本会话允许").assertExists()
+        ui.onNodeWithText("Allow selecting the target window?").assertDoesNotExist()
+        ui.onNodeWithTag("approval-summary-detail-toggle").performScrollTo().performClick()
+        ui.onNodeWithTag("approval-summary-detail-raw").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("本会话允许").performScrollTo().performClick()
+        ui.onNodeWithText("确认本会话允许同类操作").assertExists()
+        ui.onNodeWithText("取消").performScrollTo().performClick()
+
+        // EN (card and morph): zero Chinese chrome inside English approval UI.
+        for (isMorph in listOf(false, true)) {
+            ui.runOnIdle {
+                morphMode.value = isMorph
+                locale.value = HermesLocale.EN
+            }
+            ui.onNodeWithText("Action approval").assertExists()
+            ui.onNodeWithText("This phone").assertExists()
+            ui.onNodeWithText("Allow selecting the target window?").performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText("View original").assertExists()
+            ui.onNodeWithText("Deny").assertExists()
+            ui.onNodeWithText("Allow once").assertExists()
+            ui.onNodeWithText("Allow for session").assertExists()
+            ui.onNodeWithText("Your device").assertExists()
+            for (zhText in listOf("操作审批", "查看原样", "拒绝", "允许一次", "本会话允许", "触发原因", "运行位置", "这台手机")) {
+                ui.onNodeWithText(zhText, substring = true).assertDoesNotExist()
+            }
+            ui.onNodeWithText("Allow for session").performScrollTo().performClick()
+            ui.onNodeWithText("Confirm session approval").assertExists()
+            ui.onNodeWithText("Cancel").performScrollTo().performClick()
+        }
+    }
 }

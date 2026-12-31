@@ -306,14 +306,16 @@ internal fun ComposerPromptMinimizedBar(
 ) {
     val scheme = MaterialTheme.colorScheme
     val semantic = LocalHermesSemanticColors.current
+    val locale = LocalHermesLocale.current
+    val zh = locale == HermesLocale.ZH_CN
     val timing = rememberPromptTiming(live, part)
     val isApproval = part is Part.Approval
     val accent = if (isApproval) semantic.warning else scheme.primary
     val summary =
         when (part) {
             is Part.Approval -> {
-                val model = buildApprovalReviewModel(part, resolvedDevice = null)
-                "待审批 · ${model.title}"
+                val model = buildApprovalReviewModel(part, resolvedDevice = null, locale = locale)
+                if (zh) "待审批 · ${model.title}" else "Pending approval · ${model.title}"
             }
             is Part.Clarify -> {
                 val q =

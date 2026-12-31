@@ -686,15 +686,17 @@ private fun JSONArray.toApprovalJobs(onIssue: () -> Unit = {}): List<ApprovalJob
 internal fun buildEditApprovalSafeSummary(
     edit: ApprovalEditPreview?,
     editUnavailable: Boolean,
+    locale: HermesLocale = HermesLocale.ZH_CN,
 ): String {
+    val zh = locale == HermesLocale.ZH_CN
     if (editUnavailable || edit == null) {
-        return "文件修改预览不完整（仅允许拒绝）"
+        return if (zh) "文件修改预览不完整（仅允许拒绝）" else "Edit preview incomplete (deny only)"
     }
     val targets =
         if (edit.isPatch) {
             val checked = sanitizePatchHeadersDetailed(edit.newText)
             if (!checked.allHeadersSafe || checked.verifiedTargets.isEmpty()) {
-                return "文件修改预览不完整（仅允许拒绝）"
+                return if (zh) "文件修改预览不完整（仅允许拒绝）" else "Edit preview incomplete (deny only)"
             }
             checked.verifiedTargets
         } else {
@@ -710,12 +712,17 @@ internal fun buildEditApprovalSafeSummary(
             rawTargets.mapNotNull(::sanitizeApprovalPath).distinct()
         }
     return when {
-        targets.isEmpty() -> "文件修改审批（路径已隐藏）"
-        targets.size == 1 -> "修改文件 ${targets.first()}"
+        targets.isEmpty() -> if (zh) "文件修改审批（路径已隐藏）" else "Edit approval (path hidden)"
+        targets.size == 1 -> if (zh) "修改文件 ${targets.first()}" else "Edit ${targets.first()}"
         else -> {
-            val head = targets.take(2).joinToString("、")
-            val suffix = if (targets.size > 2) " 等" else ""
-            "修改 ${targets.size} 个文件：$head$suffix"
+            val head = targets.take(2).joinToString(if (zh) "、" else ", ")
+            val suffix =
+                if (targets.size > 2) {
+                    if (zh) " 等" else " and more"
+                } else {
+                    ""
+                }
+            if (zh) "修改 ${targets.size} 个文件：$head$suffix" else "Edit ${targets.size} files: $head$suffix"
         }
     }
 }
@@ -725,14 +732,16 @@ internal fun approvalSafeSummary(
     description: String,
     edit: ApprovalEditPreview?,
     editUnavailable: Boolean,
+    locale: HermesLocale = HermesLocale.ZH_CN,
 ): String =
     if (edit != null || editUnavailable) {
-        buildEditApprovalSafeSummary(edit, editUnavailable)
+        buildEditApprovalSafeSummary(edit, editUnavailable, locale)
     } else {
         sanitizeApprovalFreeText(description).ifBlank { sanitizeApprovalFreeText(command) }
     }
 
-internal fun Part.Approval.safeSummary(): String = approvalSafeSummary(command, description, edit, editUnavailable)
+internal fun Part.Approval.safeSummary(locale: HermesLocale = HermesLocale.ZH_CN): String =
+    approvalSafeSummary(command, description, edit, editUnavailable, locale)
 
 internal fun ApprovalInfo.safeSummary(): String = approvalSafeSummary(command, description, edit, editUnavailable)
 

@@ -471,9 +471,12 @@ class SessionApprovalTest {
             ),
             formatApprovalDescription("Allow computer_use to perform `custom_op_2`?", HermesLocale.EN),
         )
-        // Other locales keep clean text with rawDetail=null (never duplicate or wrong language).
+        // Non-ZH locales (e.g. AR) consistently match the English approval template and keep rawDetail for inspection.
         assertEquals(
-            ApprovalDescriptionDisplay(summary = "Allow computer_use to perform `focus_app`?", rawDetail = null),
+            ApprovalDescriptionDisplay(
+                summary = "Allow selecting the target window?",
+                rawDetail = "Allow computer_use to perform `focus_app`?",
+            ),
             formatApprovalDescription("Allow computer_use to perform `focus_app`?", HermesLocale.AR),
         )
 
@@ -743,5 +746,115 @@ class SessionApprovalTest {
         assertEquals(repeatedUnclosed, sanitizeFreeTextHostPaths(repeatedUnclosed))
         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
         assertTrue("Expected linear scan under 500ms, took ${elapsedMs}ms", elapsedMs < 500L)
+    }
+
+    @Test fun approvalCopyAndFormattersUnifyLanguageAcrossZhAndEnWithoutMixedStrings() {
+        val contract = NativeChatContract.SessionAuthority
+        val part =
+            Part.Approval(
+                requestId = "loc-1",
+                command = "computer_use: focus '轻聊'",
+                description = "Allow computer_use to perform `focus_app`?",
+                why =
+                    "Asked because approvals are set to Manual and no saved approval for this chat or profile covers this. " +
+                        "A session approval covers only the chat it was given in.",
+                runsOn = "device",
+                access = "read_write",
+                risk = "high",
+                choices = listOf("deny", "once", "session", "always"),
+                allowPermanent = true,
+                toolName = "computer_use",
+                device = ToolDevice.Phone,
+            )
+
+        // ZH_CN keeps exact Chinese chrome & summary.
+        val zhModel = buildApprovalReviewModel(part, resolvedDevice = ToolDevice.Phone, locale = HermesLocale.ZH_CN)
+        assertEquals("操作审批", zhModel.title)
+        assertEquals("允许选定要操作的窗口吗？", zhModel.summaryText)
+        assertTrue(zhModel.scopeFacts.any { it.label == "运行位置" && it.value == "你的设备" })
+        assertTrue(zhModel.scopeFacts.any { it.label == "触发原因" && it.value == "当前为人工审批，且暂无匹配授权" })
+        assertEquals("已允许一次", formatResolvedApprovalDividerText("once", HermesLocale.ZH_CN))
+        assertEquals("读写", formatApprovalSandboxBadges(part, HermesLocale.ZH_CN)[0].first)
+        assertEquals("高风险", formatApprovalSandboxBadges(part, HermesLocale.ZH_CN)[1].first)
+        assertTrue(buildBubbleDirectApproval(part, contract, locale = HermesLocale.ZH_CN).summary.contains("触发原因："))
+        assertEquals("此应用最多可发送 500 字。请缩短原因。", "a".repeat(501).denialReasonIssue(HermesLocale.ZH_CN))
+
+        // EN and AR render pure English approval chrome and localized descriptions with zero CJK characters.
+        for (locale in listOf(HermesLocale.EN, HermesLocale.AR)) {
+            val model = buildApprovalReviewModel(part, resolvedDevice = ToolDevice.Phone, locale = locale)
+            assertEquals("Action approval", model.title)
+            assertEquals("Allow selecting the target window?", model.summaryText)
+            assertTrue(model.scopeFacts.any { it.label == "Runs on" && it.value == "Your device" })
+            assertTrue(
+                model.scopeFacts.any {
+                    it.label == "Why asked" && it.value == "Manual approval is active, and no saved approval covers this"
+                },
+            )
+            val editIncomplete = buildEditApprovalSafeSummary(null, editUnavailable = true, locale = locale)
+            val editSingle =
+                buildEditApprovalSafeSummary(
+                    ApprovalEditPreview("docs/note.md", "a", "b"),
+                    editUnavailable = false,
+                    locale = locale,
+                )
+            val editMulti =
+                buildEditApprovalSafeSummary(
+                    ApprovalEditPreview("a.kt,b.kt,c.kt", "a", "b", paths = listOf("a.kt", "b.kt", "c.kt")),
+                    editUnavailable = false,
+                    locale = locale,
+                )
+            assertEquals("Edit preview incomplete (deny only)", editIncomplete)
+            assertEquals("Edit docs/note.md", editSingle)
+            assertEquals("Edit 3 files: a.kt, b.kt and more", editMulti)
+            val allCardStrings =
+                listOf(model.title, model.summaryText, editIncomplete, editSingle, editMulti) +
+                    model.scopeFacts.flatMap { listOf(it.label, it.value) } +
+                    listOf(
+                        formatResolvedApprovalDividerText("once", locale),
+                        formatResolvedApprovalDividerText("deny", locale),
+                        formatResolvedApprovalDividerText("session", locale),
+                        formatResolvedApprovalDividerText("always", locale),
+                        formatResolvedApprovalDividerText("invalid", locale),
+                        BubbleDirectApproval("r1", "s", canApproveInline = true, locale = locale).allowLabel,
+                        BubbleDirectApproval("r2", "s", canApproveInline = false, isEditPreview = true, locale = locale).allowLabel,
+                        BubbleDirectApproval("r3", "s", canApproveInline = false, isEditPreview = false, locale = locale).allowLabel,
+                    ) +
+                    formatApprovalSandboxBadges(part, locale).map { it.first } +
+                    listOf(
+                        formatApprovalRunsOn("device", locale).orEmpty(),
+                        "a".repeat(501).denialReasonIssue(locale).orEmpty(),
+                    )
+            allCardStrings.forEach { text ->
+                assertFalse("Unexpected CJK in $locale: $text", text.any { it in '\u4e00'..'\u9fff' })
+            }
+            assertEquals("Allow", BubbleDirectApproval("r1", "s", canApproveInline = true, locale = locale).allowLabel)
+            assertEquals(
+                "View edit",
+                BubbleDirectApproval("r2", "s", canApproveInline = false, isEditPreview = true, locale = locale).allowLabel,
+            )
+            assertEquals(
+                "View details",
+                BubbleDirectApproval("r3", "s", canApproveInline = false, isEditPreview = false, locale = locale).allowLabel,
+            )
+            val enBubble =
+                buildBubbleDirectApproval(
+                    part.copy(command = "computer_use: focus 'ChatApp'"),
+                    contract,
+                    locale = locale,
+                )
+            assertEquals(locale, enBubble.locale)
+            assertFalse("Unexpected CJK in bubble ($locale): ${enBubble.summary}", enBubble.summary.any { it in '\u4e00'..'\u9fff' })
+            assertTrue(enBubble.summary.contains("Runs on: Your device"))
+            assertTrue(enBubble.summary.contains("Why asked: Manual approval is active"))
+        }
+        assertEquals("允许", BubbleDirectApproval("z1", "s", canApproveInline = true, locale = HermesLocale.ZH_CN).allowLabel)
+        assertEquals(
+            "查看修改",
+            BubbleDirectApproval("z2", "s", canApproveInline = false, isEditPreview = true, locale = HermesLocale.ZH_CN).allowLabel,
+        )
+        assertEquals(
+            "查看详情",
+            BubbleDirectApproval("z3", "s", canApproveInline = false, isEditPreview = false, locale = HermesLocale.ZH_CN).allowLabel,
+        )
     }
 }

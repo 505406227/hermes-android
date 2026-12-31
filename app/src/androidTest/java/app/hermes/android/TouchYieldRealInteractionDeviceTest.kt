@@ -2668,6 +2668,157 @@ class TouchYieldRealInteractionDeviceTest {
         assertTrue("diagnostic probe completed", true)
     }
 
+    @Test
+    fun scenario8_launchAppReadinessWaitCoversWarmColdAndManualTakeover() {
+        withLiveGuideSession { service, session, _ ->
+            val selfPkg = targetCtx.packageName
+            val selfLabel = targetCtx.applicationInfo.loadLabel(targetCtx.packageManager).toString()
+            val listApps = PhoneComputerCall("list_apps", JSONObject(), "ax", false, JSONObject())
+            val appsRes = handleOnMain(session, listApps)
+            assertFalse("list_apps must succeed: $appsRes", appsRes.optBoolean("isError", false))
+            val arr = appsRes.getJSONArray("apps")
+            var selfPid = -1
+            for (i in 0 until arr.length()) {
+                val item = arr.getJSONObject(i)
+                if (item.getString("name").equals(selfLabel.take(96), ignoreCase = true)) {
+                    selfPid = item.getInt("pid")
+                    break
+                }
+            }
+            assertTrue("expected self app pid in $appsRes", selfPid > 0)
+            val launcherWindowId = 1_000_000L + selfPid
+            val launchReq =
+                JSONObject()
+                    .put("action", "focus_app")
+                    .put("app", selfLabel)
+                    .put("raise_window", true)
+            val launchArgs =
+                JSONObject()
+                    .put("pid", selfPid)
+                    .put("window_id", launcherWindowId)
+            val bringToFrontCall = PhoneComputerCall("bring_to_front", launchArgs, "ax", false, launchReq)
+            val readCall =
+                PhoneComputerCall(
+                    "get_window_state",
+                    JSONObject().put("pid", selfPid),
+                    "ax",
+                    false,
+                    JSONObject().put("action", "capture").put("mode", "ax"),
+                )
+
+            // 1. Warm / already-foreground fast path returns quickly and immediate capture succeeds.
+            val warmStart = SystemClock.uptimeMillis()
+            val warmRes = handleOnMain(session, bringToFrontCall)
+            val warmElapsed = SystemClock.uptimeMillis() - warmStart
+            assertFalse("warm bring_to_front must succeed: $warmRes", warmRes.optBoolean("isError", false))
+            assertTrue("warm bring_to_front must return quickly (<800ms), took ${warmElapsed}ms", warmElapsed < 800L)
+            val warmRead = handleOnMain(session, readCall)
+            assertFalse("immediate capture after warm focus must succeed: $warmRead", warmRead.optBoolean("isError", false))
+
+            // 2. TargetBlocked on protected screen fails closed without claiming ok/selected.
+            val guardToken = SelfAppControlGuard.enter()
+            val blockedRes =
+                try {
+                    var obs: LaunchForegroundObservation? = null
+                    inst.runOnMainSync { obs = service.observeLaunchForeground(session, selfPkg, "com.example.initial") }
+                    assertEquals(LaunchForegroundObservation.TargetBlocked, obs)
+                    handleOnMain(session, bringToFrontCall)
+                } finally {
+                    guardToken.close()
+                }
+            assertTrue("protected target launch must fail closed: $blockedRes", blockedRes.optBoolean("isError", false))
+            assertEquals("not_allowed", blockedRes.optString("code"))
+
+            // 3. Background -> Home -> bring_to_front waits until self app is ready; immediate capture succeeds.
+            var homeDispatched = false
+            inst.runOnMainSync { homeDispatched = service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME) }
+            assertTrue("GLOBAL_ACTION_HOME must succeed", homeDispatched)
+            val leftSelfDeadline = SystemClock.uptimeMillis() + 3_000L
+            var leftSelf = false
+            while (SystemClock.uptimeMillis() < leftSelfDeadline) {
+                var fgPkg: String? = selfPkg
+                inst.runOnMainSync {
+                    fgPkg = service.captureInitialLaunchForegroundPackage(session)
+                }
+                if (fgPkg != null && fgPkg != selfPkg) {
+                    leftSelf = true
+                    break
+                }
+                Thread.sleep(60L)
+            }
+            assertTrue("expected foreground to leave self app after HOME", leftSelf)
+
+            var takeoverObs: LaunchForegroundObservation? = null
+            inst.runOnMainSync {
+                takeoverObs = service.observeLaunchForeground(session, selfPkg, initialRawPkg = "com.example.other")
+            }
+            assertEquals(
+                "unexpected foreground window must classify as OtherForegroundTakenOver",
+                LaunchForegroundObservation.OtherForegroundTakenOver,
+                takeoverObs,
+            )
+
+            val launchRes = handleOnMain(session, bringToFrontCall)
+            assertFalse("launch from Home must wait until target is ready: $launchRes", launchRes.optBoolean("isError", false))
+            assertTrue("launch from Home must return ok=true: $launchRes", launchRes.optBoolean("ok", false))
+            val readAfterLaunch = handleOnMain(session, readCall)
+            assertFalse(
+                "immediate capture after launch readiness wait must succeed without no_window: $readAfterLaunch",
+                readAfterLaunch.optBoolean("isError", false),
+            )
+
+            // 4. Mid-wait real user touch wakes ScreenGuideSession.awaitLaunchSignal immediately via drainLaunchWaiters().
+            val leaseField = ScreenGuideSession::class.java.getDeclaredField("lease").apply { isAccessible = true }
+            val waitResult = CompletableDeferred<LaunchReadinessResult>()
+            val startWaitMs = SystemClock.uptimeMillis()
+            val waitingJob =
+                GlobalScope.launch(Dispatchers.Main) {
+                    val activeLease: () -> Boolean = { true }
+                    leaseField.set(session, activeLease)
+                    try {
+                        val res =
+                            awaitLaunchTargetReady(
+                                timeoutMs = 3_000L,
+                                pollIntervalMs = 2_000L,
+                                isPaused = { service.touchYield.isPaused },
+                                isLive = { !service.guidePaused },
+                                isTargetControlAllowed = { true },
+                                observeForeground = { LaunchForegroundObservation.Pending },
+                                nowUptimeMs = SystemClock::uptimeMillis,
+                                awaitSignal = session::awaitLaunchSignal,
+                            )
+                        leaseField.set(session, null)
+                        waitResult.complete(res)
+                    } finally {
+                        leaseField.set(session, null)
+                    }
+                }
+            try {
+                Thread.sleep(60L)
+                val dm = targetCtx.resources.displayMetrics
+                injectTap(dm.widthPixels / 2f, dm.heightPixels / 2f, holdMs = 45L)
+                val pausedAt = awaitPaused(service, timeoutMs = 1_500L)
+                assertNotNull("real user touch during wait must pause guide", pausedAt)
+                assertEquals(GuidePauseReason.UserTouch, service.guidePauseReason)
+                val res = runBlocking { withTimeoutOrNull(1_000L) { waitResult.await() } }
+                val wakeElapsedMs = SystemClock.uptimeMillis() - startWaitMs
+                assertEquals(LaunchReadinessResult.Paused, res)
+                assertTrue("expected drainLaunchWaiters wake (<1500ms), took ${wakeElapsedMs}ms", wakeElapsedMs < 1_500L)
+            } finally {
+                waitingJob.cancel()
+                inst.runOnMainSync { leaseField.set(session, null) }
+            }
+
+            val pausedLaunchRes = handleOnMain(session, bringToFrontCall)
+            assertTrue(
+                "paused bring_to_front must fail with paused_by_user: $pausedLaunchRes",
+                pausedLaunchRes.optBoolean("isError", false),
+            )
+            assertEquals("paused_by_user", pausedLaunchRes.optString("code"))
+            assertEquals("user_touch", pausedLaunchRes.optString("reason"))
+        }
+    }
+
     private class AtomicReferenceString(
         @Volatile var value: String = "",
     )
