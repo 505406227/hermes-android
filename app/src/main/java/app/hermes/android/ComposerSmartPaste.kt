@@ -343,6 +343,6 @@ internal class PasteTarget(
             return false
         }
         val draft = if (editor.isEmpty()) text else editor.toString() + "\n\n" + text
-        return owner.saveComposer(queue, draft, attachments - file, editingAttachments = true)
+        return owner.saveComposer(queue, draft, attachments - file, rollbackOnFailure = true)
     }
 }

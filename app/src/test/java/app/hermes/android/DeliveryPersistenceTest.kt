@@ -136,6 +136,62 @@ class DeliveryPersistenceTest {
         }
     }
 
+    @Test fun failedTextAppendsStayOutOfIssueWritesAndOtherSessions() {
+        for (template in listOf(false, true)) {
+            for (waiting in listOf(ComposerQueue(), queue, queue.pauseWaiting())) {
+                val device = Device(files.newFolder())
+                val store = ComposerDraftStore(device, storage)
+                assertTrue(store.save(alpha, waiting, "", listOf(image)))
+                val state = ChatState(store).apply { logged = true }
+                try {
+                    val session = state.trackSession("sid", "alpha")
+                    session.input = "手稿"
+
+                    fun append() = if (template) session.addPreparedDraft("引用", emptyList(), 0) else session.appendToDraft("引用")
+
+                    device.failures = 1
+                    assertFalse(append())
+                    assertTrue(session.feedback.hasIssue(SessionIssue.DraftStore))
+                    assertEquals("手稿", session.input)
+                    assertEquals(listOf(image), session.draftAttachments)
+                    assertEquals(waiting, session.queue)
+                    assertTrue(store.save(beta, ComposerQueue(), "other"))
+                    for (view in listOf(store, ComposerDraftStore(device.reboot(), storage))) {
+                        assertEquals("手稿", view.read(alpha))
+                        assertEquals(listOf(image), view.readAttachments(alpha))
+                        assertEquals(waiting, view.readQueue(alpha))
+                        assertEquals("other", view.read(beta))
+                    }
+                    assertTrue(append())
+                    val retried = ComposerDraftStore(device.reboot(), storage)
+                    assertEquals("手稿\n\n引用", retried.read(alpha))
+                    assertEquals(listOf(image), retried.readAttachments(alpha))
+                    assertEquals(waiting, retried.readQueue(alpha))
+                    assertFalse(session.feedback.hasIssue(SessionIssue.DraftStore))
+                } finally {
+                    state.appScope.cancel()
+                }
+            }
+        }
+    }
+
+    @Test fun appendingTextWaitsOnlyWhileAnImageUploadKeepsTheDraft() {
+        val session = SessionState("editor")
+        val photos = listOf(image)
+        val upload = SteeringPrompt(QueuedPrompt("photo", "caption", photos), null, keptDraft = true)
+        session.setSavedComposer(ComposerQueue(steering = upload), "caption", photos)
+        assertFalse(session.appendToDraft("quote"))
+        assertEquals("caption", session.input)
+        assertEquals(photos, session.draftAttachments)
+        assertTrue(session.queue.steering === upload)
+
+        val dispatched = upload.copy(keptDraft = false)
+        session.setSavedComposer(ComposerQueue(steering = dispatched), "", emptyList())
+        assertTrue(session.appendToDraft("quote"))
+        assertEquals("quote", session.input)
+        assertTrue(session.queue.steering === dispatched)
+    }
+
     @Test fun lostPauseWriteCannotRestartAnUnloadedOrLoadedQueueAfterRegrant() {
         for (loaded in listOf(false, true)) {
             for (logout in listOf(false, true)) {

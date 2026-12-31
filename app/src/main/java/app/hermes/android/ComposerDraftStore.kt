@@ -426,12 +426,12 @@ internal class ComposerDraftStore(
         queue: ComposerQueue,
         draft: String,
         attachments: List<ComposerAttachment> = emptyList(),
-        editingAttachments: Boolean = false,
+        rollbackOnFailure: Boolean = false,
     ): Boolean =
         prefs.writing {
-            if (editingAttachments) {
-                // commit(false) can still change RAM. Restore the previous slot before an issue
-                // or another session's save can flush a reference to a discarded import.
+            if (rollbackOnFailure) {
+                // commit(false) may change RAM. Restore the slot before another write,
+                // including the failure notice, can flush an unconfirmed edit.
                 val edit = AliasMoveEditor(prefs)
                 writeTo(edit, slot, queue, draft, attachments)
                 return@writing edit.publish()

@@ -46,7 +46,7 @@ internal fun SessionState.addPreparedDraft(
     }
     val merged = draftAttachments + files
     if (merged.map { it.id }.distinct().size != merged.size || !fitsComposerAttachments(merged)) return false
-    return saveComposer(queue, if (input.isEmpty()) text else "$input\n\n$text", merged, editingAttachments = files.isNotEmpty())
+    return saveComposer(queue, if (input.isEmpty()) text else "$input\n\n$text", merged, rollbackOnFailure = true)
 }
 
 private val taskTemplateField = Regex("""\{\{(?:材料|重点)\}\}""")

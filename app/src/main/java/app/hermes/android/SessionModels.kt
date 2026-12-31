@@ -375,11 +375,13 @@ class SessionState(
     ): Boolean {
         val merged = draftAttachments.mergeDraftImports(attachments, readable)
         if (!fitsComposerAttachments(merged)) return false
-        return saveComposer(queue, inputText, merged, editingAttachments = true)
+        return saveComposer(queue, inputText, merged, rollbackOnFailure = true)
     }
 
     internal fun appendToDraft(text: String): Boolean =
-        text.isNotBlank() && saveComposer(queue, if (input.isEmpty()) text else "$input\n\n$text")
+        text.isNotBlank() &&
+            queue.steering?.keptDraft != true &&
+            saveComposer(queue, if (input.isEmpty()) text else "$input\n\n$text", rollbackOnFailure = true)
 
     /** A cached cron report stays read-only while the inbox and the live workspace policy are checked. */
     internal fun canPrepareRoutineDraft(): Boolean {
@@ -428,7 +430,7 @@ class SessionState(
     }
 
     internal fun removeDraftAttachment(id: String) {
-        saveComposer(queue, inputText, draftAttachments.filterNot { it.id == id }, editingAttachments = true)
+        saveComposer(queue, inputText, draftAttachments.filterNot { it.id == id }, rollbackOnFailure = true)
     }
 
     internal fun bindDraft(
@@ -641,11 +643,11 @@ class SessionState(
         next: ComposerQueue,
         draft: String = inputText,
         attachments: List<ComposerAttachment> = draftAttachments,
-        editingAttachments: Boolean = false,
+        rollbackOnFailure: Boolean = false,
     ): Boolean {
         val slot = inputSlot
         val store = inputDraftStore
-        if (slot != null && store != null && !store.save(slot, next, draft, attachments, editingAttachments)) {
+        if (slot != null && store != null && !store.save(slot, next, draft, attachments, rollbackOnFailure)) {
             confirmedComposer = null
             feedback.report(SessionIssue.DraftStore, "待发消息未能保存，请检查手机存储", "queue")
             return false

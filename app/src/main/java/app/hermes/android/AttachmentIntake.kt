@@ -167,7 +167,7 @@ internal class AttachmentIntake(
             val attachments = session.draftAttachments.map { if (it.id == original.id) edited else it }
             // A failed disk commit can still publish in-memory preferences. Let normal pruning reconcile the file.
             copy = null
-            return if (session.saveComposer(session.queue, session.input, attachments, editingAttachments = true)) null else "标注副本未能保存到草稿"
+            return if (session.saveComposer(session.queue, session.input, attachments, rollbackOnFailure = true)) null else "标注副本未能保存到草稿"
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: AttachmentTooLarge) {
