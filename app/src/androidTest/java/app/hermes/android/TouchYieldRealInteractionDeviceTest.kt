@@ -2863,6 +2863,13 @@ class TouchYieldRealInteractionDeviceTest {
                 runShell("am force-stop ${launchTarget.pkg}")
             }
 
+            // Let Launcher settle after force-stopping the external app and clear any semantic transition pause
+            // before measuring real UserTouch wake-up during the launch readiness wait.
+            Thread.sleep(250L)
+            ensureResumed(service)
+            assertFalse("guide must be active before Step 4 touch test", service.guidePaused)
+            assertTrue("sentinel must be attached before Step 4 touch test", isSentinelAttached(service))
+
             // 4. Mid-wait real user touch wakes ScreenGuideSession.awaitLaunchSignal immediately via drainLaunchWaiters().
             val waitResult = CompletableDeferred<LaunchReadinessResult>()
             val startWaitMs = SystemClock.uptimeMillis()
@@ -2894,7 +2901,7 @@ class TouchYieldRealInteractionDeviceTest {
                 injectTap(dm.widthPixels / 2f, dm.heightPixels / 2f, holdMs = 45L)
                 val pausedAt = awaitPaused(service, timeoutMs = 1_500L)
                 assertNotNull("real user touch during wait must pause guide", pausedAt)
-                assertEquals(GuidePauseReason.UserTouch, service.guidePauseReason)
+                assertEquals("expected UserTouch, got ${service.guidePauseReason}", GuidePauseReason.UserTouch, service.guidePauseReason)
                 val res = runBlocking { withTimeoutOrNull(1_000L) { waitResult.await() } }
                 val wakeElapsedMs = SystemClock.uptimeMillis() - startWaitMs
                 assertEquals(LaunchReadinessResult.Paused, res)
