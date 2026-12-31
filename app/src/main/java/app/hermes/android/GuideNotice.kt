@@ -53,7 +53,7 @@ internal fun resolveTakeoverLocale(context: Context): HermesLocale {
 private fun LocaleList.toNonEmptyLocales(): List<Locale> =
     buildList {
         for (i in 0 until size()) {
-            val locale = get(i) ?: continue
+            val locale = this@toNonEmptyLocales[i] ?: continue
             val tag = locale.toLanguageTag().trim()
             if (tag.isNotEmpty() && tag != "und") add(locale)
         }

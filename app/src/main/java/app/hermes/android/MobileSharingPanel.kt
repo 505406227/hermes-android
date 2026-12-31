@@ -481,6 +481,26 @@ internal suspend fun probeMobileSharingV2(read: suspend () -> MobileSetupInfo): 
     return state
 }
 
+private val SharingOperation.withdrawalOnly: Boolean
+    get() =
+        when (this) {
+            SharingOperation.Withdraw, SharingOperation.WithdrawLegacy,
+            SharingOperation.CleanupTemporary, SharingOperation.RetryWithdrawal,
+            -> true
+            else -> false
+        }
+
+/** The slot may change while the confirmation is open. Leave its contents untouched on a type mismatch. */
+internal fun MobileRegistration.dismissPanelReceipt(
+    receiptId: String,
+    expectedDeviceId: String,
+): Boolean? =
+    try {
+        dismissUnverifiedReceipt(receiptId, expectedDeviceId)
+    } catch (_: ClassCastException) {
+        null
+    }
+
 private data class PendingReceiptDismissTarget(
     val receiptId: String,
     val deviceId: String,
@@ -579,7 +599,7 @@ internal fun MobileSharingControls(
         val regStatus = registration.status
         return when {
             registration.withdrawalPending && regStatus != null -> regStatus
-            receipts.hasPending -> unconfirmed
+            receipts.hasPending -> unconfirmed.takeIf { registration.readablePendingReceiptIds() != null }
             else -> regStatus ?: legacy.status
         }
     }
@@ -626,8 +646,26 @@ internal fun MobileSharingControls(
         )
     }
 
-    val pendingReceiptIds = remember(account, profile, regRevision, pairRevision, job) { registration.pendingReceiptIds() }
-    LaunchedEffect(regRevision, pendingReceiptIds, registration.deviceId) {
+    val locale = LocalHermesLocale.current
+    val pendingReceiptIds =
+        remember(account, profile, regRevision, pairRevision, job, pendingDelivery) { registration.readablePendingReceiptIds() }
+    val unreadableResults = pendingReceiptIds == null
+
+    fun readableNow(): Boolean {
+        if (registration.readablePendingReceiptIds() != null) return true
+        pairRevision++
+        return false
+    }
+
+    LaunchedEffect(regRevision, pendingReceiptIds, registration.deviceId, pendingDelivery) {
+        if (pendingReceiptIds == null) {
+            unverifiableReceipts = emptyMap()
+            dismissReceiptTarget = null
+            confirmSwitchBgTarget = null
+            confirmResetCorrupted = false
+            pendingDelivery?.choice?.complete(ResultDeliveryChoice.CANCEL)
+            return@LaunchedEffect
+        }
         val liveIds = pendingReceiptIds.toSet()
         val liveDev = registration.deviceId
         unverifiableReceipts =
@@ -917,6 +955,7 @@ internal fun MobileSharingControls(
                     val handoff =
                         !registration.paused &&
                             (operation == SharingOperation.Listen || operation == SharingOperation.ListenGrants) &&
+                            registration.readablePendingReceiptIds() != null &&
                             shouldHandoffToBackgroundService(
                                 explicitlyStopped = userStopped,
                                 windowActive = job?.isActive == true,
@@ -941,6 +980,7 @@ internal fun MobileSharingControls(
             val handoff =
                 !registration.paused &&
                     (operation == SharingOperation.Listen || operation == SharingOperation.ListenGrants) &&
+                    registration.readablePendingReceiptIds() != null &&
                     shouldHandoffToBackgroundService(
                         explicitlyStopped = userStopped,
                         windowActive = job?.isActive == true,
@@ -961,7 +1001,7 @@ internal fun MobileSharingControls(
     // Never gate withdrawal or verification of earlier requests on the result.
     val probeBlocked =
         remember(account, profile, regRevision, pairRevision, hasCorruptedGrantStore, job) {
-            registration.withdrawalPending || (receipts.hasPending && !hasCorruptedGrantStore)
+            unreadableResults || registration.withdrawalPending || (receipts.hasPending && !hasCorruptedGrantStore)
         }
     LaunchedEffect(account, profile, lifecycle, attempt, job, probeBlocked) {
         if (job != null || probeBlocked) return@LaunchedEffect
@@ -1039,6 +1079,7 @@ internal fun MobileSharingControls(
         switchTarget: MobileGrantSubject? = null,
     ) {
         if (job != null || lifecycle.currentState != Lifecycle.State.RESUMED) return
+        if (!action.withdrawalOnly && !readableNow()) return
         require((action == SharingOperation.Listen) == (selection != null))
         val subjectNow = currentSubject()
         if ((action == SharingOperation.Listen || action == SharingOperation.ListenGrants) && subjectNow != null && registration.paused) {
@@ -1093,6 +1134,7 @@ internal fun MobileSharingControls(
             scope.launch(start = CoroutineStart.LAZY) {
                 try {
                     chat?.stopAndWait(profile)
+                    if (!action.withdrawalOnly && !readableNow()) return@launch
                     val livePolicy = resolveActionWindowPolicy(grantStore, currentSubject())
                     val session =
                         MobileSharingSession(
@@ -1220,7 +1262,12 @@ internal fun MobileSharingControls(
                     if (action == SharingOperation.Withdraw) {
                         includeLocation = false
                         calendars = emptyList()
-                        status = "已永久撤销此 Bot 的手机授权与共享目录。如需再次使用，请手动重新配对。"
+                        status =
+                            if (registration.readablePendingReceiptIds() == null) {
+                                null
+                            } else {
+                                "已永久撤销此 Bot 的手机授权与共享目录。如需再次使用，请手动重新配对。"
+                            }
                     } else if (session.lastBackgroundSlotOutcome == BackgroundSlotOutcome.HELD_BY_OTHER_BOT) {
                         val holder = session.lastBackgroundSlotHolderProfile ?: "其他 Bot"
                         val resolved =
@@ -1386,6 +1433,9 @@ internal fun MobileSharingControls(
             registration.temporaryCleanupPending -> "临时登记待确认撤销 · 原有共享文件夹未受影响"
             registration.permanentWithdrawalPending -> "撤销待服务器确认 · 本机已立即停用，不会自动恢复"
             registration.withdrawalPending -> "当前私聊正在使用临时登记"
+            unreadableResults && registration.withdrawn -> locale.receiptText("已撤销授权", "Access revoked", "تم إلغاء الإذن")
+            unreadableResults && registration.paused -> locale.receiptText("已暂停接收", "Receiving paused", "تم إيقاف الاستقبال مؤقتًا")
+            unreadableResults -> locale.receiptText("无法核对上次结果", "Unable to check the last result", "تعذّر التحقق من النتيجة السابقة")
             hasCorruptedGrantStore -> "授权记录已损坏 · 需手动重置并重新配对（权限从空开始）"
             registration.retired -> "已停用 · 需手动重新配对（权限从空开始）"
             registration.withdrawn -> "已永久撤销 · 需手动重新配对（权限从空开始）"
@@ -1432,7 +1482,18 @@ internal fun MobileSharingControls(
             tone = cardTone,
         )
     }
-    status?.let {
+    if (unreadableResults) {
+        SettingsNoticeCard(
+            text =
+                locale.receiptText(
+                    "上次操作的记录无法读取，这个 Bot 暂不能接收新操作。请在手机上核对结果，不会重发。",
+                    "The last record is unreadable. This bot can’t take new actions. Check your phone. Nothing will be resent.",
+                    "تعذّرت قراءة السجل الأخير. لا يمكن لهذا المساعد تلقّي إجراءات جديدة. تحقّق من النتيجة على هاتفك. لن نعيد الإرسال.",
+                ),
+            tone = HermesBadgeTone.Warning,
+        )
+    }
+    status?.takeIf { !unreadableResults || operation.withdrawalOnly }?.let {
         Text(
             it,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1450,7 +1511,7 @@ internal fun MobileSharingControls(
         remember(account, profile, unconfirmedAction, pendingReceiptIds, registration.deviceId, regRevision) {
             val expected = unconfirmedAction
             val liveDev = registration.deviceId
-            if (expected == null || liveDev == null || pendingReceiptIds.isEmpty()) {
+            if (expected == null || liveDev == null || pendingReceiptIds.isNullOrEmpty()) {
                 false
             } else {
                 runCatching { existingMobileBinding(account.storage, profile, previous = false) }
@@ -1459,10 +1520,10 @@ internal fun MobileSharingControls(
                     ?.let { b -> pendingReceiptIds.any { id -> b.effectKeyForRequestId(profile, id) == expected } } == true
             }
         }
-    unconfirmedAction?.takeUnless { unconfirmedCoveredByPendingReceipt }?.let { expected ->
+    unconfirmedAction?.takeUnless { unreadableResults || unconfirmedCoveredByPendingReceipt }?.let { expected ->
         Text("上次操作或回执未确认。请核对本机日历或应用提醒，手机不会自动重做。")
         TextButton(enabled = job == null, onClick = {
-            if (ledger.settle(expected)) {
+            if (readableNow() && ledger.settle(expected)) {
                 unconfirmedAction = null
                 actionStatus = null
             }
@@ -1470,7 +1531,7 @@ internal fun MobileSharingControls(
     }
     activeScope?.let { Text(it.description) }
     if (job == null) {
-        if (pendingReceiptIds.isNotEmpty()) {
+        if (!pendingReceiptIds.isNullOrEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (!registration.withdrawalPending) {
                     OutlinedButton(onClick = { start(SharingOperation.Verify) }) { Text("核对共享结果") }
@@ -1531,6 +1592,20 @@ internal fun MobileSharingControls(
                     }
                 else -> Text("当前私聊正在使用临时登记", style = MaterialTheme.typography.bodySmall)
             }
+        } else if (unreadableResults) {
+            if (pairedSubject != null && !registration.paused) {
+                OutlinedButton(onClick = {
+                    if (DashboardSessions.currentAccount() !== account ||
+                        registration.activeDeviceId != pairedSubject.deviceId ||
+                        registration.readablePendingReceiptIds() != null
+                    ) {
+                        return@OutlinedButton
+                    }
+                    registration.setPaused(true)
+                    context.stopMobileProfile(account, profile, clearPersisted = false)
+                    bgRevision++
+                }) { Text(locale.receiptText("暂停接收", "Pause receiving", "إيقاف الاستقبال مؤقتًا")) }
+            }
         } else if (hasCorruptedGrantStore) {
             if (availability == SharingAvailability.Ready) {
                 OutlinedButton(onClick = { confirmResetCorrupted = true }) {
@@ -1558,6 +1633,7 @@ internal fun MobileSharingControls(
                 } else if (pairedSubject != null) {
                     if (registration.paused) {
                         OutlinedButton(onClick = {
+                            if (!readableNow()) return@OutlinedButton
                             registration.setPaused(false)
                             val bgEligibility =
                                 evaluateConnectorBackgroundEligibility(
@@ -1653,7 +1729,7 @@ internal fun MobileSharingControls(
                 }
             }
         }
-        if ((!receipts.hasPending || hasCorruptedGrantStore) && !registration.withdrawalPending) {
+        if (!unreadableResults && (!receipts.hasPending || hasCorruptedGrantStore) && !registration.withdrawalPending) {
             if (availability == null) HermesShimmerList(count = 2, lines = 2)
             availability?.problem?.let { Text(it) }
             if (availability != null) {
@@ -1988,7 +2064,7 @@ internal fun MobileSharingControls(
             onDismiss = { request.decision.complete(false) },
         )
     }
-    pendingDelivery?.let { prompt ->
+    pendingDelivery?.takeUnless { unreadableResults }?.let { prompt ->
         SettingsConfirmDialog(
             title = "服务器还没有确认结果",
             confirmLabel = "发送原结果",
@@ -1999,10 +2075,14 @@ internal fun MobileSharingControls(
                     Text("${account.api.origin.host} · $profile · ${prompt.capability.label}")
                     Text("手机操作已完成。再次发送原结果不会重做操作，可能触发后续通知。")
                     Text("关闭后只能核对回执。")
-                    TextButton(onClick = { prompt.choice.complete(ResultDeliveryChoice.CHECK) }) { Text("仅核对") }
+                    TextButton(onClick = {
+                        prompt.choice.complete(if (readableNow()) ResultDeliveryChoice.CHECK else ResultDeliveryChoice.CANCEL)
+                    }) { Text("仅核对") }
                 }
             },
-            onConfirm = { prompt.choice.complete(ResultDeliveryChoice.RESUBMIT) },
+            onConfirm = {
+                prompt.choice.complete(if (readableNow()) ResultDeliveryChoice.RESUBMIT else ResultDeliveryChoice.CANCEL)
+            },
             onDismiss = { prompt.choice.complete(ResultDeliveryChoice.CANCEL) },
         )
     }
@@ -2045,7 +2125,7 @@ internal fun MobileSharingControls(
             onDismiss = { confirmSwitchBgTarget = null },
         )
     }
-    if (confirmResetCorrupted) {
+    if (confirmResetCorrupted && pendingReceiptIds != null) {
         val pendingNote =
             if (pendingReceiptIds.isNotEmpty()) {
                 "\n• 同时作废 ${pendingReceiptIds.size} 条旧待核回执，未确认操作不会重做或重发"
@@ -2107,7 +2187,15 @@ internal fun MobileSharingControls(
                             folderNote +
                             pendingNote +
                             "\n• 若当前离线，本机立即失效，联网后可再确认服务器撤销\n" +
-                            "• 撤销后需手动重新配对，且所有权限都会从空开始",
+                            if (unreadableResults) {
+                                locale.receiptText(
+                                    "• 记录无法读取时不能重新配对。以后重新配对时，所有权限都会从空开始。",
+                                    "• Pairing is blocked while the record is unreadable. A new pairing starts with no access.",
+                                    "• يتعذّر الإقران ما دام السجل غير مقروء. يبدأ أي إقران جديد بلا أذونات.",
+                                )
+                            } else {
+                                "• 撤销后需手动重新配对，且所有权限都会从空开始"
+                            },
                     )
                 }
             },
@@ -2151,10 +2239,10 @@ internal fun MobileSharingControls(
                         botProfile = target.profile,
                     )
                 val dismissed =
-                    registration.dismissUnverifiedReceipt(
-                        receiptId = target.receiptId,
-                        expectedDeviceId = target.deviceId,
-                    )
+                    registration.dismissPanelReceipt(target.receiptId, target.deviceId) ?: run {
+                        pairRevision++
+                        return@SettingsConfirmDialog
+                    }
                 var tombstoneWarning = ""
                 if (dismissed) {
                     val tombstoneError =
@@ -2174,7 +2262,11 @@ internal fun MobileSharingControls(
                 }
                 unverifiableReceipts = unverifiableReceipts - target.receiptId
                 if (dismissed) {
-                    val remaining = registration.pendingReceiptIds()
+                    val remaining =
+                        registration.readablePendingReceiptIds() ?: run {
+                            pairRevision++
+                            return@SettingsConfirmDialog
+                        }
                     status =
                         if (remaining.isNotEmpty()) {
                             "已关闭回执 ${target.receiptId} 的提示（未视为成功，不会重做或重发）；" +

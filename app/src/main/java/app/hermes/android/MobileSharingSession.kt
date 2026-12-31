@@ -43,6 +43,14 @@ internal class MobileSharingReceiver {
 
 private val receiver = MobileSharingReceiver()
 
+/** Null means unreadable, never permission to receive, reset or clear a previous result. */
+internal fun MobileRegistration.readablePendingReceiptIds(): List<String>? =
+    try {
+        pendingReceiptIds()
+    } catch (_: ClassCastException) {
+        null
+    }
+
 private const val OVERSIZE_RESULT_ERROR = "结果超出 128000 字节传输上限"
 
 /** Persist proof before delivery. Failure leaves the existing user-directed receipt check available. */
@@ -856,8 +864,13 @@ internal class MobileSharingSession(
             val grantCleanupError =
                 if (subject != null) {
                     activeSubject = subject
-                    val pendingIds = withContext(Dispatchers.IO) { enrollment.pendingReceiptIds() }
-                    liveCoordinator?.fenceAndRevokeSubjectForWithdrawal(subject, pendingIds, clockWallMs())
+                    val pendingIds = withContext(Dispatchers.IO) { enrollment.readablePendingReceiptIds() }
+                    if (pendingIds == null) {
+                        // The damaged record remains a block on intake. Revoke this device even without the individual IDs.
+                        liveCoordinator?.fenceAndRevokeSubjectForWithdrawal(subject, nowWallMs = clockWallMs())
+                    } else {
+                        liveCoordinator?.fenceAndRevokeSubjectForWithdrawal(subject, pendingIds, clockWallMs())
+                    }
                 } else {
                     null
                 }

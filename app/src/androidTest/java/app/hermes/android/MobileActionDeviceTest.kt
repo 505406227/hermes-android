@@ -54,6 +54,13 @@ import java.util.concurrent.atomic.AtomicInteger
 class MobileActionDeviceTest {
     @get:Rule val ui = createComposeRule()
 
+    @Test fun weeklyReminderAndTakeoverReadTheCurrentAndroidLocale() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val bridge = Android14SystemLocaleBridge(context)
+        val selection = resolveHermesLocale(bridge.getApplicationLocaleTags()?.firstOrNull())
+        assertEquals(resolveEffectiveLocale(selection, bridge.getSystemLocales()), resolveTakeoverLocale(context))
+    }
+
     @Test fun legacyVersionKeepsActionsVisibleWithoutPromptingForSystemPermissions() {
         ui.setContent {
             HermesTheme {
