@@ -307,7 +307,7 @@ internal fun pausedByUserFailure(reason: GuidePauseReason?): JSONObject {
     val detailCode = if (reason != null) "paused_by_user (${reason.wireName})" else "paused_by_user"
     return computerFailure(
         code = "paused_by_user",
-        message = "Screen control is paused. Resume explicitly to continue.",
+        message = "Phone control is paused. Only the user can resume it on the phone; tools cannot resume it.",
         detailCode = detailCode,
     ).apply { if (reason != null) put("reason", reason.wireName) }
 }

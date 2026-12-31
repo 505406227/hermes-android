@@ -173,7 +173,11 @@ class PhoneComputerDeadlineTest {
             assertEquals(0, stopped.getInt("batch_actions_accepted"))
             assertTrue(inputs.isEmpty())
             assertFalse(stopped.has("effect"))
-            assertFalse(stopped.getString("message").contains("may also have reached"))
+            assertEquals(
+                "Phone control was paused and this batch ended. Only the user can resume it on the phone; " +
+                    "tools cannot resume it. Android acknowledged 0 actions.",
+                stopped.getString("message"),
+            )
         }
 
     @Test fun pausingAfterDeliveryRetainsTheActualAcknowledgement() =

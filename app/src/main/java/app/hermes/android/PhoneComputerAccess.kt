@@ -147,7 +147,9 @@ internal class PhoneComputerAccess(
     ): JSONObject {
         val uncertain = if (interruptedInput != null) " The interrupted input may also have reached Android." else ""
         val count = if (accepted == 1) "1 action" else "$accepted actions"
-        val message = "Screen control was paused and this batch ended. Android acknowledged $count.$uncertain"
+        val message =
+            "Phone control was paused and this batch ended. Only the user can resume it on the phone; " +
+                "tools cannot resume it. Android acknowledged $count.$uncertain"
         return computerFailure("paused_by_user", message, "paused_by_user (${reason.wireName})").apply {
             put("reason", reason.wireName)
             put("batch_stopped", true)

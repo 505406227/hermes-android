@@ -592,7 +592,7 @@ class TouchYieldMonitorTest {
         assertEquals("paused_by_user", withReason.getString("code"))
         assertEquals("user_touch", withReason.getString("reason"))
         assertEquals(
-            "paused_by_user (user_touch): Screen control is paused. Resume explicitly to continue.",
+            "paused_by_user (user_touch): Phone control is paused. Only the user can resume it on the phone; tools cannot resume it.",
             withReason.getString("tree_markdown"),
         )
 
@@ -602,7 +602,7 @@ class TouchYieldMonitorTest {
         assertEquals("paused_by_user", withoutReason.getString("code"))
         assertFalse(withoutReason.has("reason"))
         assertEquals(
-            "paused_by_user: Screen control is paused. Resume explicitly to continue.",
+            "paused_by_user: Phone control is paused. Only the user can resume it on the phone; tools cannot resume it.",
             withoutReason.getString("tree_markdown"),
         )
     }

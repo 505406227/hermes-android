@@ -416,6 +416,11 @@ class PhoneComputerTest {
                     assertEquals("user_touch", stopped.getString("reason"))
                     assertTrue(stopped.getBoolean("batch_stopped"))
                     assertEquals(1, stopped.getInt("batch_actions_accepted"))
+                    assertEquals(
+                        "Phone control was paused and this batch ended. Only the user can resume it on the phone; " +
+                            "tools cannot resume it. Android acknowledged 1 action.",
+                        stopped.getString("message"),
+                    )
                     assertFalse(stopped.has("effect"))
                 }
                 val late = JSONObject(queuedDuringPause.run(click).getString("output"))
@@ -465,6 +470,12 @@ class PhoneComputerTest {
                 assertEquals("paused_by_user", stopped.getString("code"))
                 assertEquals("manual", stopped.getString("reason"))
                 assertEquals(0, stopped.getInt("batch_actions_accepted"))
+                assertEquals(
+                    "Phone control was paused and this batch ended. Only the user can resume it on the phone; " +
+                        "tools cannot resume it. Android acknowledged 0 actions. " +
+                        "The interrupted input may also have reached Android.",
+                    stopped.getString("message"),
+                )
                 assertEquals("unverifiable", stopped.getString("effect"))
                 assertFalse(stopped.getBoolean("verified"))
                 assertEquals("timeout_outcome_unknown", stopped.getString("input_code"))
@@ -2065,7 +2076,7 @@ class PhoneComputerTest {
             assertEquals("paused_by_user", handlerJson.getString("code"))
             assertEquals("manual", handlerJson.getString("reason"))
             assertEquals(
-                "paused_by_user (manual): Screen control is paused. Resume explicitly to continue.",
+                "paused_by_user (manual): Phone control is paused. Only the user can resume it on the phone; tools cannot resume it.",
                 handlerJson.getString("tree_markdown"),
             )
         }
