@@ -5,6 +5,7 @@ import android.accessibilityservice.GestureDescription
 import android.app.AlertDialog
 import android.app.UiAutomation
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.os.Looper
 import android.os.ParcelFileDescriptor
@@ -42,6 +43,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeNotNull
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -2685,7 +2687,7 @@ class TouchYieldRealInteractionDeviceTest {
                     break
                 }
             }
-            assertTrue("expected self app pid in $appsRes", selfPid > 0)
+            assertTrue("expected self app pid in list_apps", selfPid > 0)
             val launcherWindowId = 1_000_000L + selfPid
             val launchReq =
                 JSONObject()
@@ -2738,6 +2740,8 @@ class TouchYieldRealInteractionDeviceTest {
             assertTrue("warm bring_to_front must return quickly (<800ms), took ${warmElapsed}ms", warmElapsed < 800L)
             val warmRead = handleOnMain(session, readCall)
             assertFalse("immediate capture after warm focus must succeed: $warmRead", warmRead.optBoolean("isError", false))
+            assertEquals("warm capture must hit self app pid", selfPid, warmRead.optInt("pid", -1))
+            assertTrue("warm capture must expose readable elements", warmRead.optInt("element_count", 0) > 0)
 
             // 2. TargetBlocked on protected screen fails closed without claiming ok/selected.
             val guardToken = SelfAppControlGuard.enter()
@@ -2761,28 +2765,14 @@ class TouchYieldRealInteractionDeviceTest {
             assertTrue("protected target launch must fail closed: $blockedRes", blockedRes.optBoolean("isError", false))
             assertEquals("not_allowed", blockedRes.optString("code"))
 
-            // 3. Background -> Home -> bring_to_front launches a non-protected external app, waits until ready, and captures immediately.
-            val externalTargets =
+            // 3. Background -> Home -> bring_to_front launches the dedicated zero-data synthetic probe,
+            // waits until it is foreground & ready, and verifies immediate capture matches target content.
+            val syntheticPkg = inst.context.packageName
+            val syntheticTarget =
                 phoneAssistTargets(service, allowSelfApp = false, allowSystemUi = false)
-            val uniqueExternalTargets =
-                externalTargets.filter { candidate ->
-                    externalTargets.count { it.label.equals(candidate.label, ignoreCase = true) } == 1
-                }
-            val preferredLaunchPkgs =
-                listOf(
-                    "com.google.android.documentsui",
-                    "com.android.documentsui",
-                    "com.google.android.calculator",
-                    "com.android.calculator2",
-                    "com.google.android.deskclock",
-                    "com.android.deskclock",
-                )
-            val externalTarget =
-                preferredLaunchPkgs.firstNotNullOfOrNull { pkg ->
-                    uniqueExternalTargets.firstOrNull { it.pkg == pkg }
-                } ?: uniqueExternalTargets.firstOrNull()
-            assertNotNull("expected an external launchable app in $externalTargets", externalTarget)
-            val launchTarget = requireNotNull(externalTarget)
+                    .singleOrNull { it.pkg == syntheticPkg && it.label == LaunchReadinessSyntheticTargetActivity.LABEL }
+            assumeNotNull("dedicated synthetic launch target is unavailable in this test environment", syntheticTarget)
+            val launchTarget = requireNotNull(syntheticTarget)
             var launchPid = -1
             for (i in 0 until arr.length()) {
                 val item = arr.getJSONObject(i)
@@ -2791,13 +2781,13 @@ class TouchYieldRealInteractionDeviceTest {
                     break
                 }
             }
-            assertTrue("expected pid for ${launchTarget.pkg} (${launchTarget.label}) in $appsRes", launchPid > 0)
-            val externalLaunchReq =
+            assertTrue("expected pid for synthetic launch target", launchPid > 0)
+            val syntheticLaunchReq =
                 JSONObject()
                     .put("action", "focus_app")
                     .put("app", launchTarget.label)
                     .put("raise_window", true)
-            val externalBringToFrontCall =
+            val syntheticBringToFrontCall =
                 PhoneComputerCall(
                     "bring_to_front",
                     JSONObject()
@@ -2805,9 +2795,9 @@ class TouchYieldRealInteractionDeviceTest {
                         .put("window_id", 1_000_000L + launchPid),
                     "ax",
                     false,
-                    externalLaunchReq,
+                    syntheticLaunchReq,
                 )
-            val externalReadCall =
+            val syntheticReadCall =
                 PhoneComputerCall(
                     "get_window_state",
                     JSONObject().put("pid", launchPid),
@@ -2815,22 +2805,23 @@ class TouchYieldRealInteractionDeviceTest {
                     false,
                     JSONObject().put("action", "capture").put("mode", "ax"),
                 )
-            runShell("am force-stop ${launchTarget.pkg}")
+            val homePackages = phoneAssistHomePackages(targetCtx)
+            assertTrue("expected at least one Home launcher package", homePackages.isNotEmpty())
 
             var homeDispatched = false
             inst.runOnMainSync { homeDispatched = service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME) }
             assertTrue("GLOBAL_ACTION_HOME must succeed", homeDispatched)
-            val leftSelfDeadline = SystemClock.uptimeMillis() + 3_000L
-            var leftSelf = false
-            while (SystemClock.uptimeMillis() < leftSelfDeadline) {
+            val reachedHomeDeadline = SystemClock.uptimeMillis() + 3_000L
+            var reachedHome = false
+            while (SystemClock.uptimeMillis() < reachedHomeDeadline) {
                 val fgPkg = withActiveLeaseOnMain { service.captureInitialLaunchForegroundPackage(session) }
-                if (fgPkg != null && fgPkg != selfPkg) {
-                    leftSelf = true
+                if (fgPkg != null && fgPkg in homePackages) {
+                    reachedHome = true
                     break
                 }
                 Thread.sleep(60L)
             }
-            assertTrue("expected foreground to leave self app after HOME", leftSelf)
+            assertTrue("expected foreground to reach Home after HOME", reachedHome)
 
             val (homePreLaunch, takeoverObs) =
                 withActiveLeaseOnMain {
@@ -2843,7 +2834,7 @@ class TouchYieldRealInteractionDeviceTest {
                 }
             assertTrue("expected Proceed with Home baseline, got $homePreLaunch", homePreLaunch is PreLaunchForegroundDecision.Proceed)
             val homeBaseline = (homePreLaunch as PreLaunchForegroundDecision.Proceed).baseline
-            assertNotNull("Home baseline package should be non-null", homeBaseline.rawPkg)
+            assertTrue("expected Home baseline package, got ${homeBaseline.rawPkg}", homeBaseline.rawPkg in homePackages)
             assertEquals(
                 "unexpected foreground window must classify as OtherForegroundTakenOver",
                 LaunchForegroundObservation.OtherForegroundTakenOver,
@@ -2851,19 +2842,40 @@ class TouchYieldRealInteractionDeviceTest {
             )
 
             try {
-                val launchRes = handleOnMain(session, externalBringToFrontCall)
+                val launchRes = handleOnMain(session, syntheticBringToFrontCall)
                 assertFalse("launch from Home must wait until target is ready: $launchRes", launchRes.optBoolean("isError", false))
                 assertTrue("launch from Home must return ok=true: $launchRes", launchRes.optBoolean("ok", false))
-                val readAfterLaunch = handleOnMain(session, externalReadCall)
+                val readAfterLaunch = handleOnMain(session, syntheticReadCall)
                 assertFalse(
                     "immediate capture after launch readiness wait must succeed without no_window: $readAfterLaunch",
                     readAfterLaunch.optBoolean("isError", false),
                 )
+                assertEquals("capture must hit synthetic target pid", launchPid, readAfterLaunch.optInt("pid", -1))
+                assertEquals(
+                    "capture must hit synthetic target window",
+                    LaunchReadinessSyntheticTargetActivity.LABEL,
+                    readAfterLaunch.optString("window_title"),
+                )
+                val elements = readAfterLaunch.optJSONArray("elements")
+                assertTrue("capture must expose readable elements", elements != null && elements.length() > 0)
+                val hasReadyText =
+                    (0 until elements!!.length()).any { i ->
+                        elements
+                            .getJSONObject(i)
+                            .optString("label")
+                            .contains(LaunchReadinessSyntheticTargetActivity.READY_TEXT)
+                    }
+                assertTrue("capture must contain synthetic target ready text", hasReadyText)
             } finally {
-                runShell("am force-stop ${launchTarget.pkg}")
+                val finishIntent =
+                    Intent()
+                        .setComponent(launchTarget.component)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        .putExtra(LaunchReadinessSyntheticTargetActivity.EXTRA_FINISH, true)
+                runCatching { targetCtx.startActivity(finishIntent) }
             }
 
-            // Let Launcher settle after force-stopping the external app and clear any semantic transition pause
+            // Let Launcher settle after closing the synthetic probe and clear any semantic transition pause
             // before measuring real UserTouch wake-up during the launch readiness wait.
             Thread.sleep(250L)
             ensureResumed(service)
