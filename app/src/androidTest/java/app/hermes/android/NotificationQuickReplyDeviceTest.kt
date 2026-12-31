@@ -273,15 +273,28 @@ class NotificationQuickReplyDeviceTest {
 
     @Test
     fun lateReplyCannotReplaceTheNextResultInTheSameConversation() {
-        verifyLateReply(reissueSameResult = false)
+        verifyLateReply(LateReply.NextResult)
     }
 
     @Test
     fun lateReplyCannotReplaceANewPublicationOfTheSameResult() {
-        verifyLateReply(reissueSameResult = true)
+        verifyLateReply(LateReply.Reissued)
     }
 
-    private fun verifyLateReply(reissueSameResult: Boolean) {
+    @Test
+    fun dismissingTheNotificationBeforePostingReplyStatusDoesNotRestoreIt() {
+        verifyLateReply(LateReply.Dismissed)
+    }
+
+    @Test
+    fun revokingTheBotBeforePostingReplyStatusDoesNotReplaceTheNotification() {
+        verifyLateReply(LateReply.Revoked)
+    }
+
+    private enum class LateReply { NextResult, Reissued, Dismissed, Revoked }
+
+    private fun verifyLateReply(scenario: LateReply) {
+        val reissueSameResult = scenario == LateReply.Reissued
         val account = syntheticAccount(profiles = linkedSetOf("beta", "alpha"))
         val storage = account.storage
         val session = "sess-${UUID.randomUUID()}"
@@ -324,6 +337,24 @@ class NotificationQuickReplyDeviceTest {
                 sendQuickReplyAction(oldAction, "older", finished)
                 assertTrue("Old reply did not start", entered.await(5L, TimeUnit.SECONDS))
 
+                if (scenario == LateReply.Dismissed || scenario == LateReply.Revoked) {
+                    verifyStatusGuard(account, session, original, before, scenario)
+                    release.complete(Unit)
+                    assertTrue("Reply broadcast did not finish", finished.await(5L, TimeUnit.SECONDS))
+                    assertEquals(listOf(Triple("alpha", session, "older")), recorded)
+                    // A status update has no result key. Check the actual slot, including replacements.
+                    assertFalse(
+                        "Late reply posted a status",
+                        awaitCondition(500L) {
+                            manager.activeNotifications.any {
+                                it.tag == original.tag &&
+                                    it.id == before.id &&
+                                    (scenario == LateReply.Dismissed || notificationText(it) != notificationText(before))
+                            }
+                        },
+                    )
+                    return@withBoundAccount
+                }
                 if (reissueSameResult) {
                     inbox.forget { it == source }
                     assertTrue(awaitCondition { !ResultReminders.active(context, original) })
@@ -333,6 +364,11 @@ class NotificationQuickReplyDeviceTest {
                 val after = manager.activeNotifications.single { it.tag == replacement.tag }
                 val newAction = requireNotNull(after.notification.actions).single()
                 assertEquals(before.id, after.id)
+                val oldPublication = requireNotNull(ResultReminders.publicationOf(before.notification))
+                val newPublication = requireNotNull(ResultReminders.publicationOf(after.notification))
+                assertFalse(oldPublication == newPublication)
+                assertFalse(ResultReminders.active(context, original, oldPublication))
+                assertTrue(ResultReminders.active(context, replacement, newPublication))
                 assertFalse(oldAction.actionIntent == newAction.actionIntent)
                 release.complete(Unit)
                 assertTrue("Old broadcast did not finish", finished.await(5L, TimeUnit.SECONDS))
@@ -357,6 +393,52 @@ class NotificationQuickReplyDeviceTest {
                 NotificationQuickReplySupport.nonceStore(context).clearForAccount(externalHandoffAccountHash(storage.identity))
             }
         }
+    }
+
+    private fun verifyStatusGuard(
+        account: DashboardAccount,
+        session: String,
+        original: ResultNotice,
+        before: StatusBarNotification,
+        scenario: LateReply,
+    ) {
+        val storage = account.storage
+        val publication = requireNotNull(ResultReminders.publicationOf(before.notification))
+        val target =
+            QuickReplyTarget(
+                accountKeyHash = externalHandoffAccountHash(storage.identity),
+                origin = account.api.origin.toString(),
+                profile = "alpha",
+                sessionId = session,
+                nonce = "",
+                notificationTag = original.tag,
+                notificationId = before.id,
+                resultPublication = publication,
+            )
+        val auth = account.api.nativeGateway.authenticationGeneration
+        var checked = false
+        // The real broadcast is paused in its sender. Exercise the same publisher synchronously
+        // at its final guard, after the system lookup and before it can submit a status.
+        ResultReminders.updateQuickReplyIfCurrent(context, account, auth, target) { stillCurrent ->
+            assertTrue(stillCurrent())
+            val failure = QuickReplyOutcome.Failed("test failure", routeBackToSession = true)
+            QuickReplyStatus(context, target, failure).post {
+                when (scenario) {
+                    LateReply.Dismissed -> {
+                        manager.cancel(original.tag, before.id)
+                        assertTrue(awaitCondition { manager.activeNotifications.none { it.tag == original.tag && it.id == before.id } })
+                    }
+                    LateReply.Revoked -> {
+                        assertTrue(MobileReminderRoster(context, storage.identity).record(listOf("beta"), complete = true))
+                        assertTrue(ResultReminders.active(context, original, publication))
+                    }
+                    else -> error("Unexpected scenario")
+                }
+                checked = true
+                stillCurrent().also { assertFalse("Status remained authorized", it) }
+            }
+        }
+        assertTrue("Status publisher did not check the notification before posting", checked)
     }
 
     @Test
@@ -473,6 +555,185 @@ class NotificationQuickReplyDeviceTest {
             val rejected = awaitNotification(tag, notifId) { it.contains("已拒绝") }
             assertFalse(notificationText(rejected).contains("已发送"))
             assertTrue(recorded.isEmpty())
+        }
+    }
+
+    @Test
+    fun liveRelayReplyUpdatesItsOwnNotification() {
+        verifyRelayReply(RelayChange.None)
+    }
+
+    @Test
+    fun enteringTheConversationKeepsAnUnsentRelayDraftWithoutRestoringTheNotice() {
+        verifyRelayReply(RelayChange.Entered)
+    }
+
+    @Test
+    fun readingTheRelayResultSuppressesItsLateReplyStatus() {
+        verifyRelayReply(RelayChange.Read)
+    }
+
+    @Test
+    fun revokingTheRelayRegistrationSuppressesItsLateReplyStatus() {
+        verifyRelayReply(RelayChange.Retired)
+    }
+
+    @Test
+    fun swipingTheRelayNotificationAwaySuppressesItsLateReplyStatus() {
+        verifyRelayReply(RelayChange.Dismissed)
+    }
+
+    @Test
+    fun losingSessionAccessPreventsAnUpdateEvenWithALiveRelayToken() {
+        verifyRelayReply(RelayChange.SessionDenied)
+    }
+
+    private enum class RelayChange { None, Entered, Read, Retired, Dismissed, SessionDenied }
+
+    private fun changeBeforeRelayStatusPost(
+        account: DashboardAccount,
+        target: QuickReplyTarget,
+        change: () -> Unit,
+    ) {
+        val auth = account.api.nativeGateway.authenticationGeneration
+        var checked = false
+        // Hold the real broadcast in its sender and also exercise the final check after
+        // the publisher has prepared its failure notice and one-shot return handle.
+        ResultReminders.updateQuickReplyIfCurrent(context, account, auth, target) { current ->
+            assertTrue(current())
+            QuickReplyStatus(context, target, QuickReplyOutcome.Failed("relay", routeBackToSession = true)).post {
+                change()
+                checked = true
+                current().also { assertFalse("Changed relay was still accepted", it) }
+            }
+        }
+        assertTrue("Relay publisher did not reach its final check", checked)
+    }
+
+    private fun verifyRelayReply(change: RelayChange) {
+        val account = syntheticAccount(profiles = linkedSetOf("beta", "alpha"))
+        val storage = account.storage
+        val profile = "alpha"
+        val session = "sess-" + relayNonce()
+        val sid = profileSessionKey(profile, session)
+        val target = RelayTarget(phoneTextDigest(relayNonce()), "https://relay.invalid/app".toHttpUrl())
+        val scope = relayScope(storage.identity, profile, target.install)
+        val pending = RelayRegistration(relayNonce(), profile, scope, target, RelayFlags(true, false))
+        val store = PushRelayStore(context)
+        val inbox = ResultInboxStore.get(context, storage.key)
+        val identity = UUID.nameUUIDFromBytes(storage.identity.toByteArray())
+        val key = UUID.nameUUIDFromBytes(storage.key.toByteArray())
+        createdPrefNames += accountPreferenceName("results", key)
+        createdPrefNames += accountPreferenceName("deniedPhysicalSessions", key)
+        createdPrefNames += accountPreferenceName("mobile_reminder_roster", identity)
+        createdEvidenceDirs += File(context.filesDir, "delivery-evidence/" + phoneTextDigest(storage.identity))
+        val entered = CountDownLatch(1)
+        val finished = CountDownLatch(1)
+        val release = CompletableDeferred<Unit>()
+        val recorded = CopyOnWriteArrayList<Triple<String, String, String>>()
+        val sender =
+            QuickReplySender { bot, id, text ->
+                recorded += Triple(bot, id, text)
+                entered.countDown()
+                release.await()
+                if (change == RelayChange.Entered) throw QuickReplyDeferredToSessionException("原文已保留在原会话草稿")
+            }
+        withBoundAccount(account, sender) {
+            var reserved = false
+            try {
+                val directory = runBlocking { account.api.nativeGateway.profileDirectory() }
+                assertTrue(MobileReminderRoster(context, storage.identity).record(directory.profiles, complete = true))
+                inbox.activate(account)
+                // Enable before reserving so the fixture does not request a relay sync.
+                assertTrue(inbox.setNotificationsEnabled(account.reminderOwner, true))
+                reserved = store.reserve(pending)
+                assertTrue(reserved)
+                val entry = store.activate(pending)
+                val now = System.currentTimeMillis() / 1000L
+                val event = RelayEvent(phoneTextDigest(relayNonce()), session, "reply", 1, now, now + 300L)
+                val page = RelayPage(now, 0, mapOf(event to RelayDisposition.Ready))
+                val fresh = store.merge(entry, page, now).single()
+                val stamp = relayStamp(scope, session, "row:1")
+                val bound = requireNotNull(store.bind(entry, fresh, stamp, now))
+                val claim = requireNotNull(store.beginClaim(entry, bound))
+                val posted = requireNotNull(store.publish(entry, claim) { RelayNotifications.post(context, it) })
+                val token = requireNotNull(posted.token)
+                postedNotifications += token to RelayNotifications.ID
+                val before = awaitNotification(token, RelayNotifications.ID) { it == "有新的任务结果" }
+                val publication = requireNotNull(ResultReminders.publicationOf(before.notification))
+                assertEquals(phoneTextDigest(token), publication)
+                val action = requireNotNull(before.notification.actions).single()
+                sendQuickReplyAction(action, "relay", finished)
+                assertTrue("Relay reply did not start", entered.await(5L, TimeUnit.SECONDS))
+
+                when (change) {
+                    RelayChange.None -> Unit
+                    RelayChange.Entered -> {
+                        val captured = requireNotNull(inbox.captureEntryNotices(profile, setOf(sid), null, emptySet()))
+                        val chat =
+                            SessionState(sid).apply {
+                                botProfile = profile
+                                sessionId = session
+                            }
+                        inbox.dismissEntryNotices(chat, captured)
+                        val retained = store.items(entry.device).single()
+                        assertFalse(retained.read)
+                        assertTrue(retained.token == null)
+                    }
+                    RelayChange.Read -> assertTrue(store.seen(entry, false, setOf(stamp), now))
+                    RelayChange.Retired -> assertNotNull(store.retire(entry))
+                    RelayChange.Dismissed, RelayChange.SessionDenied -> {
+                        val reply =
+                            QuickReplyTarget(
+                                accountKeyHash = externalHandoffAccountHash(storage.identity),
+                                origin = account.api.origin.toString(),
+                                profile = profile,
+                                sessionId = session,
+                                nonce = "",
+                                notificationTag = token,
+                                notificationId = RelayNotifications.ID,
+                                resultPublication = publication,
+                            )
+                        changeBeforeRelayStatusPost(account, reply) {
+                            if (change == RelayChange.Dismissed) {
+                                manager.cancel(token, RelayNotifications.ID)
+                                assertTrue(awaitCondition { !RelayNotifications.active(context, token) })
+                            } else {
+                                val denied = context.accountPreferences("deniedPhysicalSessions", storage.key)
+                                assertTrue(denied.edit().putBoolean(sid, true).commit())
+                                assertFalse(inbox.permitsRelay(account, profile, session))
+                                assertTrue(RelayNotifications.active(context, token, publication))
+                            }
+                        }
+                    }
+                }
+                val removed = change != RelayChange.None && change != RelayChange.SessionDenied
+                if (removed) assertTrue(awaitCondition { !RelayNotifications.active(context, token) })
+                release.complete(Unit)
+                assertTrue("Relay broadcast did not finish", finished.await(5L, TimeUnit.SECONDS))
+                assertEquals(listOf(Triple(profile, session, "relay")), recorded)
+                when {
+                    removed -> {
+                        assertFalse("A removed relay notice returned", awaitCondition(500L) { RelayNotifications.active(context, token) })
+                    }
+                    change == RelayChange.None -> awaitNotification(token, RelayNotifications.ID) { it == "已发送快捷回复" }
+                    else -> {
+                        assertFalse(awaitCondition(500L) { !RelayNotifications.active(context, token, publication) })
+                        val kept = awaitNotification(token, RelayNotifications.ID) { it == "有新的任务结果" }
+                        assertEquals(action.actionIntent, requireNotNull(kept.notification.actions).single().actionIntent)
+                    }
+                }
+                val drafts = ComposerDraftStore(context, storage)
+                val saved = drafts.readExternalDrafts(localSessionSlot(profile, session, false))
+                assertEquals(if (change == RelayChange.Entered) listOf("relay") else emptyList(), saved.map { it.text })
+                assertTrue(drafts.readExternalDrafts(localSessionSlot("beta", session, false)).isEmpty())
+            } finally {
+                release.complete(Unit)
+                if (entered.count == 0L) finished.await(5L, TimeUnit.SECONDS)
+                if (reserved) store.retire(pending.device)?.let { store.forget(it) }
+                inbox.deactivate()
+                NotificationQuickReplySupport.nonceStore(context).clearForAccount(externalHandoffAccountHash(storage.identity))
+            }
         }
     }
 }

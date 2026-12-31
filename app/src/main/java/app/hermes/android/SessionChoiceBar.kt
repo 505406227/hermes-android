@@ -91,7 +91,6 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import app.hermes.android.designsystem.HermesMotionTokens
-import app.hermes.android.designsystem.HermesShimmerBox
 import app.hermes.android.designsystem.HermesShimmerList
 import app.hermes.android.designsystem.HermesShimmerPill
 import app.hermes.android.designsystem.LocalHermesSemanticColors
@@ -1544,14 +1543,6 @@ private fun OptionPill(
 }
 
 @Composable
-private fun usageColor(summary: SessionContextSummary) =
-    when {
-        (summary.usageFraction ?: 0.0) >= 0.90 -> MaterialTheme.colorScheme.error
-        (summary.usageFraction ?: 0.0) >= 0.75 -> LocalHermesSemanticColors.current.warning
-        else -> MaterialTheme.colorScheme.primary
-    }
-
-@Composable
 private fun UsageRing(
     summary: SessionContextSummary,
     borderless: Boolean = false,
@@ -1567,17 +1558,52 @@ private fun UsageRing(
         }
     val trackColor = if (isDark) scheme.onSurfaceVariant.copy(alpha = 0.28f) else scheme.outlineVariant
     val ringShape = RoundedCornerShape(12.dp)
-    val ink = usageColor(summary)
+    val locale = LocalHermesLocale.current
     val fraction = summary.usageFraction
-    val label = summary.usagePercent?.let { "上下文已用${if (summary.estimated) "约" else ""}$it%" } ?: "上下文用量未知"
+    val ink =
+        when {
+            fraction == null -> scheme.onSurfaceVariant
+            fraction >= 0.90 -> scheme.error
+            fraction >= 0.75 -> LocalHermesSemanticColors.current.warning
+            else -> scheme.primary
+        }
+    val chinese = locale == HermesLocale.ZH_CN || locale == HermesLocale.SYSTEM
+    val label =
+        when {
+            chinese && summary.knownUsedTokens == null -> hermesString(AppStringKey.TOOLS_USAGE_UNKNOWN)
+            chinese && fraction != null -> "上下文已用${if (summary.estimated) "约" else ""}${summary.usagePercent}%"
+            else -> "${hermesString(AppStringKey.TOOLS_CONTEXT)} · ${summary.toolsUsageLabel(locale)}"
+        }
+    val capacity =
+        if (chinese && summary.knownUsedTokens == null && summary.maxTokens > 0) {
+            hermesString(AppStringKey.TOOLS_CAPACITY, formatTokenCount(summary.maxTokens))
+        } else {
+            null
+        }
+
+    @Composable
+    fun Ring() {
+        if (fraction == null) {
+            Text("—", style = MaterialTheme.typography.labelMedium, color = ink)
+        } else {
+            Canvas(Modifier.size(if (borderless) 15.dp else 16.dp)) {
+                val stroke = Stroke((if (borderless) 2.4.dp else 2.5.dp).toPx(), cap = StrokeCap.Round)
+                drawCircle(trackColor, style = stroke)
+                if (fraction > 0) drawArc(ink, -90f, 360f * fraction.toFloat(), false, style = stroke)
+            }
+        }
+    }
+
     val interactionSource = remember { MutableInteractionSource() }
     Box(
         Modifier
             .widthIn(min = 38.dp)
             .heightIn(min = if (borderless) 38.dp else HandTarget)
             .testTag("session-context")
-            .semantics { contentDescription = label }
-            .clickable(interactionSource = interactionSource, indication = null, role = Role.Button, onClick = open),
+            .semantics {
+                contentDescription = label
+                if (capacity != null) stateDescription = capacity
+            }.clickable(interactionSource = interactionSource, indication = null, role = Role.Button, onClick = open),
         contentAlignment = Alignment.Center,
     ) {
         if (borderless) {
@@ -1590,22 +1616,14 @@ private fun UsageRing(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (fraction == null) {
-                    HermesShimmerBox(modifier = Modifier.size(15.dp), shape = CircleShape)
-                } else {
-                    Canvas(Modifier.size(15.dp)) {
-                        val stroke = Stroke(2.4.dp.toPx(), cap = StrokeCap.Round)
-                        drawCircle(trackColor, style = stroke)
-                        if (fraction > 0) drawArc(ink, -90f, 360f * fraction.toFloat(), false, style = stroke)
-                    }
-                    summary.usagePercent?.let { pct ->
-                        Text(
-                            "$pct%",
-                            style = MaterialTheme.typography.labelSmall.tabular(),
-                            color = if (pct >= 75) ink else scheme.onSurfaceVariant,
-                            maxLines = 1,
-                        )
-                    }
+                Ring()
+                summary.contextPercentLabel(locale)?.let { percentage ->
+                    Text(
+                        percentage,
+                        style = MaterialTheme.typography.labelSmall.tabular(),
+                        color = if (fraction != null && fraction >= 0.75) ink else scheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
                 }
             }
         } else {
@@ -1618,15 +1636,7 @@ private fun UsageRing(
                     .indication(interactionSource, LocalIndication.current),
                 contentAlignment = Alignment.Center,
             ) {
-                if (fraction == null) {
-                    HermesShimmerBox(modifier = Modifier.size(16.dp), shape = CircleShape)
-                } else {
-                    Canvas(Modifier.size(16.dp)) {
-                        val stroke = Stroke(2.5.dp.toPx(), cap = StrokeCap.Round)
-                        drawCircle(trackColor, style = stroke)
-                        if (fraction > 0) drawArc(ink, -90f, 360f * fraction.toFloat(), false, style = stroke)
-                    }
-                }
+                Ring()
             }
         }
     }

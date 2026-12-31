@@ -854,11 +854,6 @@ internal object NotificationQuickReplySupport {
             ?.let { QuickReplyReturnStore(it).clearAll() }
     }
 
-    fun buildQuickReplyAction(
-        context: Context,
-        binding: QuickReplyBinding,
-    ): Notification.Action = buildQuickReplyActionWithNonce(context, binding).first
-
     fun buildQuickReplyActionWithNonce(
         context: Context,
         binding: QuickReplyBinding,
@@ -1130,21 +1125,28 @@ class NotificationQuickReplyReceiver : BroadcastReceiver() {
                         QuickReplyOutcome.Failed("发送快捷回复失败，请打开应用核对")
                     }
                 runCatching {
-                    ResultReminders.updateQuickReplyIfCurrent(context.applicationContext, originalAccount, authentication, target) {
-                        updateQuickReplyNotification(context.applicationContext, target, outcome)
-                    }
+                    val status = QuickReplyStatus(context.applicationContext, target, outcome)
+                    ResultReminders.updateQuickReplyIfCurrent(
+                        context.applicationContext,
+                        originalAccount,
+                        authentication,
+                        target,
+                        status::post,
+                    )
                 }
             } finally {
                 pendingResult.finish()
             }
         }
     }
+}
 
-    private fun updateQuickReplyNotification(
-        context: Context,
-        target: QuickReplyTarget,
-        outcome: QuickReplyOutcome,
-    ) {
+internal class QuickReplyStatus(
+    private val context: Context,
+    private val target: QuickReplyTarget,
+    private val outcome: QuickReplyOutcome,
+) {
+    fun post(stillCurrent: () -> Boolean) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         if (target.notificationId == 0) return
         val statusText =
@@ -1162,36 +1164,46 @@ class NotificationQuickReplyReceiver : BroadcastReceiver() {
                 .setVisibility(Notification.VISIBILITY_SECRET)
                 .setAutoCancel(true)
                 .setTimeoutAfter(8_000L)
-        if (outcome is QuickReplyOutcome.Failed && outcome.routeBackToSession) {
-            val token =
+        val token =
+            if (outcome is QuickReplyOutcome.Failed && outcome.routeBackToSession) {
                 NotificationQuickReplySupport.returnStore(context).issue(
                     accountKeyHash = target.accountKeyHash,
                     origin = target.origin,
                     profile = target.profile,
                     sessionId = target.sessionId,
                 )
-            val openIntent =
-                Intent(ACTION_OPEN_QUICK_REPLY_SESSION)
-                    .setComponent(ComponentName(context, MainActivity::class.java))
-                    .setIdentifier(target.resultPublication)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    .putExtra(EXTRA_QUICK_REPLY_RETURN_TOKEN, token)
-            val contentIntent =
-                PendingIntent.getActivity(
-                    context,
-                    stableQuickReplyRequestCode("ret:${target.notificationTag}", target.notificationId),
-                    openIntent,
-                    PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE,
-                )
-            builder.setContentIntent(contentIntent)
-        }
-        val notice = builder.build()
-        runCatching {
+            } else {
+                null
+            }
+        var posted = false
+        try {
+            if (token != null) {
+                val openIntent =
+                    Intent(ACTION_OPEN_QUICK_REPLY_SESSION)
+                        .setComponent(ComponentName(context, MainActivity::class.java))
+                        .setIdentifier(target.resultPublication)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        .putExtra(EXTRA_QUICK_REPLY_RETURN_TOKEN, token)
+                val contentIntent =
+                    PendingIntent.getActivity(
+                        context,
+                        stableQuickReplyRequestCode("ret:${target.notificationTag}", target.notificationId),
+                        openIntent,
+                        PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                builder.setContentIntent(contentIntent)
+            }
+            val notice = builder.build()
+            // A swipe or revocation can race with building the notice or saving its return token.
+            if (!stillCurrent()) return
             if (target.notificationTag.isNotEmpty()) {
                 manager.notify(target.notificationTag, target.notificationId, notice)
             } else {
                 manager.notify(target.notificationId, notice)
             }
+            posted = true
+        } finally {
+            if (!posted && token != null) NotificationQuickReplySupport.returnStore(context).consume(token)
         }
     }
 }

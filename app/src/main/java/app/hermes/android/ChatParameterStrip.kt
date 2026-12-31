@@ -153,6 +153,24 @@ internal fun SessionModelConfirmation(
     )
 }
 
+private fun HermesLocale.contextNumber(value: String): String = if (isRtl) "\u2066$value\u2069" else value
+
+internal fun SessionContextSummary.contextTokenCounts(locale: HermesLocale): String {
+    fun number(value: Long?) = value?.let { String.format(Locale.US, "%,d", it) } ?: "—"
+
+    val used = knownUsedTokens
+    val ratio = locale.contextNumber("${number(used)} / ${number(maxTokens.takeIf { it > 0 })}")
+    if (used == null || !estimated) return ratio
+    return when (locale) {
+        HermesLocale.ZH_CN, HermesLocale.SYSTEM -> "约 $ratio"
+        HermesLocale.AR -> "نحو $ratio"
+        else -> "About $ratio"
+    }
+}
+
+internal fun SessionContextSummary.contextPercentLabel(locale: HermesLocale): String? =
+    usagePercent?.let { locale.contextNumber(if (estimated) "≈$it%" else "$it%") }
+
 internal data class ContextBarSegment(
     val colorIndex: Int,
     val weight: Float,
@@ -161,6 +179,7 @@ internal data class ContextBarSegment(
 internal data class ContextBarLayout(
     val segments: List<ContextBarSegment>,
     val remainingWeight: Float,
+    val uncategorizedWeight: Float = 0f,
 )
 
 /**
@@ -168,52 +187,20 @@ internal data class ContextBarLayout(
  * slice reflects its true share of the total window without nested `fillMaxWidth` decay.
  */
 internal fun computeContextBarLayout(summary: SessionContextSummary): ContextBarLayout {
-    val maxTokens = summary.maxTokens.coerceAtLeast(1L)
-    if (summary.categories.isNotEmpty()) {
-        val positive =
-            summary.categories.mapIndexedNotNull { idx, cat ->
-                val tokens = cat.tokens.coerceAtLeast(0L)
-                if (tokens > 0L) idx to tokens else null
-            }
-        val catSum = positive.sumOf { it.second }
-        if (catSum <= 0L) {
-            return ContextBarLayout(segments = emptyList(), remainingWeight = 1f)
-        }
-        val totalDenom = maxOf(maxTokens, catSum).toDouble()
-        val segments =
-            positive.mapNotNull { (idx, tokens) ->
-                val w = (tokens.toDouble() / totalDenom).toFloat()
-                if (w.isFinite() && w > 0f) ContextBarSegment(idx, w) else null
-            }
-        val remaining = (maxTokens - catSum).coerceAtLeast(0L)
-        val remainingWeight =
-            if (remaining > 0L) {
-                (remaining.toDouble() / totalDenom).toFloat().takeIf { it.isFinite() && it > 0f } ?: 0f
-            } else {
-                0f
-            }
-        return ContextBarLayout(segments = segments, remainingWeight = remainingWeight)
-    }
-
-    val used = minOf(summary.usedTokens.coerceAtLeast(0L), maxTokens)
-    if (used <= 0L) {
-        return ContextBarLayout(segments = emptyList(), remainingWeight = 1f)
-    }
-    val usedWeight = (used.toDouble() / maxTokens.toDouble()).toFloat()
-    val remaining = (maxTokens - used).coerceAtLeast(0L)
-    val remainingWeight =
-        if (remaining > 0L) {
-            (remaining.toDouble() / maxTokens.toDouble()).toFloat().takeIf { it.isFinite() && it > 0f } ?: 0f
-        } else {
-            0f
-        }
+    val fraction = summary.usageFraction?.takeIf { it > 0.0 } ?: return ContextBarLayout(emptyList(), 1f)
+    val total = summary.categories.sumOf { it.tokens.coerceAtLeast(0L).toDouble() }
     val segments =
-        if (usedWeight.isFinite() && usedWeight > 0f) {
-            listOf(ContextBarSegment(colorIndex = 1, weight = usedWeight))
+        if (total > 0.0) {
+            // Category counts may be rounded or partial. Never fill beyond the measured usage.
+            val scale = fraction / maxOf(total, summary.usedTokens.toDouble())
+            summary.categories.mapIndexedNotNull { index, category ->
+                if (category.tokens > 0L) ContextBarSegment(index, (category.tokens * scale).toFloat()) else null
+            }
         } else {
-            emptyList()
+            listOf(ContextBarSegment(colorIndex = 1, weight = fraction.toFloat()))
         }
-    return ContextBarLayout(segments = segments, remainingWeight = remainingWeight)
+    val uncategorized = if (total > 0 && total < summary.usedTokens) fraction * (1 - total / summary.usedTokens) else 0.0
+    return ContextBarLayout(segments, (1.0 - fraction).toFloat(), uncategorized.toFloat())
 }
 
 internal data class PendingRewindBannerSpec(

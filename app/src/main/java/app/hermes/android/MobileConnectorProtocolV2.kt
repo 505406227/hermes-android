@@ -17,6 +17,15 @@ import java.time.Instant
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
+// GET setup has no profile query. Keep the wait on this account's actual endpoint.
+internal fun ServiceAvailability.mobileSetupTarget(): ServiceTarget = rest("/api/plugins/hermes-mobile-app-connector/setup")
+
+internal fun ServiceAvailability.requireMobileSetupRead() {
+    val target = mobileSetupTarget()
+    // A new check can discover changed permissions or configuration, but cannot skip a server wait.
+    if (isServerDelayed(target) || state(target).issue == ServiceIssue.RATE_LIMITED) requireRead(target)
+}
+
 internal const val MOBILE_CONNECTOR_PROTOCOL_VERSION = 2
 internal const val MOBILE_CONNECTOR_MAX_CLAIM_BATCH = 4
 internal const val MOBILE_CONNECTOR_LEASE_SECONDS = 35
@@ -428,6 +437,7 @@ internal class MobileConnectorProtocolV2(
     }
 
     suspend fun setup(): MobileSetupInfo {
+        api.services.requireMobileSetupRead()
         val info = send(method = "GET", path = "setup", includeProfile = false)
         val protocol = (info.opt("protocol_version") as? Number)?.toInt()
         if (protocol != MOBILE_CONNECTOR_PROTOCOL_VERSION) {

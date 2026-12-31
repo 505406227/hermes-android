@@ -81,6 +81,7 @@ internal object ResultReminders {
     const val CHANNEL = "mo_task_results"
     private const val ACTION = "app.hermes.android.OPEN_TASK_RESULT"
     private const val RESULT_KEY = "hermes_result_key"
+    const val RESULT_PUBLICATION = "hermes_result_publication"
 
     /** Older releases scheduled per-turn polling. No new job is created. */
     fun cancelLegacyJob(context: Context) {
@@ -149,6 +150,7 @@ internal object ResultReminders {
                 intent(context, link),
                 PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE,
             )
+        val extras = Bundle().apply { putString(RESULT_KEY, link.notice.key) }
         val builder =
             Notification
                 .Builder(context, CHANNEL)
@@ -159,17 +161,17 @@ internal object ResultReminders {
                 .setOnlyAlertOnce(true)
                 .setContentIntent(open)
                 .setAutoCancel(true)
-                .setExtras(Bundle().apply { putString(RESULT_KEY, link.notice.key) })
         var issuedNonce: String? = null
         if (quickReply != null) {
             // The same conversation can be posted again while an older reply is in flight.
             // Extras alone would let FLAG_UPDATE_CURRENT retarget the older PendingIntent.
-            val (action, nonce) =
-                NotificationQuickReplySupport.buildQuickReplyActionWithNonce(context, quickReply, phoneTextDigest(link.token))
+            val publication = phoneTextDigest(link.token)
+            extras.putString(RESULT_PUBLICATION, publication)
+            val (action, nonce) = NotificationQuickReplySupport.buildQuickReplyActionWithNonce(context, quickReply, publication)
             builder.addAction(action)
             issuedNonce = nonce
         }
-        return builder.build() to issuedNonce
+        return builder.setExtras(extras).build() to issuedNonce
     }
 
     private fun resolveQuickReplyBinding(
@@ -232,9 +234,9 @@ internal object ResultReminders {
         account: DashboardAccount?,
         authentication: Long?,
         target: QuickReplyTarget,
-        update: () -> Unit,
+        update: (stillCurrent: () -> Boolean) -> Unit,
     ) {
-        if (target.notificationId != ID) return update()
+        if (target.notificationId != ID && target.notificationId != RelayNotifications.ID) return update { true }
         if (account == null || authentication == null || target.resultPublication == null) return
         if (DashboardSessions.get(context).account !== account ||
             externalHandoffAccountHash(account.storage.identity) != target.accountKeyHash ||
@@ -242,21 +244,31 @@ internal object ResultReminders {
         ) {
             return
         }
+        if (target.notificationId == RelayNotifications.ID) {
+            return RelayNotifications.updateQuickReplyIfCurrent(context, account, authentication, target, update)
+        }
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         val shown = manager.activeNotifications.firstOrNull { it.id == ID && it.tag == target.notificationTag } ?: return
         val key = shown.notification.extras?.getString(RESULT_KEY) ?: return
+        if (publicationOf(shown.notification) != target.resultPublication) return
         val notice = ResultNotice(target.notificationTag, key)
         val inbox = ResultInboxStore.get(context, account.storage.key)
         inbox.updateQuickReplyIfCurrent(account, authentication, target, notice, update)
     }
 
+    fun publicationOf(notification: Notification): String? = notification.extras?.getString(RESULT_PUBLICATION)
+
     fun active(
         context: Context,
         notice: ResultNotice,
+        publication: String? = null,
     ): Boolean =
         runCatching {
             context.getSystemService(NotificationManager::class.java)?.activeNotifications?.any {
-                it.id == ID && it.tag == notice.tag && it.notification.extras?.getString(RESULT_KEY) == notice.key
+                it.id == ID &&
+                    it.tag == notice.tag &&
+                    it.notification.extras?.getString(RESULT_KEY) == notice.key &&
+                    (publication == null || publicationOf(it.notification) == publication)
             } == true
         }.getOrDefault(false)
 

@@ -15,9 +15,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
@@ -62,10 +66,12 @@ class SessionChoiceDeviceTest {
         fontScale: Float = 1f,
         draft: ModelCatalogSnapshot? = null,
         restriction: ControlIssue? = null,
+        style: ChoiceBarStyle = ChoiceBarStyle.InlineMatte,
+        locale: HermesLocale = HermesLocale.ZH_CN,
     ) {
         ui.setContent {
             val density = LocalDensity.current.density
-            CompositionLocalProvider(LocalDensity provides Density(density, fontScale)) {
+            CompositionLocalProvider(LocalDensity provides Density(density, fontScale), LocalHermesLocale provides locale) {
                 HermesTheme {
                     var menu by remember { mutableStateOf<SessionMenu?>(null) }
                     val state =
@@ -93,6 +99,7 @@ class SessionChoiceDeviceTest {
                                 selectEffort = { calls.add(it) },
                             ),
                             Modifier.width(234.dp),
+                            style = style,
                         )
                     }
                 }
@@ -371,10 +378,70 @@ class SessionChoiceDeviceTest {
     fun unknownContextIsNotPresentedAsZero() {
         show(SessionContextSummary(0, 100, 0, usageKnown = false))
         ui.onNodeWithContentDescription("上下文用量未知").assertIsDisplayed()
+        val ring = ui.onNodeWithTag("session-context").assertTextEquals("—")
+        assertEquals("容量 100", ring.fetchSemanticsNode().config[SemanticsProperties.StateDescription])
         open("session-context")
         ui.onNodeWithText("0%").assertDoesNotExist()
         ui.onNodeWithText("— / 100").assertIsDisplayed()
         ui.onNodeWithText("用量明细").assertDoesNotExist()
+    }
+
+    @Test
+    fun footerKeepsEstimatedTokensWhenCapacityIsUnknown() {
+        show(
+            SessionContextSummary(1234, 0, 100, estimated = true),
+            style = ChoiceBarStyle.FooterTextOnly,
+            locale = HermesLocale.EN,
+        )
+        ui
+            .onNodeWithTag("session-context")
+            .assertTextEquals("—")
+            .assertContentDescriptionEquals("Context usage · About 1,234 tokens used")
+        open("session-context")
+        ui.onNodeWithText("About 1,234 / —").assertIsDisplayed()
+        ui.onNodeWithText("100%").assertDoesNotExist()
+        ui.onNodeWithText("0%").assertDoesNotExist()
+    }
+
+    @Test
+    fun drawerStopsLoadingOnUnknownUsageAndDistinguishesItFromZeroAndEstimates() {
+        val summary = mutableStateOf<SessionContextSummary?>(null)
+        val loading = mutableStateOf(true)
+        lateinit var panel: ChatPanelMotion
+        ui.setContent {
+            HermesTheme {
+                ChatSidePanel(
+                    owner = "context",
+                    enabled = true,
+                    panes = setOf(SplitSecondaryPane.SUBAGENT),
+                    contextSummary = summary.value,
+                    contextLoading = loading.value,
+                    secondary = { _, _ -> },
+                ) { motion, _ -> panel = checkNotNull(motion) }
+            }
+        }
+        ui.runOnIdle { panel.settle(true) }
+        ui.onNodeWithTag("side-panel-context-loading").assertIsDisplayed()
+        ui.runOnIdle {
+            summary.value = SessionContextSummary(0, 100, 0, usageKnown = false)
+            loading.value = false
+        }
+        ui.onNodeWithTag("side-panel-context-loading").assertDoesNotExist()
+        ui.onNodeWithText("— / 100").assertIsDisplayed().assertContentDescriptionEquals("上下文用量未知 · 容量 100")
+        ui.onNodeWithText("0%").assertDoesNotExist()
+        ui.runOnIdle {
+            summary.value = SessionContextSummary(0, 100, 99)
+            loading.value = true
+        }
+        ui.onNodeWithTag("side-panel-context-loading").assertDoesNotExist()
+        ui.onNodeWithText("0 / 100").assertIsDisplayed()
+        ui.onNodeWithText("0%").assertIsDisplayed()
+        ui.runOnIdle {
+            summary.value = SessionContextSummary(25, 100, 0, estimated = true)
+            loading.value = false
+        }
+        ui.onNodeWithText("约 25 / 100").assertIsDisplayed()
+        ui.onNodeWithText("≈25%").assertIsDisplayed()
     }
 
     @Test
@@ -591,10 +658,21 @@ class SessionChoiceDeviceTest {
             pending.value = DeferredChoice("b", selected, "max", ChoiceReview.Unverified)
         }
 
-        ui.onNodeWithText("待核对", useUnmergedTree = true).assertIsDisplayed()
+        ui
+            .onNode(hasText("未确认") and hasAnyAncestor(hasTestTag("session-reasoning")), useUnmergedTree = true)
+            .assertIsDisplayed()
+        ui
+            .onNodeWithTag("session-reasoning")
+            .assertContentDescriptionEquals("思考强度，中等，思考等级「最大」 是否生效仍待确认，点此核对")
         open("session-reasoning")
+        ui.onNodeWithTag("effort-medium").assertIsSelected().assertTextEquals("中等")
+        ui.onNodeWithTag("effort-max").assertIsNotSelected().assertTextEquals("最大 · 未确认")
+        ui.runOnIdle { assertEquals(0, checks) }
         ui.onNodeWithTag("reasoning-check-choice").assertIsDisplayed().performClick()
-        ui.runOnIdle { assertEquals(1, checks) }
+        ui.runOnIdle {
+            assertEquals(1, checks)
+            assertTrue(calls.isEmpty())
+        }
     }
 
     @Test

@@ -285,25 +285,31 @@ internal class ResultInboxStore private constructor(
         authentication: Long,
         target: QuickReplyTarget,
         notice: ResultNotice,
-        update: () -> Unit,
+        update: (stillCurrent: () -> Boolean) -> Unit,
     ) {
-        if (detached || activeAccount !== account || !data.value.notificationsEnabled) return
-        val link = links.snapshot(notice) ?: return
-        if (phoneTextDigest(link.token) != target.resultPublication) return
-        val item = data.value.entries.firstOrNull { it.key == notice.key } ?: return
-        if (item.source.kind != ResultKind.Native ||
-            item.source.profile != target.profile ||
-            item.source.owner != target.sessionId ||
-            item.noticeFor(account.reminderOwner) != notice ||
-            !canPresent(item.source) ||
-            !notificationAvailable(context, ResultReminders.CHANNEL) ||
-            !account.permitsNotice(context, target.profile) ||
-            account.api.nativeGateway.authenticationGeneration != authentication ||
-            DashboardSessions.get(context).account !== account
-        ) {
-            return
+        val publication = target.resultPublication ?: return
+
+        fun current(): Boolean {
+            if (detached || activeAccount !== account || !data.value.notificationsEnabled) return false
+            val link = links.snapshot(notice) ?: return false
+            if (phoneTextDigest(link.token) != publication) return false
+            val item = data.value.entries.firstOrNull { it.key == notice.key } ?: return false
+            return item.source.kind == ResultKind.Native &&
+                item.source.profile == target.profile &&
+                item.source.owner == target.sessionId &&
+                !item.failed &&
+                !item.scheduledGroupDelivery &&
+                item.storageIssue == null &&
+                item.noticeFor(account.reminderOwner) == notice &&
+                canPresent(item.source) &&
+                notificationAvailable(context, ResultReminders.CHANNEL) &&
+                account.permitsNotice(context, target.profile) &&
+                account.api.nativeGateway.authenticationGeneration == authentication &&
+                DashboardSessions.currentAccount() === account &&
+                ResultReminders.active(context, notice, publication)
         }
-        update()
+
+        if (current()) update(::current)
     }
 
     @Synchronized

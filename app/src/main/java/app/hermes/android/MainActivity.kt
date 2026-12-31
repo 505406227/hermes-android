@@ -10384,13 +10384,13 @@ internal fun Root(
                                                     parity.chatCommands = chatSlashCaps
                                                     onDispose { if (parity.chatCommands === chatSlashCaps) parity.chatCommands = null }
                                                 }
-                                                val mayReply = {
-                                                    taskAccess.actionable(reviewedTask) === session &&
-                                                        state.current === session &&
-                                                        state.authGeneration == uiAuth &&
-                                                        navigation.page == HomePage.Chat &&
-                                                        mayReadNow()
+                                                val retainsReplyTarget = {
+                                                    taskAccess.actionable(reviewedTask) === session && state.authGeneration == uiAuth
                                                 }
+                                                val replyVisible = {
+                                                    state.current === session && navigation.page == HomePage.Chat && mayReadNow()
+                                                }
+                                                val mayReply = { retainsReplyTarget() && replyVisible() }
                                                 val chooseCommandStop: (String) -> Unit = { stopCommandInput ->
                                                     if (mayReply() &&
                                                         session.input == stopCommandInput &&
@@ -10469,7 +10469,8 @@ internal fun Root(
                                                             part,
                                                             choice,
                                                             reason,
-                                                            allowed = mayReply,
+                                                            isPresented = replyVisible,
+                                                            allowed = retainsReplyTarget,
                                                         )
                                                     },
                                                     LocalNativeApprovalWithInclude provides { turn, part, choice, reason, include ->
@@ -10481,7 +10482,8 @@ internal fun Root(
                                                             choice,
                                                             reason,
                                                             include,
-                                                            allowed = mayReply,
+                                                            isPresented = replyVisible,
+                                                            allowed = retainsReplyTarget,
                                                         )
                                                     },
                                                 ) {
@@ -11069,7 +11071,15 @@ internal fun Root(
                                                             part,
                                                             choice,
                                                             ->
-                                                            answerNativeApproval(scope, session, turn, part, choice, allowed = mayReply)
+                                                            answerNativeApproval(
+                                                                scope,
+                                                                session,
+                                                                turn,
+                                                                part,
+                                                                choice,
+                                                                isPresented = replyVisible,
+                                                                allowed = retainsReplyTarget,
+                                                            )
                                                         },
                                                         onClarify = {
                                                             turn,

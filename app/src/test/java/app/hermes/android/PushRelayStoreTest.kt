@@ -357,4 +357,96 @@ class PushRelayStoreTest {
         assertFalse(RelayReading.visible(rose, "session"))
         assertTrue(store.visible(rose, item))
     }
+
+    private fun publishForReply(
+        entry: RelayRegistration,
+        event: RelayEvent,
+    ): RelayItem {
+        val now = System.currentTimeMillis() / 1000L
+        val fresh = store.merge(entry, ready(event), now).single()
+        val stamp = relayStamp(entry.scope, event.session, "row:" + event.sequence)
+        val bound = requireNotNull(store.bind(entry, fresh, stamp, now))
+        return requireNotNull(store.publish(entry, requireNotNull(store.beginClaim(entry, bound))) { true })
+    }
+
+    @Test
+    fun replyStatusRequiresTheExactLiveUnreadPrivatePublication() {
+        val entry = activate()
+        val sibling = activate(registration("lily"))
+        val first = publishForReply(entry, event(1))
+        val other = publishForReply(sibling, event(1))
+
+        fun accepts(
+            grant: RelayRegistration,
+            item: RelayItem,
+            session: String = "session",
+            allowed: Boolean = true,
+        ): Boolean {
+            var wrote = false
+            cold().updateQuickReplyIfCurrent(grant, requireNotNull(item.token), session, { allowed }) { current ->
+                assertTrue(Thread.holdsLock(memory))
+                assertTrue(current())
+                wrote = true
+            }
+            return wrote
+        }
+
+        assertTrue(accepts(entry, first))
+        assertFalse(accepts(entry, first, allowed = false))
+        assertFalse(accepts(entry, first, session = "other"))
+        assertFalse(accepts(sibling, first))
+        assertFalse(accepts(entry, publishForReply(entry, event(2, prompt = true))))
+        assertFalse(accepts(entry, publishForReply(entry, event(3).copy(kind = "delivery"))))
+        val captured = store.publishedForEntry(entry, setOf("session"))
+        val later = publishForReply(entry, event(4))
+        assertTrue(cold().dismissOnEntry(entry, captured))
+        assertFalse(accepts(entry, first))
+        assertTrue(accepts(entry, later))
+        val now = System.currentTimeMillis() / 1000L
+        assertTrue(cold().seen(entry, false, setOf(requireNotNull(later.stamp)), now))
+        assertFalse(accepts(entry, later))
+        assertTrue(accepts(sibling, other))
+        val remote = publishForReply(entry, event(5))
+        cold().merge(entry, RelayPage(1000, 0, mapOf(remote.event to RelayDisposition.Read)), now)
+        assertFalse(accepts(entry, remote))
+        val stale = publishForReply(entry, event(6))
+        val disabled = cold().update(entry, RelayFlags(false, true))
+        val restored = store.update(store.markSynced(disabled), flags)
+        assertFalse(accepts(restored, stale))
+        val live = publishForReply(restored, event(7))
+        assertFalse(accepts(entry, live))
+        assertTrue(accepts(restored, live))
+        cold().retire(restored.device)
+        assertFalse(accepts(restored, live))
+        assertTrue(accepts(sibling, other))
+    }
+
+    @Test
+    fun replyRechecksAfterPreparingTheStatusAndIgnoresUnpublishedOrExpiredItems() {
+        val entry = activate()
+        val now = System.currentTimeMillis() / 1000L
+        val fresh = store.merge(entry, ready(event(1)), now).single()
+        val claim = requireNotNull(store.beginClaim(entry, fresh))
+        assertTrue(runCatching { store.publish(entry, claim) { error("lost reply") } }.isFailure)
+        val reserved = cold().items(entry.device).single()
+        val token = requireNotNull(reserved.token)
+        cold().updateQuickReplyIfCurrent(entry, token, "session", { true }) { error("publish was not confirmed") }
+        val published = requireNotNull(store.confirmPublished(entry, reserved))
+        var active = true
+        var prepared = false
+        cold().updateQuickReplyIfCurrent(entry, token, "session", { active }) { current ->
+            prepared = true
+            assertTrue(current())
+            active = false
+            assertFalse(current())
+            active = true
+            assertTrue(current())
+            assertTrue(store.dismissOnEntry(entry, listOf(published)))
+            assertFalse(current())
+        }
+        assertTrue(prepared)
+        val expired = publishForReply(entry, event(2))
+        store.merge(entry, RelayPage(1100, 0, mapOf(expired.event to RelayDisposition.Mine)), now)
+        cold().updateQuickReplyIfCurrent(entry, requireNotNull(expired.token), "session", { true }) { error("expired") }
+    }
 }

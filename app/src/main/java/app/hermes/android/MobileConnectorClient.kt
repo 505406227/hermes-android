@@ -111,6 +111,7 @@ internal class MobileConnectorClient(
     suspend fun setupV2(): MobileSetupInfo = v2.setup()
 
     suspend fun setup(): String {
+        api.services.requireMobileSetupRead()
         val info = send("setup")
         if (info.opt("protocol_version") != 2) throw MobileSetupProblem("手机连接器协议不兼容", SharingAvailability.Incompatible)
         if (info.opt("state") != "ready") throw MobileSetupProblem("手机连接器尚未就绪", SharingAvailability.Starting)

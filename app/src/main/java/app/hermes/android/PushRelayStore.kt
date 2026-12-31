@@ -499,6 +499,24 @@ internal class PushRelayStore(
             }
         }
 
+    /** Serialize the status write with publication, read receipts and dismissal. The system
+     * can also remove a notification independently, so recheck just before notify(). */
+    fun updateQuickReplyIfCurrent(
+        entry: RelayRegistration,
+        token: String,
+        session: String,
+        stillCurrent: () -> Boolean,
+        update: (stillCurrent: () -> Boolean) -> Unit,
+    ) {
+        synchronized(prefs) {
+            val item = items(entry.device).singleOrNull { it.token == token } ?: return
+            if (!item.posted || item.event.session != session || !isEligibleRelayEventForQuickReply(item.event)) return
+
+            fun current() = visible(entry, item) && item.until > System.currentTimeMillis() / 1000L && stillCurrent()
+            if (current()) update(::current)
+        }
+    }
+
     fun take(
         entry: RelayRegistration,
         token: String,

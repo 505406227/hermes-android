@@ -18,6 +18,92 @@ class ApprovalDecisionTest {
 
     private fun canonical() = JSONObject().put("prompt_id", "request").put("status", "resolved")
 
+    private enum class ApprovalTransition {
+        LeaveBeforeWrite,
+        LeaveAfterWrite,
+        RevokeGrant,
+        SwitchAccount,
+        ReplaceCard,
+        Reconnect,
+        AmbiguousReply,
+    }
+
+    @Test fun leavingTheSurfaceOnlyCancelsAnUnsentApprovalAndNeverTransfersItsReceipt() =
+        runTest {
+            for (authority in listOf(false, true)) {
+                for (transition in ApprovalTransition.entries) {
+                    val label = "authority=$authority transition=$transition"
+                    var presented = true
+                    var login = 1
+                    val stream = NativeTurnStream(NativeCheckpoint("epoch", 0, "turn", maybeAccepted = true))
+                    stream.bind("turn", if (authority) 4L else null)
+                    val turn =
+                        LiveTurn().apply {
+                            native = stream
+                            parts = listOf(card)
+                            waitingApproval = true
+                        }
+                    val chat =
+                        SessionState("session").apply {
+                            sessionId = "a"
+                            botProfile = "default"
+                            live = turn
+                        }
+                    val replacement = card.copy(description = "另一项操作")
+                    val wire =
+                        AuthoritySocketFixture { method, _ ->
+                            assertEquals("approval.respond", method)
+                            // The frame has left the client. Change the view or owner before the reply.
+                            presented = false
+                            val receipt = if (authority) canonical() else JSONObject().put("resolved", true)
+                            when (transition) {
+                                ApprovalTransition.RevokeGrant -> {
+                                    chat.holdForAccessLoss()
+                                    chat.live = turn
+                                }
+                                ApprovalTransition.SwitchAccount -> login++
+                                ApprovalTransition.ReplaceCard -> turn.parts = listOf(replacement)
+                                ApprovalTransition.Reconnect -> stream.connection = null
+                                ApprovalTransition.AmbiguousReply -> receipt.put("choice", "once")
+                                else -> Unit
+                            }
+                            receipt
+                        }
+                    val connection = wire.attach(sessionAuthority = authority)
+                    try {
+                        stream.connection = connection
+
+                        fun submit() = answerNativeApproval(this, chat, turn, card, "deny", isPresented = { presented }) { login == 1 }
+                        submit()
+                        submit()
+                        if (transition == ApprovalTransition.LeaveBeforeWrite) presented = false
+                        testScheduler.runCurrent()
+                        assertNull(label, chat.approvalBusy)
+                        val expectedCount = if (transition == ApprovalTransition.LeaveBeforeWrite) 0 else 1
+                        assertEquals(label, expectedCount, wire.methods.count { it == "approval.respond" })
+                        if (transition == ApprovalTransition.LeaveAfterWrite) {
+                            assertEquals(label, "deny", (turn.parts.single() as Part.Approval).resolved)
+                            assertFalse(label, turn.waitingApproval)
+                            presented = true
+                            submit()
+                            testScheduler.runCurrent()
+                            assertEquals(label, 1, wire.methods.count { it == "approval.respond" })
+                        } else {
+                            assertSame(label, if (transition == ApprovalTransition.ReplaceCard) replacement else card, turn.parts.single())
+                            assertTrue(label, turn.waitingApproval)
+                        }
+                        if (transition == ApprovalTransition.AmbiguousReply) {
+                            assertEquals(label, "决定未确认。请先核对原请求。", turn.promptFeedback[card.requestId])
+                        } else {
+                            assertNull(label, turn.promptFeedback[card.requestId])
+                        }
+                    } finally {
+                        connection.close()
+                    }
+                }
+            }
+        }
+
     @Test fun desktopCountsAndOwnerStatusesAcceptAbsentEchoesAndConsistentRef() =
         runTest {
             for (authority in listOf(false, true)) {
@@ -409,4 +495,43 @@ class ApprovalDecisionTest {
         assertEquals("已允许一次", formatResolvedApprovalDividerText("once"))
         assertEquals("已提交「始终允许」", formatResolvedApprovalDividerText("always"))
     }
+
+    @Test fun visibilityLossInsideBeforeSendDoesNotShowUnconfirmedFeedback() =
+        runTest {
+            var checks = 0
+            val stream = NativeTurnStream(NativeCheckpoint("epoch", 0, "turn", maybeAccepted = true))
+            stream.bind("turn", 4L)
+            val turn =
+                LiveTurn().apply {
+                    native = stream
+                    parts = listOf(card)
+                    waitingApproval = true
+                }
+            val chat =
+                SessionState("session").apply {
+                    sessionId = "a"
+                    botProfile = "default"
+                    live = turn
+                }
+            val wire =
+                AuthoritySocketFixture { method, _ ->
+                    assertEquals("approval.respond", method)
+                    canonical()
+                }
+            val connection = wire.attach(sessionAuthority = true)
+            try {
+                stream.connection = connection
+                // Calls 1 and 2 pass entry and coroutine launch guards; call 3 fails inside beforeSend().
+                answerNativeApproval(this, chat, turn, card, "deny", isPresented = { ++checks < 3 }) { true }
+                testScheduler.runCurrent()
+                assertTrue("Expected beforeSend() visibility check to run", checks >= 3)
+                assertEquals(0, wire.methods.count { it == "approval.respond" })
+                assertNull(chat.approvalBusy)
+                assertNull(turn.promptFeedback[card.requestId])
+                assertSame(card, turn.parts.single())
+                assertTrue(turn.waitingApproval)
+            } finally {
+                connection.close()
+            }
+        }
 }

@@ -142,12 +142,13 @@ internal fun TemporaryTaskSheet(
     val owner = source.owner
     val sid = source.sessionId?.takeIf { it.isNotBlank() }
 
-    fun visible() =
-        current() &&
-            owner != null &&
+    fun retainsTask() =
+        owner != null &&
             owner.profile == source.profile &&
             access.retains(owner, sid) &&
             (location == null || owner == location.owner && session != null && access.resolve(location, true) === session)
+
+    fun visible() = current() && retainsTask()
     val prompt = source.pendingCard(session)
     val live = session?.live
     val scheme = MaterialTheme.colorScheme
@@ -175,13 +176,14 @@ internal fun TemporaryTaskSheet(
                 val submitting = source.prompt is Part.Clarify && source.requestId != null && session?.approvalBusy == source.requestId
                 Text(if (submitting) "正在提交回答…" else "请求已处理、已过期或内容已更新。", style = styles.bodyMedium)
             } else {
-                val guard = {
-                    visible() &&
+                val retainsPrompt = {
+                    retainsTask() &&
                         access.actionable(location) === session &&
                         session.live === live &&
                         session.hostedRoomKey == null &&
                         source.pendingCard(session) === prompt
                 }
+                val guard = { current() && retainsPrompt() }
                 CompositionLocalProvider(
                     LocalPromptGuard provides guard,
                     LocalApprovalJobSelectionStore provides approvalJobSelections,
@@ -194,10 +196,20 @@ internal fun TemporaryTaskSheet(
                             accountKey = owner?.let { approvalAccountKey?.takeIf(String::isNotBlank) ?: it.account },
                         ),
                     LocalNativeApprovalWithReason provides { turn, card, choice, reason ->
-                        answerNativeApproval(scope, session, turn, card, choice, reason, allowed = guard)
+                        answerNativeApproval(scope, session, turn, card, choice, reason, isPresented = current, allowed = retainsPrompt)
                     },
                     LocalNativeApprovalWithInclude provides { turn, card, choice, reason, include ->
-                        answerNativeApproval(scope, session, turn, card, choice, reason, include, allowed = guard)
+                        answerNativeApproval(
+                            scope,
+                            session,
+                            turn,
+                            card,
+                            choice,
+                            reason,
+                            include,
+                            isPresented = current,
+                            allowed = retainsPrompt,
+                        )
                     },
                 ) {
                     key(live, prompt.promptSection()) {
@@ -215,7 +227,7 @@ internal fun TemporaryTaskSheet(
                             limit,
                             0.dp,
                             onApproval = { turn, card, choice ->
-                                answerNativeApproval(scope, session, turn, card, choice, allowed = guard)
+                                answerNativeApproval(scope, session, turn, card, choice, isPresented = current, allowed = retainsPrompt)
                             },
                             onClarify = { turn, card, skip ->
                                 if (turn === live && card === prompt && guard()) {

@@ -65,6 +65,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.dismiss
 import androidx.compose.ui.semantics.heading
@@ -588,7 +589,7 @@ internal fun ChatSidePanel(
 
 /**
  * Always-expanded compact 4-color context breakdown card inside the Right Drawer.
- * Keeps a steady matte layout with shimmer placeholders while loading or usage is unknown.
+ * Only a pending first read needs placeholders. Keep any returned counts visible during refresh.
  * Tapping the card body jumps directly to Usage Analytics; the "压缩上下文" button uses
  * an in-place two-stage red danger confirmation ("确定压缩？") with zero modal dialogs.
  */
@@ -611,28 +612,10 @@ private fun ChatSidePanelContextCard(
     val slices = listOf(colors.primary, semantic.success, colors.tertiary, colors.secondary)
 
     fun fmt(tokens: Long) = String.format(Locale.US, "%,d", tokens.coerceAtLeast(0))
-    val usageKnown = summary?.usageKnown == true
-    val showShimmer = loading || summary == null || !usageKnown
-    val usedLabel =
-        when {
-            summary == null || !summary.usageKnown -> ""
-            summary.estimated -> "约 ${fmt(summary.usedTokens)}"
-            else -> fmt(summary.usedTokens)
-        }
-    val maxLabel =
-        summary
-            ?.maxTokens
-            ?.takeIf { it > 0 }
-            ?.let(::fmt)
-            .orEmpty()
-    val percent = summary?.percent?.coerceIn(0, 100) ?: 0
-    val percentTone =
-        when {
-            !usageKnown -> HermesBadgeTone.Neutral
-            percent >= 90 -> HermesBadgeTone.Danger
-            percent >= 75 -> HermesBadgeTone.Warning
-            else -> HermesBadgeTone.Neutral
-        }
+    val locale = LocalHermesLocale.current
+    val showShimmer = loading && summary == null
+    val fraction = summary?.usageFraction
+    val percentLabel = summary?.contextPercentLabel(locale)
     val cardShape = RoundedCornerShape(16.dp)
     val layout = summary?.let(::computeContextBarLayout)
     val visibleCategories =
@@ -686,22 +669,22 @@ private fun ChatSidePanelContextCard(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Text(
-                        text = "上下文用量",
+                        text = hermesString(AppStringKey.TOOLS_CONTEXT),
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (usageKnown) {
+                    if (fraction != null && percentLabel != null) {
                         Text(
-                            text = "$percent%",
+                            text = percentLabel,
                             style = MaterialTheme.typography.labelLarge.tabular(),
                             fontWeight = FontWeight.SemiBold,
                             color =
-                                when (percentTone) {
-                                    HermesBadgeTone.Danger -> semantic.danger
-                                    HermesBadgeTone.Warning -> semantic.warning
+                                when {
+                                    fraction >= 0.90 -> semantic.danger
+                                    fraction >= 0.75 -> semantic.warning
                                     else -> colors.primary
                                 },
                             maxLines = 1,
@@ -716,13 +699,21 @@ private fun ChatSidePanelContextCard(
                     }
                 }
                 if (showShimmer) {
+                    val loadingLabel = hermesString(AppStringKey.MENU_LOADING)
                     HermesShimmerBox(
-                        modifier = Modifier.fillMaxWidth(0.72f).height(14.dp),
+                        modifier =
+                            Modifier
+                                .fillMaxWidth(0.72f)
+                                .height(14.dp)
+                                .testTag("side-panel-context-loading")
+                                .semantics { contentDescription = loadingLabel },
                         shape = RoundedCornerShape(6.dp),
                     )
-                } else {
+                } else if (summary != null) {
+                    val usageDescription = summary.toolsUsageLabel(locale)
                     Text(
-                        text = if (maxLabel.isNotEmpty()) "$usedLabel / $maxLabel" else usedLabel,
+                        text = summary.contextTokenCounts(locale),
+                        modifier = Modifier.semantics { contentDescription = usageDescription },
                         style = MaterialTheme.typography.bodySmall.tabular(),
                         fontWeight = FontWeight.Medium,
                         color = colors.onSurfaceVariant,
@@ -769,16 +760,19 @@ private fun ChatSidePanelContextCard(
                 layout.segments.forEach { seg ->
                     Box(
                         Modifier
-                            .weight(seg.weight.coerceAtLeast(0.004f))
+                            .weight(seg.weight)
                             .height(6.dp)
                             .background(slices[seg.colorIndex % slices.size]),
                     )
+                }
+                if (layout.uncategorizedWeight > 0f) {
+                    Box(Modifier.weight(layout.uncategorizedWeight).height(6.dp).background(colors.onSurfaceVariant))
                 }
                 if (layout.remainingWeight > 0f) {
                     Spacer(Modifier.weight(layout.remainingWeight))
                 }
             }
-        } else {
+        } else if (showShimmer) {
             HermesShimmerBox(
                 modifier = Modifier.fillMaxWidth().height(6.dp),
                 shape = CircleShape,

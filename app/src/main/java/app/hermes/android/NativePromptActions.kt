@@ -186,6 +186,7 @@ internal fun answerNativeApproval(
     choice: String,
     reason: String? = null,
     include: List<Int>? = null,
+    isPresented: () -> Boolean = { true },
     allowed: () -> Boolean,
 ) {
     if (prompt.promptExpired()) {
@@ -196,9 +197,18 @@ internal fun answerNativeApproval(
     if (!prompt.canRespond(choice, contract, include)) return
     if (!reason.isNullOrBlank() && (choice != "deny" || !prompt.offersDenialReason(contract))) return
     if (choice == "deny" && !reason.isNullOrBlank() && reason.trim().denialReasonIssue() != null) return
-    submitNativePrompt(scope, session, turn, prompt, prompt.requestId, allowed, { connection, sid, generation, beforeSend ->
-        connection.respondNativeApproval(sid, generation, prompt, choice, reason, include, beforeSend)
-    }) { status ->
+    submitNativePrompt(
+        scope,
+        session,
+        turn,
+        prompt,
+        prompt.requestId,
+        allowed,
+        isPresented,
+        send = { connection, sid, generation, beforeSend ->
+            connection.respondNativeApproval(sid, generation, prompt, choice, reason, include, beforeSend)
+        },
+    ) { status ->
         val result =
             when (status) {
                 NativePromptStatus.Resolved -> choice
@@ -315,6 +325,7 @@ private fun submitNativePrompt(
     prompt: Part,
     id: String,
     allowed: () -> Boolean,
+    isPresented: () -> Boolean = { true },
     send: suspend (NativeGatewayConnection, String, Long?, () -> Unit) -> NativePromptStatus,
     settled: (NativePromptStatus) -> Unit,
 ) {
@@ -353,7 +364,9 @@ private fun submitNativePrompt(
             native.connection === connection &&
             native.generation == generation
 
-    fun canDispatch() = stillAttached() && !prompt.promptExpired() && !native.stopping && native.canAnswer(prompt)
+    // The original surface must still be present at the write. A verified reply belongs to
+    // the original authorized card even after the user leaves the chat, sheet or bubble.
+    fun canDispatch() = stillAttached() && isPresented() && !prompt.promptExpired() && !native.stopping && native.canAnswer(prompt)
 
     if (!canDispatch() ||
         session.approvalBusy != null ||
@@ -374,7 +387,9 @@ private fun submitNativePrompt(
             if (!canDispatch() || turn.replyToken !== token) return@launch
             val status =
                 send(connection, sid, generation) {
-                    check(canDispatch() && turn.replyToken === token && session.approvalBusy == id)
+                    if (!canDispatch() || turn.replyToken !== token || session.approvalBusy != id) {
+                        throw PromptAbortedBeforeSend()
+                    }
                 }
             if (!stillAttached() || turn.replyToken !== token || !pending()) return@launch
             when (status) {
@@ -388,8 +403,10 @@ private fun submitNativePrompt(
             }
         } catch (error: CancellationException) {
             throw error
+        } catch (_: PromptAbortedBeforeSend) {
+            return@launch
         } catch (_: Exception) {
-            if (stillAttached() && pending()) {
+            if (turn.replyToken === token && stillAttached() && pending()) {
                 turn.promptFeedback[id] = if (prompt is Part.Clarify) "提交结果待核实" else "决定未确认。请先核对原请求。"
             }
         } finally {
@@ -400,3 +417,5 @@ private fun submitNativePrompt(
         }
     }
 }
+
+private class PromptAbortedBeforeSend : Exception()

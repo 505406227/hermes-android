@@ -534,10 +534,16 @@ internal class SessionBubbleHost(
 
     fun isAvailable(): Boolean = available()
 
-    private fun available(): Boolean {
-        if (!state.logged ||
-            state.authGeneration != auth ||
-            activity.isDestroyed ||
+    private fun retainsTarget(): Boolean {
+        if (!state.logged || state.authGeneration != auth) return false
+        val candidate = state.sessions[session.key] ?: state.composer.takeIf { it === session }
+        return target.matches(candidate) && allowed(session)
+    }
+
+    private fun available(): Boolean = canPresent() && retainsTarget()
+
+    private fun canPresent(): Boolean {
+        if (activity.isDestroyed ||
             activity.isFinishing ||
             screenLock.isDeviceLocked ||
             screenLock.isKeyguardLocked
@@ -549,8 +555,7 @@ internal class SessionBubbleHost(
             if (!activeOverlay.isAccessibilityOverlay && !Settings.canDrawOverlays(app)) return false
             if (activeOverlay.isAccessibilityOverlay && PhoneAssistService.active == null) return false
         }
-        val candidate = state.sessions[session.key] ?: state.composer.takeIf { it === session }
-        return target.matches(candidate) && allowed(session)
+        return true
     }
 
     fun attach() {
@@ -840,7 +845,8 @@ internal class SessionBubbleHost(
             turn = turn,
             prompt = prompt,
             choice = choice,
-            allowed = { current === this && editor == null && available() },
+            isPresented = { current === this && editor == null && canPresent() },
+            allowed = ::retainsTarget,
         )
     }
 

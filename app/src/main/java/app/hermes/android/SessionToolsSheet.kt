@@ -451,7 +451,7 @@ private fun ConversationAction.localizedSubtitle(): String? =
 internal fun SessionContextSummary.toolsUsageLabel(locale: HermesLocale): String {
     fun isolate(value: String): String = if (locale.isRtl) "\u2066$value\u2069" else value
 
-    if (!usageKnown || usedTokens < 0) {
+    if (knownUsedTokens == null) {
         val unknown = AppStrings.resolve(locale, AppStringKey.TOOLS_USAGE_UNKNOWN)
         if (maxTokens <= 0) return unknown
         val capacity = AppStrings.resolve(locale, AppStringKey.TOOLS_CAPACITY, isolate(formatTokenCount(maxTokens)))

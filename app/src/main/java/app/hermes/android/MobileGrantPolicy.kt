@@ -312,6 +312,8 @@ internal fun resolveCapabilityAvailability(
                 SharingAvailability.Unlisted,
                 SharingAvailability.LoginRequired,
                 SharingAvailability.Denied,
+                SharingAvailability.RateLimited,
+                SharingAvailability.ServerBusy,
                 SharingAvailability.Offline,
                 -> CapabilityAvailabilityState.AVAILABLE
             }

@@ -95,6 +95,70 @@ class MobileConnectorClientTest {
         }
 
     @Test
+    fun setupWaitSurvivesReopeningAndManualChecksOnlyForThisAccountEndpoint() =
+        runBlocking {
+            for ((code, expected) in listOf(429 to SharingAvailability.RateLimited, 503 to SharingAvailability.ServerBusy)) {
+                withDashboardTestApi { server, api ->
+                    val response = MockResponse().setResponseCode(code)
+                    if (code == 429) {
+                        response.setHeader("Retry-After", "120")
+                    } else {
+                        response.setHeader("Date", "Wed, 21 Oct 2015 07:28:00 GMT")
+                        response.setHeader("Retry-After", "Wed, 21 Oct 2015 07:30:00 GMT")
+                    }
+                    server.enqueue(response)
+                    server.enqueue(json(setup))
+                    val first = api.mobileConnector("lab")
+                    assertEquals(expected, probeMobileSharingV2(first::setupV2))
+                    val request = requireNotNull(server.takeRequest(5, java.util.concurrent.TimeUnit.SECONDS))
+                    assertEquals("GET", request.method)
+                    assertEquals("/api/plugins/hermes-mobile-app-connector/setup", request.path)
+                    val services = api.services
+                    val target = services.mobileSetupTarget()
+                    val until = requireNotNull(services.state(target).retryAtMs)
+                    assertTrue(services.isServerDelayed(target))
+                    assertTrue(requireNotNull(services.remainingRetryAfterMs(target)) in 100_000L..120_000L)
+                    assertTrue(!expected.readable)
+                    assertTrue(!expected.problem.isNullOrBlank())
+                    assertTrue(!services.mayRead(target, manual = true))
+                    assertEquals(expected, probeMobileSharingV2(api.mobileConnector("lab")::setupV2))
+                    assertEquals(expected, probeMobileSharingV2(api.mobileConnector("other")::setupV2))
+                    assertEquals(expected, probeMobileSharing(first::setup))
+                    assertEquals(until, services.state(target).retryAtMs)
+                    assertEquals(1, server.requestCount)
+                    withDashboardTestApi { otherServer, otherApi ->
+                        otherServer.enqueue(json(setup))
+                        assertEquals(SharingAvailability.Ready, probeMobileSharingV2(otherApi.mobileConnector("lab")::setupV2))
+                        assertEquals(1, otherServer.requestCount)
+                    }
+                    services.forget(target)
+                    assertEquals(SharingAvailability.Ready, probeMobileSharingV2(first::setupV2))
+                    assertEquals(2, server.requestCount)
+                }
+            }
+        }
+
+    @Test
+    fun setupDelayExpiresWithoutBlockingIndependentReceiptReads() {
+        var now = 100L
+        val services = ServiceAvailability(local = true, elapsed = { now })
+        val setupTarget = services.mobileSetupTarget()
+        val receipt = services.rest("/api/plugins/hermes-mobile-app-connector/requests/r1", profile = "lab")
+        try {
+            services.begin(setupTarget).failure(ServiceIssue.SERVER, 120_000L)
+            now += 119_999L
+            assertTrue(runCatching { services.requireMobileSetupRead() }.exceptionOrNull() is ServiceReadDeferred)
+            services.requireRead(receipt)
+            now++
+            services.requireMobileSetupRead()
+            services.begin(receipt).failure(ServiceIssue.RATE_LIMITED, 60_000L)
+            services.requireMobileSetupRead()
+        } finally {
+            services.retire()
+        }
+    }
+
+    @Test
     fun expiredProbeCannotOverwriteTheNextForegroundCheck() =
         runBlocking {
             var state: SharingAvailability? = null

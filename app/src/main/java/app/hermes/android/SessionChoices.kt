@@ -288,9 +288,12 @@ internal fun SessionParameterState.awaitingModelReadback(): SessionParameterStat
 
 internal fun SessionContextSummary.belongsToModel(current: String): Boolean = model.isBlank() || current.isBlank() || model == current
 
+internal val SessionContextSummary.knownUsedTokens: Long?
+    get() = usedTokens.takeIf { usageKnown && it >= 0 }
+
 internal val SessionContextSummary.usageFraction: Double?
     get() =
-        if (usageKnown && usedTokens >= 0 && maxTokens > 0) {
+        if (knownUsedTokens != null && maxTokens > 0) {
             (usedTokens.toDouble() / maxTokens.toDouble()).coerceIn(0.0, 1.0)
         } else {
             null

@@ -192,6 +192,8 @@ internal fun formatMobileStateSummary(
     val otherNote = otherBgProfile?.let { formatOtherBotSlotPhrase(it, otherBgState) }
     val conditionPrefix =
         when (availability) {
+            SharingAvailability.RateLimited -> "请求过于频繁"
+            SharingAvailability.ServerBusy -> "服务器暂时繁忙"
             SharingAvailability.Offline -> "暂时离线"
             SharingAvailability.LoginRequired -> "登录已失效"
             else -> null
@@ -208,10 +210,12 @@ internal fun formatMobileStateSummary(
         }
         paired && conditionPrefix == "暂时离线" -> "已配对 · 暂时离线（已保留授权，联网后手动重连）"
         paired && conditionPrefix == "登录已失效" -> "已配对 · 登录已失效（重新登录后恢复）"
+        paired && conditionPrefix != null -> "已配对 · $conditionPrefix"
         paired && otherNote != null -> "已配对 · 待命（$otherNote）"
         paired && hasPersistentBgGrant -> "已配对 · 已保存，尚未开始接收"
         paired -> "已配对 · 待命"
         availability == SharingAvailability.Offline -> "未配对 · 暂时离线"
+        availability == SharingAvailability.RateLimited || availability == SharingAvailability.ServerBusy -> "未配对 · $conditionPrefix"
         else -> "未配对"
     }
 }
@@ -359,6 +363,8 @@ internal enum class SharingAvailability(
     Unlisted("连接器未列出此 Bot，请检查配置或重新选择。"),
     LoginRequired("登录已失效，请重新登录。"),
     Denied("当前账号无权使用此 Bot 的共享功能。"),
+    RateLimited("手机共享请求过于频繁，请稍后重新检查。"),
+    ServerBusy("手机共享服务暂时繁忙，请稍后重新检查。"),
     Offline("暂时无法连接，请检查网络和服务器状态。"),
     ;
 
@@ -368,6 +374,14 @@ internal enum class SharingAvailability(
 internal fun sharingAvailabilityFailure(error: Exception): SharingAvailability =
     when {
         error is MobileSetupProblem -> error.availability
+        error is ServiceReadDeferred && error.issue == ServiceIssue.RATE_LIMITED -> SharingAvailability.RateLimited
+        error is ServiceReadDeferred && error.issue == ServiceIssue.SERVER -> SharingAvailability.ServerBusy
+        error is MobileConnectorProtocolException && error.httpCode == 429 -> SharingAvailability.RateLimited
+        error is MobileConnectorProtocolException && error.httpCode == 503 && (error.retryAfterMs ?: 0L) > 0L ->
+            SharingAvailability.ServerBusy
+        error is ApiException && error.httpCode == 429 -> SharingAvailability.RateLimited
+        error is ApiException && error.httpCode == 503 && (retryAfterMillis(error.retryAfterHeader, null) ?: 0L) > 0L ->
+            SharingAvailability.ServerBusy
         error is MobileDeviceTokenRequiredException -> SharingAvailability.LoginRequired
         error is MobileDeviceTokenRejectedException -> SharingAvailability.Denied
         error is MobileConnectorMalformedResponseException -> SharingAvailability.Incompatible
@@ -407,6 +421,8 @@ internal suspend fun probeMobileSharingV2(read: suspend () -> MobileSetupInfo): 
                 supportsMobileActions(info) -> SharingAvailability.Ready
                 else -> SharingAvailability.UnverifiedVersion
             }
+        } catch (_: MobileConnectorBusyException) {
+            SharingAvailability.ServerBusy
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
@@ -1200,7 +1216,8 @@ internal fun MobileSharingControls(
                     status =
                         when {
                             action == SharingOperation.Verify ->
-                                when (sharingAvailabilityFailure(error)) {
+                                when (val fail = sharingAvailabilityFailure(error)) {
+                                    SharingAvailability.RateLimited, SharingAvailability.ServerBusy -> "上次结果仍待核对。${fail.problem}"
                                     SharingAvailability.LoginRequired -> "登录已失效，请重新登录后再核对上次结果。"
                                     SharingAvailability.Denied -> "当前账号无权核对服务器回执，请检查权限后重试。"
                                     else -> "暂时无法核对上次结果，请检查网络后重试。"
@@ -1352,7 +1369,9 @@ internal fun MobileSharingControls(
                 hasCorruptedGrantStore ||
                 registration.retired ||
                 registration.incompletePairing -> HermesBadgeTone.Warning
-            availability == SharingAvailability.Offline ||
+            availability == SharingAvailability.RateLimited ||
+                availability == SharingAvailability.ServerBusy ||
+                availability == SharingAvailability.Offline ||
                 availability == SharingAvailability.LoginRequired ||
                 availability == SharingAvailability.Denied -> HermesBadgeTone.Warning
             else -> HermesBadgeTone.Neutral
@@ -1590,10 +1609,18 @@ internal fun MobileSharingControls(
             if (availability == null) HermesShimmerList(count = 2, lines = 2)
             availability?.problem?.let { Text(it) }
             if (availability != null) {
-                TextButton(onClick = {
-                    availability = null
-                    attempt++
-                }) { Text(if (availability == SharingAvailability.Offline) "手动重连" else "重新检查连接") }
+                val services = account.api.services
+                val target = services.mobileSetupTarget()
+                val setup = rememberServiceState(services, target)
+                val retryAt = setup.retryAtMs?.takeIf { setup.issue == ServiceIssue.RATE_LIMITED || services.isServerDelayed(target) }
+                val wait = rememberServerRetryHint(retryAt)
+                TextButton(
+                    enabled = wait == null,
+                    onClick = {
+                        availability = null
+                        attempt++
+                    },
+                ) { Text(wait ?: if (availability == SharingAvailability.Offline) "手动重连" else "重新检查连接") }
             }
             if (!hasCorruptedGrantStore && !receipts.hasPending && !needsExplicitRepair && unconfirmedAction == null) {
                 MobileActionControls(chat != null && availability == SharingAvailability.Ready, checking = availability == null) { scope ->

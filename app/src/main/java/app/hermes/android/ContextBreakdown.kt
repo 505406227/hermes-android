@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -21,10 +22,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
-import app.hermes.android.designsystem.HermesShimmerBox
 import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.tabular
 import java.util.Locale
@@ -58,37 +60,37 @@ internal fun ContextBreakdown(
     val slices = listOf(colors.primary, colors.tertiary, semantic.warning, colors.secondary, semantic.success, colors.error)
 
     fun number(tokens: Long) = String.format(Locale.US, "%,d", tokens.coerceAtLeast(0))
-    val used =
-        when {
-            !summary.usageKnown -> "—"
-            summary.estimated -> "约 ${number(summary.usedTokens)}"
-            else -> number(summary.usedTokens)
-        }
-    val capacity = summary.maxTokens.takeIf { it > 0 }?.let(::number) ?: "—"
+    val locale = LocalHermesLocale.current
+    val usageDescription = summary.toolsUsageLabel(locale)
     Column(
         modifier.verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
-        Text("上下文 · Token", style = type.labelMedium, color = colors.onSurfaceVariant)
-        if (!summary.usageKnown) {
-            HermesShimmerBox(
-                modifier = Modifier.fillMaxWidth(0.55f).height(20.dp),
-                shape = RoundedCornerShape(6.dp),
-            )
-            HermesShimmerBox(
-                modifier = Modifier.fillMaxWidth().height(5.dp),
-                shape = CircleShape,
-            )
-        } else {
-            Text("$used / $capacity", style = type.titleMedium.tabular(), fontWeight = FontWeight.Bold, color = colors.onSurface)
-        }
+        Text(hermesString(AppStringKey.TOOLS_CONTEXT), style = type.labelMedium, color = colors.onSurfaceVariant)
+        Text(
+            summary.contextTokenCounts(locale),
+            modifier = Modifier.semantics { contentDescription = usageDescription },
+            style = type.titleMedium.tabular(),
+            fontWeight = FontWeight.Bold,
+            color = colors.onSurface,
+        )
         val categories = summary.categories
-        if (categories.count { it.tokens > 0 } > 1) {
-            val layout = computeContextBarLayout(summary)
-            Row(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape)) {
+        val layout = computeContextBarLayout(summary)
+        if (layout.segments.isNotEmpty()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(CircleShape)
+                    .background(colors.surfaceContainerHighest),
+            ) {
                 layout.segments.forEach {
                     Box(Modifier.weight(it.weight).height(5.dp).background(slices[it.colorIndex % slices.size]))
                 }
+                if (layout.uncategorizedWeight > 0f) {
+                    Box(Modifier.weight(layout.uncategorizedWeight).height(5.dp).background(colors.onSurfaceVariant))
+                }
+                if (layout.remainingWeight > 0f) Spacer(Modifier.weight(layout.remainingWeight))
             }
         }
         for ((index, category) in categories.withIndex()) {

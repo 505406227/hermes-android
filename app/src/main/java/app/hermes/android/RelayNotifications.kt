@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 
 internal fun relayFlags(
     context: Context,
@@ -20,7 +21,7 @@ internal fun relayFlags(
 }
 
 internal object RelayNotifications {
-    private const val ID = 710283
+    const val ID = 710283
     private const val OPEN = "app.hermes.android.OPEN_RELAY_ACTIVITY"
 
     private fun address(token: String) =
@@ -80,7 +81,11 @@ internal object RelayNotifications {
                 .setTimeoutAfter(durationMillis)
                 .setAutoCancel(true)
         if (!prompt && quickReply != null) {
-            builder.addAction(NotificationQuickReplySupport.buildQuickReplyAction(context, quickReply))
+            // Request codes can collide across relay posts. Keep the reply and return intents tied to this publication.
+            val publication = phoneTextDigest(token)
+            val (action, _) = NotificationQuickReplySupport.buildQuickReplyActionWithNonce(context, quickReply, publication)
+            builder.setExtras(Bundle().apply { putString(ResultReminders.RESULT_PUBLICATION, publication) })
+            builder.addAction(action)
         }
         return builder.build()
     }
@@ -137,13 +142,50 @@ internal object RelayNotifications {
         return true
     }
 
+    fun updateQuickReplyIfCurrent(
+        context: Context,
+        account: DashboardAccount,
+        authentication: Long,
+        target: QuickReplyTarget,
+        update: (stillCurrent: () -> Boolean) -> Unit,
+    ) {
+        val publication = target.resultPublication ?: return
+        if (publication != phoneTextDigest(target.notificationTag)) return
+        val store = PushRelayStore(context)
+        val entry = store.enabled(account, target.profile) ?: return
+        val inbox = ResultInboxStore.get(context, account.storage.key)
+        // Match the lock order used by dismissEntryNotices and seeRelay. The inbox owns
+        // listing permissions and the relay store owns the exact published token.
+        synchronized(inbox) {
+            store.updateQuickReplyIfCurrent(
+                entry,
+                target.notificationTag,
+                target.sessionId,
+                stillCurrent = {
+                    inbox.state.value.notificationsEnabled &&
+                        inbox.permitsRelay(account, entry.profile, target.sessionId) &&
+                        notificationAvailable(context, ResultReminders.CHANNEL) &&
+                        account.permitsNotice(context, entry.profile) &&
+                        account.api.nativeGateway.authenticationGeneration == authentication &&
+                        DashboardSessions.currentAccount() === account &&
+                        !RelayReading.visible(entry, target.sessionId) &&
+                        active(context, target.notificationTag, publication)
+                },
+                update = update,
+            )
+        }
+    }
+
     fun active(
         context: Context,
         token: String,
+        publication: String? = null,
     ): Boolean =
         runCatching {
             context.getSystemService(NotificationManager::class.java)?.activeNotifications?.any {
-                it.id == ID && it.tag == token
+                it.id == ID &&
+                    it.tag == token &&
+                    (publication == null || ResultReminders.publicationOf(it.notification) == publication)
             } == true
         }.getOrDefault(false)
 
