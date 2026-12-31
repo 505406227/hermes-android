@@ -2323,7 +2323,9 @@ class TouchYieldRealInteractionDeviceTest {
                     taskPresent = taskVal != null
                     acquiredWindowAfterListApps =
                         taskVal?.let {
-                            it.javaClass.getDeclaredField("window").apply { isAccessible = true }.get(it)
+                            val winField = it.javaClass.getDeclaredField("window")
+                            winField.isAccessible = true
+                            winField.get(it)
                         }
                 }
                 assertTrue("active task must exist during live guide session", taskPresent)
