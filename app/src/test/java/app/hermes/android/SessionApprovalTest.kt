@@ -793,13 +793,25 @@ class SessionApprovalTest {
             val editIncomplete = buildEditApprovalSafeSummary(null, editUnavailable = true, locale = locale)
             val editSingle =
                 buildEditApprovalSafeSummary(
-                    ApprovalEditPreview("docs/note.md", "a", "b"),
+                    ApprovalEditPreview(
+                        path = "docs/note.md",
+                        paths = listOf("docs/note.md"),
+                        oldText = "a",
+                        newText = "b",
+                        isPatch = false,
+                    ),
                     editUnavailable = false,
                     locale = locale,
                 )
             val editMulti =
                 buildEditApprovalSafeSummary(
-                    ApprovalEditPreview("a.kt,b.kt,c.kt", "a", "b", paths = listOf("a.kt", "b.kt", "c.kt")),
+                    ApprovalEditPreview(
+                        path = "a.kt,b.kt,c.kt",
+                        paths = listOf("a.kt", "b.kt", "c.kt"),
+                        oldText = "a",
+                        newText = "b",
+                        isPatch = false,
+                    ),
                     editUnavailable = false,
                     locale = locale,
                 )

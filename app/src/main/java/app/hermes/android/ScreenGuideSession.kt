@@ -498,16 +498,13 @@ internal suspend fun awaitLaunchTargetReady(
         currentCoroutineContext().ensureActive()
         if (isPaused()) return LaunchReadinessResult.Paused
         if (!isLive() || !isTargetControlAllowed()) return LaunchReadinessResult.Restricted
-        when (observeForeground()) {
-            LaunchForegroundObservation.TargetReady -> {
-                if (isPaused()) return LaunchReadinessResult.Paused
-                if (!isLive() || !isTargetControlAllowed()) return LaunchReadinessResult.Restricted
-                return LaunchReadinessResult.Ready
-            }
-            LaunchForegroundObservation.TargetBlocked ->
-                return if (isPaused()) LaunchReadinessResult.Paused else LaunchReadinessResult.Restricted
-            LaunchForegroundObservation.OtherForegroundTakenOver ->
-                return if (isPaused()) LaunchReadinessResult.Paused else LaunchReadinessResult.TakenOver
+        val obs = observeForeground()
+        if (isPaused()) return LaunchReadinessResult.Paused
+        if (!isLive() || !isTargetControlAllowed()) return LaunchReadinessResult.Restricted
+        when (obs) {
+            LaunchForegroundObservation.TargetReady -> return LaunchReadinessResult.Ready
+            LaunchForegroundObservation.TargetBlocked -> return LaunchReadinessResult.Restricted
+            LaunchForegroundObservation.OtherForegroundTakenOver -> return LaunchReadinessResult.TakenOver
             LaunchForegroundObservation.Pending -> Unit
         }
         val remainingMs = deadlineMs - nowUptimeMs()
@@ -1000,21 +997,13 @@ internal class ScreenGuideSession(
         }
         if (paused) return pausedError()
         if (!live() || !grant.canControl(target.pkg)) return pausedOr(::restricted)
-        val initial = service.captureInitialLaunchForegroundState(this)
-        when (
-            service.observeLaunchForeground(
-                this,
-                target.pkg,
-                initial.rawPkg,
-                initialFocusedSystemPresent = initial.focusedSystemWindowPresent,
-            )
-        ) {
-            LaunchForegroundObservation.TargetReady -> return accepted()
-            LaunchForegroundObservation.TargetBlocked -> return pausedOr(::restricted)
-            LaunchForegroundObservation.Pending,
-            LaunchForegroundObservation.OtherForegroundTakenOver,
-            -> Unit
-        }
+        val baseline =
+            when (val preLaunch = service.prepareLaunchForeground(this, target.pkg)) {
+                PreLaunchForegroundDecision.AlreadyReady -> return accepted()
+                PreLaunchForegroundDecision.Blocked -> return pausedOr(::restricted)
+                PreLaunchForegroundDecision.TakenOverBeforeLaunch -> return pausedOr(::stale)
+                is PreLaunchForegroundDecision.Proceed -> preLaunch.baseline
+            }
         if (paused) return pausedError()
         if (!live() || !grant.canControl(target.pkg)) return pausedOr(::restricted)
         val token = service.touchYield.beginAction(ScreenActionKind.AppLaunch, target.pkg)
@@ -1030,14 +1019,7 @@ internal class ScreenGuideSession(
                 isPaused = { paused },
                 isLive = ::live,
                 isTargetControlAllowed = { grant.canControl(target.pkg) },
-                observeForeground = {
-                    service.observeLaunchForeground(
-                        this,
-                        target.pkg,
-                        initial.rawPkg,
-                        initialFocusedSystemPresent = initial.focusedSystemWindowPresent,
-                    )
-                },
+                observeForeground = { service.observeLaunchForeground(this, target.pkg, baseline) },
                 nowUptimeMs = SystemClock::uptimeMillis,
                 awaitSignal = ::awaitLaunchSignal,
             )

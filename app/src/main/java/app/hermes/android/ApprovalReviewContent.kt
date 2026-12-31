@@ -351,8 +351,7 @@ internal data class ApprovalUiCopy(
 
     fun effectUnreadable(text: String): String = if (zh) "未读取：$text" else "Unread: $text"
 
-    fun jobsMore(count: Int): String =
-        if (zh) " 等共 $count 项（需核对全部任务）" else " ($count total; review all jobs)"
+    fun jobsMore(count: Int): String = if (zh) " 等共 $count 项（需核对全部任务）" else " ($count total; review all jobs)"
 
     fun jobsMoreBubble(count: Int): String = if (zh) " 等共 $count 项" else " ($count total)"
 

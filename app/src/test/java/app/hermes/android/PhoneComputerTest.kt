@@ -3532,63 +3532,84 @@ class PhoneComputerTest {
     }
 
     @Test fun classifyLaunchForegroundObservationCoversReadyPendingBlockedAndTakeover() {
+        val homeBaseline = LaunchForegroundBaseline("com.example.home", 10)
+        val unknownBaseline = LaunchForegroundBaseline(null, UNDEFINED_ACCESSIBILITY_WINDOW_ID)
+
+        // Single atomic pre-launch decision refuses unauthorized system overlay before sending launch.
+        assertSame(
+            PreLaunchForegroundDecision.AlreadyReady,
+            decidePreLaunchForeground("com.example.chat", "com.example.chat", 20, false, "com.example.chat"),
+        )
+        assertSame(
+            PreLaunchForegroundDecision.AlreadyReady,
+            decidePreLaunchForeground("com.example.chat", "com.example.chat", 20, true, "com.example.chat"),
+        )
+        assertSame(
+            PreLaunchForegroundDecision.Blocked,
+            decidePreLaunchForeground("com.example.chat", "com.example.chat", 20, false, null),
+        )
+        assertSame(
+            PreLaunchForegroundDecision.TakenOverBeforeLaunch,
+            decidePreLaunchForeground("com.example.chat", null, 30, true, null),
+        )
+        assertSame(
+            PreLaunchForegroundDecision.TakenOverBeforeLaunch,
+            decidePreLaunchForeground("com.example.chat", "com.android.systemui", 30, true, "com.android.systemui"),
+        )
+        assertEquals(
+            PreLaunchForegroundDecision.Proceed(homeBaseline),
+            decidePreLaunchForeground("com.example.chat", "com.example.home", 10, false, "com.example.home"),
+        )
+        assertEquals(
+            PreLaunchForegroundDecision.Proceed(unknownBaseline),
+            decidePreLaunchForeground("com.example.chat", null, 99, false, null),
+        )
+
+        // Post-launch observation enforces exact baseline window identity (no loose system-window boolean).
         assertSame(
             LaunchForegroundObservation.TargetReady,
-            classifyLaunchForegroundObservation("com.example.chat", "com.example.home", "com.example.chat", false, "com.example.chat"),
+            classifyLaunchForegroundObservation("com.example.chat", homeBaseline, "com.example.chat", 20, false, "com.example.chat"),
         )
         assertSame(
             LaunchForegroundObservation.TargetReady,
-            classifyLaunchForegroundObservation("com.example.chat", "com.example.home", "com.example.chat", true, "com.example.chat"),
+            classifyLaunchForegroundObservation("com.example.chat", homeBaseline, "com.example.chat", 20, true, "com.example.chat"),
         )
         assertSame(
             LaunchForegroundObservation.Pending,
-            classifyLaunchForegroundObservation("com.example.chat", "com.example.home", "com.example.home", false, "com.example.home"),
+            classifyLaunchForegroundObservation("com.example.chat", homeBaseline, "com.example.home", 10, false, "com.example.home"),
         )
         assertSame(
             LaunchForegroundObservation.Pending,
-            classifyLaunchForegroundObservation("com.example.chat", "com.example.home", null, false, null),
+            classifyLaunchForegroundObservation("com.example.chat", homeBaseline, null, -1, false, null),
         )
         assertSame(
             LaunchForegroundObservation.Pending,
-            classifyLaunchForegroundObservation("com.example.chat", "com.example.home", "   ", false, null),
+            classifyLaunchForegroundObservation("com.example.chat", homeBaseline, "   ", 10, false, null),
         )
         assertSame(
             LaunchForegroundObservation.TargetBlocked,
-            classifyLaunchForegroundObservation("com.example.chat", "com.example.home", "com.example.chat", false, null),
+            classifyLaunchForegroundObservation("com.example.chat", homeBaseline, "com.example.chat", 20, false, null),
+        )
+        // Same package with a DIFFERENT windowId (e.g. new dialog inside initial app) counts as takeover.
+        assertSame(
+            LaunchForegroundObservation.OtherForegroundTakenOver,
+            classifyLaunchForegroundObservation("com.example.chat", homeBaseline, "com.example.home", 11, false, "com.example.home"),
         )
         assertSame(
             LaunchForegroundObservation.OtherForegroundTakenOver,
-            classifyLaunchForegroundObservation("com.example.chat", "com.example.home", "com.example.shop", false, "com.example.shop"),
+            classifyLaunchForegroundObservation("com.example.chat", homeBaseline, "com.example.shop", 40, false, "com.example.shop"),
         )
         assertSame(
             LaunchForegroundObservation.OtherForegroundTakenOver,
-            classifyLaunchForegroundObservation("com.example.chat", null, "com.example.home", false, "com.example.home"),
+            classifyLaunchForegroundObservation("com.example.chat", unknownBaseline, "com.example.home", 10, false, "com.example.home"),
         )
         assertSame(
             LaunchForegroundObservation.OtherForegroundTakenOver,
-            classifyLaunchForegroundObservation("com.example.chat", "com.example.home", null, true, null),
+            classifyLaunchForegroundObservation("com.example.chat", homeBaseline, null, 30, true, null),
         )
         assertSame(
-            LaunchForegroundObservation.Pending,
-            classifyLaunchForegroundObservation(
-                "com.example.chat",
-                null,
-                null,
-                focusedSystemWindowPresent = true,
-                authorizedForegroundPkg = null,
-                initialFocusedSystemPresent = true,
-            ),
-        )
-        assertSame(
-            LaunchForegroundObservation.Pending,
-            classifyLaunchForegroundObservation(
-                "com.example.chat",
-                null,
-                "com.example.home",
-                focusedSystemWindowPresent = false,
-                authorizedForegroundPkg = "com.example.home",
-                initialFocusedSystemPresent = true,
-            ),
+            LaunchForegroundObservation.OtherForegroundTakenOver,
+            classifyLaunchForegroundObservation("com.example.chat", unknownBaseline, null, 30, true, null),
         )
     }
 
@@ -3706,6 +3727,38 @@ class PhoneComputerTest {
                 ),
             )
             assertEquals(0, takeoverWaits)
+
+            // Pause and revocation take strict precedence even when observeForeground sees takeover/block.
+            var pauseFlipped = false
+            assertSame(
+                LaunchReadinessResult.Paused,
+                awaitLaunchTargetReady(
+                    isPaused = { pauseFlipped },
+                    isLive = { true },
+                    isTargetControlAllowed = { true },
+                    observeForeground = {
+                        pauseFlipped = true
+                        LaunchForegroundObservation.OtherForegroundTakenOver
+                    },
+                    nowUptimeMs = { 0L },
+                    awaitSignal = {},
+                ),
+            )
+            var liveFlipped = true
+            assertSame(
+                LaunchReadinessResult.Restricted,
+                awaitLaunchTargetReady(
+                    isPaused = { false },
+                    isLive = { liveFlipped },
+                    isTargetControlAllowed = { true },
+                    observeForeground = {
+                        liveFlipped = false
+                        LaunchForegroundObservation.OtherForegroundTakenOver
+                    },
+                    nowUptimeMs = { 0L },
+                    awaitSignal = {},
+                ),
+            )
 
             // Bounded timeout expires honestly.
             var timeoutClock = 1_000L

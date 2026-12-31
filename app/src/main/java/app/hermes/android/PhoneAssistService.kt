@@ -47,24 +47,64 @@ internal enum class LaunchForegroundObservation {
     TargetBlocked,
 }
 
-internal data class LaunchInitialForeground(
+internal data class LaunchForegroundBaseline(
     val rawPkg: String?,
-    val focusedSystemWindowPresent: Boolean,
+    val windowId: Int,
 )
+
+internal sealed interface PreLaunchForegroundDecision {
+    data object AlreadyReady : PreLaunchForegroundDecision
+
+    data object Blocked : PreLaunchForegroundDecision
+
+    data object TakenOverBeforeLaunch : PreLaunchForegroundDecision
+
+    data class Proceed(
+        val baseline: LaunchForegroundBaseline,
+    ) : PreLaunchForegroundDecision
+}
+
+internal fun decidePreLaunchForeground(
+    targetPkg: String,
+    rawForegroundPkg: String?,
+    rawWindowId: Int,
+    focusedSystemWindowPresent: Boolean,
+    authorizedForegroundPkg: String?,
+): PreLaunchForegroundDecision {
+    if (focusedSystemWindowPresent) {
+        return if (authorizedForegroundPkg == targetPkg) {
+            PreLaunchForegroundDecision.AlreadyReady
+        } else {
+            PreLaunchForegroundDecision.TakenOverBeforeLaunch
+        }
+    }
+    if (authorizedForegroundPkg == targetPkg) {
+        return PreLaunchForegroundDecision.AlreadyReady
+    }
+    if (rawForegroundPkg == targetPkg) {
+        return PreLaunchForegroundDecision.Blocked
+    }
+    return PreLaunchForegroundDecision.Proceed(
+        LaunchForegroundBaseline(
+            rawPkg = rawForegroundPkg?.takeIf(String::isNotBlank),
+            windowId = if (rawForegroundPkg.isNullOrBlank()) UNDEFINED_ACCESSIBILITY_WINDOW_ID else rawWindowId,
+        ),
+    )
+}
 
 internal fun classifyLaunchForegroundObservation(
     targetPkg: String,
-    initialRawPkg: String?,
+    baseline: LaunchForegroundBaseline,
     rawForegroundPkg: String?,
+    rawWindowId: Int,
     focusedSystemWindowPresent: Boolean,
     authorizedForegroundPkg: String?,
-    initialFocusedSystemPresent: Boolean = false,
 ): LaunchForegroundObservation {
     if (focusedSystemWindowPresent) {
-        return when {
-            authorizedForegroundPkg == targetPkg -> LaunchForegroundObservation.TargetReady
-            initialFocusedSystemPresent -> LaunchForegroundObservation.Pending
-            else -> LaunchForegroundObservation.OtherForegroundTakenOver
+        return if (authorizedForegroundPkg == targetPkg) {
+            LaunchForegroundObservation.TargetReady
+        } else {
+            LaunchForegroundObservation.OtherForegroundTakenOver
         }
     }
     if (authorizedForegroundPkg == targetPkg) {
@@ -76,10 +116,10 @@ internal fun classifyLaunchForegroundObservation(
     if (rawForegroundPkg == targetPkg) {
         return LaunchForegroundObservation.TargetBlocked
     }
-    if (initialRawPkg != null && rawForegroundPkg == initialRawPkg) {
-        return LaunchForegroundObservation.Pending
-    }
-    if (initialRawPkg == null && initialFocusedSystemPresent) {
+    val sameBaselinePkg = baseline.rawPkg != null && rawForegroundPkg == baseline.rawPkg
+    val sameBaselineWindow =
+        baseline.windowId < 0 || rawWindowId < 0 || rawWindowId == baseline.windowId
+    if (sameBaselinePkg && sameBaselineWindow) {
         return LaunchForegroundObservation.Pending
     }
     return LaunchForegroundObservation.OtherForegroundTakenOver
@@ -967,43 +1007,58 @@ class PhoneAssistService : AccessibilityService() {
         return foreground(current)?.pkg
     }
 
-    /** Strictly read-only snapshot of the active window before dispatching a launch intent. */
-    internal fun captureInitialLaunchForegroundState(client: ScreenGuideSession): LaunchInitialForeground {
-        if (Looper.myLooper() != Looper.getMainLooper()) {
-            return LaunchInitialForeground(rawPkg = null, focusedSystemWindowPresent = false)
-        }
-        val current = task?.takeIf { it.client === client } ?: return LaunchInitialForeground(null, false)
-        if (!client.followsWindows || !permitted(current)) return LaunchInitialForeground(null, false)
-        return readStrictLaunchWindowState(current) { _, rawPkg, focusedSystemWindowPresent, _ ->
-            LaunchInitialForeground(
-                rawPkg = if (focusedSystemWindowPresent && current.grant?.allowSystemUi != true) null else rawPkg,
+    /** Single atomic read-only pre-launch check; captures window-identity baseline or refuses before launch. */
+    internal fun prepareLaunchForeground(
+        client: ScreenGuideSession,
+        targetPkg: String,
+    ): PreLaunchForegroundDecision {
+        if (Looper.myLooper() != Looper.getMainLooper()) return PreLaunchForegroundDecision.Blocked
+        val current = task?.takeIf { it.client === client } ?: return PreLaunchForegroundDecision.Blocked
+        if (!client.followsWindows || !permitted(current)) return PreLaunchForegroundDecision.Blocked
+        return readStrictLaunchWindowState(current) { window, rawPkg, focusedSystemWindowPresent, authorizedPkg ->
+            val windowId =
+                window?.let { runCatching { it.id }.getOrDefault(UNDEFINED_ACCESSIBILITY_WINDOW_ID) }
+                    ?: UNDEFINED_ACCESSIBILITY_WINDOW_ID
+            decidePreLaunchForeground(
+                targetPkg = targetPkg,
+                rawForegroundPkg = rawPkg,
+                rawWindowId = windowId,
                 focusedSystemWindowPresent = focusedSystemWindowPresent,
+                authorizedForegroundPkg = authorizedPkg,
             )
-        } ?: LaunchInitialForeground(rawPkg = null, focusedSystemWindowPresent = false)
+        } ?: PreLaunchForegroundDecision.Proceed(LaunchForegroundBaseline(null, UNDEFINED_ACCESSIBILITY_WINDOW_ID))
     }
 
-    /** Strictly read-only snapshot of the active window package before dispatching a launch intent. */
-    internal fun captureInitialLaunchForegroundPackage(client: ScreenGuideSession): String? =
-        captureInitialLaunchForegroundState(client).rawPkg
+    /** Strictly read-only snapshot of the active window package (used by device tests). */
+    internal fun captureInitialLaunchForegroundPackage(client: ScreenGuideSession): String? {
+        if (Looper.myLooper() != Looper.getMainLooper()) return null
+        val current = task?.takeIf { it.client === client } ?: return null
+        if (!client.followsWindows || !permitted(current)) return null
+        return readStrictLaunchWindowState(current) { _, rawPkg, focusedSystemWindowPresent, _ ->
+            if (focusedSystemWindowPresent && current.grant?.allowSystemUi != true) null else rawPkg
+        }
+    }
 
     /** Strictly read-only readiness probe for an explicitly requested and authorized launch target. */
     internal fun observeLaunchForeground(
         client: ScreenGuideSession,
         targetPkg: String,
-        initialRawPkg: String?,
-        initialFocusedSystemPresent: Boolean = false,
+        baseline: LaunchForegroundBaseline,
     ): LaunchForegroundObservation {
         if (Looper.myLooper() != Looper.getMainLooper()) return LaunchForegroundObservation.TargetBlocked
         val current = task?.takeIf { it.client === client } ?: return LaunchForegroundObservation.TargetBlocked
         if (!client.followsWindows || !permitted(current)) return LaunchForegroundObservation.TargetBlocked
-        return readStrictLaunchWindowState(current) { _, rawPkg, focusedSystemWindowPresent, authorizedPkg ->
+        return readStrictLaunchWindowState(current) { window, rawPkg, focusedSystemWindowPresent, authorizedPkg ->
+            val windowId =
+                window?.let { runCatching { it.id }.getOrDefault(UNDEFINED_ACCESSIBILITY_WINDOW_ID) }
+                    ?: UNDEFINED_ACCESSIBILITY_WINDOW_ID
             classifyLaunchForegroundObservation(
                 targetPkg = targetPkg,
-                initialRawPkg = initialRawPkg,
+                baseline = baseline,
                 rawForegroundPkg = rawPkg,
+                rawWindowId = windowId,
                 focusedSystemWindowPresent = focusedSystemWindowPresent,
                 authorizedForegroundPkg = authorizedPkg,
-                initialFocusedSystemPresent = initialFocusedSystemPresent,
             )
         } ?: LaunchForegroundObservation.Pending
     }
