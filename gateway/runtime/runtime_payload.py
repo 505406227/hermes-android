@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import sys
 import tarfile
 from pathlib import Path
 
@@ -141,7 +142,9 @@ class PayloadFiles:
 
 def verify(archive):
     payload = PayloadFiles()
-    with tarfile.open(archive, mode="r|gz", stream=True) as runtime:
+    # stream=True was added in Python 3.13; keep 256 KiB buffering on 3.12 and 3.13+.
+    stream_kw = {"stream": True} if sys.version_info >= (3, 13) else {}
+    with tarfile.open(archive, mode="r|gz", bufsize=256 * 1024, **stream_kw) as runtime:
         for item in runtime:
             payload.check(runtime, item)
     payload.finish()

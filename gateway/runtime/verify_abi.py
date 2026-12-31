@@ -159,7 +159,8 @@ def main():
             if hashlib.file_digest(stream, "sha256").hexdigest().encode("ascii") != f.read("assets/runtime.sha256"):
                 raise ValueError("runtime digest mismatch")
         mode = "r|gz" if a.check_payload else "r|*"
-        with f.open("assets/runtime.tgz") as stream, tarfile.open(fileobj=stream, mode=mode, stream=True) as tar:
+        stream_kw = {"stream": True} if sys.version_info >= (3, 13) else {}
+        with f.open("assets/runtime.tgz") as stream, tarfile.open(fileobj=stream, mode=mode, **stream_kw) as tar:
             scan_tar(tar, rows, check_payload=a.check_payload)
     with a.apk.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
