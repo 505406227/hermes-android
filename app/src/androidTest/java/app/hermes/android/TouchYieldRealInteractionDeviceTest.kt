@@ -2706,9 +2706,29 @@ class TouchYieldRealInteractionDeviceTest {
                     JSONObject().put("action", "capture").put("mode", "ax"),
                 )
 
+            val leaseField = ScreenGuideSession::class.java.getDeclaredField("lease").apply { isAccessible = true }
+            fun <T> withActiveLeaseOnMain(block: () -> T): T {
+                var result: T? = null
+                val activeLease: () -> Boolean = { true }
+                inst.runOnMainSync {
+                    leaseField.set(session, activeLease)
+                    try {
+                        result = block()
+                    } finally {
+                        leaseField.set(session, null)
+                    }
+                }
+                @Suppress("UNCHECKED_CAST")
+                return result as T
+            }
+
+            // 0. Without an active lease, prepareLaunchForeground must fail closed to Blocked.
+            var unleasedPreLaunch: PreLaunchForegroundDecision? = null
+            inst.runOnMainSync { unleasedPreLaunch = service.prepareLaunchForeground(session, selfPkg) }
+            assertEquals(PreLaunchForegroundDecision.Blocked, unleasedPreLaunch)
+
             // 1. Warm / already-foreground fast path returns quickly and immediate capture succeeds.
-            var warmPreLaunch: PreLaunchForegroundDecision? = null
-            inst.runOnMainSync { warmPreLaunch = service.prepareLaunchForeground(session, selfPkg) }
+            val warmPreLaunch = withActiveLeaseOnMain { service.prepareLaunchForeground(session, selfPkg) }
             assertEquals(PreLaunchForegroundDecision.AlreadyReady, warmPreLaunch)
             val warmStart = SystemClock.uptimeMillis()
             val warmRes = handleOnMain(session, bringToFrontCall)
@@ -2722,17 +2742,15 @@ class TouchYieldRealInteractionDeviceTest {
             val guardToken = SelfAppControlGuard.enter()
             val blockedRes =
                 try {
-                    var preLaunch: PreLaunchForegroundDecision? = null
-                    var obs: LaunchForegroundObservation? = null
-                    inst.runOnMainSync {
-                        preLaunch = service.prepareLaunchForeground(session, selfPkg)
-                        obs =
-                            service.observeLaunchForeground(
-                                session,
-                                selfPkg,
-                                LaunchForegroundBaseline("com.example.initial", 1),
-                            )
-                    }
+                    val (preLaunch, obs) =
+                        withActiveLeaseOnMain {
+                            service.prepareLaunchForeground(session, selfPkg) to
+                                service.observeLaunchForeground(
+                                    session,
+                                    selfPkg,
+                                    LaunchForegroundBaseline("com.example.initial", 1),
+                                )
+                        }
                     assertEquals(PreLaunchForegroundDecision.Blocked, preLaunch)
                     assertEquals(LaunchForegroundObservation.TargetBlocked, obs)
                     handleOnMain(session, bringToFrontCall)
@@ -2749,10 +2767,7 @@ class TouchYieldRealInteractionDeviceTest {
             val leftSelfDeadline = SystemClock.uptimeMillis() + 3_000L
             var leftSelf = false
             while (SystemClock.uptimeMillis() < leftSelfDeadline) {
-                var fgPkg: String? = selfPkg
-                inst.runOnMainSync {
-                    fgPkg = service.captureInitialLaunchForegroundPackage(session)
-                }
+                val fgPkg = withActiveLeaseOnMain { service.captureInitialLaunchForegroundPackage(session) }
                 if (fgPkg != null && fgPkg != selfPkg) {
                     leftSelf = true
                     break
@@ -2761,17 +2776,15 @@ class TouchYieldRealInteractionDeviceTest {
             }
             assertTrue("expected foreground to leave self app after HOME", leftSelf)
 
-            var homePreLaunch: PreLaunchForegroundDecision? = null
-            var takeoverObs: LaunchForegroundObservation? = null
-            inst.runOnMainSync {
-                homePreLaunch = service.prepareLaunchForeground(session, selfPkg)
-                takeoverObs =
-                    service.observeLaunchForeground(
-                        session,
-                        selfPkg,
-                        LaunchForegroundBaseline("com.example.other", 1),
-                    )
-            }
+            val (homePreLaunch, takeoverObs) =
+                withActiveLeaseOnMain {
+                    service.prepareLaunchForeground(session, selfPkg) to
+                        service.observeLaunchForeground(
+                            session,
+                            selfPkg,
+                            LaunchForegroundBaseline("com.example.other", 1),
+                        )
+                }
             assertTrue("expected Proceed with Home baseline, got $homePreLaunch", homePreLaunch is PreLaunchForegroundDecision.Proceed)
             val homeBaseline = (homePreLaunch as PreLaunchForegroundDecision.Proceed).baseline
             assertNotNull("Home baseline package should be non-null", homeBaseline.rawPkg)
@@ -2791,7 +2804,6 @@ class TouchYieldRealInteractionDeviceTest {
             )
 
             // 4. Mid-wait real user touch wakes ScreenGuideSession.awaitLaunchSignal immediately via drainLaunchWaiters().
-            val leaseField = ScreenGuideSession::class.java.getDeclaredField("lease").apply { isAccessible = true }
             val waitResult = CompletableDeferred<LaunchReadinessResult>()
             val startWaitMs = SystemClock.uptimeMillis()
             val waitingJob =
