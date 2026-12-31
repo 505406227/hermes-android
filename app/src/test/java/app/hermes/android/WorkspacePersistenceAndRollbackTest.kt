@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -207,6 +208,64 @@ class WorkspacePersistenceAndRollbackTest {
 
         override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
     }
+
+    @Test
+    fun quickReplyDoesNotSendIfNonceRemovalCannotReachDisk() =
+        runBlocking {
+            for (mutateMemory in listOf(false, true)) {
+                val prefs = FaultInjectingSharedPrefs(mutateMemoryOnFailedCommit = mutateMemory)
+                val nonce = QuickReplyNonceStore(prefs).issue("acct", "https://example.test/", "rose", "session")
+                val target = QuickReplyTarget("acct", "https://example.test/", "rose", "session", nonce, "tag", 42)
+                val active = QuickReplyActiveScope(target.accountKeyHash, target.origin, true, setOf(target.profile))
+                val disk = FaultInjectingSharedPrefs()
+                prefs.all.forEach { (key, value) -> disk.seedString(key, value as String) }
+                var sent = 0
+
+                suspend fun reply(storage: SharedPreferences) =
+                    processNotificationQuickReply(
+                        target = target,
+                        rawReplyText = "继续",
+                        nonceStore = QuickReplyNonceStore(storage),
+                        activeScopeProvider = { active },
+                        sender = { _, _, _ -> sent++ },
+                    )
+
+                prefs.failNextCommits = 2
+                val failed = reply(prefs)
+                assertEquals(0, sent)
+                assertTrue(failed is QuickReplyOutcome.Failed && failed.routeBackToSession)
+                // Only a new user action after reopening the old disk snapshot can send.
+                assertTrue(reply(disk) is QuickReplyOutcome.Sent)
+                assertTrue(reply(disk) is QuickReplyOutcome.Rejected)
+                assertEquals(1, sent)
+            }
+        }
+
+    @Test
+    fun quickReplyRetriesOnlyStorageBeforeSendingOnce() =
+        runBlocking {
+            val prefs = FaultInjectingSharedPrefs(mutateMemoryOnFailedCommit = true)
+            val nonce = QuickReplyNonceStore(prefs).issue("acct", "https://example.test/", "rose", "session")
+            val target = QuickReplyTarget("acct", "https://example.test/", "rose", "session", nonce, "tag", 42)
+            val active = QuickReplyActiveScope(target.accountKeyHash, target.origin, true, setOf(target.profile))
+            var sent = 0
+            prefs.resetCounters()
+            prefs.failNextCommits = 1
+            val outcome =
+                processNotificationQuickReply(
+                    target = target,
+                    rawReplyText = "继续",
+                    nonceStore = QuickReplyNonceStore(prefs),
+                    activeScopeProvider = { active },
+                    sender = { _, _, _ ->
+                        assertEquals(2, prefs.commitCount)
+                        assertTrue(prefs.contains("delivery-revision"))
+                        sent++
+                    },
+                )
+            assertTrue(outcome is QuickReplyOutcome.Sent)
+            assertEquals(1, sent)
+        }
 
     private fun sampleAttachment(
         id: String = "att-1",

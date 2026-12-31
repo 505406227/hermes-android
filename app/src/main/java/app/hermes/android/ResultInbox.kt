@@ -277,6 +277,35 @@ internal class ResultInboxStore private constructor(
             activeAccount?.permitsNotice(context, item.source.profile) == true
     }
 
+    /** Android can still report the old notification after notify() enqueues its replacement.
+     * Check the issued link and replace the status under the same lock as present/presentLocal. */
+    @Synchronized
+    fun updateQuickReplyIfCurrent(
+        account: DashboardAccount,
+        authentication: Long,
+        target: QuickReplyTarget,
+        notice: ResultNotice,
+        update: () -> Unit,
+    ) {
+        if (detached || activeAccount !== account || !data.value.notificationsEnabled) return
+        val link = links.snapshot(notice) ?: return
+        if (phoneTextDigest(link.token) != target.resultPublication) return
+        val item = data.value.entries.firstOrNull { it.key == notice.key } ?: return
+        if (item.source.kind != ResultKind.Native ||
+            item.source.profile != target.profile ||
+            item.source.owner != target.sessionId ||
+            item.noticeFor(account.reminderOwner) != notice ||
+            !canPresent(item.source) ||
+            !notificationAvailable(context, ResultReminders.CHANNEL) ||
+            !account.permitsNotice(context, target.profile) ||
+            account.api.nativeGateway.authenticationGeneration != authentication ||
+            DashboardSessions.get(context).account !== account
+        ) {
+            return
+        }
+        update()
+    }
+
     @Synchronized
     fun hasNotificationsSetting(): Boolean = prefs.contains(NOTIFICATIONS)
 

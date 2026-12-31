@@ -263,6 +263,7 @@ internal data class QuickReplyTarget(
     val nonce: String,
     val notificationTag: String,
     val notificationId: Int,
+    val resultPublication: String? = null,
 ) {
     override fun toString(): String =
         "QuickReplyTarget(profile=$profile, sessionId=$sessionId, notificationId=$notificationId, nonce=redacted)"
@@ -573,27 +574,25 @@ internal class QuickReplyNonceStore(
             nonce
         }
 
-    fun consumeIfMatching(target: QuickReplyTarget): Boolean =
+    enum class Consumption { Consumed, Invalid, StorageFailure }
+
+    fun consumeIfMatching(target: QuickReplyTarget): Consumption =
         synchronized(lock) {
             loadFromPrefsLocked()
             val pruned = pruneLocked()
             val record = issued[target.nonce]
-            if (record == null) {
+            if (record == null ||
+                record.accountKeyHash != target.accountKeyHash ||
+                record.origin != target.origin ||
+                record.profile != target.profile ||
+                record.sessionId != target.sessionId
+            ) {
                 if (pruned) persistLocked()
-                return false
+                return@synchronized Consumption.Invalid
             }
-            val matches =
-                record.accountKeyHash == target.accountKeyHash &&
-                    record.origin == target.origin &&
-                    record.profile == target.profile &&
-                    record.sessionId == target.sessionId
-            if (matches) {
-                issued.remove(target.nonce)
-                persistLocked()
-            } else if (pruned) {
-                persistLocked()
-            }
-            matches
+            issued.remove(target.nonce)
+            // A restart can restore the previous record if the removal never reached disk.
+            if (persistLocked()) Consumption.Consumed else Consumption.StorageFailure
         }
 
     fun revoke(nonce: String) {
@@ -646,8 +645,8 @@ internal class QuickReplyNonceStore(
         }
     }
 
-    private fun persistLocked() {
-        val storage = prefs ?: return
+    private fun persistLocked(): Boolean {
+        val storage = prefs ?: return true
         val arr = JSONArray()
         for ((nonce, rec) in issued) {
             arr.put(
@@ -660,7 +659,8 @@ internal class QuickReplyNonceStore(
                     .put("t", rec.issuedAtMs),
             )
         }
-        storage.edit().putString(KEY_QUICK_REPLY_NONCES, arr.toString()).commit()
+        val encoded = arr.toString()
+        return storage.commitRevocation { putString(KEY_QUICK_REPLY_NONCES, encoded) }
     }
 }
 
@@ -730,10 +730,16 @@ internal suspend fun processNotificationQuickReply(
         if (target.profile !in active.authorizedProfiles) {
             return@withTimeoutOrNull QuickReplyOutcome.Rejected("当前无权访问该 Agent，已拒绝快捷回复")
         }
-        if (!nonceStore.consumeIfMatching(target)) {
-            return@withTimeoutOrNull QuickReplyOutcome.Rejected("通知快捷回复已失效或已使用")
+        when (nonceStore.consumeIfMatching(target)) {
+            QuickReplyNonceStore.Consumption.Invalid ->
+                return@withTimeoutOrNull QuickReplyOutcome.Rejected("通知快捷回复已失效或已使用")
+            QuickReplyNonceStore.Consumption.StorageFailure ->
+                return@withTimeoutOrNull QuickReplyOutcome.Failed(
+                    "无法保存回复状态，未发送。请打开原会话核对",
+                    routeBackToSession = true,
+                )
+            QuickReplyNonceStore.Consumption.Consumed -> authorizedAndConsumed = true
         }
-        authorizedAndConsumed = true
         // Re-check scope immediately before dispatch to close account-switch TOCTOU window.
         if (!verifyQuickReplyScopeMatches(activeScopeProvider(), target)) {
             return@withTimeoutOrNull QuickReplyOutcome.Rejected("账号或 Bot 权限在发送前已变化，已拒绝快捷回复")
@@ -856,6 +862,7 @@ internal object NotificationQuickReplySupport {
     fun buildQuickReplyActionWithNonce(
         context: Context,
         binding: QuickReplyBinding,
+        resultPublication: String? = null,
     ): Pair<Notification.Action, String> {
         val nonce =
             nonceStore(context).issue(
@@ -875,6 +882,7 @@ internal object NotificationQuickReplySupport {
                 notificationTag = binding.notificationTag,
                 notificationId = binding.notificationId,
                 requestCode = binding.requestCode,
+                resultPublication = resultPublication,
             )
         return action to nonce
     }
@@ -917,6 +925,7 @@ internal object NotificationQuickReplySupport {
         notificationTag: String,
         notificationId: Int,
         requestCode: Int,
+        resultPublication: String? = null,
     ): Notification.Action {
         val remoteInput =
             RemoteInput
@@ -926,6 +935,7 @@ internal object NotificationQuickReplySupport {
         val intent =
             Intent(ACTION_NOTIFICATION_QUICK_REPLY)
                 .setComponent(ComponentName(context, NotificationQuickReplyReceiver::class.java))
+                .setIdentifier(resultPublication)
                 .putExtra(EXTRA_QUICK_REPLY_ACCOUNT_HASH, accountKeyHash)
                 .putExtra(EXTRA_QUICK_REPLY_ORIGIN, origin)
                 .putExtra(EXTRA_QUICK_REPLY_PROFILE, profile)
@@ -1094,13 +1104,18 @@ class NotificationQuickReplyReceiver : BroadcastReceiver() {
                 nonce = intent.getStringExtra(EXTRA_QUICK_REPLY_NONCE).orEmpty(),
                 notificationTag = intent.getStringExtra(EXTRA_QUICK_REPLY_NOTIF_TAG).orEmpty(),
                 notificationId = intent.getIntExtra(EXTRA_QUICK_REPLY_NOTIF_ID, 0),
+                resultPublication = intent.identifier,
             )
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
+                var originalAccount: DashboardAccount? = null
+                var authentication: Long? = null
                 val outcome =
                     try {
                         val dashboard = DashboardSessions.get(context.applicationContext)
+                        originalAccount = dashboard.account
+                        authentication = originalAccount?.api?.nativeGateway?.authenticationGeneration
                         executeQuickReplyRequest(
                             target = target,
                             rawReplyText = replyText,
@@ -1114,7 +1129,11 @@ class NotificationQuickReplyReceiver : BroadcastReceiver() {
                     } catch (_: Exception) {
                         QuickReplyOutcome.Failed("发送快捷回复失败，请打开应用核对")
                     }
-                updateQuickReplyNotification(context.applicationContext, target, outcome)
+                runCatching {
+                    ResultReminders.updateQuickReplyIfCurrent(context.applicationContext, originalAccount, authentication, target) {
+                        updateQuickReplyNotification(context.applicationContext, target, outcome)
+                    }
+                }
             } finally {
                 pendingResult.finish()
             }
@@ -1154,6 +1173,7 @@ class NotificationQuickReplyReceiver : BroadcastReceiver() {
             val openIntent =
                 Intent(ACTION_OPEN_QUICK_REPLY_SESSION)
                     .setComponent(ComponentName(context, MainActivity::class.java))
+                    .setIdentifier(target.resultPublication)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                     .putExtra(EXTRA_QUICK_REPLY_RETURN_TOKEN, token)
             val contentIntent =

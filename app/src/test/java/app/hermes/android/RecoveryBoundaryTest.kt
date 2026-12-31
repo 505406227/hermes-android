@@ -6,6 +6,8 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -28,6 +30,65 @@ class RecoveryBoundaryTest {
     private val image = ComposerAttachment("photo", "image.png", "image/png", 80)
 
     private fun waiting(id: String) = ComposerQueue(listOf(QueuedPrompt(id, "同一句")))
+
+    private fun JSONObject.reopened() = JSONObject(toString())
+
+    @Test fun literalNullSurvivesBothDraftFormatsAndUnconfirmedSessionReopen() {
+        for (files in listOf(emptyList(), listOf(image))) {
+            val pending = PendingDraft("null", "first", 1L, "first", native = true, attachments = files, botProfile = "alpha")
+            val other = PendingDraft("other", "second", 2L, "second", native = true, botProfile = "beta")
+            val slots = decodeDraftTable(encodeDraftTable(listOf(pending, other)).reopened())
+            assertEquals(listOf(pending, other), slots.sortedBy { it.updatedAt })
+            val legacy = pending.copy(slot = "")
+            assertEquals(legacy, decodeDraftTable(encodeDraft(legacy).reopened()).single())
+
+            val saved =
+                SavedSession(
+                    sid = "chat",
+                    botProfile = "alpha",
+                    createKey = pending.createKey,
+                    pendingText = pending.text,
+                    nativePending = NativeCheckpoint(maybeAccepted = true, attachments = files),
+                )
+            val reopened = requireNotNull(decodeSavedSession(encodeSavedSession(saved).reopened()))
+            assertEquals(saved, reopened)
+            assertTrue(reopened.nativePending?.hasSubmissionRisk == true)
+        }
+    }
+
+    @Test fun absentJsonNullAndEmptyBodiesDoNotCreateTextOrDropAttachments() {
+        for (empty in listOf(null, JSONObject.NULL, "")) {
+            val session = JSONObject().put("sid", "chat").put("pt", empty)
+            assertNull(requireNotNull(decodeSavedSession(session.reopened())).pendingText)
+            assertNull(decodeDraft(JSONObject().put("text", empty).reopened()))
+            val withFile = PendingDraft("", native = true, attachments = listOf(image))
+            val encoded = encodeDraft(withFile).put("text", empty)
+            assertEquals(withFile, decodeDraft(encoded.reopened()))
+            assertEquals("", messageContent(JSONObject().put("output", empty).reopened()))
+        }
+    }
+
+    @Test fun historyContentPreservesLiteralNullAndLegacyValueTypes() {
+        fun body(content: Any) = messageContent(JSONObject().put("content", content).reopened())
+
+        assertEquals("null", body("null"))
+        assertEquals("null", messageContent(JSONObject().put("output", "null").reopened()))
+        assertEquals("null", messageContent(JSONObject().put("text", "null").put("output", "fallback").reopened()))
+        for (field in listOf("text", "content")) {
+            val block = JSONObject().put(field, "null")
+            assertEquals("null", body(block))
+            assertEquals("null", body(JSONArray().put(block)))
+            block.put(field, JSONObject.NULL)
+            assertEquals("", body(block))
+            assertEquals("", body(JSONArray().put(block)))
+        }
+        assertEquals("null", body(JSONObject().put("text", "null").put("content", "fallback")))
+        assertEquals("fallback", body(JSONObject().put("text", JSONObject.NULL).put("content", "fallback")))
+        assertEquals("42\nnull\nfalse", body(JSONArray("""[{"text":42},{"content":"null"},{"text":false}]""")))
+        assertEquals("7", body(7))
+        assertEquals("false", messageContent(JSONObject().put("output", false).reopened()))
+        assertEquals("""{"other":42}""", body(JSONObject().put("other", 42)))
+    }
 
     @Test fun revokedDraftsAreHiddenUntilTheSameBotAndPhysicalSessionAreAuthorized() {
         val s =

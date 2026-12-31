@@ -27,7 +27,10 @@ internal fun Api.reminderOwner(storageKey: String): ResultReminderOwner? {
 }
 
 /** Both identifiers are opaque. The system never receives a title, Bot, server, account name or message. */
-internal data class ResultNotice(val tag: String, val key: String)
+internal data class ResultNotice(
+    val tag: String,
+    val key: String,
+)
 
 private fun ResultReminderOwner.noticePrefix(): String {
     val identity = JSONArray(listOf(storageKey, origin, userId)).toString()
@@ -159,7 +162,10 @@ internal object ResultReminders {
                 .setExtras(Bundle().apply { putString(RESULT_KEY, link.notice.key) })
         var issuedNonce: String? = null
         if (quickReply != null) {
-            val (action, nonce) = NotificationQuickReplySupport.buildQuickReplyActionWithNonce(context, quickReply)
+            // The same conversation can be posted again while an older reply is in flight.
+            // Extras alone would let FLAG_UPDATE_CURRENT retarget the older PendingIntent.
+            val (action, nonce) =
+                NotificationQuickReplySupport.buildQuickReplyActionWithNonce(context, quickReply, phoneTextDigest(link.token))
             builder.addAction(action)
             issuedNonce = nonce
         }
@@ -219,6 +225,29 @@ internal object ResultReminders {
         }
         manager.notify(link.notice.tag, ID, content)
         return true
+    }
+
+    fun updateQuickReplyIfCurrent(
+        context: Context,
+        account: DashboardAccount?,
+        authentication: Long?,
+        target: QuickReplyTarget,
+        update: () -> Unit,
+    ) {
+        if (target.notificationId != ID) return update()
+        if (account == null || authentication == null || target.resultPublication == null) return
+        if (DashboardSessions.get(context).account !== account ||
+            externalHandoffAccountHash(account.storage.identity) != target.accountKeyHash ||
+            account.api.origin.toString() != target.origin
+        ) {
+            return
+        }
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        val shown = manager.activeNotifications.firstOrNull { it.id == ID && it.tag == target.notificationTag } ?: return
+        val key = shown.notification.extras?.getString(RESULT_KEY) ?: return
+        val notice = ResultNotice(target.notificationTag, key)
+        val inbox = ResultInboxStore.get(context, account.storage.key)
+        inbox.updateQuickReplyIfCurrent(account, authentication, target, notice, update)
     }
 
     fun active(

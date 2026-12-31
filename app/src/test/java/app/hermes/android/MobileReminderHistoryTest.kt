@@ -4,6 +4,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.ZoneId
@@ -26,6 +27,116 @@ class MobileReminderHistoryTest {
         label: String,
         actor: String = owner,
     ) = MobileReminder(actor, UUID.randomUUID().toString(), label, false, 30_000L, 2, "rose", clock)
+
+    private fun alarm(
+        weekly: Boolean = false,
+        id: String = UUID.randomUUID().toString(),
+        due: Long = clock,
+    ) = MobileReminder(
+        owner = owner,
+        id = id,
+        label = "周报",
+        alarm = true,
+        due = due,
+        boot = 2,
+        profile = "rose",
+        weekdays = if (weekly) setOf("monday") else emptySet(),
+        localTime = if (weekly) "09:00" else null,
+        zoneId = "UTC",
+    )
+
+    @Test fun dueAlarmTimerAndWeeklyGroupRemainCancellableUntilConsumed() {
+        for (entry in listOf(alarm(), timer, alarm(weekly = true))) {
+            val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+            prefs.edit().putString(entry.id, entry.encode()).apply()
+
+            fun snapshot(actor: String) = prefs.readMobileReminderSnapshot(actor, clock + 1000L, 30_000L, 2) { true }
+            val waiting = snapshot(owner)
+            assertTrue(waiting.active.isEmpty())
+            assertTrue(waiting.recent.isEmpty())
+            val row = waiting.cancellable.single()
+            assertEquals(entry.id, row.id)
+            assertEquals("awaiting_delivery", row.result(clock + 1000L, 30_000L).getString("state"))
+            val hidden = row.cancelPresentation(false, ZoneId.of("UTC"), clock + 1000L, 30_000L)
+            assertTrue(hidden.rowText.contains("通知待处理"))
+            assertFalse(hidden.rowText.contains(entry.label))
+            assertFalse(hidden.dialogImpact.contains(entry.label))
+            assertFalse(prefs.cancelMobileReminder(other, entry.id, ::snapshot, { error("foreign") }) { error("foreign") })
+
+            var verified = false
+            val cancelled =
+                prefs.cancelMobileReminder(owner, entry.id, ::snapshot, { verified = true }) { id ->
+                    assertTrue(Thread.holdsLock(prefs))
+                    assertTrue(verified)
+                    assertEquals(entry.id, id)
+                    assertFalse(prefs.contains(id))
+                }
+            assertTrue(cancelled)
+            assertTrue(snapshot(owner).cancellable.isEmpty())
+            assertFalse(prefs.cancelMobileReminder(owner, entry.id, ::snapshot, { error("duplicate") }) { error("duplicate") })
+        }
+    }
+
+    @Test fun timerUsesElapsedTimeAndExpiredOrInterruptedRowsNeverReturnToTheQueue() {
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val once = alarm()
+        prefs
+            .edit()
+            .putString(timer.id, timer.encode())
+            .putString(once.id, once.encode())
+            .apply()
+        val jump = clock + MOBILE_REMINDER_RETENTION
+        val forward = prefs.readMobileReminderSnapshot(owner, jump, 29_999L, 2) { true }
+        assertEquals(timer.id, forward.active.single().id)
+        assertEquals(MobileReminderOutcome.Unknown, forward.recent.single().outcome)
+        val backward = prefs.readMobileReminderSnapshot(owner, clock - 1, 30_000L, 2) { true }
+        assertEquals(timer.id, backward.awaitingDelivery.single().id)
+        assertFalse(prefs.contains(once.id))
+        val expired = prefs.readMobileReminderSnapshot(owner, clock, 30_000L + MOBILE_REMINDER_RETENTION, 2) { true }
+        assertTrue(expired.cancellable.isEmpty())
+        assertEquals(MobileReminderOutcome.Unknown, expired.recent.single().outcome)
+
+        for (generation in listOf(2, 3)) {
+            val fresh = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+            fresh.edit().putString(once.id, once.encode()).apply()
+            val snapshot = fresh.readMobileReminderSnapshot(owner, clock, 30_000L, generation) { false }
+            assertTrue(snapshot.cancellable.isEmpty())
+            val expected = if (generation == 2) MobileReminderOutcome.Interrupted else MobileReminderOutcome.Rebooted
+            assertEquals(expected, snapshot.recent.single().outcome)
+            assertTrue(fresh.readMobileReminderSnapshot(owner, clock, 30_000L, 2) { true }.cancellable.isEmpty())
+        }
+    }
+
+    @Test fun cancellationAfterWeeklyDeliveryOnlyRemovesTheNextOccurrence() {
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val first = alarm(weekly = true)
+        val sent = first.finish(MobileReminderOutcome.Submitted, clock, 30_000L, 2)
+        val next = alarm(weekly = true, id = first.id, due = clock + 7 * 86_400_000L)
+        prefs
+            .edit()
+            .putString(sent.key, sent.encode())
+            .putString(next.id, next.encode())
+            .apply()
+
+        fun snapshot(actor: String) = prefs.readMobileReminderSnapshot(actor, clock, 30_000L, 2) { true }
+        assertTrue(prefs.cancelMobileReminder(owner, first.id, ::snapshot, {}) {})
+        assertTrue(snapshot(owner).cancellable.isEmpty())
+        assertEquals(MobileReminderOutcome.Submitted, snapshot(owner).recent.single().outcome)
+    }
+
+    @Test fun verificationOrCommitFailureCannotCancelAQueuedReminder() {
+        var writable = true
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs { writable }
+        prefs.edit().putString(timer.id, timer.encode()).apply()
+
+        fun snapshot(actor: String) = prefs.readMobileReminderSnapshot(actor, clock, 30_000L, 2) { true }
+        assertThrows(SecurityException::class.java) {
+            prefs.cancelMobileReminder(owner, timer.id, ::snapshot, { throw SecurityException() }) { error("revoked") }
+        }
+        writable = false
+        assertFalse(prefs.cancelMobileReminder(owner, timer.id, ::snapshot, {}) { error("commit failed") })
+        assertEquals(timer.id, snapshot(owner).cancellable.single().id)
+    }
 
     private fun send(onPost: () -> Unit = {}) =
         deliverMobileReminder(

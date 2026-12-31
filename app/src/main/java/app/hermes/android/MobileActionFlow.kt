@@ -8,6 +8,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.time.DayOfWeek
 import java.time.Instant
+import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -485,24 +486,26 @@ internal fun nextWeeklyAlarmInstant(
     val days = weekdays.mapNotNull(::weekdayTokenToDayOfWeek).toSet()
     require(days.isNotEmpty()) { "At least one valid weekday is required" }
     val clock = LocalTime.parse(time)
-    val phone = after.atZone(zone)
     val region = holidayRegion?.takeIf { it.isNotBlank() } ?: "CN"
-    val candidateDate = phone.toLocalDate()
+    val candidateDate = after.atZone(zone).toLocalDate()
     val maxLookahead = if (skipHolidays) 366 else 8
-    val chosen =
-        run {
-            var found: java.time.LocalDate? = null
-            for (offset in 0..maxLookahead) {
-                val date = candidateDate.plusDays(offset.toLong())
-                if (date.dayOfWeek !in days) continue
-                if (offset == 0 && clock <= phone.toLocalTime()) continue
-                if (skipHolidays && holidayCalendar.isHoliday(date, region)) continue
-                found = date
-                break
-            }
-            requireNotNull(found) { "No matching future weekday found for alarm" }
-        }
-    val local = chosen.atTime(clock)
+    for (offset in 0..maxLookahead) {
+        val date = candidateDate.plusDays(offset.toLong())
+        if (date.dayOfWeek !in days) continue
+        val candidate = resolveAlarmMinute(date.atTime(clock), zone)
+        // During a fall-back the first occurrence can be past even when the clock reads an earlier minute.
+        if (candidate.instant <= after) continue
+        if (skipHolidays && holidayCalendar.isHoliday(date, region)) continue
+        return candidate
+    }
+    throw IllegalArgumentException("No matching future weekday found for alarm")
+}
+
+private fun resolveAlarmMinute(
+    local: LocalDateTime,
+    zone: ZoneId,
+): LocalAlarmResolution {
+    val time = local.toLocalTime()
     val offsets = zone.rules.getValidOffsets(local)
     return when (offsets.size) {
         1 -> LocalAlarmResolution(local.toInstant(offsets.single()))
@@ -536,24 +539,7 @@ private fun resolveLocalAlarmWithAmbiguity(
         } else {
             phone.toLocalDate().plusDays(1)
         }
-    val local = date.atTime(clock)
-    val offsets = zone.rules.getValidOffsets(local)
-    return when (offsets.size) {
-        1 -> LocalAlarmResolution(local.toInstant(offsets.single()))
-        0 -> {
-            val transition = zone.rules.getTransition(local)
-            val shifted = transition?.instant ?: local.atZone(zone).toInstant()
-            LocalAlarmResolution(
-                shifted,
-                "当地时间 $time 在时区 ${zone.id} 因夏令时切换被跳过，需确认实际提醒时刻。",
-            )
-        }
-        else ->
-            LocalAlarmResolution(
-                local.toInstant(offsets.first()),
-                "当地时间 $time 在时区 ${zone.id} 因夏令时回拨出现两次，需确认具体时刻。",
-            )
-    }
+    return resolveAlarmMinute(date.atTime(clock), zone)
 }
 
 /** Legacy strict parser kept for existing single-scope v1 callers and regression tests. */

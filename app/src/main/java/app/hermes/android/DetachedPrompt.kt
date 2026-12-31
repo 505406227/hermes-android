@@ -38,13 +38,39 @@ internal data class DetachedPrompt(
             .put("last_sequence", checkpoint.firstSequence)
     }
 
+    /** A profile_id can be an opaque home path. Compare explicit echoes only within this read.
+     * Keep it out of the saved checkpoint and never infer a Bot name from the path. */
+    private class ReplayOwner {
+        private var profileId: String? = null
+
+        // The envelope checks already validate each field and agreement with its own ref.
+        fun agreesWith(row: JSONObject): Boolean {
+            val id =
+                row.opt("profile_id") as? String
+                    ?: row.optJSONObject("ref")?.opt("profile_id") as? String
+                    ?: return true
+            // Canonical names have already been checked against the Bot. Compare paths only to paths.
+            if (nativeProfileName.matches(id)) return true
+            if (profileId == null) profileId = id
+            return profileId == id
+        }
+    }
+
+    fun findAdmission(page: JSONObject): String? = findAdmission(page, ReplayOwner())
+
     /** Never associate by time, question text, display title or the currently active admission. */
-    fun findAdmission(page: JSONObject): String? {
+    private fun findAdmission(
+        page: JSONObject,
+        owner: ReplayOwner,
+    ): String? {
+        fun validSource(row: JSONObject): Boolean =
+            row.matchesCommandSource(profile, session, checkpoint.epoch) && row.actionSignalsAgree() && owner.agreesWith(row)
+
         if (submission.isBlank() ||
             !checkpoint.hasSubmissionRisk ||
             checkpoint.plainDesktop ||
             page.requireReplayIdentity(profile, session) != checkpoint.epoch ||
-            !page.matchesReplayEpoch(checkpoint.epoch) ||
+            !validSource(page) ||
             page.optBoolean("snapshot_required") ||
             page.optBoolean("truncated")
         ) {
@@ -62,22 +88,13 @@ internal data class DetachedPrompt(
             ) {
                 continue
             }
-            if (raw.nativeInteger("seq") != event.seq ||
-                !raw.matchesActionOwner(profile, session) ||
-                !raw.actionSignalsAgree() ||
-                !raw.matchesReplayEpoch(checkpoint.epoch) ||
-                !event.payload.matchesActionOwner(profile, session) ||
-                !event.payload.actionSignalsAgree() ||
-                !event.payload.matchesReplayEpoch(checkpoint.epoch)
-            ) {
-                return null
-            }
+            if (raw.nativeInteger("seq") != event.seq || !validSource(raw) || !validSource(event.payload)) return null
             val pending = event.payload.optJSONArray("pending") ?: continue
             var matched = false
             for (slot in 0 until pending.length()) {
                 val row = pending.optJSONObject(slot) ?: continue
                 if (row.opt("input_id") != submission && row.opt("submission_id") != submission) continue
-                if (matched || !source.acceptsPromptEnvelope(row, profile, submission)) return null
+                if (matched || !source.acceptsPromptEnvelope(row, profile, submission) || !owner.agreesWith(row)) return null
                 matched = true
                 val next = (row.opt("admission_id") as? String)?.takeIf(String::isNotBlank) ?: return null
                 if (found != null && found != next) return null
@@ -94,12 +111,13 @@ internal data class DetachedPrompt(
         if (!checkpoint.hasSubmissionRisk || checkpoint.plainDesktop || submission.isBlank() || session.isBlank()) {
             throw NativeTurnUnconfirmed()
         }
+        val owner = ReplayOwner()
         val admission =
             checkpoint.admissionId.ifBlank {
-                findAdmission(events(replayParams())) ?: throw NativeTurnUnconfirmed()
+                findAdmission(events(replayParams()), owner) ?: throw NativeTurnUnconfirmed()
             }
         val row = receipt(admission)
-        if (row.opt("admission_id") != admission || !source.acceptsPromptEnvelope(row, profile, submission)) {
+        if (row.opt("admission_id") != admission || !source.acceptsPromptEnvelope(row, profile, submission) || !owner.agreesWith(row)) {
             throw NativeTurnUnconfirmed()
         }
         val generation = row.nativeInteger("execution_generation")?.takeIf { it >= 0L }

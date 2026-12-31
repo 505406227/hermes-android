@@ -42,6 +42,9 @@ internal fun MobileReminder.cancelPresentation(
     val isRecurring = weekdays.isNotEmpty()
     val buttonLabel = if (isRecurring) "取消整组重复提醒" else "取消这条提醒"
     val dialogTitle = if (isRecurring) "取消整组重复提醒？" else "取消这条提醒？"
+    val waiting = awaitingDelivery(now, elapsed)
+    val status = if (waiting) "已到时间，通知待处理" else "待提醒"
+    val caveat = if (waiting) "取消不会撤回已提交的通知。\n" else ""
     return if (revealed) {
         val summaryZh = formatAlarmReviewSummaryZh(result(now, elapsed), zone)
         val rowText =
@@ -56,16 +59,20 @@ internal fun MobileReminder.cancelPresentation(
             } else {
                 "$summaryZh\n编号 · $id"
             }
-        MobileReminderCancelPresentation(rowText, buttonLabel, dialogTitle, dialogImpact)
+        val summary = if (waiting) "$status\n$rowText" else rowText
+        MobileReminderCancelPresentation(summary, buttonLabel, dialogTitle, caveat + dialogImpact)
     } else {
-        val rowText = if (isRecurring) "待提醒（重复组） · $id" else "待提醒 · $id"
+        val rowText = if (isRecurring) "$status（重复组） · $id" else "$status · $id"
         val dialogImpact =
             if (isRecurring) {
-                "待提醒（重复组） · $id\n取消将停用整组重复提醒，无法仅跳过其中一次。"
+                "$rowText\n取消将停用整组重复提醒，无法仅跳过其中一次。"
+            } else if (waiting) {
+                "$rowText\n取消仅对尚未提交的通知生效。"
             } else {
-                "待提醒 · $id\n单次提醒，取消后不会再通知。"
+                "$rowText\n单次提醒，取消后不会再通知。"
             }
-        MobileReminderCancelPresentation(rowText, buttonLabel, dialogTitle, dialogImpact)
+        val impact = if (isRecurring) caveat + dialogImpact else dialogImpact
+        MobileReminderCancelPresentation(rowText, buttonLabel, dialogTitle, impact)
     }
 }
 
@@ -104,6 +111,14 @@ internal class MobileReminder(
         elapsed: Long,
         generation: Int,
     ) = generation == boot && due > if (alarm) now else elapsed
+
+    fun awaitingDelivery(
+        now: Long,
+        elapsed: Long,
+    ): Boolean {
+        val clock = if (alarm) now else elapsed
+        return due <= clock && due > clock - MOBILE_REMINDER_RETENTION
+    }
 
     fun encode(): String =
         JSONObject()
@@ -151,7 +166,7 @@ internal class MobileReminder(
         .put("id", id)
         .put("label", label)
         .put("kind", if (alarm) "alarm" else "timer")
-        .put("state", "scheduled")
+        .put("state", if (awaitingDelivery(now, elapsed)) "awaiting_delivery" else "scheduled")
         .put("fire_at", Instant.ofEpochMilli(atMillis(now, elapsed)).toString())
         .put("delivery", "app_notification")
         .apply {
@@ -211,7 +226,71 @@ internal class MobileReminder(
 internal class MobileReminderSnapshot(
     val active: List<MobileReminder> = emptyList(),
     val recent: List<MobileReminderRecord> = emptyList(),
-)
+    val awaitingDelivery: List<MobileReminder> = emptyList(),
+) {
+    val cancellable = awaitingDelivery + active
+}
+
+internal fun SharedPreferences.readMobileReminderSnapshot(
+    owner: String,
+    now: Long,
+    elapsed: Long,
+    generation: Int,
+    available: (String) -> Boolean,
+): MobileReminderSnapshot =
+    synchronized(this) {
+        val active = mutableListOf<MobileReminder>()
+        val awaiting = mutableListOf<MobileReminder>()
+        val stale = mutableMapOf<String, Any?>()
+        val ended = mutableListOf<MobileReminderRecord>()
+        val raw = all
+        for ((key, data) in raw) {
+            if (key.length != 36) continue
+            val reminder = MobileReminder.decode(key, data as? String ?: continue) ?: continue
+            if (reminder.owner != owner) continue
+            val expired =
+                when {
+                    reminder.boot != generation -> MobileReminderOutcome.Rebooted
+                    !available(key) -> MobileReminderOutcome.Interrupted
+                    reminder.pending(now, elapsed, generation) -> {
+                        active.add(reminder)
+                        continue
+                    }
+                    // The receiver takes this same lock before consuming a queued broadcast.
+                    reminder.awaitingDelivery(now, elapsed) -> {
+                        awaiting.add(reminder)
+                        continue
+                    }
+                    else -> MobileReminderOutcome.Unknown
+                }
+            stale[key] = null
+            ended.add(reminder.finish(expired, now, elapsed, generation))
+        }
+        val history = MobileReminderHistory(raw, now, ended)
+        stale.putAll(history.changes)
+        if (stale.isNotEmpty()) commitOrRestore(stale)
+        MobileReminderSnapshot(
+            active = active.sortedBy { it.atMillis(now, elapsed) },
+            recent = history.forOwner(owner),
+            awaitingDelivery = awaiting.sortedBy { it.atMillis(now, elapsed) },
+        )
+    }
+
+internal fun SharedPreferences.cancelMobileReminder(
+    owner: String,
+    id: String,
+    snapshot: (String) -> MobileReminderSnapshot,
+    verify: () -> Unit,
+    cancelPending: (String) -> Unit,
+): Boolean =
+    synchronized(this) {
+        // Read under the same lock as fire(), including any next occurrence it has just installed.
+        val entry = snapshot(owner).cancellable.singleOrNull { it.owner == owner && it.id == id } ?: return@synchronized false
+        verify()
+        if (!commitOrRestore(mapOf(entry.id to null))) return@synchronized false
+        cancelPending(entry.id)
+        true
+    }
 
 /** The device's system Clock is never enumerated, changed or cancelled. */
 internal class MobileReminders(
@@ -265,7 +344,14 @@ internal class MobileReminders(
         return AutoCloseable { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
-    fun current(owner: String) = snapshot(owner).active
+    fun current(owner: String) = snapshot(owner).cancellable
+
+    private fun cancelPending(id: String) {
+        intent(id, false)?.let { pending ->
+            alarms.cancel(pending)
+            pending.cancel()
+        }
+    }
 
     fun snapshot(owner: String): MobileReminderSnapshot =
         synchronized(prefs) {
@@ -290,50 +376,12 @@ internal class MobileReminders(
                         val type = if (isAlarm) AlarmManager.RTC_WAKEUP else AlarmManager.ELAPSED_REALTIME_WAKEUP
                         alarms.setExactAndAllowWhileIdle(type, triggerAt, pending)
                     },
-                    cancelExisting = { id ->
-                        intent(id, false)?.let { pending ->
-                            alarms.cancel(pending)
-                            pending.cancel()
-                        }
-                    },
+                    cancelExisting = ::cancelPending,
                 )
             }
-            val active = mutableListOf<MobileReminder>()
-            val stale = mutableMapOf<String, Any?>()
-            val ended = mutableListOf<MobileReminderRecord>()
-            val all = prefs.all
-            for ((key, data) in all) {
-                if (key.length != 36) continue
-                val reminder = MobileReminder.decode(key, data as? String ?: continue) ?: continue
-                if (reminder.owner != owner) continue
-                val expired =
-                    when {
-                        reminder.boot != generation -> MobileReminderOutcome.Rebooted
-                        !exactAllowed() || intent(key, false) == null -> MobileReminderOutcome.Interrupted
-                        reminder.pending(clock, elapsed, generation) -> {
-                            active.add(reminder)
-                            continue
-                        }
-                        // A broadcast may be queued. Leave ownership with the receiver until its lateness
-                        // exceeds the entire review period.
-                        reminder.atMillis(
-                            clock,
-                            elapsed,
-                        ) <= clock - MOBILE_REMINDER_RETENTION -> MobileReminderOutcome.Unknown
-                        else -> continue
-                    }
-                stale[key] = null
-                ended.add(reminder.finish(expired, clock, elapsed, generation))
+            prefs.readMobileReminderSnapshot(owner, clock, elapsed, generation) { id ->
+                exactAllowed() && intent(id, false) != null
             }
-            val history = MobileReminderHistory(all, clock, ended)
-            stale.putAll(history.changes)
-            if (stale.isNotEmpty()) prefs.commitOrRestore(stale)
-            MobileReminderSnapshot(
-                active.sortedBy {
-                    it.atMillis(clock, elapsed)
-                },
-                history.forOwner(owner),
-            )
         }
 
     fun review(id: String): MobileReminderRecord? =
@@ -351,7 +399,7 @@ internal class MobileReminders(
     ): JSONObject =
         synchronized(prefs) {
             require(nativeProfileName.matches(profile) && profile !in setOf("all", "current"))
-            check(permitted() && current(owner).size < MAX_REMINDERS)
+            check(permitted() && snapshot(owner).active.size < MAX_REMINDERS)
             prepareChannel()
             val now = System.currentTimeMillis()
             val elapsed = SystemClock.elapsedRealtime()
@@ -420,15 +468,7 @@ internal class MobileReminders(
         owner: String,
         id: String,
         verify: () -> Unit,
-    ) = synchronized(prefs) {
-        val entry = current(owner).singleOrNull { it.id == id } ?: return@synchronized false
-        val pending = intent(entry.id, false) ?: return@synchronized false
-        verify()
-        if (!prefs.commitOrRestore(mapOf(entry.id to null))) return@synchronized false
-        alarms.cancel(pending)
-        pending.cancel()
-        true
-    }
+    ) = prefs.cancelMobileReminder(owner, id, ::snapshot, verify, ::cancelPending)
 
     fun fire(
         id: String,

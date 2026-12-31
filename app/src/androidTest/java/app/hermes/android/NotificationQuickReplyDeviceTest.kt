@@ -15,6 +15,7 @@ import androidx.compose.runtime.MutableState
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -33,6 +34,8 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * End-to-end API 34 instrumentation tests for notification inline quick replies through the real
@@ -227,11 +230,16 @@ class NotificationQuickReplyDeviceTest {
     private fun sendQuickReplyAction(
         action: Notification.Action,
         replyText: String,
+        finished: CountDownLatch? = null,
     ) {
         val fillIn = Intent()
         val results = Bundle().apply { putCharSequence(KEY_NOTIFICATION_QUICK_REPLY_TEXT, replyText) }
         RemoteInput.addResultsToIntent(requireNotNull(action.remoteInputs), fillIn, results)
-        action.actionIntent.send(context, 0, fillIn)
+        if (finished == null) {
+            action.actionIntent.send(context, 0, fillIn)
+        } else {
+            action.actionIntent.send(context, 0, fillIn, { _, _, _, _, _ -> finished.countDown() }, null)
+        }
     }
 
     private fun notificationText(sbn: StatusBarNotification): String =
@@ -261,6 +269,94 @@ class NotificationQuickReplyDeviceTest {
             }
         assertTrue("Expected notification ($tag, $notifId) matching predicate", ok)
         return checkNotNull(found)
+    }
+
+    @Test
+    fun lateReplyCannotReplaceTheNextResultInTheSameConversation() {
+        verifyLateReply(reissueSameResult = false)
+    }
+
+    @Test
+    fun lateReplyCannotReplaceANewPublicationOfTheSameResult() {
+        verifyLateReply(reissueSameResult = true)
+    }
+
+    private fun verifyLateReply(reissueSameResult: Boolean) {
+        val account = syntheticAccount(profiles = linkedSetOf("beta", "alpha"))
+        val storage = account.storage
+        val session = "sess-${UUID.randomUUID()}"
+        val source = ResultSource(ResultKind.Native, "alpha", session, "first", "Original")
+        val first = TaskResult(source, 100L, "任务已完成", "first")
+        val next = if (reissueSameResult) first else first.copy(source = source.copy(task = "next"), occurred = 200L)
+        val original = requireNotNull(first.noticeFor(account.reminderOwner))
+        val replacement = requireNotNull(next.noticeFor(account.reminderOwner))
+        assertEquals(original.tag, replacement.tag)
+        assertEquals(reissueSameResult, original.key == replacement.key)
+        createdPrefNames += accountPreferenceName("results", UUID.nameUUIDFromBytes(storage.key.toByteArray()))
+        val identity = UUID.nameUUIDFromBytes(storage.identity.toByteArray())
+        createdPrefNames += accountPreferenceName("mobile_reminder_roster", identity)
+        createdEvidenceDirs += File(context.filesDir, "delivery-evidence/${phoneTextDigest(storage.identity)}")
+        val inbox = ResultInboxStore.get(context, storage.key)
+        val entered = CountDownLatch(1)
+        val finished = CountDownLatch(1)
+        val release = CompletableDeferred<Unit>()
+        val recorded = CopyOnWriteArrayList<Triple<String, String, String>>()
+        val sender =
+            QuickReplySender { profile, sid, text ->
+                recorded += Triple(profile, sid, text)
+                if (text == "older") {
+                    entered.countDown()
+                    release.await()
+                    if (reissueSameResult) throw QuickReplyDeferredToSessionException("原文已保留在原会话草稿")
+                }
+            }
+        withBoundAccount(account, sender) {
+            try {
+                val directory = runBlocking { account.api.nativeGateway.profileDirectory() }
+                assertTrue(MobileReminderRoster(context, storage.identity).record(directory.profiles, complete = true))
+                inbox.activate(account)
+                assertTrue(inbox.setNotificationsEnabled(account.reminderOwner, true))
+                inbox.publish(first)
+                assertTrue(awaitCondition { ResultReminders.active(context, original) })
+                val before = manager.activeNotifications.single { it.tag == original.tag }
+                postedNotifications += original.tag to before.id
+                val oldAction = requireNotNull(before.notification.actions).single()
+                sendQuickReplyAction(oldAction, "older", finished)
+                assertTrue("Old reply did not start", entered.await(5L, TimeUnit.SECONDS))
+
+                if (reissueSameResult) {
+                    inbox.forget { it == source }
+                    assertTrue(awaitCondition { !ResultReminders.active(context, original) })
+                }
+                inbox.publish(next)
+                assertTrue(awaitCondition { ResultReminders.active(context, replacement) })
+                val after = manager.activeNotifications.single { it.tag == replacement.tag }
+                val newAction = requireNotNull(after.notification.actions).single()
+                assertEquals(before.id, after.id)
+                assertFalse(oldAction.actionIntent == newAction.actionIntent)
+                release.complete(Unit)
+                assertTrue("Old broadcast did not finish", finished.await(5L, TimeUnit.SECONDS))
+
+                val drafts = ComposerDraftStore(context, storage)
+                val saved = drafts.readExternalDrafts(localSessionSlot("alpha", session, false))
+                assertEquals(if (reissueSameResult) listOf("older") else emptyList(), saved.map { it.text })
+                assertTrue(drafts.readExternalDrafts(localSessionSlot("beta", session, false)).isEmpty())
+                assertTrue(ResultReminders.active(context, replacement))
+                val retained = manager.activeNotifications.single { it.tag == replacement.tag }
+                assertNotNull(retained.notification.contentIntent)
+                assertEquals(after.notification.contentIntent, retained.notification.contentIntent)
+                val retainedAction = requireNotNull(retained.notification.actions).single()
+                assertEquals(newAction.actionIntent, retainedAction.actionIntent)
+                sendQuickReplyAction(retainedAction, "newer")
+                awaitNotification(replacement.tag, after.id) { it == "已发送快捷回复" }
+                assertEquals(listOf(Triple("alpha", session, "older"), Triple("alpha", session, "newer")), recorded)
+            } finally {
+                release.complete(Unit)
+                if (entered.count == 0L) finished.await(5L, TimeUnit.SECONDS)
+                inbox.deactivate()
+                NotificationQuickReplySupport.nonceStore(context).clearForAccount(externalHandoffAccountHash(storage.identity))
+            }
+        }
     }
 
     @Test

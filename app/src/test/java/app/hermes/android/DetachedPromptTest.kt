@@ -204,6 +204,63 @@ class DetachedPromptTest {
             assertEquals("known", uncertain.findAdmission(page(event(row()), event(row()).put("seq", 9))))
         }
 
+    @Test fun replayOwnerAliasesMustAgreeBeforeLookingUpAnAdmission() =
+        runBlocking {
+            for (field in listOf("profile_name", "bot_profile", "profile_id")) {
+                for (layer in listOf("page", "event", "payload")) {
+                    for (inRef in listOf(false, true)) {
+                        val info = event(row())
+                        val replay = page(info)
+                        val envelope =
+                            when (layer) {
+                                "page" -> replay
+                                "event" -> info
+                                else -> info.getJSONObject("payload")
+                            }
+                        val owner = if (inRef) JSONObject().also { envelope.put("ref", it) } else envelope
+                        owner.put(field, "another")
+                        var requests = 0
+                        val result =
+                            runCatching {
+                                uncertain.inspect({ replay }) {
+                                    requests++
+                                    terminal()
+                                }
+                            }
+                        assertTrue("$field in $layer, ref=$inRef", result.exceptionOrNull() is NativeTurnUnconfirmed)
+                        assertEquals(0, requests)
+                        owner.put(field, saved.profile)
+                        assertEquals("known", uncertain.findAdmission(replay))
+                    }
+                }
+            }
+        }
+
+    @Test fun replayAndReceiptMustNameTheSameOpaqueOwnerWhenBothReportOne() =
+        runBlocking {
+            fun pending(owner: String) = row("started").apply { getJSONObject("ref").put("profile_id", owner) }
+
+            fun completed(owner: String?) =
+                terminal().apply {
+                    remove("input_id") // Only the pending row carries input_id on the native gateway.
+                    getJSONObject("ref").put("profile_id", owner)
+                }
+
+            val replay = page(event(pending("/fixture/a")).apply { remove("profile") })
+            val changed = runCatching { uncertain.inspect({ replay }) { completed("/fixture/b") } }
+            assertTrue(changed.exceptionOrNull() is NativeTurnUnconfirmed)
+            val conflicting = page(event(pending("/fixture/a")), event(pending("/fixture/b")).put("seq", 9))
+            assertNull(uncertain.findAdmission(conflicting))
+            for (owner in listOf("/fixture/a", null)) {
+                val checked = uncertain.inspect({ replay }) { completed(owner) }
+                assertEquals(DetachedPhase.Terminal, checked.phase)
+            }
+            val named = page(event(pending("/fixture/a"))).put("profile_id", saved.profile)
+            assertEquals(DetachedPhase.Terminal, uncertain.inspect({ named }) { completed("/fixture/a") }.phase)
+            // A later read must not inherit an opaque id from any prior inspection.
+            assertEquals(DetachedPhase.Terminal, uncertain.inspect({ page(event(row())) }) { completed("/fixture/b") }.phase)
+        }
+
     @Test fun aChangedOwnerTurnOrGenerationCannotReceiveTheOldResult() =
         runBlocking {
             for (invalid in listOf(
@@ -359,9 +416,39 @@ class DetachedPromptTest {
             }
         }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test(timeout = 15_000L)
+    fun conflictingReplayKeepsTheOriginalAttachmentAndDoesNotReadOrResend() =
+        runBlocking {
+            Dispatchers.setMain(Dispatchers.Unconfined)
+            try {
+                val attachment = ComposerAttachment("image-a", "a.png", "image/png", 12L)
+                val uploaded = NativeUploadReceipt(attachment.id, "/fixture/a.png", attachment.mime, "a".repeat(64))
+                val uploads = NativeUploadState(saved.session, listOf(uploaded), owner = NativeUploadOwner("fixture", saved.profile))
+                val original = uncertain.checkpoint.copy(attachments = listOf(attachment), uploads = uploads)
+                val reopened = NativeCheckpoint.decode(JSONObject(original.encode().toString()))
+                reopened.verifyUploads(saved.session)
+                val info = event(row("started")).apply { getJSONObject("payload").put("bot_profile", "another") }
+                runReviewCase(reopened, failTicket = false, replay = page(info)) { session, stream, turn, methods ->
+                    assertEquals(original, session.nativePending)
+                    assertTrue(stream.admissionId.isBlank())
+                    assertEquals(NativeRecoveryAction.Reconnect, stream.recoveryAction)
+                    assertTrue(session.queue.paused)
+                    assertFalse(turn.finished)
+                    assertEquals(
+                        listOf("session.events.since"),
+                        methods.filterNot { it in setOf("client.hello", "client.capabilities") },
+                    )
+                }
+            } finally {
+                Dispatchers.resetMain()
+            }
+        }
+
     private suspend fun runReviewCase(
         checkpoint: NativeCheckpoint,
         failTicket: Boolean,
+        replay: JSONObject = page(event(row("started"))),
         verify: (SessionState, NativeTurnStream, LiveTurn, List<String>) -> Unit,
     ) {
         withDashboardTestApi { server, api ->
@@ -388,7 +475,7 @@ class DetachedPromptTest {
                         if (!request.has("id") || request.isNull("id")) return
                         val result =
                             when (method) {
-                                "session.events.since" -> page(event(row("started")))
+                                "session.events.since" -> replay
                                 "prompt.receipt" -> row("unknown")
                                 else -> JSONObject()
                             }

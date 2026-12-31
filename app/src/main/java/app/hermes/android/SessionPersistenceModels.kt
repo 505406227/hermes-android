@@ -310,7 +310,7 @@ internal fun decodeSavedSession(o: JSONObject): SavedSession? {
         title = o.str("title").ifBlank { null },
         updatedAt = o.optLong("updatedAt", 0L),
         createKey = createKey,
-        pendingText = o.str("pt").ifBlank { null },
+        pendingText = o.messageBodyField("pt").ifBlank { null },
         nativePending = o.optJSONObject("ws")?.takeUnless { localArchive }?.let(NativeCheckpoint::decode),
         firstPhoneInput = FirstPhoneInput.decode(o.optJSONObject("firstPhone"))?.takeUnless { localArchive },
         subagents = o.optJSONObject("subagents")?.let(::decodeSavedSubagents),
@@ -419,7 +419,7 @@ internal fun encodeDraft(d: PendingDraft): JSONObject =
 /** 读草稿：text 为空或 JSON 不合法都返回 null（没有可恢复的内容） */
 internal fun decodeDraft(o: JSONObject?): PendingDraft? {
     if (o == null) return null
-    val text = o.str("text")
+    val text = o.messageBodyField("text")
     val attachments = o.editableAttachments()
     if (text.isBlank() && attachments.isEmpty()) return null
     return PendingDraft(

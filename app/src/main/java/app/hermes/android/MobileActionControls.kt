@@ -263,6 +263,7 @@ internal fun MobileReminderList(
             val next =
                 listOfNotNull(
                     snapshot.active.minOfOrNull { it.atMillis(now, elapsed) },
+                    snapshot.awaitingDelivery.minOfOrNull { it.atMillis(now, elapsed) + MOBILE_REMINDER_RETENTION },
                     snapshot.recent.minOfOrNull { it.closedAt + MOBILE_REMINDER_RETENTION },
                 ).minOrNull() ?: break
             delay((next - now).coerceIn(1_000L, 60_000L))
@@ -270,12 +271,12 @@ internal fun MobileReminderList(
     }
     if (!current()) return
     problem?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-    if (snapshot.active.isEmpty() && snapshot.recent.isEmpty()) return
+    if (snapshot.cancellable.isEmpty() && snapshot.recent.isEmpty()) return
     SettingsSectionHeader("本机提醒 · $profile")
     Text(account.api.origin.toString(), style = MaterialTheme.typography.bodySmall)
     val reveal = access?.current == true && phone.unlocked()
     if (!reveal) {
-        Text("请核对原账号和 Bot 后查看事项。未到期的提醒仍可按编号取消。")
+        Text("请核对原账号和 Bot 后查看事项。仍待处理的提醒可按编号取消。")
         TextButton(enabled = !checking, onClick = {
             checking = true
             scope.launch {
@@ -295,7 +296,7 @@ internal fun MobileReminderList(
             }
         }) { Text(if (checking) "正在核对…" else "核对原账号和 Bot") }
     }
-    for (item in snapshot.active) {
+    for (item in snapshot.cancellable) {
         val presentation =
             item.cancelPresentation(
                 revealed = reveal,
@@ -330,7 +331,7 @@ internal fun MobileReminderList(
                             } catch (_: Exception) {
                                 false
                             }
-                        problem = if (cancelled) null else "未能确认取消，该提醒可能已经到期。"
+                        problem = if (cancelled) null else "未能确认取消，提醒可能已经处理。"
                         revision++
                     }
                 },

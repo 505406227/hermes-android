@@ -94,6 +94,73 @@ class MobileActionFlowTest {
         assertNull(task("contacts.search", "{}").action(reminders.grant, null, now, zone))
     }
 
+    @Test fun weeklyAlarmUsesTheFirstOccurrenceOnlyAcrossFallBack() {
+        val sunday = setOf("sunday")
+        val first = nextWeeklyAlarmInstant("01:30", sunday, Instant.parse("2026-11-01T05:10:00Z"), zone)
+        assertEquals(Instant.parse("2026-11-01T05:30:00Z"), first.instant)
+        assertFalse(first.ambiguity.isNullOrBlank())
+
+        // At 06:10Z the display reads 01:10 again, but this Sunday's 01:30 alarm has already passed.
+        for (after in listOf(first.instant, Instant.parse("2026-11-01T06:10:00Z"), Instant.parse("2026-11-01T06:30:00Z"))) {
+            val next = nextWeeklyAlarmInstant("01:30", sunday, after, zone)
+            assertEquals(after.toString(), Instant.parse("2026-11-08T06:30:00Z"), next.instant)
+            assertNull(next.ambiguity)
+        }
+    }
+
+    @Test fun weeklyAlarmStillResolvesSpringGapAndTheNextSelectedWeekday() {
+        val days = setOf("sunday", "monday")
+        val gap = nextWeeklyAlarmInstant("02:30", days, now, zone)
+        assertEquals(Instant.parse("2026-03-08T07:00:00Z"), gap.instant)
+        assertFalse(gap.ambiguity.isNullOrBlank())
+        val monday = nextWeeklyAlarmInstant("02:30", days, gap.instant, zone)
+        assertEquals(Instant.parse("2026-03-09T06:30:00Z"), monday.instant)
+        assertNull(monday.ambiguity)
+    }
+
+    @Test fun rebootDuringRepeatedHourArchivesMissedAlarmOnceAndSchedulesOnlyFutureOccurrences() {
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val id = UUID.randomUUID().toString()
+        val missed =
+            MobileReminder(
+                owner = "a".repeat(64),
+                id = id,
+                label = "Weekly",
+                alarm = true,
+                due = Instant.parse("2026-11-01T05:30:00Z").toEpochMilli(),
+                boot = 1,
+                profile = "lab",
+                weekdays = setOf("sunday"),
+                localTime = "01:30",
+                zoneId = zone.id,
+            )
+        prefs.edit().putString(id, missed.encode()).apply()
+        val restart = Instant.parse("2026-11-01T06:10:00Z").toEpochMilli()
+        val next = Instant.parse("2026-11-08T06:30:00Z").toEpochMilli()
+        val scheduled = mutableListOf<Long>()
+
+        fun restore() =
+            rescheduleMobileRemindersAfterBoot(
+                prefs = prefs,
+                currentWallMs = restart,
+                currentElapsedMs = 15_000L,
+                currentBootCount = 2,
+                canScheduleExactAlarms = true,
+                scheduler = { _, _, due -> scheduled.add(due) },
+            )
+
+        assertEquals(1, restore().expiredArchivedCount)
+        assertEquals(listOf(next), scheduled)
+        assertEquals(0, restore().expiredArchivedCount)
+        assertEquals(setOf(next), scheduled.toSet())
+        val active = requireNotNull(MobileReminder.decode(id, requireNotNull(prefs.getString(id, null))))
+        assertEquals(2, active.boot)
+        assertEquals(next, active.due)
+        val history = MobileReminderHistory(prefs.all, restart).forOwner(missed.owner).single()
+        assertEquals(MobileReminderOutcome.Rebooted, history.outcome)
+        assertEquals(missed.due, history.dueAt)
+    }
+
     private class FakeDevice : MobileActionDevice {
         var allowed = true
         var attempts = 0

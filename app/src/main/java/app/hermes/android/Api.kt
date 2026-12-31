@@ -1352,9 +1352,14 @@ private fun scanLeadingAtFileLines(
     }
 }
 
+/** Message bodies may contain the literal string "null". Only a missing field or JSON null is absent. */
+internal fun JSONObject.messageBodyField(key: String): String = if (isNull(key)) "" else optString(key, "")
+
+private fun JSONObject.messageBlockText(): String = messageBodyField("text").ifBlank { messageBodyField("content") }
+
 /** content 一般是字符串；兼容 [{type:"text",text:"..."}] 结构 */
 internal fun messageContent(o: JSONObject): String {
-    if (!o.has("content") || o.isNull("content")) return o.nativeText("text").ifEmpty { o.str("output") }
+    if (!o.has("content") || o.isNull("content")) return o.nativeText("text").ifEmpty { o.messageBodyField("output") }
     return when (val raw = o.opt("content")) {
         is String -> raw
         is JSONArray -> {
@@ -1362,7 +1367,7 @@ internal fun messageContent(o: JSONObject): String {
             for (i in 0 until raw.length()) {
                 val item = raw.optJSONObject(i)
                 if (item == null) continue
-                val t = item.str("text").ifBlank { item.str("content") }
+                val t = item.messageBlockText()
                 if (t.isNotEmpty()) {
                     if (sb.isNotEmpty()) sb.append('\n')
                     sb.append(t)
@@ -1370,8 +1375,8 @@ internal fun messageContent(o: JSONObject): String {
             }
             sb.toString()
         }
-        is JSONObject -> raw.str("text").ifBlank { raw.str("content") }.ifBlank { raw.toString() }
-        else -> o.str("content")
+        is JSONObject -> if (raw.has("text") || raw.has("content")) raw.messageBlockText() else raw.toString()
+        else -> o.messageBodyField("content")
     }
 }
 
