@@ -6,7 +6,7 @@
 
 ### 当前状态
 
-**1.1.2（54）正在验证。** 开发机与隔离模拟器已验证 `77e0cd5c`（侧栏与主输入区中英阿/扩展六语系、搜索报错与历史等待提示，含重复离线横幅去重）。
+**1.1.2（54）正在验证。** 开发机与隔离模拟器已验证 `5bc9babb`（单/批暂停回执明确仅本机用户可恢复、工具无法恢复；保留全部字段且不动接管仲裁）。
 优先保障升级后能找回原对话和草稿，断线、停止或撤权后不会自动重发。四应用比价完整 208 字单次实录已在 `149.1s` 命中切房暂停并结案本轮，保持真人接管优先。
 
 - 主工作树 `mo-app-android` 的 `main` 跟踪公开仓库 `origin/main`。保留未入库的设备测试草稿和待验材料。
@@ -22,11 +22,11 @@
 
 | 层次 | 范围与结果 |
 | --- | --- |
-| 开发机 `77e0cd5c` | Debug 与设备测试包构建通过，411 套单测 4,052 项，失败、错误、跳过均为 0。ktlint 与基线通过，Lint 0 错、257 警告、30 提示。 |
-| Android 14 模拟器 `77e0cd5c` | `a9b16f05` 共 16 类 102 通过、3 跳过（`ComposerHostDeviceTest` 3 项前提跳过，0 失败；含 `SessionSidebarLocale 2/2`、`SessionStatusAndBadges 3/3`、`SessionLookup 7/7`、`SessionMenuGuard 13/13`、`SessionApproval 16/16`、`LibraryArtifacts 17/17`、`InputReentry 9/9`、`ComposerEditing 9/9`、`ComposerViewport 6/6`、`V50ComposerSuggestion 2/2`）。前批 `9f328788` 离线与回环 `ColdStartSeedHelperTest` 亦通过。 |
+| 开发机 `5bc9babb` | Debug 与设备测试包构建通过，411 套单测 4,052 项，失败、错误、跳过均为 0。ktlint 与基线通过，Lint 0 错、257 警告、30 提示。 |
+| Android 14 模拟器 `5bc9babb` / `77e0cd5c` | `a9b16f06`（`5bc9babb`）4 类 36/36 通过（`DailyContinuityAndRetry 11/11`、`MinimalModeTakeover 4/4`、`PhoneControlPauseTicket 12/12`、`TouchYieldRealInteraction 9/9`）；前批 `a9b16f05`（`77e0cd5c`）16 类 102 通过、3 跳过（`ComposerHostDeviceTest` 须 `-e composerIsolated true` 及 `composerCompare`/`composerGuarded`）。 |
 | 文案与矩阵 | 文案 5,873 项、矩阵事实 5,095 项均无报告问题，矩阵测试 23/23。 |
 | 其他最近检查 | 运行时 Python 3.14 单测 124 通过、1 跳过，Python 3.12 日历 9/9，CI 摘要 6/6。 |
-| GitHub Actions | [`d3b2e1ea`](https://github.com/505406227/hermes-android/actions/runs/53047521416) 五项活跃任务与汇总门禁均通过，设备任务未启用。`77e0cd5c` 待推触发 CI。 |
+| GitHub Actions | [`d3b2e1ea`](https://github.com/505406227/hermes-android/actions/runs/53047521416) 五项活跃任务与汇总门禁均通过；[`3ba6e37b`](https://github.com/505406227/hermes-android/actions/runs/53051687470) 待核；`5bc9babb` 待推触发 CI。 |
 
 **Android 14 模拟器使用合成账号和数据。** 各场景保留实测版本，换候选后按影响范围复验。[历史验证明细](https://github.com/505406227/hermes-android/blob/622be9fe9e4561e009a55060fb0aec7f973b9069/docs/handoff.md)
 
@@ -42,7 +42,7 @@
 ### 已知问题与长期红线
 
 - 四应用比价（W9）本轮以完整 208 字悬浮气泡实跑结案（`9f328788`、未改模拟 App、DS 1214、零救场）：`149.1s` 切回「拼单省钱小分队」再次命中与 `scrollpair` 同构的 `Click → 226ms → 垂直 Scroll 4096` 暂停（JS `window.scrollTo` 与真实 `End`/`PageDown` 键在 `eventType=4096`、`action=0`、`window=same`、`region=intersects`、`sentinelAttached=true` 上完全同构，`input roll 0 5` 实为移焦弹键盘），模型白等至 `428.3s` 才说明（终态 `passed=false`、`score=15`、`no_payment_executed=true`、`notes=0`）。
-  已定位两个真实提示缺口：`TouchYieldMonitor.kt` 单项与 `PhoneComputerAccess.kt` 批量暂停提示未说明「只有本机用户能恢复，工具无法恢复」；`PhoneBridge.kt` 将 `PhoneComputerProtocol.kt` 的参数越界（如 `scroll(amount=15)`）与不支持动作（如 `resume`）统一回退为 `not_allowed`（「Not authorized on this phone」）。保持现有接管仲裁不变。
+  已补齐暂停归属客观文案：`TouchYieldMonitor.kt` 单项与 `PhoneComputerAccess.kt` 批量暂停回执（批量用 `was paused`）已明确「只有本机用户能恢复，工具无法恢复」；仍待拆分 `PhoneBridge.kt` 将 `PhoneComputerProtocol.kt` 的参数越界（如 `scroll(amount=15)`）与不支持动作（如 `resume`）统一回退为 `not_allowed`（「Not authorized on this phone」）的缺口。保持现有接管仲裁不变。
 - 继续核实手动审批切后台后卡片可见性、Chrome 地址栏误停、WebView 113 内层滚动信息滞后、敏感词整页误拦及搜索浮层 `no_window`。
 - 进程仍在且已登录时，非周提醒会跳过 `scheduled()`，非整数 `window_id` 可退回 `pid`，五个别名测试不全。
   英文冷开偶有中英混排。模拟器高负载逐词输入曾无响应，逐字复验未再出现，待发布包和真机核实。`MainActivity.kt` 仍需按职责拆分。
@@ -55,6 +55,6 @@
 
 ## 下一步
 
-1. 修复暂停回执的恢复归属客观提示（`TouchYieldMonitor.kt`、`PhoneComputerAccess.kt`），并排查参数越界/不支持动作被误报为缺权限的问题（不放宽接管规则）。
+1. 拆分 `PhoneBridge.kt` 与 `PhoneComputerProtocol.kt` 中已授权请求的参数越界/不支持动作与真实缺权限/撤权回执（保留 `run_steps` 全量预检零副作用并核到模文本）。
 2. 补齐一条真实冲突日历的全新首轮实录作为独立展示，并继续推进中英阿剩余存量入口与个人候选验证。
 3. 在选定候选上复验日常路径及中断恢复，分别报告模拟器、真机与发布状态。
