@@ -159,6 +159,65 @@ class MobileConnectorClientTest {
     }
 
     @Test
+    fun manualInspectionHonorsOnlyTheMatchingReceiptWait() =
+        runBlocking {
+            for (code in listOf(429, 503)) {
+                withDashboardTestApi { server, api ->
+                    val binding = MobileBinding("phone", "t".repeat(43))
+                    val receipt = MobileReceipt("r1", "request", "answer")
+                    val services = api.services
+                    val base = "/api/plugins/hermes-mobile-app-connector/requests/"
+                    services.begin(services.mobileSetupTarget()).failure(ServiceIssue.SERVER, 120_000L)
+                    server.enqueue(MockResponse().setResponseCode(code).setHeader("Retry-After", "120"))
+                    server.enqueue(MockResponse().setResponseCode(404).setBody("{}"))
+                    val client = api.mobileConnector("lab")
+                    val retry = MobileReceiptVerificationStatus.TRANSIENT_OR_BLOCKED
+                    assertEquals(retry, client.inspectReceipt(binding, receipt))
+                    assertEquals(retry, api.mobileConnector("lab").inspectReceipt(binding, receipt))
+                    assertEquals(1, server.requestCount)
+                    assertEquals(
+                        MobileReceiptVerificationStatus.CONFIRMED_UNVERIFIABLE,
+                        client.inspectReceipt(binding, receipt.copy(id = "r2")),
+                    )
+                    assertEquals(2, server.requestCount)
+                    for (id in listOf("r1", "r2")) {
+                        val request = requireNotNull(server.takeRequest(5, java.util.concurrent.TimeUnit.SECONDS))
+                        assertEquals("GET", request.method)
+                        assertEquals("$base$id?profile=lab", request.path)
+                        assertNull(request.getHeader(DEVICE_HEADER))
+                    }
+                    assertTrue(services.isServerDelayed(services.rest("${base}r1", profile = "lab")))
+                    assertTrue(services.isServerDelayed(services.mobileSetupTarget()))
+                }
+            }
+        }
+
+    @Test
+    fun proxyErrorsAndMismatchedNotFoundRepliesKeepTheReceiptPending() =
+        runBlocking {
+            withDashboardTestApi { server, api ->
+                val client = api.mobileConnector("lab")
+                val binding = MobileBinding("phone", "t".repeat(43))
+                val receipt = MobileReceipt("r1", "request", "answer")
+                for (error in listOf(
+                    MockResponse(),
+                    MockResponse().setBody("   "),
+                    MockResponse().setBody("<html>Not Found</html>"),
+                    MockResponse().setHeader("Content-Type", "text/html").setBody("{}"),
+                    json("[]"),
+                    json("""{"id":"other"}"""),
+                    json("""{"device_id":"other"}"""),
+                    json("""{"profile":"other"}"""),
+                )) {
+                    server.enqueue(error.setResponseCode(404))
+                    assertEquals(MobileReceiptVerificationStatus.TRANSIENT_OR_BLOCKED, client.inspectReceipt(binding, receipt))
+                }
+                server.enqueue(json("{}").setResponseCode(404))
+                assertEquals(MobileReceiptVerificationStatus.CONFIRMED_UNVERIFIABLE, client.inspectReceipt(binding, receipt))
+            }
+        }
+
+    @Test
     fun expiredProbeCannotOverwriteTheNextForegroundCheck() =
         runBlocking {
             var state: SharingAvailability? = null

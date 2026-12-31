@@ -708,7 +708,7 @@ private fun BackupRestoreCard(
             val archive = state.lastBackupReceipt?.archive
             val backupReady =
                 state.lastBackupReceipt?.let { receipt ->
-                    state.backupStatus?.let { status -> status.isTerminalSuccess && status.matchesReceipt(receipt) }
+                    state.backupStatus?.let { status -> status.isTerminalSuccess && status.matchesBackupReceipt(receipt) }
                 } == true
             val importReady =
                 state.lastImportReceipt?.let { receipt ->
@@ -719,7 +719,13 @@ private fun BackupRestoreCard(
                     text = "下载最近备份",
                     style = HermesButtonStyle.Text,
                     leadingIcon = AppIconName.Download,
+                    enabled = !state.loading,
                     onClick = { onDownloadBackup(archive) },
+                )
+                Text(
+                    "选择位置后，系统可能先创建空文件。保存中断时，请勿用该文件恢复。",
+                    color = scheme.onSurfaceVariant,
+                    fontSize = 11.5.sp,
                 )
             }
             if (state.lastBackupReceipt != null && !backupReady && onPollBackupTask != null) {

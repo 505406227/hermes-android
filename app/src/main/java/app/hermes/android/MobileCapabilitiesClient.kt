@@ -151,9 +151,11 @@ internal class MobileCapabilitiesClient(
     }
 }
 
-internal fun Response.readCapabilityJson(): Any {
-    val media = body.contentType()
-    if (media?.type != "application" || (media.subtype != "json" && !media.subtype.endsWith("+json"))) throw invalidCapabilityData()
+internal fun Response.readCapabilityJson(allowMissingContentType: Boolean = false): Any {
+    if (!allowMissingContentType || header("Content-Type") != null) {
+        val media = body.contentType()
+        if (media?.type != "application" || (media.subtype != "json" && !media.subtype.endsWith("+json"))) throw invalidCapabilityData()
+    }
     val source = body.source()
     if (body.contentLength() > MAX_CAPABILITY_BYTES || source.request(MAX_CAPABILITY_BYTES + 1)) {
         throw capabilityTooLarge()

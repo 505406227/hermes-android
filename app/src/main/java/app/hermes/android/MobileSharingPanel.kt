@@ -395,6 +395,48 @@ internal fun sharingAvailabilityFailure(error: Exception): SharingAvailability =
         else -> SharingAvailability.Offline
     }
 
+internal enum class MobileWithdrawalState(
+    val summary: String,
+) {
+    Temporary("临时登记尚未确认撤销。原有共享文件夹未受影响。"),
+    Stopped("此 Bot 的本机接收已停用。服务器撤销尚未确认。"),
+    Confirmed("服务器已确认撤销。"),
+    Unconfirmed("尚未确认此 Bot 在本机停用。"),
+}
+
+internal fun formatMobileWithdrawalFailureStatus(
+    state: MobileWithdrawalState,
+    error: Exception,
+): String {
+    val summary = state.summary
+    if (error is UnreadableMobileGrantStoreException) return "$summary 本机授权记录已损坏，请手动重置后重新配对。"
+    if (state == MobileWithdrawalState.Confirmed) return "$summary 请检查本机授权和共享文件夹。"
+    val reason =
+        when (val failure = sharingAvailabilityFailure(error)) {
+            SharingAvailability.RateLimited -> "手机共享请求过于频繁。"
+            SharingAvailability.ServerBusy -> "手机共享服务暂时繁忙。"
+            SharingAvailability.LoginRequired -> return "$summary 登录已失效，请重新登录后手动重试。"
+            SharingAvailability.Denied -> return "$summary 当前账号无权操作服务器登记，请检查权限。"
+            SharingAvailability.Offline ->
+                when {
+                    error is MobileConnectorProtocolException &&
+                        error.httpCode == 503 ||
+                        error is ApiException &&
+                        error.httpCode == 503 -> "手机共享服务暂时不可用。"
+                    error is java.io.IOException && error !is MobileConnectorProtocolException -> "请检查与服务器的连接。"
+                    else -> ""
+                }
+            else -> failure.problem.orEmpty()
+        }
+    val next =
+        if (state == MobileWithdrawalState.Unconfirmed) {
+            "请检查手机授权后手动撤销。"
+        } else {
+            "请稍后手动重试确认。"
+        }
+    return "$summary $reason$next"
+}
+
 internal suspend fun probeMobileSharing(read: suspend () -> String): SharingAvailability {
     val state =
         try {
@@ -1134,12 +1176,12 @@ internal fun MobileSharingControls(
                             when {
                                 !receipts.hasPending -> idleStatus()
                                 unvCount > 0 && retryCount > 0 ->
-                                    "已核对 $settledCount 条；$unvCount 条服务器未保留匹配结果（可自行核对后单独关闭提示）；" +
-                                        "另有 $retryCount 条暂时无法核对，请稍后重试。"
+                                    "已核对 $settledCount 条。$unvCount 条暂时查不到结果，请自行核对后再决定是否关闭提示。" +
+                                        "另有 $retryCount 条暂时无法核对。"
                                 unvCount > 0 ->
-                                    "服务器未保留 $unvCount 条回执的匹配结果。请自行检查手机日历或应用提醒后，再逐条关闭对应提示。"
+                                    "$unvCount 条暂时查不到结果。请自行核对后再决定是否关闭提示。"
                                 retryCount > 0 ->
-                                    "暂时无法核对 $retryCount 条上次结果，请检查网络后重试。"
+                                    "有 $retryCount 条暂时无法核对。请稍后重试。"
                                 else -> idleStatus()
                             }
                         if (!registration.hasPendingReceipts) attempt++
@@ -1220,31 +1262,30 @@ internal fun MobileSharingControls(
                                     SharingAvailability.RateLimited, SharingAvailability.ServerBusy -> "上次结果仍待核对。${fail.problem}"
                                     SharingAvailability.LoginRequired -> "登录已失效，请重新登录后再核对上次结果。"
                                     SharingAvailability.Denied -> "当前账号无权核对服务器回执，请检查权限后重试。"
-                                    else -> "暂时无法核对上次结果，请检查网络后重试。"
-                                }
-                            action == SharingOperation.CleanupTemporary ->
-                                when (sharingAvailabilityFailure(error)) {
-                                    SharingAvailability.LoginRequired -> "登录已失效，请重新登录后重试确认临时登记撤销；原有共享文件夹未受影响。"
-                                    SharingAvailability.Denied -> "当前账号无权操作服务器登记，临时登记状态未确认；原有共享文件夹未受影响。"
-                                    else -> "网络未连接或服务器未响应，临时登记尚未确认撤销；原有共享文件夹未受影响，联网后可重试。"
-                                }
-                            action == SharingOperation.RetryWithdrawal ->
-                                when (sharingAvailabilityFailure(error)) {
-                                    SharingAvailability.LoginRequired -> "登录已失效，请重新登录后重试确认服务器撤销。"
-                                    SharingAvailability.Denied -> "当前账号无权操作服务器登记，服务器撤销状态未确认。"
-                                    else -> "网络未连接或服务器未响应，服务器撤销状态未知。联网后可重试确认。"
-                                }
-                            action == SharingOperation.Withdraw ->
-                                when {
-                                    error is UnreadableMobileGrantStoreException ->
-                                        "本机已停用并已尝试撤销，但原授权记录已损坏；请手动重置授权记录后重新配对。"
-                                    sharingAvailabilityFailure(error) == SharingAvailability.LoginRequired ->
-                                        "本机授权与目录已停用；登录已失效，请重新登录后重试确认服务器撤销。"
-                                    sharingAvailabilityFailure(error) == SharingAvailability.Denied ->
-                                        "本机授权与目录已停用；当前账号无权操作服务器登记，服务器状态未确认。"
                                     else ->
-                                        "本机授权与目录已立即停用，但网络未连接或服务器未响应，服务器撤销状态未知。联网后可重试确认。"
+                                        when {
+                                            error is IllegalStateException -> "共享状态已变化，请重新核对上次结果。"
+                                            error is MobileConnectorProtocolException &&
+                                                error.httpCode == 503 ||
+                                                error is ApiException &&
+                                                error.httpCode == 503 ->
+                                                "上次结果仍待核对。手机共享服务暂时不可用。"
+                                            else -> "暂时无法核对上次结果，请检查网络后重试。"
+                                        }
                                 }
+                            action == SharingOperation.CleanupTemporary ||
+                                action == SharingOperation.RetryWithdrawal ||
+                                action == SharingOperation.Withdraw ->
+                                formatMobileWithdrawalFailureStatus(
+                                    state =
+                                        when {
+                                            action == SharingOperation.CleanupTemporary -> MobileWithdrawalState.Temporary
+                                            registration.withdrawn -> MobileWithdrawalState.Confirmed
+                                            registration.permanentWithdrawalPending -> MobileWithdrawalState.Stopped
+                                            else -> MobileWithdrawalState.Unconfirmed
+                                        },
+                                    error = error,
+                                )
                             action == SharingOperation.ResetCorrupted ->
                                 when (val fail = sharingAvailabilityFailure(error)) {
                                     SharingAvailability.Offline -> "已尝试停用损坏授权；网络未连接或服务器未响应，空权限配对未完成，联网后可重试。"

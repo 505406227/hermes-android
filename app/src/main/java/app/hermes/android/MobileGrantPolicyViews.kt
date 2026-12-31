@@ -416,6 +416,7 @@ internal fun MobileGrantPolicyOverview(
     val permissionController =
         rememberMobileGrantPermissionController(
             probeHealthConnect = shouldProbeHealth,
+            editor = editingTarget,
             snapshotOverride = osPermissionSnapshotOverride,
             onActionOverride = onPermissionActionOverride,
             folderOwner = subject.accountIdentity,
@@ -670,6 +671,11 @@ internal fun MobileGrantPolicyOverview(
                                 editingTarget = capability to primary
                             },
                         )
+                        if (editingTarget == null && quickOsJump != null) {
+                            permissionController.lastNotice?.messageFor(listOf(quickOsJump))?.let { message ->
+                                SettingsNoticeCard(message, tone = HermesBadgeTone.Warning)
+                            }
+                        }
                     }
                 }
             }
@@ -974,6 +980,7 @@ internal fun LocalCalendarOnlyGrantsSection(
     val permissionController =
         rememberMobileGrantPermissionController(
             probeHealthConnect = false,
+            editor = if (editing) MobileCapability.CALENDAR to editingGrant else null,
             folderOwner = subject.accountIdentity,
             folderProfile = subject.botProfile,
             folderSiteKey = subject.normalizedOrigin,
@@ -1538,7 +1545,7 @@ internal fun MobileGrantEditorDialog(
     duringTaskSupported: Boolean = false,
     osPermissionSnapshot: MobileGrantOsPermissionSnapshot? = null,
     onRequestPermissionAction: ((GrantPermissionItem) -> Unit)? = null,
-    permissionNotice: String? = null,
+    permissionNotice: GrantPermissionNotice? = null,
     onFolderPicked: ((String) -> Unit)? = null,
     saveError: String? = null,
     localCalendarHandlerEnabled: Boolean = false,
@@ -1770,6 +1777,7 @@ internal fun MobileGrantEditorDialog(
         if (osPermissionSnapshot == null || onRequestPermissionAction == null) {
             rememberMobileGrantPermissionController(
                 probeHealthConnect = capability == MobileCapability.HEALTH && !isUnavailableInBuild,
+                editor = capability to existing,
                 snapshotOverride = osPermissionSnapshot,
                 onActionOverride = onRequestPermissionAction,
                 folderOwner = subject.accountIdentity,
@@ -2428,7 +2436,12 @@ internal fun MobileGrantEditorDialog(
                         CapabilitySystemPermissionsSection(
                             items = permissionItems,
                             onAction = dispatchPermissionAction,
-                            notice = activePermissionNotice,
+                            notice =
+                                activePermissionNotice?.messageFor(
+                                    permissionItems,
+                                    folderPickerVisible =
+                                        capability == MobileCapability.FILES && fileTier == FileAccessTier.SPECIFIC_FOLDERS,
+                                ),
                         )
 
                         if (bgPolicy.supportsBackground) {

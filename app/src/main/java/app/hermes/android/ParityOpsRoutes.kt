@@ -18,6 +18,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -691,9 +692,11 @@ internal fun ParitySystemDiagnosticsRoute(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val services = api.services
+    val profileAccess = api.nativeGateway.phoneProfileAccess(profile)
     val client =
-        remember(api) {
-            runCatching { SystemOpsClient(api.origin, api.authenticatedHttpClient, services = api.services) }.getOrNull()
+        remember(api, services, profileAccess) {
+            runCatching { SystemOpsClient(api.origin, api.authenticatedHttpClient, services = services) }.getOrNull()
         }
     if (client == null) {
         ParityOriginNoticeScreen("系统状态与诊断", onBack)
@@ -708,7 +711,11 @@ internal fun ParitySystemDiagnosticsRoute(
             ),
         )
     }
-    var pendingDownloadArchive by remember { mutableStateOf<String?>(null) }
+    var pendingDownload by remember(client, profile) { mutableStateOf<PendingBackupDownload?>(null) }
+    var downloadJob by remember(client, profile) { mutableStateOf<Job?>(null) }
+    DisposableEffect(client, profile) {
+        onDispose { downloadJob?.cancel() }
+    }
     var refreshJob by remember(client, profile) { mutableStateOf<Job?>(null) }
     var refreshSeq by remember(client, profile) { mutableIntStateOf(0) }
 
@@ -761,23 +768,35 @@ internal fun ParitySystemDiagnosticsRoute(
 
     val backupSaveLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
-            val archive = pendingDownloadArchive
-            pendingDownloadArchive = null
-            if (uri == null || archive.isNullOrBlank()) return@rememberLauncherForActivityResult
-            scope.launch {
-                uiState = uiState.copy(loading = true, error = null, notice = null)
-                cancellableRunCatching {
-                    withContext(Dispatchers.IO) {
-                        context.contentResolver.openOutputStream(uri)?.use { out ->
-                            client.downloadBackup(archive = archive, destination = out, profile = profile)
-                        } ?: throw IllegalStateException("无法打开保存路径")
-                    }
-                }.onSuccess { bytes ->
-                    uiState = uiState.copy(loading = false, notice = "备份已保存（${formatByteSize(bytes)}）")
-                }.onFailure { err ->
-                    uiState = uiState.copy(loading = false, error = err.message ?: "下载备份失败")
-                }
+            val selection = pendingDownload
+            pendingDownload = null
+            if (uri == null) return@rememberLauncherForActivityResult
+            if (selection == null) {
+                uiState = uiState.copy(error = "备份选择已失效，请重新下载。$BACKUP_UNWRITTEN", notice = null)
+                return@rememberLauncherForActivityResult
             }
+            downloadJob =
+                scope.launch {
+                    uiState = uiState.copy(loading = true, error = null, notice = null)
+
+                    fun verify() {
+                        coroutineContext.ensureActive()
+                        val state = uiState
+                        selection.verify(api, profile, state.lastBackupReceipt, state.backupStatus)
+                    }
+                    val document = BackupDocument(::verify) { context.contentResolver.openOutputStream(uri) }
+                    try {
+                        val bytes =
+                            withContext(Dispatchers.IO) {
+                                document.use { client.downloadBackup(selection.archive, it, profile, ::verify) }
+                            }
+                        verify()
+                        uiState = uiState.copy(loading = false, notice = "备份已保存（${formatByteSize(bytes)}）")
+                    } catch (failure: Exception) {
+                        uiState = uiState.copy(loading = false, error = document.failureMessage(failure), notice = null)
+                        if (failure is CancellationException) throw failure
+                    }
+                }
         }
 
     val backupImportLauncher =
@@ -972,14 +991,14 @@ internal fun ParitySystemDiagnosticsRoute(
                     pollOpsActionUntilComplete(
                         pollOnce = { client.pollActionStatus(name = receipt.name, actionId = receipt.actionId, profile = profile) },
                         onUpdate = { polled ->
-                            if (polled.matchesReceipt(receipt)) {
+                            if (polled.matchesBackupReceipt(receipt)) {
                                 uiState = uiState.copy(backupStatus = polled)
                             }
                         },
                     )
                 }.onSuccess { finalStatus ->
                     val receipt = launchedReceipt ?: uiState.lastBackupReceipt
-                    val matched = receipt != null && finalStatus.matchesReceipt(receipt)
+                    val matched = receipt != null && finalStatus.matchesBackupReceipt(receipt)
                     val ok = matched && finalStatus.isTerminalSuccess
                     uiState =
                         uiState.copy(
@@ -1005,12 +1024,23 @@ internal fun ParitySystemDiagnosticsRoute(
             }
         },
         onDownloadBackup = { archive ->
-            pendingDownloadArchive = archive
+            if (pendingDownload != null || downloadJob?.isActive == true) return@SystemDiagnosticsScreen
+            val receipt = uiState.lastBackupReceipt
+            if (receipt?.archive != archive) return@SystemDiagnosticsScreen
+            val selection = PendingBackupDownload(api, profile, receipt)
+            try {
+                selection.verify(api, profile, receipt, uiState.backupStatus)
+                client.requireBackupDownload(profile)
+            } catch (failure: Exception) {
+                uiState = uiState.copy(error = failure.message ?: "暂时无法下载备份", notice = null)
+                return@SystemDiagnosticsScreen
+            }
+            pendingDownload = selection
             val defaultName = archive.substringAfterLast('/').ifBlank { "hermes-backup.zip" }
             safeLaunchActivityContract(
                 onLaunch = { backupSaveLauncher.launch(defaultName) },
                 onUnavailable = {
-                    pendingDownloadArchive = null
+                    pendingDownload = null
                     uiState = uiState.copy(error = "当前设备无法打开系统文件保存选择器")
                 },
             )
@@ -1029,7 +1059,7 @@ internal fun ParitySystemDiagnosticsRoute(
                 cancellableRunCatching {
                     client.pollActionStatus(name = receipt.name, actionId = receipt.actionId, profile = profile)
                 }.onSuccess { polled ->
-                    val matched = polled.matchesReceipt(receipt)
+                    val matched = polled.matchesBackupReceipt(receipt)
                     val ok = matched && polled.isTerminalSuccess
                     uiState =
                         uiState.copy(

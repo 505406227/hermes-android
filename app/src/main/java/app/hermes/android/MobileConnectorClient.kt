@@ -395,9 +395,19 @@ internal class MobileConnectorClient(
         receipt: MobileReceipt,
     ): MobileReceiptVerificationStatus {
         require(mobileId.matches(receipt.id))
+        val path = "requests/${receipt.id}"
         val row =
             try {
-                send("requests/${receipt.id}")
+                // Respect a server wait for this receipt only. A fresh manual check can discover changed access.
+                val services = api.services
+                val target = services.rest(base.encodedPath + path, profile = profile)
+                val delayed = services.isServerDelayed(target) || services.state(target).issue == ServiceIssue.RATE_LIMITED
+                if (delayed || !services.isCurrent(target)) services.requireRead(target)
+                send(path) { missing ->
+                    check(!missing.has("profile") || missing.opt("profile") == profile)
+                    check(!missing.has("id") || missing.opt("id") == receipt.id)
+                    check(!missing.has("device_id") || missing.opt("device_id") == binding.id)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: ApiException) {
@@ -416,6 +426,7 @@ internal class MobileConnectorClient(
         path: String,
         body: JSONObject? = null,
         token: String? = null,
+        onNotFound: ((JSONObject) -> Unit)? = null,
     ): JSONObject {
         val callerContext = currentCoroutineContext()
         val check =
@@ -435,6 +446,11 @@ internal class MobileConnectorClient(
         }
         return http.newCall(request.build()).awaitResponse { response ->
             if (response.code != 200) {
+                if (response.code == 404 && onNotFound != null) {
+                    // Some connector errors omit Content-Type. A blank or HTML proxy error cannot enable dismissal.
+                    check.verify()
+                    onNotFound(response.readCapabilityJson(allowMissingContentType = true) as JSONObject)
+                }
                 val retryHeader =
                     if (response.code == 429 || response.code == 503) response.header("Retry-After") else null
                 throw ApiException("连接器请求失败", response.code, retryAfterHeader = retryHeader)

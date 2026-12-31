@@ -396,6 +396,64 @@ class LocalCalendarBridgeTest {
     }
 
     @Test
+    fun weeklyCreateAndSeriesUpdateUseEveryValidatedDayInReviewsAndWrites() {
+        val backend = FakeCalendarBackend()
+        val store =
+            grantStoreWith(
+                ops = setOf(MobileOperationType.READ, MobileOperationType.CREATE, MobileOperationType.UPDATE),
+                localCalendarMutationsGranted = true,
+            )
+        val handler = PhoneCalendarTaskHandler(backend, store, MobileGrantPolicyEngine(store), wallClock = { nowMs })
+        val created =
+            handler.handle(
+                ownership(callId = "create", idempotencyKey = "weekly-create"),
+                JSONObject()
+                    .put("action", "create")
+                    .put("title", "Standup")
+                    .put("start", "2026-12-30T09:00:00Z")
+                    .put("end", "2026-12-30T10:00:00Z")
+                    .put("timezone", "UTC")
+                    .put("rrule", "RRULE:count=10;BYDAY=fr , we , Mo , FR;freq=weekly;interval=2"),
+            )
+        assertEquals(200, created.status)
+        val event = created.body.getJSONObject("event")
+        val id = event.getString("id")
+        val rule = "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE,FR;COUNT=10"
+        assertEquals(rule, backend.events.getValue(id).rrule)
+        assertEquals(rule, event.getString("rrule"))
+        assertEquals("每 2 周，周一、周三、周五，共 10 次", formatRruleZh(event.getString("rrule")))
+
+        fun update(
+            days: String,
+            call: String,
+        ) = handler.handle(
+            ownership(callId = call, idempotencyKey = "weekly-$call"),
+            JSONObject()
+                .put("action", "update")
+                .put("event_id", id)
+                .put("recurrence_scope", "all")
+                .put("timezone", "UTC")
+                .put("rrule", "FREQ=WEEKLY;BYDAY=$days;UNTIL=20271231"),
+        )
+
+        val invalid = listOf("", "MO,", ",WE", "MO, ,FR", "MO,,FR", "MO,XX,FR", "1MO", "MO;BYDAY=WE")
+        for ((index, days) in invalid.withIndex()) {
+            val rejected = update(days, "bad-$index")
+            assertEquals(days, 400, rejected.status)
+            assertEquals("invalid_rrule", rejected.body.getString("code"))
+        }
+        assertTrue(backend.seenUpdateInputs.isEmpty())
+        assertEquals(rule, backend.events.getValue(id).rrule)
+
+        val updated = update("su , sa , fr , th , we , tu , mo", "all-days")
+        assertEquals(200, updated.status)
+        val allDays = "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR,SA,SU;UNTIL=20271231"
+        assertEquals(allDays, backend.seenUpdateInputs.single().rrule)
+        assertEquals(allDays, updated.body.getJSONObject("event").getString("rrule"))
+        assertEquals(CalendarRecurrenceScope.ALL_EVENTS, backend.seenUpdateScopes.single())
+    }
+
+    @Test
     fun reschedulePreservesNonAlertRemindersDetectsExternalEditsAndGuardsRecurrence() {
         val backend = FakeCalendarBackend()
         backend.calendars.add(MobileCalendarInfo("cal-ro", 2L, "Holidays", "local", "local", writable = false))

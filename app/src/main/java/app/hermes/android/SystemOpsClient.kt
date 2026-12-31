@@ -41,6 +41,7 @@ internal const val DEBUG_SHARE_PASTE_PRIMARY = "https://paste.rs/"
 internal const val DEBUG_SHARE_PASTE_FALLBACK = "https://dpaste.com/api/"
 internal const val LOGS_MAX_FETCH_LINES = 500
 private const val MAX_SYSTEM_OPS_HTTP_BYTES: Long = 4L * 1024L * 1024L
+private const val BACKUP_DOWNLOAD_PATH = "/api/ops/backup/download"
 private const val MAX_BACKUP_DOWNLOAD_BYTES: Long = 256L * 1024L * 1024L
 private val opsJsonMediaType = "application/json; charset=utf-8".toMediaType()
 private val zipMediaType = "application/zip".toMediaType()
@@ -756,19 +757,36 @@ internal class SystemOpsClient(
         return parseActionReceipt(obj, defaultName = "backup")
     }
 
+    private fun backupTarget(profile: String?) = services?.rest(BACKUP_DOWNLOAD_PATH, profile = profile?.trim()?.ifBlank { null })
+
+    fun requireBackupDownload(profile: String?) {
+        backupTarget(profile)?.let { services?.requireRead(it, manual = true) }
+    }
+
     suspend fun downloadBackup(
         archive: String,
         destination: OutputStream,
         profile: String? = null,
+        verifyAccess: () -> Unit = {},
     ): Long {
         if (archive.isBlank()) throw ApiException("备份路径不能为空", 400)
-        val builder = endpoint("/api/ops/backup/download").newBuilder().addQueryParameter("archive", archive)
+        val target = backupTarget(profile)
+        val job = currentCoroutineContext().job
+        val guard =
+            NativeWriteGuard {
+                job.ensureActive()
+                verifyAccess()
+                if (target != null) services?.requireRead(target, manual = true)
+            }
+        guard.verify()
+        val builder = endpoint(BACKUP_DOWNLOAD_PATH).newBuilder().addQueryParameter("archive", archive)
         if (!profile.isNullOrBlank()) builder.addQueryParameter("profile", profile.trim())
         val request =
             Request
                 .Builder()
                 .url(builder.build())
                 .header("Cache-Control", "no-store")
+                .tag(NativeWriteGuard::class.java, guard)
                 .get()
                 .build()
         return coroutineScope {
@@ -791,6 +809,7 @@ internal class SystemOpsClient(
                 // before returning so destination is never closed concurrently with an active write.
                 runInterruptible(Dispatchers.IO) {
                     ownerJob.ensureActive()
+                    guard.verify()
                     call.executeUnwrappingDeferred().use { resp ->
                         if (!resp.isSuccessful) {
                             val retryAfter =
@@ -806,6 +825,7 @@ internal class SystemOpsClient(
                                 retryAfterHeader = retryAfter,
                             )
                         }
+                        guard.verify()
                         val expectedLen = resp.body.contentLength()
                         if (expectedLen > MAX_BACKUP_DOWNLOAD_BYTES) {
                             throw ApiException("备份文件超过下载大小限制", 502)
@@ -881,16 +901,19 @@ internal class SystemOpsClient(
                                 }
                                 headerVerified = true
                                 ownerJob.ensureActive()
+                                guard.verify()
                                 destination.write(header, 0, 4)
                                 appendTail(header, 0, 4)
                                 val remainder = read - take
                                 if (remainder > 0) {
                                     ownerJob.ensureActive()
+                                    verifyAccess()
                                     destination.write(buffer, take, remainder)
                                     appendTail(buffer, take, remainder)
                                 }
                             } else {
                                 ownerJob.ensureActive()
+                                verifyAccess()
                                 destination.write(buffer, 0, read)
                                 appendTail(buffer, 0, read)
                             }
@@ -905,6 +928,7 @@ internal class SystemOpsClient(
                         if (!hasValidZipStructure(snapshotTail(), total, cdTracker)) {
                             throw ApiException("下载的备份文件不完整或已损坏", 502)
                         }
+                        verifyAccess()
                         destination.flush()
                         total
                     }
@@ -913,6 +937,8 @@ internal class SystemOpsClient(
                 throw cancelled
             } catch (backoff: AuthRefreshBackoffException) {
                 throw backoff
+            } catch (blocked: NativeWriteGuardAbortedException) {
+                throw blocked.originalCause
             } catch (e: IOException) {
                 if (!ownerJob.isActive) throw CancellationException("下载备份已取消", e)
                 throw ApiException("下载备份失败", retryable = true)

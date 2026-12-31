@@ -153,6 +153,49 @@ class PhoneCalendarPluginRequestTest(unittest.TestCase):
             for hidden in ("channel", "call_id", "idempotency_key", "retry_safe", "replayed"):
                 self.assertNotIn(hidden, payload)
 
+    def test_weekly_days_reach_create_and_update_without_losing_spaced_tokens(self):
+        requests = []
+
+        def capture(session_id, name, payload, *, timeout):
+            request = payload["request"]
+            requests.append(request)
+            return {"channel": events.CHANNEL, "reminder_owner": events.REMINDER_OWNER, "event": {"rrule": request["rrule"]}}
+
+        tool = self._register(capture)
+        create = {
+            "action": "create", "title": "Standup", "start": "2026-12-30T09:00:00Z", "end": "2026-12-30T10:00:00Z",
+        }
+        update = {"action": "update", "event_id": "e-1", "recurrence_scope": "all"}
+        rules = (
+            ("FREQ=WEEKLY;BYDAY=MO, WE, FR", "FREQ=WEEKLY;BYDAY=MO,WE,FR"),
+            ("RRULE:count=10;BYDAY=fr , we , Mo , FR;freq=weekly;interval=2",
+             "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE,FR;COUNT=10"),
+            ("FREQ=WEEKLY;BYDAY=su , sa , fr , th , we , tu , mo;UNTIL=20271231",
+             "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR,SA,SU;UNTIL=20271231"),
+        )
+        with self._mock_runtime():
+            for action in (create, update):
+                for raw, expected in rules:
+                    with self.subTest(action=action["action"], rrule=raw), _bind_upstream_call(f"call-{len(requests)}"):
+                        result = json.loads(tool["handler"](
+                            dict(action, timezone="UTC", rrule=raw), task_id="t", session_id="s",
+                        ))
+                        self.assertEqual(requests[-1]["rrule"], expected)
+                        self.assertEqual(result["event"]["rrule"], expected)
+        self.assertEqual(len(requests), 2 * len(rules))
+
+    def test_invalid_weekly_days_never_reach_the_phone(self):
+        sent = []
+        tool = self._register(lambda *args, **kwargs: sent.append(args))
+        with self._mock_runtime(), _bind_upstream_call("invalid-days"):
+            for days in ("", "MO,", ",WE", "MO, ,FR", "MO,,FR", "MO,XX,FR", "1MO", "MO;BYDAY=WE"):
+                with self.subTest(days=days):
+                    result = json.loads(tool["handler"]({
+                        "action": "update", "event_id": "e-1", "timezone": "UTC", "rrule": f"FREQ=WEEKLY;BYDAY={days}",
+                    }, task_id="t", session_id="s"))
+                    self.assertEqual(result["code"], "invalid_rrule")
+        self.assertEqual(sent, [])
+
     def test_missing_call_id_session_id_task_id_and_refusal_fail_closed(self):
         called = []
 

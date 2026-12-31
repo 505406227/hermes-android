@@ -32,7 +32,7 @@ ACTIONS = frozenset(("list_calendars", "list", "find", "create", "reschedule", "
 MUTATING_ACTIONS = frozenset(("create", "reschedule", "update", "delete"))
 RECURRENCE_SCOPES = frozenset(("this_only", "following", "all"))
 RRULE_FREQUENCIES = frozenset(("DAILY", "WEEKLY", "MONTHLY", "YEARLY"))
-RRULE_DAYS = frozenset(("MO", "TU", "WE", "TH", "FR", "SA", "SU"))
+RRULE_DAYS = ("MO", "TU", "WE", "TH", "FR", "SA", "SU")
 
 MAX_REQUEST_BYTES = 65536
 MAX_REMINDER_MINUTES = 40320
@@ -367,9 +367,10 @@ def _validate_rrule(value) -> str:
         if not parts["COUNT"].isascii() or not parts["COUNT"].isdecimal() or not 1 <= int(parts["COUNT"]) <= 1000:
             raise CalendarRequestError("invalid_rrule", "rrule COUNT must be 1..1000.")
     if "BYDAY" in parts:
-        days = [d.strip().upper() for d in parts["BYDAY"].split(",") if d.strip()]
-        if not days or any(d not in RRULE_DAYS for d in days):
+        days = {day.strip().upper() for day in parts["BYDAY"].split(",")}
+        if any(day not in RRULE_DAYS for day in days):
             raise CalendarRequestError("invalid_rrule", "Invalid rrule BYDAY token.")
+        parts["BYDAY"] = ",".join(day for day in RRULE_DAYS if day in days)
     if "UNTIL" in parts:
         until = parts["UNTIL"]
         if not (re.fullmatch(r"\d{8}T\d{6}Z", until) or re.fullmatch(r"\d{8}", until)):
@@ -378,8 +379,7 @@ def _validate_rrule(value) -> str:
     if "INTERVAL" in parts and int(parts["INTERVAL"]) > 1:
         canonical.append(f"INTERVAL={int(parts['INTERVAL'])}")
     if "BYDAY" in parts:
-        ordered = [d for d in ("MO", "TU", "WE", "TH", "FR", "SA", "SU") if d in parts["BYDAY"].upper().split(",")]
-        canonical.append("BYDAY=" + ",".join(ordered))
+        canonical.append(f"BYDAY={parts['BYDAY']}")
     if "COUNT" in parts:
         canonical.append(f"COUNT={int(parts['COUNT'])}")
     if "UNTIL" in parts:

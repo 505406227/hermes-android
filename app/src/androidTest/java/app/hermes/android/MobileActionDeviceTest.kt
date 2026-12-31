@@ -25,6 +25,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesTheme
+import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -1032,6 +1033,105 @@ class MobileActionDeviceTest {
         }
     }
 
+    @Test fun pendingReceiptCheckRejectsLateRepliesAndSettlesOnlyMatchingProofDuringSetupDelay() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val profile = "demo"
+        val first = MobileTask("req-first", "a".repeat(32), "timers.start", JSONObject().put("duration_seconds", 30))
+        val second = MobileTask("req-second", "b".repeat(32), "timers.start", JSONObject().put("duration_seconds", 60))
+        val answer = mobileResult("succeeded")
+        val reads = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val round = AtomicInteger()
+        lateinit var registration: MobileRegistration
+        lateinit var device: String
+
+        fun json(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)
+
+        fun result(
+            task: MobileTask,
+            deviceId: String,
+        ) = json(
+            JSONObject()
+                .put("id", task.id)
+                .put("profile", profile)
+                .put("device_id", deviceId)
+                .put("operation", task.operation)
+                .put("arguments", task.arguments)
+                .put("status", "succeeded")
+                .put("result", answer)
+                .toString(),
+        )
+
+        val dispatcher =
+            object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.requestUrl?.encodedPath.orEmpty()
+                    if (request.method != "GET") return MockResponse().setResponseCode(405)
+                    return when {
+                        path.endsWith("/setup") -> MockResponse().setResponseCode(503).setHeader("Retry-After", "120")
+                        path == "/api/profiles" -> json("""{"profiles":[{"name":"demo"},{"name":"other"}]}""")
+                        path == "/api/profiles/active" -> json("""{"current":"demo","active":"demo"}""")
+                        path.endsWith("/requests/${first.id}") -> {
+                            reads += first.id
+                            when (round.get()) {
+                                0 -> {
+                                    registration.setPaused(true)
+                                    registration.setPaused(false)
+                                    MockResponse().setResponseCode(404).setBody("{}")
+                                }
+                                1 -> result(first, "other-device")
+                                else -> {
+                                    registration.prepare(device, withdrawing = true)
+                                    result(first, device)
+                                }
+                            }
+                        }
+                        path.endsWith("/requests/${second.id}") -> {
+                            reads += second.id
+                            result(second, device)
+                        }
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+        localHttpsTestServer(app, dispatcher).use { fixture ->
+            val binding = mobileBinding(fixture.scope, profile)
+            device = binding.id
+            registration = MobileRegistration(app, fixture.scope, profile, false)
+            registration.prepare(device, withdrawing = false)
+            registration.acknowledge(device, withdrawn = false)
+            val receipts = MobileReceiptLog(app, fixture.scope, profile)
+            val ledger = MobileEffectLedger(app, fixture.scope, profile)
+            receipts.prepare(binding, first, answer)
+            receipts.prepare(binding, second, answer, parallel = true)
+            assertTrue(ledger.reserve(binding, second))
+
+            suspend fun verify() = MobileSharingSession(app, fixture.account, profile, null, LocalCalendarSource(app)).verifyPending()
+
+            runBlocking {
+                assertEquals(SharingAvailability.ServerBusy, probeMobileSharingV2(fixture.api.mobileConnector("other")::setupV2))
+                assertTrue(runCatching { verify() }.isFailure)
+                assertEquals(listOf(first.id), reads)
+                assertEquals(listOf(first.id, second.id), registration.pendingReceiptIds())
+                assertNotNull(ledger.unconfirmed)
+
+                round.set(1)
+                val report = verify()
+                assertEquals(setOf(first.id), report.retryableIds)
+                assertEquals(listOf(second.id), report.settledIds)
+                assertTrue(report.unverifiableIds.isEmpty())
+                assertEquals(listOf(first.id), registration.pendingReceiptIds())
+                assertNull(ledger.unconfirmed)
+
+                round.set(2)
+                assertTrue(runCatching { verify() }.isFailure)
+                assertEquals(listOf(first.id, first.id, second.id, first.id), reads)
+                assertTrue(registration.withdrawalPending)
+                assertEquals(listOf(first.id), registration.pendingReceiptIds())
+                assertTrue(fixture.api.services.isServerDelayed(fixture.api.services.mobileSetupTarget()))
+            }
+        }
+    }
+
     @Test fun perItemReceiptDismissAfterTempCleanupPreservesNewerReceiptAndAvoidsPermanentRevoke() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val profile = "demo"
@@ -1133,16 +1233,16 @@ class MobileActionDeviceTest {
         val step = AtomicInteger(0)
         lateinit var boundDeviceId: String
         val seenPausedReceiptGet = AtomicBoolean(false)
+        val setupCalls = AtomicInteger()
         val dispatcher =
             object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     val path = request.requestUrl?.encodedPath.orEmpty()
                     return when {
-                        path.endsWith("/setup") ->
-                            MockResponse()
-                                .setResponseCode(200)
-                                .addHeader("Content-Type", "application/json")
-                                .setBody("""{"protocol_version":2,"plugin_version":"2.0.4","state":"ready","profiles":["demo"]}""")
+                        path.endsWith("/setup") -> {
+                            setupCalls.incrementAndGet()
+                            MockResponse().setResponseCode(429).setHeader("Retry-After", "120")
+                        }
                         path.endsWith("/api/profiles") ->
                             MockResponse()
                                 .setResponseCode(200)
@@ -1186,6 +1286,10 @@ class MobileActionDeviceTest {
             reg.acknowledge(binding.id, withdrawn = false)
             reg.setPaused(true)
             receipts.prepare(binding, taskPaused, mobileResult("succeeded"), parallel = true)
+            // A different Bot just hit the instance-wide setup limit. The panel must still reach pending receipts.
+            runBlocking {
+                assertEquals(SharingAvailability.RateLimited, probeMobileSharingV2(fixture.api.mobileConnector("other")::setupV2))
+            }
             val emptySource =
                 object : MobileCalendarSource {
                     override fun permitted() = false
@@ -1228,6 +1332,8 @@ class MobileActionDeviceTest {
                 runCatching { ui.onNodeWithText("已自行核对，关闭此条提示").assertExists() }.isSuccess
             }
             assertTrue("Expected GET /requests/req-paused-1072 (200 expired)", seenPausedReceiptGet.get())
+            assertEquals(1, setupCalls.get())
+            assertTrue(fixture.api.services.isServerDelayed(fixture.api.services.mobileSetupTarget()))
             ui.onNodeWithText("已自行核对，关闭此条提示").performScrollTo().performClick()
             ui.onNodeWithText("确认关闭").performClick()
             ui.waitUntil(timeoutMillis = 5_000L) { !receipts.hasPending }

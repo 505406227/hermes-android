@@ -197,7 +197,7 @@ internal object LocalCalendarBridgeProtocol {
             "reminder_minutes",
         )
     val RRULE_FREQUENCIES = setOf("DAILY", "WEEKLY", "MONTHLY", "YEARLY")
-    val RRULE_DAYS = setOf("MO", "TU", "WE", "TH", "FR", "SA", "SU")
+    val RRULE_DAYS = listOf("MO", "TU", "WE", "TH", "FR", "SA", "SU")
     val ALERT_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX")
 }
 
@@ -2958,17 +2958,25 @@ internal class PhoneCalendarTaskHandler(
             }
         }
         parts["BYDAY"]?.let { rawDays ->
-            val days = rawDays.split(',').map { it.trim().uppercase() }.filter { it.isNotEmpty() }
-            if (days.isEmpty() || days.any { it !in LocalCalendarBridgeProtocol.RRULE_DAYS }) {
+            val days = rawDays.split(',').mapTo(mutableSetOf()) { it.trim().uppercase() }
+            if (days.any { it !in LocalCalendarBridgeProtocol.RRULE_DAYS }) {
                 throw LocalCalendarTaskException(400, "invalid_rrule", "Invalid rrule BYDAY token.")
             }
+            parts["BYDAY"] = LocalCalendarBridgeProtocol.RRULE_DAYS.filter { it in days }.joinToString(",")
         }
         parts["UNTIL"]?.let { until ->
             if (!Regex("\\d{8}T\\d{6}Z|\\d{8}").matches(until)) {
                 throw LocalCalendarTaskException(400, "invalid_rrule", "Invalid rrule UNTIL format.")
             }
         }
-        return cleaned
+        // Use the same normalized values for review and writing. Keep date-only UNTIL as a date.
+        return buildList {
+            add("FREQ=$freq")
+            parts["INTERVAL"]?.toInt()?.takeIf { it > 1 }?.let { add("INTERVAL=$it") }
+            parts["BYDAY"]?.let { add("BYDAY=$it") }
+            parts["COUNT"]?.let { add("COUNT=${it.toInt()}") }
+            parts["UNTIL"]?.let { add("UNTIL=$it") }
+        }.joinToString(";")
     }
 
     private fun optionalCalendarIds(json: JSONObject): Set<String> {

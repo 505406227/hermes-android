@@ -393,25 +393,50 @@ internal class MobileSharingSession(
     suspend fun verifyPending(): MobileReceiptVerificationReport =
         receiver.use {
             require(!listening)
-            val enrollment = MobileRegistration(context, account.storage, profile, false)
+            val caller = currentCoroutineContext()
+            val gateway = account.api.nativeGateway
+            val authentication = gateway.authenticationGeneration
+            val enrollment = MobileRegistration(context, account.storage, profile, false, originalProfile)
+            val registrationEpoch = enrollment.sessionEpoch
+            val deviceId = enrollment.deviceId ?: throw MissingMobileBinding()
+            val subject = MobileGrantSubject(account.api.origin.toString(), account.storage.identity, deviceId, profile)
+            val sessionEpoch = grantStore?.sessionEpochFor(subject)
+
+            fun checkOwner() {
+                caller.ensureActive()
+                checkAccess()
+                check(gateway.authenticationGeneration == authentication && grantStore?.sessionEpochFor(subject) == sessionEpoch)
+                check(enrollment.sessionEpoch == registrationEpoch && !enrollment.retired && !enrollment.withdrawalPending)
+            }
+
+            checkOwner()
             val (binding, pending) =
                 withContext(Dispatchers.IO) {
                     val existing = existingMobileBinding(account.storage, profile, previous = false)
-                    check(existing.id == enrollment.deviceId && !enrollment.retired)
+                    check(existing.id == deviceId && enrollment.deviceId == deviceId)
                     existing to receipts.outstanding(existing).also { check(it.isNotEmpty()) }
                 }
-            checkAccess()
-            val client = account.api.mobileConnector(profile, ::checkAccess)
-            client.setupV2()
+            // GET requests/{id} needs the current Bot and original device, not the instance-wide setup probe.
+            checkOwner()
             checkProfile()
+            val access = gateway.phoneProfileAccess(profile)
+
+            fun checkBinding() {
+                checkOwner()
+                check(access.current && enrollment.deviceId == binding.id)
+            }
+
+            val client = account.api.mobileConnector(profile, ::checkBinding)
             val reportItems = mutableListOf<MobileReceiptVerificationItem>()
             // An unresolved claim must not mask another independently verifiable result.
             for (receipt in pending) {
-                checkAccess()
+                checkBinding()
                 val outcome = client.inspectReceipt(binding, receipt)
+                // A late 404 could otherwise enable dismissal under a different session.
+                checkBinding()
                 if (outcome == MobileReceiptVerificationStatus.VERIFIED_SETTLED) {
-                    checkAccess()
                     withContext(Dispatchers.IO) {
+                        checkBinding()
                         receipts.settle(binding, receipt)
                         MobileEffectLedger(context, account.storage, profile).settle(binding.effectKeyForRequestId(profile, receipt.id))
                     }
@@ -419,11 +444,14 @@ internal class MobileSharingSession(
                 val detail =
                     when (outcome) {
                         MobileReceiptVerificationStatus.VERIFIED_SETTLED -> "已确认"
-                        MobileReceiptVerificationStatus.CONFIRMED_UNVERIFIABLE -> "服务器未保留匹配结果"
+                        MobileReceiptVerificationStatus.CONFIRMED_UNVERIFIABLE -> "暂时查不到结果"
                         MobileReceiptVerificationStatus.TRANSIENT_OR_BLOCKED -> "暂时无法核对"
                     }
                 reportItems += MobileReceiptVerificationItem(receipt.id, binding.id, outcome, detail)
             }
+            // Settling the last receipt of a cleaned-up temporary registration clears its device ID.
+            checkOwner()
+            check(access.current)
             MobileReceiptVerificationReport(binding.id, reportItems)
         }
 

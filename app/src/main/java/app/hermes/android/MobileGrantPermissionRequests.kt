@@ -799,8 +799,8 @@ private fun evaluateHealthPermissions(
                     id = "health.sdk",
                     title = "Health Connect 服务",
                     state = RuntimePermissionState.UNAVAILABLE,
-                    statusLabel = "系统不可用",
-                    detail = "当前设备不支持 Health Connect，无法读写系统健康数据。",
+                    statusLabel = if (snapshot.healthConnectLoadError != null) "读取失败" else "系统不可用",
+                    detail = snapshot.healthConnectLoadError ?: "当前设备不支持 Health Connect，无法读写系统健康数据。",
                     actionLabel = null,
                     action = GrantPermissionActionKind.None,
                     fallbackGuidance = "替代方式：可直接在对话中手动告知步数、睡眠、体重或饮水等记录。",
@@ -813,7 +813,7 @@ private fun evaluateHealthPermissions(
                     title = "Health Connect 服务",
                     state = RuntimePermissionState.UNAVAILABLE,
                     statusLabel = "需要更新",
-                    detail = "当前设备的 Health Connect 需要更新后才能申请或读写健康权限。",
+                    detail = snapshot.healthConnectLoadError ?: "当前设备的 Health Connect 需要更新后才能申请或读写健康权限。",
                     actionLabel = "打开 Health Connect",
                     action =
                         GrantPermissionActionKind.OpenSystemSettings(
@@ -1417,9 +1417,36 @@ internal fun readAndroidGrantOsPermissionSnapshot(
     )
 }
 
+/** Navigation has no result to display. Keep a failure only beside the action that failed. */
+internal sealed interface GrantPermissionNotice {
+    data class LaunchFailure(
+        val item: GrantPermissionItem,
+        val reason: String,
+    ) : GrantPermissionNotice
+
+    data class Folder(
+        val message: String,
+    ) : GrantPermissionNotice
+
+    fun messageFor(
+        items: List<GrantPermissionItem>,
+        folderPickerVisible: Boolean = false,
+    ): String? =
+        when (this) {
+            is LaunchFailure -> reason.takeIf { item in items }
+            is Folder -> message.takeIf { folderPickerVisible || items.any { it.action == GrantPermissionActionKind.PickSharedFolder } }
+        }
+}
+
+internal fun GrantPermissionItem.launchNotice(result: SystemPermissionLaunchResult): GrantPermissionNotice? =
+    when (result) {
+        is SystemPermissionLaunchResult.Launched -> null
+        is SystemPermissionLaunchResult.Failed -> GrantPermissionNotice.LaunchFailure(this, result.reason)
+    }
+
 internal class MobileGrantPermissionController(
     val snapshot: MobileGrantOsPermissionSnapshot,
-    val lastNotice: String?,
+    val lastNotice: GrantPermissionNotice?,
     val dispatch: (GrantPermissionItem) -> Unit,
     val refresh: () -> Unit,
 )
@@ -1432,6 +1459,7 @@ internal class MobileGrantPermissionController(
 @Composable
 internal fun rememberMobileGrantPermissionController(
     probeHealthConnect: Boolean,
+    editor: Pair<MobileCapability, MobileCapabilityGrant?>?,
     snapshotOverride: MobileGrantOsPermissionSnapshot? = null,
     onActionOverride: ((GrantPermissionItem) -> Unit)? = null,
     folderOwner: String? = null,
@@ -1444,7 +1472,7 @@ internal fun rememberMobileGrantPermissionController(
     val activity = LocalActivity.current ?: context.findGrantHostActivityOrNull()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var refreshTick by remember { mutableIntStateOf(0) }
-    var lastNotice by remember { mutableStateOf<String?>(null) }
+    var lastNotice by remember(folderOwner, folderProfile, folderSiteKey, editor) { mutableStateOf<GrantPermissionNotice?>(null) }
     var healthGranted by remember { mutableStateOf<Set<String>>(emptySet()) }
     var healthLoaded by remember { mutableStateOf(false) }
     var healthLoadError by remember { mutableStateOf<String?>(null) }
@@ -1460,15 +1488,9 @@ internal fun rememberMobileGrantPermissionController(
         rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
             val asked = pendingRuntimeRequested.ifEmpty { results.keys.toList() }
             pendingRuntimeRequested = emptyList()
-            val denied = asked.filter { perm -> results[perm] != true }
+            val denied = asked.filter { perm -> results[perm] == false }
             val granted = asked.filter { perm -> results[perm] == true }
             recordPromptHistory(context, addKeys = denied, clearKeys = granted)
-            lastNotice =
-                when {
-                    denied.isEmpty() && granted.isNotEmpty() -> "系统许可已更新，已刷新状态（不会自动补发旧请求）。"
-                    denied.isNotEmpty() -> "未授予所选系统许可，可重新申请或前往系统设置开启。"
-                    else -> null
-                }
             refreshTick++
         }
 
@@ -1476,7 +1498,7 @@ internal fun rememberMobileGrantPermissionController(
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
             if (uri == null) return@rememberLauncherForActivityResult
             if (!isSafeSharedFolderTreeUri(context, uri)) {
-                lastNotice = "不允许选择应用私有目录，请选择外部共享文件夹。"
+                lastNotice = GrantPermissionNotice.Folder("不允许选择应用私有目录，请选择外部共享文件夹。")
                 return@rememberLauncherForActivityResult
             }
             val account = DashboardSessions.get(context).account
@@ -1503,10 +1525,10 @@ internal fun rememberMobileGrantPermissionController(
                         }.getOrNull()
                     }
                 if (writable == null) {
-                    lastNotice = "无法持久化该文件夹权限，请重新选择。"
+                    lastNotice = GrantPermissionNotice.Folder("无法持久化该文件夹权限，请重新选择。")
                 } else {
                     val modeText = if (writable) "可读写" else "只读"
-                    lastNotice = "已暂存文件夹「$label」（$modeText），保存授权后生效。"
+                    lastNotice = GrantPermissionNotice.Folder("已暂存文件夹「$label」（$modeText），保存授权后生效。")
                     onFolderPicked?.invoke(uri.toString())
                     refreshTick++
                 }
@@ -1547,14 +1569,14 @@ internal fun rememberMobileGrantPermissionController(
                     .onSuccess { granted ->
                         runCatching { account?.api?.nativeGateway?.forgetPhoneAccess(profile) }
                         val modeText = if (granted.writable) "可读写" else "只读"
-                        lastNotice = "已授权文件夹「${granted.label}」（$modeText）。"
+                        lastNotice = GrantPermissionNotice.Folder("已授权文件夹「${granted.label}」（$modeText）。")
                         onFolderPicked?.invoke(granted.treeUri)
                         refreshTick++
                     }.onFailure {
-                        lastNotice = "无法持久化该文件夹权限，请重新选择。"
+                        lastNotice = GrantPermissionNotice.Folder("无法持久化该文件夹权限，请重新选择。")
                     }
             } else {
-                lastNotice = "已选择文件夹「$label」。"
+                lastNotice = GrantPermissionNotice.Folder("已选择文件夹「$label」。")
                 onFolderPicked?.invoke(uri.toString())
                 refreshTick++
             }
@@ -1572,12 +1594,6 @@ internal fun rememberMobileGrantPermissionController(
             healthSourcesError = null
             val missing = asked - grantedSet
             recordPromptHistory(context, addKeys = missing, clearKeys = grantedSet)
-            lastNotice =
-                when {
-                    asked.isNotEmpty() && missing.isEmpty() -> "Health Connect 许可已更新，已刷新状态（不会自动补发旧请求）。"
-                    missing.isNotEmpty() -> "仍有 ${missing.size} 项 Health Connect 许可未开启，可前往 Health Connect 管理页手动开启。"
-                    else -> null
-                }
             refreshTick++
         }
 
@@ -1620,9 +1636,6 @@ internal fun rememberMobileGrantPermissionController(
         healthSources = probeState.localConnectedSources
         healthSourcesLoaded = probeState.localConnectedSourcesLoaded
         healthSourcesError = probeState.localConnectedSourcesError
-        if (probeState.loadError != null) {
-            lastNotice = probeState.loadError
-        }
     }
 
     val liveSnapshot =
@@ -1650,7 +1663,7 @@ internal fun rememberMobileGrantPermissionController(
                 )
             }
 
-    fun launchLocationSettings() {
+    fun launchLocationSettings(item: GrantPermissionItem) {
         val candidates =
             listOf(
                 Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
@@ -1659,7 +1672,6 @@ internal fun rememberMobileGrantPermissionController(
         for (intent in candidates) {
             try {
                 context.applicationContext.startActivity(intent)
-                lastNotice = "已打开系统定位设置，开启后返回将自动刷新状态。"
                 return
             } catch (_: ActivityNotFoundException) {
                 continue
@@ -1667,7 +1679,7 @@ internal fun rememberMobileGrantPermissionController(
                 continue
             }
         }
-        lastNotice = "设备未提供系统定位设置入口，请在手机系统设置中手动开启位置信息。"
+        lastNotice = GrantPermissionNotice.LaunchFailure(item, "设备未提供系统定位设置入口，请在手机系统设置中手动开启位置信息。")
     }
 
     val dispatch: (GrantPermissionItem) -> Unit = { item ->
@@ -1694,9 +1706,7 @@ internal fun rememberMobileGrantPermissionController(
                                         SystemPermissionRequest(SystemPermissionDestination.APP_DETAILS),
                                     ),
                                 )
-                            if (fallback is SystemPermissionLaunchResult.Failed) {
-                                lastNotice = fallback.reason
-                            }
+                            lastNotice = item.launchNotice(fallback)
                         }
                     }
                 }
@@ -1714,9 +1724,7 @@ internal fun rememberMobileGrantPermissionController(
                                         SystemPermissionRequest(SystemPermissionDestination.HEALTH_CONNECT_PERMISSIONS),
                                     ),
                                 )
-                            if (fallback is SystemPermissionLaunchResult.Failed) {
-                                lastNotice = fallback.reason
-                            }
+                            lastNotice = item.launchNotice(fallback)
                         }
                     }
                 }
@@ -1727,19 +1735,14 @@ internal fun rememberMobileGrantPermissionController(
                         runCatching { MobileReminders(context).prepareChannel() }
                     }
                     val plan = SystemPermissionRouter.planIntents(context.packageName, action.request)
-                    when (val result = settingsLauncher.launch(plan)) {
-                        is SystemPermissionLaunchResult.Launched ->
-                            lastNotice = "已前往「${action.request.destination.titleZh}」，调整后返回将自动刷新状态。"
-                        is SystemPermissionLaunchResult.Failed ->
-                            lastNotice = result.reason
-                    }
+                    lastNotice = item.launchNotice(settingsLauncher.launch(plan))
                 }
-                GrantPermissionActionKind.OpenLocationSettings -> launchLocationSettings()
+                GrantPermissionActionKind.OpenLocationSettings -> launchLocationSettings(item)
                 GrantPermissionActionKind.PickSharedFolder -> {
                     try {
                         folderPickerLauncher.launch(null)
                     } catch (_: RuntimeException) {
-                        lastNotice = "无法打开系统文件夹选择器。"
+                        lastNotice = GrantPermissionNotice.Folder("无法打开系统文件夹选择器。")
                     }
                 }
             }
@@ -1760,11 +1763,11 @@ internal fun CapabilitySystemPermissionsSection(
     onAction: (GrantPermissionItem) -> Unit,
     notice: String? = null,
 ) {
-    if (items.isEmpty()) return
+    if (items.isEmpty() && notice.isNullOrBlank()) return
     val scheme = MaterialTheme.colorScheme
     val cardShape = RoundedCornerShape(14.dp)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("系统权限", style = MaterialTheme.typography.labelLarge)
+        if (items.isNotEmpty()) Text("系统权限", style = MaterialTheme.typography.labelLarge)
         notice?.takeIf { it.isNotBlank() }?.let { msg ->
             Text(
                 msg,
