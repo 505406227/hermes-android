@@ -379,6 +379,7 @@ data class SessionMessage(
     internal val photoPreview: SentPhotoPreview? = null,
     /** Explicit server verdict, or a result object whose metadata would be lost when rendering its text. */
     internal val toolFailed: Boolean? = null,
+    internal val toolStatus: String? = null,
     internal val inputFilesDigest: String? = null,
     internal val toolDevice: ToolDevice? = null,
     internal val toolDevices: Map<String, ToolRoute> = emptyMap(),

@@ -14,6 +14,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -512,6 +513,529 @@ class NativeTurnTest {
         val nestedErr = """{"ok":false,"message":"page err","meta":{"isError":true}}"""
         assertFalse(nativeToolFailed("browser_cdp", nestedErr))
         assertFalse(nativeToolFailed("custom_tool", """{"isError":true}"""))
+    }
+
+    @Test
+    fun flatHistoryMapsCompleteComputerUseFailuresAndPreservesTruncationAndMaskingContracts() {
+        // Synthetic flat-history fixtures (distinct from compact upstream history that may omit tool payloads).
+        val pausedJson =
+            """{"ok":false,"action":"press_key","code":"paused_by_user",""" +
+                """"message":"paused_by_user (user_touch): Screen control is paused."}"""
+        val pausedObj = JSONObject(pausedJson)
+        val okJson = """{"ok":true,"action":"press_key","message":"ok"}"""
+        val declinedJson = """{"ok":false,"code":"x","declined":true}"""
+        val cronDeclinedJson = """{"success":false,"declined":true,"error":"User declined"}"""
+        val guardrailJson = """{"is_error":true,"guardrail_refusal":true}"""
+        val writeNestedJson = """{"bytes_written":42,"path":"report.md","meta":{"isError":true}}"""
+        val officeNestedJson = """{"id":"0123456789abcdef0123456789abcdef","meta":{"isError":true}}"""
+        val browserNestedJson = """{"ok":false,"message":"page err","meta":{"isError":true}}"""
+
+        fun toolRow(
+            id: Long,
+            nameKey: String,
+            nameVal: String,
+            content: Any,
+            isError: Boolean? = null,
+            truncated: Boolean = false,
+            displayContent: String? = null,
+        ): JSONObject =
+            JSONObject()
+                .put("id", id)
+                .put("role", "tool")
+                .put("tool_call_id", "call-$id")
+                .put(nameKey, nameVal)
+                .put("content", content)
+                .apply {
+                    if (isError != null) put("is_error", isError)
+                    if (truncated) put("truncated", true)
+                    if (displayContent != null) put("display_content", displayContent)
+                }
+
+        fun mappedTool(row: JSONObject): Part.Tool =
+            mapHistory(readHistoryRows(JSONArray().put(row)))
+                .single()
+                .parts
+                .filterIsInstance<Part.Tool>()
+                .single()
+
+        // 1. Complete computer_use paused_by_user: String & JSONObject, tool_name & name, explicit is_error=false & omitted.
+        val pausedCombos =
+            listOf(
+                toolRow(101, "tool_name", "computer_use", pausedJson, isError = false),
+                toolRow(102, "tool_name", "computer_use", pausedJson, isError = null),
+                toolRow(103, "name", "computer_use", pausedJson, isError = false),
+                toolRow(104, "name", "computer_use", pausedJson, isError = null),
+                toolRow(105, "tool_name", "computer_use", pausedObj, isError = false),
+                toolRow(106, "tool_name", "computer_use", pausedObj, isError = null),
+                toolRow(107, "name", "computer_use", pausedObj, isError = false),
+                toolRow(108, "name", "computer_use", pausedObj, isError = null),
+            )
+        for (row in pausedCombos) {
+            val part = mappedTool(row)
+            assertTrue("Expected failed=true for row id=${row.getLong("id")}", part.failed)
+            assertEquals("paused", part.status)
+            assertTrue(toolIsPaused(part))
+            assertFalse(toolIsRunning(part))
+            assertEquals("已暂停", toolDisplayStateLabel(part))
+        }
+
+        val notAllowedPart =
+            mappedTool(toolRow(109, "tool_name", "computer_use", """{"ok":false,"code":"not_allowed"}""", isError = false))
+        assertTrue(notAllowedPart.failed)
+        assertEquals("failed", notAllowedPart.status)
+        assertEquals("失败", toolDisplayStateLabel(notAllowedPart))
+
+        // 2. Normal computer_use success stays completed.
+        for (row in listOf(
+            toolRow(111, "tool_name", "computer_use", okJson, isError = false),
+            toolRow(112, "name", "computer_use", JSONObject(okJson), isError = null),
+        )) {
+            val part = mappedTool(row)
+            assertFalse(part.failed)
+            assertEquals("completed", part.status)
+            assertEquals("完成", toolDisplayStateLabel(part))
+        }
+
+        // 3. Cronjob declined -> reopen and guardrail refusals stay non-failed yet display neutral "已拒绝" (never green "完成").
+        for (row in listOf(
+            toolRow(121, "tool_name", "computer_use", declinedJson, isError = false),
+            toolRow(122, "name", "computer_use", JSONObject(declinedJson), isError = null),
+            toolRow(123, "tool_name", "cronjob", cronDeclinedJson, isError = false),
+            toolRow(124, "tool_name", "read_file", guardrailJson, isError = false),
+        )) {
+            val part = mappedTool(row)
+            assertFalse("Expected declined/refusal not failed for id=${row.getLong("id")}", part.failed)
+            assertEquals("declined", part.status)
+            assertTrue(toolIsDeclined(part))
+            assertFalse(toolIsRunning(part))
+            assertEquals("已拒绝", toolDisplayStateLabel(part))
+            assertTrue(discoverArtifactsFromMessage("", listOf(part), messageId = row.getLong("id")).isEmpty())
+            assertNull(ServerDelivery.from(part))
+        }
+
+        // Live cronjob declined -> orderedAssistantParts -> NativeRunningTools merge preserve declined neutral display.
+        apply(
+            23,
+            "tool.complete",
+            JSONObject()
+                .put("tool_id", "cron-declined-live")
+                .put("name", "cronjob")
+                .put("is_error", false)
+                .put("result", cronDeclinedJson),
+        )
+        val liveDeclined = turn.parts.filterIsInstance<Part.Tool>().single { it.callId == "cron-declined-live" }
+        assertFalse(liveDeclined.failed)
+        assertEquals("declined", liveDeclined.status)
+        assertEquals("已拒绝", toolDisplayStateLabel(liveDeclined))
+
+        val orderedParts =
+            orderedAssistantParts(
+                JSONArray()
+                    .put(JSONObject().put("type", "tool_use").put("id", "cu-ord").put("name", "computer_use"))
+                    .put(JSONObject().put("type", "tool_result").put("tool_use_id", "cu-ord").put("output", pausedObj)),
+            )
+        val orderedPaused = orderedParts.filterIsInstance<Part.Tool>().single()
+        assertTrue(orderedPaused.failed)
+        assertEquals("paused", orderedPaused.status)
+        assertEquals("已暂停", toolDisplayStateLabel(orderedPaused))
+
+        // 4. Nested meta.isError on non-computer_use tools never marks failure (incl. patch success:true).
+        val patchNestedJson = """{"success":true,"diff":"...","meta":{"isError":true}}"""
+        for (row in listOf(
+            toolRow(131, "tool_name", "write_file", writeNestedJson, isError = false),
+            toolRow(132, "name", "write_file", JSONObject(writeNestedJson), isError = null),
+            toolRow(133, "tool_name", "phone_office", officeNestedJson, isError = false),
+            toolRow(134, "tool_name", "browser_cdp", browserNestedJson, isError = false),
+            toolRow(135, "tool_name", "patch", patchNestedJson, isError = false),
+        )) {
+            val part = mappedTool(row)
+            assertFalse("Expected non-computer_use tool not failed for id=${row.getLong("id")}", part.failed)
+            assertEquals("completed", part.status)
+            assertEquals("完成", toolDisplayStateLabel(part))
+        }
+        assertTrue(mappedTool(toolRow(136, "tool_name", "computer_use", declinedJson, isError = true)).failed)
+
+        // 5. Truncated rows never infer failure, declined, or paused from partial payloads; explicit is_error=true still fails.
+        for (truncatedPayload in listOf(pausedJson, cronDeclinedJson)) {
+            val tFalse = mappedTool(toolRow(141, "tool_name", "computer_use", truncatedPayload, isError = false, truncated = true))
+            val tNull = mappedTool(toolRow(142, "tool_name", "computer_use", truncatedPayload, isError = null, truncated = true))
+            assertFalse(tFalse.failed)
+            assertEquals("completed", tFalse.status)
+            assertFalse(tNull.failed)
+            assertEquals("completed", tNull.status)
+        }
+        assertTrue(mappedTool(toolRow(143, "tool_name", "computer_use", pausedJson, isError = true, truncated = true)).failed)
+
+        // 6. display_content (string, empty string, JSONObject) masking hidden raw content never inspects hidden raw payload.
+        val masked =
+            mappedTool(
+                toolRow(
+                    id = 151,
+                    nameKey = "tool_name",
+                    nameVal = "computer_use",
+                    content = pausedJson,
+                    isError = false,
+                    displayContent = "hidden summary",
+                ),
+            )
+        assertFalse(masked.failed)
+        assertEquals("completed", masked.status)
+        assertEquals("hidden summary", masked.result)
+
+        val maskedEmpty =
+            mappedTool(
+                toolRow(
+                    id = 152,
+                    nameKey = "tool_name",
+                    nameVal = "computer_use",
+                    content = cronDeclinedJson,
+                    isError = false,
+                    displayContent = "",
+                ),
+            )
+        assertFalse(maskedEmpty.failed)
+        assertEquals("completed", maskedEmpty.status)
+
+        val maskedObjRow =
+            JSONObject()
+                .put("id", 153L)
+                .put("role", "tool")
+                .put("tool_call_id", "call-153")
+                .put("tool_name", "computer_use")
+                .put("content", pausedJson)
+                .put("is_error", false)
+                .put("display_content", JSONObject().put("summary", "ok"))
+        val maskedObjPart = mappedTool(maskedObjRow)
+        assertFalse(maskedObjPart.failed)
+        assertEquals("completed", maskedObjPart.status)
+
+        // 7. M3: legacy/synthetic SessionMessage with toolStatus=null and toolFailed=false still classifies declined/paused.
+        val legacyDeclined =
+            mapHistory(
+                listOf(
+                    SessionMessage(
+                        role = "tool",
+                        content = cronDeclinedJson,
+                        toolName = "cronjob",
+                        toolCallId = "legacy-cron",
+                        serverId = 161L,
+                        toolFailed = false,
+                        toolStatus = null,
+                    ),
+                ),
+            ).single().parts.filterIsInstance<Part.Tool>().single()
+        assertFalse(legacyDeclined.failed)
+        assertEquals("declined", legacyDeclined.status)
+        assertEquals("已拒绝", toolDisplayStateLabel(legacyDeclined))
+
+        val legacyPaused =
+            mapHistory(
+                listOf(
+                    SessionMessage(
+                        role = "tool",
+                        content = pausedJson,
+                        toolName = "computer_use",
+                        toolCallId = "legacy-cu",
+                        serverId = 162L,
+                        toolFailed = false,
+                        toolStatus = null,
+                    ),
+                ),
+            ).single().parts.filterIsInstance<Part.Tool>().single()
+        assertTrue(legacyPaused.failed)
+        assertEquals("paused", legacyPaused.status)
+        assertEquals("已暂停", toolDisplayStateLabel(legacyPaused))
+
+        // 8. M4: ServerDelivery.from(SessionMessage) accepts clean image_generate
+        // and rejects declined, guardrail_refusal, and non-completed status.
+        val cleanImg =
+            SessionMessage(
+                role = "tool",
+                content = """{"success":true,"image":"/images/out.png"}""",
+                toolName = "image_generate",
+                toolCallId = "img-1",
+                serverId = 170L,
+                toolFailed = false,
+                toolStatus = "completed",
+            )
+        assertNotNull(ServerDelivery.from(cleanImg))
+        assertNull(ServerDelivery.from(cleanImg.copy(toolStatus = "declined")))
+        assertNull(ServerDelivery.from(cleanImg.copy(content = """{"success":true,"image":"/images/out.png","declined":true}""")))
+        assertNull(ServerDelivery.from(cleanImg.copy(content = """{"success":true,"image":"/images/out.png","guardrail_refusal":true}""")))
+
+        // 9. L1: truncated orderedAssistantParts never infers paused/declined from partial output.
+        val truncatedOrdered =
+            orderedAssistantParts(
+                JSONArray()
+                    .put(JSONObject().put("type", "tool_use").put("id", "cu-trunc").put("name", "computer_use"))
+                    .put(JSONObject().put("type", "tool_result").put("tool_use_id", "cu-trunc").put("output", pausedObj)),
+                truncated = true,
+            ).filterIsInstance<Part.Tool>().single()
+        assertFalse(truncatedOrdered.failed)
+        assertEquals("completed", truncatedOrdered.status)
+
+        // 10. runningTools / settleRunningTools preserves declined status when merging stored + live tool.
+        val storedDeclinedPart =
+            Part.Tool(
+                callId = "cron-merge",
+                name = "cronjob",
+                status = "declined",
+                preview = "",
+                result = cronDeclinedJson,
+                durationMs = 0L,
+                failed = false,
+                serverMessageId = 181L,
+            )
+        val liveCompletedPart =
+            storedDeclinedPart.copy(status = "completed", serverMessageId = null, durationMs = 12L)
+        val userRow = ChatMsg("user", listOf(Part.Text("schedule")), serverId = 180L, nativeAdmissionId = "admission-1")
+        val toolMsg = ChatMsg("assistant", listOf(storedDeclinedPart), serverId = 181L)
+        val historyRows = listOf(userRow, toolMsg)
+        val matches = historyRows.runningTools(stream, listOf(liveCompletedPart))
+        assertEquals(1, matches.size)
+        val settled = historyRows.settleRunningTools(matches)
+        val mergedTool = settled[1].parts.single() as Part.Tool
+        assertEquals(12L, mergedTool.durationMs)
+        assertFalse(mergedTool.failed)
+        assertEquals("declined", mergedTool.status)
+        assertEquals("已拒绝", toolDisplayStateLabel(mergedTool))
+    }
+
+    @Test
+    fun transcriptPreviewRoundTripPreservesJudgedToolOutcomesWithoutLeakingHiddenBody() {
+        val pausedJson =
+            """{"ok":false,"action":"drag","code":"paused_by_user",""" +
+                """"message":"paused_by_user (user_touch): Screen control is paused."}"""
+        val cronDeclinedJson = """{"success":false,"declined":true,"error":"User declined"}"""
+        val docErrorFalseJson = """{"error":"document text"}"""
+        val hiddenSecret = "TOP_SECRET_RAW_PAYLOAD_DO_NOT_CACHE"
+
+        fun flatToolRow(
+            id: Long,
+            name: String,
+            content: String,
+            isError: Boolean? = null,
+            truncated: Boolean = false,
+            displayContent: String? = null,
+        ): JSONObject =
+            JSONObject()
+                .put("id", id)
+                .put("role", "tool")
+                .put("tool_call_id", "call-$id")
+                .put("tool_name", name)
+                .put("content", content)
+                .apply {
+                    if (isError != null) put("is_error", isError)
+                    if (truncated) put("truncated", true)
+                    if (displayContent != null) put("display_content", displayContent)
+                }
+
+        fun roundTripTool(row: JSONObject): Part.Tool {
+            val initial = readHistoryRows(JSONArray().put(row))
+            val preview = JSONArray().put(initial.single().previewRow())
+            val restored = readHistoryRows(preview, fromPreview = true)
+            return mapHistory(restored)
+                .single()
+                .parts
+                .filterIsInstance<Part.Tool>()
+                .single()
+        }
+
+        // 1. Flat read_file "没有详情" with is_error=true stays failed; error text with is_error=false stays completed.
+        val failedNoDetail = roundTripTool(flatToolRow(201L, "read_file", "没有详情", isError = true))
+        assertTrue(failedNoDetail.failed)
+        assertEquals("failed", failedNoDetail.status)
+        assertEquals("失败", toolDisplayStateLabel(failedNoDetail))
+
+        val okDocWithErrorWord = roundTripTool(flatToolRow(202L, "read_file", docErrorFalseJson, isError = false))
+        assertFalse(okDocWithErrorWord.failed)
+        assertEquals("completed", okDocWithErrorWord.status)
+        assertEquals("完成", toolDisplayStateLabel(okDocWithErrorWord))
+
+        // 2. Flat cronjob declined and computer_use paused_by_user survive preview round-trip verbatim.
+        val declinedCron = roundTripTool(flatToolRow(203L, "cronjob", cronDeclinedJson, isError = false))
+        assertFalse(declinedCron.failed)
+        assertEquals("declined", declinedCron.status)
+        assertEquals("已拒绝", toolDisplayStateLabel(declinedCron))
+        assertTrue(discoverArtifactsFromMessage("", listOf(declinedCron), messageId = 203L).isEmpty())
+        assertNull(ServerDelivery.from(declinedCron))
+
+        val pausedCu = roundTripTool(flatToolRow(204L, "computer_use", pausedJson, isError = false))
+        assertTrue(pausedCu.failed)
+        assertEquals("paused", pausedCu.status)
+        assertEquals("已暂停", toolDisplayStateLabel(pausedCu))
+
+        // 3. Truncated rows preserve judged is_error flag across preview round-trip.
+        val truncFailed = roundTripTool(flatToolRow(205L, "read_file", "没有详情", isError = true, truncated = true))
+        assertTrue(truncFailed.failed)
+        assertEquals("failed", truncFailed.status)
+
+        val truncOk = roundTripTool(flatToolRow(206L, "computer_use", pausedJson, isError = false, truncated = true))
+        assertFalse(truncOk.failed)
+        assertEquals("completed", truncOk.status)
+
+        // 4. display_content-masked rows keep judged outcome while never caching raw hidden body text.
+        val maskedFailRow = flatToolRow(207L, "read_file", hiddenSecret, isError = true, displayContent = "masked summary")
+        val maskedFailPreview = readHistoryRows(JSONArray().put(maskedFailRow)).single().previewRow()
+        assertFalse(maskedFailPreview.toString().contains(hiddenSecret))
+        val maskedFailRestored = mapHistory(readHistoryRows(JSONArray().put(maskedFailPreview), fromPreview = true)).single()
+        val maskedFailTool = maskedFailRestored.parts.single() as Part.Tool
+        assertTrue(maskedFailTool.failed)
+        assertEquals("failed", maskedFailTool.status)
+
+        val maskedOkRow = flatToolRow(208L, "read_file", hiddenSecret, isError = false, displayContent = "masked ok")
+        val maskedOkPreview = readHistoryRows(JSONArray().put(maskedOkRow)).single().previewRow()
+        assertFalse(maskedOkPreview.toString().contains(hiddenSecret))
+        val maskedOkRestored = mapHistory(readHistoryRows(JSONArray().put(maskedOkPreview), fromPreview = true)).single()
+        val maskedOkTool = maskedOkRestored.parts.single() as Part.Tool
+        assertFalse(maskedOkTool.failed)
+        assertEquals("completed", maskedOkTool.status)
+
+        // 5. Ordered assistant blocks preserve paused/declined/failed/completed without flattening paused -> failed.
+        val orderedRow =
+            JSONObject()
+                .put("id", 210L)
+                .put("role", "assistant")
+                .put(
+                    "content",
+                    JSONArray()
+                        .put(JSONObject().put("type", "tool_use").put("id", "o-paused").put("name", "computer_use"))
+                        .put(
+                            JSONObject()
+                                .put("type", "tool_result")
+                                .put("tool_use_id", "o-paused")
+                                .put("output", JSONObject(pausedJson))
+                                .put("is_error", false),
+                        ).put(JSONObject().put("type", "tool_use").put("id", "o-declined").put("name", "cronjob"))
+                        .put(
+                            JSONObject()
+                                .put("type", "tool_result")
+                                .put("tool_use_id", "o-declined")
+                                .put("output", JSONObject(cronDeclinedJson))
+                                .put("is_error", false),
+                        ).put(JSONObject().put("type", "tool_use").put("id", "o-failed").put("name", "read_file"))
+                        .put(
+                            JSONObject()
+                                .put("type", "tool_result")
+                                .put("tool_use_id", "o-failed")
+                                .put("output", "没有详情")
+                                .put("is_error", true),
+                        ).put(JSONObject().put("type", "tool_use").put("id", "o-ok").put("name", "read_file"))
+                        .put(
+                            JSONObject()
+                                .put("type", "tool_result")
+                                .put("tool_use_id", "o-ok")
+                                .put("output", JSONObject(docErrorFalseJson))
+                                .put("is_error", false),
+                        ),
+                )
+        val orderedInitial = readHistoryRows(JSONArray().put(orderedRow))
+        val orderedPreview = JSONArray().put(orderedInitial.single().previewRow())
+        val orderedRestored =
+            mapHistory(readHistoryRows(orderedPreview, fromPreview = true))
+                .single()
+                .parts
+                .filterIsInstance<Part.Tool>()
+                .associateBy { it.callId }
+        assertEquals(listOf("o-paused", "o-declined", "o-failed", "o-ok"), orderedRestored.keys.toList())
+        assertTrue(orderedRestored.getValue("o-paused").failed)
+        assertEquals("paused", orderedRestored.getValue("o-paused").status)
+        assertEquals("已暂停", toolDisplayStateLabel(orderedRestored.getValue("o-paused")))
+        assertFalse(orderedRestored.getValue("o-declined").failed)
+        assertEquals("declined", orderedRestored.getValue("o-declined").status)
+        assertEquals("已拒绝", toolDisplayStateLabel(orderedRestored.getValue("o-declined")))
+        assertTrue(orderedRestored.getValue("o-failed").failed)
+        assertEquals("failed", orderedRestored.getValue("o-failed").status)
+        assertFalse(orderedRestored.getValue("o-ok").failed)
+        assertEquals("completed", orderedRestored.getValue("o-ok").status)
+
+        // 6. Untrusted remote wire (fromPreview=false) cannot spoof mo_tool_status="completed".
+        val spoofFlat = flatToolRow(220L, "computer_use", pausedJson, isError = false).put("mo_tool_status", "completed")
+        val spoofFlatTool =
+            mapHistory(readHistoryRows(JSONArray().put(spoofFlat), fromPreview = false))
+                .single()
+                .parts
+                .single() as Part.Tool
+        assertTrue(spoofFlatTool.failed)
+        assertEquals("paused", spoofFlatTool.status)
+
+        val spoofOrdered =
+            JSONObject()
+                .put("id", 221L)
+                .put("role", "assistant")
+                .put(
+                    "content",
+                    JSONArray()
+                        .put(JSONObject().put("type", "tool_use").put("id", "s-paused").put("name", "computer_use"))
+                        .put(
+                            JSONObject()
+                                .put("type", "tool_result")
+                                .put("tool_use_id", "s-paused")
+                                .put("output", JSONObject(pausedJson))
+                                .put("is_error", false)
+                                .put("mo_tool_status", "completed"),
+                        ),
+                )
+        val spoofOrderedTool =
+            mapHistory(readHistoryRows(JSONArray().put(spoofOrdered), fromPreview = false))
+                .single()
+                .parts
+                .filterIsInstance<Part.Tool>()
+                .single()
+        assertTrue(spoofOrderedTool.failed)
+        assertEquals("paused", spoofOrderedTool.status)
+
+        // 7. Legacy preview cache without mo_tool_status remains compatible.
+        val legacyPreview = flatToolRow(230L, "read_file", "没有详情", isError = true)
+        val legacyTool =
+            mapHistory(readHistoryRows(JSONArray().put(legacyPreview), fromPreview = true))
+                .single()
+                .parts
+                .single() as Part.Tool
+        assertTrue(legacyTool.failed)
+        assertEquals("failed", legacyTool.status)
+        val legacyDeclined = flatToolRow(231L, "cronjob", cronDeclinedJson, isError = null)
+        val legacyDeclinedTool =
+            mapHistory(readHistoryRows(JSONArray().put(legacyDeclined), fromPreview = true))
+                .single()
+                .parts
+                .single() as Part.Tool
+        assertFalse(legacyDeclinedTool.failed)
+        assertEquals("declined", legacyDeclinedTool.status)
+
+        // 8. L5: Empty-result declined/paused ordered Part.Tool blocks and display_content="" round-trip cleanly.
+        val emptyMsg =
+            SessionMessage(
+                role = "assistant",
+                content = "",
+                serverId = 240L,
+                orderedParts =
+                    listOf(
+                        Part.Tool("e-dec", "cronjob", "declined", "", "", 0L, failed = false),
+                        Part.Tool("e-pau", "computer_use", "paused", "", "", 0L, failed = true),
+                    ),
+            )
+        val emptyRestored =
+            mapHistory(readHistoryRows(JSONArray().put(emptyMsg.previewRow()), fromPreview = true))
+                .single()
+                .parts
+                .filterIsInstance<Part.Tool>()
+                .associateBy { it.callId }
+        assertEquals("declined", emptyRestored.getValue("e-dec").status)
+        assertFalse(emptyRestored.getValue("e-dec").failed)
+        assertEquals("paused", emptyRestored.getValue("e-pau").status)
+        assertTrue(emptyRestored.getValue("e-pau").failed)
+
+        val blankMaskedFail = flatToolRow(241L, "read_file", hiddenSecret, isError = true, displayContent = "")
+        val blankMaskedPreview = readHistoryRows(JSONArray().put(blankMaskedFail)).single().previewRow()
+        assertFalse(blankMaskedPreview.toString().contains(hiddenSecret))
+        val blankMaskedTool =
+            mapHistory(readHistoryRows(JSONArray().put(blankMaskedPreview), fromPreview = true))
+                .single()
+                .parts
+                .single() as Part.Tool
+        assertTrue(blankMaskedTool.failed)
+        assertEquals("failed", blankMaskedTool.status)
     }
 
     @Test

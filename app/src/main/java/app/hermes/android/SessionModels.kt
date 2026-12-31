@@ -1801,6 +1801,7 @@ class LiveTurn(
         failed: Boolean,
         result: String,
         device: ToolDevice? = null,
+        status: String = if (failed) "failed" else "completed",
     ) {
         val list = parts.toMutableList()
         var idx =
@@ -1820,7 +1821,7 @@ class LiveTurn(
             val old = list[idx] as Part.Tool
             list[idx] =
                 old.copy(
-                    status = if (failed) "failed" else "completed",
+                    status = status,
                     result = result,
                     durationMs = durMs,
                     failed = failed,
@@ -1832,7 +1833,7 @@ class LiveTurn(
                 Part.Tool(
                     callId,
                     name,
-                    if (failed) "failed" else "completed",
+                    status,
                     "",
                     result,
                     durMs,

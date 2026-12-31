@@ -4,6 +4,7 @@ import android.view.accessibility.AccessibilityEvent
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -1299,6 +1300,356 @@ class TouchYieldMonitorTest {
             assertTrue("$kind outside echo must pause", controller.onSemanticInteraction(kind, appA))
             assertTrue(controller.isPaused)
             assertEquals(GuidePauseReason.UserInteraction, controller.pauseReason)
+        }
+    }
+
+    @Test
+    fun postClickZeroDeltaScrollMatchesProbe3aStrictlyWithoutBroadening() {
+        val selfPkg = "app.hermes.android.debug"
+        val launcherPkg = "com.google.android.apps.nexuslauncher"
+        val otherPkg = "com.example.other"
+        val actionBounds = TouchYieldBounds(50, 1800, 1030, 1980)
+        val eventBounds = TouchYieldBounds(0, 0, 1080, 2400)
+        val lastClick =
+            ScreenActionSnapshot(
+                kind = ScreenActionKind.Click,
+                packageName = launcherPkg,
+                updatedAtMs = 10_000L,
+                bounds = actionBounds,
+                windowId = 42,
+            )
+
+        // Probe 3A verbatim shape: zero-delta Scroll 719ms after Click (<=900ms), same window AND intersecting region, non-self pkg.
+        assertTrue(
+            shouldIgnorePostClickZeroDeltaScroll(
+                kind = SemanticInteractionKind.Scroll,
+                sentinelAttached = true,
+                eventPkg = launcherPkg,
+                selfPkg = selfPkg,
+                scrollDeltaX = 0,
+                scrollDeltaY = 0,
+                nowUptimeMs = 10_719L,
+                lastAction = lastClick,
+                eventWindowId = 42,
+                eventBounds = eventBounds,
+            ),
+        )
+        // Exact time boundaries (0ms and 900ms accepted; -1ms rejected) and invalid bounds (left >= right rejected).
+        assertTrue(
+            shouldIgnorePostClickZeroDeltaScroll(
+                SemanticInteractionKind.Scroll,
+                true,
+                launcherPkg,
+                selfPkg,
+                0,
+                0,
+                10_000L,
+                lastClick,
+                42,
+                eventBounds,
+            ),
+        )
+        assertTrue(
+            shouldIgnorePostClickZeroDeltaScroll(
+                SemanticInteractionKind.Scroll,
+                true,
+                launcherPkg,
+                selfPkg,
+                0,
+                0,
+                10_900L,
+                lastClick,
+                42,
+                eventBounds,
+            ),
+        )
+        assertFalse(
+            shouldIgnorePostClickZeroDeltaScroll(
+                SemanticInteractionKind.Scroll,
+                true,
+                launcherPkg,
+                selfPkg,
+                0,
+                0,
+                9_999L,
+                lastClick,
+                42,
+                eventBounds,
+            ),
+        )
+        assertFalse(
+            shouldIgnorePostClickZeroDeltaScroll(
+                SemanticInteractionKind.Scroll,
+                true,
+                launcherPkg,
+                selfPkg,
+                0,
+                0,
+                10_719L,
+                lastClick,
+                42,
+                TouchYieldBounds(500, 100, 500, 200),
+            ),
+        )
+
+        // Real directional (wheel/touch) or undefined (-1) scrolls (TalkBack) must still pause.
+        for ((dx, dy) in listOf(0 to 24, 0 to -120, 60 to 0, -16 to 0, 0 to -1, -1 to 0)) {
+            assertFalse(
+                shouldIgnorePostClickZeroDeltaScroll(
+                    kind = SemanticInteractionKind.Scroll,
+                    sentinelAttached = true,
+                    eventPkg = launcherPkg,
+                    selfPkg = selfPkg,
+                    scrollDeltaX = dx,
+                    scrollDeltaY = dy,
+                    nowUptimeMs = 10_719L,
+                    lastAction = lastClick,
+                    eventWindowId = 42,
+                    eventBounds = eventBounds,
+                ),
+            )
+        }
+
+        // Only Click qualifies; LongClick/Scroll/Gesture/AppLaunch/GlobalAction/Focus/TextInput all pause.
+        val otherActions =
+            listOf(
+                ScreenActionKind.LongClick,
+                ScreenActionKind.Scroll,
+                ScreenActionKind.Gesture,
+                ScreenActionKind.AppLaunch,
+                ScreenActionKind.GlobalAction,
+                ScreenActionKind.Focus,
+                ScreenActionKind.TextInput,
+            )
+        for (actionKind in otherActions) {
+            assertFalse(
+                shouldIgnorePostClickZeroDeltaScroll(
+                    kind = SemanticInteractionKind.Scroll,
+                    sentinelAttached = true,
+                    eventPkg = launcherPkg,
+                    selfPkg = selfPkg,
+                    scrollDeltaX = 0,
+                    scrollDeltaY = 0,
+                    nowUptimeMs = 10_200L,
+                    lastAction = lastClick.copy(kind = actionKind),
+                    eventWindowId = 42,
+                    eventBounds = eventBounds,
+                ),
+            )
+        }
+
+        // Sentinel detached, selfPkg, otherPkg, and >900ms must all pause.
+        assertFalse(
+            shouldIgnorePostClickZeroDeltaScroll(
+                SemanticInteractionKind.Scroll,
+                false,
+                launcherPkg,
+                selfPkg,
+                0,
+                0,
+                10_719L,
+                lastClick,
+                42,
+                eventBounds,
+            ),
+        )
+        assertFalse(
+            shouldIgnorePostClickZeroDeltaScroll(
+                SemanticInteractionKind.Scroll,
+                true,
+                selfPkg,
+                selfPkg,
+                0,
+                0,
+                10_719L,
+                lastClick.copy(packageName = selfPkg),
+                42,
+                eventBounds,
+            ),
+        )
+        assertFalse(
+            shouldIgnorePostClickZeroDeltaScroll(
+                SemanticInteractionKind.Scroll,
+                true,
+                otherPkg,
+                selfPkg,
+                0,
+                0,
+                10_719L,
+                lastClick,
+                42,
+                eventBounds,
+            ),
+        )
+        assertFalse(
+            shouldIgnorePostClickZeroDeltaScroll(
+                SemanticInteractionKind.Scroll,
+                true,
+                launcherPkg,
+                selfPkg,
+                0,
+                0,
+                10_901L,
+                lastClick,
+                42,
+                eventBounds,
+            ),
+        )
+
+        // BOTH matching valid windowId AND intersecting valid bounds are required.
+        assertFalse(
+            shouldIgnorePostClickZeroDeltaScroll(
+                SemanticInteractionKind.Scroll,
+                true,
+                launcherPkg,
+                selfPkg,
+                0,
+                0,
+                10_719L,
+                lastClick,
+                -1,
+                eventBounds,
+            ),
+        )
+        assertFalse(
+            shouldIgnorePostClickZeroDeltaScroll(
+                SemanticInteractionKind.Scroll,
+                true,
+                launcherPkg,
+                selfPkg,
+                0,
+                0,
+                10_719L,
+                lastClick.copy(windowId = null),
+                42,
+                eventBounds,
+            ),
+        )
+        assertFalse(
+            shouldIgnorePostClickZeroDeltaScroll(
+                SemanticInteractionKind.Scroll,
+                true,
+                launcherPkg,
+                selfPkg,
+                0,
+                0,
+                10_719L,
+                lastClick,
+                99,
+                eventBounds,
+            ),
+        )
+        assertFalse(
+            shouldIgnorePostClickZeroDeltaScroll(
+                SemanticInteractionKind.Scroll,
+                true,
+                launcherPkg,
+                selfPkg,
+                0,
+                0,
+                10_719L,
+                lastClick,
+                42,
+                null,
+            ),
+        )
+        assertFalse(
+            shouldIgnorePostClickZeroDeltaScroll(
+                SemanticInteractionKind.Scroll,
+                true,
+                launcherPkg,
+                selfPkg,
+                0,
+                0,
+                10_719L,
+                lastClick.copy(bounds = null),
+                42,
+                eventBounds,
+            ),
+        )
+        assertFalse(
+            shouldIgnorePostClickZeroDeltaScroll(
+                SemanticInteractionKind.Scroll,
+                true,
+                launcherPkg,
+                selfPkg,
+                0,
+                0,
+                10_719L,
+                lastClick,
+                42,
+                TouchYieldBounds(0, 0, 200, 200),
+            ),
+        )
+
+        // Cancelled Click preserves diagnostic snapshot while clearing lastSettledActionSnapshot.
+        val ledger = ScreenActionLedger(clockMs = { 10_000L })
+        val tok = ledger.begin(ScreenActionKind.Click, launcherPkg, actionBounds, windowId = 42)
+        assertNotNull(ledger.lastActionSnapshot())
+        assertNull(ledger.lastSettledActionSnapshot())
+        ledger.finish(tok)
+        assertNotNull(ledger.lastSettledActionSnapshot())
+        ledger.cancel(tok)
+        assertNotNull(ledger.lastActionSnapshot())
+        assertNull(ledger.lastSettledActionSnapshot())
+        val tok2 = ledger.begin(ScreenActionKind.Click, launcherPkg, actionBounds, windowId = 42)
+        ledger.finish(tok2)
+        assertNotNull(ledger.lastSettledActionSnapshot())
+        ledger.resetSettledAction()
+        assertNotNull(ledger.lastActionSnapshot())
+        assertNull(ledger.lastSettledActionSnapshot())
+
+        // Controller lifecycle transitions clear lastSettledActionSnapshot while keeping diagnostic lastActionSnapshot.
+        val ctrl = TouchYieldController(ledger = ScreenActionLedger(clockMs = { 20_000L }))
+        ctrl.onSessionStarted(standby = false)
+        val cTok = ctrl.beginAction(ScreenActionKind.Click, launcherPkg, actionBounds, windowId = 42)
+        assertNull(ctrl.lastSettledActionSnapshot())
+        ctrl.finishAction(cTok)
+        assertNotNull(ctrl.lastSettledActionSnapshot())
+        assertTrue(ctrl.enterStandby())
+        assertNotNull(ctrl.lastActionSnapshot())
+        assertNull(ctrl.lastSettledActionSnapshot())
+        assertTrue(ctrl.engage())
+        val cTok2 = ctrl.beginAction(ScreenActionKind.Click, launcherPkg, actionBounds, windowId = 42)
+        ctrl.finishAction(cTok2)
+        assertNotNull(ctrl.lastSettledActionSnapshot())
+        assertTrue(ctrl.pause(GuidePauseReason.Manual))
+        assertNotNull(ctrl.lastActionSnapshot())
+        assertNull(ctrl.lastSettledActionSnapshot())
+        assertTrue(ctrl.resume())
+        assertNotNull(ctrl.lastActionSnapshot())
+        assertNull(ctrl.lastSettledActionSnapshot())
+
+        // Non-scroll semantic interactions (including keyboard TextChange 100ms after Click) must never be ignored here.
+        for (kind in listOf(SemanticInteractionKind.Click, SemanticInteractionKind.TextChange)) {
+            assertFalse(
+                shouldIgnorePostClickZeroDeltaScroll(
+                    kind,
+                    true,
+                    launcherPkg,
+                    selfPkg,
+                    0,
+                    0,
+                    10_100L,
+                    lastClick,
+                    42,
+                    eventBounds,
+                ),
+            )
+            assertFalse(
+                shouldIgnorePostClickZeroDeltaScroll(
+                    kind,
+                    true,
+                    launcherPkg,
+                    selfPkg,
+                    0,
+                    0,
+                    10_719L,
+                    lastClick,
+                    42,
+                    eventBounds,
+                ),
+            )
         }
     }
 }

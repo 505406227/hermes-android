@@ -897,7 +897,7 @@ internal fun readHistoryRows(
         val notice = if (role == "assistant") transcriptNotice(messageContent(visible), kind, fromPreview) else null
         val ordered =
             if (role == "assistant" && notice == null) {
-                orderedAssistantParts(visible.optJSONArray("content"), fromPreview)
+                orderedAssistantParts(visible.optJSONArray("content"), fromPreview, truncated)
             } else {
                 emptyList()
             }
@@ -941,6 +941,24 @@ internal fun readHistoryRows(
                 ordered.isEmpty() -> listOf(Part.Interim(content.trim()))
                 else -> ordered.map { if (it is Part.Text) Part.Interim(it.text) else it }
             }
+        val resolvedToolName = o.clean("tool_name").ifBlank { if (role == "tool") o.clean("name").ifBlank { null } else null }
+        val toolOutcome =
+            if (role == "tool") {
+                val previewOutcome = if (fromPreview) nativeToolOutcomeFromPreviewStatus(o.clean("mo_tool_status")) else null
+                val explicitError = o.opt("is_error") as? Boolean
+                previewOutcome
+                    ?: if (truncated) {
+                        if (explicitError == true) NativeToolOutcome.Failed else NativeToolOutcome.Completed
+                    } else {
+                        classifyNativeToolOutcome(
+                            resolvedToolName.orEmpty(),
+                            source as? JSONObject ?: content,
+                            explicitError,
+                        )
+                    }
+            } else {
+                null
+            }
         out.add(
             SessionMessage(
                 role = role,
@@ -949,7 +967,7 @@ internal fun readHistoryRows(
                 displayKind = kind,
                 messageUid = o.nativeText("message_uid").takeIf { it.isNotBlank() && it.length <= 256 },
                 replyTo = if (role == "user") o.recoverableHistoryReply() else null,
-                toolName = o.clean("tool_name").ifBlank { if (role == "tool") o.clean("name").ifBlank { null } else null },
+                toolName = resolvedToolName,
                 toolDevices = if (toolRequest) o.historyToolDevices(fromPreview) else emptyMap(),
                 writeCalls =
                     if (toolRequest &&
@@ -965,17 +983,13 @@ internal fun readHistoryRows(
                     },
                 toolDevice =
                     if (role == "tool") {
-                        o.toolDevice(o.clean("tool_name").ifBlank { o.clean("name") }, fromPreview)
+                        o.toolDevice(resolvedToolName.orEmpty(), fromPreview)
                     } else {
                         null
                     },
                 toolCallId = o.str("tool_call_id").ifBlank { null },
-                toolFailed =
-                    if (role == "tool") {
-                        (o.opt("is_error") as? Boolean) ?: (source as? JSONObject)?.let { nativeToolFailed(o.str("tool_name"), it) }
-                    } else {
-                        null
-                    },
+                toolFailed = toolOutcome?.countsAsFailed,
+                toolStatus = toolOutcome?.wireStatus,
                 // 服务端消息 id：merge/去重的唯一可靠标识（P1-3）
                 serverId = rowId,
                 orderedParts = bodyParts,

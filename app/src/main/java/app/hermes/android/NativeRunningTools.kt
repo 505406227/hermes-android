@@ -22,7 +22,10 @@ internal fun List<ChatMsg>.runningTools(
 internal fun List<ChatMsg>.answeredAfter(start: Int): Boolean =
     subList(start + 1, size).any { it.role == "assistant" && it.serverId != null && it.completedReply && it.plainText.isNotBlank() }
 
-internal fun List<ChatMsg>.matchingToolRows(start: Int, live: List<Part.Tool>): Map<String, Part.Tool> {
+internal fun List<ChatMsg>.matchingToolRows(
+    start: Int,
+    live: List<Part.Tool>,
+): Map<String, Part.Tool> {
     val calls = live.groupBy { it.callId }
     val seen = mutableSetOf<String>()
     val matches = mutableMapOf<String, Part.Tool>()
@@ -45,13 +48,20 @@ internal fun List<ChatMsg>.matchingToolRows(start: Int, live: List<Part.Tool>): 
 private fun Part.Tool.withRunningTool(current: Part.Tool): Part.Tool {
     val preferLive = (result.isBlank() || truncated) && current.result.length > result.length
     val failed = toolIsFailed(this) || toolIsFailed(current)
+    val mergedStatus =
+        when {
+            status.equals("paused", ignoreCase = true) || current.status.equals("paused", ignoreCase = true) -> "paused"
+            failed -> "failed"
+            status.equals("declined", ignoreCase = true) || current.status.equals("declined", ignoreCase = true) -> "declined"
+            else -> status
+        }
     return copy(
         result = if (preferLive) current.result else result,
         preview = current.preview.ifBlank { preview },
         device = current.device ?: device,
         deviceTurn = current.deviceTurn ?: deviceTurn,
         durationMs = durationMs.takeIf { it > 0L } ?: current.durationMs,
-        status = if (failed) "failed" else status,
+        status = mergedStatus,
         failed = failed,
         open = current.open,
         displayRevision = current.displayRevision,
@@ -62,24 +72,45 @@ private fun Part.Tool.withRunningTool(current: Part.Tool): Part.Tool {
 internal fun ChatMsg.withRunningTools(matches: Map<String, Part.Tool>): ChatMsg {
     val stored = parts.singleOrNull() as? Part.Tool ?: return this
     val resolved = matches[stored.callId] ?: return this
-    return if (resolved.serverMessageId == serverId) copy(parts = listOf(resolved)) else this
+    return if (resolved.serverMessageId == serverId) {
+        copy(parts = listOf(resolved))
+    } else {
+        this
+    }
 }
 
 internal fun List<ChatMsg>.settleRunningTools(matches: Map<String, Part.Tool>): List<ChatMsg> =
-    if (matches.isEmpty()) this else map { it.withRunningTools(matches) }
+    if (matches.isEmpty()) {
+        this
+    } else {
+        map { it.withRunningTools(matches) }
+    }
 
 internal fun List<SubagentTimelineMessage>.showRunningTools(matches: Map<String, Part.Tool>): List<SubagentTimelineMessage> =
-    if (matches.isEmpty()) this else map { row ->
-        val merged = if (row.historyIndex == null) row.message else row.message.withRunningTools(matches)
-        if (merged === row.message) row else row.copy(message = merged)
+    if (matches.isEmpty()) {
+        this
+    } else {
+        map { row ->
+            val merged = if (row.historyIndex == null) row.message else row.message.withRunningTools(matches)
+            if (merged === row.message) row else row.copy(message = merged)
+        }
     }
 
 /** Only project the UI. Approval, text reveal and disclosure callbacks still use LiveTurn.parts indexes. */
-internal class LivePartProjection(source: List<Part>, stored: Map<String, Part.Tool>) {
-    private val kept = if (stored.isEmpty()) null else source.indices.filterNot { index ->
-        val tool = source[index] as? Part.Tool
-        tool != null && stored[tool.callId]?.name == tool.name
-    }
+internal class LivePartProjection(
+    source: List<Part>,
+    stored: Map<String, Part.Tool>,
+) {
+    private val kept =
+        if (stored.isEmpty()) {
+            null
+        } else {
+            source.indices.filterNot { index ->
+                val tool = source[index] as? Part.Tool
+                tool != null && stored[tool.callId]?.name == tool.name
+            }
+        }
     val parts = kept?.map { source[it] } ?: source
+
     fun sourceIndex(index: Int): Int = kept?.get(index) ?: index
 }

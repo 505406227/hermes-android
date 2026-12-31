@@ -73,6 +73,22 @@ internal fun SessionMessage.previewRow(): JSONObject =
         put("timestamp", timestamp)
         put("tool_name", toolName)
         put("tool_call_id", toolCallId)
+        if (role == "tool") {
+            val judged =
+                when {
+                    toolStatus.equals("paused", ignoreCase = true) -> NativeToolOutcome.Paused
+                    toolStatus.equals("declined", ignoreCase = true) && toolFailed != true -> NativeToolOutcome.Declined
+                    toolStatus.equals("failed", ignoreCase = true) || toolFailed == true -> NativeToolOutcome.Failed
+                    toolStatus.equals("completed", ignoreCase = true) && toolFailed != true -> NativeToolOutcome.Completed
+                    else -> null
+                }
+            if (judged != null) {
+                put("mo_tool_status", judged.wireStatus)
+                put("is_error", judged.countsAsFailed)
+            } else if (toolFailed != null) {
+                put("is_error", toolFailed)
+            }
+        }
         ToolRoute.verified(toolName, toolDevice)?.let { put("mo_route", it.name) }
         if (toolDevices.isNotEmpty()) {
             put(
@@ -143,15 +159,26 @@ private fun previewBlocks(parts: List<Part>): JSONArray =
                             .put("name", part.name)
                             .put("mo_route", ToolRoute.verified(part.name, part.device)?.name),
                     )
-                    if (part.result.isNotEmpty() || part.failed) {
+                    if (part.result.isNotEmpty() ||
+                        part.failed ||
+                        toolIsFailed(part) ||
+                        part.status.equals("declined", ignoreCase = true) ||
+                        part.status.equals("paused", ignoreCase = true)
+                    ) {
+                        val judged =
+                            when {
+                                part.status.equals("paused", ignoreCase = true) -> NativeToolOutcome.Paused
+                                part.failed || toolIsFailed(part) -> NativeToolOutcome.Failed
+                                part.status.equals("declined", ignoreCase = true) -> NativeToolOutcome.Declined
+                                else -> NativeToolOutcome.Completed
+                            }
                         put(
                             JSONObject()
-                                .put(
-                                    "type",
-                                    "tool_result",
-                                ).put("call_id", part.callId)
+                                .put("type", "tool_result")
+                                .put("call_id", part.callId)
                                 .put("output", part.result)
-                                .put("is_error", part.failed),
+                                .put("is_error", judged.countsAsFailed)
+                                .put("mo_tool_status", judged.wireStatus),
                         )
                     }
                 }

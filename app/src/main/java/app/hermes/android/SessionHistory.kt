@@ -271,14 +271,21 @@ private fun mapHistoryMessage(
         }
         "tool" -> {
             val name = m.toolName?.takeIf { it.isNotBlank() } ?: "工具"
-            val failed = m.toolFailed ?: nativeToolFailed(name, text)
+            val fallbackOutcome =
+                if (m.toolStatus == null && !m.truncated) {
+                    classifyNativeToolOutcome(name, text, verdict = m.toolFailed)
+                } else {
+                    null
+                }
+            val failed = fallbackOutcome?.countsAsFailed ?: m.toolFailed ?: false
+            val status = m.toolStatus ?: fallbackOutcome?.wireStatus ?: if (failed) "failed" else "completed"
             ChatMsg(
                 "assistant",
                 listOf(
                     Part.Tool(
                         callId = m.toolCallId?.takeIf { it.isNotBlank() } ?: m.serverId?.let { "msg:$it" }.orEmpty(),
                         name = name,
-                        status = if (failed) "failed" else "completed",
+                        status = status,
                         preview = "",
                         result = text,
                         durationMs = 0L,

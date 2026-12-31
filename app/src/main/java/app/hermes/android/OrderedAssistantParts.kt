@@ -3,7 +3,11 @@ package app.hermes.android
 import org.json.JSONArray
 
 /** Structured history carries its own chronological order. Flat legacy history still uses the row's reasoning field. */
-internal fun orderedAssistantParts(content: JSONArray?, fromPreview: Boolean = false): List<Part> {
+internal fun orderedAssistantParts(
+    content: JSONArray?,
+    fromPreview: Boolean = false,
+    truncated: Boolean = false,
+): List<Part> {
     if (content == null) return emptyList()
     val parts = mutableListOf<Part>()
     var reason = 0
@@ -30,13 +34,19 @@ internal fun orderedAssistantParts(content: JSONArray?, fromPreview: Boolean = f
                 val tool =
                     (parts.getOrNull(matched) as? Part.Tool)
                         ?: Part.Tool(id, block.clean("name").ifBlank { "工具" }, "completed", "", "", 0L, false)
-                val failed =
-                    nativeToolFailed(
-                        tool.name,
-                        block.optJSONObject("output") ?: block.optJSONObject("content") ?: result,
-                        block.opt("is_error") as? Boolean,
-                    )
-                val filled = tool.copy(result = result, failed = failed, status = if (failed) "failed" else "completed")
+                val previewOutcome = if (fromPreview) nativeToolOutcomeFromPreviewStatus(block.clean("mo_tool_status")) else null
+                val outcome =
+                    previewOutcome
+                        ?: if (truncated || block.optBoolean("truncated")) {
+                            if (block.opt("is_error") == true) NativeToolOutcome.Failed else NativeToolOutcome.Completed
+                        } else {
+                            classifyNativeToolOutcome(
+                                tool.name,
+                                block.optJSONObject("output") ?: block.optJSONObject("content") ?: result,
+                                block.opt("is_error") as? Boolean,
+                            )
+                        }
+                val filled = tool.copy(result = result, failed = outcome.countsAsFailed, status = outcome.wireStatus)
                 if (matched >= 0) parts[matched] = filled else parts += filled
             }
             else -> if (text.isNotBlank()) parts += Part.Text(text)

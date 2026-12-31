@@ -260,13 +260,7 @@ internal fun TemporaryTaskSheet(
                             is Part.Tool ->
                                 listOf(
                                     part.name,
-                                    if (part.failed) {
-                                        "失败"
-                                    } else if (part.isRunningProcess()) {
-                                        "执行中"
-                                    } else {
-                                        part.status
-                                    },
+                                    toolDisplayStateLabel(part),
                                 ).filter { it.isNotBlank() }
                                     .joinToString(" · ")
                             is Part.Subagent -> listOf(part.goal, part.status).filter { it.isNotBlank() }.joinToString(" · ")

@@ -1256,14 +1256,15 @@ internal class NativeTurnStream(
                 turn.sealReasoning(now)
                 val result = payload.nativeToolResult()
                 val name = payload.clean("name")
-                val failed = nativeToolFailed(name, payload.opt("result"), payload.opt("is_error") as? Boolean)
+                val outcome = classifyNativeToolOutcome(name, payload.opt("result"), payload.opt("is_error") as? Boolean)
                 turn.toolCompleted(
                     payload.clean("tool_id"),
                     name,
                     payload.optDouble("duration_s", 0.0),
-                    failed,
+                    outcome.countsAsFailed,
                     result,
                     payload.toolDevice(),
+                    outcome.wireStatus,
                 )
                 if (projectedRowId == null) onInputEvidence?.invoke()
                 if (event.nativeSubagentDispatch().isNotEmpty()) onSubagentEvent(event)

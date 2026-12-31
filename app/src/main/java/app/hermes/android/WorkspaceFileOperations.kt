@@ -238,6 +238,7 @@ internal class WorkspaceFileOperations(
             original.truncated ||
             original.toolDevice != null ||
             original.toolFailed == true ||
+            (original.toolStatus != null && original.toolStatus != "completed") ||
             original.delegationNotice != null
         ) {
             changed()

@@ -241,6 +241,36 @@ internal enum class SemanticInteractionKind {
     TextChange,
 }
 
+internal const val POST_CLICK_ZERO_DELTA_SCROLL_SETTLE_MS = 900L
+
+internal fun shouldIgnorePostClickZeroDeltaScroll(
+    kind: SemanticInteractionKind,
+    sentinelAttached: Boolean,
+    eventPkg: String?,
+    selfPkg: String,
+    scrollDeltaX: Int,
+    scrollDeltaY: Int,
+    nowUptimeMs: Long,
+    lastAction: ScreenActionSnapshot?,
+    eventWindowId: Int?,
+    eventBounds: TouchYieldBounds?,
+): Boolean {
+    if (kind != SemanticInteractionKind.Scroll || !sentinelAttached) return false
+    if (scrollDeltaX != 0 || scrollDeltaY != 0) return false
+    val pkg = eventPkg?.takeIf(String::isNotBlank) ?: return false
+    if (pkg == selfPkg) return false
+    val action = lastAction ?: return false
+    if (action.kind != ScreenActionKind.Click) return false
+    if (action.packageName != pkg) return false
+    if ((nowUptimeMs - action.updatedAtMs) !in 0L..POST_CLICK_ZERO_DELTA_SCROLL_SETTLE_MS) return false
+    val validEventWindowId = eventWindowId?.takeIf { it >= 0 } ?: return false
+    val validActionWindowId = action.windowId?.takeIf { it >= 0 } ?: return false
+    if (validEventWindowId != validActionWindowId) return false
+    val validEventBounds = eventBounds?.takeIf(TouchYieldBounds::valid) ?: return false
+    val validActionBounds = action.bounds?.takeIf(TouchYieldBounds::valid) ?: return false
+    return validEventBounds.intersects(validActionBounds)
+}
+
 internal data class TouchYieldBounds(
     val left: Int,
     val top: Int,
@@ -458,11 +488,14 @@ internal class ScreenActionLedger(
     private val lock = Any()
     private val entries = ArrayDeque<Entry>()
     private var nextToken = 1L
+    private var lastActionToken: Long = 0L
+    private var lastActionCanceled: Boolean = false
     private var lastActionKind: ScreenActionKind? = null
     private var lastActionPackage: String? = null
     private var lastActionUpdatedAtMs: Long = 0L
     private var lastActionBounds: TouchYieldBounds? = null
     private var lastActionWindowId: Int? = null
+    private var lastActionSettled: Boolean = false
 
     fun begin(
         kind: ScreenActionKind,
@@ -481,6 +514,9 @@ internal class ScreenActionLedger(
             val normalizedPackage = packageName?.takeIf(String::isNotBlank)
             val normalizedBounds = bounds?.takeIf(TouchYieldBounds::valid)
             val normalizedWindowId = windowId?.takeIf { it >= 0 }
+            lastActionToken = token
+            lastActionCanceled = false
+            lastActionSettled = false
             lastActionKind = kind
             lastActionPackage = normalizedPackage
             lastActionUpdatedAtMs = now
@@ -525,6 +561,9 @@ internal class ScreenActionLedger(
             val entry = entries.firstOrNull { it.token == token } ?: return
             if (!entry.inFlight) return
             entry.inFlight = false
+            lastActionToken = entry.token
+            lastActionCanceled = false
+            lastActionSettled = true
             lastActionKind = entry.kind
             lastActionPackage = entry.packageName
             lastActionUpdatedAtMs = now
@@ -559,6 +598,10 @@ internal class ScreenActionLedger(
     fun cancel(token: Long) {
         synchronized(lock) {
             entries.removeAll { it.token == token }
+            if (lastActionToken == token) {
+                lastActionCanceled = true
+                lastActionSettled = false
+            }
         }
     }
 
@@ -568,8 +611,17 @@ internal class ScreenActionLedger(
         }
     }
 
+    fun resetSettledAction() {
+        synchronized(lock) {
+            lastActionSettled = false
+        }
+    }
+
     fun resetHistory() {
         synchronized(lock) {
+            lastActionToken = 0L
+            lastActionCanceled = false
+            lastActionSettled = false
             lastActionKind = null
             lastActionPackage = null
             lastActionUpdatedAtMs = 0L
@@ -580,6 +632,19 @@ internal class ScreenActionLedger(
 
     fun lastActionSnapshot(): ScreenActionSnapshot? =
         synchronized(lock) {
+            val kind = lastActionKind ?: return@synchronized null
+            ScreenActionSnapshot(
+                kind = kind,
+                packageName = lastActionPackage,
+                updatedAtMs = lastActionUpdatedAtMs,
+                bounds = lastActionBounds,
+                windowId = lastActionWindowId,
+            )
+        }
+
+    fun lastSettledActionSnapshot(): ScreenActionSnapshot? =
+        synchronized(lock) {
+            if (!lastActionSettled || lastActionCanceled) return@synchronized null
             val kind = lastActionKind ?: return@synchronized null
             ScreenActionSnapshot(
                 kind = kind,
@@ -707,6 +772,8 @@ internal class TouchYieldController(
 
     fun lastActionSnapshot(): ScreenActionSnapshot? = ledger.lastActionSnapshot()
 
+    fun lastSettledActionSnapshot(): ScreenActionSnapshot? = ledger.lastSettledActionSnapshot()
+
     fun onSessionStarted(standby: Boolean = false) {
         lastPauseDiagnostic = null
         ledger.clear()
@@ -724,6 +791,7 @@ internal class TouchYieldController(
     fun engage(): Boolean {
         if (!current.active || current.paused || !current.standby) return false
         ledger.clear()
+        ledger.resetSettledAction()
         update(TouchYieldState(active = true, paused = false, pauseReason = null, standby = false))
         return true
     }
@@ -731,6 +799,7 @@ internal class TouchYieldController(
     fun enterStandby(): Boolean {
         if (!current.active || current.paused || current.standby) return false
         ledger.clear()
+        ledger.resetSettledAction()
         update(TouchYieldState(active = true, paused = false, pauseReason = null, standby = true))
         return true
     }
@@ -738,6 +807,7 @@ internal class TouchYieldController(
     fun pause(reason: GuidePauseReason = GuidePauseReason.Manual): Boolean {
         if (!current.active || current.paused) return false
         ledger.clear()
+        ledger.resetSettledAction()
         update(TouchYieldState(active = true, paused = true, pauseReason = reason, standby = false))
         return true
     }
@@ -746,6 +816,7 @@ internal class TouchYieldController(
         if (!current.active || !current.paused) return false
         lastPauseDiagnostic = null
         ledger.clear()
+        ledger.resetSettledAction()
         update(TouchYieldState(active = true, paused = false, pauseReason = null, standby = standby))
         return true
     }
@@ -833,6 +904,7 @@ internal class TouchYieldSentinelOverlay(
     private var sentinelView: View? = null
     private var attachedManager: WindowManager? = null
     private var baseEventTypes: Int? = null
+    private var dispatchingOutsideTouchDepth: Int = 0
 
     val isAttached: Boolean get() = sentinelView != null
 
@@ -871,9 +943,14 @@ internal class TouchYieldSentinelOverlay(
                 isFocusable = false
                 isFocusableInTouchMode = false
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                setOnTouchListener { _, event ->
-                    if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
-                        onOutsideTouch()
+                setOnTouchListener { view, event ->
+                    if (sentinelView === view && event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+                        dispatchingOutsideTouchDepth++
+                        try {
+                            onOutsideTouch()
+                        } finally {
+                            dispatchingOutsideTouchDepth--
+                        }
                     }
                     false
                 }
@@ -920,7 +997,11 @@ internal class TouchYieldSentinelOverlay(
         sentinelView = null
         attachedManager = null
         if (manager != null) {
-            runCatching { manager.removeViewImmediate(view) }
+            if (dispatchingOutsideTouchDepth > 0) {
+                runCatching { manager.removeView(view) }
+            } else {
+                runCatching { manager.removeViewImmediate(view) }
+            }
         }
     }
 }

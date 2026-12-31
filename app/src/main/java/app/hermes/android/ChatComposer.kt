@@ -756,7 +756,49 @@ internal fun ChatComposer(
     val pauseEpoch = assistService?.guidePauseEpoch
     val showPhoneControlPausedBar =
         assistService != null && assistService.guiding && assistService.guidePaused && guideToken != null
+    val showReadOnlyDraftCard =
+        allowDraft && (!draftOnlyNotice.isNullOrBlank() || session.forkQuarantined || session.previewUnavailable)
+    val pinPausedBarBelowPrompt =
+        showPhoneControlPausedBar &&
+            isPromptMorphed &&
+            !showReadOnlyDraftCard &&
+            session.writePolicy.canWrite &&
+            voiceState !is VoiceDictationState.Recording &&
+            voiceState !is VoiceDictationState.Transcribing
     var measuredPausedBarHeight by remember(showPhoneControlPausedBar, density.fontScale) { mutableStateOf(0.dp) }
+    val renderPhoneControlPausedBar: @Composable (Dp, Dp) -> Unit = { topPadding, bottomPadding ->
+        if (assistService != null && guideToken != null) {
+            val guideSource = assistService.activeGuideSource
+            val guideApi = guideSource?.account?.api
+            val guideOriginLabel =
+                when {
+                    guideApi == null -> null
+                    guideApi.phone != null -> hermesString(AppStringKey.TOP_THIS_PHONE)
+                    else -> sanitizeGuideOriginLabel(guideApi.origin.toString())
+                }
+            val scopeLabel =
+                resolvePausedBarScopeLabel(
+                    guideProfile = guideSource?.profile,
+                    guideDisplayName = guideSource?.displayName,
+                    currentChatProfile = session.botProfile,
+                    guideAccountIdentity = guideSource?.account?.storage?.identity,
+                    currentAccountIdentity = phoneAssistAccountIdentity,
+                    guideOriginLabel = guideOriginLabel,
+                )
+            ComposerPhoneControlPausedBar(
+                reason = assistService.guidePauseReason ?: GuidePauseReason.Manual,
+                scopeLabel = scopeLabel,
+                onResume = { assistService.resumeGuide(guideToken, pauseEpoch) },
+                onStop = { assistService.finishSession(guideToken) },
+                topPadding = topPadding,
+                bottomPadding = bottomPadding,
+                modifier =
+                    Modifier.onSizeChanged { size ->
+                        measuredPausedBarHeight = with(density) { size.height.toDp() }
+                    },
+            )
+        }
+    }
     val dragging = rememberQueueCardDrag(session, actions) { hovering = it }
     val visibleBlockedNotice = blockedNotice?.takeIf { it.isNotBlank() && !dismissedBlockedNotice }
     ComposerViewportLayout(
@@ -960,34 +1002,8 @@ internal fun ChatComposer(
                 )
             }
 
-            if (showPhoneControlPausedBar && assistService != null && guideToken != null) {
-                val guideSource = assistService.activeGuideSource
-                val guideApi = guideSource?.account?.api
-                val guideOriginLabel =
-                    when {
-                        guideApi == null -> null
-                        guideApi.phone != null -> hermesString(AppStringKey.TOP_THIS_PHONE)
-                        else -> sanitizeGuideOriginLabel(guideApi.origin.toString())
-                    }
-                val scopeLabel =
-                    resolvePausedBarScopeLabel(
-                        guideProfile = guideSource?.profile,
-                        guideDisplayName = guideSource?.displayName,
-                        currentChatProfile = session.botProfile,
-                        guideAccountIdentity = guideSource?.account?.storage?.identity,
-                        currentAccountIdentity = phoneAssistAccountIdentity,
-                        guideOriginLabel = guideOriginLabel,
-                    )
-                ComposerPhoneControlPausedBar(
-                    reason = assistService.guidePauseReason ?: GuidePauseReason.Manual,
-                    scopeLabel = scopeLabel,
-                    onResume = { assistService.resumeGuide(guideToken, pauseEpoch) },
-                    onStop = { assistService.finishSession(guideToken) },
-                    modifier =
-                        Modifier.onSizeChanged { size ->
-                            measuredPausedBarHeight = with(density) { size.height.toDp() }
-                        },
-                )
+            if (showPhoneControlPausedBar && !pinPausedBarBelowPrompt) {
+                renderPhoneControlPausedBar(0.dp, 6.dp)
             }
 
             if (action in setOf(ComposerAction.Queue, ComposerAction.Interject) &&
@@ -1322,9 +1338,7 @@ internal fun ChatComposer(
             }
         },
     ) {
-        Box(Modifier.fillMaxWidth().padding(bottom = if (inline) 4.dp else 8.dp)) {
-            val showReadOnlyDraftCard =
-                allowDraft && (!draftOnlyNotice.isNullOrBlank() || session.forkQuarantined || session.previewUnavailable)
+        Column(Modifier.fillMaxWidth().padding(bottom = if (inline) 4.dp else 8.dp)) {
             when {
                 showReadOnlyDraftCard || !session.writePolicy.canWrite -> {
                     val stripShape = RoundedCornerShape(16.dp)
@@ -1994,6 +2008,9 @@ internal fun ChatComposer(
                     }
                 }
             }
+            if (pinPausedBarBelowPrompt) {
+                renderPhoneControlPausedBar(6.dp, 0.dp)
+            }
         }
 
         if (attachmentEnabled && dock.visible) {
@@ -2318,6 +2335,8 @@ private fun ComposerPhoneControlPausedBar(
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
     scopeLabel: String? = null,
+    topPadding: Dp = 0.dp,
+    bottomPadding: Dp = 6.dp,
 ) {
     val scheme = MaterialTheme.colorScheme
     val semantic = LocalHermesSemanticColors.current
@@ -2335,7 +2354,7 @@ private fun ComposerPhoneControlPausedBar(
     val containerModifier =
         modifier
             .fillMaxWidth()
-            .padding(bottom = 6.dp)
+            .padding(top = topPadding, bottom = bottomPadding)
             .heightIn(min = 52.dp)
             .clip(shape)
             .background(scheme.surfaceContainerLow, shape)

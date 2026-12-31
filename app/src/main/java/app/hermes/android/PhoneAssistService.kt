@@ -1394,11 +1394,26 @@ class PhoneAssistService : AccessibilityService() {
             return
         }
         val bounds = event.extractTouchYieldBounds()
+        val eventWindowId = event.windowId.takeIf { it != UNDEFINED_ACCESSIBILITY_WINDOW_ID && it >= 0 }
+        if (shouldIgnorePostClickZeroDeltaScroll(
+                kind = kind,
+                sentinelAttached = sentinelAttachedBefore,
+                eventPkg = eventPkg,
+                selfPkg = packageName,
+                scrollDeltaX = event.scrollDeltaX,
+                scrollDeltaY = event.scrollDeltaY,
+                nowUptimeMs = now,
+                lastAction = touchYield.lastSettledActionSnapshot(),
+                eventWindowId = eventWindowId,
+                eventBounds = bounds,
+            )
+        ) {
+            return
+        }
         val activeCountBefore = touchYield.activeLedgerCount()
         val pausedBySemantic = touchYield.onSemanticInteraction(kind, eventPkg, bounds)
         if (pausedBySemantic && TouchYieldDiagnosticsSink.isEnabled(this)) {
             val lastActionBefore = touchYield.lastActionSnapshot()
-            val eventWindowId = event.windowId.takeIf { it != UNDEFINED_ACCESSIBILITY_WINDOW_ID && it >= 0 }
             val diag =
                 buildTouchYieldPauseDiagnostic(
                     reason = (touchYield.pauseReason ?: GuidePauseReason.UserInteraction).wireName,

@@ -181,6 +181,7 @@ internal class ServerDelivery private constructor(
                 message.isInternalNotification ||
                 message.truncated ||
                 message.toolFailed == true ||
+                (message.toolStatus != null && message.toolStatus != "completed") ||
                 message.toolDevice != null ||
                 message.delegationNotice != null
             ) {
@@ -212,6 +213,8 @@ internal class ServerDelivery private constructor(
             if (data.has("error") ||
                 data.opt("success") == false ||
                 data.opt("verified") == false ||
+                data.opt("declined") == true ||
+                data.opt("guardrail_refusal") == true ||
                 data.opt("device") != null ||
                 data.opt("is_error") == true
             ) {

@@ -132,6 +132,7 @@ internal class SessionArtifactReconciler(
                             existing.toolName == msg.toolName &&
                             existing.content == msg.content &&
                             existing.toolFailed == msg.toolFailed &&
+                            existing.toolStatus == msg.toolStatus &&
                             existing.truncated == msg.truncated &&
                             existing.displayKind == msg.displayKind &&
                             (existing.writeCalls.isEmpty() || msg.writeCalls.isEmpty() || existing.writeCalls == msg.writeCalls)

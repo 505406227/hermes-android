@@ -155,13 +155,17 @@ internal fun subStateOf(status: String): SubState? =
 // 3) 工具块：AppIconName.Tool + 工具名 + 状态胶囊 + 耗时；展开看参数与结果
 // ============================================================================
 
+internal fun toolIsDeclined(part: Part.Tool): Boolean = !part.failed && part.status.equals("declined", ignoreCase = true)
+
+internal fun toolIsPaused(part: Part.Tool): Boolean = part.status.equals("paused", ignoreCase = true)
+
 internal fun toolIsFailed(part: Part.Tool): Boolean {
     val s = part.status.lowercase()
     return part.failed || s.contains("fail") || s.contains("error") || s.contains("失败")
 }
 
 internal fun toolIsRunning(part: Part.Tool): Boolean {
-    if (toolIsFailed(part)) return false
+    if (toolIsFailed(part) || toolIsDeclined(part) || toolIsPaused(part)) return false
     val s = part.status.lowercase()
     val terminal =
         s.contains("complete") ||
@@ -169,9 +173,22 @@ internal fun toolIsRunning(part: Part.Tool): Boolean {
             s.contains("success") ||
             s.contains("finish") ||
             s.contains("完成") ||
+            s.contains("declined") ||
+            s.contains("paused") ||
+            s.contains("已拒绝") ||
+            s.contains("已暂停") ||
             part.durationMs > 0L
     return !terminal
 }
+
+internal fun toolDisplayStateLabel(part: Part.Tool): String =
+    when {
+        toolIsRunning(part) -> "运行中"
+        toolIsPaused(part) -> "已暂停"
+        toolIsDeclined(part) -> "已拒绝"
+        toolIsFailed(part) -> "失败"
+        else -> "完成"
+    }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -196,6 +213,8 @@ fun ToolBlock(
     val armed = rememberHermesMotionArmed()
     val open = display.expanded(part)
     val failed = toolIsFailed(part)
+    val paused = toolIsPaused(part)
+    val declined = toolIsDeclined(part)
     val running = toolIsRunning(part)
     val mcp = remember(part.name, part.preview) { part.mcpLabel() }
     val link = part.name == LinkReaderTool
@@ -217,16 +236,13 @@ fun ToolBlock(
     }
     val toolTint =
         when {
-            failed -> semantic.danger
             running -> p.accent
+            paused -> semantic.warning
+            declined -> p.ink2
+            failed -> semantic.danger
             else -> semantic.success
         }
-    val stateText =
-        when {
-            running -> "运行中"
-            failed -> "失败"
-            else -> "完成"
-        }
+    val stateText = toolDisplayStateLabel(part)
     val target = LocalToolLocations.current.resolve(part.target())
     val targetText = target?.displayLabel()?.let { "，$it" }.orEmpty()
     val actionText = if (open) "收起" else "展开"
@@ -271,7 +287,7 @@ fun ToolBlock(
                 if (summary.isNotBlank()) {
                     Text(
                         text = summary,
-                        color = if (failed) semantic.danger else p.ink2,
+                        color = if (failed && !paused) semantic.danger else p.ink2,
                         style = typography.labelSmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -293,8 +309,14 @@ fun ToolBlock(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     HermesTonalBadge(
-                        text = if (failed) "失败" else "完成",
-                        tone = if (failed) HermesBadgeTone.Danger else HermesBadgeTone.Success,
+                        text = stateText,
+                        tone =
+                            when {
+                                paused -> HermesBadgeTone.Warning
+                                declined -> HermesBadgeTone.Neutral
+                                failed -> HermesBadgeTone.Danger
+                                else -> HermesBadgeTone.Success
+                            },
                         tabular = false,
                     )
                     if (part.durationMs > 0L) {
@@ -345,7 +367,7 @@ fun ToolBlock(
                         androidx.compose.foundation.text.selection.SelectionContainer {
                             Text(
                                 text = reading,
-                                color = if (failed) semantic.danger else p.ink,
+                                color = if (failed && !paused) semantic.danger else p.ink,
                                 style = typography.bodySmall,
                                 modifier = Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()),
                             )
@@ -399,7 +421,7 @@ fun ToolBlock(
                             text = activeOutput,
                             color =
                                 when {
-                                    failed -> semantic.danger
+                                    failed && !paused -> semantic.danger
                                     expandedFull -> p.ink
                                     else -> p.ink2
                                 },
@@ -498,7 +520,7 @@ fun ToolBlock(
                 ) {
                     Text(
                         text = fullOutputText,
-                        color = if (failed) semantic.danger else p.ink,
+                        color = if (failed && !paused) semantic.danger else p.ink,
                         style = HermesCodeTextStyle,
                         softWrap = false,
                     )

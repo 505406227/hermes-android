@@ -24,6 +24,25 @@ internal fun nativeToolObject(result: Any?): JSONObject? {
     }
 }
 
+internal enum class NativeToolOutcome(
+    val wireStatus: String,
+    val countsAsFailed: Boolean,
+) {
+    Completed("completed", countsAsFailed = false),
+    Failed("failed", countsAsFailed = true),
+    Declined("declined", countsAsFailed = false),
+    Paused("paused", countsAsFailed = true),
+}
+
+internal fun nativeToolOutcomeFromPreviewStatus(status: String?): NativeToolOutcome? =
+    when (status?.lowercase()) {
+        "completed" -> NativeToolOutcome.Completed
+        "failed" -> NativeToolOutcome.Failed
+        "declined" -> NativeToolOutcome.Declined
+        "paused" -> NativeToolOutcome.Paused
+        else -> null
+    }
+
 /**
  * Live tool.complete includes an authoritative verdict. Flat history may only
  * retain the result. Follow Hermes agent.display's structured checks without
@@ -32,40 +51,55 @@ internal fun nativeToolObject(result: Any?): JSONObject? {
 private fun isComputerUseFailurePayload(data: JSONObject): Boolean =
     data.opt("ok") == false && (data.hasValue("code") || data.hasValue("message"))
 
+private fun computerUseOutcome(data: JSONObject): NativeToolOutcome =
+    if (data.nativeText("code") == "paused_by_user") NativeToolOutcome.Paused else NativeToolOutcome.Failed
+
+internal fun classifyNativeToolOutcome(
+    name: String,
+    result: Any?,
+    verdict: Boolean? = null,
+): NativeToolOutcome {
+    if (verdict == true) return NativeToolOutcome.Failed
+    val data = nativeToolObject(result)
+    if (verdict == false) {
+        if (data != null && (data.opt("declined") == true || data.opt("guardrail_refusal") == true)) {
+            return NativeToolOutcome.Declined
+        }
+        return if (name == "computer_use" && data != null && isComputerUseFailurePayload(data)) {
+            computerUseOutcome(data)
+        } else {
+            NativeToolOutcome.Completed
+        }
+    }
+    if (data == null) return NativeToolOutcome.Completed
+    if (data.opt("guardrail_refusal") == true || data.opt("declined") == true) {
+        return NativeToolOutcome.Declined
+    }
+    val error = data.hasValue("error")
+    if (!error && (name == "write_file" && data.has("bytes_written") || name == "patch" && data.opt("success") == true)) {
+        return NativeToolOutcome.Completed
+    }
+    if (data.opt("is_error") == true) return NativeToolOutcome.Failed
+    if (data.hasValue("user_summary")) return NativeToolOutcome.Failed
+    if (name == "terminal") {
+        val exit = data.opt("exit_code") as? Number ?: return NativeToolOutcome.Completed
+        return if (exit.toLong() != 0L) NativeToolOutcome.Failed else NativeToolOutcome.Completed
+    }
+    if (name == "computer_use" && isComputerUseFailurePayload(data)) return computerUseOutcome(data)
+    if (error || data.opt("success") == false && data.hasValue("message")) return NativeToolOutcome.Failed
+    when (data.nativeText("status").lowercase()) {
+        "error", "failed" -> return NativeToolOutcome.Failed
+    }
+    val batch = data.optJSONArray("results") ?: return NativeToolOutcome.Completed
+    val allFailed = batch.length() > 0 && (0 until batch.length()).all { batch.optJSONObject(it)?.hasValue("error") == true }
+    return if (allFailed) NativeToolOutcome.Failed else NativeToolOutcome.Completed
+}
+
 internal fun nativeToolFailed(
     name: String,
     result: Any?,
     verdict: Boolean? = null,
-): Boolean {
-    if (verdict == true) return true
-    if (verdict == false && name != "computer_use") return false
-    val data = nativeToolObject(result)
-    if (verdict == false) {
-        return data != null &&
-            data.opt("guardrail_refusal") != true &&
-            data.opt("declined") != true &&
-            isComputerUseFailurePayload(data)
-    }
-    if (data == null) return false
-    if (data.opt("guardrail_refusal") == true || data.opt("declined") == true) return false
-    val error = data.hasValue("error")
-    if (!error && (name == "write_file" && data.has("bytes_written") || name == "patch" && data.opt("success") == true)) {
-        return false
-    }
-    if (data.opt("is_error") == true) return true
-    if (data.hasValue("user_summary")) return true
-    if (name == "terminal") {
-        val exit = data.opt("exit_code") as? Number ?: return false
-        return exit.toLong() != 0L
-    }
-    if (name == "computer_use" && isComputerUseFailurePayload(data)) return true
-    if (error || data.opt("success") == false && data.hasValue("message")) return true
-    when (data.nativeText("status").lowercase()) {
-        "error", "failed" -> return true
-    }
-    val batch = data.optJSONArray("results") ?: return false
-    return batch.length() > 0 && (0 until batch.length()).all { batch.optJSONObject(it)?.hasValue("error") == true }
-}
+): Boolean = classifyNativeToolOutcome(name, result, verdict).countsAsFailed
 
 private fun JSONObject.hasValue(key: String): Boolean =
     when (val value = opt(key)) {

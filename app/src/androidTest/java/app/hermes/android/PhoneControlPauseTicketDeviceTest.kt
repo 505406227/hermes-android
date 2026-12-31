@@ -1270,6 +1270,7 @@ class PhoneControlPauseTicketDeviceTest {
         assertNonOverlapping(bar1, prompt1, "Paused bar vs prompt morph (360dp @ 1.0f)")
         assertNonOverlapping(resume1, prompt1, "Resume pill vs prompt morph (360dp @ 1.0f)")
         assertNonOverlapping(stop1, prompt1, "Stop pill vs prompt morph (360dp @ 1.0f)")
+        assertTrue("Paused bar should sit below morphed prompt in thumb reach", bar1.top >= prompt1.bottom)
 
         // Case 2: large font 1.75f @ 520dp keeps measured stacked paused bar and prompt morph non-overlapping.
         ui.runOnIdle {
@@ -1303,6 +1304,7 @@ class PhoneControlPauseTicketDeviceTest {
         assertNonOverlapping(bar2, prompt2, "Paused bar vs prompt morph (520dp @ 1.75f)")
         assertNonOverlapping(resume2, prompt2, "Resume pill vs prompt morph (520dp @ 1.75f)")
         assertNonOverlapping(stop2, prompt2, "Stop pill vs prompt morph (520dp @ 1.75f)")
+        assertTrue("Paused bar should sit below morphed prompt at large font", bar2.top >= prompt2.bottom)
 
         // Explicit Resume click still resumes Bot A cleanly.
         ui.onNodeWithTag("composer-phone-control-resume").performClick()
