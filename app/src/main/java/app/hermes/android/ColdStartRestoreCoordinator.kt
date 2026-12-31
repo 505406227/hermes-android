@@ -9,6 +9,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Collections
+import java.util.IdentityHashMap
 
 /** restore 收尾能否把 restored 置 true：401/失败会让 allOk=false，未登录也不能置位（P0-1） */
 internal fun restoreSucceeded(
@@ -227,6 +229,8 @@ internal interface ColdStartAccessAndRooms {
 
     fun isSessionDenied(session: SessionState): Boolean
 
+    fun awaitingVerification(session: SessionState): Boolean = false
+
     fun crossesForkBoundary(session: SessionState): Boolean
 
     fun canDisplayProfile(profile: String?): Boolean
@@ -272,6 +276,7 @@ internal class ColdStartRestoreCoordinator(
     private val effects: ColdStartSideEffects,
 ) {
     fun restorePending(s: SessionState) {
+        if (access.awaitingVerification(s)) return
         if (s.holdPendingIfDenied(access.isSessionDenied(s))) return
         val pending = s.nativePending
         if (pending != null &&
@@ -432,6 +437,7 @@ internal class ColdStartRestoreCoordinator(
             }
             // 先按最近活动排序把所有会话建出来（避免拉历史期间列表还缺项），再并行补内容
             val targets = ArrayList<Pair<SavedSession, SessionState>>(saved.size)
+            val seen = Collections.newSetFromMap(IdentityHashMap<SessionState, Boolean>(saved.size))
             val restoredBySlot = LinkedHashMap<String, SessionState>(saved.size)
             val pendingTaskGroups = pendingTaskRestoreGroups(saved)
             var collisionQuarantined = false
@@ -446,7 +452,7 @@ internal class ColdStartRestoreCoordinator(
                 restoredBySlot.putIfAbsent(item.localSlot, s)
                 val prevQuarantined = quarantinedByKey[s.key] == true
                 if (quarantinedByKey[s.key] == false && s.forkQuarantined) collisionQuarantined = true
-                if (targets.any { it.second === s }) {
+                if (!seen.add(s)) {
                     val mergedChanged = mergeColdStartCollisionPolicy(s, item, accountKey, prevQuarantined = prevQuarantined)
                     val deniedCollision =
                         access.isPhysicalSessionDenied(item.botProfile, item.sid) ||
@@ -548,6 +554,8 @@ internal class ColdStartRestoreCoordinator(
                     }
                     if (!item.forkQuarantined && !s.forkQuarantined) effects.watchSubagents(s)
                 }
+                // Pause before queueRestoreReady, regardless of how early a history read finishes.
+                if (access.awaitingVerification(s)) s.pauseLocalDispatch()
                 quarantinedByKey[s.key] = s.forkQuarantined
                 targets.add(item to s)
             }
@@ -726,8 +734,9 @@ internal class ColdStartRestoreCoordinator(
      * 成功后清错误；失败刷新错误文案。没有 sid 的纯草稿不走这里（交给重发入口建会话）。
      */
     fun retryHistory(s: SessionState) {
+        if (access.awaitingVerification(s)) return
         if (!access.canDisplayProfile(s.botProfile)) {
-            clearRevokedProfileHistory(listOf(s), access::canDisplayProfile)
+            clearRevokedProfileHistory(listOf(s), canDisplayProfile = access::canDisplayProfile)
             return
         }
         historyLoader.requestSessionHistory(s, force = true, manual = true)

@@ -11,6 +11,8 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
 
+private val botLoginId = Regex("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+
 /** The stable login slot survives process death. A new sign-in rotates it even on the same Dashboard. */
 internal class BotProfileCache(
     context: Context,
@@ -21,28 +23,86 @@ internal class BotProfileCache(
     private val approvals = DeliveryEvidence(context, accountKey, "profile-cache")
     private val receipt = "directory:restricted"
     private val noGrants = NativeProfileDirectory("", emptyList())
-    private val login =
-        prefs.getString("login", null) ?: UUID.randomUUID().toString().also { prefs.edit().putString("login", it).apply() }
+
+    // A missing login can be initialized. A malformed login cannot own a directory or an avatar path.
+    private val storedLogin =
+        synchronized(prefs) {
+            if (prefs.contains("login")) {
+                text("login")?.takeIf(botLoginId::matches)
+            } else {
+                UUID.randomUUID().toString().also { prefs.edit().putString("login", it).apply() }
+            }
+        }
+    internal val invalidOwner: Boolean get() = storedLogin == null
+    private val login = storedLogin ?: UUID.randomUUID().toString()
     private val assets = File(context.filesDir, "bot-avatars/$account/$login")
-    val current: Boolean get() = prefs.getString("login", null) == login
-    val directoryDenied: Boolean get() = prefs.getBoolean("denied", false)
+    val current: Boolean get() = !invalidOwner && text("login") == login
+
+    // Only a readable Boolean owned by this login can carry a previously confirmed rejection.
+    private val denial: Boolean? get() = if (prefs.contains("denied")) prefs.all["denied"] as? Boolean else false
+    val directoryDenied: Boolean get() = current && denial == true
+
+    // A missing legacy directory can be initialized. Neither an unreadable roster nor a
+    // confirmed refusal can be upgraded by the first (restrict-only) half of a refresh.
+    private val readable: Boolean
+        get() {
+            if (!current || denial != false) return false
+            return if (prefs.contains("directory")) decodedRoster() != null else !approvals.matches(receipt, "v1")
+        }
+
+    private class RosterSnapshot(
+        val raw: String,
+        val value: NativeProfileDirectory,
+        val verified: Boolean,
+    )
+
+    // Reuse parsing only. Login, rejection, and per-Bot receipts are always checked again.
+    @Volatile private var parsed: RosterSnapshot? = null
+
+    private fun decodedRoster(): RosterSnapshot? {
+        val raw = text("directory") ?: return null
+        parsed?.takeIf { it.raw == raw }?.let { return it }
+        return runCatching {
+            val json = JSONObject(raw)
+            val default = json.get("default_profile") as String
+            val profiles = json.getJSONArray("profiles")
+            val names = List(profiles.length()) { profiles.get(it) as String }
+            val active = if (json.has("active_profile")) json.get("active_profile") as String else default
+            val verified = if (json.has("verified_owners")) json.get("verified_owners") as Boolean else false
+            require(names.all(nativeProfileName::matches))
+            require((default.isEmpty() || default in names) && (active.isEmpty() || active in names))
+            RosterSnapshot(raw, NativeProfileDirectory(default, names, activeProfile = active), verified)
+        }.getOrNull()?.also { parsed = it }
+    }
+
+    private fun text(key: String): String? =
+        try {
+            prefs.getString(key, null)
+        } catch (_: ClassCastException) {
+            null
+        }
+
+    // A missing preview epoch is the legacy default. A corrupt one never matches that default.
+    private fun previewToken(key: String): String? = if (prefs.contains(key)) text(key)?.takeIf(botLoginId::matches) else ""
 
     // Older snapshots may show Bot names without a confirmed owner. Those names
     // cannot unlock a model preference store after a cold start.
     fun hasModelPreferenceReceipt(profile: String): Boolean =
-        current && !directoryDenied && approvals.matches(receipt, "v1") && approvals.matches(profile, login)
+        readable && text("directory") != null && approvals.matches(receipt, "v1") && approvals.matches(profile, login)
 
     /** Pair with a receipt check on IO. A login change or a different roster invalidates the snapshot. */
     internal fun captureDirectoryAccess(): () -> Boolean {
-        val captured = prefs.getString("directory", null)
-        return { current && !directoryDenied && prefs.getString("directory", null) == captured }
+        val captured = text("directory") ?: return { false }
+        return { readable && text("directory") == captured }
     }
 
     /** A prior preview never belongs to a replacement login or a re-created, same-named Bot.
      * This local invalidation token cannot grant access or substitute for either directory receipt. */
     internal fun phonePreviewEpoch(profile: String): String? {
-        if (!current || directoryDenied) return null
-        return prefs.getString("preview.reset", null).orEmpty() + prefs.getString("preview.removed.$profile", null).orEmpty()
+        if (!readable) return null
+        val reset = previewToken("preview.reset") ?: return null
+        val removed = previewToken("preview.removed.$profile") ?: return null
+        return reset + removed
     }
 
     internal fun observeDirectory(onChanged: () -> Unit): AutoCloseable {
@@ -55,22 +115,17 @@ internal class BotProfileCache(
     }
 
     fun directory(): NativeProfileDirectory? {
+        if (invalidOwner) return noGrants
         if (!current) return null
+        if (denial != false) return noGrants
         val checked = approvals.matches(receipt, "v1")
-        val raw = prefs.getString("directory", null) ?: return noGrants.takeIf { checked }
-        return runCatching {
-            val json = JSONObject(raw)
-            val current = json.getString("default_profile")
-            val profiles = json.getJSONArray("profiles")
-            val names = List(profiles.length()) { profiles.getString(it) }
-            require((current.isEmpty() || nativeProfileName.matches(current)) && names.all(nativeProfileName::matches))
-            val cached = NativeProfileDirectory(current, names, activeProfile = json.optString("active_profile", current))
-            if (checked || json.optBoolean("verified_owners")) {
-                cached.restrictedTo(names.filter { approvals.matches(it, login) }.toSet())
-            } else {
-                cached
-            }
-        }.getOrElse { noGrants }
+        val roster = decodedRoster() ?: return noGrants.takeIf { checked || prefs.contains("directory") }
+        val cached = roster.value
+        return if (checked || roster.verified) {
+            cached.restrictedTo(cached.profiles.filter { approvals.matches(it, login) }.toSet())
+        } else {
+            cached
+        }
     }
 
     private fun cachedProfileNames(): Set<String> {
@@ -93,32 +148,47 @@ internal class BotProfileCache(
         return names
     }
 
-    private fun revokeExpired(expired: Set<String>) {
-        if (expired.isEmpty()) return
+    private fun revokeExpired(
+        expired: Set<String>,
+        resetPreview: Boolean = false,
+    ) {
+        if (expired.isEmpty() && !resetPreview) return
         synchronized(prefs) {
             if (!current) return
-            val edit = prefs.edit()
-            for (name in expired) {
-                edit.putString("preview.removed.$name", UUID.randomUUID().toString())
-                edit.remove("profile.$name")
-                BotProfileField.entries.forEach { edit.remove(draftKey(name, it)) }
+            // A partial roster need not be followed by a directory commit.
+            prefs.commitRevocation {
+                if (resetPreview) putString("preview.reset", UUID.randomUUID().toString())
+                for (name in expired) {
+                    putString("preview.removed.$name", UUID.randomUUID().toString())
+                    remove("profile.$name")
+                    BotProfileField.entries.forEach { remove(draftKey(name, it)) }
+                }
             }
-            // The following directory commit flushes these invalidations and removals synchronously.
-            edit.apply()
             expired.forEach(approvals::revoke)
             expired.forEach { name -> file(name).delete() }
         }
+    }
+
+    // Raw names may narrow access even if their receipts are missing. They never grant it.
+    private fun removedProfiles(allowed: Set<String>): Set<String> =
+        (decodedRoster()?.value?.profiles.orEmpty() + cachedProfileNames()).toSet() - allowed
+
+    private fun restrictCachedProfiles(allowed: Set<String>) {
+        // Some Bots only own a chat draft, with no profile fields or avatar. If the old
+        // roster cannot identify them, invalidate prior previews without touching chat text.
+        val unknown =
+            decodedRoster() == null && (prefs.contains("directory") || denial == null || approvals.matches(receipt, "v1"))
+        revokeExpired(removedProfiles(allowed), resetPreview = unknown)
     }
 
     fun saveDirectory(
         value: NativeProfileDirectory,
         complete: Boolean = true,
     ) {
-        if (!current) return
+        if (!current || !complete && !readable) return
         if (complete) {
             val allowed = value.profiles.toSet()
-            val expired = (directory()?.profiles.orEmpty() + cachedProfileNames()).toSet() - allowed
-            revokeExpired(expired)
+            restrictCachedProfiles(allowed)
             value.profiles.forEach { approvals.grant(it, login) }
             approvals.grant(receipt, "v1")
         }
@@ -136,10 +206,24 @@ internal class BotProfileCache(
 
     fun restrictDirectory(allowed: Set<String>) {
         if (!current) return
+        if (!readable) {
+            // The first response can still revoke a removed Bot. It cannot migrate a
+            // damaged roster, clear a denial, or grant access to the surviving names.
+            restrictCachedProfiles(allowed)
+            return
+        }
         val known = directory() ?: noGrants
-        val expired = (known.profiles + cachedProfileNames()).toSet() - allowed
+        val expired = removedProfiles(allowed)
         val retained = known.restrictedTo(allowed)
         if (!approvals.matches(receipt, "v1")) {
+            if (!prefs.contains("directory")) {
+                // On a genuinely new login, write the empty view before its first receipt.
+                // Once the receipt exists a missing directory must be treated as damage.
+                revokeExpired(expired)
+                saveDirectory(retained, complete = false)
+                approvals.grant(receipt, "v1")
+                return
+            }
             // Migrate only the intersection with a previously visible legacy snapshot.
             // The separate marker also fences an old XML file if saving the subset fails.
             retained.profiles.forEach { approvals.grant(it, login) }
@@ -152,8 +236,8 @@ internal class BotProfileCache(
     }
 
     fun read(name: String): Pair<BotProfileSummary, BotProfileDetails?>? {
-        if (!current) return null
-        val raw = prefs.getString("profile.$name", null) ?: return null
+        if (!readable) return null
+        val raw = text("profile.$name") ?: return null
         return runCatching {
             val json = JSONObject(raw)
             val summary =
@@ -213,8 +297,8 @@ internal class BotProfileCache(
         name: String,
         field: BotProfileField,
     ): BotFieldDraft? {
-        if (!current) return null
-        val raw = prefs.getString(draftKey(name, field), null) ?: return null
+        if (!readable) return null
+        val raw = text(draftKey(name, field)) ?: return null
         return runCatching {
             val value = JSONObject(raw)
             BotFieldDraft(
@@ -251,7 +335,8 @@ internal class BotProfileCache(
         return File(assets, "$name.png")
     }
 
-    fun avatar(name: String): Bitmap? = runCatching { file(name).inputStream().use(BitmapFactory::decodeStream) }.getOrNull()
+    fun avatar(name: String): Bitmap? =
+        if (readable) runCatching { file(name).inputStream().use(BitmapFactory::decodeStream) }.getOrNull() else null
 
     fun avatarStagingFile(): File = File(assets, "${UUID.randomUUID()}.pending")
 
@@ -296,6 +381,7 @@ internal class BotProfileCache(
     }
 
     fun clear() {
+        if (invalidOwner) return
         synchronized(prefs) {
             if (current) {
                 prefs

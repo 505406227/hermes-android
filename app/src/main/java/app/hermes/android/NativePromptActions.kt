@@ -1,6 +1,11 @@
 package app.hermes.android
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -62,6 +67,7 @@ internal suspend fun LiveTurn.sendDesktopApprovalReceipt(
         if (current() &&
             (
                 !reply.matchesActionOwner(profile, sessionId) ||
+                    !reply.matchesReceiptProfileAliases(profile) ||
                     !reply.actionSignalsAgree() ||
                     reply.opt("acknowledged") != true ||
                     reply.has("ref") &&
@@ -134,6 +140,7 @@ internal suspend fun NativeGatewayConnection.saveApprovalRule(
         )
     val ref = reply.optJSONObject("ref")
     if (!reply.matchesActionOwner(profile, sessionId) ||
+        !reply.matchesReceiptProfileAliases(profile) ||
         !reply.actionSignalsAgree() ||
         (reply.has("ref") && (ref?.opt("session_id") != sessionId || ref.has("ref")))
     ) {
@@ -178,6 +185,36 @@ internal suspend fun NativeGatewayConnection.saveApprovalRule(
     return ApprovalSaveRuleResult(status, keys)
 }
 
+/** A return to the same screen starts a new visit. Already dispatched receipts use their own ownership check. */
+internal class PromptVisit {
+    private var identity = Any()
+
+    fun leave() {
+        identity = Any()
+    }
+
+    fun capture(visible: () -> Boolean): () -> Boolean {
+        val start = identity
+        return {
+            if (identity === start && !visible()) leave()
+            identity === start
+        }
+    }
+}
+
+@Composable
+internal fun rememberPromptPresentation(
+    owner: Any,
+    visible: () -> Boolean,
+): () -> Boolean {
+    // A sheet or drawer can cover this surface without disposing the surrounding composition.
+    val shown = visible()
+    val current by rememberUpdatedState(visible)
+    val visit = remember(owner, shown) { PromptVisit() }
+    DisposableEffect(visit) { onDispose(visit::leave) }
+    return visit.capture { shown && current() }
+}
+
 internal fun answerNativeApproval(
     scope: CoroutineScope,
     session: SessionState,
@@ -205,7 +242,7 @@ internal fun answerNativeApproval(
         prompt.requestId,
         allowed,
         isPresented,
-        send = { connection, sid, generation, beforeSend ->
+        send = { connection, sid, generation, beforeSend, _ ->
             connection.respondNativeApproval(sid, generation, prompt, choice, reason, include, beforeSend)
         },
     ) { status ->
@@ -225,8 +262,9 @@ internal fun answerNativeClarification(
     turn: LiveTurn,
     prompt: Part.Clarify,
     skipAll: Boolean,
+    isPresented: () -> Boolean = { true },
     allowed: () -> Boolean,
-) = answerNativeClarificationWithDrafts(scope, session, turn, prompt, skipAll, null, allowed)
+) = answerNativeClarificationWithDrafts(scope, session, turn, prompt, skipAll, null, isPresented, allowed)
 
 internal fun answerNativeClarificationWithDrafts(
     scope: CoroutineScope,
@@ -235,6 +273,7 @@ internal fun answerNativeClarificationWithDrafts(
     prompt: Part.Clarify,
     skipAll: Boolean,
     overrideDrafts: Map<String, ClarifyDraft>?,
+    isPresented: () -> Boolean = { true },
     allowed: () -> Boolean,
 ) {
     val id = prompt.requestId
@@ -251,20 +290,9 @@ internal fun answerNativeClarificationWithDrafts(
         prompt,
         id,
         allowed = { allowed() && currentCard() },
-        send = send@{ connection, sid, generation, beforeSend ->
+        isPresented = isPresented,
+        send = send@{ connection, sid, generation, beforeSend, ownsReply ->
             val execution = requireNotNull(generation)
-
-            fun current(): Boolean =
-                allowed() &&
-                    currentCard() &&
-                    session.live === turn &&
-                    !turn.finished &&
-                    !native.stopping &&
-                    !prompt.promptExpired() &&
-                    native.canAnswer(prompt) &&
-                    native.connection === connection &&
-                    native.generation == execution &&
-                    connection.subscription?.sessionId == sid
             if (prompt.batch) {
                 // A lock is editable. Recheck this request before the first write, even on an unbroken connection.
                 val snapshot =
@@ -272,7 +300,7 @@ internal fun answerNativeClarificationWithDrafts(
                         "session.events.since",
                         JSONObject().put("session_id", sid).put("replay_epoch", native.epoch).put("last_sequence", native.sequence),
                     )
-                if (!current()) return@send NativePromptStatus.Review
+                beforeSend()
                 val open =
                     connection.recoverClarifications(sid, NativeAdmission(native.admissionId, execution), snapshot)
                         ?: throw ApiException("提交结果待核实", retryable = true)
@@ -295,12 +323,10 @@ internal fun answerNativeClarificationWithDrafts(
                 prompt,
                 answers,
                 skipAll,
-                beforeLock = {
-                    beforeSend()
-                    check(current())
-                },
+                beforeLock = beforeSend,
             ) { qid, answer ->
-                if (current()) {
+                // A confirmed lock belongs to this submission even if its surface has closed.
+                if (ownsReply()) {
                     turn.lockClarification(id, qid, answer)
                     active = turn.parts.filterIsInstance<Part.Clarify>().single { it.requestId == id }
                 }
@@ -325,8 +351,8 @@ private fun submitNativePrompt(
     prompt: Part,
     id: String,
     allowed: () -> Boolean,
-    isPresented: () -> Boolean = { true },
-    send: suspend (NativeGatewayConnection, String, Long?, () -> Unit) -> NativePromptStatus,
+    isPresented: () -> Boolean,
+    send: suspend (NativeGatewayConnection, String, Long?, () -> Unit, () -> Boolean) -> NativePromptStatus,
     settled: (NativePromptStatus) -> Unit,
 ) {
     val native = turn.native ?: return
@@ -366,9 +392,11 @@ private fun submitNativePrompt(
 
     // The original surface must still be present at the write. A verified reply belongs to
     // the original authorized card even after the user leaves the chat, sheet or bubble.
-    fun canDispatch() = stillAttached() && isPresented() && !prompt.promptExpired() && !native.stopping && native.canAnswer(prompt)
+    fun canAnswer() = !prompt.promptExpired() && !native.stopping && native.canAnswer(prompt)
 
-    if (!canDispatch() ||
+    if (!stillAttached() ||
+        !isPresented() ||
+        !canAnswer() ||
         session.approvalBusy != null ||
         turn.parts.none { it === prompt } ||
         !prompt.pendingQuestionOrApproval() ||
@@ -377,24 +405,29 @@ private fun submitNativePrompt(
         return
     }
 
-    fun pending() = turn.parts.any { it.promptSection() == prompt.promptSection() && it.pendingQuestionOrApproval() }
+    fun ownsReply() =
+        turn.replyToken === token &&
+            session.approvalBusy == id &&
+            stillAttached() &&
+            turn.parts.any { it.promptSection() == prompt.promptSection() && it.pendingQuestionOrApproval() }
+
+    fun beforeSend() {
+        if (!ownsReply() || !isPresented() || !canAnswer()) throw PromptAbortedBeforeSend()
+    }
 
     turn.replyToken = token
     session.approvalBusy = id
     turn.promptFeedback.remove(id)
     scope.launch {
         try {
-            if (!canDispatch() || turn.replyToken !== token) return@launch
-            val status =
-                send(connection, sid, generation) {
-                    if (!canDispatch() || turn.replyToken !== token || session.approvalBusy != id) {
-                        throw PromptAbortedBeforeSend()
-                    }
-                }
-            if (!stillAttached() || turn.replyToken !== token || !pending()) return@launch
+            if (!ownsReply() || !isPresented() || !canAnswer()) return@launch
+            val status = send(connection, sid, generation, ::beforeSend, ::ownsReply)
+            if (!ownsReply()) return@launch
             when (status) {
                 NativePromptStatus.Review -> turn.promptFeedback[id] = CLARIFY_REVIEW_FEEDBACK
-                NativePromptStatus.Open -> turn.promptFeedback[id] = "还有问题待提交"
+                NativePromptStatus.Open -> {
+                    if (!native.stopping) turn.promptFeedback[id] = "还有问题待提交"
+                }
                 NativePromptStatus.AwaitingSettlement -> {
                     turn.awaitingClarify[id] = connection
                     turn.promptFeedback[id] = "已发送，等待确认"
@@ -404,9 +437,12 @@ private fun submitNativePrompt(
         } catch (error: CancellationException) {
             throw error
         } catch (_: PromptAbortedBeforeSend) {
-            return@launch
+            // The next write was withheld. Keep confirmed locks and the remaining drafts.
+            if (prompt is Part.Clarify && !native.stopping && ownsReply() && turn.parts.none { it === prompt }) {
+                turn.promptFeedback[id] = "还有问题待提交"
+            }
         } catch (_: Exception) {
-            if (turn.replyToken === token && stillAttached() && pending()) {
+            if (ownsReply()) {
                 turn.promptFeedback[id] = if (prompt is Part.Clarify) "提交结果待核实" else "决定未确认。请先核对原请求。"
             }
         } finally {

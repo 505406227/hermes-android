@@ -178,6 +178,7 @@ internal class TaskAccess(
     private val state: ChatState,
     private val profiles: BotProfileStore,
     private val sprint: SprintWorkspaceController,
+    private val personalAccess: PersonalSessionAccess? = null,
 ) {
     private val login = state.authGeneration
     private val authentication = api.nativeGateway.authenticationGeneration
@@ -195,13 +196,30 @@ internal class TaskAccess(
         return taskOwner(api, login, profile, profiles, sprint)?.takeIf { profiles.canReceiveChat(profile, it.grant) }
     }
 
+    /** Temporary privacy hold for views and actions. It is not a server-side revocation. */
+    fun sessionHidden(
+        profile: String?,
+        id: String?,
+    ): Boolean =
+        profiles.awaitingDirectoryCheck ||
+            personalAccess?.awaitingRecovery(profile, id) == true ||
+            sprint.isPhysicalSessionDenied(profile, id)
+
+    fun attachmentHidden(
+        profile: String?,
+        attached: NativeAttachment,
+    ): Boolean =
+        sessionHidden(profile, attached.sessionId) ||
+            sessionHidden(profile, attached.storedSessionId) ||
+            sessionHidden(profile, attached.resumeSessionId)
+
     fun retains(
         owner: TaskOwner,
         id: String? = null,
     ): Boolean =
         owner.peerRevision == null &&
             this.owner(owner.profile) == owner &&
-            (id == null || id.isNotBlank() && !sprint.isPhysicalSessionDenied(owner.profile, id))
+            (id == null || id.isNotBlank() && !sessionHidden(owner.profile, id))
 
     /** A name reappearing after revocation never revives a picker, link or selection. */
     fun captureDirectoryPermission(
@@ -264,7 +282,7 @@ internal class TaskAccess(
     ): SessionState? {
         if (!active || target == null) return null
         val current = session(target.sessionKey) ?: return null
-        if (crossesForkBoundary(current)) return null
+        if (personalAccess?.awaitingRecovery(current) == true || crossesForkBoundary(current)) return null
         if (!target.retains(current, api, login, profiles, sprint) || sameTurn && !target.sameTurn(current)) return null
         return current
     }

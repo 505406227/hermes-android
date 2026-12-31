@@ -8,29 +8,165 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.edit
 import org.json.JSONObject
 
+/** A missing fence means there is nothing to recheck. A malformed one cannot establish that. */
+internal fun readPendingPersonalAccessOrNull(prefs: SharedPreferences): Set<String>? {
+    // This account-scoped file contains only the pending fence. Inspect its raw snapshot once,
+    // even if wrapped in ChatPreferences, so a bad type is never erased by a typed getter.
+    val values = prefs.all
+    if ("pending" !in values) return emptySet()
+    val ids = values["pending"] as? Set<*> ?: return null
+    return ids.mapTo(linkedSetOf()) { id -> (id as? String)?.takeIf(String::isNotBlank) ?: return null }
+}
+
 /** Recheck saved private sources after a fresh login before displaying their locally saved text. */
 internal class PersonalSessionAccess(
     private val prefs: SharedPreferences,
+    savedSessions: () -> List<SavedSession> = { emptyList() },
+    recoverSources: () -> Set<String>,
 ) {
-    var pending by mutableStateOf(prefs.getStringSet("pending", emptySet()).orEmpty().toSet())
+    private val recorded = readPendingPersonalAccessOrNull(prefs)
+    val recovering = recorded == null
+
+    // Directory refresh can move historySessionId. Bind the original physical owner to the
+    // stable account-local draft slot before that happens. Include the Bot even for moved slots.
+    private val originals =
+        if (recovering) {
+            savedSessions()
+                .filterNot { it.localArchive }
+                .groupBy { it.botProfile to it.localSlot }
+                .mapValues { (_, rows) ->
+                    buildSet {
+                        for (row in rows) {
+                            for (id in listOfNotNull(row.sid, row.confirmedSid, row.historySid)) {
+                                if (id.isNotBlank()) add(profileSessionKey(row.botProfile, id))
+                            }
+                        }
+                    }
+                }
+        } else {
+            emptyMap()
+        }
+
+    // A history row, the submitted ID, and a confirmed replacement can be different physical
+    // reads. A successful GET of one cannot expose cached content that also names another.
+    private val byPhysical =
+        originals.values
+            .flatMap { keys -> keys.map { it to keys } }
+            .groupBy({ it.first }, { it.second })
+    private val released = linkedSetOf<SessionState>()
+
+    var pending by mutableStateOf(recorded ?: (recoverSources() + byPhysical.keys))
         private set
 
     fun requireConfirmation(
         organization: SessionOrganization,
         templates: TaskTemplateStore,
     ) {
-        val ids = organization.entries.mapNotNull { it.entry?.storedSessionId } + templates.entries.mapNotNull { it.session }
-        persistPending(ids.toSet())
+        val ids = personalSessionSources(organization, templates, recoverAliases = recovering)
+        if (recovering) {
+            pending = pending + ids
+        } else {
+            prefs.edit { putStringSet("pending", ids) }
+            pending = ids
+        }
     }
 
+    /** A valid reply confirms only the physical session requested, never another Bot or an alias. */
+    fun awaitingRecovery(
+        profile: String?,
+        id: String?,
+    ): Boolean {
+        if (!recovering || id == null) return false
+        val qualified = id.sessionProfile()
+        if (qualified != null && profile != null && qualified != profile) return true
+        val bot = profile ?: qualified
+        val raw = id.rawSessionId()
+        val key = profileSessionKey(bot, raw)
+        return key in pending ||
+            byPhysical[key].orEmpty().any { owners -> owners.any { it in pending } } ||
+            originals[bot to localSessionSlot(bot, raw, false)].orEmpty().any { it in pending }
+    }
+
+    fun awaitingRecovery(session: SessionState): Boolean =
+        recovering &&
+            (
+                session.knownSessionKeys().any { awaitingRecovery(session.botProfile, it) } ||
+                    originals[session.botProfile to session.composerSlot].orEmpty().any { it in pending }
+            )
+
+    fun shelfVisible(
+        row: ShelvedSession,
+        hidden: (String?, String?) -> Boolean,
+        parents: Map<String, Set<String>> = emptyMap(),
+    ): Boolean {
+        val bot = row.entry?.storedSessionId?.sessionProfile()
+        return row.reviewKeys(parents).none {
+            it in pending || awaitingRecovery(bot, it) || hidden(bot, it)
+        }
+    }
+
+    // Ordinary reads and prefetches can finish before a queue is restored or a roster verified.
     fun resolved(id: String) {
-        if (id in pending) persistPending(pending - id)
+        if (recovering || id !in pending) return
+        val next = pending - id
+        prefs.edit { putStringSet("pending", next) }
+        pending = next
     }
 
-    private fun persistPending(ids: Set<String>) {
-        prefs.edit { putStringSet("pending", ids) }
-        pending = ids
+    fun verifiedPhysical(
+        id: String,
+        sessions: Collection<SessionState>,
+    ) {
+        if (!recovering || id !in pending) return
+        // A GET restores read access only. Never replace the damaged disk fence with a
+        // partial reconstruction, or grant permission to dispatch an old queue.
+        val affected =
+            sessions.filter { session ->
+                val owners = originals[session.botProfile to session.composerSlot].orEmpty()
+                val known = session.knownSessionKeys()
+                id in owners ||
+                    id in known ||
+                    known.any { key -> byPhysical[key].orEmpty().any { aliases -> id in aliases } }
+            }
+        affected.forEach { it.pauseLocalDispatch() }
+        pending = pending - id
+        affected.filterNotTo(released) { awaitingRecovery(it) }
     }
+
+    /** Directory verification may finish before the queue is restored. Revisit only the
+     * sessions unsealed since the last read-only observation pass, never a replacement slot. */
+    fun takeReleased(current: Map<String, SessionState>): Set<SessionState> {
+        val ready = released.filterTo(linkedSetOf()) { current[it.key] === it && !awaitingRecovery(it) }
+        released.clear()
+        return ready
+    }
+}
+
+internal fun personalSessionSources(
+    organization: SessionOrganization,
+    templates: TaskTemplateStore,
+    recoverAliases: Boolean = false,
+    parents: Map<String, Set<String>> = emptyMap(),
+): Set<String> =
+    buildSet {
+        for (row in organization.entries) {
+            row.entry?.storedSessionId?.let(::add)
+            if (recoverAliases) addAll(row.reviewKeys(parents))
+        }
+        templates.entries.mapNotNullTo(this) { it.session }
+    }
+
+// A declared parent on a confirmed branch belongs to deletion history only. Keep every
+// other permission alias, including a separately recorded name absent from the directory.
+private fun ShelvedSession.reviewKeys(parents: Map<String, Set<String>>): Set<String> {
+    val original = entry ?: return emptySet()
+    val fork = isFork || original.isRealFork(knownChildren)
+    val keys = if (fork) knownChildren + original.storedSessionId else knownChildren
+    val base = if (fork) original.copy(sessionId = original.storedSessionId) else original
+    val routed = base.normalizedForForks(keys, parents)
+    val separate = if (fork) original.declaredForkParents(parents) else keys
+    val retained = reviewAliases.filterNot { it.sessionProfile() == original.storedSessionId.sessionProfile() && it in separate }
+    return original.branchAccessKeys(routed, keys, parents) + retained
 }
 
 internal enum class SessionShelf { Pinned, Archived }

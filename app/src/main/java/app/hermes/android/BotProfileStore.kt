@@ -51,11 +51,17 @@ private const val PROFILE_FRESH_MS = 30_000L
 internal class BotProfileStore(
     private val client: BotProfileClient,
     private val loadDirectory: suspend () -> NativeProfileDirectory,
-    private val cache: BotProfileCache? = null,
+    cache: BotProfileCache? = null,
     private val dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val elapsedMillis: () -> Long = { System.nanoTime() / 1_000_000L },
     onRosterChanged: (Set<String>) -> Unit = {},
 ) {
+    // Keep an unreadable local owner isolated. The authenticated gateway can still supply a
+    // fresh roster for this login, without borrowing or overwriting any old local profile data.
+    private val cachedDirectory = cache?.directory()
+    private val initiallyDenied = cache?.directoryDenied == true
+    private val cache = cache?.takeUnless { it.invalidOwner }
+
     constructor(
         context: Context,
         accountKey: String,
@@ -133,7 +139,7 @@ internal class BotProfileStore(
         return PhoneCapabilityCache(context.applicationContext, api, elapsedMillis).also { phoneCache = it }
     }
 
-    var directory by mutableStateOf(cache?.directory())
+    var directory by mutableStateOf(cachedDirectory)
         private set
     var directoryVerified by mutableStateOf(false)
         private set
@@ -143,8 +149,14 @@ internal class BotProfileStore(
         private set
     var loginExpired by mutableStateOf(false)
         private set
-    var directoryDenied by mutableStateOf(cache?.directoryDenied == true)
+    var directoryDenied by mutableStateOf(initiallyDenied)
         private set
+
+    // A sealed disk roster permits neither display nor destructive revocation. A live roster,
+    // a login expiry or a real permission response supersedes the uncertain local state.
+    internal val awaitingDirectoryCheck: Boolean
+        get() = directory?.profiles?.isEmpty() == true && !directoryVerified && !directoryDenied && !loginExpired
+
     private val summariesByName = mutableStateMapOf<String, BotProfileSummary>()
     val summaries: Map<String, BotProfileSummary> get() = summariesByName
     private val detailsByName = mutableStateMapOf<String, BotProfileDetails>()

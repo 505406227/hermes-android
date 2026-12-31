@@ -812,6 +812,7 @@ internal fun JSONObject.acknowledgesInterrupt(
     generation: Long?,
 ): Boolean {
     if (!matchesActionOwner(profile, sessionId) ||
+        !matchesReceiptProfileAliases(profile) ||
         listOf("accepted", "success", "interrupted").any { has(it) && opt(it) != true } ||
         has("status") &&
         opt("status") == "not_interrupted"
@@ -2129,6 +2130,7 @@ private fun JSONObject.checkPromptReceipt(
 ) {
     val ref = optJSONObject("ref")
     if (!matchesActionOwner(profile, session) ||
+        !matchesReceiptProfileAliases(profile) ||
         !actionSignalsAgree() ||
         has("ref") &&
         ref?.opt("session_id") != session ||

@@ -1337,6 +1337,7 @@ class MobileV2FencingAndCacheBatch3B2bTest {
                 currentElapsedMs = 300_000L,
                 currentBootCount = 2,
                 canScheduleExactAlarms = true,
+                renewalCheck = { { null } },
                 scheduler = { id, _, triggerAt -> scheduled[id] = triggerAt },
             )
         assertEquals(2, summary.rescheduledCount)

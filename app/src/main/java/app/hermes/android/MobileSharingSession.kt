@@ -2728,6 +2728,7 @@ internal class MobileBackgroundRequestDispatcher(
     private val clockWallMs: () -> Long = System::currentTimeMillis,
     private val alarmHandler: MobileAlarmRequestHandler? = null,
     private val clockElapsedMs: (() -> Long)? = null,
+    private val zoneProvider: () -> ZoneId = ZoneId::systemDefault,
     private val calendarFingerprintProvider: (String) -> String? = { null },
 ) {
     private fun resolveCalendarFingerprint(info: MobileCalendarInfo): String = mobileCalendarIdentityFingerprint(info)
@@ -2741,10 +2742,18 @@ internal class MobileBackgroundRequestDispatcher(
         }
     }
 
+    private fun MobileGrantDecision.RequireConfirmation.withAlarmAmbiguity(
+        parsed: ParsedScopedAction?,
+    ): MobileGrantDecision.RequireConfirmation {
+        val ambiguity = parsed?.substantiveAmbiguity
+        if (parsed?.action !is MobileScopedAction.AlarmCreate || ambiguity.isNullOrBlank() || ambiguity in detail) return this
+        return copy(detail = "$detail\n$ambiguity")
+    }
+
     fun enrichConfirmationReview(
         request: MobileClaimedRequest,
         decision: MobileGrantDecision.RequireConfirmation,
-        zone: ZoneId = ZoneId.systemDefault(),
+        zone: ZoneId = zoneProvider(),
         confirmedPlan: MobileConfirmedExecutionPlan? = null,
     ): MobileGrantDecision.RequireConfirmation {
         if (decision.review != null) return decision
@@ -2843,9 +2852,10 @@ internal class MobileBackgroundRequestDispatcher(
                     }.getOrNull()
                 else -> null
             }
+        // A local alarm's explanation and displayed offset must use the same zone as the pinned instant.
         val baseReview =
             scopedAction.review(
-                zone = zone,
+                zone = confirmedPlan?.parsedAlarm?.zoneId?.let(ZoneId::of) ?: zone,
                 deadline = request.effectiveDeadlineWallMs(),
                 reason = decision.reason,
                 reasonDetail = decision.detail,
@@ -3302,11 +3312,12 @@ internal class MobileBackgroundRequestDispatcher(
                     }
                 return MobileDispatchOutcome.NeedsConfirmation(
                     decision =
-                        MobileGrantDecision.RequireConfirmation(
-                            reason = ConfirmationReason.USER_ALWAYS_ASK,
-                            grant = null,
-                            detail = detail,
-                        ),
+                        MobileGrantDecision
+                            .RequireConfirmation(
+                                reason = ConfirmationReason.USER_ALWAYS_ASK,
+                                grant = null,
+                                detail = detail,
+                            ).withAlarmAmbiguity(parsed),
                     accessRequest = accessRequest,
                     confirmedPlan =
                         MobileConfirmedExecutionPlan(
@@ -3419,7 +3430,7 @@ internal class MobileBackgroundRequestDispatcher(
                                 parsedCalendarCreate = parsedCalendarCreate,
                             )
                         return MobileDispatchOutcome.NeedsConfirmation(
-                            decision = adjustedDecision,
+                            decision = adjustedDecision.withAlarmAmbiguity(parsed),
                             accessRequest = accessRequest,
                             confirmedPlan = plan,
                             expectedSubjectGeneration = store.subjectGenerationFor(subject),
@@ -4292,7 +4303,7 @@ internal class MobileBackgroundRequestDispatcher(
                     confirmedPlan?.parsedAlarm
                         ?: run {
                             val parsed =
-                                request.toMobileTask().parseScopedAction(Instant.ofEpochMilli(clockWallMs()), ZoneId.systemDefault())
+                                request.toMobileTask().parseScopedAction(Instant.ofEpochMilli(clockWallMs()), zoneProvider())
                             (parsed?.action as? MobileScopedAction.AlarmCreate)?.alarm
                                 ?: throw IllegalArgumentException("Invalid alarms.create arguments")
                         }
@@ -4309,7 +4320,7 @@ internal class MobileBackgroundRequestDispatcher(
                     confirmedPlan?.parsedTimer
                         ?: run {
                             val parsed =
-                                request.toMobileTask().parseScopedAction(Instant.ofEpochMilli(clockWallMs()), ZoneId.systemDefault())
+                                request.toMobileTask().parseScopedAction(Instant.ofEpochMilli(clockWallMs()), zoneProvider())
                             (parsed?.action as? MobileScopedAction.TimerStart)?.timer
                                 ?: throw IllegalArgumentException("Invalid timers.start arguments")
                         }
@@ -4401,7 +4412,7 @@ internal class MobileBackgroundRequestDispatcher(
                     "reminders.complete",
                 )
             ) {
-                request.toMobileTask().parseScopedAction(Instant.ofEpochMilli(nowWallMs), ZoneId.systemDefault())
+                request.toMobileTask().parseScopedAction(Instant.ofEpochMilli(nowWallMs), zoneProvider())
             } else {
                 null
             }

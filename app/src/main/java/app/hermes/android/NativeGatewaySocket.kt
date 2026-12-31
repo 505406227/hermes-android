@@ -1505,6 +1505,19 @@ internal class NativeGatewaySocket(
                             code == -32601 -> "method_not_found"
                             else -> ""
                         }
+                    // These two rejections close the card. Check optional identity echoes
+                    // before discarding the envelope, without demanding positive success flags.
+                    if ((rpc.method == "approval.respond" || rpc.method == "clarify.respond") &&
+                        (reason == "not_found" || reason == "stale_generation")
+                    ) {
+                        val layers = listOfNotNull(frame, error, data)
+                        val owners = layers.flatMap { listOfNotNull(it, it.optJSONObject("ref"), it.optJSONObject("payload")) }
+                        if (layers.any { !it.matchesRequestScope(profile, rpc.sessionId) } ||
+                            !owners.matchesReceiptProfileAliases(profile)
+                        ) {
+                            return emptyList<EventOutcome>() to { rpc.response.completeExceptionally(NativeReceiptScopeMismatch()) }
+                        }
+                    }
                     val refused =
                         rpc.method == "groups.send" &&
                             data?.opt("admitted") == false &&

@@ -519,6 +519,7 @@ internal class SessionBubbleHost(
     private var bubbleLocale by mutableStateOf(activity.localeManager.effectiveLocale.value)
     private var registered = false
     private var editor by mutableStateOf<String?>(null)
+    private val promptVisit = PromptVisit()
     private var shownInlineAction: ComposerAction? = null
     private var shownInlineTurn: LiveTurn? = null
     private var shownPromptTurn: LiveTurn? = null
@@ -541,6 +542,9 @@ internal class SessionBubbleHost(
     }
 
     private fun available(): Boolean = canPresent() && retainsTarget()
+
+    private fun promptPresentation() =
+        promptVisit.capture { current === this && editor == null && overlay?.inlineEditorOpen == false && canPresent() }
 
     private fun canPresent(): Boolean {
         if (activity.isDestroyed ||
@@ -587,6 +591,7 @@ internal class SessionBubbleHost(
                 onApproveChoice = ::answerApprovalFromBubble,
                 onClarifyOption = ::answerClarifyFromBubble,
                 canOpenInlineReply = { editor == null },
+                onInlineEditorOpened = promptVisit::leave,
             )
         overlay = view
         if (runCatching {
@@ -608,6 +613,7 @@ internal class SessionBubbleHost(
                 AppOpsManager.OnOpChangedListener { op, packageName ->
                     if (op == AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW && packageName == app.packageName) {
                         mainHandler.post {
+                            promptVisit.leave()
                             if (current === this@SessionBubbleHost && !available()) close()
                         }
                     }
@@ -800,6 +806,7 @@ internal class SessionBubbleHost(
         }
         overlay?.releaseFocus()
         val ticket = UUID.randomUUID().toString()
+        promptVisit.leave()
         editor = ticket
         runCatching {
             app.startActivity(
@@ -845,7 +852,7 @@ internal class SessionBubbleHost(
             turn = turn,
             prompt = prompt,
             choice = choice,
-            isPresented = { current === this && editor == null && canPresent() },
+            isPresented = promptPresentation(),
             allowed = ::retainsTarget,
         )
     }
@@ -886,7 +893,8 @@ internal class SessionBubbleHost(
             prompt = prompt,
             skipAll = false,
             overrideDrafts = mapOf(questionId to ClarifyDraft(choices = listOf(option))),
-            allowed = { current === this && editor == null && available() },
+            isPresented = promptPresentation(),
+            allowed = ::retainsTarget,
         )
     }
 
@@ -906,6 +914,7 @@ internal class SessionBubbleHost(
 
     private fun openFromBubble() {
         if (current !== this || !available()) return close()
+        promptVisit.leave()
         val prevEditor = editor
         shownApproval = null
         shownClarify = null
@@ -1015,6 +1024,7 @@ internal class SessionBubbleHost(
     }
 
     fun close() {
+        promptVisit.leave()
         if (current === this) current = null
         editor = null
         shownInlineAction = null

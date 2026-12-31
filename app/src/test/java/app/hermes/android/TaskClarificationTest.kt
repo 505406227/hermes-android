@@ -1,5 +1,8 @@
 package app.hermes.android
 
+import androidx.compose.runtime.AbstractApplier
+import androidx.compose.runtime.Composition
+import androidx.compose.runtime.Recomposer
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
 import org.json.JSONObject
@@ -287,6 +290,356 @@ class TaskClarificationTest {
                 assertTrue(updated.pages(draft).last().conflict)
             } finally {
                 link.close()
+            }
+        }
+
+    @Test fun singleAndBubbleRepliesSettleAfterLeavingOnlyIfAlreadyWritten() =
+        runTest {
+            for (bubble in listOf(false, true)) {
+                var presented = true
+                val wire =
+                    AuthoritySocketFixture { method, params ->
+                        assertEquals("clarify.respond", method)
+                        assertEquals(if (bubble) "全部" else "明天", params.getString("answer"))
+                        presented = false
+                        JSONObject().put("prompt_id", "one").put("status", "resolved")
+                    }
+                val link = wire.attach()
+                try {
+                    val session = link.chat(single)
+                    val turn = requireNotNull(session.live)
+                    val draft = mapOf("one" to ClarifyDraft(text = "明天"))
+                    turn.clarifyDrafts["one"] = draft
+
+                    fun send() {
+                        if (bubble) {
+                            answerNativeClarificationWithDrafts(
+                                this,
+                                session,
+                                turn,
+                                single,
+                                skipAll = false,
+                                overrideDrafts = mapOf("one" to ClarifyDraft(choices = listOf("全部"))),
+                                isPresented = { presented },
+                            ) { true }
+                        } else {
+                            answerNativeClarification(this, session, turn, single, false, isPresented = { presented }) { true }
+                        }
+                    }
+
+                    send()
+                    presented = false
+                    testScheduler.runCurrent()
+                    assertEquals(listOf("session.resume"), wire.methods)
+                    assertEquals(draft, turn.clarifyDrafts["one"])
+                    assertNull(session.approvalBusy)
+                    presented = true
+                    send()
+                    testScheduler.runCurrent()
+                    assertEquals(listOf("session.resume", "clarify.respond"), wire.methods)
+                    assertEquals("已回答", (turn.parts.single() as Part.Clarify).resolved)
+                    assertTrue(turn.clarifyDrafts.isEmpty())
+                    assertNull(session.approvalBusy)
+                    assertNull(turn.replyToken)
+                } finally {
+                    link.close()
+                }
+            }
+        }
+
+    @Test fun coveringACompositionOrChangingItsOwnerEndsTheOriginalVisit() =
+        runTest {
+            val recomposer = Recomposer(coroutineContext)
+            val applier =
+                object : AbstractApplier<Unit>(Unit) {
+                    override fun insertBottomUp(
+                        index: Int,
+                        instance: Unit,
+                    ) {}
+
+                    override fun insertTopDown(
+                        index: Int,
+                        instance: Unit,
+                    ) {}
+
+                    override fun move(
+                        from: Int,
+                        to: Int,
+                        count: Int,
+                    ) {}
+
+                    override fun remove(
+                        index: Int,
+                        count: Int,
+                    ) {}
+
+                    override fun onClear() {}
+                }
+            val surface = Composition(applier, recomposer)
+            try {
+                lateinit var shown: () -> Boolean
+
+                fun display(
+                    owner: Any,
+                    visible: Boolean,
+                ) {
+                    surface.setContent { shown = rememberPromptPresentation(owner) { visible } }
+                }
+                val original = Any()
+                display(original, true)
+                val first = shown
+                display(original, true)
+                assertTrue(first())
+                // An overlay can cover the same selection and close without a write attempt between frames.
+                display(original, false)
+                display(original, true)
+                assertFalse(first())
+                val second = shown
+                assertTrue(second())
+                display(Any(), true)
+                display(original, true)
+                assertFalse(second())
+                assertTrue(shown())
+                surface.dispose()
+                assertFalse(shown())
+            } finally {
+                surface.dispose()
+                recomposer.cancel()
+            }
+        }
+
+    @Test fun stopAlsoSuppressesThePendingHintWhenAnUnexpectedRemainingSetEndsTheBatchEarly() =
+        runTest {
+            for (stopping in listOf(false, true)) {
+                var duringLock: () -> Unit = {}
+                val wire =
+                    AuthoritySocketFixture { method, params ->
+                        if (method == "session.events.since") {
+                            snapshot()
+                        } else {
+                            assertEquals("clarify.lock", method)
+                            assertEquals("new", params.getString("question_id"))
+                            duringLock()
+                            JSONObject().put("status", "ok").put("remaining", JSONArray().put("old"))
+                        }
+                    }
+                val link = wire.attach()
+                try {
+                    val prompt = link.recover()
+                    val session = link.chat(prompt)
+                    val turn = requireNotNull(session.live)
+                    duringLock = { requireNotNull(turn.native).stopping = stopping }
+                    turn.clarifyDrafts[prompt.requestId] = mapOf("new" to ClarifyDraft(choices = listOf("甲")))
+                    answerNativeClarification(this, session, turn, prompt, false) { true }
+                    testScheduler.runCurrent()
+                    val updated = turn.parts.single() as Part.Clarify
+                    assertEquals(listOf("甲"), updated.lockedAnswers["new"])
+                    assertNull(updated.resolved)
+                    assertEquals(if (stopping) null else "还有问题待提交", turn.promptFeedback[prompt.requestId])
+                    assertNull(turn.replyToken)
+                    assertNull(session.approvalBusy)
+                } finally {
+                    link.close()
+                }
+            }
+        }
+
+    @Test fun aHiddenSurfaceCannotRegainAnEarlierSubmissionEvenWithTheSameOwner() {
+        val visit = PromptVisit()
+        var visible = true
+        val before = visit.capture { visible }
+        assertTrue(before())
+        visible = false
+        assertFalse(before())
+        visible = true
+        assertFalse(before())
+        assertTrue(visit.capture { visible }())
+    }
+
+    @Test fun editorRoundTripBeforeTheFirstBubbleWriteRequiresANewTap() =
+        runTest {
+            val visit = PromptVisit()
+            val wire = AuthoritySocketFixture { _, _ -> error("Old tap crossed a bubble editor visit") }
+            val link = wire.attach()
+            try {
+                val session = link.chat(single)
+                val turn = requireNotNull(session.live)
+                answerNativeClarificationWithDrafts(
+                    this,
+                    session,
+                    turn,
+                    single,
+                    skipAll = false,
+                    overrideDrafts = mapOf("one" to ClarifyDraft(choices = listOf("全部"))),
+                    isPresented = visit.capture { true },
+                ) { true }
+                visit.leave()
+                assertTrue(visit.capture { true }())
+                testScheduler.runCurrent()
+                assertEquals(listOf("session.resume"), wire.methods)
+                assertNull(session.approvalBusy)
+                assertNull(turn.replyToken)
+                assertTrue(turn.parts.single() === single)
+            } finally {
+                link.close()
+            }
+        }
+
+    @Test fun leavingDuringBatchCheckWithholdsBothLocksAndReverseSkip() =
+        runTest {
+            for (skip in listOf(false, true)) {
+                var presented = true
+                val wire =
+                    AuthoritySocketFixture { method, _ ->
+                        assertEquals("session.events.since", method)
+                        presented = false
+                        snapshot()
+                    }
+                val link = wire.attach()
+                try {
+                    val prompt = link.recover()
+                    val session = link.chat(prompt)
+                    val turn = requireNotNull(session.live)
+                    val draft = mapOf("new" to ClarifyDraft(choices = listOf("甲")))
+                    turn.clarifyDrafts[prompt.requestId] = draft
+                    answerNativeClarification(this, session, turn, prompt, skip, isPresented = { presented }) { true }
+                    testScheduler.runCurrent()
+                    assertEquals(listOf("session.resume", "session.events.since"), wire.methods)
+                    assertTrue(wire.reverseReplies.isEmpty())
+                    assertEquals(prompt, turn.parts.single())
+                    assertEquals(draft, turn.clarifyDrafts[prompt.requestId])
+                    assertTrue(turn.awaitingClarify.isEmpty())
+                    assertTrue(turn.promptFeedback.isEmpty())
+                    assertNull(session.approvalBusy)
+                } finally {
+                    link.close()
+                }
+            }
+        }
+
+    @Test fun leavingAndReopeningKeepsConfirmedLocksWithoutResumingSubmission() =
+        runTest {
+            for (leaveAt in listOf("old", "oldThenReturn", "stopping", "new")) {
+                var presented = true
+                val visit = PromptVisit()
+                val isPresented = visit.capture { presented }
+                var stop: () -> Unit = {}
+                val wire =
+                    AuthoritySocketFixture { method, params ->
+                        if (method == "session.events.since") {
+                            snapshot()
+                        } else {
+                            assertEquals("clarify.lock", method)
+                            val id = params.getString("question_id")
+                            if (id == leaveAt) presented = false
+                            if (leaveAt == "oldThenReturn" && id == "old") {
+                                // The same session or temporary selection is covered, then shown again between receipts.
+                                visit.leave()
+                                presented = true
+                                assertTrue(visit.capture { presented }())
+                            }
+                            if (leaveAt == "stopping" && id == "old") stop()
+                            val remaining = if (id == "old") listOf("new") else emptyList()
+                            JSONObject().put("status", "ok").put("remaining", JSONArray(remaining))
+                        }
+                    }
+                val link = wire.attach()
+                try {
+                    val prompt = link.recover()
+                    val session = link.chat(prompt)
+                    val turn = requireNotNull(session.live)
+                    val draft =
+                        mapOf(
+                            "old" to ClarifyDraft(text = "本机修订", reviewed = ClarifyReceipt(listOf("上次"))),
+                            "new" to ClarifyDraft(choices = listOf("甲")),
+                        )
+                    turn.clarifyDrafts[prompt.requestId] = draft
+                    val submitted = prompt.answers(draft)
+                    stop = { requireNotNull(turn.native).stopping = true }
+                    answerNativeClarification(this, session, turn, prompt, false, isPresented = isPresented) {
+                        val card = turn.parts.single() as Part.Clarify
+                        card === prompt || prompt.matchesSubmittedLocks(card, submitted)
+                    }
+                    testScheduler.runCurrent()
+                    val updated = turn.parts.single() as Part.Clarify
+                    assertEquals(listOf("本机修订"), updated.lockedAnswers["old"])
+                    assertNull(session.approvalBusy)
+                    assertNull(turn.replyToken)
+                    val locks = wire.frames.drop(2).map { it.getJSONObject("params").getString("question_id") }
+                    if (leaveAt != "new") {
+                        assertEquals(listOf("old"), locks)
+                        assertNull(updated.resolved)
+                        assertEquals(draft, turn.clarifyDrafts[prompt.requestId])
+                        assertEquals(setOf("new"), updated.answers(draft).keys)
+                        if (leaveAt == "stopping") {
+                            assertNull(turn.promptFeedback[prompt.requestId])
+                        } else {
+                            assertEquals("还有问题待提交", turn.promptFeedback[prompt.requestId])
+                        }
+                    } else {
+                        assertEquals(listOf("old", "new"), locks)
+                        assertEquals("已回答", updated.resolved)
+                        assertTrue(turn.clarifyDrafts.isEmpty())
+                    }
+                } finally {
+                    link.close()
+                }
+            }
+        }
+
+    @Test fun lateLocksCannotMutateAReplacementCardOrRegrantedSubmission() =
+        runTest {
+            for (change in listOf("card", "grant", "token")) {
+                var duringWrite: () -> Unit = {}
+                val wire =
+                    AuthoritySocketFixture { method, _ ->
+                        if (method == "session.events.since") {
+                            snapshot()
+                        } else {
+                            assertEquals("clarify.lock", method)
+                            duringWrite()
+                            JSONObject().put("status", "ok").put("remaining", JSONArray().put("new"))
+                        }
+                    }
+                val link = wire.attach()
+                try {
+                    val prompt = link.recover()
+                    val session = link.chat(prompt)
+                    val turn = requireNotNull(session.live)
+                    val draft =
+                        mapOf(
+                            "old" to ClarifyDraft(text = "修订", reviewed = ClarifyReceipt(listOf("上次"))),
+                            "new" to ClarifyDraft(choices = listOf("甲")),
+                        )
+                    turn.clarifyDrafts[prompt.requestId] = draft
+                    val replacement = prompt.copy(questions = prompt.questions.map { it.copy(question = "另一题") })
+                    val nextToken = Any()
+                    duringWrite = {
+                        when (change) {
+                            "card" -> turn.parts = listOf(replacement)
+                            "grant" -> {
+                                session.holdForAccessLoss()
+                                session.live = turn
+                                session.approvalBusy = prompt.requestId
+                            }
+                            "token" -> turn.replyToken = nextToken
+                        }
+                    }
+                    answerNativeClarification(this, session, turn, prompt, false, isPresented = { true }) { true }
+                    testScheduler.runCurrent()
+                    assertEquals(listOf("session.resume", "session.events.since", "clarify.lock"), wire.methods)
+                    assertEquals(if (change == "card") replacement else prompt, turn.parts.single())
+                    assertEquals(draft, turn.clarifyDrafts[prompt.requestId])
+                    assertTrue(turn.promptFeedback.isEmpty())
+                    if (change == "token") {
+                        assertTrue(turn.replyToken === nextToken)
+                        assertEquals(prompt.requestId, session.approvalBusy)
+                    } else {
+                        assertNull(session.approvalBusy)
+                    }
+                } finally {
+                    link.close()
+                }
             }
         }
 

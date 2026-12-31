@@ -41,10 +41,18 @@ class StartupBadPrefRecoveryDeviceTest {
         return "mo.bot-profiles.$account"
     }
 
-    private fun withIsolatedAccount(block: (context: Context, home: String, storage: AccountStorageScope) -> Unit) {
+    private fun withIsolatedAccount(
+        remote: Boolean = false,
+        block: (context: Context, home: String, storage: AccountStorageScope) -> Unit,
+    ) {
         val context = appContext()
         val home = "w8c-${UUID.randomUUID().toString().replace("-", "")}"
-        val storage = AccountStorageScope.forAccount(phoneOrigin, NativeAccountIdentity(home, "device"))
+        val storage =
+            if (remote) {
+                AccountStorageScope.forAccount("https://$home.example.invalid/".toHttpUrl(), NativeAccountIdentity(home, "local"))
+            } else {
+                AccountStorageScope.forAccount(phoneOrigin, NativeAccountIdentity(home, "device"))
+            }
         try {
             block(context, home, storage)
         } finally {
@@ -60,6 +68,8 @@ class StartupBadPrefRecoveryDeviceTest {
                     "deniedPhysicalSessions",
                     "sessionDirectoryAccess",
                     "personalAccess",
+                    "templates",
+                    "shelves",
                     "readingPositions",
                     "library_artifacts",
                 )
@@ -597,6 +607,157 @@ class StartupBadPrefRecoveryDeviceTest {
             assertFalse(raw.contains(KEY_SESSIONS))
             assertEquals("legacy-preview", raw.getString("session_id", null))
             assertEquals("preview-draft", raw.getString("mo_composer_draft:new", null))
+        }
+    }
+
+    @Test
+    fun remote52PersonalFenceReopensTwiceWithoutReleasingOrErasingDrafts() {
+        withIsolatedAccount(remote = true) { context, _, storage ->
+            val prefs = storage.chatPreferences(context)
+            val personal = context.accountPreferences("personalAccess", storage.key)
+            // Literal v1.1.1-52 wire keys. Only the personal fence is damaged.
+            val rows =
+                """[{"sid":"one","botProfile":"default","historySid":"physical","confirmedSid":"confirmed",""" +
+                    """"ck":"old","pt":"unknown","ws":{"maybeAccepted":true}},""" +
+                    """{"sid":"physical","botProfile":"other"}]"""
+            val slot = localSessionSlot("default", "one", false)
+            assertTrue(
+                prefs
+                    .edit()
+                    .putString("mo_sessions_v2", rows)
+                    .putString("mo_composer_draft:$slot", "new draft")
+                    .commit(),
+            )
+            assertTrue(personal.edit().putInt("pending", 99).commit())
+            repeat(2) {
+                val access =
+                    PersonalSessionAccess(personal, { readSavedSessionIndex(prefs).entries }) {
+                        personalSessionSources(
+                            SessionOrganization(context.accountPreferences("shelves", storage.key)),
+                            TaskTemplateStore(context.accountPreferences("templates", storage.key)),
+                        )
+                    }
+                assertTrue(access.recovering)
+                assertTrue(access.awaitingRecovery("default", "physical"))
+                assertTrue(access.awaitingRecovery("other", "physical"))
+                access.resolved(profileSessionKey("default", "one"))
+                assertTrue(access.awaitingRecovery("default", "physical"))
+                access.resolved(profileSessionKey("default", "physical"))
+                assertTrue(access.awaitingRecovery("default", "physical"))
+                assertTrue(access.awaitingRecovery("default", "confirmed"))
+                access.verifiedPhysical(profileSessionKey("default", "physical"), emptyList())
+                assertTrue(access.awaitingRecovery("default", "physical"))
+                access.verifiedPhysical(profileSessionKey("default", "one"), emptyList())
+                assertTrue(access.awaitingRecovery("default", "one"))
+                access.verifiedPhysical(profileSessionKey("default", "confirmed"), emptyList())
+                assertFalse(access.awaitingRecovery("default", "physical"))
+                assertFalse(access.awaitingRecovery("default", "one"))
+                assertTrue(access.awaitingRecovery("other", "physical"))
+                assertEquals(99, personal.getInt("pending", -1))
+                assertNull(readPendingPersonalAccessOrNull(ChatPreferences.of(personal)))
+                assertEquals(rows, prefs.getString(KEY_SESSIONS, null))
+                assertEquals("new draft", ComposerDraftStore(prefs).read(slot))
+            }
+        }
+    }
+
+    @Test
+    fun remote52WrongTypedProfileOwnerDenialAndDirectoryKeepCachedDataSealed() {
+        for (key in listOf("login", "denied", "directory")) {
+            withIsolatedAccount(remote = true) { context, _, storage ->
+                val roster = NativeProfileDirectory("default", listOf("default"))
+                BotProfileCache(context, storage.key).saveDirectory(roster)
+                val raw = context.getSharedPreferences(botProfilePrefName(storage.key), Context.MODE_PRIVATE)
+                assertTrue(
+                    raw
+                        .edit()
+                        .putInt(key, 99)
+                        .putString("draft.default.Model", "keep")
+                        .commit(),
+                )
+                val before = raw.all
+                repeat(2) {
+                    val cache = BotProfileCache(context, storage.key)
+                    cache.restrictDirectory(setOf("default"))
+                    assertFalse(cache.captureDirectoryAccess().invoke())
+                    assertFalse(cache.hasModelPreferenceReceipt("default"))
+                    val store =
+                        BotProfileStore(
+                            client = BotProfileClient { _, _, _ -> error("Unexpected profile RPC") },
+                            loadDirectory = { error("Offline") },
+                            cache = cache,
+                        )
+                    try {
+                        assertFalse(store.directoryDenied)
+                        assertFalse(store.directoryVerified)
+                        assertTrue(store.awaitingDirectoryCheck)
+                        assertTrue(store.directory?.profiles?.isEmpty() == true)
+                        assertFalse(canDisplayBotProfile("default", store.directory, store.directoryVerified, store.directoryDenied))
+                        val session = SessionState("restored").apply { botProfile = "default" }
+                        val checkpoint = NativeCheckpoint(maybeAccepted = true)
+                        session.observedNative = checkpoint
+                        clearRevokedProfileHistory(listOf(session), store.awaitingDirectoryCheck) { false }
+                        assertEquals(checkpoint, session.observedNative)
+                        assertFalse(session.previewUnavailable)
+                        assertNull(store.avatarGrant("default"))
+                        assertFalse(store.canStartChat("default"))
+                    } finally {
+                        store.close()
+                    }
+                    if (key == "directory") {
+                        assertEquals(before, raw.all - "preview.reset")
+                        assertTrue(raw.getString("preview.reset", null)?.isNotBlank() == true)
+                    } else {
+                        assertEquals(before, raw.all)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun restrictedRosterCannotExposeAnAvatarBeforeACompleteRefresh() {
+        withIsolatedAccount(remote = true) { context, _, storage ->
+            val roster = NativeProfileDirectory("default", listOf("default"))
+            val cache = BotProfileCache(context, storage.key)
+            cache.saveDirectory(roster)
+            val staging = cache.avatarStagingFile()
+            val bitmap = android.graphics.Bitmap.createBitmap(2, 2, android.graphics.Bitmap.Config.ARGB_8888)
+            try {
+                cache.stageAvatar(staging, bitmap)
+                cache.publishAvatar("default", staging)
+                requireNotNull(cache.avatar("default")).recycle()
+                val raw = context.getSharedPreferences(botProfilePrefName(storage.key), Context.MODE_PRIVATE)
+                assertTrue(raw.edit().putInt("denied", 99).commit())
+                repeat(2) {
+                    val reopened = BotProfileCache(context, storage.key)
+                    reopened.restrictDirectory(setOf("default"))
+                    assertNull(reopened.avatar("default"))
+                    assertEquals(99, raw.getInt("denied", -1))
+                }
+                cache.saveDirectory(roster)
+                requireNotNull(cache.avatar("default")).recycle()
+            } finally {
+                bitmap.recycle()
+                cache.discardAvatarStaging(staging)
+                cache.clear()
+            }
+        }
+    }
+
+    @Test
+    fun malformedPreviewMarkersNeverBecomeTheLegacyEmptyEpoch() {
+        for (key in listOf("preview.reset", "preview.removed.default")) {
+            withIsolatedAccount { context, home, storage ->
+                val cache = BotProfileCache(context, storage.key)
+                cache.saveDirectory(NativeProfileDirectory("default", listOf("default")))
+                val raw = context.getSharedPreferences(botProfilePrefName(storage.key), Context.MODE_PRIVATE)
+                assertEquals("", cache.phonePreviewEpoch("default"))
+                assertTrue(raw.edit().putBoolean(key, true).commit())
+                assertNull(cache.phonePreviewEpoch("default"))
+                assertNull(PhoneStartupCache(context, home, FakePhoneLock()).destination)
+                assertTrue(raw.getBoolean(key, false))
+            }
         }
     }
 

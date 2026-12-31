@@ -1,22 +1,13 @@
 package app.hermes.android
 
-import android.app.AlarmManager
-import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
-import android.net.Uri
-import android.os.SystemClock
-import android.provider.Settings
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import java.time.Instant
-import java.time.ZoneId
-
-private const val BOOT_REMINDER_PREFS: String = "mobile-reminders-v1"
-private const val BOOT_REMINDER_ACTION: String = "app.hermes.android.MOBILE_REMINDER"
 
 internal data class BootRescheduleSummary(
     val rescheduledCount: Int,
@@ -31,6 +22,14 @@ internal fun interface BootAlarmScheduler {
         isAlarm: Boolean,
         triggerAtMillis: Long,
     )
+}
+
+private class BootReminderPlan(
+    val original: MobileReminder,
+    val updated: MobileReminder,
+    val blocked: () -> MobileReminderOutcome?,
+) {
+    val isRenewal = original.weekly && updated.due != original.due
 }
 
 /**
@@ -54,6 +53,9 @@ internal fun rescheduleMobileRemindersAfterBoot(
     canScheduleExactAlarms: Boolean,
     scheduler: BootAlarmScheduler,
     cancelExisting: (id: String) -> Unit = {},
+    previousBootOwner: String? = null,
+    accountLoaded: Boolean = true,
+    renewalCheck: (MobileReminder) -> (() -> MobileReminderOutcome?) = { { MobileReminderOutcome.Unverified } },
 ): BootRescheduleSummary =
     synchronized(prefs) {
         if (currentBootCount < 0) {
@@ -62,7 +64,7 @@ internal fun rescheduleMobileRemindersAfterBoot(
         val all = prefs.all
         val updates = mutableMapOf<String, Any?>()
         val ended = mutableListOf<MobileReminderRecord>()
-        var rescheduled = 0
+        val plans = mutableListOf<BootReminderPlan>()
         var expiredArchived = 0
         var revokedArchived = 0
         var alreadyCurrent = 0
@@ -70,8 +72,9 @@ internal fun rescheduleMobileRemindersAfterBoot(
         for ((key, raw) in all) {
             if (key.length != 36) continue
             val entry = MobileReminder.decode(key, raw as? String ?: continue) ?: continue
+            // The fallback used by a list request can only restore this owner's older boot.
+            if (previousBootOwner != null && (entry.owner != previousBootOwner || entry.boot == currentBootCount)) continue
             val sameBootTimer = !entry.alarm && entry.boot == currentBootCount
-            val isWeeklyAlarm = entry.alarm && entry.weekdays.isNotEmpty() && !entry.localTime.isNullOrBlank()
             val targetWallMs: Long? =
                 if (entry.alarm) {
                     entry.due
@@ -82,10 +85,10 @@ internal fun rescheduleMobileRemindersAfterBoot(
                 if (sameBootTimer) {
                     entry.due <= currentElapsedMs
                 } else {
-                    targetWallMs == null || targetWallMs <= currentWallMs
+                    entry.missedAt != null || targetWallMs == null || targetWallMs <= currentWallMs
                 }
 
-            if (passedWhileStopped && !isWeeklyAlarm) {
+            if (passedWhileStopped && !entry.weekly && !entry.renewalPending) {
                 cancelExisting(entry.id)
                 updates[key] = null
                 ended.add(entry.finish(MobileReminderOutcome.Rebooted, currentWallMs, currentElapsedMs, currentBootCount))
@@ -93,31 +96,53 @@ internal fun rescheduleMobileRemindersAfterBoot(
                 continue
             }
 
-            if (!canScheduleExactAlarms) {
+            val checkRenewal: () -> MobileReminderOutcome? =
+                when {
+                    !canScheduleExactAlarms || entry.renewalPending -> ({ MobileReminderOutcome.Interrupted })
+                    passedWhileStopped -> renewalCheck(entry)
+                    else -> ({ null })
+                }
+            val unavailable = checkRenewal()
+            val blocked = unavailable.weeklyDenial()
+            if (entry.weekly && passedWhileStopped && (blocked == null || blocked.pausesWeeklyPlan())) {
+                if (entry.hold == WeeklyReminderHold.Paused) continue
+                if (entry.hold == WeeklyReminderHold.AwaitingAccount && blocked != null) continue
+                if (previousBootOwner != null) {
+                    // A list may beat BOOT_COMPLETED. Freeze the missed occurrence even if the clock rolls back.
+                    if (entry.hold == null) updates[key] = entry.held(currentWallMs, WeeklyReminderHold.AwaitingBoot).encode()
+                    continue
+                }
+                if (!accountLoaded && unavailable == MobileReminderOutcome.Inactive) {
+                    // A cold worker cannot manufacture a login. Keep the old identity and any same-boot token.
+                    updates[key] = entry.held(currentWallMs, WeeklyReminderHold.AwaitingAccount).encode()
+                    continue
+                }
+                if (entry.boot == currentBootCount && unavailable != null) {
+                    // MY_PACKAGE_REPLACED may race a queued alarm. A blocked update must not consume its token.
+                    if (entry.missedAt == null) updates[key] = entry.weeklyOccurrence(entry.due, currentWallMs).encode()
+                    continue
+                }
+                if (blocked != null) {
+                    cancelExisting(entry.id)
+                    updates[key] = entry.held(currentWallMs, WeeklyReminderHold.Paused).encode()
+                    ended.add(entry.finish(blocked, currentWallMs, currentElapsedMs, currentBootCount))
+                    expiredArchived++
+                    continue
+                }
+            }
+            if (blocked != null) {
                 cancelExisting(entry.id)
                 updates[key] = null
-                ended.add(entry.finish(MobileReminderOutcome.Interrupted, currentWallMs, currentElapsedMs, currentBootCount))
+                ended.add(entry.finish(blocked, currentWallMs, currentElapsedMs, currentBootCount))
                 revokedArchived++
                 continue
             }
 
             val nextAlarmDue =
-                if (passedWhileStopped && isWeeklyAlarm) {
+                if (passedWhileStopped && entry.weekly) {
                     ended.add(entry.finish(MobileReminderOutcome.Rebooted, currentWallMs, currentElapsedMs, currentBootCount))
                     expiredArchived++
-                    val zone =
-                        runCatching { ZoneId.of(entry.zoneId ?: ZoneId.systemDefault().id) }
-                            .getOrElse { ZoneId.systemDefault() }
-                    runCatching {
-                        nextWeeklyAlarmInstant(
-                            time = requireNotNull(entry.localTime),
-                            weekdays = entry.weekdays,
-                            after = Instant.ofEpochMilli(currentWallMs),
-                            zone = zone,
-                            skipHolidays = entry.skipHolidays,
-                            holidayRegion = entry.holidayRegion,
-                        ).instant.toEpochMilli()
-                    }.getOrNull() ?: run {
+                    entry.nextWeeklyDue(currentWallMs) ?: run {
                         cancelExisting(entry.id)
                         updates[key] = null
                         continue
@@ -156,32 +181,49 @@ internal fun rescheduleMobileRemindersAfterBoot(
                     holidayRegion = entry.holidayRegion,
                 )
 
-            val scheduled =
-                runCatching {
-                    scheduler.scheduleExact(updatedEntry.id, updatedEntry.alarm, updatedEntry.due)
-                }.isSuccess
-
-            if (scheduled) {
-                if (entry.boot == currentBootCount && entry.due == newDue && entry.planned == newPlanned) {
-                    alreadyCurrent++
-                } else {
-                    updates[key] = updatedEntry.encode()
-                    rescheduled++
-                }
-            } else {
-                cancelExisting(entry.id)
-                updates[key] = null
-                ended.add(entry.finish(MobileReminderOutcome.Interrupted, currentWallMs, currentElapsedMs, currentBootCount))
-                revokedArchived++
+            val plan = BootReminderPlan(entry, updatedEntry, checkRenewal)
+            if (entry.boot != currentBootCount || entry.due != newDue || entry.planned != newPlanned) {
+                updates[key] = updatedEntry.encode(renewalPending = plan.isRenewal)
             }
+            plans += plan
         }
 
         if (ended.isNotEmpty()) {
             val history = MobileReminderHistory(all, currentWallMs, ended)
             updates.putAll(history.changes)
         }
-        if (updates.isNotEmpty()) {
-            prefs.commitOrRestore(updates)
+        // Never create a system alarm before its matching generation and due time are durable.
+        if (updates.isNotEmpty()) check(prefs.commitOrRestore(updates))
+        var rescheduled = 0
+        val failures = mutableListOf<MobileReminderRecord>()
+        try {
+            for (plan in plans) {
+                val entry = plan.updated
+                var failure: MobileReminderOutcome? = MobileReminderOutcome.Interrupted
+                try {
+                    failure =
+                        prefs.scheduleCheckedReminder(entry.takeIf { plan.isRenewal }, plan.blocked) {
+                            scheduler.scheduleExact(entry.id, entry.alarm, entry.due)
+                        }
+                } finally {
+                    if (failure != null) {
+                        failures.add(plan.original.finish(failure, currentWallMs, currentElapsedMs, currentBootCount))
+                        cancelExisting(entry.id)
+                    }
+                }
+                if (failure != null) {
+                    if (!failure.pausesWeeklyPlan()) {
+                        if (plan.isRenewal) expiredArchived--
+                        revokedArchived++
+                    }
+                } else if (entry.id in updates) {
+                    rescheduled++
+                } else {
+                    alreadyCurrent++
+                }
+            }
+        } finally {
+            prefs.finishFailedReminders(failures, currentWallMs)
         }
 
         BootRescheduleSummary(
@@ -208,37 +250,9 @@ class MobileRemindersBootReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val alarms = app.getSystemService(AlarmManager::class.java) ?: return@launch
-                val prefs = app.getSharedPreferences(BOOT_REMINDER_PREFS, Context.MODE_PRIVATE)
-                val bootCount = Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, -1)
-                val nowWall = System.currentTimeMillis()
-                val nowElapsed = SystemClock.elapsedRealtime()
-                val exactAllowed = alarms.canScheduleExactAlarms()
-                rescheduleMobileRemindersAfterBoot(
-                    prefs = prefs,
-                    currentWallMs = nowWall,
-                    currentElapsedMs = nowElapsed,
-                    currentBootCount = bootCount,
-                    canScheduleExactAlarms = exactAllowed,
-                    scheduler = { id, isAlarm, triggerAtMillis ->
-                        val pending =
-                            buildReminderBroadcastPendingIntent(app, id, create = true)
-                                ?: error("PendingIntent unavailable")
-                        val type =
-                            if (isAlarm) {
-                                AlarmManager.RTC_WAKEUP
-                            } else {
-                                AlarmManager.ELAPSED_REALTIME_WAKEUP
-                            }
-                        alarms.setExactAndAllowWhileIdle(type, triggerAtMillis, pending)
-                    },
-                    cancelExisting = { id ->
-                        buildReminderBroadcastPendingIntent(app, id, create = false)?.let { existing ->
-                            alarms.cancel(existing)
-                            existing.cancel()
-                        }
-                    },
-                )
+                MobileReminders(app).restoreAfterBoot()
+            } catch (cancel: CancellationException) {
+                throw cancel
             } catch (_: Exception) {
                 // Fail-closed if storage or AlarmManager is unavailable during early boot.
             } finally {
@@ -246,19 +260,4 @@ class MobileRemindersBootReceiver : BroadcastReceiver() {
             }
         }
     }
-
-    private fun buildReminderBroadcastPendingIntent(
-        context: Context,
-        id: String,
-        create: Boolean,
-    ): PendingIntent? =
-        PendingIntent.getBroadcast(
-            context,
-            0,
-            Intent(context, MobileReminderReceiver::class.java)
-                .setAction(BOOT_REMINDER_ACTION)
-                .setData(Uri.fromParts("hermes-alarm", id, null)),
-            PendingIntent.FLAG_IMMUTABLE or
-                (if (create) PendingIntent.FLAG_UPDATE_CURRENT else PendingIntent.FLAG_NO_CREATE),
-        )
 }

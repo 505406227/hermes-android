@@ -94,6 +94,58 @@ class MobileActionFlowTest {
         assertNull(task("contacts.search", "{}").action(reminders.grant, null, now, zone))
     }
 
+    @Test fun oneShotAlarmReviewsTheNextFutureOccurrenceDuringFallBack() {
+        val request = task("alarms.create", """{"time":"01:30"}""")
+        for ((at, due, offset) in listOf(
+            Triple("05:10", "05:30", "-04:00"),
+            Triple("05:30", "06:30", "-05:00"),
+            Triple("05:40", "06:30", "-05:00"),
+            Triple("06:10", "06:30", "-05:00"),
+        )) {
+            val clock = Instant.parse("2026-11-01T$at:00Z")
+            val parsed = requireNotNull(request.parseScopedAction(clock, zone))
+            val alarm = (parsed.action as MobileScopedAction.AlarmCreate).alarm
+            assertEquals(at, Instant.parse("2026-11-01T$due:00Z"), alarm.whenDue)
+            assertFalse(parsed.requestedRecurringReminder)
+            val ambiguity = requireNotNull(parsed.substantiveAmbiguity)
+            val review = parsed.action.review(zone, 25_000, ConfirmationReason.SUBSTANTIVE_AMBIGUITY, ambiguity, null)
+            assertTrue("2026-11-01 01:30:00 $offset" in review.details)
+            assertNull(request.action(reminders.grant, null, clock, zone))
+        }
+        val last = Instant.parse("2026-11-01T06:30:00Z")
+        val tomorrow = requireNotNull(request.parseScopedAction(last, zone))
+        assertEquals(Instant.parse("2026-11-02T06:30:00Z"), (tomorrow.action as MobileScopedAction.AlarmCreate).alarm.whenDue)
+        assertNull(tomorrow.substantiveAmbiguity)
+    }
+
+    @Test fun oneShotAlarmHonorsExplicitOffsetsAndKeepsGapConfirmation() {
+        val clock = Instant.parse("2026-11-01T05:40:00Z")
+        val past = task("alarms.create", """{"at":"2026-11-01T01:30:00-04:00"}""")
+        assertNull(past.parseScopedAction(clock, zone))
+        for (at in listOf("2026-11-01T01:30:00-05:00", "2026-11-01T12:15:00+05:45")) {
+            val request = task("alarms.create", """{"at":"$at"}""")
+            val parsed = requireNotNull(request.parseScopedAction(clock, zone))
+            assertNull(parsed.substantiveAmbiguity)
+            val due = Instant.parse("2026-11-01T06:30:00Z")
+            assertEquals(due, (parsed.action as MobileScopedAction.AlarmCreate).alarm.whenDue)
+            assertEquals(due, (request.action(reminders.grant, null, clock, zone) as MobileAction.Alarm).whenDue)
+        }
+        val gap = requireNotNull(task("alarms.create", """{"time":"02:30"}""").parseScopedAction(now, zone))
+        assertEquals(Instant.parse("2026-03-08T07:00:00Z"), (gap.action as MobileScopedAction.AlarmCreate).alarm.whenDue)
+        assertFalse(gap.substantiveAmbiguity.isNullOrBlank())
+    }
+
+    @Test fun oneShotAlarmUsesTheActualHalfHourOverlapOnLordHowe() {
+        val island = ZoneId.of("Australia/Lord_Howe")
+        val clock = Instant.parse("2026-04-04T14:50:00Z")
+        val request = task("alarms.create", """{"time":"01:45"}""")
+        val parsed = requireNotNull(request.parseScopedAction(clock, island))
+        val alarm = (parsed.action as MobileScopedAction.AlarmCreate).alarm
+        assertEquals(Instant.parse("2026-04-04T15:15:00Z"), alarm.whenDue)
+        assertFalse(parsed.substantiveAmbiguity.isNullOrBlank())
+        assertNull(request.action(reminders.grant, null, clock, island))
+    }
+
     @Test fun weeklyAlarmUsesTheFirstOccurrenceOnlyAcrossFallBack() {
         val sunday = setOf("sunday")
         val first = nextWeeklyAlarmInstant("01:30", sunday, Instant.parse("2026-11-01T05:10:00Z"), zone)
@@ -146,6 +198,7 @@ class MobileActionFlowTest {
                 currentElapsedMs = 15_000L,
                 currentBootCount = 2,
                 canScheduleExactAlarms = true,
+                renewalCheck = { { null } },
                 scheduler = { _, _, due -> scheduled.add(due) },
             )
 

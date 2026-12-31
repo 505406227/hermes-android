@@ -278,6 +278,18 @@ class PassiveObservationContractTest {
             assertPassive()
         }
 
+    private fun SessionObservationCoordinator.snapshot(
+        states: Map<String, NativeSessionActivity>,
+        canObserve: (SessionState) -> Boolean = { true },
+        identityIndex: () -> SessionIdentityIndex = { SessionIdentityIndex.from(state.directory, forkLinks = state.knownForkLinks) },
+        verified: Boolean = true,
+    ): List<SessionState> {
+        val observed = activity("default", 1L, 1L)
+        observed.receiveSnapshot(state.sessions.values, states.mapKeys { profileSessionKey("default", it.key) }, canObserve)
+        val check = if (verified) observed.beginDirectoryRead() else null
+        return observed.reconcileActivitySnapshot(identityIndex, canObserve, check)
+    }
+
     @Test
     fun verifiedSnapshotUsesBothPhysicalIdsAndNeverClearsAnotherProfileOrLiveTurn() {
         val coordinator = observer()
@@ -290,28 +302,349 @@ class PassiveObservationContractTest {
             }
         for (id in listOf("stored", "chat")) {
             val states = mapOf(id to NativeSessionActivity.Working)
-            assertTrue(coordinator.reconcileActivitySnapshot("default", state.sessions.values, states).isEmpty())
+            assertTrue(coordinator.snapshot(states).isEmpty())
             assertEquals(checkpoint, session.observedNative)
         }
-        val cleared = coordinator.reconcileActivitySnapshot("default", state.sessions.values, emptyMap())
+        val cleared = coordinator.snapshot(emptyMap())
         assertEquals(listOf(session), cleared)
         assertNull(session.observedNative)
         assertEquals(checkpoint, other.observedNative)
         assertEquals(checkpoint, active.observedNative)
-        assertTrue(coordinator.reconcileActivitySnapshot("default", state.sessions.values, emptyMap()).isEmpty())
+        assertTrue(coordinator.snapshot(emptyMap()).isEmpty())
         assertTrue(reads.isEmpty())
+        assertPassive()
+    }
+
+    @Test
+    fun snapshotUsesTheCurrentForkBoundaryAndKeepsAnExactLocalObservation() {
+        val coordinator = observer()
+        session.storedSessionId = "child"
+        val child = state.trackSession("child", "default", exactSlotOnly = true)
+        child.observedNative = checkpoint.copy(admissionId = "branch")
+        child.storedSessionId = "chat"
+        val childBusy = mapOf("child" to NativeSessionActivity.Working)
+        assertTrue(coordinator.snapshot(childBusy).isEmpty())
+
+        val key = profileSessionKey("default", "child")
+        val branch = DirectorySession(key, setOf(key), "Branch", 1L, true, branchedFrom = "chat")
+        state.directory = SessionDirectory(stored = listOf(branch))
+        assertEquals(listOf(session), coordinator.snapshot(childBusy))
+        assertNull(session.observedNative)
+        assertEquals("branch", child.observedNative?.admissionId)
+
+        session.observedNative = checkpoint
+        session.forkQuarantined = true
+        assertEquals(listOf(child), coordinator.snapshot(mapOf("chat" to NativeSessionActivity.Waiting)))
+        assertNull(child.observedNative)
+        assertSame(checkpoint, session.observedNative)
+        assertPassive()
+    }
+
+    @Test
+    fun compressionKeepsAWorkingTipButAnUnrelatedAliasDoesNotOwnTheObservation() {
+        val coordinator = observer()
+        val root = profileSessionKey("default", "chat")
+        val tip = profileSessionKey("default", "new")
+        val entry = DirectorySession(tip, setOf(root, tip), "Merged", 2L, false, lineageRootId = root)
+        session.storedSessionId = "old"
+        state.directory = SessionDirectory(stored = listOf(entry))
+        val busy = mapOf("new" to NativeSessionActivity.Working, "old" to NativeSessionActivity.Idle)
+        assertTrue(coordinator.snapshot(busy).isEmpty())
+        assertSame(checkpoint, session.observedNative)
+        state.directory = SessionDirectory(stored = listOf(entry.copy(aliases = setOf(tip), lineageRootId = tip)))
+        assertEquals(listOf(session), coordinator.snapshot(busy))
+        assertNull(session.observedNative)
+        assertPassive()
+    }
+
+    @Test
+    fun lateOrUnavailableSnapshotsCannotClearUnownedObservations() {
+        val coordinator = observer()
+        val auth = state.authGeneration
+        state.authGeneration++
+        assertTrue(coordinator.snapshot(emptyMap(), canObserve = { state.authGeneration == auth }).isEmpty())
+        assertTrue(coordinator.snapshot(emptyMap(), canObserve = { it !== session }).isEmpty())
+        val other = mapOf(profileSessionKey("other", "chat") to NativeSessionActivity.Working)
+        val activity = coordinator.activity("default", 1L, 1L)
+        activity.receiveSnapshot(state.sessions.values, other) { true }
+        assertTrue(activity.reconcileActivitySnapshot({ error("Wrong profile") }, { true }).isEmpty())
+        session.previewUnavailable = true
+        assertTrue(coordinator.snapshot(emptyMap()).isEmpty())
+        session.previewUnavailable = false
+        session.stale = true
+        assertTrue(coordinator.snapshot(emptyMap()).isEmpty())
+        session.stale = false
+        assertSame(checkpoint, session.observedNative)
+        assertPassive()
+    }
+
+    @Test
+    fun activityIndexIsBuiltOncePerBatchAndOnlyForIndirectMatches() {
+        val coordinator = observer()
+        var builds = 0
+        val index = {
+            builds++
+            SessionIdentityIndex.from(state.directory)
+        }
+        val busy = mapOf("chat" to NativeSessionActivity.Waiting)
+        assertTrue(coordinator.snapshot(busy, identityIndex = index).isEmpty())
+        assertEquals(0, builds)
+        val others =
+            List(20) {
+                state.trackSession("s-$it", "default", exactSlotOnly = true).apply {
+                    observedNative = checkpoint.copy(admissionId = "a-$it")
+                }
+            }
+        assertEquals(others.toSet(), coordinator.snapshot(busy, identityIndex = index).toSet())
+        assertEquals(1, builds)
+        assertEquals(listOf(session), coordinator.snapshot(emptyMap(), identityIndex = index))
+        assertEquals(1, builds)
+        assertPassive()
+    }
+
+    @Test
+    fun activeListBeforeDirectoryWaitsForThisBotAndHistoryCannotPreferAnIdleAlias() {
+        val coordinator = observer()
+        val activity = coordinator.activity("default", 1L, 1L)
+        val root = profileSessionKey("default", "chat")
+        val tip = profileSessionKey("default", "new")
+        val entry = DirectorySession(tip, setOf(root, tip), "Merged", 2L, false, lineageRootId = root)
+        val busy = mapOf("chat" to NativeSessionActivity.Idle, "new" to NativeSessionActivity.Working)
+        val index = { SessionIdentityIndex.from(state.directory) }
+        session.storedSessionId = "old"
+        assertTrue(coordinator.snapshot(busy, verified = false).isEmpty())
+        state.directory = SessionDirectory(stored = emptyList(), failedProfiles = setOf("default"))
+        assertFalse(coordinator.reconcileAfterHistorySync(session, activity, index, { true }))
+        val other = coordinator.activity("other", 1L, 1L)
+        assertTrue(other.reconcileActivitySnapshot(index, { true }, other.beginDirectoryRead()).isEmpty())
+        assertTrue(activity.reconcileActivitySnapshot(index, { true }).isEmpty())
+
+        state.directory = SessionDirectory(stored = listOf(entry))
+        assertTrue(activity.reconcileActivitySnapshot(index, { true }, activity.beginDirectoryRead()).isEmpty())
+        assertFalse(coordinator.reconcileAfterHistorySync(session, activity, index, { true }))
+        assertSame(checkpoint, session.observedNative)
+        activity.invalidateDirectory()
+        state.directory = SessionDirectory(stored = emptyList())
+        assertTrue(activity.reconcileActivitySnapshot(index, { true }).isEmpty())
+        assertEquals(listOf(session), activity.reconcileActivitySnapshot(index, { true }, activity.beginDirectoryRead()))
+        assertNull(session.observedNative)
+        assertPassive()
+    }
+
+    @Test
+    fun deferredSnapshotCannotClearAReplacementOrOutliveItsGrantOrConnection() {
+        val coordinator = observer()
+        val busy = mapOf("other" to NativeSessionActivity.Working)
+        val index = { SessionIdentityIndex.from(state.directory) }
+        val activity = coordinator.activity("default", 1L, 1L)
+        assertTrue(coordinator.snapshot(busy, verified = false).isEmpty())
+        val replacement = checkpoint.copy(admissionId = "replacement")
+        session.observedNative = replacement
+        assertTrue(activity.reconcileActivitySnapshot(index, { true }, activity.beginDirectoryRead()).isEmpty())
+        activity.invalidateDirectory()
+        assertTrue(coordinator.snapshot(busy, verified = false).isEmpty())
+        session.holdForAccessLoss()
+        session.observedNative = replacement
+        assertTrue(activity.reconcileActivitySnapshot(index, { true }, activity.beginDirectoryRead()).isEmpty())
+        activity.invalidateDirectory()
+        assertTrue(coordinator.snapshot(busy, verified = false).isEmpty())
+        val renewed = coordinator.activity("default", 2L, 1L)
+        assertTrue(renewed.reconcileActivitySnapshot(index, { true }, renewed.beginDirectoryRead()).isEmpty())
+        renewed.receiveSnapshot(state.sessions.values, emptyMap()) { true }
+        val connected = coordinator.activity("default", 2L, 2L)
+        assertTrue(connected.reconcileActivitySnapshot(index, { true }, connected.beginDirectoryRead()).isEmpty())
+        connected.receiveSnapshot(state.sessions.values, emptyMap()) { true }
+        connected.receiveSnapshot(state.sessions.values, null) { true }
+        assertTrue(connected.reconcileActivitySnapshot(index, { true }).isEmpty())
+        connected.receiveSnapshot(state.sessions.values, busy.mapKeys { profileSessionKey("default", it.key) }) { true }
+        assertTrue(connected.reconcileActivitySnapshot(index, { true }).isEmpty())
+        assertSame(replacement, session.observedNative)
+        coordinator.resetActivity()
+        assertEquals(listOf(session), coordinator.snapshot(emptyMap(), verified = false))
+        assertNull(session.observedNative)
+        assertPassive()
+    }
+
+    @Test
+    fun invalidatedFullDirectoryCannotClearANewlyActiveCompressedSession() {
+        val coordinator = observer()
+        val activity = coordinator.activity("default", 1L, 1L)
+        val root = profileSessionKey("default", "chat")
+        val tip = profileSessionKey("default", "tip")
+        val index = { SessionIdentityIndex.from(state.directory) }
+        session.storedSessionId = "old"
+        val stale = activity.beginDirectoryRead()
+        activity.invalidateDirectory()
+        activity.receiveSnapshot(state.sessions.values, mapOf(tip to NativeSessionActivity.Working)) { true }
+        state.directory = SessionDirectory(stored = emptyList())
+        assertTrue(activity.reconcileActivitySnapshot(index, { true }, stale).isEmpty())
+        assertFalse(coordinator.reconcileAfterHistorySync(session, activity, index, { true }))
+
+        val current = activity.beginDirectoryRead()
+        val entry = DirectorySession(tip, setOf(root, tip), "Merged", 2L, false, lineageRootId = root)
+        state.directory = SessionDirectory(stored = listOf(entry))
+        assertTrue(activity.reconcileActivitySnapshot(index, { true }, current).isEmpty())
+        assertSame(checkpoint, session.observedNative)
+
+        val promoted = activity.beginDirectoryRead()
+        state.directory = SessionDirectory(stored = emptyList(), failedProfiles = setOf("default"))
+        activity.invalidateDirectory()
+        assertTrue(activity.reconcileActivitySnapshot(index, { true }, promoted).isEmpty())
+        assertTrue(activity.reconcileActivitySnapshot(index, { true }).isEmpty())
+        state.directory = SessionDirectory(stored = emptyList())
+        assertEquals(listOf(session), activity.reconcileActivitySnapshot(index, { true }, activity.beginDirectoryRead()))
+        assertPassive()
+    }
+
+    @Test
+    fun matchingEpochFromAnOldGrantConnectionOrDifferentProfileCannotAuthorizeTheNewDirectory() {
+        val coordinator = observer()
+        val index = { SessionIdentityIndex.from(state.directory) }
+        val busy = mapOf(profileSessionKey("default", "other") to NativeSessionActivity.Working)
+        val old = coordinator.activity("default", 1L, 1L)
+        val oldRead = old.beginDirectoryRead()
+        val renewed = coordinator.activity("default", 2L, 1L)
+        val renewedRead = renewed.beginDirectoryRead()
+        val other = coordinator.activity("other", 1L, 1L).beginDirectoryRead()
+        val connected = coordinator.activity("default", 2L, 2L)
+        val disconnected = connected.beginDirectoryRead()
+        connected.receiveSnapshot(state.sessions.values, null) { true }
+        connected.receiveSnapshot(state.sessions.values, busy) { true }
+        for (stale in listOf(oldRead, renewedRead, other, disconnected)) {
+            assertTrue(connected.reconcileActivitySnapshot(index, { true }, stale).isEmpty())
+        }
+        old.receiveSnapshot(state.sessions.values, emptyMap()) { true }
+        assertTrue(old.reconcileActivitySnapshot(index, { true }).isEmpty())
+        assertSame(checkpoint, session.observedNative)
+        assertEquals(listOf(session), connected.reconcileActivitySnapshot(index, { true }, connected.beginDirectoryRead()))
+        assertPassive()
+    }
+
+    @Test
+    fun directCompletedAdmissionDoesNotNeedPermissionToListTheDirectory() {
+        val coordinator = observer()
+
+        fun sync(allowed: Boolean) = coordinator.reconcileAfterHistorySync(session, null, { error("No directory access") }, { allowed })
+
+        session.messages = listOf(ChatMsg("assistant", emptyList(), nativeAdmissionId = "other"))
+        assertFalse(sync(true))
+        session.messages = listOf(ChatMsg("assistant", emptyList(), nativeAdmissionId = checkpoint.admissionId))
+        assertFalse(sync(false))
+        assertSame(checkpoint, session.observedNative)
+        assertTrue(sync(true))
+        assertNull(session.observedNative)
+        assertPassive()
+    }
+
+    @Test
+    fun idleSnapshotAndHistoryCannotDiscardAnInterruptedReceiptInFlight() =
+        runBlocking {
+            lateinit var coordinator: SessionObservationCoordinator
+            coordinator =
+                observer {
+                    val activity = coordinator.activity("default", 1L, 1L)
+                    assertTrue(coordinator.snapshot(emptyMap()).isEmpty())
+                    session.messages = listOf(ChatMsg("assistant", emptyList(), nativeAdmissionId = checkpoint.admissionId))
+                    val index = { SessionIdentityIndex.from(state.directory) }
+                    assertFalse(coordinator.reconcileAfterHistorySync(session, activity, index, { true }))
+                    assertSame(checkpoint, session.observedNative)
+                    terminal().put("outcome", "interrupted")
+                }
+            assertTrue(coordinator.reconcile() is ObservationReconcileOutcome.ClearedTerminal)
+            assertEquals("interrupted", completions.single().status)
+            assertNull(session.observedNative)
+            assertPassive()
+        }
+
+    @Test
+    fun missingAdmissionCannotRetireAConcurrentReadOfTheSameCheckpoint() =
+        runBlocking {
+            val release = CompletableDeferred<Unit>()
+            var calls = 0
+            val coordinator =
+                observer {
+                    if (++calls > 1) throw NativeGatewayRpcException(404, "not_found")
+                    release.await()
+                    terminal().put("outcome", "interrupted")
+                }
+            val pending = async(start = CoroutineStart.UNDISPATCHED) { coordinator.reconcile() }
+            try {
+                assertEquals(ObservationReconcileOutcome.Unconfirmed, coordinator.reconcile())
+                assertSame(checkpoint, session.observedNative)
+                assertTrue(refreshes.isEmpty())
+            } finally {
+                release.complete(Unit)
+            }
+            assertTrue(pending.await() is ObservationReconcileOutcome.ClearedTerminal)
+            assertEquals("interrupted", completions.single().status)
+            assertPassive()
+        }
+
+    @Test
+    fun cancellationReleasesOnlyItsOwnReadAndAFreshSnapshotCanStillClearLater() =
+        runBlocking {
+            val release = CompletableDeferred<Unit>()
+            val coordinator =
+                observer {
+                    release.await()
+                    receipt("running")
+                }
+            val first = async(start = CoroutineStart.UNDISPATCHED) { coordinator.reconcile() }
+            val second = async(start = CoroutineStart.UNDISPATCHED) { coordinator.reconcile() }
+            try {
+                first.cancel()
+                first.join()
+                assertTrue(coordinator.snapshot(emptyMap()).isEmpty())
+                assertSame(checkpoint, session.observedNative)
+            } finally {
+                release.complete(Unit)
+            }
+            assertTrue(second.await() is ObservationReconcileOutcome.StillActive)
+            assertEquals(listOf(session), coordinator.snapshot(emptyMap()))
+            assertNull(session.observedNative)
+            assertPassive()
+        }
+
+    @Test
+    fun fullArchiveAndMatchingReplyRemainIndependentCompletionEvidence() {
+        val coordinator = observer()
+        val activity = coordinator.activity("default", 1L, 1L)
+        val key = profileSessionKey("default", "chat")
+        val archived = DirectorySession(key, setOf(key), "Archived", 1L, false, archived = true)
+        val index = { SessionIdentityIndex.from(state.directory, archived = listOf(archived)) }
+
+        fun sync() = coordinator.reconcileAfterHistorySync(session, activity, index, { true })
+
+        assertFalse(sync())
+        assertTrue(activity.reconcileActivitySnapshot(index, { true }, activity.beginDirectoryRead()).isEmpty())
+        assertTrue(sync())
+        activity.receiveSnapshot(state.sessions.values, mapOf(key to NativeSessionActivity.Working)) { true }
+        session.observedNative = checkpoint
+        assertFalse(sync())
+        session.messages = listOf(ChatMsg("assistant", emptyList(), nativeAdmissionId = "other"))
+        assertFalse(sync())
+        session.messages = listOf(ChatMsg("assistant", emptyList(), nativeAdmissionId = checkpoint.admissionId))
+        assertTrue(sync())
+        assertNull(session.observedNative)
         assertPassive()
     }
 
     @Test
     fun historyAloneWithoutActivityEvidenceDoesNotDeclareCompletion() {
         val coordinator = observer()
-        assertFalse(coordinator.reconcileAfterHistorySync(session, false, null, null))
-        assertFalse(coordinator.reconcileAfterHistorySync(session, true, NativeSessionActivity.Waiting, null))
+        val activity = coordinator.activity("default", 1L, 1L)
+        val sid = profileSessionKey("default", "chat")
+
+        fun sync() = coordinator.reconcileAfterHistorySync(session, activity, { SessionIdentityIndex.from(state.directory) }, { true })
+
+        assertFalse(sync())
+        activity.receiveSnapshot(state.sessions.values, mapOf(sid to NativeSessionActivity.Waiting)) { true }
+        assertFalse(sync())
         assertEquals(checkpoint, session.observedNative)
-        assertTrue(coordinator.reconcileAfterHistorySync(session, true, NativeSessionActivity.Idle, null))
+        activity.receiveSnapshot(state.sessions.values, mapOf(sid to NativeSessionActivity.Idle)) { true }
+        assertTrue(sync())
         assertNull(session.observedNative)
-        assertFalse(coordinator.reconcileAfterHistorySync(session, true, NativeSessionActivity.Idle, null))
+        assertFalse(sync())
         assertTrue(completions.isEmpty())
         assertTrue(reads.isEmpty())
         assertPassive()

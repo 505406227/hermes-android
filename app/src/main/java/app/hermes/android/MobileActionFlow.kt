@@ -151,12 +151,14 @@ internal fun formatWeekdaysZh(weekdays: Collection<String>): List<String> {
 internal fun formatAlarmReviewSummaryZh(
     row: JSONObject,
     zone: ZoneId = ZoneId.systemDefault(),
+    showSeconds: Boolean = false,
 ): String {
     val label = row.optString("label").ifBlank { "提醒" }
     val rawFireAt = row.optString("fire_at")
     val formattedTime =
         runCatching {
-            DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm XXX").withZone(zone).format(Instant.parse(rawFireAt))
+            val pattern = if (showSeconds) "uuuu-MM-dd HH:mm:ss XXX" else "uuuu-MM-dd HH:mm XXX"
+            DateTimeFormatter.ofPattern(pattern).withZone(zone).format(Instant.parse(rawFireAt))
         }.getOrDefault(rawFireAt)
     val weekdaysArr = row.optJSONArray("weekdays")
     val weekdayLabels =
@@ -171,7 +173,14 @@ internal fun formatAlarmReviewSummaryZh(
         } else {
             "（单次提醒）"
         }
-    return "$label · $formattedTime$suffix"
+    val status =
+        when (row.optString("state")) {
+            "paused" -> "$PAUSED_WEEKLY_REMINDER · "
+            "missed" -> "本次已过期，后续提醒尚未排定 · "
+            "awaiting_delivery" -> "已到时间，通知待处理 · "
+            else -> ""
+        }
+    return "$status$label · $formattedTime$suffix"
 }
 
 internal sealed interface MobileScopedAction {
@@ -442,25 +451,6 @@ internal data class LocalAlarmResolution(
     val ambiguity: String? = null,
 )
 
-private fun localAlarm(
-    time: String,
-    now: Instant,
-    zone: ZoneId,
-): Instant {
-    require(time.matches(Regex("[0-2][0-9]:[0-5][0-9]")))
-    val clock = LocalTime.parse(time)
-    val phone = now.atZone(zone)
-    val date =
-        if (clock > phone.toLocalTime()) {
-            phone.toLocalDate()
-        } else {
-            phone.toLocalDate().plusDays(1)
-        }
-    val local = date.atTime(clock)
-    // Ask for an absolute time when the local clock skips or repeats the requested minute.
-    return local.toInstant(zone.rules.getValidOffsets(local).single())
-}
-
 private fun weekdayTokenToDayOfWeek(token: String): DayOfWeek? =
     when (token.trim().lowercase()) {
         "monday" -> DayOfWeek.MONDAY
@@ -504,6 +494,7 @@ internal fun nextWeeklyAlarmInstant(
 private fun resolveAlarmMinute(
     local: LocalDateTime,
     zone: ZoneId,
+    oneShotAfter: Instant? = null,
 ): LocalAlarmResolution {
     val time = local.toLocalTime()
     val offsets = zone.rules.getValidOffsets(local)
@@ -517,11 +508,14 @@ private fun resolveAlarmMinute(
                 "当地时间 $time 在时区 ${zone.id} 因夏令时切换被跳过，需确认实际提醒时刻。",
             )
         }
-        else ->
+        else -> {
+            // Weekly alarms ring only once per date. A new one-shot can still use a later occurrence after review.
+            val offset = offsets.firstOrNull { oneShotAfter == null || local.toInstant(it) > oneShotAfter } ?: offsets.first()
             LocalAlarmResolution(
-                local.toInstant(offsets.first()),
+                local.toInstant(offset),
                 "当地时间 $time 在时区 ${zone.id} 因夏令时回拨出现两次，需确认具体时刻。",
             )
+        }
     }
 }
 
@@ -531,15 +525,10 @@ private fun resolveLocalAlarmWithAmbiguity(
     zone: ZoneId,
 ): LocalAlarmResolution {
     require(time.matches(Regex("[0-2][0-9]:[0-5][0-9]")))
-    val clock = LocalTime.parse(time)
-    val phone = now.atZone(zone)
-    val date =
-        if (clock > phone.toLocalTime()) {
-            phone.toLocalDate()
-        } else {
-            phone.toLocalDate().plusDays(1)
-        }
-    return resolveAlarmMinute(date.atTime(clock), zone)
+    val local = now.atZone(zone).toLocalDate().atTime(LocalTime.parse(time))
+    val today = resolveAlarmMinute(local, zone, oneShotAfter = now)
+    if (today.instant > now) return today
+    return resolveAlarmMinute(local.plusDays(1), zone, oneShotAfter = now).also { require(it.instant > now) }
 }
 
 /** Legacy strict parser kept for existing single-scope v1 callers and regression tests. */
@@ -583,7 +572,10 @@ internal fun MobileTask.action(
                         if (args.has("at")) {
                             args.instant("at")
                         } else {
-                            localAlarm(args.input("time", 5), now, zone)
+                            val resolution = resolveLocalAlarmWithAmbiguity(args.input("time", 5), now, zone)
+                            // The strict parser cannot present a choice of offsets. Require an explicit "at".
+                            require(resolution.ambiguity == null)
+                            resolution.instant
                         }
                     require(target > now)
                     MobileAction.Alarm(target, args.input("label", 100, "定时提醒"))

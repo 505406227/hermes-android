@@ -149,6 +149,8 @@ internal fun TemporaryTaskSheet(
             (location == null || owner == location.owner && session != null && access.resolve(location, true) === session)
 
     fun visible() = current() && retainsTask()
+    // Keep the visit across this submission's own confirmed lock copies, outside the pending-card branch.
+    val replyVisible = rememberPromptPresentation(selection, ::visible)
     val prompt = source.pendingCard(session)
     val live = session?.live
     val scheme = MaterialTheme.colorScheme
@@ -183,7 +185,7 @@ internal fun TemporaryTaskSheet(
                         session.hostedRoomKey == null &&
                         source.pendingCard(session) === prompt
                 }
-                val guard = { current() && retainsPrompt() }
+                val guard = { replyVisible() && retainsPrompt() }
                 CompositionLocalProvider(
                     LocalPromptGuard provides guard,
                     LocalApprovalJobSelectionStore provides approvalJobSelections,
@@ -196,7 +198,16 @@ internal fun TemporaryTaskSheet(
                             accountKey = owner?.let { approvalAccountKey?.takeIf(String::isNotBlank) ?: it.account },
                         ),
                     LocalNativeApprovalWithReason provides { turn, card, choice, reason ->
-                        answerNativeApproval(scope, session, turn, card, choice, reason, isPresented = current, allowed = retainsPrompt)
+                        answerNativeApproval(
+                            scope,
+                            session,
+                            turn,
+                            card,
+                            choice,
+                            reason,
+                            isPresented = replyVisible,
+                            allowed = retainsPrompt,
+                        )
                     },
                     LocalNativeApprovalWithInclude provides { turn, card, choice, reason, include ->
                         answerNativeApproval(
@@ -207,7 +218,7 @@ internal fun TemporaryTaskSheet(
                             choice,
                             reason,
                             include,
-                            isPresented = current,
+                            isPresented = replyVisible,
                             allowed = retainsPrompt,
                         )
                     },
@@ -227,7 +238,15 @@ internal fun TemporaryTaskSheet(
                             limit,
                             0.dp,
                             onApproval = { turn, card, choice ->
-                                answerNativeApproval(scope, session, turn, card, choice, isPresented = current, allowed = retainsPrompt)
+                                answerNativeApproval(
+                                    scope,
+                                    session,
+                                    turn,
+                                    card,
+                                    choice,
+                                    isPresented = replyVisible,
+                                    allowed = retainsPrompt,
+                                )
                             },
                             onClarify = { turn, card, skip ->
                                 if (turn === live && card === prompt && guard()) {
@@ -237,11 +256,11 @@ internal fun TemporaryTaskSheet(
                                         } else {
                                             card.answers(turn.clarifyDrafts[card.requestId].orEmpty())
                                         }
-                                    answerNativeClarification(scope, session, turn, card, skip) {
+                                    answerNativeClarification(scope, session, turn, card, skip, isPresented = replyVisible) {
                                         // The native dispatcher also requires the exact currentCard() and reply token.
-                                        guard() ||
+                                        retainsPrompt() ||
                                             (
-                                                visible() &&
+                                                retainsTask() &&
                                                     access.actionable(location) === session &&
                                                     session.live === turn &&
                                                     session.hostedRoomKey == null &&

@@ -296,6 +296,331 @@ class DeliveryPersistenceTest {
             grant = store.avatarGrant("alpha"),
         )
 
+    @Test fun missingPersonalFenceAndVerifiedEmptySetDoNotTriggerRecovery() {
+        val prefs = Device(files.newFolder()).accountPreferences("personalAccess", storage.key)
+
+        fun access() = PersonalSessionAccess(prefs) { error("Unexpected recovery") }
+        assertFalse(access().recovering)
+        assertTrue(access().pending.isEmpty())
+        assertFalse(prefs.contains("pending"))
+        val first = profileSessionKey("alpha", "one")
+        val second = profileSessionKey("beta", "one")
+        assertTrue(prefs.edit().putStringSet("pending", setOf(first, second)).commit())
+        access().resolved(first)
+        assertEquals(setOf(second), access().pending)
+        access().resolved(second)
+        assertTrue(access().pending.isEmpty())
+        assertFalse(access().recovering)
+    }
+
+    @Test fun personalRecoveryPausesOnlyTheVerifiedPhysicalQueueAndKeepsNewDrafts() {
+        val device = Device(files.newFolder())
+        val prefs = device.accountPreferences("personalAccess", storage.key)
+        assertTrue(prefs.edit().putInt("pending", 99).commit())
+        val state = ChatState(ComposerDraftStore(device, storage)).apply { logged = true }
+        try {
+            val first = state.trackSession("alias", "alpha").apply { storedSessionId = "sid" }
+            val second = state.trackSession("sid", "beta")
+            assertTrue(first.saveComposer(queue, "new edit", listOf(image)))
+            assertTrue(second.saveComposer(queue, "independent"))
+            val sid = profileSessionKey("alpha", "sid")
+            val saved =
+                listOf(
+                    SavedSession("alias", historySid = "sid", botProfile = "alpha"),
+                    SavedSession("sid", botProfile = "beta"),
+                )
+            val access = PersonalSessionAccess(prefs, { saved }) { emptySet() }
+            access.resolved(sid) // Prefetch alone cannot unlock this slot.
+            first.useDirectoryTranscript("redirected")
+            access.verifiedPhysical(profileSessionKey("alpha", "redirected"), state.sessions.values)
+            assertTrue(access.awaitingRecovery("alpha", "sid"))
+            assertTrue(access.awaitingRecovery("alpha", "alias"))
+            assertTrue(access.awaitingRecovery(first))
+            assertFalse(first.queue.paused)
+            access.verifiedPhysical(sid, state.sessions.values)
+            assertTrue(access.awaitingRecovery(first))
+            assertTrue(access.awaitingRecovery("alpha", "sid"))
+            assertTrue(first.queue.paused)
+            assertTrue(access.takeReleased(state.sessions).isEmpty())
+            first.observedNative = NativeCheckpoint(admissionId = "watch")
+            access.verifiedPhysical(profileSessionKey("alpha", "alias"), state.sessions.values)
+            assertEquals(setOf(first), access.takeReleased(state.sessions))
+            assertTrue(access.takeReleased(state.sessions).isEmpty())
+            assertEquals("watch", first.observedNative?.admissionId)
+            assertFalse(access.awaitingRecovery(first))
+            assertFalse(access.awaitingRecovery("alpha", "sid"))
+            assertTrue(first.queue.paused)
+            assertNull(first.queueDispatch(true, NativeSessionActivity.Idle))
+            assertEquals("new edit", first.input)
+            assertEquals(listOf(image), first.draftAttachments)
+            assertTrue(access.awaitingRecovery("beta", "sid"))
+            assertFalse(second.queue.paused)
+            assertEquals("independent", second.input)
+            val cold = device.reboot()
+            assertEquals(99, cold.accountPreferences("personalAccess", storage.key).getInt("pending", -1))
+            val reopened = ComposerDraftStore(cold, storage)
+            assertTrue(reopened.readQueue(first.composerSlot).paused)
+            assertEquals("new edit", reopened.read(first.composerSlot))
+        } finally {
+            state.dispose()
+        }
+    }
+
+    @Test fun sharedHistoryAliasReleasesBothObservationSlotsAfterTheirLastPhysicalRead() {
+        val device = Device(files.newFolder())
+        val prefs = device.accountPreferences("personalAccess", storage.key)
+        assertTrue(prefs.edit().putInt("pending", 99).commit())
+        val state = ChatState(ComposerDraftStore(device, storage)).apply { logged = true }
+        try {
+            val saved = listOf("a", "c").map { SavedSession(it, historySid = "shared", botProfile = "alpha") }
+            val access = PersonalSessionAccess(prefs, { saved }) { emptySet() }
+            val slots =
+                saved.map { row ->
+                    state.trackSession(row.sid, "alpha", exactSlotOnly = true).apply {
+                        storedSessionId = "shared"
+                        observedNative = NativeCheckpoint(admissionId = row.sid)
+                        assertTrue(saveComposer(this@DeliveryPersistenceTest.queue, "draft"))
+                    }
+                }
+            access.verifiedPhysical(profileSessionKey("alpha", "a"), slots)
+            access.verifiedPhysical(profileSessionKey("alpha", "shared"), slots)
+            assertTrue(slots.all { access.awaitingRecovery(it) })
+            assertTrue(access.takeReleased(state.sessions).isEmpty())
+            access.verifiedPhysical(profileSessionKey("alpha", "c"), slots)
+            assertEquals(slots.toSet(), access.takeReleased(state.sessions))
+            assertTrue(slots.all { it.queue.paused && it.input == "draft" && it.observedNative != null })
+        } finally {
+            state.dispose()
+        }
+    }
+
+    @Test fun confirmedOnlyAliasAndShelfReviewEvidenceCannotBypassTheHold() {
+        val device = Device(files.newFolder())
+        val prefs = device.accountPreferences("personalAccess", storage.key)
+        val confirmed = profileSessionKey("alpha", "confirmed")
+        val id = profileSessionKey("alpha", "child")
+        val parent = profileSessionKey("alpha", "parent")
+        val entry = DirectorySession(id, setOf(id), "test", 1L, false, branchedFrom = "parent")
+        val row = ShelvedSession(id, "test", SessionShelf.Archived, entry, isFork = true, reviewAliases = setOf(confirmed))
+        assertTrue(prefs.edit().putStringSet("pending", setOf(confirmed, parent)).commit())
+        val valid = PersonalSessionAccess(prefs) { error("No recovery") }
+        assertFalse(valid.shelfVisible(row, { _, _ -> false }))
+        valid.resolved(confirmed)
+        assertTrue(valid.shelfVisible(row, { _, _ -> false }))
+        assertFalse(valid.shelfVisible(row, { _, key -> key == confirmed }))
+        assertTrue(prefs.edit().putInt("pending", 99).commit())
+        val access = PersonalSessionAccess(prefs) { setOf(confirmed) }
+        val state = ChatState(ComposerDraftStore(device, storage)).apply { logged = true }
+        try {
+            val target = state.trackSession("live", "alpha").apply { confirmedRealSid = "confirmed" }
+            assertTrue(target.saveComposer(queue, "draft"))
+            assertTrue(access.awaitingRecovery(target))
+            assertFalse(access.shelfVisible(row, { _, _ -> false }))
+            access.verifiedPhysical(profileSessionKey("beta", "confirmed"), state.sessions.values)
+            assertTrue(access.awaitingRecovery(target))
+            assertFalse(target.queue.paused)
+            access.verifiedPhysical(confirmed, state.sessions.values)
+            assertTrue(target.queue.paused)
+            assertFalse(access.awaitingRecovery(target))
+            assertTrue(access.shelfVisible(row, { _, _ -> false }))
+            assertEquals("draft", target.input)
+        } finally {
+            state.dispose()
+        }
+    }
+
+    @Test fun partialRosterDoesNotReplaceDamagedDirectoryOrEraseDenial() {
+        for (bad in listOf("denied", "rejected", "directory", "truncated", "empty", "mixed", "marker", "missing")) {
+            val device = Device(files.newFolder())
+            val name = "mo.bot-profiles." + UUID.nameUUIDFromBytes(storage.key.encodeToByteArray())
+            val prefs = device.getSharedPreferences(name, 0)
+            val roster = NativeProfileDirectory("alpha", listOf("alpha", "beta"))
+            val cache = BotProfileCache(device, storage.key)
+            cache.saveDirectory(roster)
+            val draft = BotFieldDraft("keep", "", null, pending = true)
+            cache.saveDraft("alpha", BotProfileField.Model, draft)
+            cache.saveDraft("beta", BotProfileField.Model, draft)
+            cache.save(BotProfileSummary("alpha", "kept", "title", false, null, null), null)
+            val reply = JSONObject(requireNotNull(prefs.getString("directory", null)))
+            assertNotNull(cache.read("alpha"))
+            val changed =
+                when (bad) {
+                    "denied" -> prefs.edit().putInt("denied", 99)
+                    "rejected" -> prefs.edit().putBoolean("denied", true)
+                    "directory" -> prefs.edit().putBoolean("directory", true)
+                    "truncated" -> prefs.edit().putString("directory", "{")
+                    "missing" -> prefs.edit().remove("directory")
+                    "empty" -> prefs.edit().putString("directory", "{}")
+                    "mixed" -> prefs.edit().putString("directory", reply.put("profiles", JSONArray(listOf("alpha", 9))).toString())
+                    else -> prefs.edit().putString("directory", reply.put("verified_owners", "true").toString())
+                }
+            assertTrue(changed.commit())
+            assertNull(cache.read("alpha"))
+            val before = prefs.all
+            repeat(2) {
+                val disk = device.reboot()
+                val reopened = BotProfileCache(disk, storage.key)
+                reopened.restrictDirectory(setOf("alpha"))
+                val after = disk.getSharedPreferences(name, 0).all
+                assertEquals(before["directory"], after["directory"])
+                assertEquals(before["denied"], after["denied"])
+                assertEquals(before["draft.alpha.Model"], after["draft.alpha.Model"])
+                assertFalse("draft.beta.Model" in after)
+                assertEquals(bad == "rejected", reopened.directoryDenied)
+                assertFalse(reopened.captureDirectoryAccess().invoke())
+                assertFalse(reopened.hasModelPreferenceReceipt("alpha"))
+                assertNull(reopened.read("alpha"))
+                assertNull(reopened.draft("alpha", BotProfileField.Model))
+                assertNull(reopened.phonePreviewEpoch("alpha"))
+            }
+            val restored = BotProfileCache(device.reboot(), storage.key)
+            restored.saveDirectory(NativeProfileDirectory("alpha", listOf("alpha")))
+            assertFalse(restored.directoryDenied)
+            assertEquals(draft, restored.draft("alpha", BotProfileField.Model))
+            assertEquals("kept", restored.read("alpha")?.first?.displayName)
+        }
+    }
+
+    @Test fun aFreshRestrictBeforeFirstDirectoryKeepsLegacyEmptyPreviewEpoch() {
+        val device = Device(files.newFolder())
+        val fresh = BotProfileCache(device, storage.key)
+        assertEquals("", fresh.phonePreviewEpoch("alpha"))
+        fresh.restrictDirectory(setOf("alpha"))
+        assertTrue(fresh.directory()?.profiles?.isEmpty() == true)
+        assertFalse(fresh.hasModelPreferenceReceipt("alpha"))
+        fresh.saveDirectory(NativeProfileDirectory("alpha", listOf("alpha")))
+        val cold = BotProfileCache(device.reboot(), storage.key)
+        assertEquals("", cold.phonePreviewEpoch("alpha"))
+        assertTrue(cold.hasModelPreferenceReceipt("alpha"))
+    }
+
+    @Test fun unreadableRosterCannotRelabelAChatOnlyPreviewAfterSameNameRegrant() {
+        for (bad in listOf("denied", "directory", "truncated", "missing", "receipt")) {
+            for (partial in listOf(true, false)) {
+                val device = Device(files.newFolder())
+                val name = "mo.bot-profiles." + UUID.nameUUIDFromBytes(storage.key.encodeToByteArray())
+                val prefs = device.getSharedPreferences(name, 0)
+                val roster = NativeProfileDirectory("alpha", listOf("alpha", "beta"))
+                val cache = BotProfileCache(device, storage.key)
+                cache.saveDirectory(roster)
+                val drafts = ComposerDraftStore(device, storage)
+                val slot = drafts.newSlot("alpha")
+                assertTrue(drafts.save(slot, ComposerQueue(), "private", emptyList()))
+                val original = cache.phonePreviewEpoch("alpha")
+                assertEquals("", original)
+                val damage =
+                    when (bad) {
+                        "truncated" -> prefs.edit().putString("directory", "{")
+                        "missing" -> prefs.edit().remove("directory")
+                        "receipt" -> {
+                            assertTrue(DeliveryEvidence(device, storage.key, "profile-cache").revoke("alpha"))
+                            prefs.edit()
+                        }
+                        else -> prefs.edit().putInt(bad, 99)
+                    }
+                assertTrue(damage.commit())
+                if (partial) cache.restrictDirectory(setOf("beta"))
+                cache.saveDirectory(NativeProfileDirectory("beta", listOf("beta")))
+                cache.restrictDirectory(roster.profiles.toSet())
+                cache.saveDirectory(roster)
+                val cold = device.reboot()
+                val restored = BotProfileCache(cold, storage.key)
+                assertTrue(restored.hasModelPreferenceReceipt("alpha"))
+                assertTrue(requireNotNull(restored.phonePreviewEpoch("alpha")) != original)
+                if (bad == "denied") assertEquals("", restored.phonePreviewEpoch("beta"))
+                assertEquals("private", ComposerDraftStore(cold, storage).read(slot))
+            }
+        }
+    }
+
+    @Test fun unreadableProfileCachePausesQueuesWithoutTreatingOfflineAsRevocation() =
+        runBlocking {
+            for (response in listOf(401, 403)) {
+                val device = Device(files.newFolder())
+                val name = "mo.bot-profiles." + UUID.nameUUIDFromBytes(storage.key.encodeToByteArray())
+                val prefs = device.getSharedPreferences(name, 0)
+                val roster = NativeProfileDirectory("alpha", listOf("alpha"))
+                BotProfileCache(device, storage.key).saveDirectory(roster)
+                assertTrue(prefs.edit().putInt("denied", 99).commit())
+                val before = prefs.all
+                var offline = true
+                val grants = mutableListOf<Set<String>>()
+                val store =
+                    BotProfileStore(
+                        client = BotProfileClient { _, _, _ -> error("Unexpected profile RPC") },
+                        loadDirectory = { throw if (offline) ApiException("offline") else ApiException("denied", response) },
+                        cache = BotProfileCache(device.reboot(), storage.key),
+                        onRosterChanged = { grants.add(it) },
+                    )
+                val state = ChatState(ComposerDraftStore(device, storage)).apply { logged = true }
+                try {
+                    val session = state.trackSession("same", "alpha")
+                    val checkpoint = NativeCheckpoint(maybeAccepted = true)
+                    session.observedNative = checkpoint
+                    assertTrue(session.saveComposer(queue, "newer"))
+                    assertTrue(runCatching { store.refreshDirectory() }.exceptionOrNull() is ApiException)
+                    assertTrue(store.awaitingDirectoryCheck)
+                    assertFalse(store.directoryDenied)
+                    assertFalse(store.loginExpired)
+                    assertTrue(grants.isEmpty())
+                    clearRevokedProfileHistory(listOf(session), store.awaitingDirectoryCheck) { false }
+                    assertEquals(checkpoint, session.observedNative)
+                    assertFalse(session.previewUnavailable)
+                    assertTrue(session.queue.paused)
+                    assertEquals("newer", session.input)
+                    assertEquals(before, device.reboot().getSharedPreferences(name, 0).all)
+                    offline = false
+                    assertEquals(response, (runCatching { store.refreshDirectory() }.exceptionOrNull() as ApiException).httpCode)
+                    assertFalse(store.awaitingDirectoryCheck)
+                    assertEquals(response == 401, store.loginExpired)
+                    assertEquals(response == 403, store.directoryDenied)
+                    if (response == 403) {
+                        assertEquals(listOf(emptySet<String>()), grants)
+                        clearRevokedProfileHistory(listOf(session), store.awaitingDirectoryCheck) { false }
+                        assertNull(session.observedNative)
+                        assertTrue(session.previewUnavailable)
+                        assertTrue(BotProfileCache(device.reboot(), storage.key).directoryDenied)
+                    } else {
+                        assertTrue(grants.isEmpty())
+                    }
+                } finally {
+                    state.dispose()
+                    store.close()
+                }
+            }
+        }
+
+    @Test fun malformedLoginRequiresLiveRosterAndDoesNotRelabelAnOldProfile() =
+        runBlocking {
+            val device = Device(files.newFolder())
+            val name = "mo.bot-profiles." + UUID.nameUUIDFromBytes(storage.key.encodeToByteArray())
+            val prefs = device.getSharedPreferences(name, 0)
+            val roster = NativeProfileDirectory("alpha", listOf("alpha"))
+            BotProfileCache(device, storage.key).saveDirectory(roster)
+            assertTrue(prefs.edit().putInt("login", 99).commit())
+            val before = prefs.all
+            val cache = BotProfileCache(device, storage.key)
+            assertFalse(cache.current)
+            val client = BotProfileClient { _, _, _ -> error("Unexpected profile RPC") }
+            val store = BotProfileStore(client, { roster }, cache)
+            try {
+                assertFalse(store.directoryDenied)
+                assertTrue(store.awaitingDirectoryCheck)
+                assertNull(store.avatarGrant("alpha"))
+                assertFalse(store.canStartChat("alpha"))
+                store.refreshDirectory()
+                assertFalse(store.awaitingDirectoryCheck)
+                assertTrue(store.canStartChat("alpha"))
+                assertFalse(cache.hasModelPreferenceReceipt("alpha"))
+                assertEquals(before, prefs.all)
+                val reopened = BotProfileCache(device.reboot(), storage.key)
+                assertFalse(reopened.directoryDenied)
+                assertTrue(reopened.directory()?.profiles?.isEmpty() == true)
+            } finally {
+                store.close()
+            }
+        }
+
     @Test fun legacyDirectoryDoesNotUnlockModelPreferencesUntilTheSameProfileIsVerified() =
         runBlocking {
             val device = Device(files.newFolder())

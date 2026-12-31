@@ -28,6 +28,45 @@ class ColdReceiptRestoreTest {
         )
 
     @Test
+    fun restorationChecksTheCurrentSlotAfterIdentityChangesAndIgnoresAliasesRoomsAndOtherOwners() {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        try {
+            val state = ChatState(ComposerDraftStore(ChatReadingPositionStoreTest.InMemoryReadingPrefs()))
+            try {
+                val row = SavedSession("target", botProfile = "writer")
+                val alias = state.trackSession("alias", "writer", exactSlotOnly = true)
+                alias.storedSessionId = row.sid
+                val room = state.trackSession("room", "writer", exactSlotOnly = true)
+                room.hostedRoomKey = "group"
+                room.sessionId = row.sid
+                val other = state.trackSession(row.sid, "other", exactSlotOnly = true)
+                val archive = state.trackSession(row.sid, row.botProfile, localArchive = true)
+                val owner = state.restoreSavedSession(row)
+                assertEquals(5, state.sessions.size)
+                assertTrue(owner !== alias && owner !== room)
+                assertTrue(owner === state.restoreSavedSession(row))
+                assertTrue(other === state.restoreSavedSession(row.copy(botProfile = "other")))
+                assertTrue(archive === state.restoreSavedSession(row.copy(localArchive = true)))
+
+                // An earlier row's synchronous callbacks can change identity without changing the map size.
+                owner.sessionId = "moved"
+                val replacement = state.restoreSavedSession(row)
+                assertTrue(owner !== replacement)
+                assertTrue(replacement === state.trackSession(row.sid, row.botProfile))
+                assertEquals(6, state.sessions.size)
+                assertEquals(state.sessions.keys.toSet(), state.order.toSet())
+                assertEquals(state.sessions.size, state.order.size)
+                assertEquals(row.sid, alias.storedSessionId)
+                assertEquals("group", room.hostedRoomKey)
+            } finally {
+                state.dispose()
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
     fun retryingRestorationReusesTheSameReceiptReaders() {
         Dispatchers.setMain(Dispatchers.Unconfined)
         try {

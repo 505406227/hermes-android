@@ -156,8 +156,14 @@ internal fun CachedSessionPreviewEffect(
  */
 internal fun clearRevokedProfileHistory(
     sessions: Collection<SessionState>,
+    awaitingDirectoryCheck: Boolean = false,
     canDisplayProfile: (String?) -> Boolean,
 ) {
+    if (awaitingDirectoryCheck) {
+        // Local evidence cannot revoke a profile or dispose of an observation checkpoint.
+        sessions.forEach { it.pauseLocalDispatch() }
+        return
+    }
     sessions.forEach { s ->
         if (!canDisplayProfile(s.botProfile)) {
             s.holdForAccessLoss()
@@ -371,6 +377,8 @@ internal class SessionHistoryLoader(
     private val onAfterHistorySync: (SessionState) -> Unit = {},
     private val readGrant: (String) -> Long? = { 0L },
     private val sourceOwner: ((String) -> String?)? = null,
+    private val onSessionRechecked: (String) -> Unit = onSessionAvailable,
+    private val awaitingDirectoryCheck: () -> Boolean = { false },
     private val archivedEntries: () -> Collection<DirectorySession> = { emptyList() },
 ) {
     @Volatile
@@ -459,7 +467,7 @@ internal class SessionHistoryLoader(
     }
 
     fun restoreChecked(checked: CheckedConversation): HeldConversation? =
-        checked.restore(state, onSessionAvailable) { local, version, page ->
+        checked.restore(state, onSessionRechecked) { local, version, page ->
             // Discard older reads, including cache hits and delayed denials from outside the page cache.
             invalidateSessionReads(checked.verified)
             applyHistory(local, version, page, replaceExisting = true)
@@ -824,7 +832,7 @@ internal class SessionHistoryLoader(
     ) {
         if (s.botProfile == null || s.placeholderSid) return
         if (!canDisplayProfile(s.botProfile)) {
-            clearRevokedProfileHistory(listOf(s), canDisplayProfile)
+            clearRevokedProfileHistory(listOf(s), awaitingDirectoryCheck(), canDisplayProfile)
             return
         }
         if (crossesForkBoundary(s)) {
@@ -914,7 +922,7 @@ internal class SessionHistoryLoader(
                     }
                     is SessionMessagesOutcome.Failure ->
                         if (!canDisplayProfile(s.botProfile)) {
-                            clearRevokedProfileHistory(listOf(s), canDisplayProfile)
+                            clearRevokedProfileHistory(listOf(s), awaitingDirectoryCheck(), canDisplayProfile)
                         } else if (outcome.httpCode in setOf(403, 404)) {
                             if (!s.previewUnavailable) s.clearUnavailableHistory()
                             s.historyError = historyErrorMessage(outcome.httpCode, outcome.message)

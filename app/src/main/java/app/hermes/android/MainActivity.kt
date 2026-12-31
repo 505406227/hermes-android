@@ -785,7 +785,6 @@ internal fun Root(
             }
         }
     val workgroupStore = remember(profiles) { WorkgroupDraftStore(ctx.applicationContext, accountKey) }
-    val personalAccess = remember(api) { PersonalSessionAccess(ctx.accountPreferences("personalAccess", accountKey)) }
     val readingPositions = remember(api) { ChatReadingPositionStore(ctx.accountPreferences("readingPositions", accountKey), accountKey) }
 
     fun canDisplayProfile(name: String?): Boolean =
@@ -849,6 +848,13 @@ internal fun Root(
         remember(api, accountKey, state, sprint) {
             SessionOrganization(ctx.accountPreferences("shelves", accountKey)) { currentForkChildKeys() }
         }
+    val personalAccess =
+        remember(api, accountKey, organization, templates) {
+            PersonalSessionAccess(
+                ctx.accountPreferences("personalAccess", accountKey),
+                savedSessions = { readSavedSessionIndex(prefs).entries },
+            ) { personalSessionSources(organization, templates, recoverAliases = true, parents = currentForkParentMap()) }
+        }
     val archives = remember(organization, state.authGeneration) { ArchiveChanges() }
 
     fun canListSessions(name: String?): Boolean = canDisplayProfile(name) && !sprint.isDirectoryDenied(name)
@@ -872,8 +878,8 @@ internal fun Root(
             )
         }
     val taskAccess =
-        remember(api, state, profiles, sprint, state.authGeneration, api.nativeGateway.authenticationGeneration) {
-            TaskAccess(api, state, profiles, sprint)
+        remember(api, state, profiles, sprint, personalAccess, state.authGeneration, api.nativeGateway.authenticationGeneration) {
+            TaskAccess(api, state, profiles, sprint, personalAccess)
         }
     val agentDistributionClient =
         remember(api, accountKey, state.logged, state.authGeneration, api.nativeGateway.authenticationGeneration) {
@@ -915,7 +921,7 @@ internal fun Root(
                         owner.botProfile != prof ||
                         resolveSubagentControlSessionId(owner) != sid ||
                         !retained() ||
-                        sprint.isPhysicalSessionDenied(prof, sid) ||
+                        taskAccess.sessionHidden(prof, sid) ||
                         !sprint.isSessionEpochCurrent(owner.key, epoch) ||
                         !profiles.canReceiveChat(prof, grant) ||
                         !profiles.canStartChat(prof)
@@ -940,7 +946,7 @@ internal fun Root(
                 groups,
                 { state.logged && state.authGeneration == generation },
                 ::canDisplayProfile,
-                { profile, id -> sprint.isDirectoryDenied(profile) || sprint.isPhysicalSessionDenied(profile, id) },
+                { profile, id -> sprint.isDirectoryDenied(profile) || taskAccess.sessionHidden(profile, id) },
                 ::sessionAliases,
                 api.sentPhotos(),
             )
@@ -987,9 +993,11 @@ internal fun Root(
 
     fun isSessionDenied(s: SessionState): Boolean =
         s.previewUnavailable ||
-            sprint.isPhysicalSessionDenied(s.botProfile, s.sessionId) ||
-            sprint.isPhysicalSessionDenied(s.botProfile, s.storedSessionId) ||
-            sprint.isPhysicalSessionDenied(s.botProfile, s.confirmedRealSid)
+            profiles.awaitingDirectoryCheck ||
+            personalAccess.awaitingRecovery(s) ||
+            taskAccess.sessionHidden(s.botProfile, s.sessionId) ||
+            taskAccess.sessionHidden(s.botProfile, s.storedSessionId) ||
+            taskAccess.sessionHidden(s.botProfile, s.confirmedRealSid)
 
     fun canEditTarget(s: SessionState): Boolean {
         if (s.directoryViewOnly ||
@@ -1614,6 +1622,7 @@ internal fun Root(
 
     val latestOnSessionUnavailable by rememberUpdatedState<(String) -> Unit>(::evictUnavailableSessionArtifacts)
     val latestOnSessionAvailable by rememberUpdatedState<(String) -> Unit> { sid ->
+        if (personalAccess.recovering && sid in personalAccess.pending) return@rememberUpdatedState
         personalAccess.resolved(sid)
         ListeningQueue.confirmSession(accountKey, sid)
         workgroupStore.confirmReviewSession(sid)
@@ -1630,7 +1639,7 @@ internal fun Root(
                 isProfileActive = { activeProfiles[it] == true },
                 canListSessions = ::canListSessions,
                 isSessionDenied = ::isSessionDenied,
-                isPhysicalDenied = { profile, id -> sprint.isPhysicalSessionDenied(profile, id) },
+                isPhysicalDenied = { profile, id -> taskAccess.sessionHidden(profile, id) },
                 onForkQuarantined = { persistence.persist(sync = true) },
             )
         }
@@ -1660,6 +1669,16 @@ internal fun Root(
                 onUnauthorized = ::handle401,
             )
         }
+
+    fun observedActivity(profile: String?): SessionObservationCoordinator.ObservationActivity? {
+        if (profile == null || !state.logged || !profiles.directoryVerified || !canListSessions(profile)) return null
+        val grant = profiles.avatarGrant(profile) ?: return null
+        return observationCoordinator.activity(profile, grant, api.nativeGateway.authenticationGeneration)
+    }
+
+    fun canObserve(session: SessionState): Boolean =
+        state.logged && state.sessions[session.key] === session && canDisplayProfile(session.botProfile) && !isSessionDenied(session)
+
     val historySearch = remember(localSearch) { localSearch.asHistorySearch() }
     val historyLoader =
         remember(api, profiles, state.authGeneration, wave2.libraryIndex) {
@@ -1673,23 +1692,24 @@ internal fun Root(
                 onUnauthorized = ::handle401,
                 onSessionUnavailable = { sid -> latestOnSessionUnavailable(sid) },
                 onSessionAvailable = { sid -> latestOnSessionAvailable(sid) },
+                onSessionRechecked = { sid ->
+                    // Explicit recheck verifies each physical ID by direct GET, including prior 403s.
+                    if (state.logged && state.queueRestoreReady && profiles.directoryVerified) {
+                        personalAccess.verifiedPhysical(sid, state.sessions.values)
+                    }
+                    latestOnSessionAvailable(sid)
+                },
+                awaitingDirectoryCheck = { profiles.awaitingDirectoryCheck },
                 onVerifiedRows = resultInbox::reconcileHistory,
                 onAfterHistorySync = { synced ->
-                    val bot = synced.botProfile
-                    val index = directoryRouter.identityIndex()
-                    val forkChildKeys = index.forkChildKeys
-                    val entry = index.findDirectoryEntry(synced)
-                    val activity =
-                        entry?.activityIn(state.directory.activities, forkChildKeys)
-                            ?: index.sessionActivity(synced, state.directory.activities)
-                    val cleared =
+                    if (synced.observedNative != null &&
                         observationCoordinator.reconcileAfterHistorySync(
-                            session = synced,
-                            profileActiveKnown = activeProfiles[bot] == true,
-                            activity = activity,
-                            entry = entry,
+                            synced,
+                            observedActivity(synced.botProfile),
+                            directoryRouter::identityIndex,
+                            ::canObserve,
                         )
-                    if (cleared) {
+                    ) {
                         persistence.persist()
                     }
                 },
@@ -1712,6 +1732,15 @@ internal fun Root(
     historyRef[0] = historyLoader
     revokedHistoryRef[0] = historyLoader
     historyLoader.update(historySearch, ::canDisplayProfile, ::handle401)
+
+    fun reconcileObservedActivity(
+        observed: SessionObservationCoordinator.ObservationActivity,
+        fullDirectory: SessionObservationCoordinator.DirectoryCheck? = null,
+    ) {
+        val cleared = observed.reconcileActivitySnapshot(directoryRouter::identityIndex, ::canObserve, fullDirectory)
+        if (cleared.isNotEmpty()) persistence.persist()
+        for (session in cleared) historyLoader.requestSessionHistory(session)
+    }
 
     fun evictUnavailablePhysicalSession(sid: String) {
         val forkChildKeys = currentForkChildKeys()
@@ -1751,6 +1780,8 @@ internal fun Root(
             val previous = state.directory.sessions() + sprint.archivedEntries.values.flatten()
             val byProfile = previous.groupBy { it.sessionId.sessionProfile() }
             val pages = mutableMapOf<String, DirectoryResponse>()
+            val gateway = api.nativeGateway.authenticationGeneration
+            val fullReads = mutableMapOf<String, SessionObservationCoordinator.DirectoryCheck>()
             val deleted = mutableMapOf<String, MutableSet<String>>()
             val grants =
                 buildMap(roster.profiles.size) {
@@ -1759,6 +1790,10 @@ internal fun Root(
                         put(profile, grant)
                     }
                 }
+
+            fun beginFullRead(profile: String) {
+                fullReads[profile] = observationCoordinator.activity(profile, grants.getValue(profile), gateway).beginDirectoryRead()
+            }
 
             fun validRead() =
                 auth == state.authGeneration &&
@@ -1797,6 +1832,7 @@ internal fun Root(
                 directoryRouter.syncDirectoryWritePolicies(state.directory.sessions())
             }
 
+            if (request.all) roster.profiles.forEach(::beginFullRead)
             val aggregate = if (request.all) api.profileHistory(grants.keys, includeExternal, ::preview, forkChildKeys) else null
             currentCoroutineContext().ensureActive()
             if (!validRead()) return false
@@ -1805,6 +1841,8 @@ internal fun Root(
                 val needsHistory = sprint.isDirectoryDenied(profile) || profile in state.directory.failedProfiles
                 val read = if (needsHistory) change.copy(full = true) else change
                 if (!request.current(profile)) continue
+                if (profiles.avatarGrant(profile) != grants[profile] || gateway != api.nativeGateway.authenticationGeneration) return false
+                if (!request.all && read.full) beginFullRead(profile)
                 val prior = byProfile[profile].orEmpty()
                 val page =
                     aggregate?.get(profile)
@@ -1815,7 +1853,11 @@ internal fun Root(
                 val error = page.error()
                 if (error is ApiException && error.httpCode == 401) throw error
                 pages[profile] = page
-                if (error != null || page.missingStore) continue
+                if (error != null || page.missingStore) {
+                    fullReads.remove(profile)
+                    observedActivity(profile)?.invalidateDirectory()
+                    continue
+                }
                 for (id in read.deleted) {
                     val key = profileSessionKey(profile, id)
                     if (prior.none { it.storedSessionId == key } || page.page.getOrThrow().any { key in it.allKnownKeys() }) continue
@@ -1842,9 +1884,11 @@ internal fun Root(
                 val error = page?.error()
                 val absent = page?.missingStore == true && (!byProfile[profile].isNullOrEmpty() || sprint.isDirectoryDenied(profile))
                 if (page == null || error != null || absent) {
+                    fullReads.remove(profile)
                     if (error != null || absent) failures += profile
                     if (error is ApiException && error.httpCode == 403) {
                         sprint.setDirectoryDenied(profile, true)
+                        observationCoordinator.resetActivity(profile)
                         archives.forget(profile)
                         resultInbox.invalidateDeniedNotifications()
                         sprint.archivedEntries.remove(profile)
@@ -1884,6 +1928,11 @@ internal fun Root(
                 )
             val snapshot = entries + roster.profiles.flatMap { sprint.archivedEntries[it].orEmpty() }
             directoryRouter.syncDirectoryWritePolicies(snapshot)
+            if (gateway == api.nativeGateway.authenticationGeneration) {
+                for ((profile, check) in fullReads) {
+                    observedActivity(profile)?.let { reconcileObservedActivity(it, check) }
+                }
+            }
             if (applied) {
                 localSearch.updateIndex(state.appScope) { recordDirectory(snapshot, snapshot = complete) }
             }
@@ -1930,7 +1979,7 @@ internal fun Root(
                     } else {
                         state.directory.sessions().filter { row ->
                             row.storedSessionId.sessionProfile() == target.profile &&
-                                row.allKnownKeys().none { sprint.isPhysicalSessionDenied(target.profile, it.rawSessionId()) }
+                                row.allKnownKeys().none { taskAccess.sessionHidden(target.profile, it.rawSessionId()) }
                         }
                     }
                 },
@@ -1957,8 +2006,8 @@ internal fun Root(
         s.approvalBusy = null
         if (s.previewUnavailable ||
             !canDisplayProfile(s.botProfile) ||
-            sprint.isPhysicalSessionDenied(s.botProfile, s.sessionId) ||
-            sprint.isPhysicalSessionDenied(s.botProfile, s.storedSessionId)
+            taskAccess.sessionHidden(s.botProfile, s.sessionId) ||
+            taskAccess.sessionHidden(s.botProfile, s.storedSessionId)
         ) {
             return
         }
@@ -2156,7 +2205,7 @@ internal fun Root(
         if (s.placeholderSid || s.forkQuarantined || crossesForkBoundary(s)) return
         val sessionId = s.sessionId ?: return
         val target = s.botProfile ?: return
-        if (!state.logged || !canChat(target) || s.retainedSubagents.watchTargets().isEmpty()) return
+        if (!state.logged || !canChat(target) || isSessionDenied(s) || s.retainedSubagents.watchTargets().isEmpty()) return
         if (!restart && s.subagentWatchJob?.isActive == true) return
         val cursor = s.subagentCursor ?: s.retainedSubagents.first { it.parentFinished && it.hasActiveCards() }.cursor
         val auth = state.authGeneration
@@ -2177,7 +2226,7 @@ internal fun Root(
                         state.authGeneration == auth &&
                         !s.previewUnavailable &&
                         canDisplayProfile(s.botProfile) &&
-                        !sprint.isPhysicalSessionDenied(s.botProfile, sessionId)
+                        !taskAccess.sessionHidden(s.botProfile, sessionId)
                 try {
                     api.nativeGateway.withProfile(target).followSubagents(
                         sessionId,
@@ -2244,12 +2293,12 @@ internal fun Root(
         if (s.live !== turn || turn.finished) return
         if (s.previewUnavailable ||
             !canDisplayProfile(s.botProfile) ||
-            sprint.isPhysicalSessionDenied(s.botProfile, s.sessionId) ||
-            sprint.isPhysicalSessionDenied(s.botProfile, s.storedSessionId)
+            taskAccess.sessionHidden(s.botProfile, s.sessionId) ||
+            taskAccess.sessionHidden(s.botProfile, s.storedSessionId)
         ) {
             s.live = null
             s.approvalBusy = null
-            s.observedNative = null
+            if (!profiles.awaitingDirectoryCheck && !personalAccess.awaitingRecovery(s)) s.observedNative = null
             return
         }
         s.endStop(turn)
@@ -2623,7 +2672,7 @@ internal fun Root(
                 !isSessionDenied(s) &&
                 !directoryRouter.identityIndex().crossesForkBoundary(s) &&
                 sprint.isSessionEpochCurrent(s.key, requiredSessionEpoch) &&
-                (attached == null || !sprint.isAttachedSessionDenied(target, attached))
+                (attached == null || !taskAccess.attachmentHidden(target, attached))
 
         fun queueStillValid(attached: NativeAttachment? = null): Boolean =
             queueRoute == null ||
@@ -2876,9 +2925,9 @@ internal fun Root(
                                         !isSessionDenied(s) &&
                                         canDisplayProfile(s.botProfile) &&
                                         matchesPhysical &&
-                                        !sprint.isPhysicalSessionDenied(s.botProfile, physicalId) &&
-                                        !sprint.isPhysicalSessionDenied(s.botProfile, attached.storedSessionId) &&
-                                        !sprint.isPhysicalSessionDenied(s.botProfile, attached.sessionId)
+                                        !taskAccess.sessionHidden(s.botProfile, physicalId) &&
+                                        !taskAccess.sessionHidden(s.botProfile, attached.storedSessionId) &&
+                                        !taskAccess.sessionHidden(s.botProfile, attached.sessionId)
                                     ) {
                                         historyLoader.requestSessionHistory(s, force = true)
                                     }
@@ -2960,7 +3009,7 @@ internal fun Root(
                                     if (canReceive() &&
                                         s.sessionId == event.sessionId &&
                                         canDisplayProfile(s.botProfile) &&
-                                        !sprint.isPhysicalSessionDenied(s.botProfile, event.sessionId)
+                                        !taskAccess.sessionHidden(s.botProfile, event.sessionId)
                                     ) {
                                         turn.seedDispatchedSubagents(event.nativeSubagentDispatch())
                                         captureSubagents(s, turn)
@@ -3147,7 +3196,7 @@ internal fun Root(
         val auth = state.authGeneration
         if (isSessionDenied(s) ||
             !canDisplayProfile(s.botProfile) ||
-            sprint.isPhysicalSessionDenied(s.botProfile, attached.sessionId) ||
+            taskAccess.sessionHidden(s.botProfile, attached.sessionId) ||
             (observeSessionEpoch != null && !sprint.isSessionEpochCurrent(s.key, observeSessionEpoch))
         ) {
             return
@@ -3204,9 +3253,9 @@ internal fun Root(
                         matchesPhysical &&
                         !isSessionDenied(s) &&
                         canDisplayProfile(s.botProfile) &&
-                        !sprint.isPhysicalSessionDenied(s.botProfile, physicalId) &&
-                        !sprint.isPhysicalSessionDenied(s.botProfile, attached.storedSessionId) &&
-                        !sprint.isPhysicalSessionDenied(s.botProfile, attached.sessionId) &&
+                        !taskAccess.sessionHidden(s.botProfile, physicalId) &&
+                        !taskAccess.sessionHidden(s.botProfile, attached.storedSessionId) &&
+                        !taskAccess.sessionHidden(s.botProfile, attached.sessionId) &&
                         (observeSessionEpoch == null || sprint.isSessionEpochCurrent(s.key, observeSessionEpoch))
                     ) {
                         historyLoader.requestSessionHistory(s, force = true)
@@ -3218,7 +3267,7 @@ internal fun Root(
                         s.sessionId == event.sessionId &&
                         !isSessionDenied(s) &&
                         canDisplayProfile(s.botProfile) &&
-                        !sprint.isPhysicalSessionDenied(s.botProfile, event.sessionId) &&
+                        !taskAccess.sessionHidden(s.botProfile, event.sessionId) &&
                         (observeSessionEpoch == null || sprint.isSessionEpochCurrent(s.key, observeSessionEpoch))
                     ) {
                         turn.seedDispatchedSubagents(event.nativeSubagentDispatch())
@@ -3231,7 +3280,7 @@ internal fun Root(
                     s.live !== turn ||
                     isSessionDenied(s) ||
                     !canDisplayProfile(s.botProfile) ||
-                    sprint.isPhysicalSessionDenied(s.botProfile, attached.sessionId) ||
+                    taskAccess.sessionHidden(s.botProfile, attached.sessionId) ||
                     (observeSessionEpoch != null && !sprint.isSessionEpochCurrent(s.key, observeSessionEpoch))
                 ) {
                     return@observeAttached false
@@ -3248,7 +3297,7 @@ internal fun Root(
         if (auth == state.authGeneration &&
             state.sessions[s.key] === s &&
             !isSessionDenied(s) &&
-            !sprint.isPhysicalSessionDenied(s.botProfile, attached.sessionId) &&
+            !taskAccess.sessionHidden(s.botProfile, attached.sessionId) &&
             (observeSessionEpoch == null || sprint.isSessionEpochCurrent(s.key, observeSessionEpoch))
         ) {
             finishNative(s, turn, result)
@@ -3285,7 +3334,7 @@ internal fun Root(
             native.recoveryAction = NativeRecoveryAction.Reconnect
         } else {
             if (!canDisplayProfile(s.botProfile)) {
-                clearRevokedProfileHistory(listOf(s), ::canDisplayProfile)
+                clearRevokedProfileHistory(listOf(s), profiles.awaitingDirectoryCheck, ::canDisplayProfile)
             } else {
                 s.attachmentState = AttachmentState.Detached
                 s.queueNotice = "未能接管。可刷新历史后重试。"
@@ -3297,7 +3346,7 @@ internal fun Root(
     fun observeDirectorySession(s: SessionState) {
         if (s.placeholderSid || isSessionDenied(s)) return
         if (!canDisplayProfile(s.botProfile)) {
-            clearRevokedProfileHistory(listOf(s), ::canDisplayProfile)
+            clearRevokedProfileHistory(listOf(s), profiles.awaitingDirectoryCheck, ::canDisplayProfile)
             return
         }
         if (s.sessionId.isNullOrBlank() || s.runJob?.isActive == true || s.nativePending != null || !canChat(s.botProfile)) return
@@ -3351,7 +3400,7 @@ internal fun Root(
                     if (!historyLoader.isProfileAllowed(s.botProfile)) {
                         withContext(Dispatchers.Main) {
                             if (auth == state.authGeneration && state.sessions[s.key] === s) {
-                                clearRevokedProfileHistory(listOf(s), ::canDisplayProfile)
+                                clearRevokedProfileHistory(listOf(s), profiles.awaitingDirectoryCheck, ::canDisplayProfile)
                             }
                         }
                         return@launch
@@ -3387,7 +3436,7 @@ internal fun Root(
                             return@launch
                         }
                         val requested = s.resumeSessionId(observedContract)?.takeIf(String::isNotBlank) ?: return@launch
-                        if (sprint.isPhysicalSessionDenied(target, requested)) return@launch
+                        if (taskAccess.sessionHidden(target, requested)) return@launch
                         val resolveDirectoryId =
                             s.attachmentState == AttachmentState.Detached &&
                                 observed == null &&
@@ -3402,7 +3451,7 @@ internal fun Root(
                                 beforeSend = {
                                     if (!mayOpen() ||
                                         s.resumeSessionId(observedContract) != requested ||
-                                        sprint.isPhysicalSessionDenied(target, requested)
+                                        taskAccess.sessionHidden(target, requested)
                                     ) {
                                         throw CancellationException("会话或授权已变化")
                                     }
@@ -3413,7 +3462,7 @@ internal fun Root(
                             s.runJob !== coroutineContext[Job] ||
                             s.resumeSessionId(observedContract) != requested ||
                             s.observedNative !== observed ||
-                            sprint.isAttachedSessionDenied(target, attached)
+                            taskAccess.attachmentHidden(target, attached)
                         ) {
                             return@launch
                         }
@@ -3628,8 +3677,8 @@ internal fun Root(
             return false
         }
         if (s.previewUnavailable ||
-            sprint.isPhysicalSessionDenied(s.botProfile, s.sessionId) ||
-            sprint.isPhysicalSessionDenied(s.botProfile, s.storedSessionId) ||
+            taskAccess.sessionHidden(s.botProfile, s.sessionId) ||
+            taskAccess.sessionHidden(s.botProfile, s.storedSessionId) ||
             s.directoryViewOnly ||
             s.placeholderSid ||
             !restoring &&
@@ -3969,7 +4018,7 @@ internal fun Root(
                                 botPreferences.prompts(owner) == projectPrompts
                         },
                         allowed = { attached ->
-                            !sprint.isAttachedSessionDenied(owner, attached) &&
+                            !taskAccess.attachmentHidden(owner, attached) &&
                                 state.sessions.values.none { other ->
                                     other !== s &&
                                         other.botProfile == owner &&
@@ -4665,7 +4714,7 @@ internal fun Root(
                         override fun isPhysicalDenied(
                             profile: String?,
                             sessionId: String?,
-                        ): Boolean = sprint.isPhysicalSessionDenied(profile, sessionId)
+                        ): Boolean = taskAccess.sessionHidden(profile, sessionId)
 
                         override fun crossesForkBoundary(session: SessionState): Boolean = latestCrossesForkBoundary(session)
                     },
@@ -4949,7 +4998,7 @@ internal fun Root(
                                 state.logged &&
                                 state.authGeneration == uiAuth &&
                                 canListSessions(target.profile) &&
-                                !sprint.isPhysicalSessionDenied(target.profile, target.storedSessionId.rawSessionId())
+                                !taskAccess.sessionHidden(target.profile, target.storedSessionId.rawSessionId())
                         },
                     )
                 }
@@ -4966,7 +5015,7 @@ internal fun Root(
             directoryDenied = profiles.directoryDenied,
             directoryVerified = profiles.directoryVerified,
             canListSessions = ::canListSessions,
-            isDenied = sprint::isPhysicalSessionDenied,
+            isDenied = taskAccess::sessionHidden,
             fetcher = earlierFetcher,
         )
 
@@ -4980,7 +5029,7 @@ internal fun Root(
             beforeOpen = { target, entry ->
                 sessionQuery.canRead(hit) &&
                     target.botProfile == hit.profile &&
-                    (entry == null || entry.allKnownKeys().all { !sprint.isPhysicalSessionDenied(hit.profile, it) })
+                    (entry == null || entry.allKnownKeys().all { !taskAccess.sessionHidden(hit.profile, it) })
             },
         )
     }
@@ -5084,6 +5133,9 @@ internal fun Root(
                         ): Boolean = sprint.isPhysicalSessionDenied(profile, sessionId)
 
                         override fun isSessionDenied(session: SessionState): Boolean = latestIsSessionDenied(session)
+
+                        override fun awaitingVerification(session: SessionState): Boolean =
+                            profiles.awaitingDirectoryCheck || personalAccess.awaitingRecovery(session)
 
                         override fun crossesForkBoundary(session: SessionState): Boolean = latestCrossesForkBoundary(session)
 
@@ -5189,17 +5241,22 @@ internal fun Root(
             }
         }
         LaunchedEffect(profiles, wave2, botDirectory, profiles.directoryVerified, profiles.directoryDenied) {
-            clearRevokedProfileHistory(state.sessions.values, ::canDisplayProfile)
+            clearRevokedProfileHistory(state.sessions.values, profiles.awaitingDirectoryCheck, ::canDisplayProfile)
             historyLoader.evictRevokedProfiles()
             if (detachedSearchMatch?.let { !canDisplayProfile(it.botProfile) } == true) detachedSearchMatch = null
             if (cachedLocation != null && !canDisplayProfile(state.current.botProfile)) cachedLocation = null
             if (state.logged) {
                 state.sessions.values.toList().forEach { s ->
                     if (canChat(s.botProfile) &&
+                        !personalAccess.awaitingRecovery(s) &&
                         s.live == null &&
                         s.runJob?.isActive != true &&
                         !s.preparingPhonePrompt &&
-                        (s.nativePending != null || s.observedNative != null)
+                        (
+                            s.nativePending != null ||
+                                s.observedNative != null ||
+                                (s.lastCreateKey.isNotBlank() && !s.sessionId.isNullOrBlank() && !s.placeholderSid)
+                        )
                     ) {
                         coldStartRestore.restorePending(s)
                     }
@@ -5227,26 +5284,74 @@ internal fun Root(
             if (!state.logged) return@LaunchedEffect
             restoreDefaultBot()
         }
-        LaunchedEffect(state.logged, state.directory.checkedThrough, state.directory.stored) {
+        LaunchedEffect(
+            state.logged,
+            state.directory.checkedThrough,
+            state.directory.stored,
+            personalAccess.pending.takeIf { personalAccess.recovering },
+        ) {
             if (!state.logged) return@LaunchedEffect
+            val released = personalAccess.takeReleased(state.sessions)
             state.sessions.values.forEach { s ->
-                if (!s.directoryViewOnly &&
+                val observed = s in released && s.observedNative != null && s.nativePending == null
+                if ((!s.directoryViewOnly || observed) &&
                     canChat(s.botProfile) &&
+                    !personalAccess.awaitingRecovery(s) &&
                     s.live == null &&
                     s.runJob?.isActive != true &&
                     !s.preparingPhonePrompt &&
-                    s.nativePending != null
+                    (
+                        observed ||
+                            s.nativePending != null ||
+                            (s.lastCreateKey.isNotBlank() && !s.sessionId.isNullOrBlank() && !s.placeholderSid)
+                    )
                 ) {
                     coldStartRestore.restorePending(s)
                 }
             }
+            resumeAllowedSubagentWatches(released, ::canDisplayProfile, ::watchSubagents)
         }
 
         val preferredBot by rememberUpdatedState(nextProfile)
-        LaunchedEffect(activity, historyLoader, profiles.directoryVerified, networkRevision) {
+        val recoveryReady = !personalAccess.recovering || (state.queueRestoreReady && profiles.directoryVerified)
+        LaunchedEffect(
+            activity,
+            historyLoader,
+            profiles.directoryVerified,
+            botDirectory?.profiles,
+            profiles.grantRevision,
+            networkRevision,
+            personalAccess,
+            recoveryReady,
+        ) {
+            if (!recoveryReady) return@LaunchedEffect
             activity.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 for (sid in personalAccess.pending) {
-                    if (canDisplayProfile(sid.sessionProfile())) historyLoader.loadHistoryPage(sid, 0)
+                    if (!personalAccess.recovering) {
+                        if (canDisplayProfile(sid.sessionProfile())) historyLoader.loadHistoryPage(sid, 0)
+                        continue
+                    }
+                    val profile = sid.sessionProfile() ?: continue
+                    // Listing a directory and reading one known physical conversation are separate grants.
+                    if (!canDisplayProfile(profile) || sprint.isPhysicalSessionDenied(profile, sid)) continue
+                    val grant = profiles.avatarGrant(profile) ?: continue
+                    val owner = historyLoader.sourceAt(profile)
+                    val auth = state.authGeneration
+
+                    fun current() =
+                        state.logged &&
+                            state.authGeneration == auth &&
+                            state.queueRestoreReady &&
+                            profiles.directoryVerified &&
+                            profiles.avatarGrant(profile) == grant &&
+                            historyLoader.sourceAt(profile) == owner &&
+                            canDisplayProfile(profile) &&
+                            !sprint.isPhysicalSessionDenied(profile, sid)
+                    val result = historyLoader.fetchExactHistoryPage(sid, 0, grant, owner, manual = false, stillCurrent = ::current)
+                    if (result is SessionMessagesOutcome.Success && current()) {
+                        personalAccess.verifiedPhysical(sid, state.sessions.values)
+                        latestOnSessionAvailable(sid)
+                    }
                 }
             }
         }
@@ -5486,7 +5591,7 @@ internal fun Root(
                         }
                     }
                     for (profile in verifiedRoutes) {
-                        launch {
+                        suspend fun watchActivity(activityGrant: Long) {
                             try {
                                 api.nativeGateway.forSession(profile).watchSessionActivity(
                                     gatewayAuth,
@@ -5507,30 +5612,43 @@ internal fun Root(
                                             }
                                     },
                                 ) { snapshot ->
-                                    if (state.authGeneration == auth && state.logged) {
+                                    if (state.authGeneration == auth &&
+                                        state.logged &&
+                                        gatewayAuth == api.nativeGateway.authenticationGeneration &&
+                                        profiles.directoryVerified &&
+                                        profiles.avatarGrant(profile) == activityGrant
+                                    ) {
                                         val reconnected = activeProfiles[profile] != true && snapshot != null
-                                        if (reconnected && activeProfiles[profile] == false) directoryPolling.changed(profile)
+                                        val observed = observedActivity(profile)
+                                        if (reconnected && activeProfiles[profile] == false) {
+                                            observed?.invalidateDirectory()
+                                            directoryPolling.changed(profile)
+                                        }
                                         activeProfiles[profile] = snapshot != null
                                         if (profile == primaryBot) directoryPolling.setChangeEventsAvailable(snapshot?.changeEvents == true)
-                                        if (snapshot != null) {
+                                        if (snapshot == null) {
+                                            observed?.receiveSnapshot(state.sessions.values, null, ::canObserve)
+                                        } else {
                                             val before = state.directory.activities.filterKeys { it.sessionProfile() == profile }
                                             val updated = snapshot.states.mapKeys { profileSessionKey(profile, it.key) }
-                                            if (before != updated) directoryPolling.changed(profile)
+                                            if (before != updated) {
+                                                val started =
+                                                    updated.any { (id, status) ->
+                                                        status != NativeSessionActivity.Idle &&
+                                                            (before[id] == null || before[id] == NativeSessionActivity.Idle)
+                                                    }
+                                                if (started) observed?.invalidateDirectory()
+                                                directoryPolling.changed(profile)
+                                            }
                                             val otherProfiles = state.directory.activities.filterKeys { it.sessionProfile() != profile }
                                             state.directory =
                                                 state.directory.copy(
                                                     activities =
                                                         otherProfiles + updated,
                                                 )
-                                            val clearedObserved =
-                                                observationCoordinator.reconcileActivitySnapshot(
-                                                    profile,
-                                                    state.sessions.values,
-                                                    snapshot.states,
-                                                )
-                                            for (cleared in clearedObserved) {
-                                                persistence.persist()
-                                                historyLoader.requestSessionHistory(cleared)
+                                            if (observed != null) {
+                                                observed.receiveSnapshot(state.sessions.values, updated, ::canObserve)
+                                                reconcileObservedActivity(observed)
                                             }
                                             for (s in state.sessions.values) {
                                                 if (s.botProfile != profile) continue
@@ -5555,6 +5673,20 @@ internal fun Root(
                                 if (error.httpCode == 401) handle401(auth)
                             }
                         }
+
+                        launch {
+                            snapshotFlow {
+                                // The revision tracks mutations of the grant map. Only this profile's value restarts its reader.
+                                profiles.grantRevision
+                                profiles.avatarGrant(profile)
+                            }.collectLatest { grant ->
+                                if (activeProfiles.remove(profile) != null) {
+                                    observationCoordinator.resetActivity(profile)
+                                    directoryPolling.changed(profile)
+                                }
+                                if (grant != null) watchActivity(grant)
+                            }
+                        }
                     }
                     launch {
                         var lastDirectoryCheck = 0L
@@ -5565,7 +5697,7 @@ internal fun Root(
                                 val previewIndex = directoryRouter.identityIndex()
                                 val forkChildKeys = previewIndex.forkChildKeys
                                 rows.firstOrNull { previewIndex.findLocalSession(it, listOf(selected)) === selected }?.let { entry ->
-                                    if (selected.live?.finished != false || selected.messages.isEmpty()) {
+                                    if (!isSessionDenied(selected) && (selected.live?.finished != false || selected.messages.isEmpty())) {
                                         directorySession(entry)
                                         historyLoader.requestSessionHistory(selected)
                                     }
@@ -5577,7 +5709,7 @@ internal fun Root(
                                             canListSessions(owner) &&
                                             profiles.avatarGrant(owner) != null &&
                                             row.allKnownKeys().all { key ->
-                                                key.sessionProfile() == owner && !sprint.isPhysicalSessionDenied(owner, key.rawSessionId())
+                                                key.sessionProfile() == owner && !taskAccess.sessionHidden(owner, key.rawSessionId())
                                             }
                                     }
                                 transcripts.prefetch(
@@ -5597,6 +5729,7 @@ internal fun Root(
                     if (verifiedRoutes.isNotEmpty()) directoryPolling.whileVisible()
                 } finally {
                     activeProfiles.clear()
+                    observationCoordinator.resetActivity()
                     state.sessions.values.forEach {
                         it.queueIdleConfirmed = false
                         if (it.live == null && it.runJob?.isActive != true && it.attachmentState == AttachmentState.Attached) {
@@ -5650,7 +5783,7 @@ internal fun Root(
         }
     }
     LaunchedEffect(localSearch, session, session.historySessionId, showSessionHistory, mixedForkHistory) {
-        clearRevokedProfileHistory(listOf(session), ::canDisplayProfile)
+        clearRevokedProfileHistory(listOf(session), profiles.awaitingDirectoryCheck, ::canDisplayProfile)
         if (!showSessionHistory) {
             historyLoader.evictRevokedProfiles()
             return@LaunchedEffect
@@ -5660,7 +5793,11 @@ internal fun Root(
             session.live == null &&
             session.runJob?.isActive != true &&
             !session.preparingPhonePrompt &&
-            (session.nativePending != null || session.observedNative != null)
+            (
+                session.nativePending != null ||
+                    session.observedNative != null ||
+                    (session.lastCreateKey.isNotBlank() && !session.sessionId.isNullOrBlank() && !session.placeholderSid)
+            )
         ) {
             coldStartRestore.restorePending(session)
         }
@@ -5915,7 +6052,7 @@ internal fun Root(
                     .filter { it.sessionId.sessionProfile() == profile }
                     .mapTo(mutableSetOf()) { it.storedSessionId.rawSessionId() } +
                     sid
-            ).filterNot { sprint.isPhysicalSessionDenied(profile, it) }.toSet()
+            ).filterNot { taskAccess.sessionHidden(profile, it) }.toSet()
         sprint.refreshSessionControls(
             session = session,
             profile = profile,
@@ -6031,7 +6168,7 @@ internal fun Root(
     fun openTranscriptTool(tool: TranscriptTool): Boolean =
         transcriptTarget?.open(state.current, transcriptRequest, tool) { transcriptRequest = it } == true
 
-    val inboxItems = rememberInboxItems(state, groups, ::canDisplayProfile, taskAccess, sprint::isPhysicalSessionDenied)
+    val inboxItems = rememberInboxItems(state, groups, ::canDisplayProfile, taskAccess, taskAccess::sessionHidden)
     val pendingGroups =
         if (minimal) {
             inboxItems.mapNotNull { it.target as? InboxTarget.Group }.distinctBy { it.room.key }
@@ -6051,7 +6188,7 @@ internal fun Root(
     }
     val resultProfiles = if (profiles.directoryDenied) emptyList() else botDirectory?.profiles
 
-    fun canPresentResult(source: ResultSource) = source.canListInInbox(sprint::isDirectoryDenied, sprint::isPhysicalSessionDenied)
+    fun canPresentResult(source: ResultSource) = source.canListInInbox(sprint::isDirectoryDenied, taskAccess::sessionHidden)
     val visibleResults =
         if (state.logged) {
             visibleResultEntries(resultInbox, workspaces, groups, resultProfiles).filter { canPresentResult(it.source) }
@@ -6166,7 +6303,11 @@ internal fun Root(
     fun RecheckConversations(current: SessionState? = null) {
         val generation = state.authGeneration
 
-        fun canReview(bot: String) = profiles.directoryVerified && !profiles.directoryDenied && canListSessions(bot)
+        fun canReview(bot: String) =
+            (!personalAccess.recovering || state.queueRestoreReady) &&
+                profiles.directoryVerified &&
+                !profiles.directoryDenied &&
+                canListSessions(bot)
         val held =
             if (current == null) {
                 heldConversations(state, ::canReview, sprint::isPhysicalSessionDenied)
@@ -6224,7 +6365,7 @@ internal fun Root(
             profiles.directoryVerified &&
                 !profiles.directoryDenied &&
                 canListSessions(bot) &&
-                !sprint.isPhysicalSessionDenied(bot, id)
+                !taskAccess.sessionHidden(bot, id)
         },
         capture = { bot, id ->
             val key = profileSessionKey(bot, id)
@@ -6245,7 +6386,7 @@ internal fun Root(
                     !isSessionDenied(target) &&
                     (!isExternalChannelSource(target.sourceChannel) || target.sourceChannel == info.source) &&
                     directory?.archived != true &&
-                    directory?.allKnownKeys()?.any { sprint.isPhysicalSessionDenied(bot, it) } != true
+                    directory?.allKnownKeys()?.any { taskAccess.sessionHidden(bot, it) } != true
             }
         if (opened) reads.entering(state.current, snapshot)
         opened
@@ -6263,7 +6404,7 @@ internal fun Root(
                     .trimEnd('/') == record.origin.trimEnd('/')
         if (!matchesAccount ||
             !canListSessions(record.profile) ||
-            sprint.isPhysicalSessionDenied(record.profile, record.sessionId)
+            taskAccess.sessionHidden(record.profile, record.sessionId)
         ) {
             Toast.makeText(ctx, "请连接原账号后打开原会话核对草稿。", Toast.LENGTH_LONG).show()
             return@LaunchedEffect
@@ -6275,7 +6416,7 @@ internal fun Root(
                     !target.previewUnavailable &&
                     !isSessionDenied(target) &&
                     directory?.archived != true &&
-                    directory?.allKnownKeys()?.any { sprint.isPhysicalSessionDenied(record.profile, it) } != true
+                    directory?.allKnownKeys()?.any { taskAccess.sessionHidden(record.profile, it) } != true
             }
         if (opened) {
             val current = state.current
@@ -6285,7 +6426,7 @@ internal fun Root(
                 !current.placeholderSid &&
                 !current.previewUnavailable &&
                 !isSessionDenied(current) &&
-                !sprint.isPhysicalSessionDenied(record.profile, record.sessionId)
+                !taskAccess.sessionHidden(record.profile, record.sessionId)
             ) {
                 current.absorbPendingExternalDrafts(
                     state.drafts,
@@ -6372,7 +6513,7 @@ internal fun Root(
                                     (
                                         dirTarget.archived ||
                                             !dirTarget.allowsWorkspaceTarget(profileKey) {
-                                                sprint.isPhysicalSessionDenied(profileKey, it)
+                                                taskAccess.sessionHidden(profileKey, it)
                                             }
                                     )
                             runValid && !dirBlocked
@@ -6380,9 +6521,9 @@ internal fun Root(
                         dirTarget != null ->
                             !dirTarget.archived &&
                                 dirTarget.allowsWorkspaceTarget(profileKey) {
-                                    sprint.isPhysicalSessionDenied(profileKey, it)
+                                    taskAccess.sessionHidden(profileKey, it)
                                 } &&
-                                !sprint.isPhysicalSessionDenied(profileKey, sessionKey)
+                                !taskAccess.sessionHidden(profileKey, sessionKey)
                         else -> false
                     }
                 },
@@ -6413,7 +6554,7 @@ internal fun Root(
                             !isSessionDenied(target) &&
                             directory?.archived != true &&
                             directory?.allKnownKeys()?.any {
-                                sprint.isPhysicalSessionDenied(route.profileKey, it)
+                                taskAccess.sessionHidden(route.profileKey, it)
                             } != true
                     }
                 }
@@ -6553,7 +6694,7 @@ internal fun Root(
         markers,
         noticeOpenings,
         allowed = { profiles.directoryVerified && !profiles.directoryDenied && canListSessions(it) },
-        denied = sprint::isPhysicalSessionDenied,
+        denied = taskAccess::sessionHidden,
         snapshot = ::localSnapshot,
     ) { target, captured ->
         val thread = taskAccess.session(target.sessionKey)
@@ -6563,10 +6704,13 @@ internal fun Root(
             state.hint = "无法核实原请求。请打开动态查看。"
         }
     }
+    val shelfParents = currentForkParentMap()
+
+    fun shelfVisible(row: ShelvedSession) = personalAccess.shelfVisible(row, taskAccess::sessionHidden, shelfParents)
     val archivedCount =
         organization.entries.count { row ->
             row.shelf == SessionShelf.Archived &&
-                row.entry?.storedSessionId !in personalAccess.pending &&
+                shelfVisible(row) &&
                 canListSessions(row.entry?.sessionId?.sessionProfile())
         }
     val cachedScheduleJobs =
@@ -6726,7 +6870,7 @@ internal fun Root(
                 val opened =
                     openWorkspaceSession(source.owner, item.rowId, profile) { target, directory ->
                         if (isSessionDenied(target) ||
-                            directory?.allKnownKeys()?.any { sprint.isPhysicalSessionDenied(profile, it) } == true
+                            directory?.allKnownKeys()?.any { taskAccess.sessionHidden(profile, it) } == true
                         ) {
                             return@openWorkspaceSession false
                         }
@@ -6927,7 +7071,7 @@ internal fun Root(
                                     target.botProfile == targetProfile &&
                                     !isSessionDenied(target) &&
                                     !target.previewUnavailable &&
-                                    entry?.allKnownKeys()?.none { sprint.isPhysicalSessionDenied(targetProfile, it) } != false
+                                    entry?.allKnownKeys()?.none { taskAccess.sessionHidden(targetProfile, it) } != false
                             }
                     }
                 parity.review = null
@@ -7032,7 +7176,7 @@ internal fun Root(
             onOpen = openFork@{ destination ->
                 val id = destination.child
                 val owner = session.botProfile
-                if (owner == null || sprint.isPhysicalSessionDenied(owner, id) || !permitted()) {
+                if (owner == null || taskAccess.sessionHidden(owner, id) || !permitted()) {
                     state.hint = "已停止切换。请在原会话中核对分支。"
                     return@openFork false
                 }
@@ -7056,7 +7200,7 @@ internal fun Root(
                         permitted() &&
                             target === child &&
                             target.botProfile == owner &&
-                            !sprint.isPhysicalSessionDenied(owner, id) &&
+                            !taskAccess.sessionHidden(owner, id) &&
                             (cleanDraft == null || target.acceptsForkDraft())
                     }
                 if (opened && edit != null && session.rewrite === edit && edit.editor.text.toString() == cleanDraft) {
@@ -7142,7 +7286,7 @@ internal fun Root(
             auth == state.authGeneration &&
             !minimal &&
             canChat(question.profile) &&
-            !sprint.isPhysicalSessionDenied(question.profile, question.session) &&
+            !taskAccess.sessionHidden(question.profile, question.session) &&
             !workspaces.forProfile(question.profile).cannotReadRun(question.jobId, question.session) &&
             groups.roomForDraft(state.privateDraftSlot(question.profile)) == null
 
@@ -7375,7 +7519,7 @@ internal fun Root(
                 },
                 sessionDenied = { target ->
                     isSessionDenied(target) ||
-                        target.knownSessionKeys().any { it in personalAccess.pending } ||
+                        target.knownSessionKeys().any { it in personalAccess.pending || taskAccess.sessionHidden(target.botProfile, it) } ||
                         roomSlot(target)?.let(groups::roomForDraft) != null
                 },
             )
@@ -7409,7 +7553,7 @@ internal fun Root(
                     target.botProfile == profile &&
                     !isSessionDenied(target) &&
                     !target.previewUnavailable &&
-                    entry?.allKnownKeys()?.none { sprint.isPhysicalSessionDenied(profile, it) } != false
+                    entry?.allKnownKeys()?.none { taskAccess.sessionHidden(profile, it) } != false
             }
         if (!opened) state.hint = "无法核对原任务。请在动态中刷新。"
     }
@@ -7674,7 +7818,7 @@ internal fun Root(
                                 val bot = routed.sessionId.sessionProfile()
                                 if (state.authGeneration == uiAuth &&
                                     canListSessions(bot) &&
-                                    accessIds.none { it.sessionProfile() != bot || sprint.isPhysicalSessionDenied(bot, it) }
+                                    accessIds.none { it.sessionProfile() != bot || taskAccess.sessionHidden(bot, it) }
                                 ) {
                                     val snapshot = reads.snapshot(local, routed, ::canPresentResult)
                                     selectDirectorySession(routed, skipObserve = true, archived = true)
@@ -7851,7 +7995,7 @@ internal fun Root(
                     state.authGeneration == uiAuth &&
                     canListSessions(owner) &&
                     entry.branchAccessKeys(routed, directIndex.forkChildKeys, directIndex.forkParentsByChild).none {
-                        it.sessionProfile() != owner || sprint.isPhysicalSessionDenied(owner, it)
+                        it.sessionProfile() != owner || taskAccess.sessionHidden(owner, it)
                     }
                 ) {
                     val snapshot = reads.snapshot(directIndex.findLocalSession(routed, state.sessions.values), routed, ::canPresentResult)
@@ -7877,7 +8021,7 @@ internal fun Root(
                     state.authGeneration != uiAuth ||
                     !canDisplayProfile(row.profile) ||
                     (row.room == null && !canListSessions(row.profile)) ||
-                    !row.canOpenConversation(sprint::isPhysicalSessionDenied)
+                    !row.canOpenConversation(taskAccess::sessionHidden)
                 ) {
                     return
                 }
@@ -7961,7 +8105,7 @@ internal fun Root(
                         cloudArchivedItems,
                         ::canDisplayProfile,
                         ::canListSessions,
-                        sprint::isPhysicalSessionDenied,
+                        taskAccess::sessionHidden,
                         openLocal,
                         openDirect,
                         openRoom,
@@ -8038,7 +8182,7 @@ internal fun Root(
                 if (hasPendingReview() || !current()) return
                 if (target is InboxTarget.Prompt) {
                     val thread = taskAccess.resolve(target.location, sameTurn = true) ?: return
-                    val live = thread.pendingInboxTurn(sprint::isPhysicalSessionDenied, ::canListSessions) ?: return
+                    val live = thread.pendingInboxTurn(taskAccess::sessionHidden, ::canListSessions) ?: return
                     if (live.startedAt == target.startedAt &&
                         live.promptParts.any { it === target.prompt && it.pendingQuestionOrApproval() }
                     ) {
@@ -8328,7 +8472,7 @@ internal fun Root(
                                     remote = ::openRemoteSearchResult,
                                     search = sessionQuery,
                                     canListSessions = ::canListSessions,
-                                    denied = sprint::isPhysicalSessionDenied,
+                                    denied = taskAccess::sessionHidden,
                                 ),
                                 initialSearch = requestedHistorySearch,
                                 onInitialSearch = { if (requestedHistorySearch === it) requestedHistorySearch = null },
@@ -8518,7 +8662,7 @@ internal fun Root(
                     localSearch = localSearch,
                     onSearchHit = ::openSearchResult,
                     organization = organization,
-                    pendingShelfAccess = personalAccess.pending,
+                    shelfVisible = ::shelfVisible,
                     canDisplayProfile = ::canListSessions,
                     drawerCounts = drawerCounts,
                     onOpenResults = { showResults = true },
@@ -8556,7 +8700,7 @@ internal fun Root(
                     supportsCloudArchive = verifiedRoutes.isNotEmpty(),
                     cloudArchivedItems = cloudArchivedItems,
                     identityIndex = archivedIndex,
-                    denied = sprint::isPhysicalSessionDenied,
+                    denied = taskAccess::sessionHidden,
                     cloudArchivedLoading = state.directory.loading,
                     onLoadArchivedSessions = {
                         if (state.directory.error != null || !state.directory.hasResult) directoryPolling.pull()
@@ -8757,8 +8901,8 @@ internal fun Root(
                                             session.storedSessionId,
                                         )
                                 }.filterNot { item ->
-                                    sprint.isPhysicalSessionDenied(activeChatProfile, item.sessionId) ||
-                                        sprint.isPhysicalSessionDenied(activeChatProfile, item.subagentId)
+                                    taskAccess.sessionHidden(activeChatProfile, item.sessionId) ||
+                                        taskAccess.sessionHidden(activeChatProfile, item.subagentId)
                                 }
                         val splitWorktrees = sprint.worktrees[session.key].orEmpty()
                         val canInviteGroup = session === state.composer && currentRoom?.created != true && !session.groupSending
@@ -8824,7 +8968,7 @@ internal fun Root(
                                     },
                                     unauthorized = { handle401(uiAuth) },
                                     openSource = { owner, id ->
-                                        if (canDisplayProfile(owner) && !sprint.isPhysicalSessionDenied(owner, id)) {
+                                        if (canDisplayProfile(owner) && !taskAccess.sessionHidden(owner, id)) {
                                             openWorkspaceSession(id, profile = owner)
                                         }
                                     },
@@ -8887,8 +9031,8 @@ internal fun Root(
                                 !session.previewUnavailable &&
                                 !session.directoryViewOnly &&
                                 activeChatProfile != null &&
-                                !sprint.isPhysicalSessionDenied(activeChatProfile, session.sessionId) &&
-                                !sprint.isPhysicalSessionDenied(activeChatProfile, session.storedSessionId) &&
+                                !taskAccess.sessionHidden(activeChatProfile, session.sessionId) &&
+                                !taskAccess.sessionHidden(activeChatProfile, session.storedSessionId) &&
                                 canChat(activeChatProfile) &&
                                 isPrivateAuthorityContract(chatContracts[activeChatProfile])
                         val currentHistoryFingerprint =
@@ -9479,7 +9623,7 @@ internal fun Root(
                                                 onDismissBackgroundTask = { taskId -> wave2.dismissBackgroundTask(session.key, taskId) },
                                                 load = { part ->
                                                     if (stillCurrent() &&
-                                                        part.childSessionId?.let { !sprint.isPhysicalSessionDenied(profile, it) } == true
+                                                        part.childSessionId?.let { !taskAccess.sessionHidden(profile, it) } == true
                                                     ) {
                                                         sprint.loadSubagentThread(profile, parent, part, uiAuth, ::handle401)
                                                     }
@@ -9729,7 +9873,7 @@ internal fun Root(
                                             ).singleOrNull { it.selected }
                                                 ?.takeIf {
                                                     it.targetsHistory(session) &&
-                                                        it.allowsSessionAccess(session.botProfile, sprint::isPhysicalSessionDenied)
+                                                        it.allowsSessionAccess(session.botProfile, taskAccess::sessionHidden)
                                                 }?.withCurrentChatStatus(editRows)
                                         }
                                     var renaming by remember(
@@ -10389,9 +10533,10 @@ internal fun Root(
                                                 val retainsReplyTarget = {
                                                     taskAccess.actionable(reviewedTask) === session && state.authGeneration == uiAuth
                                                 }
-                                                val replyVisible = {
-                                                    state.current === session && navigation.page == HomePage.Chat && mayReadNow()
-                                                }
+                                                val replyVisible =
+                                                    rememberPromptPresentation(session) {
+                                                        state.current === session && navigation.page == HomePage.Chat && mayReadNow()
+                                                    }
                                                 val mayReply = { retainsReplyTarget() && replyVisible() }
                                                 val chooseCommandStop: (String) -> Unit = { stopCommandInput ->
                                                     if (mayReply() &&
@@ -11088,7 +11233,15 @@ internal fun Root(
                                                             part,
                                                             skip,
                                                             ->
-                                                            answerNativeClarification(scope, session, turn, part, skip, mayReply)
+                                                            answerNativeClarification(
+                                                                scope,
+                                                                session,
+                                                                turn,
+                                                                part,
+                                                                skip,
+                                                                isPresented = replyVisible,
+                                                                allowed = retainsReplyTarget,
+                                                            )
                                                         },
                                                         onRetry =
                                                             taskAccess.locate(session).let { location ->
@@ -11392,7 +11545,7 @@ internal fun Root(
                                                                     .let(sprint.subagentRosters::get)
                                                                     .orEmpty()
                                                                     .filterNot {
-                                                                        sprint.isPhysicalSessionDenied(
+                                                                        taskAccess.sessionHidden(
                                                                             activeChatProfile,
                                                                             it.sessionId,
                                                                         )
@@ -12932,7 +13085,7 @@ internal fun Root(
                                         id.isBlank() ||
                                         id.sessionProfile() != null ||
                                         !canChat(page.profile) ||
-                                        sprint.isPhysicalSessionDenied(page.profile, id)
+                                        taskAccess.sessionHidden(page.profile, id)
                                     ) {
                                         return@submit false
                                     }
@@ -12945,7 +13098,7 @@ internal fun Root(
                                     if (!state.logged ||
                                         state.authGeneration != pageAuth ||
                                         !canChat(page.profile) ||
-                                        sprint.isPhysicalSessionDenied(page.profile, id)
+                                        taskAccess.sessionHidden(page.profile, id)
                                     ) {
                                         return@submit false
                                     }
@@ -13169,7 +13322,7 @@ internal fun Root(
                     !entry.isExternalChannel &&
                     !entry.isUnknownSource &&
                     current.accessKeys(entry).none {
-                        it.sessionProfile() != owner || sprint.isPhysicalSessionDenied(owner, it.rawSessionId())
+                        it.sessionProfile() != owner || taskAccess.sessionHidden(owner, it.rawSessionId())
                     }
             }
 
@@ -13439,7 +13592,7 @@ internal fun Root(
                         (
                             row.sessionId.sessionProfile() != profile ||
                                 state.directory.sessions().singleOrNull { it.sessionId == row.sessionId } != row ||
-                                row.allKnownKeys().any { sprint.isPhysicalSessionDenied(profile, it.rawSessionId()) }
+                                row.allKnownKeys().any { taskAccess.sessionHidden(profile, it.rawSessionId()) }
                         )
                     ) {
                         return changed
@@ -13882,7 +14035,7 @@ internal fun Root(
                                                 !isSessionDenied(exact) &&
                                                 !exact.previewUnavailable &&
                                                 directory?.allKnownKeys()?.none {
-                                                    sprint.isPhysicalSessionDenied(source.profile, it)
+                                                    taskAccess.sessionHidden(source.profile, it)
                                                 } != false
                                         }
                                 }

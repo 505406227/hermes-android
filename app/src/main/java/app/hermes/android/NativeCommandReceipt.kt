@@ -47,9 +47,12 @@ internal fun JSONObject.matchesCommandSource(
 ): Boolean = matchesActionOwner(profile, sessionId) && matchesReplayEpoch(epoch) && matchesReceiptProfileAliases(profile)
 
 /** Only compare opaque profile ids within this envelope. A home path is not a Bot name. */
-internal fun JSONObject.matchesReceiptProfileAliases(profile: String): Boolean {
+internal fun JSONObject.matchesReceiptProfileAliases(profile: String): Boolean =
+    listOfNotNull(this, optJSONObject("ref")).matchesReceiptProfileAliases(profile)
+
+internal fun List<JSONObject>.matchesReceiptProfileAliases(profile: String): Boolean {
     var witness: String? = null
-    for (row in listOfNotNull(this, optJSONObject("ref"))) {
+    for (row in this) {
         if (listOf("profile_name", "bot_profile").any { row.has(it) && row.opt(it) != profile }) return false
         if (row.has("profile_id")) {
             val id = (row.opt("profile_id") as? String)?.takeIf(String::isNotBlank) ?: return false

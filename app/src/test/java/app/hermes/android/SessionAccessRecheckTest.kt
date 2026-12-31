@@ -108,6 +108,46 @@ class SessionAccessRecheckTest {
             assertNull(local.live)
         }
 
+    @Test fun onlyExplicitRecheckReleasesAnOldDenialWhenThePersonalFenceIsUnreadable() =
+        runBlocking {
+            val session = coldStart()
+            val fence = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+            assertTrue(fence.edit().putInt("pending", 99).commit())
+            val access = PersonalSessionAccess(fence, { readSavedSessionIndex(prefs).entries }) { emptySet() }
+            val denied = mutableSetOf(live, stored, root)
+            withDashboardTestApi { server, api ->
+                val history =
+                    SessionHistoryLoader(
+                        api,
+                        state,
+                        state.appScope,
+                        state.authGeneration,
+                        Search(),
+                        { true },
+                        { error("unexpected login change") },
+                        onSessionAvailable = { access.resolved(it) },
+                        onSessionRechecked = { key ->
+                            access.verifiedPhysical(key, state.sessions.values)
+                            denied.remove(key)
+                        },
+                    )
+                server.enqueue(historyResponse("stored", PAGE_SIZE))
+                assertTrue(history.fetchHistory(stored, 0) is SessionMessagesOutcome.Success)
+                assertTrue(access.awaitingRecovery(session))
+                assertTrue(stored in denied)
+                val request = HeldConversation(session, "alpha")
+                val checked = requireNotNull(checkConversationRows(request, entry, denied::contains, { true }) { _, _ -> ok })
+                assertTrue(history.restoreChecked(checked) != null)
+                assertFalse(access.awaitingRecovery(session))
+                assertTrue(denied.isEmpty())
+                assertFalse(session.previewUnavailable)
+                assertTrue(session.queue.paused)
+                assertEquals("personal", session.input)
+                assertEquals("in flight", session.pendingText)
+                assertEquals(99, fence.getInt("pending", -1))
+            }
+        }
+
     @Test fun aDeniedAliasOfflineOrStaleReadCannotPublishPartialGrants() =
         runBlocking {
             val local = coldStart()

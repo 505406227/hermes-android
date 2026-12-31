@@ -124,6 +124,7 @@ internal class GuideBubble(
     private val onApproveChoice: ((requestId: String, choice: String) -> Unit)? = null,
     private val onClarifyOption: ((requestId: String, questionId: String, option: String) -> Unit)? = null,
     private val canOpenInlineReply: () -> Boolean = { true },
+    private val onInlineEditorOpened: () -> Unit = {},
 ) {
     private val spec = HermesBubbleBoundsSpec.Default
     private val window = AssistOverlayWindow(context, initialTop = true, unavailable = close, bubble = spec)
@@ -178,6 +179,7 @@ internal class GuideBubble(
     private var touching = false
     private var tucked = false
     private var inlineEditing = false
+    val inlineEditorOpen: Boolean get() = inlineEditing
     private var inlineSubmitting = false
     private var inlineOpenedAtMs = 0L
     private var inlineLocalError: String? = null
@@ -1716,6 +1718,7 @@ internal class GuideBubble(
         }
         cancelStandby()
         inlineEditing = true
+        onInlineEditorOpened()
         inlineLocalError = null
         inlineOpenedAtMs = SystemClock.elapsedRealtime()
         imeBottomPx = root.rootWindowInsets?.getInsets(WindowInsets.Type.ime())?.bottom ?: 0

@@ -120,6 +120,12 @@ class ApprovalDecisionTest {
                     assertEquals(NativePromptStatus.Resolved, submit())
                     receipt.put("ref", identity().put("choice", "deny").put("status", "resolved").put("resolved", true))
                     assertEquals(NativePromptStatus.Resolved, submit())
+                    val ref = receipt.getJSONObject("ref")
+                    receipt.put("profile_name", "default").put("profile_id", "/fixture/other")
+                    ref.put("bot_profile", "default").put("profile_id", "/fixture/other")
+                    assertEquals(NativePromptStatus.Resolved, submit())
+                    ref.put("profile_id", "/fixture/default")
+                    assertTrue((runCatching { submit() }.exceptionOrNull() as? ApiException)?.maybeAccepted == true)
                     receipt = if (authority) canonical().put("status", "already_resolved") else JSONObject().put("resolved", 0)
                     assertEquals(if (authority) NativePromptStatus.AlreadyResolved else NativePromptStatus.Expired, submit())
                 } finally {
@@ -152,6 +158,9 @@ class ApprovalDecisionTest {
                         }
                     var submitted = 0
                     for (ref in listOf(
+                        identity().put("profile_name", "other"),
+                        identity().put("bot_profile", JSONObject.NULL),
+                        identity().put("profile_id", "other"),
                         identity().put("resolved", false),
                         identity().put("resolved", 0),
                         identity().put("status", "expired"),
@@ -191,6 +200,8 @@ class ApprovalDecisionTest {
                 identity().put("resolved", true),
                 identity().put("choice", "once"),
                 identity().put("prompt_id", "other"),
+                identity().put("bot_profile", "other"),
+                identity().put("profile_id", ""),
             )) {
                 val turn = LiveTurn()
                 var sent = 0
@@ -203,6 +214,93 @@ class ApprovalDecisionTest {
                 }
                 assertEquals(1, sent)
                 assertNotNull(turn.promptFeedback["request"])
+            }
+        }
+
+    @Test fun onlyAnExpiryForThisBotMayCloseTheOriginalQuestionOrApproval() =
+        runTest {
+            val wire = AuthoritySocketFixture()
+            val connection = wire.attach()
+            try {
+                val question = Part.Clarify("request", listOf(ClarifyQuestion("one", "范围", emptyList(), false)), batch = false)
+                for (reason in listOf("stale_generation", "not_found")) {
+                    val data = JSONObject().put("reason", reason).put("ok", false).put("accepted", false)
+                    val failure = JSONObject().put("code", 4004).put("data", data)
+                    wire.errorFor = { failure }
+
+                    suspend fun answer() = connection.submitNativeClarification("a", 4, question, emptyMap(), skipAll = true)
+
+                    suspend fun deny() = connection.respondNativeApproval("a", 4, card, "deny")
+                    assertEquals(NativePromptStatus.Expired, deny())
+                    data.put("ref", identity().put("profile_id", "/fixture/other"))
+                    assertEquals(NativePromptStatus.Expired, answer())
+                    data.getJSONObject("ref").put("bot_profile", "other")
+                    assertTrue((runCatching { deny() }.exceptionOrNull() as? ApiException)?.maybeAccepted == true)
+                    data.remove("ref")
+                    data.put("session_id", "another")
+                    assertTrue((runCatching { answer() }.exceptionOrNull() as? ApiException)?.maybeAccepted == true)
+                }
+                assertEquals(4, wire.methods.count { it == "approval.respond" })
+                assertEquals(4, wire.methods.count { it == "clarify.respond" })
+            } finally {
+                connection.close()
+            }
+        }
+
+    @Test fun expiryCannotCombineConflictingOwnersFromDifferentLayersOfOneError() =
+        runTest {
+            val wire = AuthoritySocketFixture()
+            val connection = wire.attach()
+            try {
+                val data = JSONObject().put("reason", "not_found")
+                val failure = JSONObject().put("code", 4004).put("data", data)
+                wire.errorFor = { failure }
+
+                suspend fun deny() = connection.respondNativeApproval("a", 4, card, "deny")
+                val ref = identity().put("profile_id", "/fixture/other")
+                failure.put("profile_id", "/fixture/other")
+                data.put("ref", ref)
+                assertEquals(NativePromptStatus.Expired, deny())
+                ref.put("profile_id", "/fixture/default")
+                val differentHome = runCatching { deny() }.exceptionOrNull() as? ApiException
+                data.remove("ref")
+                failure.remove("profile_id")
+                data.put("payload", JSONObject().put("profile_id", "other"))
+                val differentBot = runCatching { deny() }.exceptionOrNull() as? ApiException
+                assertEquals(listOf(true, true), listOf(differentHome?.maybeAccepted, differentBot?.maybeAccepted))
+                assertEquals(3, wire.methods.count { it == "approval.respond" })
+            } finally {
+                connection.close()
+            }
+        }
+
+    @Test fun savingARuleAndAnsweringAQuestionRejectAnotherBotsReceipt() =
+        runTest {
+            var receipt = JSONObject().put("profile_id", "other").put("status", "saved")
+            val rules = AuthoritySocketFixture { _, _ -> receipt }
+            val desktop = rules.attach(sessionAuthority = false)
+            try {
+                val saved = runCatching { desktop.saveApprovalRule("a", "request") }
+                assertTrue((saved.exceptionOrNull() as? ApiException)?.maybeAccepted == true)
+                receipt = JSONObject().put("status", "not_allowed").put("ref", identity().put("profile_id", "/fixture/other"))
+                assertEquals(ApprovalSaveRuleStatus.NotAllowed, desktop.saveApprovalRule("a", "request").status)
+            } finally {
+                desktop.close()
+            }
+            val wire = AuthoritySocketFixture { _, _ -> canonical().put("profile_name", "other") }
+            val connection = wire.attach()
+            try {
+                val question = Part.Clarify("request", listOf(ClarifyQuestion("one", "范围", emptyList(), false)), batch = false)
+                var locked = false
+                val answer =
+                    runCatching {
+                        connection.submitNativeClarification("a", 4, question, mapOf("one" to listOf("今天"))) { _, _ -> locked = true }
+                    }
+                assertTrue((answer.exceptionOrNull() as? ApiException)?.maybeAccepted == true)
+                assertFalse(locked)
+                assertEquals(1, wire.methods.count { it == "clarify.respond" })
+            } finally {
+                connection.close()
             }
         }
 

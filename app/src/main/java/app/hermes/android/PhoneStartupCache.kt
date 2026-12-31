@@ -154,18 +154,6 @@ private fun ChatPreferences.previewOwnerMatches(
     return !corrupt && actual == expectedEpoch
 }
 
-/** Fail closed without removing the pending-verification fence when its stored type is corrupted. */
-private fun readPendingPersonalAccessOrNull(prefs: SharedPreferences): Set<String>? =
-    if (prefs is ChatPreferences) {
-        prefs.peekRawStringSetOrFailClosed("pending")
-    } else {
-        try {
-            prefs.getStringSet("pending", emptySet()).orEmpty()
-        } catch (_: ClassCastException) {
-            null
-        }
-    }
-
 internal data class PhoneStartupPreviewHeader(
     val title: String,
     val subtitle: String,

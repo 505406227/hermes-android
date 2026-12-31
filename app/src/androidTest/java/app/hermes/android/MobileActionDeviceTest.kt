@@ -451,7 +451,7 @@ class MobileActionDeviceTest {
             }
         val prefs = app.getSharedPreferences(id, Context.MODE_PRIVATE)
         val boot = Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, -1)
-        val entry = MobileReminder("a".repeat(64), id, "保密名称", true, 10L, boot, "rose")
+        val entry = MobileReminder("a".repeat(64), id, "保密名称", true, System.currentTimeMillis() - 60_000L, boot, "rose")
         val reminders = MobileReminders(isolated)
         val notice = MobileReminderNotifications.notification(app, id)
         try {
@@ -479,6 +479,14 @@ class MobileActionDeviceTest {
             assertEquals("保密名称", recent.item.label)
             assertEquals(MobileReminderOutcome.Inactive, recent.outcome)
             assertEquals(id, reminders.review(id)?.item?.id)
+            val expiredId = UUID.randomUUID().toString()
+            val expired = MobileReminder(entry.owner, expiredId, "已过期", true, entry.due - MOBILE_REMINDER_RETENTION, boot, "rose")
+            assertTrue(prefs.edit().putString(expiredId, expired.encode()).commit())
+            repeat(2) {
+                reminders.fire(expiredId) { error("An expired alarm must not be submitted") }
+            }
+            assertEquals(MobileReminderOutcome.Expired, reminders.review(expiredId)?.outcome)
+            assertFalse(prefs.contains(expiredId))
         } finally {
             requireNotNull(notice.contentIntent).cancel()
             app.deleteSharedPreferences(id)

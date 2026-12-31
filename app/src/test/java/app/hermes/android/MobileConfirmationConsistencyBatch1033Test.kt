@@ -614,6 +614,140 @@ class MobileConfirmationConsistencyBatch1033Test {
             }
         }
 
+    private fun alarmDispatcher(
+        store: MobileGrantStore,
+        coord: MobileExecutionCoordinator,
+        wallMs: () -> Long,
+        zone: () -> ZoneId = ZoneId::systemDefault,
+        create: (MobileAction.Alarm) -> JSONObject,
+    ) = MobileBackgroundRequestDispatcher(
+        subject = subject,
+        store = store,
+        coordinator = coord,
+        calendarExecutor = MobileCalendarExecutor(mutableCalendarBackend(emptyList(), mutableListOf()).first),
+        remindersExecutor = MobileRemindersExecutor(InMemoryMobileRemindersStore()),
+        contactsExecutor = MobileContactsExecutor(stubContacts()),
+        healthExecutor = MobileHealthConnectExecutor(stubHealth()),
+        locationSource = stubLocation(wallMs),
+        calendarReadPermitted = { true },
+        calendarWritePermitted = { true },
+        contactsReadPermitted = { true },
+        clockWallMs = wallMs,
+        zoneProvider = zone,
+        alarmHandler =
+            object : MobileAlarmRequestHandler {
+                override fun permitted() = true
+
+                override fun listAlarms() = JSONObject().put("alarms", JSONArray())
+
+                override fun createAlarm(action: MobileAction.Alarm): JSONObject = create(action)
+
+                override fun startTimer(action: MobileAction.Timer) = JSONObject()
+
+                override fun cancelAlarm(id: String) = JSONObject().put("cancelled", false)
+            },
+    )
+
+    @Test
+    fun alarmConfirmationKeepsTheOriginalZoneAndExplainsClockChangesOnceAcrossBothEntryPoints() =
+        runBlocking {
+            withTimeout(5_000L) {
+                for (temporary in listOf(true, false)) {
+                    for ((clock, local, display) in listOf(
+                        Triple("2026-11-01T05:40:00Z", "01:30", "2026-11-01 01:30:00 -05:00"),
+                        Triple("2026-03-08T06:00:00Z", "02:30", "2026-03-08 03:00:00 -04:00"),
+                        Triple("2026-11-01T05:40:00Z", "2026-11-01T01:30:00-05:00", "2026-11-01 01:30:00 -05:00"),
+                    )) {
+                        val now = Instant.parse(clock).toEpochMilli()
+                        val store = MobileGrantStore(InMemoryMobileGrantStorage()) { now }
+                        val coord = MobileExecutionCoordinator(store) { now }
+                        store.upsert(
+                            MobileCapabilityGrant(
+                                grantId = "alarm-ask",
+                                subject = subject,
+                                capability = MobileCapability.REMINDERS,
+                                allowedOperations = setOf(MobileOperationType.CREATE),
+                                dataScope = MobileDataScope(allReminders = true),
+                                confirmationMode = MobileConfirmationMode.ALWAYS_ASK,
+                                duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                                allowBackground = false,
+                                allowScreenLocked = false,
+                                createdAtWallMs = now,
+                            ),
+                        )
+                        if (temporary) {
+                            coord.activateSessionScopeCap(
+                                subject,
+                                MobileSessionScopeCap(
+                                    allowedOperations = setOf("alarms.create"),
+                                    allowedCapabilities = setOf(MobileCapability.REMINDERS),
+                                    requirePerActionConfirmation = true,
+                                    allowBackground = false,
+                                ),
+                                now,
+                            )
+                        }
+                        val explicit = 'T' in local
+                        val req =
+                            MobileClaimedRequest(
+                                id = "alarm-review",
+                                profile = "rose",
+                                deviceId = binding.id,
+                                operation = "alarms.create",
+                                arguments = JSONObject().put(if (explicit) "at" else "time", local),
+                                status = "running",
+                                createdAt = now / 1000.0,
+                                expiresAt = now / 1000.0 + 35.0,
+                                lease = "d".repeat(32),
+                                claimedAt = now / 1000.0,
+                            )
+                        var zone = ZoneId.of("America/New_York")
+                        val writes = mutableListOf<Instant>()
+                        val dispatcher =
+                            alarmDispatcher(store, coord, { now }, { zone }) { alarm ->
+                                writes += alarm.whenDue
+                                JSONObject().put("id", "once").put("label", alarm.label)
+                            }
+                        val needs =
+                            dispatcher.executeWithDecision(req, screenUnlocked = true, inForeground = true)
+                                as MobileDispatchOutcome.NeedsConfirmation
+                        val plan = requireNotNull(needs.confirmedPlan)
+                        if (!explicit) zone = ZoneId.of("Asia/Shanghai")
+                        val enriched = dispatcher.enrichConfirmationReview(req, needs.decision, confirmedPlan = plan)
+                        val details = requireNotNull(enriched.review).details
+                        assertTrue(details, display in details)
+                        assertTrue(details, "单次提醒" in details)
+                        if (temporary) {
+                            assertEquals(ConfirmationReason.USER_ALWAYS_ASK, enriched.reason)
+                            assertTrue(details, "当前会话要求逐次确认" in details)
+                        }
+                        if (explicit) {
+                            assertFalse(details, "夏令时" in details)
+                        } else {
+                            val why = requireNotNull(needs.accessRequest.substantiveAmbiguity)
+                            assertTrue(details, why in details)
+                            assertEquals(details.indexOf(why), details.lastIndexOf(why))
+                            assertTrue(details, "时区 · America/New_York" in details)
+                            if (!temporary) assertEquals(ConfirmationReason.SUBSTANTIVE_AMBIGUITY, enriched.reason)
+                        }
+                        assertTrue(writes.isEmpty())
+                        val result =
+                            dispatcher.executeConfirmedForegroundOutcome(
+                                request = req,
+                                accessRequest = needs.accessRequest,
+                                grant = needs.decision.grant,
+                                confirmedPlan = plan,
+                                expectedSubjectGeneration = needs.expectedSubjectGeneration,
+                                expectedCapabilityGeneration = needs.expectedCapabilityGeneration,
+                            )
+                        assertEquals("succeeded", (result as MobileDispatchOutcome.Executed).payload.status)
+                        val expected = if (local == "02:30") "2026-03-08T07:00:00Z" else "2026-11-01T06:30:00Z"
+                        assertEquals(listOf(Instant.parse(expected)), writes)
+                    }
+                }
+            }
+        }
+
     @Test
     fun weeklyAlarmUsesChineseWeekdaysAndFixedPlanAcrossClockBoundary() =
         runBlocking {
@@ -645,35 +779,10 @@ class MobileConfirmationConsistencyBatch1033Test {
                 )
                 var created = 0
                 val dispatcher =
-                    MobileBackgroundRequestDispatcher(
-                        subject = subject,
-                        store = store,
-                        coordinator = coord,
-                        calendarExecutor = MobileCalendarExecutor(mutableCalendarBackend(emptyList(), mutableListOf()).first),
-                        remindersExecutor = MobileRemindersExecutor(InMemoryMobileRemindersStore()),
-                        contactsExecutor = MobileContactsExecutor(stubContacts()),
-                        healthExecutor = MobileHealthConnectExecutor(stubHealth()),
-                        locationSource = stubLocation { now },
-                        calendarReadPermitted = { true },
-                        calendarWritePermitted = { true },
-                        contactsReadPermitted = { true },
-                        clockWallMs = { now },
-                        alarmHandler =
-                            object : MobileAlarmRequestHandler {
-                                override fun permitted() = true
-
-                                override fun listAlarms() = JSONObject().put("alarms", JSONArray())
-
-                                override fun createAlarm(action: MobileAction.Alarm): JSONObject {
-                                    created++
-                                    return JSONObject().put("id", "wk-$created").put("label", action.label)
-                                }
-
-                                override fun startTimer(action: MobileAction.Timer) = JSONObject()
-
-                                override fun cancelAlarm(id: String) = JSONObject().put("cancelled", false)
-                            },
-                    )
+                    alarmDispatcher(store, coord, { now }) { action ->
+                        created++
+                        JSONObject().put("id", "wk-$created").put("label", action.label)
+                    }
                 val req =
                     MobileClaimedRequest(
                         id = "wk-alarm-1",

@@ -1322,7 +1322,7 @@ internal fun SessionDrawer(
     footer: (@Composable (open: Boolean, close: () -> Unit) -> Unit)? = null,
     organization: SessionOrganization? = null,
     canDisplayProfile: (String?) -> Boolean = { true },
-    pendingShelfAccess: Set<String> = emptySet(),
+    shelfVisible: (ShelvedSession) -> Boolean = { true },
     drawerCounts: DrawerCounts = DrawerCounts(),
     onOpenResults: (() -> Unit)? = null,
     onOpenBranchesLibrary: (() -> Unit)? = null,
@@ -1485,7 +1485,7 @@ internal fun SessionDrawer(
                     denied = denied,
                     locale = LocalHermesLocale.current,
                 )
-            val confirmed = organization?.entries.orEmpty().filterNot { it.entry?.storedSessionId in pendingShelfAccess }
+            val confirmed = organization?.entries.orEmpty().filter(shelfVisible)
             val shelfForkKeys = identityIndex.forkChildKeys
             val missing =
                 confirmed.missingRows(recent, canDisplayProfile, shelfForkKeys, identityIndex.forkParentsByChild) {

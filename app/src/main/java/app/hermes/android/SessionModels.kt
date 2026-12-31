@@ -1307,6 +1307,12 @@ class ChatState internal constructor(
         return true
     }
 
+    private fun SessionState.occupiesSlot(
+        id: String,
+        profile: String?,
+        localArchive: Boolean,
+    ): Boolean = sessionId == id && botProfile == profile && placeholderSid == localArchive && hostedRoomKey == null
+
     /** 后台观察已有云端会话时只取得本地状态，保留用户当前的页面。 */
     internal fun trackSession(
         sessionId: String,
@@ -1318,13 +1324,7 @@ class ChatState internal constructor(
         initialDraftSource: String? = null,
         archivedEntries: List<DirectorySession> = emptyList(),
     ): SessionState {
-        val exact =
-            sessions.values.firstOrNull {
-                it.placeholderSid == localArchive &&
-                    it.hostedRoomKey == null &&
-                    it.sessionId == sessionId &&
-                    it.botProfile == profile
-            }
+        val exact = sessions.values.firstOrNull { it.occupiesSlot(sessionId, profile, localArchive) }
         if (exact != null) return exact
         if (!exactSlotOnly && !localArchive) {
             SessionIdentityIndex
@@ -1332,6 +1332,17 @@ class ChatState internal constructor(
                 .findLocalSession(profile, sessionId, localArchive = false, sessions.values)
                 ?.let { return it }
         }
+        return createTrackedSession(sessionId, profile, localArchive, fromNativeCreate, initialDraftSlot, initialDraftSource)
+    }
+
+    private fun createTrackedSession(
+        sessionId: String,
+        profile: String?,
+        localArchive: Boolean,
+        fromNativeCreate: Boolean,
+        initialDraftSlot: String?,
+        initialDraftSource: String?,
+    ): SessionState {
         val s = SessionState("s${++seq}")
         s.botProfile = profile
         s.sessionId = sessionId
@@ -1433,31 +1444,19 @@ class ChatState internal constructor(
                 matchesOwner && matchesNew
             }
         val validUnmovedSource = item.unmovedDraftSource?.takeIf { validUnmoved == "pending:$it" }
-        val matchingLive =
-            if (item.hasLiveCheckpoint()) {
-                val itemId = item.liveReceiptIdentity()
-                sessions.values.firstOrNull {
-                    it.hostedRoomKey == null &&
-                        it.placeholderSid == item.localArchive &&
-                        it.sessionId == item.sid &&
-                        it.botProfile == item.botProfile &&
-                        it.hasLiveCheckpoint() &&
-                        it.liveReceiptIdentity().sameReceiptAs(itemId)
-                }
-            } else {
-                null
+        // Re-read the current slots on every row. A previous restore callback may have
+        // moved or replaced one. A later matching receipt outranks the first exact slot.
+        val receipt = if (item.hasLiveCheckpoint()) item.liveReceiptIdentity() else null
+        var existing: SessionState? = null
+        for (candidate in sessions.values) {
+            if (!candidate.occupiesSlot(item.sid, item.botProfile, item.localArchive)) continue
+            if (existing == null) existing = candidate
+            if (receipt == null) break
+            if (candidate.hasLiveCheckpoint() && candidate.liveReceiptIdentity().sameReceiptAs(receipt)) {
+                if (item.forkQuarantined) candidate.forkQuarantined = true
+                return candidate
             }
-        if (matchingLive != null) {
-            if (item.forkQuarantined) matchingLive.forkQuarantined = true
-            return matchingLive
         }
-        val existing =
-            sessions.values.firstOrNull {
-                it.placeholderSid == item.localArchive &&
-                    it.hostedRoomKey == null &&
-                    it.sessionId == item.sid &&
-                    it.botProfile == item.botProfile
-            }
         if (existing != null) {
             val targetSlot = localSessionSlot(item.botProfile, item.sid, item.localArchive)
             val itemSlot = validUnmoved ?: targetSlot
@@ -1513,11 +1512,11 @@ class ChatState internal constructor(
             return unmovedOwner
         }
         val s =
-            trackSession(
+            createTrackedSession(
                 item.sid,
                 item.botProfile,
                 item.localArchive,
-                exactSlotOnly = true,
+                fromNativeCreate = false,
                 initialDraftSlot = validUnmoved,
                 initialDraftSource = validUnmovedSource,
             )

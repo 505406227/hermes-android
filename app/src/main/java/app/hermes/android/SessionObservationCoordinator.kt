@@ -67,52 +67,167 @@ internal class SessionObservationCoordinator(
         hasPendingApproval: Boolean = false,
     ): SessionDisplayStatus = session.displayStatus(activity, hasPendingApproval)
 
-    fun reconcileActivitySnapshot(
+    // Scoped to this login. A new grant or gateway cannot inherit the prior activity list.
+    private val byProfile = mutableMapOf<String, ObservationActivity>()
+
+    fun activity(
         profile: String,
-        sessions: Collection<SessionState>,
-        activeStates: Map<String, NativeSessionActivity>,
-    ): List<SessionState> {
-        val cleared = mutableListOf<SessionState>()
-        for (session in sessions) {
-            if (session.botProfile != profile || session.live != null || session.observedNative == null) continue
-            val ids =
-                listOfNotNull(
-                    session.sessionId?.takeIf(String::isNotBlank),
-                    session.storedSessionId?.takeIf(String::isNotBlank),
-                )
-            val stillActive =
-                ids.any { id ->
-                    val state = activeStates[id] ?: activeStates[profileSessionKey(profile, id)]
-                    state != null && state != NativeSessionActivity.Idle
-                }
-            if (!stillActive) {
-                session.observedNative = null
-                cleared.add(session)
-            }
-        }
-        return cleared
+        grant: Long,
+        gateway: Long,
+    ): ObservationActivity =
+        byProfile[profile]?.takeIf { it.grant == grant && it.gateway == gateway }
+            ?: ObservationActivity(profile, grant, gateway).also { byProfile[profile] = it }
+
+    fun resetActivity(profile: String? = null) {
+        if (profile == null) byProfile.clear() else byProfile.remove(profile)
     }
+
+    class DirectoryCheck internal constructor(
+        internal val owner: ObservationActivity,
+        internal val epoch: Long,
+    )
+
+    private class Pending(
+        val sid: String,
+        val revision: Long,
+        val checkpoint: NativeCheckpoint,
+        val historyId: String?,
+    ) {
+        fun matches(session: SessionState): Boolean =
+            session.sessionId == sid && session.accessRevision == revision && session.observedNative === checkpoint
+    }
+
+    // Reads can overlap. Cancelling one must not unlock another read of the same checkpoint.
+    private val reading = mutableMapOf<SessionState, MutableSet<Pending>>()
+
+    private fun readingReceipt(
+        session: SessionState,
+        except: Pending? = null,
+    ): Boolean = reading[session]?.any { it !== except && it.matches(session) && session.historySessionId == it.historyId } == true
 
     fun reconcileAfterHistorySync(
         session: SessionState,
-        profileActiveKnown: Boolean,
-        activity: NativeSessionActivity?,
-        entry: DirectorySession?,
+        activity: ObservationActivity?,
+        identityIndex: () -> SessionIdentityIndex,
+        canObserve: (SessionState) -> Boolean,
     ): Boolean {
         val observed = session.observedNative ?: return false
-        if (session.live != null) return false
-        val idle = profileActiveKnown && (activity == null || activity == NativeSessionActivity.Idle)
-        val completed =
-            session.messages.any {
-                it.role == "assistant" &&
-                    it.completedReply &&
-                    observed.admissionId.isNotBlank() &&
-                    it.nativeAdmissionId == observed.admissionId
+        if (session.live != null || !canObserve(session) || readingReceipt(session)) return false
+        // Verified history for one physical conversation is independent of permission to list the directory.
+        if (observed.admissionId.isNotBlank() &&
+            session.messages.any { it.role == "assistant" && it.completedReply && it.nativeAdmissionId == observed.admissionId }
+        ) {
+            session.observedNative = null
+            activity?.forget(session)
+            return true
+        }
+        return activity?.reconcileHistoryActivity(session, identityIndex, canObserve) == true
+    }
+
+    inner class ObservationActivity(
+        private val profile: String,
+        val grant: Long,
+        val gateway: Long,
+    ) {
+        private val pending = mutableMapOf<SessionState, Pending>()
+        private var busy: Map<String, NativeSessionActivity>? = null
+        private var directoryVerified = false
+        private var directoryEpoch = 0L
+
+        fun forget(session: SessionState) {
+            pending.remove(session)
+        }
+
+        fun invalidateDirectory() {
+            directoryVerified = false
+            directoryEpoch++
+        }
+
+        fun beginDirectoryRead(): DirectoryCheck {
+            invalidateDirectory()
+            return DirectoryCheck(this, directoryEpoch)
+        }
+
+        private fun accepts(session: SessionState): Boolean =
+            byProfile[profile] === this &&
+                session.botProfile == profile &&
+                session.live == null &&
+                session.hostedRoomKey == null &&
+                !session.placeholderSid &&
+                !session.previewUnavailable &&
+                !session.stale
+
+        fun receiveSnapshot(
+            sessions: Collection<SessionState>,
+            qualifiedStates: Map<String, NativeSessionActivity>?,
+            canObserve: (SessionState) -> Boolean,
+        ) {
+            pending.clear()
+            busy = null
+            if (qualifiedStates == null || qualifiedStates.keys.any { it.sessionProfile() != profile }) {
+                invalidateDirectory()
+                return
             }
-        val archivedIdle = entry?.archived == true && !entry.running
-        if (!idle && !completed && !archivedIdle) return false
-        session.observedNative = null
-        return true
+            for (session in sessions) {
+                val checkpoint = session.observedNative ?: continue
+                if (!accepts(session) || !canObserve(session)) continue
+                val sid = session.sessionId?.takeIf(String::isNotBlank) ?: continue
+                if (!readingReceipt(session)) pending[session] = Pending(sid, session.accessRevision, checkpoint, session.historySessionId)
+            }
+            busy = qualifiedStates.filterValues { it != NativeSessionActivity.Idle }
+        }
+
+        fun reconcileActivitySnapshot(
+            identityIndex: () -> SessionIdentityIndex,
+            canObserve: (SessionState) -> Boolean,
+            fullDirectory: DirectoryCheck? = null,
+            only: SessionState? = null,
+        ): List<SessionState> {
+            if (byProfile[profile] !== this) return emptyList()
+            if (fullDirectory != null) {
+                if (fullDirectory.owner !== this || fullDirectory.epoch != directoryEpoch) return emptyList()
+                directoryVerified = true
+            }
+            val active = busy ?: return emptyList()
+            // A preview cannot disprove a linear compression. An empty full activity list can.
+            if (!directoryVerified && active.isNotEmpty()) return emptyList()
+            val index by lazy(LazyThreadSafetyMode.NONE, identityIndex)
+            val activeOwners by lazy(LazyThreadSafetyMode.NONE) {
+                active.keys.mapNotNullTo(mutableSetOf()) { index.canonicalKey(profile, it) }
+            }
+            val cleared = mutableListOf<SessionState>()
+            val candidates = if (only == null) pending.keys else listOf(only)
+            for (session in candidates) {
+                val target = pending[session] ?: continue
+                if (!target.matches(session) || readingReceipt(session) || !accepts(session) || !canObserve(session)) continue
+                // Physical observations remain valid for a local or isolated session. Only
+                // secondary IDs depend on the current fork boundary and compression lineage.
+                if (active.isNotEmpty()) {
+                    if (profileSessionKey(profile, target.sid) in active) continue
+                    if (index.sessionActivity(session, active) != null) continue
+                    if (index.canonicalKey(session)?.let(activeOwners::contains) == true) continue
+                }
+                session.observedNative = null
+                cleared.add(session)
+            }
+            for (session in cleared) pending.remove(session)
+            return cleared
+        }
+
+        fun reconcileHistoryActivity(
+            session: SessionState,
+            identityIndex: () -> SessionIdentityIndex,
+            canObserve: (SessionState) -> Boolean,
+        ): Boolean {
+            if (!accepts(session) || readingReceipt(session)) return false
+            if (reconcileActivitySnapshot(identityIndex, canObserve, only = session).isNotEmpty()) return true
+            if (!directoryVerified || busy != null) return false
+            val entry = identityIndex().findDirectoryEntry(session) ?: return false
+            if (!entry.archived || entry.running) return false
+            session.observedNative = null
+            pending.remove(session)
+            return true
+        }
     }
 
     suspend fun reconcileObservedCheckpoint(
@@ -140,6 +255,10 @@ internal class SessionObservationCoordinator(
                 !session.stale
         }
         if (!checkCurrent()) return ObservationReconcileOutcome.Unconfirmed
+        val read = Pending(sid, revision, observed, historyId)
+        val readers = reading.getOrPut(session) { mutableSetOf() }
+        readers.add(read)
+        byProfile[profile]?.forget(session)
         val receipt =
             try {
                 readStoredReceipt(profile, sid, observed.admissionId, checkCurrent)
@@ -148,6 +267,7 @@ internal class SessionObservationCoordinator(
             } catch (failure: NativeGatewayRpcException) {
                 if (!checkCurrent()) return ObservationReconcileOutcome.Unconfirmed
                 if (failure.code == 404 || failure.reason in setOf("not_found", "invalid_request")) {
+                    if (readingReceipt(session, except = read)) return ObservationReconcileOutcome.Unconfirmed
                     session.observedNative = null
                     onClearedStaleObserved(session, true)
                     return ObservationReconcileOutcome.ClearedStale
@@ -158,6 +278,9 @@ internal class SessionObservationCoordinator(
                 return ObservationReconcileOutcome.Unconfirmed
             } catch (_: Exception) {
                 return ObservationReconcileOutcome.Unconfirmed
+            } finally {
+                readers.remove(read)
+                if (readers.isEmpty()) reading.remove(session)
             }
         if (!checkCurrent()) return ObservationReconcileOutcome.Unconfirmed
         val generation = receipt.nativeInteger("execution_generation")?.takeIf { it >= 0 }

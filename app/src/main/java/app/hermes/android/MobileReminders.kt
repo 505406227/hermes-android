@@ -12,6 +12,7 @@ import android.content.SharedPreferences
 import android.net.Uri
 import android.os.SystemClock
 import android.provider.Settings
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -19,7 +20,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import java.util.UUID
 
 internal const val MOBILE_REMINDER_CHANNEL = "hermes_mobile_reminders"
@@ -43,7 +43,13 @@ internal fun MobileReminder.cancelPresentation(
     val buttonLabel = if (isRecurring) "取消整组重复提醒" else "取消这条提醒"
     val dialogTitle = if (isRecurring) "取消整组重复提醒？" else "取消这条提醒？"
     val waiting = awaitingDelivery(now, elapsed)
-    val status = if (waiting) "已到时间，通知待处理" else "待提醒"
+    val status =
+        when {
+            hold == WeeklyReminderHold.Paused -> PAUSED_WEEKLY_REMINDER
+            missedAt != null -> "本次已过期，后续提醒尚未排定"
+            waiting -> "已到时间，通知待处理"
+            else -> "待提醒"
+        }
     val caveat = if (waiting) "取消不会撤回已提交的通知。\n" else ""
     return if (revealed) {
         val summaryZh = formatAlarmReviewSummaryZh(result(now, elapsed), zone)
@@ -59,8 +65,7 @@ internal fun MobileReminder.cancelPresentation(
             } else {
                 "$summaryZh\n编号 · $id"
             }
-        val summary = if (waiting) "$status\n$rowText" else rowText
-        MobileReminderCancelPresentation(summary, buttonLabel, dialogTitle, caveat + dialogImpact)
+        MobileReminderCancelPresentation(rowText, buttonLabel, dialogTitle, caveat + dialogImpact)
     } else {
         val rowText = if (isRecurring) "$status（重复组） · $id" else "$status · $id"
         val dialogImpact =
@@ -86,6 +91,11 @@ internal fun mobileReminderOwner(
     profile: String,
 ) = phoneTextDigest("$identity\u0000$profile")
 
+internal const val PAUSED_WEEKLY_REMINDER = "未能核实原授权，后续提醒已停止"
+
+/** A list can only wait for the boot receiver. A lost identity at delivery cannot be replaced by a later login. */
+internal enum class WeeklyReminderHold { AwaitingBoot, AwaitingAccount, Paused }
+
 internal class MobileReminder(
     val owner: String,
     val id: String,
@@ -100,7 +110,59 @@ internal class MobileReminder(
     val zoneId: String? = null,
     val skipHolidays: Boolean = false,
     val holidayRegion: String? = null,
+    // A read may retire a missed occurrence, but only its broadcast may renew the group.
+    val missedAt: Long? = null,
+    // A crash before the renewed system alarm was verified must not turn it into a new first alarm.
+    val renewalPending: Boolean = false,
+    val hold: WeeklyReminderHold? = null,
 ) {
+    val weekly = alarm && weekdays.isNotEmpty() && !localTime.isNullOrBlank()
+
+    init {
+        require(hold == null || (weekly && missedAt != null && !renewalPending))
+    }
+
+    fun held(
+        now: Long,
+        reason: WeeklyReminderHold,
+    ) = weeklyOccurrence(due, missedAt ?: now, reason)
+
+    fun weeklyOccurrence(
+        at: Long,
+        missed: Long? = null,
+        hold: WeeklyReminderHold? = null,
+    ) = MobileReminder(
+        owner = owner,
+        id = id,
+        label = label,
+        alarm = true,
+        due = at,
+        boot = boot,
+        profile = profile,
+        weekdays = weekdays,
+        localTime = localTime,
+        zoneId = zoneId ?: ZoneId.systemDefault().id,
+        skipHolidays = skipHolidays,
+        holidayRegion = holidayRegion,
+        missedAt = missed,
+        hold = hold,
+    )
+
+    fun nextWeeklyDue(now: Long): Long? {
+        if (!weekly) return null
+        val zone = runCatching { ZoneId.of(zoneId ?: ZoneId.systemDefault().id) }.getOrElse { ZoneId.systemDefault() }
+        return runCatching {
+            nextWeeklyAlarmInstant(
+                time = requireNotNull(localTime),
+                weekdays = weekdays,
+                after = Instant.ofEpochMilli(maxOf(due, now, missedAt ?: now)),
+                zone = zone,
+                skipHolidays = skipHolidays,
+                holidayRegion = holidayRegion,
+            ).instant.toEpochMilli()
+        }.getOrNull()
+    }
+
     fun atMillis(
         now: Long,
         elapsed: Long,
@@ -110,17 +172,17 @@ internal class MobileReminder(
         now: Long,
         elapsed: Long,
         generation: Int,
-    ) = generation == boot && due > if (alarm) now else elapsed
+    ) = generation == boot && missedAt == null && due > if (alarm) now else elapsed
 
     fun awaitingDelivery(
         now: Long,
         elapsed: Long,
     ): Boolean {
         val clock = if (alarm) now else elapsed
-        return due <= clock && due > clock - MOBILE_REMINDER_RETENTION
+        return missedAt == null && due <= clock && due > clock - MOBILE_REMINDER_RETENTION
     }
 
-    fun encode(): String =
+    fun encode(renewalPending: Boolean = this.renewalPending): String =
         JSONObject()
             .put("owner", owner)
             .put("id", id)
@@ -130,7 +192,10 @@ internal class MobileReminder(
             .put("boot", boot)
             .put("profile", profile)
             .put("planned", planned)
+            .put("missed_at", missedAt)
+            .put("weekly_hold", hold?.name)
             .apply {
+                if (renewalPending) put("renewal_pending", true)
                 if (weekdays.isNotEmpty()) put("weekdays", JSONArray(weekdays.sorted()))
                 if (!localTime.isNullOrBlank()) put("local_time", localTime)
                 if (!zoneId.isNullOrBlank()) put("zone_id", zoneId)
@@ -153,10 +218,8 @@ internal class MobileReminder(
         now: Long,
         elapsed: Long,
     ): String {
-        val time = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss XXX").withZone(zone)
-        return "${if (alarm) "提醒" else "倒计时"} · $label\n${time.format(
-            Instant.ofEpochMilli(atMillis(now, elapsed)),
-        )}\n$id"
+        val summary = formatAlarmReviewSummaryZh(result(now, elapsed), zone, showSeconds = true)
+        return "${if (alarm) "提醒" else "倒计时"} · $summary\n$id"
     }
 
     fun result(
@@ -166,8 +229,15 @@ internal class MobileReminder(
         .put("id", id)
         .put("label", label)
         .put("kind", if (alarm) "alarm" else "timer")
-        .put("state", if (awaitingDelivery(now, elapsed)) "awaiting_delivery" else "scheduled")
-        .put("fire_at", Instant.ofEpochMilli(atMillis(now, elapsed)).toString())
+        .put(
+            "state",
+            when {
+                hold == WeeklyReminderHold.Paused -> "paused"
+                missedAt != null -> "missed"
+                awaitingDelivery(now, elapsed) -> "awaiting_delivery"
+                else -> "scheduled"
+            },
+        ).put("fire_at", Instant.ofEpochMilli(atMillis(now, elapsed)).toString())
         .put("delivery", "app_notification")
         .apply {
             if (weekdays.isNotEmpty()) put("weekdays", JSONArray(weekdays.sorted()))
@@ -218,6 +288,9 @@ internal class MobileReminder(
                     zoneId = json.optString("zone_id").takeIf { it.isNotBlank() },
                     skipHolidays = json.optBoolean("skip_holidays", false),
                     holidayRegion = json.optString("holiday_region").takeIf { it.isNotBlank() },
+                    missedAt = json.nativeInteger("missed_at"),
+                    renewalPending = if (json.has("renewal_pending")) json.get("renewal_pending") as Boolean else false,
+                    hold = if (json.has("weekly_hold")) WeeklyReminderHold.valueOf(json.getString("weekly_hold")) else null,
                 )
             }.getOrNull()
     }
@@ -227,8 +300,16 @@ internal class MobileReminderSnapshot(
     val active: List<MobileReminder> = emptyList(),
     val recent: List<MobileReminderRecord> = emptyList(),
     val awaitingDelivery: List<MobileReminder> = emptyList(),
+    missed: List<MobileReminder> = emptyList(),
 ) {
-    val cancellable = awaitingDelivery + active
+    val cancellable = awaitingDelivery + active + missed
+
+    // A queued delivery or missed group still owns its slot until consumed or cancelled.
+    fun requireCapacity() {
+        if (cancellable.size >= MAX_REMINDERS) {
+            throw PreWriteRefusalException("此 Bot 的本机提醒已达 $MAX_REMINDERS 条。请等待到点通知处理完成，或取消不再需要的提醒。")
+        }
+    }
 }
 
 internal fun SharedPreferences.readMobileReminderSnapshot(
@@ -236,11 +317,14 @@ internal fun SharedPreferences.readMobileReminderSnapshot(
     now: Long,
     elapsed: Long,
     generation: Int,
+    renewalBlocked: (MobileReminder) -> MobileReminderOutcome? = { MobileReminderOutcome.Unverified },
+    cancelExpired: (String) -> Unit = {},
     available: (String) -> Boolean,
 ): MobileReminderSnapshot =
     synchronized(this) {
         val active = mutableListOf<MobileReminder>()
         val awaiting = mutableListOf<MobileReminder>()
+        val missed = mutableListOf<MobileReminder>()
         val stale = mutableMapOf<String, Any?>()
         val ended = mutableListOf<MobileReminderRecord>()
         val raw = all
@@ -250,8 +334,10 @@ internal fun SharedPreferences.readMobileReminderSnapshot(
             if (reminder.owner != owner) continue
             val expired =
                 when {
-                    reminder.boot != generation -> MobileReminderOutcome.Rebooted
-                    !available(key) -> MobileReminderOutcome.Interrupted
+                    reminder.renewalPending -> MobileReminderOutcome.Interrupted
+                    reminder.hold == null && reminder.boot != generation -> MobileReminderOutcome.Rebooted
+                    reminder.boot == generation && reminder.hold != WeeklyReminderHold.Paused && !available(key) ->
+                        MobileReminderOutcome.Interrupted
                     reminder.pending(now, elapsed, generation) -> {
                         active.add(reminder)
                         continue
@@ -261,18 +347,36 @@ internal fun SharedPreferences.readMobileReminderSnapshot(
                         awaiting.add(reminder)
                         continue
                     }
-                    else -> MobileReminderOutcome.Unknown
+                    reminder.weekly -> {
+                        val blocked = renewalBlocked(reminder).weeklyDenial()
+                        // A temporary delivery block leaves the original group available for cancellation only.
+                        if (blocked == null || blocked.pausesWeeklyPlan()) {
+                            // Never schedule on a list request or let a wall-clock rollback revive this slot.
+                            val retired =
+                                if (reminder.missedAt == null) {
+                                    reminder.weeklyOccurrence(reminder.due, now).also { stale[key] = it.encode() }
+                                } else {
+                                    reminder
+                                }
+                            missed.add(retired)
+                            continue
+                        }
+                        blocked
+                    }
+                    else -> MobileReminderOutcome.Expired
                 }
             stale[key] = null
             ended.add(reminder.finish(expired, now, elapsed, generation))
         }
         val history = MobileReminderHistory(raw, now, ended)
         stale.putAll(history.changes)
-        if (stale.isNotEmpty()) commitOrRestore(stale)
+        if (stale.isNotEmpty()) check(commitOrRestore(stale))
+        for (record in ended) cancelExpired(record.item.id)
         MobileReminderSnapshot(
             active = active.sortedBy { it.atMillis(now, elapsed) },
             recent = history.forOwner(owner),
             awaitingDelivery = awaiting.sortedBy { it.atMillis(now, elapsed) },
+            missed = missed.sortedBy { it.due },
         )
     }
 
@@ -291,6 +395,127 @@ internal fun SharedPreferences.cancelMobileReminder(
         cancelPending(entry.id)
         true
     }
+
+/** Use the same login, grant and system permission on both sides of the AlarmManager call. */
+internal fun SharedPreferences.scheduleCheckedReminder(
+    renewal: MobileReminder?,
+    blocked: () -> MobileReminderOutcome?,
+    schedule: () -> Unit,
+): MobileReminderOutcome? =
+    try {
+        blocked().weeklyDenial() ?: run {
+            schedule()
+            blocked().weeklyDenial() ?: if (renewal != null && !commitOrRestore(mapOf(renewal.id to renewal.encode()))) {
+                MobileReminderOutcome.Interrupted
+            } else {
+                null
+            }
+        }
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (_: Exception) {
+        MobileReminderOutcome.Interrupted
+    }
+
+/** A failed renewal can never be mistaken for a future first alarm, even if cancellation itself failed. */
+internal fun SharedPreferences.finishFailedReminders(
+    failures: List<MobileReminderRecord>,
+    now: Long,
+    preserveDelivery: Boolean = false,
+) {
+    if (failures.isEmpty()) return
+    val changes = if (preserveDelivery) emptyMap() else MobileReminderHistory(all, now, failures).changes
+    check(
+        commitRevocation {
+            for (record in failures) {
+                val item = record.item
+                if (item.weekly && record.outcome.pausesWeeklyPlan()) {
+                    putString(item.id, item.held(now, WeeklyReminderHold.Paused).encode())
+                } else {
+                    remove(item.id)
+                }
+            }
+            for ((key, encoded) in changes) putString(key, encoded as String?)
+        },
+    )
+}
+
+/** A consumed occurrence is never posted twice. Its delivery result and the future plan are independent. */
+internal fun SharedPreferences.consumeDueMobileReminder(
+    entry: MobileReminder,
+    now: Long,
+    elapsed: Long,
+    generation: Int,
+    blocked: () -> MobileReminderOutcome?,
+    schedule: (Long) -> Unit,
+    cancel: () -> Unit,
+    submit: (MobileReminder) -> MobileReminderOutcome,
+) {
+    check(Thread.holdsLock(this))
+    if (entry.renewalPending) {
+        try {
+            cancel()
+        } finally {
+            finishFailedReminders(listOf(entry.finish(MobileReminderOutcome.Interrupted, now, elapsed, generation)), now)
+        }
+        return
+    }
+    if (entry.boot != generation || entry.hold != null || entry.pending(now, elapsed, generation)) return
+    val delivery =
+        if (entry.awaitingDelivery(now, elapsed)) {
+            val record = entry.finish(MobileReminderOutcome.Unknown, now, elapsed, generation)
+            val changes = MobileReminderHistory(all, now, listOf(record)).changes
+            changes[entry.id] = null
+            if (!commitOrRestore(changes) || !contains(record.key)) {
+                cancel()
+                return
+            }
+            if (entry.weekly) blocked() ?: submit(entry) else submit(entry)
+        } else {
+            null
+        }
+    val unavailable = if (entry.weekly) blocked().weeklyDenial() else null
+    val denied =
+        when {
+            unavailable != null && !unavailable.pausesWeeklyPlan() -> unavailable
+            delivery == null || delivery == MobileReminderOutcome.Submitted || delivery == MobileReminderOutcome.Unknown -> unavailable
+            else -> delivery.weeklyDenial() ?: unavailable
+        }
+    val next = if (denied == null) entry.nextWeeklyDue(now) else null
+    val outcome =
+        when {
+            delivery != null -> delivery
+            denied != null -> denied
+            entry.weekly && next == null -> MobileReminderOutcome.Interrupted
+            else -> MobileReminderOutcome.Expired
+        }
+    val record = entry.finish(outcome, now, elapsed, generation)
+    val updates = MobileReminderHistory(all, now, listOf(record)).changes
+    val renewal = next?.let { entry.weeklyOccurrence(it) }
+    updates[entry.id] =
+        if (entry.weekly && denied.pausesWeeklyPlan()) {
+            entry.held(now, WeeklyReminderHold.Paused).encode()
+        } else {
+            renewal?.encode(renewalPending = true)
+        }
+    if (!commitOrRestore(updates) || renewal == null) {
+        cancel()
+        return
+    }
+    var failure: MobileReminderOutcome? = MobileReminderOutcome.Interrupted
+    try {
+        failure = scheduleCheckedReminder(renewal, blocked) { schedule(renewal.due) }
+    } finally {
+        if (failure != null) {
+            try {
+                cancel()
+            } finally {
+                val failed = entry.finish(failure, now, elapsed, generation)
+                finishFailedReminders(listOf(failed), now, preserveDelivery = delivery != null)
+            }
+        }
+    }
+}
 
 /** The device's system Clock is never enumerated, changed or cancelled. */
 internal class MobileReminders(
@@ -346,12 +571,53 @@ internal class MobileReminders(
 
     fun current(owner: String) = snapshot(owner).cancellable
 
-    private fun cancelPending(id: String) {
+    internal fun cancelPending(id: String) {
         intent(id, false)?.let { pending ->
-            alarms.cancel(pending)
-            pending.cancel()
+            try {
+                alarms.cancel(pending)
+            } finally {
+                pending.cancel()
+            }
         }
     }
+
+    private fun renewalCheck(
+        entry: MobileReminder,
+        generation: Int,
+    ): () -> MobileReminderOutcome? {
+        val access = MobileReminderNotifications.renewalAccess(app, entry)
+        val sameBoot = entry.boot == generation && entry.hold != WeeklyReminderHold.Paused
+        val existing = if (sameBoot) intent(entry.id, false) else null
+        return {
+            if (!exactAllowed() || (sameBoot && (existing == null || existing != intent(entry.id, false)))) {
+                MobileReminderOutcome.Interrupted
+            } else {
+                access.unavailable()
+            }
+        }
+    }
+
+    fun restoreAfterBoot(
+        previousBootOwner: String? = null,
+        clock: Long = System.currentTimeMillis(),
+        elapsed: Long = SystemClock.elapsedRealtime(),
+        generation: Int = boot,
+    ) = rescheduleMobileRemindersAfterBoot(
+        prefs = prefs,
+        currentWallMs = clock,
+        currentElapsedMs = elapsed,
+        currentBootCount = generation,
+        canScheduleExactAlarms = exactAllowed(),
+        previousBootOwner = previousBootOwner,
+        accountLoaded = DashboardSessions.currentAccount() != null,
+        renewalCheck = { renewalCheck(it, generation) },
+        scheduler = { id, isAlarm, triggerAt ->
+            val pending = requireNotNull(intent(id, true))
+            val type = if (isAlarm) AlarmManager.RTC_WAKEUP else AlarmManager.ELAPSED_REALTIME_WAKEUP
+            alarms.setExactAndAllowWhileIdle(type, triggerAt, pending)
+        },
+        cancelExisting = ::cancelPending,
+    )
 
     fun snapshot(owner: String): MobileReminderSnapshot =
         synchronized(prefs) {
@@ -361,27 +627,32 @@ internal class MobileReminders(
             val hasBootDrift =
                 generation >= 0 &&
                     prefs.all.any { (key, data) ->
-                        key.length == 36 &&
-                            (MobileReminder.decode(key, data as? String ?: return@any false) ?: return@any false).boot != generation
+                        if (key.length != 36) return@any false
+                        val entry = MobileReminder.decode(key, data as? String ?: return@any false) ?: return@any false
+                        entry.owner == owner && entry.boot != generation
                     }
             if (hasBootDrift) {
-                rescheduleMobileRemindersAfterBoot(
-                    prefs = prefs,
-                    currentWallMs = clock,
-                    currentElapsedMs = elapsed,
-                    currentBootCount = generation,
-                    canScheduleExactAlarms = exactAllowed(),
-                    scheduler = { id, isAlarm, triggerAt ->
-                        val pending = requireNotNull(intent(id, true))
-                        val type = if (isAlarm) AlarmManager.RTC_WAKEUP else AlarmManager.ELAPSED_REALTIME_WAKEUP
-                        alarms.setExactAndAllowWhileIdle(type, triggerAt, pending)
-                    },
-                    cancelExisting = ::cancelPending,
-                )
+                restoreAfterBoot(owner, clock, elapsed, generation)
             }
-            prefs.readMobileReminderSnapshot(owner, clock, elapsed, generation) { id ->
-                exactAllowed() && intent(id, false) != null
-            }
+            prefs.readMobileReminderSnapshot(
+                owner,
+                clock,
+                elapsed,
+                generation,
+                renewalBlocked = {
+                    if (!exactAllowed()) {
+                        MobileReminderOutcome.Interrupted
+                    } else {
+                        MobileReminderNotifications
+                            .renewalAccess(
+                                app,
+                                it,
+                            ).unavailable()
+                    }
+                },
+                cancelExpired = ::cancelPending,
+                available = { id -> exactAllowed() && intent(id, false) != null },
+            )
         }
 
     fun review(id: String): MobileReminderRecord? =
@@ -399,7 +670,8 @@ internal class MobileReminders(
     ): JSONObject =
         synchronized(prefs) {
             require(nativeProfileName.matches(profile) && profile !in setOf("all", "current"))
-            check(permitted() && snapshot(owner).active.size < MAX_REMINDERS)
+            check(permitted())
+            snapshot(owner).requireCapacity()
             prepareChannel()
             val now = System.currentTimeMillis()
             val elapsed = SystemClock.elapsedRealtime()
@@ -477,82 +749,24 @@ internal class MobileReminders(
         val raw = prefs.getString(id, null) ?: return@synchronized
         val entry = MobileReminder.decode(id, raw) ?: return@synchronized
         val generation = boot
-        val now = System.currentTimeMillis()
-        val elapsed = SystemClock.elapsedRealtime()
-        if (entry.pending(now, elapsed, generation)) return@synchronized
-        val initial =
-            if (entry.boot ==
-                generation
-            ) {
-                MobileReminderOutcome.Unknown
+        val renewal =
+            if (entry.weekly && entry.boot == generation && entry.hold == null && !entry.renewalPending) {
+                renewalCheck(entry, generation)
             } else {
-                MobileReminderOutcome.Rebooted
+                null
             }
-        val record = entry.finish(initial, now, elapsed, generation)
-        val updates = MobileReminderHistory(prefs.all, now, listOf(record)).changes
-        updates[id] = null
-        // A duplicate broadcast or process death cannot repost an already consumed alarm.
-        if (!prefs.commitOrRestore(updates)) return@synchronized
-        intent(id, false)?.cancel()
-        if (initial == MobileReminderOutcome.Rebooted ||
-            !prefs.contains(record.key)
-        ) {
-            return@synchronized
-        }
-        val result = submit(entry)
-        prefs.commitOrRestore(
-            mapOf(
-                record.key to entry.finish(result, now, elapsed, generation).encode(),
-            ),
+        prefs.consumeDueMobileReminder(
+            entry,
+            System.currentTimeMillis(),
+            SystemClock.elapsedRealtime(),
+            generation,
+            blocked = { renewal?.invoke() },
+            schedule = { due ->
+                alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, due, requireNotNull(intent(id, false)))
+            },
+            cancel = { cancelPending(id) },
+            submit = submit,
         )
-        if (entry.alarm &&
-            entry.weekdays.isNotEmpty() &&
-            !entry.localTime.isNullOrBlank() &&
-            entry.boot == generation &&
-            result != MobileReminderOutcome.Revoked &&
-            exactAllowed()
-        ) {
-            val zone = runCatching { ZoneId.of(entry.zoneId ?: ZoneId.systemDefault().id) }.getOrElse { ZoneId.systemDefault() }
-            val nextDue =
-                runCatching {
-                    nextWeeklyAlarmInstant(
-                        time = entry.localTime,
-                        weekdays = entry.weekdays,
-                        after = Instant.ofEpochMilli(maxOf(entry.due, now)),
-                        zone = zone,
-                        skipHolidays = entry.skipHolidays,
-                        holidayRegion = entry.holidayRegion,
-                    ).instant
-                }.getOrNull()
-            val nextPending = if (nextDue != null) intent(id, true) else null
-            if (nextDue != null && nextPending != null) {
-                val nextEntry =
-                    MobileReminder(
-                        owner = entry.owner,
-                        id = entry.id,
-                        label = entry.label,
-                        alarm = true,
-                        due = nextDue.toEpochMilli(),
-                        boot = generation,
-                        profile = entry.profile,
-                        weekdays = entry.weekdays,
-                        localTime = entry.localTime,
-                        zoneId = zone.id,
-                        skipHolidays = entry.skipHolidays,
-                        holidayRegion = entry.holidayRegion,
-                    )
-                if (prefs.commitOrRestore(mapOf(id to nextEntry.encode()))) {
-                    try {
-                        alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextEntry.due, nextPending)
-                    } catch (_: Exception) {
-                        alarms.cancel(nextPending)
-                        nextPending.cancel()
-                        prefs.commitOrRestore(mapOf(id to null))
-                    }
-                }
-            }
-        }
-        Unit
     }
 }
 
@@ -566,10 +780,13 @@ class MobileReminderReceiver : BroadcastReceiver() {
         val result = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
+                // Only a real alarm delivery may resolve the saved login for offline checks after process death.
                 val dashboard = DashboardSessions.get(context)
                 MobileReminders(context).fire(id) {
                     MobileReminderNotifications.submit(context, dashboard, it)
                 }
+            } catch (cancel: CancellationException) {
+                throw cancel
             } catch (_: Exception) {
                 // The app can lose permission between scheduling and delivery.
             } finally {

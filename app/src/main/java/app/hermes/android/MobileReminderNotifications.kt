@@ -59,37 +59,48 @@ internal object MobileReminderNotifications {
             .build()
     }
 
+    private fun recipient(
+        context: Context,
+        account: DashboardAccount?,
+        entry: MobileReminder,
+    ): MobileReminderRecipient? {
+        val profile = entry.profile ?: return null
+        if (account == null || !account.signedInForReminders()) return null
+        val owner = mobileReminderOwner(account, profile)
+        if (owner != entry.owner) return null
+        return MobileReminderRecipient(
+            account,
+            owner,
+            account.api.nativeGateway.phoneProfileAccess(profile),
+            MobileReminderRoster(context, account.storage.identity).permits(owner),
+        )
+    }
+
+    private fun notificationsAllowed(context: Context) =
+        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED &&
+            notificationAvailable(context, MOBILE_REMINDER_CHANNEL)
+
+    fun renewalAccess(
+        context: Context,
+        entry: MobileReminder,
+    ): MobileReminderAccess =
+        MobileReminderAccess(entry, {
+            recipient(context, DashboardSessions.currentAccount(), entry)
+        }, { notificationsAllowed(context) })
+
     @Synchronized
     fun submit(
         context: Context,
         dashboard: DashboardSessions,
         entry: MobileReminder,
     ): MobileReminderOutcome {
-        val profile = entry.profile ?: return MobileReminderOutcome.Unknown
+        if (entry.profile == null) return MobileReminderOutcome.Unknown
         val manager = context.getSystemService(NotificationManager::class.java)
         val tag = PREFIX + entry.id
         return deliverMobileReminder(
             entry,
-            current = {
-                dashboard.account?.takeIf { it.signedInForReminders() }?.let { account ->
-                    val owner = mobileReminderOwner(account, profile)
-                    if (owner != entry.owner) {
-                        null
-                    } else {
-                        MobileReminderRecipient(
-                            account,
-                            owner,
-                            account.api.nativeGateway.phoneProfileAccess(profile),
-                            MobileReminderRoster(context, account.storage.identity).permits(owner),
-                        )
-                    }
-                }
-            },
-            notificationsAllowed = {
-                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
-                    PackageManager.PERMISSION_GRANTED &&
-                    notificationAvailable(context, MOBILE_REMINDER_CHANNEL)
-            },
+            current = { recipient(context, dashboard.account, entry) },
+            notificationsAllowed = { notificationsAllowed(context) },
             post = {
                 manager.notify(tag, ID, notification(context, entry.id))
                 posted.add(tag)

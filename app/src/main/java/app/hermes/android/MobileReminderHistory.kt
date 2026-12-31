@@ -19,8 +19,14 @@ internal enum class MobileReminderOutcome(
     Blocked("未允许提醒通知"),
     Rebooted("手机已重启，原定时已失效"),
     Interrupted("系统定时不可用，提醒已失效"),
+    Expired("本次提醒已过期，未补发通知"),
     Unknown("未能确认通知是否送达"),
 }
+
+/** Muting notifications does not withdraw an existing weekly plan. Never bypass the owner or exact-alarm checks. */
+internal fun MobileReminderOutcome?.weeklyDenial() = this?.takeUnless { it == MobileReminderOutcome.Blocked }
+
+internal fun MobileReminderOutcome?.pausesWeeklyPlan() = this == MobileReminderOutcome.Inactive || this == MobileReminderOutcome.Unverified
 
 /** Kept outside the active alarm list. Never exposed by alarms.list or forwarded to the Bot. */
 internal class MobileReminderRecord(
@@ -109,18 +115,16 @@ internal class MobileReminderRecipient(
     val confirmed: Boolean?,
 )
 
-/** A successful notify() only indicates submission to Android, never that someone saw it. */
-internal fun deliverMobileReminder(
-    entry: MobileReminder,
-    current: () -> MobileReminderRecipient?,
-    notificationsAllowed: () -> Boolean,
-    post: () -> Unit,
-    retract: () -> Unit,
-): MobileReminderOutcome {
-    val owner =
-        current()?.takeIf { it.owner == entry.owner } ?: return MobileReminderOutcome.Inactive
+/** Keep the same login and grant through posting or renewal, even after a rapid regrant. */
+internal class MobileReminderAccess(
+    private val entry: MobileReminder,
+    private val current: () -> MobileReminderRecipient?,
+    private val notificationsAllowed: () -> Boolean,
+) {
+    private val original = current()?.takeIf { it.owner == entry.owner }
 
     fun unavailable(): MobileReminderOutcome? {
+        val owner = original ?: return MobileReminderOutcome.Inactive
         val actor = current() ?: return MobileReminderOutcome.Inactive
         return when {
             actor.account !== owner.account || actor.owner != entry.owner ->
@@ -134,10 +138,21 @@ internal fun deliverMobileReminder(
             else -> null
         }
     }
-    unavailable()?.let { return it }
+}
+
+/** A successful notify() only indicates submission to Android, never that someone saw it. */
+internal fun deliverMobileReminder(
+    entry: MobileReminder,
+    current: () -> MobileReminderRecipient?,
+    notificationsAllowed: () -> Boolean,
+    post: () -> Unit,
+    retract: () -> Unit,
+): MobileReminderOutcome {
+    val access = MobileReminderAccess(entry, current, notificationsAllowed)
+    access.unavailable()?.let { return it }
     return try {
         post()
-        unavailable()?.let {
+        access.unavailable()?.let {
             retract()
             return it
         }
