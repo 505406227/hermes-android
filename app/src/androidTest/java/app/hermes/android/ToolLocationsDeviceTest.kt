@@ -11,8 +11,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -134,7 +136,9 @@ class ToolLocationsDeviceTest {
     }
 
     @Test fun mixedSummaryFitsLargeTypeAndExpandsToIndividualLocations() {
-        val group = ProcessGroup("test", 0, 0, 3, true, "正在读取", listOf(tool.target(), host.target(), remote.target()))
+        val failed = host.copy(status = "failed", failed = true)
+        val shape = buildLiveProcessShape(LiveTurn(), listOf(tool, failed, remote))
+        val group = requireNotNull(buildLiveFoldedRow(emptyList(), shape, mutableMapOf()).header(0))
         val open = mutableStateOf(false)
         val locations = ToolLocations { (id, name) -> id == tool.callId && name == tool.name }
         ui.setContent {
@@ -149,20 +153,28 @@ class ToolLocationsDeviceTest {
                         ProcessSummary(p, group, open.value) { open.value = !open.value }
                         if (open.value) {
                             ToolBlock(p, tool) {}
-                            ToolBlock(p, host) {}
+                            ToolBlock(p, failed) {}
                             ToolBlock(p, remote) {}
                         }
                     }
                 }
             }
         }
-        for ((language, title) in listOf(HermesLocale.ZH_CN to "执行过程", HermesLocale.EN to "Process", HermesLocale.AR to "التنفيذ")) {
+        for ((language, collapsed, expanded) in listOf(
+            Triple(HermesLocale.ZH_CN, "已折叠", "已展开"),
+            Triple(HermesLocale.EN, "Collapsed", "Expanded"),
+            Triple(HermesLocale.AR, "مطوي", "موسّع"),
+        )) {
             ui.runOnIdle {
                 locale.value = language
                 open.value = false
             }
             assertCompleteBadge(ToolDevice.Phone, true)
-            ui.onNodeWithText(title, substring = true).performClick()
+            val summary = ui.onNodeWithText(group.processSummaryText(language))
+            summary.assert(hasStateDescription(collapsed)).performClick()
+            summary.assert(hasStateDescription(expanded))
+            val detail = toolHeaderDescription(language, failed.action().title(language), null, toolDisplayStateLabel(failed, language))
+            ui.onNodeWithContentDescription(detail).assertIsDisplayed()
             ui.onAllNodesWithText(ToolDevice.Phone.label(language, true), useUnmergedTree = true).assertCountEquals(0)
             assertCompleteBadge(ToolDevice.Phone)
             assertCompleteBadge(ToolDevice.User)

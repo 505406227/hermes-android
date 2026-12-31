@@ -16,6 +16,8 @@ internal data class ProcessGroup(
     val failed: Boolean,
     val activity: String?,
     val targets: List<ToolTarget> = emptyList(),
+    /** Null if the calls in this group cannot be counted unambiguously. */
+    val failedSteps: Int? = null,
 )
 
 internal class FoldedProcessRow(
@@ -67,7 +69,7 @@ private val delegatedStep = ProcessStep(delegated = true)
 
 private fun Part.processStep(): ProcessStep? =
     when (this) {
-        is Part.Tool -> ProcessStep(callId, failed = toolIsFailed(this), target = target())
+        is Part.Tool -> ProcessStep(callId, failed = !toolIsPaused(this) && toolIsFailed(this), target = target())
         is Part.Reasoning, is Part.Interim -> plainStep
         is Part.Subagent -> delegatedStep
         else -> null
@@ -259,17 +261,31 @@ internal fun foldProcessRows(
         val (firstRow, firstPart) = pending.firstOrNull() ?: return
         val tools = mutableSetOf<String>()
         val targets = mutableSetOf<ToolTarget>()
-        var failures = false
+        var failures = 0
+        var distinctCalls = true
         var count = 0
         for ((row, part) in pending) {
             val step = checkNotNull(sources[row].parts[part])
-            if (step.toolId.isBlank() || tools.add(step.toolId)) count++
-            if (step.failed) failures = true
+            val id = step.toolId
+            if (id.isBlank()) {
+                count++
+                if (step.target != null) distinctCalls = false
+            } else if (tools.add(id)) {
+                count++
+                val rowId = step.target?.row
+                // SessionHistory uses the physical row id when the call id is absent.
+                if (rowId != null && id == "msg:$rowId") distinctCalls = false
+            } else {
+                // A repeated id may be a replay or another call. Keep every detail and report only the evidence.
+                distinctCalls = false
+            }
+            if (step.failed) failures++
             step.target?.let(targets::add)
         }
         // The same answer can change from one live row to many saved tool rows.
         val key = question?.let { "$it/process/${section++}" } ?: "${sources[firstRow].key}/$firstPart"
-        val group = ProcessGroup(key, firstRow, firstPart, count, failures, current, targets.toList())
+        val group =
+            ProcessGroup(key, firstRow, firstPart, count, failures > 0, current, targets.toList(), failures.takeIf { distinctCalls })
         pending.forEach { (row, part) -> cells[row][part] = group }
         pending.clear()
     }

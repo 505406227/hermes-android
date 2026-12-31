@@ -37,6 +37,30 @@ internal fun TranscriptToggleRow(
     }
 }
 
+internal fun ProcessGroup.processSummaryText(locale: HermesLocale): String =
+    when (locale) {
+        HermesLocale.EN ->
+            when {
+                !failed -> if (steps == 1) "Process · 1 step" else "Process · $steps steps"
+                failedSteps == null -> "Process · A step failed"
+                steps == 1 -> "Process · 1 step failed"
+                else -> "Process · $failedSteps of $steps steps failed"
+            }
+        HermesLocale.AR ->
+            when {
+                !failed -> "التنفيذ · الخطوات (\u2068%1\$d\u2069)".format(locale.toJavaLocale(), steps)
+                failedSteps == null -> "التنفيذ · لم تنجح إحدى الخطوات"
+                else ->
+                    "التنفيذ · خطوات فشلت (\u2068%1\$d\u2069 من \u2068%2\$d\u2069)".format(locale.toJavaLocale(), failedSteps, steps)
+            }
+        else ->
+            when {
+                !failed -> "执行过程 · $steps 步"
+                failedSteps == null -> "执行过程 · 有步骤未成功"
+                else -> "执行过程 · $steps 步中有 $failedSteps 步失败"
+            }
+    }
+
 @Composable
 internal fun ProcessSummary(
     p: Palette,
@@ -70,28 +94,9 @@ internal fun ProcessSummary(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Icon(painterResource(R.drawable.ic_chevron_right), null, Modifier.size(16.dp).hermesChevron(open), tint = p.ink2)
-        val failure =
-            if (!group.failed) {
-                ""
-            } else {
-                when (locale) {
-                    HermesLocale.EN -> " · Step failed"
-                    HermesLocale.AR -> " · فشلت خطوة"
-                    else -> " · 有步骤失败"
-                }
-            }
         val coverage = if (open) null else LocalToolLocations.current.summary(group.targets)
-        val summaryText =
-            when (locale) {
-                HermesLocale.EN -> {
-                    val unit = if (group.steps == 1) "step" else "steps"
-                    "Process · ${group.steps} $unit$failure"
-                }
-                HermesLocale.AR -> "التنفيذ · الخطوات: ${group.steps}$failure"
-                else -> "执行过程 · ${group.steps} 步$failure"
-            }
         ToolLabels(Modifier.weight(1f)) {
-            Text(summaryText, color = p.ink2, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(group.processSummaryText(locale), color = p.ink2, fontSize = 13.sp)
             if (coverage != null) DeviceBadge(p, coverage.device, coverage.mixed, locale = locale)
             val activity = group.activity?.let { localizeLiveProcessLabel(it, locale) }.takeUnless { open }
             if (activity != null) {

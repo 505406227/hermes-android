@@ -28,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -110,8 +111,8 @@ internal fun QueueCards(
     live: LiveTurn?,
     composerBounds: Rect,
     drag: QueueCardDrag,
+    collapseSignal: IntState,
     modifier: Modifier = Modifier,
-    collapseSignal: Int = 0,
     canSteer: Boolean = live != null && !live.finished,
     serverQueueHeld: Boolean = false,
     serverQueueCount: Int = 0,
@@ -164,11 +165,14 @@ internal fun QueueCards(
             closeDetail()
         }
     }
-    LaunchedEffect(collapseSignal) {
-        if (detail == null && drag.card == null) mode = QueueDeckMode.Stack
-    }
-    LaunchedEffect(entries.size) {
-        if (entries.size <= 3) mode = QueueDeckMode.Stack
+    // Only a stack of local cards can collapse. Keep the draft edit subscription here.
+    val isStack = entries.size > 3
+    if (isStack) {
+        LaunchedEffect(collapseSignal.intValue) {
+            if (detail == null && drag.card == null) mode = QueueDeckMode.Stack
+        }
+    } else {
+        LaunchedEffect(entries.size) { mode = QueueDeckMode.Stack }
     }
     val selected = entries.firstOrNull { it.id == detail }
     if (selected != null) {
@@ -348,7 +352,6 @@ internal fun QueueCards(
                 val listHeight = natural.coerceAtMost(available)
                 val stackHeight = (row + 4.dp).coerceAtMost(listHeight)
                 val peekHeight = (row * 3 + 2.dp + 4.dp).coerceAtMost(listHeight)
-                val isStack = entries.size > 3
                 val resizing = draggedHeight != null
                 val operating = drag.card != null
                 val showAll = !isStack || mode == QueueDeckMode.List || resizing || operating

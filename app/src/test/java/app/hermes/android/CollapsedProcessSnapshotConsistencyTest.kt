@@ -85,6 +85,91 @@ class CollapsedProcessSnapshotConsistencyTest {
         )
 
     @Test
+    fun aFailedAttemptAndLaterCallsHaveOneGroupAndKeepTheirOwnDetails() {
+        val parts = (0 until 9).map { toolPart(it, failed = it == 2) }
+        val opened = mutableMapOf<String, Boolean>()
+        val fold = buildLiveFoldedRow(emptyList(), buildLiveProcessShape(liveTurn(), parts), opened)
+        val group = requireNotNull(fold.header(0))
+        assertEquals("执行过程 · 9 步中有 1 步失败", group.processSummaryText(HermesLocale.ZH_CN))
+        assertEquals("Process · 1 of 9 steps failed", group.processSummaryText(HermesLocale.EN))
+        val ar = group.processSummaryText(HermesLocale.AR)
+        assertTrue(ar.contains("خطوات فشلت"))
+        assertEquals(listOf(1, 9), ar.filter(Char::isDigit).map(Char::digitToInt))
+        assertEquals(2, ar.count { it == '\u2068' })
+        assertEquals(2, ar.count { it == '\u2069' })
+        assertFalse(fold.showsDetail(2))
+        fold.toggle(group)
+        for (index in parts.indices) assertTrue(fold.showsDetail(index))
+        assertFalse(group.processSummaryText(HermesLocale.EN).contains("cmd-"))
+    }
+
+    @Test
+    fun repeatedOrMissingCallIdsNeverInventAnAttemptCountOrHideAFailure() {
+        val failed = toolPart(1, status = "failed")
+        for (parts in listOf(
+            listOf(failed, failed),
+            listOf(toolPart(1), failed),
+            listOf(failed, toolPart(1, name = "read_file")),
+            listOf(failed.copy(callId = ""), toolPart(2)),
+            listOf(failed.copy(callId = "msg:23", serverMessageId = 23L), toolPart(2)),
+        )) {
+            val shape = buildLiveProcessShape(liveTurn(), parts)
+            val fold = buildLiveFoldedRow(emptyList(), shape, mutableMapOf())
+            val group = requireNotNull(fold.header(0))
+            assertEquals("执行过程 · 有步骤未成功", group.processSummaryText(HermesLocale.ZH_CN))
+            assertEquals("Process · A step failed", group.processSummaryText(HermesLocale.EN))
+            assertEquals("التنفيذ · لم تنجح إحدى الخطوات", group.processSummaryText(HermesLocale.AR))
+            fold.toggle(group)
+            for (index in parts.indices) assertTrue(fold.showsDetail(index))
+        }
+    }
+
+    @Test
+    fun aLiveStatusCorrectionReplacesThatCallOnlyAndKeepsItsStoredDisclosure() {
+        val history = listOf(userTimelineRow(), storedToolRow(11, 1, 1))
+        val stored = buildStoredProcessSources(history, pending = null)
+        val opened = mutableMapOf<String, Boolean>()
+        val turn = liveTurn(parts = listOf(toolPart(2, status = "started")))
+
+        fun rows() = buildStoredFoldedRows(stored, buildLiveProcessShape(turn, turn.parts), opened)
+
+        fun header() = requireNotNull(rows()[1].header(0))
+
+        val initial = header()
+        assertEquals("Process · 2 steps", initial.processSummaryText(HermesLocale.EN))
+        rows()[1].toggle(initial)
+        turn.toolCompleted("call-2", "terminal", 1.0, true, "private result")
+        assertEquals("Process · 1 of 2 steps failed", header().processSummaryText(HermesLocale.EN))
+        turn.parts += toolPart(3, status = "failed")
+        assertEquals("Process · 2 of 3 steps failed", header().processSummaryText(HermesLocale.EN))
+        turn.toolCompleted("call-2", "terminal", 1.0, false, "updated result")
+        assertEquals("Process · 1 of 3 steps failed", header().processSummaryText(HermesLocale.EN))
+        assertEquals(initial.key, header().key)
+        assertTrue(rows()[1].showsDetail(0))
+    }
+
+    @Test
+    fun aPausedOrDeclinedCallIsNotAFailureAndDelegatedStepsBelongToTheirOwnSection() {
+        val parts =
+            listOf(
+                toolPart(1, status = "paused", failed = true),
+                toolPart(2, status = "declined"),
+                Part.Reasoning(0, "private reasoning", 0L, done = true),
+                Part.Interim("working"),
+            )
+        val shape = buildLiveProcessShape(liveTurn(), parts)
+        val delegated = ProcessStep(toolId = "child", failed = true, delegated = true)
+        val child = ProcessSource("child", listOf(delegated))
+        val failed = buildLiveProcessShape(liveTurn(), listOf(toolPart(3, status = "failed")))
+        val cells = foldProcessRows(listOf(shape.source, child, failed.source), null)
+        val initial = requireNotNull(buildLiveFoldedRow(emptyList(), shape, mutableMapOf()).header(0))
+        assertEquals("Process · 4 steps", initial.processSummaryText(HermesLocale.EN))
+        assertEquals("Process · 1 of 5 steps failed", requireNotNull(cells[0][0]).processSummaryText(HermesLocale.EN))
+        assertNull(cells[1][0])
+        assertSame(cells[0][0], cells[2][0])
+    }
+
+    @Test
     fun growthFrom168To169AndShrinkAndEmptyKeepSnapshotMatchedAndSafe() {
         val opened = mutableMapOf<String, Boolean>()
         val tools168 = (0 until 168).map { toolPart(it) }

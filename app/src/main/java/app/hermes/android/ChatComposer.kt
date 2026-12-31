@@ -641,10 +641,10 @@ internal fun ChatComposer(
         }
     var frame by remember { mutableStateOf(Rect.Zero) }
     var hovering by remember { mutableStateOf(false) }
-    var collapse by remember { mutableIntStateOf(0) }
+    val collapse = remember { mutableIntStateOf(0) }
     LaunchedEffect(session) {
         snapshotFlow { session.input }.collect {
-            if (session.flushEditorDraft()) collapse++
+            if (session.flushEditorDraft()) collapse.intValue++
         }
     }
     DisposableEffect(session) { onDispose { session.flushEditorDraft() } }
@@ -1814,7 +1814,7 @@ internal fun ChatComposer(
                                                                         requireUnconsumed = false,
                                                                         pass = PointerEventPass.Initial,
                                                                     )
-                                                                    collapse++
+                                                                    collapse.intValue++
                                                                     returnToEditor()
                                                                 }
                                                             }.testTag("composer-text"),

@@ -9,10 +9,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.IntState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
@@ -37,6 +40,63 @@ import org.junit.Test
 
 class ComposerViewportDeviceTest {
     @get:Rule val ui = createComposeRule()
+
+    @Test
+    fun onlyStackableLocalCardsObserveDraftEditsAndCollapseOnTyping() {
+        val session = SessionState("queue")
+        val actions = ComposerQueueActions({}, { _, _ -> }, {}, { _, _ -> }, { _, _ -> }, {}, {}, { _, _ -> }, {})
+        val entries = List(4) { QueuedPrompt("item-$it", "消息 $it") }
+        var queue by mutableStateOf(ComposerQueue())
+        var serverCount by mutableIntStateOf(0)
+        val edits = mutableIntStateOf(0)
+        var reads = 0
+        val signal =
+            object : IntState {
+                override val intValue: Int
+                    get() = edits.intValue.also { reads++ }
+            }
+        ui.setContent {
+            HermesTheme {
+                QueueCards(
+                    p = LocalPalette.current,
+                    queue = queue,
+                    resumeId = null,
+                    actions = actions,
+                    live = null,
+                    composerBounds = Rect.Zero,
+                    drag = rememberQueueCardDrag(session, actions) {},
+                    collapseSignal = signal,
+                    serverQueueCount = serverCount,
+                )
+            }
+        }
+        ui.runOnIdle {
+            assertEquals(0, reads)
+            serverCount = 4
+        }
+        ui.onNodeWithTag("unified-queue-panel").assertIsDisplayed()
+        ui.runOnIdle {
+            assertEquals(0, reads)
+            queue = ComposerQueue(entries.take(3))
+        }
+        val first = ui.onNodeWithTag("queue-card-item-0")
+        val second = ui.onNodeWithTag("queue-card-item-1")
+        second.assertIsDisplayed()
+        ui.runOnIdle {
+            assertEquals(0, reads)
+            edits.intValue++
+            queue = ComposerQueue(entries)
+        }
+        second.assertDoesNotExist()
+        first.performClick()
+        second.assertIsDisplayed()
+        ui.runOnIdle { edits.intValue++ }
+        second.assertDoesNotExist()
+        ui.runOnIdle { queue = ComposerQueue(entries.take(3)) }
+        second.assertIsDisplayed()
+        val previousReads = ui.runOnIdle { reads.also { edits.intValue++ } }
+        ui.runOnIdle { assertEquals(previousReads, reads) }
+    }
 
     @Test
     fun jumpHasItsOwnSpaceAndResumeIsVisibleOnlyWhenPermitted() {
