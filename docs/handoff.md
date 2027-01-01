@@ -11,10 +11,10 @@
 
 | 层次 / 来源 | 当前目标核验结果 |
 | --- | --- |
-| JVM 单元测试 | 通过：412 套 / 4,062 项，失败 0、错误 0、跳过 0（`47b184e3` / independent-build-host） |
-| Lint 静态检查 | 通过：0 错、257 警告、30 提示（`47b184e3` / independent-build-host） |
-| Android 34 模拟器 | 待验：未提供匹配目标完整 SHA 的设备报告 |
-| GitHub Actions CI | [Android 14+ CI `47b184e3` run 53072542892](https://github.com/505406227/hermes-android/actions/runs/53072542892)：`completed / cancelled`（待完成） |
+| JVM 单元测试 | 待验：未提供 v2 构建回执（需由构建端绑定干净完整 SHA、源码指纹、双包摘要与同次产出清单） |
+| Lint 静态检查 | 待验：未提供 v2 构建回执（需由构建端绑定干净完整 SHA、源码指纹、双包摘要与同次产出清单） |
+| Android 14 (API 34) 模拟器 | 待验：未提供匹配目标完整 SHA 的设备报告 |
+| GitHub Actions CI | [Android 14+ CI `47b184e3` run 53072542892](https://github.com/505406227/hermes-android/actions/runs/53072542892)：`completed / cancelled`（已取消） |
 | `feature-audit` 静态事实（格式检查） | 150 任务 / 5,095 条事实 / 缺字段 0 / 缺口备注 460 / 孤立记录 0（不推断运行覆盖） |
 | `feature-audit` 执行记录（严格按 64 位源码指纹） | 待验：未指定目标 64 位源码指纹（不以历史构建号或时间戳模糊匹配）；历史留存 2,165 条（1,068 唯一动作 / 4,873 关联，含无指纹 1 条：pass 2,063 / fail 93 / untested 5 / na 4（可用性：available 3, partial 18）） |
 <!-- AUTO_HANDOFF_BASELINE_END -->
@@ -23,6 +23,7 @@
 
 - **发布与包边界**：主工作树 `mo-app-android` 的 `main` 跟踪公开仓库 `origin/main`；公开 Latest 为 `v1.0.8-50`，`51`/`52` 已撤回为草稿，后续版本按[发布流程](../CONTRIBUTING.md#发布新版本)处理。构建 `53`（原 `c7a0971b` / 同树 `428fd852`，SHA-256 `ea8d0910a360fbfd5367219bc23687bae5acda2d6a2dad796ed45d39116f4edd`）为仅限本机恢复聊天的个人 ARM64 包，未公开发布，当次签名授权只覆盖 `53`。保留两份未入库的设备测试草稿。
 - **非自动采集的关键实测指向**：
+  - `47b184e3`（v2 回执落地前记录，不予事后补盖）：独立构建机 `412` 套 / `4,062` 项 JVM、`Lint 0/257/30`、API 34 模拟器 `a9b16f0a` `65/65` 通过；自下次代码构建起统一产出 `hermes-build-receipt-v2`。
   - `52→54` 样本 A 有索引（`orig52 3b1e039d` → `47b184e3`）：原 52 离线复现 `BotProfileProblem`；54 离线冷开零崩溃，恢复 `cached-loopback-reply` 及精确 317 字四行草稿，**离线切至 Settings 再返回仍完整保留**，二次冷开零崩溃，双 Bot 原生 WS 重连零自动重发。
   - 真实调试包 ↔ 原版 `v1.1.2` 连接器 `2.0.4`（`cc2c7036`）：参数越界与不支持动作仅发 1 次 `device.authorize`（`4403`/`invalid_or_unavailable`）、零 `declined` 误报，关总开关即撤路由；冲突日程首轮单次检查（0 次额外交互、`26.1s`、创建后回读，裁片见 `docs/media/calendar-conflict.mp4`）。
 

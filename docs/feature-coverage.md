@@ -1,7 +1,7 @@
 # Hermes Android 唯一主规格与全量覆盖矩阵
 
 > **单一来源**：合并原全量任务书（`docs/desktop-feature-parity.md` @ `46c991a`）、原用户任务目录（`docs/product-capabilities.md` @ `bfde05ed`/`9fd1445`）与覆盖矩阵。 构建号与 `minSdk`/`targetSdk` 以 [`app/build.gradle.kts`](../app/build.gradle.kts) 为准，实时基线与分层结果见[开发交接](handoff.md#当前状态)，公开版本见[发行说明](../RELEASE_NOTES.md)。
-> **边界**：发布构建保持 `isMinifyEnabled = false`。禁止用上方摘要或陈旧快照覆盖下方范围、盲审隔离规则或任务目录。 原 `3983fcd` 静态看板、固定 32 角色派工表、全员通读/穷举登记条文及旧构建 `47` 实盘计数已退役，详见 Git 历史。
+> **边界**：发布构建保持 `isMinifyEnabled = false`。禁止用上方摘要或陈旧快照覆盖下方范围、盲审隔离规则或任务目录。 原静态看板、固定 32 角色派工表、全员通读/穷举登记条文及旧构建 `47` 实盘计数已退役，详见 Git 历史。
 
 ## 核心规则与盲审隔离
 
@@ -34,7 +34,7 @@
 
 ### 连接、身份、首次使用与套餐（A、B、X）
 
-覆盖 Dashboard/Webapp/Gateway/Nous/SSH/本机运行环境接入，分离部署位置、传输、Dashboard/Nous/模型/Bot/配对六类身份；OAuth 优先 Custom Tabs 自动回调，支持多服务器、切换、退出与独立套餐/额度查看购买。
+接入 Dashboard/Webapp、Gateway、Nous 官方账号、官方 Cloud/Hosted Plan、SSH、自托管、本机运行环境及自定义地址。分离六类身份（Nous 账号、模型提供商、Dashboard、实例、SSH、手机设备配对），防跨账号/服务器/会话串用。多服务器登记/编辑/切换/独立配置、多 Gateway 管理、能力发现、版本与协议兼容、自动/手动重连、退出与移除。Nous 及适用 OAuth 优先 Android Custom Tabs/官方 SDK 自动回调，保持视觉连续并恢复原操作，支持取消/重授权/多账号。Account & Plan：Free 与付费套餐比较/升级/订阅管理、一次性购额度、自动充值开关与阈值、支付方式、当月消费、默认/当前月度支出上限、重置时间与消耗记录，按真实接口/Portal 发起并同步，区分订阅/托管实例/模型额度。Onboarding 与功能发现覆盖首次连接、托管/自托管、提供商、首个 Agent、必要权限、基础偏好、首次聊天与新版介绍，采用可跳过/可重看的 Coach Marks、Spotlight、Tooltips、Guided Tour 与渐进披露。
 
 | 编号 | 入口 | 执行位置 | 从哪里做什么 | 边界与关联 | 复验入口 |
 | --- | --- | --- | --- | --- | --- |
@@ -50,7 +50,7 @@
 
 ### 模型、提供商与推理（C、D、T）
 
-覆盖官方及主流 AI 服务商专属预设/发现/多凭据/诊断、会话级与全局默认分离、收藏/搜索/能力/价格、每模型独立推理强度/快速模式与子代理/辅助任务独立模型参数（保留上游原生规划）。
+提供商逐项核实（禁以通用 URL 表单替代专属接入，不凭名称宣称官方支持）：OpenAI、Anthropic、Google Gemini、Vertex AI、Azure OpenAI、AWS Bedrock、xAI、DeepSeek、OpenRouter、Groq、Mistral、Together AI、Fireworks AI、SiliconFlow、阿里云百炼、火山引擎、腾讯云、百度智能云、智谱、Moonshot/Kimi、MiniMax、Ollama、LM Studio、自托管推理、OpenAI Compatible、Anthropic Compatible；每家按实际支持预设地址、认证/OAuth/SDK、区域/项目 ID/部署名/API Version/API Mode、多账号多凭据、模型发现/手动添加、能力识别、诊断与失效恢复。模型与推理：会话即时切换与实际生效状态、全局默认与会话分离、收藏/最近/搜索/分组/能力标签/上下文窗口/价格与额度；每模型独立推理强度、快速模式、偏好记忆、推理块、缓存影响、回退策略与主模型更换后的辅助依赖提示；子代理可继承或独立配置模型/提供商/凭据/推理/并发/超时；逐项覆盖标题生成、压缩、输入建议、图像理解等辅助任务独立配置（保留原生任务规划）。用量统计与成本：核实 Token 总量/输入/输出/缓存/缓存命中率、费用估算与实际费用、模型调用数、会话数、工具与 Skills 频率、模型/Agent/提供商分布、时间范围/趋势、上下文占用、生成速度与额度关联；区分估算与结算，缺失数据不得伪造为零；支持聊天状态栏指标选择/排序/显隐。
 
 | 编号 | 入口 | 执行位置 | 从哪里做什么 | 边界与关联 | 复验入口 |
 | --- | --- | --- | --- | --- | --- |
@@ -64,7 +64,7 @@
 
 ### Bot、群聊、并行工作与项目（I、J、K）
 
-覆盖 Agent CRUD/隔离/快捷面板/官方分发包导入导出（剔除密钥、个人记忆自选）、工作组/并行工作区/独立复核/子代理监控，及项目关联范围隔离。
+Agent 创建/编辑/删除/重命名/头像/配色/人格/记忆/模型/技能/工具/插件/配置/隐藏/排序，独立作用域且可不打断当前聊天配置其他 Agent；长按头像快捷面板展示模型/状态/任务并直达新建/切换/任务/记忆/能力/统计/导入导出/更多设置。多 Agent 并行会话、快速切换、工作组、并行工作区、独立复核、子代理状态与干预停止，以及项目关联隔离。官方 Agent 分发格式须与桌面、CLI、聊天命令互通，覆盖 Persona/Skills/Memory/Cron/Plugins/Settings/外观/主题/布局；支持完整/选择性导出、导入预览、依赖检查、冲突处理、跨实例迁移、复制、模板、分享与导入后运行检查；剔除密钥，个人记忆/用户画像及其他个人数据由用户明确选择（断点见 `AG05`）。
 
 | 编号 | 入口 | 执行位置 | 从哪里做什么 | 边界与关联 | 复验入口 |
 | --- | --- | --- | --- | --- | --- |
@@ -72,7 +72,7 @@
 | AG02 | 可达 | 手机、实例 | 设置管理其他 Bot，编辑称呼、描述、自动生成描述、SOUL、模型，隐藏、排序、配色、改名、删除 | `BotManagementScreen`、`AgentLifecycleEditorScreen` → `BotProfileClient`、`AgentDistributionClient`。称呼与档案标识分别保存，UI 元数据有修订号。核对默认档案保护、未保存编辑、当前对话及授权失效。 | `BotProfileDraftDeviceTest`、`AgentDistributionTest` |
 | AG03 | 断点 | 手机、实例 | 长按聊天头像或管理列表的 Bot，查状态、新聊、打开模型、任务、记忆、能力、统计、分发或设置 | `AgentQuickPanelSheet`、`resolveBotManagementCallbacks`。断点 管理页状态只取隐藏或空闲，聊天页只看当前回复。`MainActivity` 的模型、记忆、插件、统计快捷回调忽略所选档案，工具页使用当前 `parityBot`。选 B 管理时保持 A 正在聊天是必要复验场景。 | `AgentAndSubagentWiringTest`、`ParityWiringTest` |
 | AG04 | 条件 | 手机、系统、实例 | 选单个 Bot 的静态头像、GIF、动态 WebP 或轮播，配置播放条件与恢复默认 | `ProfileSettingsAvatar`、`BotAvatarBook`、`AvatarSettings`。区分服务端头像、本地素材与显示偏好。验证更换、移除、播放阶段和跨账户隔离。 | `AvatarSettingsTest`、`AvatarDeviceTest` |
-| AG05 | 断点 | 手机、系统、实例 | 管理 Bot 导出选定档案或分发包，检查内容、保存归档，按目标名导入并校验 | `AgentDistributionScreen` → `downloadProfileArchive`、`exportDistributionBundle`、`importAndVerifyProfile`。过滤密钥，个人记忆与画像须明确选择。导入表单接受服务端归档路径及可选 YAML 预检。断点 本地文件导入、强制归档预检及实际推理未由此路径证明，`inspectTarGzForImport` 未见生产调用。 | `AgentDistributionTest` |
+| AG05 | 断点 | 手机、系统、实例 | 管理 Bot 导出选定档案或分发包，检查内容、保存归档，按目标名导入并校验 | `AgentDistributionScreen` → `downloadProfileArchive`/`exportDistributionBundle`/`importAndVerifyProfile`。官方分发包须与桌面、CLI、聊天命令互通，覆盖 Persona/Skills/Memory/Cron/Plugins/Settings/外观/主题/布局，剔除密钥，个人记忆/画像/个人数据均须显式选入，含跨实例迁移依赖检查与冲突处理。断点：本地文件导入、强制归档预检（`inspectTarGzForImport` 未见生产调用）及导入后实际推理未由此路径证明。 | `AgentDistributionTest` |
 | AG06 | 条件 | 手机、实例 | 新建群、复用群模板，从私聊邀请成员或接受工作组提案，准备分工、材料和首条消息 | `NewGroupScreen`、`HostedGroupInvite`、`WorkgroupMaterials`、`WorkgroupDraftStore` → `HostedGroups.deliver`。区分本地筹备、服务端建群、消息确认。可复用角色配置与本次项目材料分开。失败重开核对已创建房间和待发送意图。 | `GroupMessageDeliveryTest`、`WorkgroupReplyRecoveryDeviceTest` |
 | AG07 | 条件 | 手机、实例 | 群内 @ 成员、引用跟进、查看发言者、分工、接力、工具与结果，长按附件，继续讨论 | `BotMentionOverlay`、`HostedGroupTimeline`、`GroupFollowUp`、`GroupActionCards`、`continueGroupDiscussionRoom`。按房间、事件、线程和成员权限取数，核对中断重放、重复投递与来源跳转。 | `GroupRepliesTest`、`GroupReplyDeviceTest` |
 | AG08 | 条件 | 手机、实例 | 群成员和群管理修改成员、目标、共享笔记、路由方式、负责人，改名、停群、解散，关联或撤销其他服务器成员 | `HostedGroupMembersSheet`、`HostedGroupContextSheet`、`HostedGroupManageDialog` → `HostedGroupProtocol`。按群主与服务器声明能力开放，跨服另验对端登录、配对及撤回。外部更新后防止旧草稿覆盖成员或上下文。 | `GroupMessageDeliveryTest`、`GroupResultNoticeTest` |
@@ -84,7 +84,7 @@
 
 ### 对话、输入、排队与恢复（E、H）
 
-覆盖流式 Markdown/公式/代码/多附件/引用/编辑/分支/独立草稿/归档（1–90 天+自定义，置顶豁免）/全量上游斜杠命令与执行模式（Interrupt/Queue/Steer/`/btw`/`/background`/`/goal`/`/loop`/`/moa`/`/retry`/`/stop`/`/discard`），断线/停止/撤权/未知结果不自动重发，可信 `Retry-After` 前后台共用退避。
+流式回复、Markdown、复杂表格、数学公式、代码块/高亮/复制、文件引用、富媒体、多附件组合、工具详情/折叠/推理/任务阶段进度。引用/编辑/重试/重新生成/复制/分享/分支/历史节点继续、独立草稿/隐藏会话草稿/失效会话草稿救援、阅读位置与手动已读未读、跨设备同步；历史分页、跨会话全文与 ID 搜索、外部会话导入、批量整理、归档撤销与恢复；可选自动归档（1/3/7/14/30/90 天及已有自定义值，置顶豁免、共享配置）。下一条输入建议、历史输入复用、快捷指令带附件、可操作引用与保留选区；逐一核对 Interrupt/Queue/Steer、`/btw`、`/background`、`/goal`、`/loop`、`/moa`、`/retry`、`/stop`、`/discard`。运行/压缩/待审批期间插话与附件、队列编辑/删除/暂停/恢复/单条执行/顺序合并、不同作者与模式隔离、后台回流与跨设备队列同步；区分停止当前回合/整个任务/后台进程/子代理。Gateway 重启/进程回收/未确认发送/图片恢复/丢失回合处置与防重复提交，禁固定次数或短时窗口压缩能力。错误恢复区分模型/提供商/Endpoint/认证/账号/支付/额度/限流/网络/流连接/Gateway/本地运行时/磁盘/工具/权限错误，提供针对性原地重试/换模型/重登/额度/日志/草稿恢复与核对部分副作用，避免确定无效重试与返页自动重发；有可信 `Retry-After` 时显示本地时间、剩余时间与倒计时，可选恢复后单次重试并随时取消，明确跨会话/重启/撤权/换号行为。
 
 | 编号 | 入口 | 执行位置 | 从哪里做什么 | 边界与关联 | 复验入口 |
 | --- | --- | --- | --- | --- | --- |
@@ -104,7 +104,7 @@
 
 ### 浏览历史、搜索、阅读与分享（E、F、G）
 
-覆盖历史分页、跨会话全文搜索、提问时间轴节点导航（无常驻传统滚动条）、全局命令面板跨语言别名检索（模型/导出等直达）及分享转发。
+提问时间轴：每条用户提问对应导航节点，按需展开、预览、滑动定位、跳到历史继续向前分页、按日期定位、恢复阅读位置，支持重点书签、只看提问、从节点建分支（`F-03`/`RD06`）与联动搜索，无常驻传统滚动条。全局搜索与命令面板：搜会话/消息/Agent/工作组/项目/成果/文件/Skills/工具/插件/设置/模型/提供商/系统操作/快捷命令/定时任务/当前动作，支持中英文、别名、拼音首字母、模糊搜索及分账号最近与使用记录，提供下拉/长按/快捷方式等原生入口；搜“模型”直达 7 目标（当前模型/默认模型/提供商/子代理/辅助模型/用量/余额），搜“导出”直达 5 目标（会话/Agent/记忆/主题/备份）。
 
 | 编号 | 入口 | 执行位置 | 从哪里做什么 | 边界与关联 | 复验入口 |
 | --- | --- | --- | --- | --- | --- |
@@ -114,14 +114,14 @@
 | RD04 | 可达 | 手机、实例 | 消息页全文搜、按会话标识或关键词找记录、在当前私聊或群聊定位命中行 | `MessageSearchScreen` → `LocalSessionSearch`、`RemoteSessionSearchHit`，会话内 `TranscriptTool.Search` → `TranscriptSearch`。分别核对本地索引、授权后远程查询、更早历史、定位和返回。撤权、重写及删除后清理对应索引。 | `LegacySteerSearchDeviceTest`、`ConversationAccessTest` |
 | RD05 | 条件 | 手机、实例 | 工具目录 `ForeignSessionImport` 按来源列出、预览并导入外部会话 | `ForeignSessionImportInlinePanel` → `Wave2WorkspaceController.loadForeignSessions`、`previewForeignSession`、`importForeignSession`。成功打开新会话。与直接查看外部渠道只读记录分别验收。 | `ParityRouteHandlersTest` |
 | RD06 | 断点 | 手机、实例 | 沿问题时间轴预览、拖动、选日期、加书签、只看提问、联动搜索、分支并返回 | `ConversationTimelineEdgeRail`、`ConversationTimelineSheet` → `ConversationTimelineNavigator`。断点 边轨活动索引取最后一项，浮层节点由已载入历史生成。`fetchIndex` 和 `mergeTimelineWithServerIndex` 未见生产调用。检查超长历史、滚到中段、切会话和返回原锚点。 | `ConversationTimelineTest`、`ReadingLineDeviceTest` |
-| RD07 | 断点 | 手机、实例 | 在命令面板跨域搜索设置、服务商、模型、Bot、会话、消息、项目、文件、能力、任务和快捷动作 | `CommandPaletteIndex` → `dispatchParityCommandPaletteTarget`。断点 消息命中只开会话，项目和工作组都转指挥中心，技能、模型、任务和成果多只开所属栏目，快捷命令写入草稿。核对目标 ID、命中行和返回来源。 | `CommandPaletteTest`、`ParityWiringTest` |
+| RD07 | 断点 | 手机、实例 | 在命令面板跨域搜索设置、服务商、模型、Bot、会话、消息、项目、文件、能力、任务和快捷动作 | `CommandPaletteIndex` → `dispatchParityCommandPaletteTarget`。跨语言别名/拼音首字母/模糊搜与分账号最近使用记录；搜“模型”定位 7 目标（当前模型/默认模型/提供商/子代理/辅助模型/用量/余额），搜“导出”直达 5 目标（会话/Agent/记忆/主题/备份）。断点：消息命中仅开会话，项目与工作组均转指挥中心，技能/模型/任务/成果多只开所属栏目，快捷命令写入草稿。 | `CommandPaletteTest`、`ParityWiringTest` |
 | RD08 | 可达 | 手机、实例、外部 | 阅读 Markdown、代码、表格、数学、图表、SVG、媒体与分段工具过程，选文复制、评价和折叠 | `AssistantMessageBody`、`AssistantCodeFence`、`AssistantTableView`、`LatexMathRenderer`、`MermaidDiagramRenderer`、`MessageReactionBar`、`TranscriptDisplayMode`。核对全部展开、部分详细、全部折叠，长块缩放、代码复制和流式追加时的位置稳定性。 | `StreamingMarkdownTest`、`ExtendedMermaidAndMediaTest`、`R15StreamingPerformanceDeviceTest` |
 | RD09 | 可达 | 手机、系统、实例 | 选择私聊或群聊片段，挑图片、预览、复制、分享或保存文本、Markdown 和 PNG 长图 | `TranscriptTool.Share` → `TranscriptSelection`、`TranscriptPreview`、`TranscriptExportActions`。未选图片与其他附件仅列文件名。核对长图分页、会话变化、缺失原图及分享前重新授权。 | `ReportExportDeviceTest`，另验会话选段与长图 |
 | RD10 | 条件 | 手机、实例 | 查看进度和历史工具详情，退回原会话。用新消息替代指定在途任务，核对两项结果 | `CollapsedProcess`、`ProcessTicker`、`ReplacementPanel`、`TargetedReplacement`、`ReadingLine`。服务器先保存新消息，再尝试停止原任务。确认前复查原任务、会话和草稿。未确定结果可重新核对，收起只清本机记录，其他排队项保留原顺序。 | `ProcessSummaryTest`、`TargetedReplacementTest`、`ReadingLineDeviceTest` |
 
 ### 审批、运行、收件与统计（I、J、T）
 
-覆盖跨服务器/Agent 指挥中心与轻量状态胶囊、统一收件箱（审批/澄清/结果/失败/投递异常）、Token/费用/速度/上下文指标（缺失不伪造 0）。
+指挥中心跨服务器/Agent/会话汇总阶段、进度、子代理数、后台任务、审批、澄清、完成/失败/中断/定时及工具结果，支持直达来源、继续、修改、停止与成果查看。统一收件箱聚合 Approvals/Clarifications/Task Results/Scheduled Results/Failures/Delivery Errors，处理已读、撤销、过期、跨端同步与重复投递。轻量全局运行状态胶囊展示活跃与待确认数并可展开定位，协作系统持续通知与实时进度。统计与状态栏指标口径见“模型、提供商与推理”。
 
 | 编号 | 入口 | 执行位置 | 从哪里做什么 | 边界与关联 | 复验入口 |
 | --- | --- | --- | --- | --- | --- |
@@ -136,7 +136,7 @@
 
 ### 定时任务、自动化和消息渠道（O、P）
 
-覆盖 Routines/Cron 完整调度/补跑/宽限/时区/归属执行/Webhook，以及 Telegram Quick Setup 等官方渠道创建、凭据、收发与移除。
+Routines/Cron 全生命周期：创建/编辑/删除/暂停/恢复/立即执行/历史/结果/错误/失败重试/错过补跑及宽限时间/重复规则/时区/条件/投递/完整调度参数；多 Agent 聚合搜索与按归属执行（切当前 Agent 不误操作），覆盖重启/时区变更/重复触发/投递失败与 Webhook。消息渠道逐项标明上游支持、外部条件与可行路径；候选至少含 Telegram、Discord、Slack、WhatsApp、飞书、微信相关渠道、邮件、Webhook；支持创建、凭据/OAuth/扫码/Bot 创建、允许名单、群组、投递、启停、状态、重连、测试消息、必要重启与移除并验真实收发；对齐 Telegram Quick Setup 扫码与允许名单流程，主流服务提供主动引导。
 
 | 编号 | 入口 | 执行位置 | 从哪里做什么 | 边界与关联 | 复验入口 |
 | --- | --- | --- | --- | --- | --- |
@@ -150,7 +150,7 @@
 
 ### 附件、文件与成果（K、U、V.3）
 
-覆盖本地/远端/项目文件浏览搜索上传下载预览分享、Artifact 自动发现/关闭记忆/重提/成果库、Markdown 导 Word/PDF；V.3 区分 SAF/MediaStore/专属目录/所有文件权限直达与返回自动复查。
+本地/远端/项目/工作目录文件浏览/搜索/上传/下载/预览/分享/引用/多选/编辑，保留原会话/Agent/服务器/路径关联从正确源实例读取。Artifact 自动发现、对话内预览入口/更新状态/来源、可移除与持久记忆关闭、新写入重提、成果库保留撤销及可行历史版本；Markdown 导 Word/PDF，处理图片/文档/代码/大文件/HTML 报告/多文件依赖及超限原件获取路径。V.3 文件访问区分 SAF、系统文件选择器、MediaStore、应用专属/共享目录、持久化 URI、特殊文件访问权限及分发渠道要求，核实根目录限制来源，合法路径主动直达系统授权页并返回自动复查。
 
 | 编号 | 入口 | 执行位置 | 从哪里做什么 | 边界与关联 | 复验入口 |
 | --- | --- | --- | --- | --- | --- |
@@ -164,18 +164,18 @@
 
 ### 网页、富媒体与批注（L）
 
-覆盖多文件 HTML/CSS/JS/图网页预览、多标签、隐藏/关闭、站点权限与 Desktop Comment Mode 元素点选/框选/编号/脱敏/汇总草稿发送/重载迭代。`L-05` 严格分层：L05 注入模拟器过（`WebCommentModeDeviceTest` 直接注入预览宿主与端口，非真机）；真实生产入口仍存在断点（见 `WB02`/`WB04`）；真实 LLM 自主改码待 L07；物理真机 L09 未测。
+原生集成网页预览，支持本地/远端 HTML、多文件项目（CSS/JS/图片/允许依赖）、前进/后退/刷新/多标签、保留状态、隐藏与关闭、站点权限及原会话关联。对齐 Desktop Comment Mode：点击/长按选元素、手势框选、缩放、调整范围、增改删文字批注、多编号标记共存（删后保其余编号）、切会话隔离；采集局部截图、CSS Selector、DOM 结构、HTML Markup、布局相关 Computed Styles、位置与页面上下文，遵循官方对敏感字段、隐藏凭据与资源边界的处理。保存批注不发消息，统一汇总到输入框检查后一次发送，Agent 修改后重载刷新；验收须使用含独立 CSS/脚本/图片的真实多资源页面分别批注迭代（单纯截图涂鸦不能覆盖元素批注）。`L-05` 严格分层：仅注入模拟器过（`WebCommentModeDeviceTest` 注入宿主与端口，非真机）；真实生产入口存在断点（`WB02`/`WB04`）；待 L07 真模型改码与 L09 真机。
 
 | 编号 | 入口 | 执行位置 | 从哪里做什么 | 边界与关联 | 复验入口 |
 | --- | --- | --- | --- | --- | --- |
 | WB01 | 条件 | 手机、外部 | 从聊天查看 HTML、SVG、动图、代码源和链接，放大、暂停播放、前进后退与刷新 | `MessageDocuments`、`DocumentCard`、`WebsitePreview`、`BrowserDialog` → `EmbeddedBrowser`。核对外部站点授权、脚本和资源边界、播放与输入焦点、离开和崩溃恢复。外部媒体卡片同意与网页站点授权分开验证。 | `BrowserDeviceTest`、`DocumentPlaybackTest`、`BrowserPreviewTest` |
-| WB02 | 断点 | 手机、实例、外部 | 从成果或项目打开含脚本、样式和图片的多文件网页，操作多个标签、隐藏与关闭 | 断点：`WebPreviewHostController`/`LocalProjectOrigin`/`WebPreviewWorkspaceDialog`；未见生产入口首调 `openLocalProject`/`openInlineHtml`/远程标签。 | `WebPreviewTabsTest`、`WebCommentModeDeviceTest` 直接创建预览宿主 |
+| WB02 | 断点 | 手机、实例、外部 | 从成果或项目打开含脚本、样式和图片的多文件网页，操作多个标签、隐藏与关闭 | 断点：`WebPreviewHostController`/`LocalProjectOrigin`/`WebPreviewWorkspaceDialog`（`panelVisible` 为 false 时退出）；未见生产入口首调 `openLocalProject`/`openInlineHtml`/远程标签。普通嵌入预览见 WB01。 | `WebPreviewTabsTest`、`WebCommentModeDeviceTest` 直接创建预览宿主 |
 | WB03 | 待核 | 手机、外部 | 在展开网页上点击、长按选元素，框选调范围，取局部图、选择器、DOM、样式，编辑或删除多条批注 | `CommentModeOverlayHost`、`WebCommentBridge`、`WebCommentSessionStore` 按标签隔离，敏感字段脱敏、编号不因删除重排。待核 普通预览无当前标签来源时会使用回退标识，跨 Bot 和同地址不同会话均要查隔离。 | `WebCommentModeTest`、`WebCommentModeDeviceTest` |
-| WB04 | 断点 | 手机、实例、外部 | 汇总批注到原会话草稿，用户检查后发送，Agent 改动后保留位置重新加载再批注 | 断点：`rememberParityRootState` 无 `composerPorts`、`handoffCommentsToComposer` 返空、`notifyAgentUpdatedArtifact` 未见生产调用（`L-05` 仅注入模拟器过）。 | `WebCommentModeDeviceTest`，补验从实际成果入口到真实修改 |
+| WB04 | 断点 | 手机、实例、外部 | 汇总批注到原会话草稿，用户检查后发送，Agent 改动后保留位置重新加载再批注 | 断点：`rememberParityRootState` 无 `composerPorts`、`handoffCommentsToComposer` 返空、`onHandoffAccepted` 仅追加提示文本、`notifyAgentUpdatedArtifact` 未见生产调用（`L-05` 仅注入模拟器过）。 | `WebCommentModeDeviceTest`，补验从实际成果入口到真实修改 |
 
 ### 技能、工具与记忆（M、N）
 
-覆盖 Skills/MCP/Tools/Toolsets/Plugins/Connectors/Curator 各自真实机制与后端依赖安装，以及 MEMORY/USER/内置与外部记忆层、Star Map/Journey 图谱（区分分享布局与个人记忆）。
+能力中心统一发现，但保留 Skills、MCP、Tools、Toolsets、Plugins、Connectors、手机能力、外部服务、自动化各自真实发现/配置/授权/注册/执行机制与 Hermes 独立选工具能力；覆盖浏览/搜索/分类/详情/安装/升级/启停/配置/卸载/依赖/权限/错误恢复/作用域（Agent 与应用级）/后端依赖安装/缺配置引导；含 Skill Curator 状态、上次执行、立即执行、暂停/恢复与归档结果。记忆与图谱：MEMORY.md/USER.md/内置记忆层及开关/外部 Provider 就绪状态、大小、查看/编辑/重置；对齐 Memory Graph、Star Map、Journey 及 `/journey`、`/learning`、`/memory-graph`，每 Agent 独立图谱支持节点关系/缩放拖拽/详情/学习与使用记录/时间轴/筛选搜索/成长回放/关联会话；区分分享布局与分享个人记忆（不默认发送原始记忆）。
 
 | 编号 | 入口 | 执行位置 | 从哪里做什么 | 边界与关联 | 复验入口 |
 | --- | --- | --- | --- | --- | --- |
@@ -190,27 +190,26 @@
 
 ### 手机配对、授权与执行（V、U）
 
-覆盖官方 `hermes-mobile-app-connector 2.0.4`（16 工具/9 grants）注册配对、撤权即停、作用域授权（拒绝/仅本次/任务期/限时/持续；读/创/改/删/发/执行分别配）与自主连续调用。`DISC-08`：连接器 `2.0.4` 缺日历修改/删除/提醒/重复与节假日跳过（本机插件另有实现）。
-V.4 最低自然语言验收集（禁写入提示词或硬编码流程，目标 0 次额外交互）：① “帮我看看明天下午有没有空，找一个连续两小时的空档，安排一次学习，并提前十五分钟提醒我。” ② “把我下周所有与项目 A 有关的日程找出来，整理一下时间冲突，把能够调整的安排挪到空闲时间。” ③ “帮我查看手机里某位联系人的联系方式，再结合我的日程安排一个合适的见面时间。” ④ “结合我现在的位置、当天安排和需要完成的事项，帮我制定接下来的行动计划。” ⑤ “以后每周一上午九点提醒我提交周报，节假日除外。” ⑥ “查看我最近一周的健康和运动记录，分析活动变化，并给我安排下周的运动计划。” ⑦ 压力场景：重新规划下周、避开会议、每日留两小时学习（允许按需查询十次、修改五次、再次检查两次，非固定上限）。
+官方 `hermes-mobile-app-connector 2.0.4`（`104633df`，16 工具/9 grants）：独立锁定源码、工具、参数、返回、权限、队列与事件；覆盖日历/联系人/位置/提醒/健康/文件等 Android 原生等价能力；设备注册/配对/查询/更新/解绑、账号/Bot 绑定、动态权限与工具刷新、后台推送/持续通知/实时进度/跨端已读；区分离开/锁屏/进程回收/重启/断网/强停。V.2 授权与自主执行：能力级授权与任务级调用分离，覆盖系统权限/配对/账号/Bot/设备/能力/数据范围/操作类型（读·创·改·删·发·执行）/每次确认/有效期（拒绝/仅本次/任务期/限时/持续至撤销）/后台授权；充分授权下连续调用无多余逐次确认，撤权立即停止且恢复后不自动补发续做；复用原生规划，禁竞争规划器。`PH04`/`DISC-08` 三路径边界：本机执行器 `MobileCalendarExecutor` 含改/删/提醒/RRULE/6 地区节假日；官方连接器 `2.0.4` 缺日历改/删/提醒/重复与节假日跳过（Core `liveness.py:56` `os` 仅 `windows|macos|linux`）；本机插件 `phone_calendar`（个人包 `53` 不含）API 34 已验 `ONCE` 读取、改期保留 `CalendarContract.Reminders` 行≠真实系统闹钟响铃、撤权 `authorization_revoked`。详见[项目沿革](project-history.md)与[网络与服务契约](network/service-operations.md)。V.4 最低自然语言验收集（禁写入提示词或硬编码流程）：① 明天下午找连续 2h 空档安排学习并提前 15 分钟提醒；② 下周项目 A 日程查冲突并移至空闲时间；③ 查联系人联系方式并结合日程约见面；④ 结合当前位置/当天日程/待办制定行动计划；⑤ 每周一 9 点提醒提交周报且跳过节假日；⑥ 查看最近一周健康运动记录并安排下周运动计划；⑦ 压力场景重新规划下周/避开会议/每日留 2h 学习（示例按需查 10 次/改 5 次/复查 2 次，非固定上限）。
 
 | 编号 | 入口 | 执行位置 | 从哪里做什么 | 边界与关联 | 复验入口 |
 | --- | --- | --- | --- | --- | --- |
 | PH01 | 条件 | 手机、实例 | 设置的自动化、手机共享或工具目录 `MobileGrants` 探测、配对本机、核对注册、重配、撤销及查看旧共享 | `MobileSharingPanel` → `MobileSharingSession`、`MobileDeviceBinding`、`MobileConnectorClient`。按协议版本决定只读或可执行，配对绑定实例、账户、设备、Bot。区分设备注册成功、授权已同步和 Agent 已能发现工具。 | `MobileConnectorClientTest`、`MobileConnectorProtocolV2Test` |
 | PH02 | 断点 | 手机、系统、实例 | 给 Bot 配置能力、操作类型、数据范围、逐次确认或自动执行、锁屏及后台、拒绝或有效期 | `MobileGrantEditorDialog` → `MobileGrantStore`、`MobileGrantPolicyEngine`。授权可仅本次、任务期间、自定义限时、持续至撤销。断点 `ParityMobileGrantsRoute` 未向 `MobileGrantPolicyOverview` 提供日历及目录候选，两个列表默认为空。实际选择指定日历或文件夹须从编辑入口验证。 | `MobileGrantPolicyTest`、`ParityModulesDeviceTest` |
 | PH03 | 条件 | 手机、系统、实例 | 接收请求、核对范围、逐次确认或自动执行，查看账本、停止和撤权 | `claimV2` → `MobileBackgroundRequestDispatcher.executeWithDecision` → `dispatchToExecutor` → `completeV2`。`MobileReceiptLog`、`MobileExecutionCoordinator` 跟踪重复请求、运行与拒绝。验证结果提交超时、部分写入、停用、恢复权限不续做。旧临时窗口仍有独立实现，不得把它的时长推广到所有授权。 | `MobileActionFlowTest`、`MobileActionDeviceTest`、`StoppedPhoneWorkTest` |
-| PH04 | 条件 | 手机、系统、实例 | 让 Agent 查日历忙闲或详情、建日程、处理提醒和冲突。手动选空档或打开系统日历 | `MobileCalendarExecutor`、`MobileActionControls`、`CalendarAvailabilityDialog`、`ReplyCalendarCard`；官方连接器 `2.0.4` 仅 `read+create`（缺改/删/提醒/重复，见 `DISC-08`），本机插件支持改/删/保留。 | `MobileCalendarExecutorTest`、`CalendarMessageDeviceTest` |
+| PH04 | 条件 | 手机、系统、实例 | 让 Agent 查日历忙闲或详情、建日程、处理提醒和冲突。手动选空档或打开系统日历 | 三路径须明确区分：① Android 本机执行器 `MobileCalendarExecutor`（`operationMapping` 含查/创/改/删/提醒/RRULE/6 地区节假日）；② 官方连接器 `2.0.4`（`104633df`）缺日历改/删/提醒/重复与节假日跳过（见 `DISC-08`）；③ 内嵌本机插件 `phone_calendar`（个人构建 `53` 不含；API 34 已验 `ONCE` 读取、改期保留 `CalendarContract.Reminders` 行≠真实系统闹钟响铃、撤权返 `authorization_revoked`）。详见[项目沿革](project-history.md)与[网络与服务契约](network/service-operations.md)。 | `MobileCalendarExecutorTest`、`CalendarMessageDeviceTest` |
 | PH05 | 断点 | 手机、系统、实例 | 让 Agent 按授权字段查联系人、按精度获取当前位置，或单独把位置加入上下文 | `contacts.search` → `MobileContactsExecutor`，字段可含电话、邮件、生日、地址。`location.current` → `LocalMobileLocationSource`，按系统许可和授予精度取交集。断点 通讯录只有 `READ_CONTACTS` 检查，未发现实际运行时请求入口。位置工具、手动位置分享和上下文设置分开。 | `MobileContactsExecutorTest`、`LocationDialDeviceTest` |
 | PH06 | 断点 | 手机、系统、实例 | 让 Agent 查看健康与活动汇总、记录获准指标 | `MobileHealthConnectExecutor` → `AndroidHealthConnectBackend`。按指标分读写、校验可用性、授权、时间窗口与分桶。`stand_minutes` 从 Android 许可集合排除。断点 `ParityRootOverlays` 监听健康权限，未见从编辑器实际申请所选指标的调用。需在支持的设备覆盖授权、拒绝和部分缺失。 | `MobileHealthConnectExecutorTest` |
 | PH07 | 条件 | 手机、系统、实例 | 管理提醒清单、重复事项、按地区跳过节假日。创建或取消本机提醒和倒计时 | `MobileRemindersExecutor` 与 `FileMobileRemindersStore` 管理清单、筛选分页、创建、改动、完成与下一次重复。`alarms.*`、`timers.start` 另经 `AndroidMobileAlarmRequestHandler` 和 `AlarmManager` 配合应用通知，支持查看、取消、重启重排。核对精确闹钟、通知、原账户、错过与到期。清单删除及节假日规则有 `DISC-08` 边界，服务器 Cron 另见 AU02。 | `MobileRemindersExecutorTest`、`RegionalHolidayCalendarTest`、`MobileReminderHistoryTest` |
 | PH08 | 断点 | 手机、系统 | 在共享页添加多个 SAF 文件夹、改只读、逐个撤销，跳到所有文件权限并返回检测 | `MultiFolderStorageManager`、`MobileSharingPanel`、`SystemPermissionRouter`。授权界面有拒绝、指定和所有文件三档。断点 `ConnectorWireRegistration.fromActiveGrants` 对文件、通知和设备执行不产生此协议的工具授权。多目录、所有文件的系统状态与实际执行路径须分别核查，不能按开关推断可读写。 | `MobileStorageAccessTest` |
 | PH09 | 断点 | 手机、系统、实例 | 在自动化中给 Bot 选手机工作目录，允许受限文件操作、检查改动、保存、改名与恢复 | `PhoneFolderPanel` → `PhoneBridge`、`PhoneShell`、`PhoneFolders`、`PhonePermissions`，按设备桥声明和选中档案控制。断点 `bindPolicyProvider`、`attachRevocationObserver` 未见生产调用，`beginAccess`、`beginSave` 无策略上下文时会进入单次询问。与 PH08 的范围、自动许可与撤销联动须专项验证。 | `PhoneBridgeTest`、`PhoneFolderTest`、`PhoneSaveReviewDeviceTest`、`PhoneRenameAttemptTest` |
 | PH10 | 条件 | 手机、系统 | 手动提取前台应用页面，选摘录、摘要、翻译或待办，预览后交给指定私聊。许可手动填字 | `ProfileSettingsAssistance` → `PhoneAssistService`、`PhoneAssistPreview`、`MobilePageDestination`。范围含选中应用、允许读取页数和填字。需检查无障碍权限、锁屏、敏感页面、取消、会话归属及仅写草稿。 | `GuideSettingsPolicyTest`、`GuideServiceTest` |
-| PH11 | 条件 | 手机、系统、实例 | 指定 Bot 操作前台应用，选择可见范围、可操作范围、填字与启动应用，中途停止 | `GuideSetup`、`GuideGrant`、`PhoneComputerProtocol`、`ScreenGuideReader`。可检查窗口、节点和图像，按授权点击、滚动与输入，另核视觉识别和目标失效。当前引导说明锁屏停止，发送和付款由用户完成。此路径与连接器后台授权分开。`2026-12-30` 增量（原 `d25abef3`）：OCR 分辨率对齐（原 `15afbfa7`）将 `MAX_OCR_LONG_SIDE` 与 `MAX_PHONE_VIEW_LONG_SIDE` 统一为 `1456`（默认超时 `28_000L` fail-closed）；审批边界收敛（原 `0b856f29`）移除了未单独推送本地合并 `cc15cd17` 中的启发式 CUA 自动审批与整生命周期 `isPromptMorphed` 豁免，保留原生上游审批、用户可控授权与 `ComposerPhoneControlPausedBar`。W9 Phase B（`demo_lab_v112 --obs-mode public-clip`）尚未通过（详证见[开发交接](handoff.md#当前状态)）；后续 `1ec9e1d9` 已合入 `main`，待重跑复验。 | `GuideSetupDeviceTest`、`GuideVisualDeviceTest`、`PhoneComputerTest` |
+| PH11 | 条件 | 手机、系统、实例 | 指定 Bot 操作前台应用，选择可见范围、可操作范围、填字与启动应用，中途停止 | `GuideSetup`、`GuideGrant`、`PhoneComputerProtocol`、`ScreenGuideReader`。可检查窗口、节点和图像，按授权点击、滚动与输入，另核视觉识别和目标失效。当前引导说明锁屏停止，发送和付款由用户完成。此路径与连接器后台授权分开。`2026-12-30` 增量（原 `d25abef3`）：OCR 分辨率对齐（原 `15afbfa7`）将 `MAX_OCR_LONG_SIDE` 与 `MAX_PHONE_VIEW_LONG_SIDE` 统一为 `1456`（默认超时 `28_000L` fail-closed）；审批边界收敛（原 `0b856f29`）移除了未单独推送本地合并 `cc15cd17` 中的启发式 CUA 自动审批与整生命周期 `isPromptMorphed` 豁免，保留原生上游审批、用户可控授权与 `ComposerPhoneControlPausedBar`。W9 Phase B（`demo_lab_v112 --obs-mode public-clip`）尚未通过（详证见[开发交接](handoff.md#当前状态)）；后续 `1ec9e1d9` 已合入 `main`，待重跑复验。；aee0e389 | `GuideSetupDeviceTest`、`GuideVisualDeviceTest`、`PhoneComputerTest` |
 | PH12 | 条件 | 手机、系统、实例 | 离开私聊或锁屏后按授权继续接收，前台恢复、设备被唤醒、撤权或明确停止 | `MobileActionChat`、`shouldHandoffToBackgroundService`、`MobileConnectorBackgroundService`、`MobileConnectorWakeReceiver`。按允许的前后台和锁屏状态决定接管，服务占用时前台暂停轮询。核对绑定恢复、手机离线、系统强停、超时、撤权立即停止与不重复执行。 | `MobileConnectorBackgroundTest`、`StoppedPhoneWorkTest` |
 
 ### 语音输入、朗读与通话（U）
 
-覆盖 Voice/Quick Entry/HUD、语音听写/实时识别/朗读/连续语音打断及音色语速（试听示例按所选音色语言解析）。
+对齐 Voice、Quick Entry、HUD：语音输入、实时识别、发送、朗读/自动朗读、音色/语速/提供商、连续语音与打断（试听示例按所选音色语言解析）。
 
 | 编号 | 入口 | 执行位置 | 从哪里做什么 | 边界与关联 | 复验入口 |
 | --- | --- | --- | --- | --- | --- |
@@ -222,7 +221,7 @@ V.4 最低自然语言验收集（禁写入提示词或硬编码流程，目标 
 
 ### Android 入口、消息通知与窗口（E、J、U、X）
 
-覆盖快捷方式、小组件、磁贴、系统分享、选中文本菜单、默认助理、通知快捷回复、会话气泡（默认关，读屏另授）、外接键盘/分屏/折叠屏。待修：`GuideNotice` 状态未变跳过换语刷新；`SessionBubbleHost` 暂停态不一致及脱敏哨兵字面量依赖。
+桌面快捷方式、小组件、磁贴、系统分享、选中文本菜单、默认数字助理、通知快捷回复、会话气泡（默认关，读屏另授）、合法可选悬浮输入、全局快速输入/快速选 Agent、深链接、外接键盘、分屏/平板/折叠屏，统一会话/草稿/附件/目标 Agent 选择；桌面托盘/防宿主机休眠提供移动等价方案并区分手机与远端宿主机。待修：`GuideNotice` 状态未变跳过换语刷新；`SessionBubbleHost` 暂停态不一致及脱敏哨兵字面量依赖。
 
 | 编号 | 入口 | 执行位置 | 从哪里做什么 | 边界与关联 | 复验入口 |
 | --- | --- | --- | --- | --- | --- |
@@ -241,7 +240,7 @@ V.4 最低自然语言验收集（禁写入提示词或硬编码流程，目标 
 
 ### 开发、终端和 Bot 桌面（Q、R）
 
-覆盖 Git 仓库发现/分支/Diff/Last Turn Diff/暂存/提交/推送/PR/Worktree（隔离验收，不毁用户在用树），以及多终端/断线恢复/扩展键盘/远端目录。
+Git 与代码审查：仓库发现/搜索根目录与排除项/分支切换/工作区状态/未提交与已暂存差异/Last Turn Diff/文件与逐行 Diff/统计/暂存·取消暂存·撤销/生成提交信息/Commit/Push/PR；Worktree 查询/创建/切换/管理，明确服务器/仓库/工作树/分支范围；竖屏突出“本轮改了什么”，隔离仓库验收不毁在用树。内置终端：覆盖 SSH/Dashboard/Webapp/托管等模式差异与权限，多终端/切换/关闭/持久化/断线恢复/字符渲染/滚动/选区/复制粘贴/控制键/移动扩展键盘/字体主题/历史/远端工作目录/选中输出交 Agent 与关联会话。
 
 | 编号 | 入口 | 执行位置 | 从哪里做什么 | 边界与关联 | 复验入口 |
 | --- | --- | --- | --- | --- | --- |
@@ -253,7 +252,7 @@ V.4 最低自然语言验收集（禁写入提示词或硬编码流程，目标 
 
 ### 配置、诊断、恢复与客户端维护（S、X）
 
-覆盖 System Status/Restart、Doctor/Security Audit/Debug Share（知情脱敏）/Backup/Logs、隐私默认与版本更新（`OP12`）。
+System Status（服务器/连接/推理就绪/Messaging/版本/活跃会话/活动/服务/Agent/Webhook）与 Restart Hermes/重连；Troubleshooting（Run Doctor、Security Audit、Debug Share 知情脱敏同意/保留策略、Create Backup 区分产品备份与开发临时备份、配置与提供商诊断）。Logs 区分 Agent/Errors/Gateway/Desktop/Android 本地与远端，含 ALL/INFO/WARNING/ERROR/分类筛选/实时/搜索/复制/分享/导出/定位最新/关联失败任务。版本更新与安装包校验（`OP12`）详见[Android 说明](android.md#核对安装包)。
 
 | 编号 | 入口 | 执行位置 | 从哪里做什么 | 边界与关联 | 复验入口 |
 | --- | --- | --- | --- | --- | --- |
@@ -268,11 +267,11 @@ V.4 最低自然语言验收集（禁写入提示词或硬编码流程，目标 
 | OP09 | 可达 | 手机、系统 | 同页导出个人配置、选择配置文件、预览差异、应用或取消 | `PersonalSettings`、`PersonalSettingsStore`。模板原文、`HermesThemePackSpec`、运行中输入策略、执行详情及可携带语音选项，壁纸原图另管。校验格式和作用账号，失败保留原设置，勿带入网络授权或旧主题。 | `SettingsRecoveryTest`、`ThemeLibraryTest` |
 | OP10 | 条件 | 手机 | 在身份待确认时合并旧版非主题会话数据，稍后处理、失败重试、恢复草稿 | `LegacyDataClaimScreen`、`LocalDataMigration`、`LocalDataMerge`、`LegacyDraftRecovery`。按服务器、认证来源和账号确认旧数据归属。保护会话、附件、草稿和冲突副本，待认领期间保留原件。 | `SettingsRecoveryTest` |
 | OP11 | 可达 | 手机、系统、外部 | 登录页或设置进入关于、隐私与数据、开源许可、素材、项目与反馈，复制诊断摘要、导出客户端日志 | `AboutHermes`、`UpdateJournal`。许可正文从安装包读取，外部链接由浏览器处理，可用性与反馈入口取决于仓库配置。用户选择导出位置，区别 OP05 的服务器外发和 OP07 的日志。 | `AboutHermesTest`、`ThirdPartyNoticesTest`、`UpdateJournalTest` |
-| OP12 | 条件 | 手机、系统、外部 | 检查新版本、开关自动更新、查看版本与下载、重试、确认计费网络或安装、去系统授权 | `AndroidUpdates.isUpdateEligible`、`AppUpdates`、`AppUpdateSheet`、`RelayWorkManagerSync` → GitHub 元数据/摘要/签名/系统安装；自动下载限非计费网；Debug 不证正式升级。`versionName` 随已验最高上游版本，新版本递增构建号（`d25abef3`）；更新文案三语本地化（`ebe180e0`：`formatDisplayVersion`、`resolveCurrentVersionLabel`、`resolveNewVersionTitle`）。 | `AppUpdatesTest`、`AppUpdateStoreTest`、`AppUpdateUiTest` |
+| OP12 | 条件 | 手机、系统、外部 | 检查新版本、开关自动更新、查看版本与下载、重试、确认计费网络或安装、去系统授权 | `AndroidUpdates.isUpdateEligible` 限正式包、受支持 ABI 与指定仓库；经 GitHub 元数据/发布文件核对摘要、包名、构建号（`versionCode`）、版本、签名后交系统安装；自动下载限非计费网；Debug 不证正式升级。`versionName` 随已验最高上游版本，同上游修复递增 `versionCode`；更新文案三语本地化（`formatDisplayVersion`/`resolveCurrentVersionLabel`/`resolveNewVersionTitle`）。核对步骤见[Android 说明](android.md#核对安装包)。 | `AppUpdatesTest`、`AppUpdateStoreTest`、`AppUpdateUiTest` |
 
 ### 使用模式、阅读上下文与个性化（E、U、W、X）
 
-覆盖窗光（默认）/暖纸/森林随色/跟随壁纸四套主题（仅 `HermesThemePackSpec`）、字号密度、简洁/高级、首次引导/Spotlight/What's New；Android XML 翻译唯一源迁移规划中（`UX11`）。
+按设计系统 D-05 仅内置窗光（默认）、Hermes 暖纸、森林随色、跟随壁纸四套主题；设置/图库/收藏/持久化/分享统一用 `HermesThemePackSpec`（`hermes-compose-theme-pack`，`specVersion = 1`），不读取或迁移旧主题数据（仅旧数据时按首启加载默认主题），拒绝不合规主题包，VS Code/原生 YAML 皮肤仅导颜色与明暗模式；同时覆盖字号密度、气泡、头像、配色、图标、动效、状态栏/导航栏与简洁/高级预设。Android XML 翻译唯一源迁移规划中（`UX11`）。
 
 | 编号 | 入口 | 执行位置 | 从哪里做什么 | 边界与关联 | 复验入口 |
 | --- | --- | --- | --- | --- | --- |
@@ -290,7 +289,7 @@ V.4 最低自然语言验收集（禁写入提示词或硬编码流程，目标 
 
 ### 手机上的 Hermes 运行时和工具桥（A、C、K、V）
 
-覆盖机内隔离 Hermes 进程、本机 `phone_documents`/`phone_calendar`/`phone_weekly_reminder` 插件与离线浏览器 Worker（`just-bash`）。
+机内隔离 Hermes 进程、本机 `phone_documents`/`phone_calendar`/`phone_weekly_reminder` 插件与离线浏览器 Worker（`just-bash`）。
 
 | 编号 | 入口 | 执行位置 | 从哪里做什么 | 边界与关联 | 复验入口 |
 | --- | --- | --- | --- | --- | --- |
@@ -301,7 +300,7 @@ V.4 最低自然语言验收集（禁写入提示词或硬编码流程，目标 
 
 ### 阅读时自动触发或跨端返回的结果（E、K、M、Q）
 
-覆盖消息内 PR/Linear 自动预览、服务生成图片分块读取/另存及工具执行设备位置标注（`ToolLocations` 区分手机与远端）。
+消息内 PR/Linear 自动预览、服务生成图片分块读取/另存及工具执行设备位置标注（`ToolLocations` 区分手机与远端）。
 
 | 编号 | 入口 | 执行位置 | 从哪里做什么 | 边界与关联 | 复验入口 |
 | --- | --- | --- | --- | --- | --- |
@@ -315,260 +314,260 @@ V.4 最低自然语言验收集（禁写入提示词或硬编码流程，目标 
 
 ## 追踪编号索引（A–X / V / H / DISC / BLIND / R–U）
 
-> 细粒度源码、网络依赖、引导与历史执行记录见 `docs/feature-audit/{facts,runs}/*.jsonl`；以下索引保证 248 项矩阵编号、50 项历史交接编号（R/U）与 Round 2 六组无损双向追溯。
+> 细粒度源码、网络依赖、引导与历史执行记录见 `docs/feature-audit/{facts,runs}/*.jsonl`；以下索引双向保留 248 项矩阵编号、50 项历史交接编号（R/U）及 54 对 `DISC ↔ A–X/V`（A–X 40、V 14）、22 对 `BLIND ↔ A–X/V`（A–X 18、V 4）关联。
 
 ### 248 项功能与增量编号
 
-| 编号 | 域 | 统一状态 | 缺口与验收边界 |
+| 编号 | 目标与关联 | 统一状态 | 缺口与验收边界 |
 | --- | --- | --- | --- |
-| `A-01` | A | 已实现但仍待验证 | Card D 接入主导航与私有 HTTP 确认弹窗 + L05–L10 实测 |
-| `A-02` | A | 已实现但仍待验证 | 多账号/多站升级回归（L05/L09） |
-| `A-03` | A | 已实现但仍待验证 | `DISC-18` 已由 `13a42b6` 修复并通过 L06 R2 实测（5/5 LIVE PASS）；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `A-04` | A | 已实现但仍待验证 | `DISC-18` 已由 `13a42b6` 修复并通过 L06 R2 实测（5/5 LIVE PASS）；待多 GW 实机复测 |
-| `A-05` | A | 已实现但仍待验证 | `DISC-18` 已由 `13a42b6` 修复并通过 L06 R2 实测（5/5 LIVE PASS）；待启动策略实机复测 |
-| `A-06` | A | 已实现但仍待验证 | Card D 接 UI + L06 实测 |
-| `A-07` | A | 已实现但仍待验证 | 断网/改凭据/退登 L05–L09 实测 |
-| `A-08` | A | 已实现但仍待验证 | Card D 统一接线 + 隔离 HTTPS 站点实测；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `A-09` | A | 已实现但仍待验证 | 隔离 HTTPS + 模拟器 + 真机全异常复测 |
-| `A-10` | A | 已实现但仍待验证 | `DISC-18` 已由 `13a42b6` 修复并通过 L06 R2 实测（5/5 LIVE PASS）；待隔离 SSH 主机实测 |
-| `A-11` | A | 已实现但仍待验证 | Card D 挂载 + Cloud 隔离/外部实测 |
-| `A-12` | A | 已实现但仍待验证 | T6 重建双架构载荷 + 真机切换回归 |
-| `B-01` | B | 已实现但仍待验证 | Card D 挂载 + 外部账号实测 |
-| `B-02` | B | 已实现但仍待验证 | Card D 挂载 + L06/L08 实测 |
-| `B-03` | B | 已实现但仍待验证 | Card D 联动错误卡 + 实测 |
-| `B-04` | B | 已实现但仍待验证 | Card D 挂载 + 外部 Portal 实测；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `B-05` | B | 已实现但仍待验证 | Card D 挂载 + 外部支付实测 |
-| `B-06` | B | 已实现但仍待验证 | Card D 挂载 + L06/L08 回读 |
-| `B-07` | B | 已实现但仍待验证 | Card D 挂载 + L08 实测 |
-| `C-01` | C | 已实现但仍待验证 | Card D 挂载 `ProviderManagementScreen` + L06 实测 |
-| `C-02` | C | 已实现但仍待验证 | Card D 挂载 + T6 载荷重建 |
-| `C-03` | C | 已实现但仍待验证 | Card D 挂载 + 实测 |
-| `C-04` | C | 已实现但仍待验证 | Card D 挂载 + 多号切换实测 |
-| `C-05` | C | 已实现但仍待验证 | Card D 挂载 + 实测 |
-| `C-06` | C | 已实现但仍待验证 | `openai-api`(`codex_responses`) + `openai-codex`(OAuth+额度)；已入 `574ecb9`，待 Card D 接线与实测 |
-| `C-07` | C | 已实现但仍待验证 | `anthropic`(`anthropic_messages`+OAuth 额度) + T2 插件；已入 `574ecb9`（含 `boot.py` 原生模式） |
-| `C-08` | C | 已实现但仍待验证 | 官方 `google` 1.2.0（`gemini`+`google-ai-ultra` 额度）；已入 `574ecb9` 准确标注 T2 |
-| `C-09` | C | 已实现但仍待验证 | `vertex`（`project_id`+`region`+SA JSON+`saveProviderConfigPatch`）；已入 `574ecb9` |
-| `C-10` | C | 已实现但仍待验证 | `azure-foundry`（`base_url`+`auth_mode`+`api_mode`+`api-version`）；已入 `574ecb9` |
-| `C-11` | C | 已实现但仍待验证 | `bedrock`（`region`+geo 前缀+AWS 链或 Mantle Bearer→`custom:bedrock-mantle`）；已入 `574ecb9` |
-| `C-12` | C | 已实现但仍待验证 | `xai` + `xai-oauth`（`codex_responses`）；已入 `574ecb9` |
-| `C-13` | C | 已实现但仍待验证 | `deepseek`（`chat_completions`+thinking）；已入 `574ecb9` |
-| `C-14` | C | 已实现但仍待验证 | `openrouter`（Key/OAuth+公开 `/models`+`/credits` 额度）；已入 `574ecb9` |
-| `C-15` | C | 已实现但仍待验证 | `models.dev` 标注 T3 + 显式预设 `https://api.groq.com/openai/v1`；已入 `574ecb9` |
-| `C-16` | C | 已实现但仍待验证 | `models.dev` 标注 T3 + 显式预设 `https://api.mistral.ai/v1`；已入 `574ecb9` |
-| `C-17` | C | 已实现但仍待验证 | `models.dev` 标注 T3 + 显式预设 `https://api.together.xyz/v1`；已入 `574ecb9` |
-| `C-18` | C | 已实现但仍待验证 | `fireworks`（`api.fireworks.ai/inference/v1`）；已入 `574ecb9` |
-| `C-19` | C | 已实现但仍待验证 | `siliconflow`/`siliconflow-cn`（Global/CN 地域预设，T3 标注）；已入 `574ecb9` |
-| `C-20` | C | 已实现但仍待验证 | `alibaba[_cn]`/`coding-plan`/`token-plan` + `qwen-oauth`；已入 `574ecb9` |
-| `C-21` | C | 已实现但仍待验证 | `volcengine`/`coding-plan`/`byteplus`（`ep-...` 接入点引导，T3 标注）；已入 `574ecb9` |
-| `C-22` | C | 已实现但仍待验证 | `tencent-tokenhub` + `tencent-tokenplan`(`anthropic_messages`)；已入 `574ecb9` |
-| `C-23` | C | 已实现但仍待验证 | 诚实标注 T4 自定义模板（`qianfan.baidubce.com/v2` + 模型白名单提示）；已入 `574ecb9` |
-| `C-24` | C | 已实现但仍待验证 | `zai`（4 URL 自动探测优先级 + 地域选择）；已入 `574ecb9` |
-| `C-25` | C | 已实现但仍待验证 | `kimi-coding[_cn]` + `sk-kimi-` 自动路由 `/coding`(`anthropic_messages`)；已入 `574ecb9` |
-| `C-26` | C | 已实现但仍待验证 | `minimax[_cn]`(`anthropic_messages`) + `minimax-oauth`；已入 `574ecb9` |
-| `C-27` | C | 已实现但仍待验证 | 本机原生 `/api/tags` + `/api/show` 思考探测 + `ollama-cloud`；已入 `574ecb9` |
-| `C-28` | C | 已实现但仍待验证 | `lmstudio` 原生 `/api/v1/models` + 按需 `/load`；已入 `574ecb9` |
-| `C-29` | C | 已实现但仍待验证 | 托管 `llamacpp` 全 18 路由已推 `78183b1`（5/5 PASS）+ `vllm`/`actual` 已推 `574ecb9` |
-| `C-30` | C | 已实现但仍待验证 | `custom` 三 `api_mode` + Headers + 远程 CRUD；已入 `574ecb9` |
-| `C-31` | C | 已实现但仍待验证 | `anthropic_messages` 自动识别 + `/v1/models` + `boot.py` 支持；已入 `574ecb9` |
-| `D-01` | D | 已实现但仍待验证 | L05–L10 实测 |
-| `D-02` | D | 已实现但仍待验证 | L05–L10 实测 |
-| `D-03` | D | 已实现但仍待验证 | Card D 接入选择器 UI |
-| `D-04` | D | 已实现但仍待验证 | Card D 接入切换流 |
-| `D-05` | D | 已实现但仍待验证 | Card D 挂载 + L06 实测 |
-| `D-06` | D | 已实现但仍待验证 | Card D 挂载 + 实测 |
-| `D-07` | D | 已实现但仍待验证 | Card D 挂载 + 实测 |
-| `D-08` | D | 已实现但仍待验证 | Card D 挂载 + T6 重建载荷 |
-| `E-01` | E | 已实现但仍待验证 | L05 `R15StreamingPerformanceDeviceTest` + 真机中文/分屏/1.45x 基准（L05 API 34 模拟器 PASS） |
-| `E-02` | E | 已实现但仍待验证 | L05–L10 回归 |
-| `E-03` | E | 已实现但仍待验证 | Card D 接入聊天消息菜单；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `E-04` | E | 已实现但仍待验证 | L05–L09 杀进程/断网回归 |
-| `E-05` | E | 已实现但仍待验证 | Card D Part 2：接入 `SessionUnreadSyncController` 手动已读未读（实码调用点=0）+ 双机实测；Round 2 已闭环推送（`bcc843d..efc6f93`）（L05 API 34 模拟器 PASS） |
-| `E-06` | E | 已实现但仍待验证 | Card D 联动时间轴/全局面板 |
-| `E-07` | E | 已实现但仍待验证 | Card D 接入会话列表多选栏 |
-| `E-08` | E | 已实现但仍待验证 | Card D 挂载设置入口 |
-| `E-09` | E | 已实现但仍待验证 | L06 原版回归；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `E-10` | E | 已实现但仍待验证 | Card D 接入输入框上翻/检索 |
-| `E-11` | E | 已实现但仍待验证 | Card D Part 2：合并 `UpstreamSlashCommandOverlay` 至 `ChatComposer`（实码调用点=0）；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `E-12` | E | 已实现但仍待验证 | Card D 接入输入框模式切换；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `E-13` | E | 已实现但仍待验证 | Card D 接入队列面板 + 原版联调；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `E-14` | E | 已实现但仍待验证 | Card D 接入四层停止菜单；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `E-15` | E | 已实现但仍待验证 | 弱网/重启/强杀全回归 |
-| `F-01` | F | 已实现但仍待验证 | Card D 接 `ChatScreen` + L05 设备测试；Round 2 已闭环推送（`bcc843d..efc6f93`）（L05 API 34 模拟器 PASS） |
-| `F-02` | F | 已实现但仍待验证 | Card D 接 `ChatScreen`；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `F-03` | F | 已实现但仍待验证 | Card D 接 `ChatScreen`；Round 2 已闭环推送（`bcc843d..efc6f93`）（L05 API 34 模拟器 PASS） |
-| `F-04` | F | 已实现但仍待验证 | Card D 接 `ChatScreen`；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `G-01` | G | 已实现但仍待验证 | Card D 挂载数据源 + L05 测试；Round 2 已闭环推送（`bcc843d..efc6f93`）（L05 API 34 模拟器 PASS） |
-| `G-02` | G | 已实现但仍待验证 | Card D 挂载；Round 2 已闭环推送（`bcc843d..efc6f93`）（L05 API 34 模拟器 PASS） |
-| `G-03` | G | 已实现但仍待验证 | Card D 路由绑定；Round 2 已闭环推送（`bcc843d..efc6f93`）（L05 API 34 模拟器 PASS） |
-| `G-04` | G | 已实现但仍待验证 | Card D 挂载顶栏/抽屉/快捷键；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `H-01` | H | 已实现但仍待验证 | `ErrorRecoveryTaxonomy.kt` 已推 |
-| `H-02` | H | 已实现但仍待验证 | `ErrorRecoveryCard.kt` 已推 |
-| `H-03` | H | 已实现但仍待验证 | `RetryAfterScheduler.kt` 已推 |
-| `H-04` | H | 已实现但仍待验证 | `RetryAfterScheduler.kt`（TOCTOU+重启恢复全过）已推 |
-| `I-01` | I | 已实现但仍待验证 | Card D 挂载入口 + L06 实测；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `I-02` | I | 已实现但仍待验证 | Card D 接线 + 并行实测 |
-| `I-03` | I | 已实现但仍待验证 | L06 原版联调 |
-| `I-04` | I | 已实现但仍待验证 | Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `I-05` | I | 已实现但仍待验证 | Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `I-06` | I | 已实现但仍待验证 | Card D 挂载各处头像长按；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `J-01` | J | 已实现但仍待验证 | Card D 挂载至工作空间；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `J-02` | J | 已实现但仍待验证 | Card D 接 `ChatPromptDock` 拒绝原因与收件箱入口；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `J-03` | J | 已实现但仍待验证 | 双机回归实测（L05/L09） |
-| `J-04` | J | 已实现但仍待验证 | 待物理 API 34/36 真机验证与通知直停动作补齐；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `K-01` | K | 已实现但仍待验证 | Card D 挂载 + 删 `LibraryArtifactsScreen.kt:71` 拦截正则；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `K-02` | K | 已实现但仍待验证 | Card D 接入聊天流卡片；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `K-03` | K | 已实现但仍待验证 | Card D 挂载；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `K-04` | K | 已实现但仍待验证 | 目标包直连隔离原版实测；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `K-05` | K | 已实现但仍待验证 | 目标包直连隔离原版校验字节与异常 |
-| `L-01` | L | 已实现但仍待验证 | Card D 挂载 `LocalWebPreviewHost` + GeckoView 实测 |
-| `L-02` | L | 已实现但仍待验证 | Card D 挂载 + 设备实测 |
-| `L-03` | L | 已实现但仍待验证 | Card D 挂载 + 实测 |
-| `L-04` | L | 已实现但仍待验证 | Card D 接聊天草稿移交 |
-| `L-05` | L | 部分实现 | 注入模拟器过（非真机，`ba90b1b`）/ 真实入口待接 `WB02`/`WB04` / 待 L07 真模型 / 待 L09 |
-| `M-01` | M | 已实现但仍待验证 | Card D 注入远端管理客户端 |
-| `M-02` | M | 已实现但仍待验证 | Card D 接线 + L06 实测 |
-| `M-03` | M | 已实现但仍待验证 | Card D 接线 + 隔离 MCP 实测 |
-| `M-04` | M | 已实现但仍待验证 | `DISC-20`(a) 已由 `bda77a3` 修复并通过 L06 R2 实测（5/5 RPC PASS）；待外部连接器实机复测 |
-| `M-05` | M | 已实现但仍待验证 | Card D 挂载 + L06 实测 |
-| `N-01` | N | 已实现但仍待验证 | Card D 挂载 + L06 实测 |
-| `N-02` | N | 已实现但仍待验证 | Card D 挂载 |
-| `N-03` | N | 已实现但仍待验证 | Card D 挂载 + L06 实测 |
-| `N-04` | N | 已实现但仍待验证 | Card D 挂载 + L05 设备测试（L05 API 34 模拟器 PASS） |
-| `N-05` | N | 已实现但仍待验证 | Card D 挂载（L05 API 34 模拟器 PASS） |
-| `O-01` | O | 已实现但仍待验证 | Card D 核清 `MainActivity` 全部入口 + L06 实测 |
-| `O-02` | O | 已实现但仍待验证 | 关调度隔离原版 8 类边界实测 |
-| `O-03` | O | 已实现但仍待验证 | L06 多 Agent 实测 |
-| `O-04` | O | 已实现但仍待验证 | `DISC-17` 已由 `1b529c3` 修复并通过 L06 R2 实测（7/7 LIVE PASS）；待真实回调复测 |
-| `P-01` | P | 已实现但仍待验证 | `MessagingChannelsClient/Screen`（`/platforms` CRUD/test/catalog/relay/pairing，5/5 PASS）已推 `933ce63`，待 Card D 挂载 |
-| `P-02` | P | 已实现但仍待验证 | 零手改配置向导已推 `933ce63`，待 Card D 挂载 |
-| `P-03` | P | 已实现但仍待验证 | `TelegramQuickSetupSheet` + 纯 Kotlin ISO 18004 `QrCodeEncoder` + Deep Link + 2s 轮询 + 取消清理已推 `933ce63` |
-| `P-04` | P | 已实现但仍待验证 | 内置向导与测试消息已推 `933ce63`，待 Card D 挂载与测试 Bot 实测 |
-| `P-05` | P | 已实现但仍待验证 | 内置向导与测试消息已推 `933ce63`，待 Card D 挂载与测试 Workspace 实测 |
-| `P-06` | P | 已实现但仍待验证 | 4 端点 QR 向导已推 `933ce63`，待 Card D 挂载与实测 |
-| `P-07` | P | 已实现但仍待验证 | `/api/messaging/catalog/{name}/install` + 配置已推 `933ce63`，待 Card D 挂载 |
-| `P-08` | P | 已实现但仍待验证 | Catalog 安装 + 配置已推 `933ce63`，待 Card D 挂载与实测 |
-| `P-09` | P | 已实现但仍待验证 | 邮件向导已推 `933ce63`，待 Card D 挂载与实测 |
-| `P-10` | P | 已实现但仍待验证 | `/api/webhooks/*` + `coalesce` + 签名校验已推 `3e3949b`（5/5 PASS），待 Card D 挂载 |
-| `P-11` | P | 已实现但仍待验证 | 动态 Schema 表单与 Catalog 安装已推 `933ce63`，待 Card D 挂载 |
-| `Q-01` | Q | 已实现但仍待验证 | `1598432` 已推，待 Card D 挂载 |
-| `Q-02` | Q | 已实现但仍待验证 | `1598432` 已推，待 Card D 挂载 |
-| `Q-03` | Q | 已实现但仍待验证 | `1598432` 已推，待 Card D 挂载 |
-| `Q-04` | Q | 已实现但仍待验证 | `1598432` 已推，待 Card D 挂载 |
-| `Q-05` | Q | 已实现但仍待验证 | L06 隔离合成 Git 库直连未打补丁原版 Hermes `v1.0.8` 31/31 全通且零残留清场 + `a4b2d12` 补齐 HTTP 507 `need_bytes`（`GitClientTest` 5/5 PASS）；远端 GitHub `push`/`create-pr` 与真实满盘 507 仍待独立外部仓库验收 |
-| `R-01` | R | 已实现但仍待验证 | `1598432` 已推，待 Card D 挂载 |
-| `R-02` | R | 已实现但仍待验证 | `1598432` 已推，待 Card D 挂载 |
-| `R-03` | R | 已实现但仍待验证 | `1598432` 已推，待 Card D 挂载 |
-| `R-04` | R | 已实现但仍待验证 | `1598432` 已推，待 Card D 挂载 |
-| `S-01` | S | 已实现但仍待验证 | `1598432` 已推，待 Card D 挂载；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `S-02` | S | 已实现但仍待验证 | `1598432` 已推，待 Card D 挂载；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `S-03` | S | 已实现但仍待验证 | `1598432` 已推，待 Card D 挂载；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `S-04` | S | 已实现但仍待验证 | `1598432` 已推，待 Card D 挂载；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `S-05` | S | 已实现但仍待验证 | `1598432` 已推，待 Card D 挂载 |
-| `T-01` | T | 已实现但仍待验证 | `1598432` 已推，待 Card D 接主入口；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `T-02` | T | 已实现但仍待验证 | `1598432` 已推，待 Card D 接主入口；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `T-03` | T | 已实现但仍待验证 | Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `U-01` | U | 已实现但仍待验证 | `DISC-19` 已由 `1b529c3` 修复并通过 L06 R2 实测（3/3 LIVE PASS）；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `U-02` | U | 已实现但仍待验证 | Card B 注册 Manifest + Card D 同步账号态 |
-| `U-03` | U | 已实现但仍待验证 | Card B 注册 Manifest + Card D 派发 Intent；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `U-04` | U | 已实现但仍待验证 | Card B 注册 Manifest + Card D 接入；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `U-05` | U | 已实现但仍待验证 | Card D 挂至根容器 + 折叠屏实测 |
-| `U-06` | U | 已实现但仍待验证 | Card D Part 2：将 `KeepAwakeController` 接入活动回合生命周期（实码调用点=0）；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `V1-01` | V1 | 已实现但仍待验证 | Card B 接入 `MobileConnectorClient.kt` + L06 联调；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `V1-02` | V1 | 已实现但仍待验证 | Card B 接线 + 真实日历 L05/L07 实测；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `V1-03` | V1 | 已实现但仍待验证 | Card B 加 `READ_CONTACTS` + 接线；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `V1-04` | V1 | 已实现但仍待验证 | Card B/D 接线 + 真机实测；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `V1-05` | V1 | 已实现但仍待验证 | Card B 注册 `BOOT_COMPLETED` + 接线；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `V1-06` | V1 | 已实现但仍待验证 | Card B 加 Health Connect Manifest 权限与入口 + 实测；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `V1-07` | V1 | 已实现但仍待验证 | Card B 接线 + 实测；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `V1-08` | V1 | 已实现但仍待验证 | 待 Card B 接线完成与全工具原版联调；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `V1-09` | V1 | 已实现但仍待验证 | Card B 接入 `MobileConnectorClient` / `MobileActionChat`；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `V1-10` | V1 | 已实现但仍待验证 | Card B 注册 Manifest + 接 `RelayJobs`/`RelayFirebaseClient`；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `V1-11` | V1 | 已实现但仍待验证 | Card B 改造 `PhoneLock`/`MobileActionChat`/`MobileSharingPanel`；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `V2-01` | V2 | 已实现但仍待验证 | Card B/D 接线 + L05 测试；Round 2 已闭环推送（`bcc843d..efc6f93`）（L05 API 34 模拟器 PASS） |
-| `V2-02` | V2 | 已实现但仍待验证 | Card D 挂载设置页；Round 2 已闭环推送（`bcc843d..efc6f93`）（L05 API 34 模拟器 PASS） |
-| `V2-03` | V2 | 已实现但仍待验证 | Card B/D 接线 + 真实模型 L07 实测；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `V2-04` | V2 | 已实现但仍待验证 | Card D 挂载聊天页；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `V2-05` | V2 | 已实现但仍待验证 | Card B 接线 + 真实模型 L07 实测；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `V3-01` | V3 | 已实现但仍待验证 | Card D Part 2：在共享设置接入三档选择器（`StorageAccessTier` 实码调用点=0）；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `V3-02` | V3 | 已实现但仍待验证 | Card D 接 `ListeningViews.kt:183` 及各设置入口；Round 2 已闭环推送（`bcc843d..efc6f93`）（L05 API 34 模拟器 PASS） |
-| `V3-03` | V3 | 已实现但仍待验证 | Card D Part 2：接入多目录管理 UI（实码调用点=0）+ 设备实测；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `V3-04` | V3 | 已实现但仍待验证 | 改名中断冷开真机实测 |
-| `V4-01` | V4 | 部分实现 | 模拟器 L07 写入已验（无回读）；待闹钟实发 / 连接器 `2.0.4` 限制 / L09 真机 |
-| `V4-02` | V4 | 部分实现 | 模拟器 L07 写入已验（有回读）；待闹钟实发 / 连接器 `2.0.4` 限制 / L09 真机 |
-| `V4-03` | V4 | 部分实现 | 模拟器 L07 已验（`DS1214`，0 额外交互）；待 L09 真机 |
-| `V4-04` | V4 | 部分实现 | 模拟器 L07 已验（`DS1214`，0 额外交互）；待 L09 真机 |
-| `V4-05` | V4 | 部分实现 | 模拟器「此手机」实发/跳过/冷开/自然语言取消已验；待 Cron 触发与 L09 真机 |
-| `V4-06` | V4 | 部分实现 | 模拟器 L07 复验已过（`DS1214`，缺静息能量返 `null`）；待 L09 真机 |
-| `V4-07` | V4 | 部分实现 | 模拟器 L07 写入已验（`DS1214`，0 额外交互）；待 L09 真机 |
-| `W-01` | W | 已实现但仍待验证 | `ThemeLibraryTest` 核对亮暗色、深色基底与动态取色。设备上核对预览与系统栏 |
-| `W-02` | W | 已实现但仍待验证 | `ReadingWallpaperTest` 与 `DesignIntegrationDeviceTest` 覆盖裁剪、显示区域与页面布局。真机复核 GPU 模糊与省电模式 |
-| `W-03` | W | 已实现但仍待验证 | `ThemeLibraryTest` 与 `ThemeArchiveDeviceTest` 核对拒绝无效文件、保存失败回滚、重启、同基底多包及图片保留 |
-| `W-04` | W | 已实现但仍待验证 | `VsCodeThemeImporterTest` 和 `ParityRouteHandlersTest` 覆盖本地样例，真实 Marketplace 服务另行验证 |
-| `X-01` | X | 已实现但仍待验证 | `ProjectIntroductionDeviceTest`、`ActivationDeviceTest`、`SettingsPresetDeviceTest`。原 `cdd176a` 在 Android 14 模拟器通过 `ConnectionGuideDeviceTest` 3 项。本机连接用配置组件，服务器登录用模拟回执。另验实际鉴权、失败返回、升级、旧稿归属、外部分享、凭据保护和首次连接到首个任务 |
-| `X-02` | X | 已实现但仍待验证 | `GuidanceDeviceTest`、`OnboardingTest`、`SettingsPresetDeviceTest`、`GuideVisitTest`。`cdd176a` 在 Android 14 模拟器通过 `GuideExampleDeviceTest` 8 项，覆盖同名助手、大字、展开后返回、独立重开和失权。另验完整弹窗的滚动位置、受阻判定、取消、系统读屏、减弱动效、真实服务换号与草稿保护。其他场景逐项登记 |
-| `X-03` | X | 已实现但仍待验证 | 复验重开、升级、跨账号与多窗口。重看不清空已有进度，桌面端引导状态单独核对 |
-| `H-TECH-01` | H | 已实现但仍待验证 | 依赖升级与 CI 已合入，实时结果见 handoff；发布保持 `isMinifyEnabled = false`，待 L09 |
-| `H-TECH-02` | H | 已实现但仍待验证 | ktlintCheck / lintDebug + API 34 模拟器回归 |
-| `H-TECH-03` | H | 已实现但仍待验证 | 未覆盖边界：Android 15/16（API 35/36）设备/模拟器上的预测性返回手势与 6h FGS 超时运行态验证 |
-| `H-TECH-04` | H | 已实现但仍待验证 | 模拟器与 ARM64 真机启停及覆盖升级回归 |
-| `H-HIST-01` | H | 已实现但仍待验证 | 全部 2 远端分支、1 PR（PR #1 `minSdk 26->34`）、21 Tag（至 `v1.0.8-47`）均 0 遗漏提交 |
-| `H-HIST-02` | H | 已实现但仍待验证 | 0 遗漏历史代码；历史引入的人为限制全部进入 `H-RESTR-01..18` 清除 |
-| `H-RESTR-01` | H | 已实现但仍待验证 | `a511010` 已在 `MobileActionWindow.kt` 解除（5 档含持续至撤销，17/17 PASS），待设备实测 |
-| `H-RESTR-02` | H | 已实现但仍待验证 | `a511010` 已在 `MobileActionFlow`/`MobileRequestProcessor` 解除（自主授权免 25s 阻断） |
-| `H-RESTR-03` | H | 已实现但仍待验证 | `95a603b` 后台服务已推；Card B 正改造 `MobileActionChat`/`MobileSharingSession`；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `H-RESTR-04` | H | 已实现但仍待验证 | `95a603b` 已推；Card B 正改造 `MobileActionChat`/`MobileSharingPanel` `ON_PAUSE`；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `H-RESTR-05` | H | 已实现但仍待验证 | `95a603b`+`a511010` 已推；Card B 正改造 `PhoneLock.kt` 尊重 `allowScreenLocked`；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `H-RESTR-06` | H | 已实现但仍待验证 | `a511010` 已在 4 核心文件全面解除（17 步 0 弹窗通过 `V4AutonomousAcceptanceTest`） |
-| `H-RESTR-07` | H | 已实现但仍待验证 | `a511010` 已加 `persistentRegistration` 旁路；Card B 正清客户端冷等路径；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `H-RESTR-08` | H | 已实现但仍待验证 | Card B 正移除 `MobileActionChat.kt` 强制新私聊死胡同；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `H-RESTR-09` | H | 已实现但仍待验证 | `a511010` 已解除 6 队列上限与多步调用限制；Card B 接线收口；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `H-RESTR-10` | H | 已实现但仍待验证 | `a511010`+`97e086a` 已解除日历 31d/50 段与分页硬限；`3e3949b` 已放开文件浏览；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `H-RESTR-11` | H | 已实现但仍待验证 | `97e086a`+`a511010` 已解除 5 字段/busy-only/空健康联系人裁剪；Card B 接 `MobileConnectorClient`；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `H-RESTR-12` | H | 已实现但仍待验证 | Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `H-RESTR-13` | H | 已实现但仍待验证 | `97e086a`+`a511010`+`3e3949b` 已解除客户端硬限；`folder.py` 已推 `bd86ddf`（58/58 Py PASS） |
-| `H-RESTR-14` | H | 已实现但仍待验证 | `38d66ac`（`/wake`）+ `95a603b`（FGS+WorkManager 2.12）已推；Card B 接线中；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `H-RESTR-15` | H | 已实现但仍待验证 | Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `H-RESTR-16` | H | 已实现但仍待验证 | `a511010` 持续授权 + `97e086a` `POST /pair` 已推，待 Card B/D 接线；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `H-RESTR-17` | H | 已实现但仍待验证 | Round 2 已闭环推送（`bcc843d..efc6f93`）（L05 API 34 模拟器 PASS） |
-| `H-RESTR-18` | H | 已实现但仍待验证 | 4/4 核心已推（`574ecb9`/`97e086a`/`3e3949b`/`38d66ac`），待 Card B/D 接最后调用点；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `H-PROMPT-01` | H | 已实现但仍待验证 | 全部 50 个代码提交均 0 改动两文件、0 破坏 §6 净度，`V4AutonomousAcceptanceTest` 已加防回归断言；待 L07 首轮真机抓包实测 |
-| `H-PROMPT-02` | H | 已实现但仍待验证 | `boot.py`（`574ecb9`）与 `folder.py:11-13`（`bd86ddf`，58/58 Python PASS）均已合入 `origin/main` |
-| `H-UX-01` | H | 已实现但仍待验证 | 全部新页面均遵守无常驻滚动条规则；Card D 巡检存量页 |
-| `H-UX-02` | H | 已实现但仍待验证 | 沿用 Card D 的分组入口。`ChatOverflowMenu.kt`、`ParitySettingsHub.kt` 与 `InterfacePreset.kt` 共同呈现三档菜单。用 `ChatMenuPresetDeviceTest`、`SettingsPresetDeviceTest`、`SessionMenuGuardDeviceTest` 核对分组、返回位置、权限变化与单条删除确认。`cdd176a` 在 Android 14 模拟器分别通过 17、11、13 项。`MessageRenameContinuityDeviceTest` 2 项通过，覆盖断线保稿、恢复后手动保存和撤权。`ChatTitleTransportTest` 用本机 HTTPS 核对请求与回执。待真实服务、真机单手操作及系统读屏复验 |
-| `H-UX-03` | H | 已实现但仍待验证 | 原 `e8ba564` 已推且生效（11/11 + 4/4 单测 PASS）；L05 `R15StreamingPerformanceDeviceTest` 已在 `3983fcd` 通过复验（L05 API 34 模拟器 PASS） |
-| `DISC-01` | DISC | 已实现但仍待验证 | `boot.py` 硬编码 `tool_search="off"`、`title_generation=False`、`api_mode="chat_completions"` → 原 `4c3d72d` 已修复推送（57/57 Python PASS），双架构载荷已重建 |
-| `DISC-02` | DISC | 已实现但仍待验证 | `MobileConnectorClient.kt` 硬编码 `{2.0.2..2.0.4}`、互斥注册、空健康/联系人 → `97e086a` 已实现 `MobileConnectorProtocolV2`；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `DISC-03` | DISC | 已实现但仍待验证 | `ListeningViews.kt:183` 误跳通用 `ACTION_SETTINGS` 而非 `TTS_SETTINGS` → `ff4c045` + `3e3949b` 已提供直达函数，Round 2 已闭环接线 |
-| `DISC-04` | DISC | 已实现但仍待验证 | 远端最新发行 `v1.0.8-47`（`c591d42`），本地 Tag 至 `v1.0.8-46` → 已同步矩阵与 `handoff.md` |
-| `DISC-05` | DISC | 已实现但仍待验证 | 冗余 `EXECUTE_APP_FUNCTIONS`、`lifecycle` 版本分裂、API 37 `ACCESS_LOCAL_NETWORK` → `d004317` + `593b04c` 已消除前两项，API 37 记入 `H-TECH-03` |
-| `DISC-06` | DISC | 已实现但仍待验证 | `technology-versions.csv` 过期且缺 CI → `593b04c` 已刷新 CSV 并合入 `.github/workflows/android-ci.yml` |
-| `DISC-07` | DISC | 已实现但仍待验证 | `LibraryArtifactIndex:17` 拦 `/api/files` & `/api/fs`；Cloud 禁启连 → `241fdf4`（Cloud）+ `3e3949b`（`LibraryArtifactIndex`）已解除；`LibraryArtifactsScreen` 路由已按 Round 2 闭环 |
-| `DISC-08` | DISC | 经证实的平台或上游限制 | 连接器 `2.0.4` 缺日历改/删/提醒/重复与节假日跳过；本机 `phone_calendar` 为独立插件路径 |
-| `DISC-09` | DISC | 经证实的平台或上游限制 | 经证实之 Android 平台限制：Android Health Connect 无 `stand_minutes`（34 读 + 12 写原生支持） → `97e086a` 已实现 34+12 指标并将 `stand_minutes` 如实返 `unavailable` |
-| `DISC-10` | DISC | 已实现但仍待验证 | `v1.0.8` 另有 19 家官方 T1 内置提供商（含 `nous`/`opencode-go`/`llamacpp` 等） → `574ecb9` + `78183b1` 已全部纳入，已随 Round 2 接线 |
-| `DISC-11` | DISC | 已实现但仍待验证 | 91 条规范斜杠命令 + 跨重启持久 `hold_queue` → Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `DISC-12` | DISC | 已实现但仍待验证 | 11 个内置辅助模型槽 + 插件槽 + MoA 预设 → `574ecb9` 已推，已随 Round 2 接线 |
-| `DISC-13` | DISC | 已实现但仍待验证 | Cron 26 字段、Webhook `coalesce` 与 Shell Hooks `/api/ops/hooks` → `38d66ac` + `3e3949b` 已推，已随 Round 2 接线 |
-| `DISC-14` | DISC | 已实现但仍待验证 | 21 内置 + 119 Catalog 渠道（含 `feishu`/`weixin`/`wecom`）+ 全双工 Live Voice → `933ce63` + `3e3949b` 已推；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `DISC-15` | DISC | 已实现但仍待验证 | `hermes serve` 侧车暂不发 `on_session_prompt`；`/activity` 32 Agent 快照；Debug Share 6h 删 → `/activity` 已推 `38d66ac`+`ff4c045`；Debug Share 已推 `1598432`；`AgentProgressNotification` 运行态接线已由 `66fdc946`/`bcaf70da`/`e1d53806` 合入 |
-| `DISC-16` | DISC | 已实现但仍待验证 | 12 类 Mermaid 全量支持（原仅 3 类）、隐私门控音视频/URL 富卡片与 >4KB 智能折叠粘贴 → 原 `713a99f` 已推（8/8 PASS）；Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `DISC-17` | DISC | 已实现但仍待验证 | `VaultAndConfigClient.kt` 7 项实测线协议偏差（env 根 Map / reveal / DELETE JSON / config / raw yaml / checkpoints sessions / webhooks subscriptions） → `1f61828` 已修推送（5/5 单测 PASS）且 L06 R2 真原版 `v1.0.8` 7/7 LIVE PASS |
-| `DISC-18` | DISC | 已实现但仍待验证 | `GatewayConnectionClient.kt` 5 项实测线协议偏差（`remote`/扁平 SSH、`last-used`、`tokenSet`/camelCase OAuth、`oauth/complete` `url`/SSH 隧道、404 面降级） → `f93fc83` 已修推送（7/7 单测 PASS）且 L06 R2 真原版 `v1.0.8` 5/5 LIVE PASS |
-| `DISC-19` | DISC | 已实现但仍待验证 | `LiveVoiceClient.kt` 3 项实测线协议偏差（lease `{"lease","active"}`、session/release `engine`/`release_id`、status `selected`+`engines`） → `1f61828` 已修推送（5/5 单测 PASS）且 L06 R2 真原版 `v1.0.8` 3/3 LIVE PASS |
-| `DISC-20` | DISC | 已实现但仍待验证 | 其余 3 文件实测偏差：(a) `connectors.*` 缺 `owner`；(b) Kanban 缓存键；(c) `onboarding.{state,start,set_run,skip}` null 与 `skip` 缺参 → 全部修复并推送：(a) `dd3e9e8`（L06 R2 5/5 RPC PASS）、(b) `6242ffd`（L06 R2 PASS）、(c) `a32247a`（无 sessionId 走 `set_run`，5/5 单测 PASS） |
-| `BLIND-01` | BLIND | 已实现但仍待验证 | `38d66ac` 已在客户端与页面改为默认 `true`；Card D 复核 `MainActivity` 全部调用点 |
-| `BLIND-02` | BLIND | 已实现但仍待验证 | `38d66ac` 已实现 `ServerRequestRouter` + `4404` 立即拒绝（8/8 PASS）；Card D 挂载 `ServerRequestDialogHost` |
-| `BLIND-03` | BLIND | 已实现但仍待验证 | Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `BLIND-04` | BLIND | 已实现但仍待验证 | `38d66ac` 已补齐两端点 + `GET /v1/activity` 且实生效（30/30 PASS） |
-| `BLIND-05` | BLIND | 已实现但仍待验证 | Round 2 已闭环推送（`bcc843d..efc6f93`） |
-| `BLIND-06` | BLIND | 已实现但仍待验证 | `38d66ac` 已实现；Card D 接 `ChatPromptDock:98` → `NativePromptActions:24` |
-| `BLIND-07` | BLIND | 已实现但仍待验证 | `38d66ac` 已接通且生效（`SideAttachmentUploadTest` 7/7 PASS） |
-| `BLIND-08` | BLIND | 已实现但仍待验证 | `38d66ac`（私有 HTTP）+ `b8c728b`（能力标志，10/10+2/2 PASS）已推；Card D 接登录页确认按钮 |
-| `BLIND-09` | BLIND | 已实现但仍待验证 | `3e3949b` 已推 `VaultAndConfigClient/Screen`（5/5 PASS）；Card D 挂载入口 |
-| `BLIND-10` | BLIND | 已实现但仍待验证 | `3e3949b` 已推 `HermesDeepLinks.kt`；Card B 注册 Manifest + Card D 派发 |
-| `BLIND-11` | BLIND | 已实现但仍待验证 | `78183b1` 已推全部 3 模块 9 文件（11/11 PASS）；Card D 挂载入口 |
-| `BLIND-12` | BLIND | 已实现但仍待验证 | i18n/RTL 已接线且经 L05 模拟器阿拉伯语镜像实测通过（`3983fcd`），待物理真机 L09 与全量回归复核；发布构建有意保持 `isMinifyEnabled = false`（非缺陷，`app/proguard-rules.pro` 留作后续按需启用） |
+| `A-01` | 多模式连接全景（本机/Dashboard/Gateway/Cloud/SSH/自托管/自定义）；关联 `R28` | 已实现但仍待验证 | Card D 接入主导航与私有 HTTP 确认弹窗 + L05–L10 实测 |
+| `A-02` | 身份与存储作用域严格隔离；关联 `R17` | 已实现但仍待验证 | 多账号/多站升级回归（L05/L09） |
+| `A-03` | 多服务器与多 Gateway 登记、编辑、删除与快速切换；关联 `R17, R28` | 已实现但仍待验证 | `DISC-18` 已由 `13a42b6` 修复并通过 L06 R2 实测（5/5 LIVE PASS） |
+| `A-04` | 单 Webapp 访问其他 Gateway（跨 Gateway 管理）；原需求 A | 已实现但仍待验证 | `DISC-18` 已由 `13a42b6` 修复并通过 L06 R2 实测（5/5 LIVE PASS）；待多 GW 实机复测 |
+| `A-05` | 默认/最近使用服务器与启动连接策略；原需求 A、五 | 已实现但仍待验证 | `DISC-18` 已由 `13a42b6` 修复并通过 L06 R2 实测（5/5 LIVE PASS）；待启动策略实机复测 |
+| `A-06` | 连接状态、延迟、可用性、能力发现与服务端版本兼容；关联 `R10, R28` | 已实现但仍待验证 | Card D 接 UI + L06 实测 |
+| `A-07` | 自动/手动重连、断线恢复、凭据更新、退登与移除；关联 `R06` | 已实现但仍待验证 | 断网/改凭据/退登 L05–L09 实测 |
+| `A-08` | Nous 与适用 OAuth 原生登录（Custom Tabs / 回环回调自动返回）；原需求 A | 已实现但仍待验证 | Card D 统一接线 + 隔离 HTTPS 站点实测 |
+| `A-09` | 外部登录异常、取消、拒绝、超时、旧回执、多账号、进程重建与降级；原需求 A | 已实现但仍待验证 | 隔离 HTTPS + 模拟器 + 真机全异常复测 |
+| `A-10` | SSH 连接接入（主机/端口/认证/隧道配置）；原需求 A、R | 已实现但仍待验证 | `DISC-18` 已由 `13a42b6` 修复并通过 L06 R2 实测（5/5 LIVE PASS）；待隔离 SSH 主机实测 |
+| `A-11` | 官方 Cloud / Hosted Plan 实例发现、启动、令牌与连接；原需求 A、B | 已实现但仍待验证 | Card D 挂载 + Cloud 隔离/外部实测 |
+| `A-12` | 本机运行环境（Local Gateway）独立运行、配置继承与 1.0.0 兼容；关联 `R28` | 已实现但仍待验证 | T6 重建双架构载荷 + 真机切换回归 |
+| `B-01` | Nous 账号信息、登录/订阅状态、重登/退出/切换；原需求 B | 已实现但仍待验证 | Card D 挂载 + 外部账号实测 |
+| `B-02` | 套餐、有效期、双条额度、使用窗口、余额、重置时间；关联 `U13` | 已实现但仍待验证 | Card D 挂载 + L06/L08 实测 |
+| `B-03` | 额度不足处理入口与 24 码闭环拒付恢复；原需求 B、H | 已实现但仍待验证 | Card D 联动错误卡 + 实测 |
+| `B-04` | 套餐比较、预览、升级与订阅管理（Portal 自然发起回刷）；原需求 B | 已实现但仍待验证 | Card D 挂载 + 外部 Portal 实测 |
+| `B-05` | 一次性购买额度（Top-up / Credits）；原需求 B | 已实现但仍待验证 | Card D 挂载 + 外部支付实测 |
+| `B-06` | 自动充值开关、阈值与 Keep-Going 配置；原需求 B | 已实现但仍待验证 | Card D 挂载 + L06/L08 回读 |
+| `B-07` | 支付方式、当月消费、月度上限与 Step-up 验证；原需求 B | 已实现但仍待验证 | Card D 挂载 + L08 实测 |
+| `C-01` | 官方提供商全量注册表（严格 T1/T2/T3/T4 标注）；原需求 C | 已实现但仍待验证 | Card D 挂载 `ProviderManagementScreen` + L06 实测 |
+| `C-02` | 专属预设接入表单与必要参数；原需求 C | 已实现但仍待验证 | Card D 挂载 + T6 载荷重建 |
+| `C-03` | 模型列表发现、手动添加模型与能力识别；原需求 C | 已实现但仍待验证 | Card D 挂载 + 实测 |
+| `C-04` | 多账号与 1-based 多凭据池管理；关联 `R17` | 已实现但仍待验证 | Card D 挂载 + 多号切换实测 |
+| `C-05` | 配置与服务健康检查、6 个官方真实额度端点与失效恢复；关联 `U13` | 已实现但仍待验证 | Card D 挂载 + 实测 |
+| `C-06` | OpenAI（T1） | 已实现但仍待验证 | `openai-api`(`codex_responses`) + `openai-codex`(OAuth+额度)；已入 `574ecb9`，待 Card D 接线与实测 |
+| `C-07` | Anthropic（T1+T2） | 已实现但仍待验证 | `anthropic`(`anthropic_messages`+OAuth 额度) + T2 插件；已入 `574ecb9`（含 `boot.py` 原生模式） |
+| `C-08` | Google Gemini（T2） | 已实现但仍待验证 | 官方 `google` 1.2.0（`gemini`+`google-ai-ultra` 额度）；已入 `574ecb9` 准确标注 T2 |
+| `C-09` | Vertex AI（T1） | 已实现但仍待验证 | `vertex`（`project_id`+`region`+SA JSON+`saveProviderConfigPatch`）；已入 `574ecb9` |
+| `C-10` | Azure OpenAI / Foundry（T1） | 已实现但仍待验证 | `azure-foundry`（`base_url`+`auth_mode`+`api_mode`+`api-version`）；已入 `574ecb9` |
+| `C-11` | AWS Bedrock（T1） | 已实现但仍待验证 | `bedrock`（`region`+geo 前缀+AWS 链或 Mantle Bearer→`custom:bedrock-mantle`）；已入 `574ecb9` |
+| `C-12` | xAI（T1） | 已实现但仍待验证 | `xai` + `xai-oauth`（`codex_responses`）；已入 `574ecb9` |
+| `C-13` | DeepSeek（T1） | 已实现但仍待验证 | `deepseek`（`chat_completions`+thinking）；已入 `574ecb9` |
+| `C-14` | OpenRouter（T1） | 已实现但仍待验证 | `openrouter`（Key/OAuth+公开 `/models`+`/credits` 额度）；已入 `574ecb9` |
+| `C-15` | Groq（T3） | 已实现但仍待验证 | `models.dev` 标注 T3 + 显式预设 `https://api.groq.com/openai/v1`；已入 `574ecb9` |
+| `C-16` | Mistral（T3） | 已实现但仍待验证 | `models.dev` 标注 T3 + 显式预设 `https://api.mistral.ai/v1`；已入 `574ecb9` |
+| `C-17` | Together AI（T3） | 已实现但仍待验证 | `models.dev` 标注 T3 + 显式预设 `https://api.together.xyz/v1`；已入 `574ecb9` |
+| `C-18` | Fireworks AI（T1） | 已实现但仍待验证 | `fireworks`（`api.fireworks.ai/inference/v1`）；已入 `574ecb9` |
+| `C-19` | SiliconFlow（硅基流动）（T3） | 已实现但仍待验证 | `siliconflow`/`siliconflow-cn`（Global/CN 地域预设，T3 标注）；已入 `574ecb9` |
+| `C-20` | 阿里云百炼（DashScope）（T1） | 已实现但仍待验证 | `alibaba[_cn]`/`coding-plan`/`token-plan` + `qwen-oauth`；已入 `574ecb9` |
+| `C-21` | 火山引擎（Volcengine）（T3） | 已实现但仍待验证 | `volcengine`/`coding-plan`/`byteplus`（`ep-...` 接入点引导，T3 标注）；已入 `574ecb9` |
+| `C-22` | 腾讯云（Tencent Cloud）（T1） | 已实现但仍待验证 | `tencent-tokenhub` + `tencent-tokenplan`(`anthropic_messages`)；已入 `574ecb9` |
+| `C-23` | 百度智能云（Qianfan）（T4） | 已实现但仍待验证 | 诚实标注 T4 自定义模板（`qianfan.baidubce.com/v2` + 模型白名单提示）；已入 `574ecb9` |
+| `C-24` | 智谱（Zhipu / GLM）（T1） | 已实现但仍待验证 | `zai`（4 URL 自动探测优先级 + 地域选择）；已入 `574ecb9` |
+| `C-25` | Moonshot / Kimi（T1） | 已实现但仍待验证 | `kimi-coding[_cn]` + `sk-kimi-` 自动路由 `/coding`(`anthropic_messages`)；已入 `574ecb9` |
+| `C-26` | MiniMax（T1） | 已实现但仍待验证 | `minimax[_cn]`(`anthropic_messages`) + `minimax-oauth`；已入 `574ecb9` |
+| `C-27` | Ollama（T1+别名） | 已实现但仍待验证 | 本机原生 `/api/tags` + `/api/show` 思考探测 + `ollama-cloud`；已入 `574ecb9` |
+| `C-28` | LM Studio（T1） | 已实现但仍待验证 | `lmstudio` 原生 `/api/v1/models` + 按需 `/load`；已入 `574ecb9` |
+| `C-29` | 自托管推理（llama.cpp/vLLM）（T1） | 已实现但仍待验证 | 托管 `llamacpp` 全 18 路由已推 `78183b1`（5/5 PASS）+ `vllm`/`actual` 已推 `574ecb9` |
+| `C-30` | OpenAI Compatible（T1） | 已实现但仍待验证 | `custom` 三 `api_mode` + Headers + 远程 CRUD；已入 `574ecb9` |
+| `C-31` | Anthropic Compatible（T1） | 已实现但仍待验证 | `anthropic_messages` 自动识别 + `/v1/models` + `boot.py` 支持；已入 `574ecb9` |
+| `D-01` | 会话即时切换模型与生效状态机；关联 `R11, R24` | 已实现但仍待验证 | L05–L10 实测 |
+| `D-02` | 全局默认模型与会话级选择分离；关联 `R24` | 已实现但仍待验证 | L05–L10 实测 |
+| `D-03` | 模型选择器（收藏/最近/搜索/分组/能力/上下文/价格/倍乘/额度）；关联 `U13` | 已实现但仍待验证 | Card D 接入选择器 UI |
+| `D-04` | 每模型独立 9 档推理强度、5 档快速模式与偏好记忆；关联 `R11, U22` | 已实现但仍待验证 | Card D 接入切换流 |
+| `D-05` | 推理块展示、缓存提示与 MoA / 高级参数；原需求 D | 已实现但仍待验证 | Card D 挂载 + L06 实测 |
+| `D-06` | 模型回退策略（Fallback）与辅助依赖提示；原需求 D | 已实现但仍待验证 | Card D 挂载 + 实测 |
+| `D-07` | 子代理独立模型与路由配置；原需求 D | 已实现但仍待验证 | Card D 挂载 + 实测 |
+| `D-08` | 全部 11 内置 + 插件辅助模型槽独立配置；原需求 D | 已实现但仍待验证 | Card D 挂载 + T6 重建载荷 |
+| `E-01` | 流式回复与富内容渲染（Markdown/LaTeX/表格/12 类 Mermaid/代码/长图）；关联 `R09, R15` | 已实现但仍待验证 | L05 `R15StreamingPerformanceDeviceTest` + 真机中文/分屏/1.45x 基准（API 34 模拟器过） |
+| `E-02` | 工具详情、过程折叠、推理显示、任务阶段与进度；关联 `U11` | 已实现但仍待验证 | L05–L10 回归 |
+| `E-03` | 消息操作（引用/就地编辑/重试/重生成/复制/分享/分支/节点继续）；关联 `R01, R21, U04` | 已实现但仍待验证 | Card D 接入聊天消息菜单 |
+| `E-04` | 草稿系统与多段会话恢复；关联 `R01, R12, R23, U06` | 已实现但仍待验证 | L05–L09 杀进程/断网回归 |
+| `E-05` | 阅读位置、未读状态、手动已读未读与跨端已读同步；关联 `R14, R15, R19, U07, U08` | 已实现但仍待验证 | Card D Part 2：接入 `SessionUnreadSyncController` 手动已读未读（实码调用点=0）+ 双机实测（API 34 模拟器过） |
+| `E-06` | 历史分页、会话与跨会话全文搜索、按 ID 查找与消息定位；原需求 E | 已实现但仍待验证 | Card D 联动时间轴/全局面板 |
+| `E-07` | 外部会话预览导入、批量整理、归档撤销与恢复；关联 `R07, U01` | 已实现但仍待验证 | Card D 接入会话列表多选栏 |
+| `E-08` | 按不活跃时间自动归档（1/3/7/14/30/90 天+自定义、置顶豁免、共享配置）；原需求 E | 已实现但仍待验证 | Card D 挂载设置入口 |
+| `E-09` | 下一条输入建议与快捷指令；关联 `U18` | 已实现但仍待验证 | L06 原版回归 |
+| `E-10` | 历史输入快速复用与跨端输入历史；关联 `U19` | 已实现但仍待验证 | Card D 接入输入框上翻/检索 |
+| `E-11` | 上游规范斜杠命令与执行模式全集；关联 `U11` | 已实现但仍待验证 | Card D Part 2：合并 `UpstreamSlashCommandOverlay` 至 `ChatComposer`（实码调用点=0） |
+| `E-12` | 运行/压缩/待审批期间插话（Interrupt/Steer）、排队（Queue）与附件；关联 `R05, R13, U02, U05, U14` | 已实现但仍待验证 | Card D 接入输入框模式切换 |
+| `E-13` | 队列完整管理、持久 Hold 与跨设备同步；关联 `U02, U15` | 已实现但仍待验证 | Card D 接入队列面板 + 原版联调 |
+| `E-14` | 后台结果回流与四层停止粒度；关联 `R03, R04, R06, U03` | 已实现但仍待验证 | Card D 接入四层停止菜单 |
+| `E-15` | 故障与生命周期恢复（含音视频/PDF 附件上传）；关联 `R08, R16, R23, R25, U21` | 已实现但仍待验证 | 弱网/重启/强杀全回归 |
+| `F-01` | 提问时间轴节点导航与预览（无常驻传统滚动条）；原需求 F、五 | 已实现但仍待验证 | Card D 接 `ChatScreen` + L05 设备测试（API 34 模拟器过） |
+| `F-02` | 历史分页联动、按日期定位与阅读位置恢复；原需求 F | 已实现但仍待验证 | Card D 接 `ChatScreen` |
+| `F-03` | 节点标记重点、只看提问筛选与节点建分支；原需求 F | 已实现但仍待验证 | Card D 接 `ChatScreen`（API 34 模拟器过） |
+| `F-04` | 时间轴与会话内搜索双向联动；原需求 F | 已实现但仍待验证 | Card D 接 `ChatScreen` |
+| `G-01` | 全局 17 类多实体搜索索引；原需求 G | 已实现但仍待验证 | Card D 挂载数据源 + L05 测试（API 34 模拟器过） |
+| `G-02` | 中英文、别名、拼音/首字母、模糊与 MRU/频次排序；原需求 G | 已实现但仍待验证 | Card D 挂载（API 34 模拟器过） |
+| `G-03` | 意图聚合路由与直接执行（搜“模型”/“导出”）；原需求 G | 已实现但仍待验证 | Card D 路由绑定（API 34 模拟器过） |
+| `G-04` | 原生多入口唤起（下拉/长按/顶部/Shortcut/Ctrl+K）；原需求 G、U | 已实现但仍待验证 | Card D 挂载顶栏/抽屉/快捷键 |
+| `H-01` | 15 类精细错误分类与脱敏归因；关联 `R10, U21` | 已实现但仍待验证 | `ErrorRecoveryTaxonomy.kt` 已推 |
+| `H-02` | 上下文恢复动作（禁盲目重试与返回自动重发）；关联 `R02, R06, R16` | 已实现但仍待验证 | `ErrorRecoveryCard.kt` 已推 |
+| `H-03` | 可信恢复时间倒计时与单次定时自动重试；原需求 H | 已实现但仍待验证 | `RetryAfterScheduler.kt` 已推 |
+| `H-04` | 延迟重试跨生命周期治理（WorkManager + 幂等防重）；关联 `R02, R04, U03` | 已实现但仍待验证 | `RetryAfterScheduler.kt`（TOCTOU+重启恢复全过）已推 |
+| `I-01` | Agent 全量 CRUD 与基础外观；原需求 I | 已实现但仍待验证 | Card D 挂载入口 + L06 实测 |
+| `I-02` | Agent 独立作用域配置；关联 `R17, R24` | 已实现但仍待验证 | Card D 接线 + 并行实测 |
+| `I-03` | 多 Agent 并行会话、工作组、项目共享与并行工作区；关联 `U12` | 已实现但仍待验证 | L06 原版联调 |
+| `I-04` | 子代理监控、干预、停止与结果汇总；原需求 I | 已实现但仍待验证 | 已接线，待分层实测 |
+| `I-05` | 官方 Agent 分发格式完整导入导出（`.tar.gz` + `distribution.yaml`）；原需求 I | 已实现但仍待验证 | 已接线，待分层实测 |
+| `I-06` | 长按 Agent 头像快捷面板；原需求 I | 已实现但仍待验证 | Card D 挂载各处头像长按 |
+| `J-01` | 跨服务器/Agent/会话多代理指挥中心；关联 `R20` | 已实现但仍待验证 | Card D 挂载至工作空间 |
+| `J-02` | 统一收件箱全类型聚合（含 `ApprovalCard` `always`/原因/沙箱）；关联 `R14, R20` | 已实现但仍待验证 | Card D 接 `ChatPromptDock` 拒绝原因与收件箱入口 |
+| `J-03` | 收件箱已读/撤销/过期/跨端同步与防重；关联 `R14, R20` | 已实现但仍待验证 | 双机回归实测（L05/L09） |
+| `J-04` | 全局运行状态胶囊与系统持续通知协作；原需求 J、V.1 | 已实现但仍待验证 | 待物理 API 34/36 真机验证与通知直停动作补齐 |
+| `K-01` | 本地/远端/项目/工作目录全文件操作；原需求 K | 已实现但仍待验证 | Card D 挂载 + 删 `LibraryArtifactsScreen.kt:71` 拦截正则 |
+| `K-02` | Artifact 自动发现、对话内预览卡、关闭记忆与新写入重弹；原需求 K | 已实现但仍待验证 | Card D 接入聊天流卡片 |
+| `K-03` | Artifact 历史版本能力；原需求 K | 已实现但仍待验证 | Card D 挂载 |
+| `K-04` | Markdown 导出 Word/PDF 与多格式/HTML 报告处理；关联 `R22, U10` | 已实现但仍待验证 | 目标包直连隔离原版实测 |
+| `K-05` | 保存与找回原件、指令带文件与异常恢复；关联 `R22, U14` | 已实现但仍待验证 | 目标包直连隔离原版校验字节与异常 |
+| `L-01` | 原生集成网页预览（多文件 HTML/CSS/JS/图、多标签、隐藏 vs 关闭、站点权限、会话关联）；原需求 L | 已实现但仍待验证 | Card D 挂载 `LocalWebPreviewHost` + GeckoView 实测 |
+| `L-02` | Desktop Comment Mode 实时元素点选与区域框选；原需求 L | 已实现但仍待验证 | Card D 挂载 + 设备实测 |
+| `L-03` | 批注结构化上下文采集与隐私脱敏；原需求 L | 已实现但仍待验证 | Card D 挂载 + 实测 |
+| `L-04` | 批注暂存、统一审核发送与修改后迭代刷新；原需求 L | 已实现但仍待验证 | Card D 接聊天草稿移交 |
+| `L-05` | 多文件网页批注迭代端到端验收；原需求 L | 部分实现 | 注入模拟器过（非真机，`ba90b1b`）；真实入口待接 `WB02`/`WB04`；待 L07 真模型 / 待 L09 |
+| `M-01` | 能力中心统一发现入口（保留 9 类真实机制）；原需求 M | 已实现但仍待验证 | Card D 注入远端管理客户端 |
+| `M-02` | Skills 全生命周期管理（含 Hub 与写审批）；原需求 M | 已实现但仍待验证 | Card D 接线 + L06 实测 |
+| `M-03` | MCP Servers 与 Tools/Toolsets 完整管理；原需求 M | 已实现但仍待验证 | Card D 接线 + 隔离 MCP 实测 |
+| `M-04` | Plugins、Hosted Connectors 与服务端工具后端依赖安装；原需求 M | 已实现但仍待验证 | `DISC-20`(a) 已由 `bda77a3` 修复并通过 L06 R2 实测（5/5 RPC PASS）；待外部连接器实机复测 |
+| `M-05` | Skill Curator 完整操作；原需求 M | 已实现但仍待验证 | Card D 挂载 + L06 实测 |
+| `N-01` | `MEMORY.md` 与 `USER.md` 大小展示、查看、编辑与高影响重置；原需求 N | 已实现但仍待验证 | Card D 挂载 + L06 实测 |
+| `N-02` | 内置记忆层开关、`write_approval` 审阅与 Agent 独立管理；原需求 N | 已实现但仍待验证 | Card D 挂载 |
+| `N-03` | 外部 Memory Provider 选择、配置与就绪状态；原需求 N | 已实现但仍待验证 | Card D 挂载 + L06 实测 |
+| `N-04` | Memory Graph / Star Map / `/journey` 完整交互；原需求 N | 已实现但仍待验证 | Card D 挂载 + L05 设备测试（API 34 模拟器过） |
+| `N-05` | 成长回放、关联会话跳转、记忆纠错与 HML v3 纯布局分享；原需求 N | 已实现但仍待验证 | Card D 挂载（API 34 模拟器过） |
+| `O-01` | Routines / Cron 全量 26 字段 CRUD 与调度参数；关联 `U09` | 已实现但仍待验证 | Card D 核清 `MainActivity` 全部入口 + L06 实测 |
+| `O-02` | 暂停创建与安全确认启用流程；关联 `U09` | 已实现但仍待验证 | 关调度隔离原版 8 类边界实测 |
+| `O-03` | 多 Agent 定时任务聚合、搜索、按原归属操作与状态分类；原需求 O | 已实现但仍待验证 | L06 多 Agent 实测 |
+| `O-04` | 运行历史、收件箱联动、Webhook 自动化与稳定性；原需求 O | 已实现但仍待验证 | `DISC-17` 已由 `1b529c3` 修复并通过 L06 R2 实测（7/7 LIVE PASS）；待真实回调复测 |
+| `P-01` | 消息渠道统一生命周期框架；原需求 P | 已实现但仍待验证 | `MessagingChannelsClient/Screen`（`/platforms` CRUD/test/catalog/relay/pairing，5/5 PASS）已推 `933ce63`，待 Card D 挂载 |
+| `P-02` | 主流渠道主动配置向导；原需求 P | 已实现但仍待验证 | 零手改配置向导已推 `933ce63`，待 Card D 挂载 |
+| `P-03` | Telegram 与 Telegram Quick Setup；原需求 P | 已实现但仍待验证 | `TelegramQuickSetupSheet` + 纯 Kotlin ISO 18004 `QrCodeEncoder` + Deep Link + 2s 轮询 + 取消清理已推 `933ce63` |
+| `P-04` | Discord 渠道接入（内置 T1）；原需求 P | 已实现但仍待验证 | 内置向导与测试消息已推 `933ce63`，待 Card D 挂载与测试 Bot 实测 |
+| `P-05` | Slack 渠道接入（内置 T1）；原需求 P | 已实现但仍待验证 | 内置向导与测试消息已推 `933ce63`，待 Card D 挂载与测试 Workspace 实测 |
+| `P-06` | WhatsApp 渠道与 QR Onboarding（内置 T1）；原需求 P | 已实现但仍待验证 | 4 端点 QR 向导已推 `933ce63`，待 Card D 挂载与实测 |
+| `P-07` | 飞书（Feishu/Lark，Catalog）；原需求 P | 已实现但仍待验证 | `/api/messaging/catalog/{name}/install` + 配置已推 `933ce63`，待 Card D 挂载 |
+| `P-08` | 微信（`weixin` iLink QR + `wecom`，Catalog）；原需求 P | 已实现但仍待验证 | Catalog 安装 + 配置已推 `933ce63`，待 Card D 挂载与实测 |
+| `P-09` | 邮件（Email，内置 T1）；原需求 P | 已实现但仍待验证 | 邮件向导已推 `933ce63`，待 Card D 挂载与实测 |
+| `P-10` | Webhook 入站/出站管理；原需求 P、O、S | 已实现但仍待验证 | `/api/webhooks/*` + `coalesce` + 签名校验已推 `3e3949b`（5/5 PASS），待 Card D 挂载 |
+| `P-11` | 其他 15 内置 + 110+ Catalog 渠道；原需求 P | 已实现但仍待验证 | 动态 Schema 表单与 Catalog 安装已推 `933ce63`，待 Card D 挂载 |
+| `Q-01` | 仓库发现、分支切换与状态；原需求 Q | 已实现但仍待验证 | `1598432` 已推，待 Card D 挂载 |
+| `Q-02` | Diff 与竖屏「本轮改了什么」审查视图；原需求 Q | 已实现但仍待验证 | `1598432` 已推，待 Card D 挂载 |
+| `Q-03` | Git 写操作（Stage/Unstage/撤销/Commit/Push/PR）；原需求 Q | 已实现但仍待验证 | `1598432` 已推，待 Card D 挂载 |
+| `Q-04` | Git Worktree 全量管理；原需求 Q | 已实现但仍待验证 | `1598432` 已推，待 Card D 挂载 |
+| `Q-05` | 隔离测试仓库验收守则；原需求 Q | 已实现但仍待验证 | L06 隔离合成 Git 库直连未打补丁原版 Hermes `v1.0.8` 31/31 全通且零残留清场 + `a4b2d12` 补齐 HTTP 507 `need_bytes`（`GitClientTest` 5/5 PASS）；远端 GitHub `push`/`create-pr` 与真实满盘 507 仍待独立外部仓库验收 |
+| `R-01` | 多连接模式终端通道（`WS /api/pty`/`/console`/`/host-terminal`）；原需求 R | 已实现但仍待验证 | `1598432` 已推，待 Card D 挂载 |
+| `R-02` | 多终端会话、持久重附与远端 CWD；原需求 R | 已实现但仍待验证 | `1598432` 已推，待 Card D 挂载 |
+| `R-03` | 移动端终端渲染与扩展键盘；原需求 R | 已实现但仍待验证 | `1598432` 已推，待 Card D 挂载 |
+| `R-04` | 终端与 Agent 协作（选中输出交 Agent）；原需求 R | 已实现但仍待验证 | `1598432` 已推，待 Card D 挂载 |
+| `S-01` | System Status 总览与服务控制（Restart Hermes 等）；原需求 S | 已实现但仍待验证 | `1598432` 已推，待 Card D 挂载 |
+| `S-02` | Troubleshooting（Run Doctor / Security Audit 等）；原需求 S | 已实现但仍待验证 | `1598432` 已推，待 Card D 挂载 |
+| `S-03` | Create Backup 与官方恢复（含 `keep_host`）；原需求 S | 已实现但仍待验证 | `1598432` 已推，待 Card D 挂载 |
+| `S-04` | 多源日志查看（8 官方日志 + Android 本地）与 AI 辅助分析；原需求 S | 已实现但仍待验证 | `1598432` 已推，待 Card D 挂载 |
+| `S-05` | Debug Share 隐私合规分享（fail-closed 4 项知情同意 + 6h 删）；原需求 S | 已实现但仍待验证 | `1598432` 已推，待 Card D 挂载 |
+| `T-01` | Token 与费用统计总览（输入/输出/缓存/估算 vs 结算/null 非零）；原需求 T | 已实现但仍待验证 | `1598432` 已推，待 Card D 接主入口 |
+| `T-02` | 多维分析与趋势（Agent/提供商/工具/生成速度）；原需求 T | 已实现但仍待验证 | `1598432` 已推，待 Card D 接主入口 |
+| `T-03` | 聊天状态栏自定义指标（选择/排序/显隐）；原需求 T | 已实现但仍待验证 | 已接线，待分层实测 |
+| `U-01` | 语音输入/朗读、全双工 Live Voice（6 模式）、打断与直达 `TTS_SETTINGS`；关联 `R26` | 已实现但仍待验证 | `DISC-19` 已由 `1b529c3` 修复并通过 L06 R2 实测（3/3 LIVE PASS） |
+| `U-02` | 桌面快捷方式、小组件与快捷设置磁贴；原需求 U | 已实现但仍待验证 | Card B 注册 Manifest + Card D 同步账号态 |
+| `U-03` | 系统分享、选文（`PROCESS_TEXT`）、数字助理（`ASSIST`）与 `hermes://` 深链接；关联 `R25` | 已实现但仍待验证 | Card B 注册 Manifest + Card D 派发 Intent |
+| `U-04` | 通知快捷回复、会话气泡与可选悬浮 Quick Entry/HUD；关联 `R04/05/12/26` | 已实现但仍待验证 | Card B 注册 Manifest + Card D 接入 |
+| `U-05` | 外接键盘快捷键、分屏、多窗口、平板与折叠屏；原需求 U、五 | 已实现但仍待验证 | Card D 挂至根容器 + 折叠屏实测 |
+| `U-06` | 桌面行为移动等价（区分手机保活 vs 远端宿主机防休眠）；原需求 U | 已实现但仍待验证 | Card D Part 2：将 `KeepAwakeController` 接入活动回合生命周期（实码调用点=0） |
+| `V1-01` | Connector `2.0.4` 协议、队列、租约、幂等与防 scope 抖动；关联 `U17` | 已实现但仍待验证 | Card B 接入 `MobileConnectorClient.kt` + L06 联调 |
+| `V1-02` | 设备工具 — 日历（`CalendarContract` 全 CRUD + 提醒 + RRULE）；关联 `U17` | 已实现但仍待验证 | Card B 接线 + 真实日历 L05/L07 实测 |
+| `V1-03` | 设备工具 — 联系人（`ContactsContract` 范围检索）；关联 `U20` | 已实现但仍待验证 | Card B 加 `READ_CONTACTS` + 接线 |
+| `V1-04` | 设备工具 — 位置（`location.current`）；原需求 V.1、V.4 | 已实现但仍待验证 | Card B/D 接线 + 真机实测 |
+| `V1-05` | 设备工具 — 提醒事项、闹钟与 6 地区法定节假日+ICS 引擎；关联 `U17` | 已实现但仍待验证 | Card B 注册 `BOOT_COMPLETED` + 接线 |
+| `V1-06` | 设备工具 — 健康与运动（Health Connect 34 读 + 12 写）；关联 `U20` | 已实现但仍待验证 | Card B 加 Health Connect Manifest 权限与入口 + 实测 |
+| `V1-07` | 设备工具 — 远端文件与屏幕控制（Core WS `device.*`）；关联 `R04` | 已实现但仍待验证 | Card B 接线 + 实测 |
+| `V1-08` | 设备工具 — 上游 16+6 全量工具覆盖核验；原需求 V.1 | 已实现但仍待验证 | 待 Card B 接线完成与全工具原版联调 |
+| `V1-09` | 设备配对、登记、解绑与动态权限/工具刷新；关联 `U16, U17` | 已实现但仍待验证 | Card B 接入 `MobileConnectorClient` / `MobileActionChat` |
+| `V1-10` | 后台接收、E2E 加密推送、FCM Wake、Live Activity 与跨端同步；关联 `R14, U16` | 已实现但仍待验证 | Card B 注册 Manifest + 接 `RelayJobs`/`RelayFirebaseClient` |
+| `V1-11` | 复杂生命周期与异常恢复（离开/锁屏/回收/重启/断网/强停）；关联 `R04, U16, U20` | 已实现但仍待验证 | Card B 改造 `PhoneLock`/`MobileActionChat`/`MobileSharingPanel` |
+| `V2-01` | 11 维正交授权数据模型；关联 `R02/04/27`, `U20` | 已实现但仍待验证 | Card B/D 接线 + L05 测试（API 34 模拟器过） |
+| `V2-02` | 全 5 档有效期与自动执行策略（含显式自动删除）；关联 `R27, U17` | 已实现但仍待验证 | Card D 挂载设置页（API 34 模拟器过） |
+| `V2-03` | 充分授权下自主连续执行（0 次额外确认目标）；关联 `U17` | 已实现但仍待验证 | Card B/D 接线 + 真实模型 L07 实测 |
+| `V2-04` | 聊天内按需授权、实时执行账本与即时撤权；关联 `R02/04/27` | 已实现但仍待验证 | Card D 挂载聊天页 |
+| `V2-05` | 如实工具登记与保留 Hermes 原生自主规划；原需求 V.2、六 | 已实现但仍待验证 | Card B 接线 + 真实模型 L07 实测 |
+| `V3-01` | 三档文件访问范围（不允许 / 多 SAF 文件夹 / 所有文件访问）；关联 `R04` | 已实现但仍待验证 | Card D Part 2：在共享设置接入三档选择器（`StorageAccessTier` 实码调用点=0） |
+| `V3-02` | 全应用系统授权页直达与返回自动检测；原需求 V.3 | 已实现但仍待验证 | Card D 接 `ListeningViews.kt:183` 及各设置入口（API 34 模拟器过） |
+| `V3-03` | 多持久化 URI 目录管理与根目录边界；原需求 V.3 | 已实现但仍待验证 | Card D Part 2：接入多目录管理 UI（实码调用点=0）+ 设备实测 |
+| `V3-04` | 文件写入单件限制复查、原子性与异常恢复；关联 `R04` | 已实现但仍待验证 | 改名中断冷开真机实测 |
+| `V4-01` | 明天下午找连续 2 小时空档安排学习并提前 15 分钟提醒 | 部分实现 | 模拟器 L07 写入已验（无回读）；待闹钟实发 / 连接器 `2.0.4` 限制 / L09 真机 |
+| `V4-02` | 找出下周“项目 A”日程整理冲突并移至空闲时间 | 部分实现 | 模拟器 L07 写入已验（有回读）；待闹钟实发 / 连接器 `2.0.4` 限制 / L09 真机 |
+| `V4-03` | 查联系人联系方式并结合日程安排合适见面时间 | 部分实现 | 模拟器 L07 已验（`DS1214`，0 额外交互）；待 L09 真机 |
+| `V4-04` | 结合当前位置、当天日程与待办制定行动计划 | 部分实现 | 模拟器 L07 已验（`DS1214`，0 额外交互）；待 L09 真机 |
+| `V4-05` | 每周一上午 9 点提醒提交周报，节假日除外 | 部分实现 | 模拟器「此手机」实发/跳过/冷开/自然语言取消已验；待 Cron 触发与 L09 真机 |
+| `V4-06` | 查近一周健康运动记录、分析变化并排下周运动计划 | 部分实现 | 模拟器 L07 复验已过（`DS1214`，缺静息能量返 `null`）；待 L09 真机 |
+| `V4-07` | 压力场景：重排下周避开会议每日留 2 小时学习（自由多次调用，0 次额外交互目标） | 部分实现 | 模拟器 L07 写入已验（`DS1214`，0 额外交互）；待 L09 真机 |
+| `W-01` | 最终内置主题为窗光（默认）、Hermes 暖纸、森林随色、跟随壁纸。支持 8 种强调色、自定义颜色与 OKLCH 润色，关联 `R18` | 已实现但仍待验证 | `ThemeLibraryTest` 核对亮暗色、深色基底与动态取色。设备上核对预览与系统栏 |
+| `W-02` | 字体、字号、密度、气泡、壁纸与减少动态效果 | 已实现但仍待验证 | `ReadingWallpaperTest` 与 `DesignIntegrationDeviceTest` 覆盖裁剪、显示区域与页面布局。真机复核 GPU 模糊与省电模式 |
+| `W-03` | 唯一格式为 `hermes-compose-theme-pack`（`specVersion = 1`）。不读取或迁移旧主题数据，仅有旧数据时使用默认主题 | 已实现但仍待验证 | `ThemeLibraryTest` 与 `ThemeArchiveDeviceTest` 核对拒绝无效文件、保存失败回滚、重启、同基底多包及图片保留 |
+| `W-04` | VS Code Marketplace 主题发现、JSON、JSONC、VSIX 和原生 42 键 YAML 皮肤导入 | 已实现但仍待验证 | `VsCodeThemeImporterTest` 和 `ParityRouteHandlersTest` 覆盖本地样例，真实 Marketplace 服务另行验证 |
+| `X-01` | 首次连接、来源说明和进入对话 | 已实现但仍待验证 | `ProjectIntroductionDeviceTest`、`ActivationDeviceTest`、`SettingsPresetDeviceTest`。原 `cdd176a` 在 Android 14 模拟器通过 `ConnectionGuideDeviceTest` 3 项。本机连接用配置组件，服务器登录用模拟回执。另验实际鉴权、失败返回、升级、旧稿归属、外部分享、凭据保护和首次连接到首个任务 |
+| `X-02` | 场景提示、关闭与重看 | 已实现但仍待验证 | `GuidanceDeviceTest`、`OnboardingTest`、`SettingsPresetDeviceTest`、`GuideVisitTest`。`cdd176a` 在 Android 14 模拟器通过 `GuideExampleDeviceTest` 8 项，覆盖同名助手、大字、展开后返回、独立重开和失权。另验完整弹窗的滚动位置、受阻判定、取消、系统读屏、减弱动效、真实服务换号与草稿保护。其他场景逐项登记 |
+| `X-03` | 版本说明与提示偏好 | 已实现但仍待验证 | 复验重开、升级、跨账号与多窗口。重看不清空已有进度，桌面端引导状态单独核对 |
+| `H-TECH-01` | 依赖集中化、升级、新特性采纳与 CI；Ch.7 | 已实现但仍待验证 | 依赖升级与 CI 已合入，实时结果见 handoff；发布保持 `isMinifyEnabled = false`，待 L09 |
+| `H-TECH-02` | Android 14（API 34+）唯一基线与 API <= 33 死代码清除；补充节 | 已实现但仍待验证 | ktlintCheck / lintDebug + API 34 模拟器回归 |
+| `H-TECH-03` | Android 15 / 16 渐进增强与分阶段 `targetSdk 34→35→36`；补充节 | 已实现但仍待验证 | 未覆盖边界：Android 15/16（API 35/36）设备/模拟器上的预测性返回手势与 6h FGS 超时运行态验证 |
+| `H-TECH-04` | 本机运行时双架构载荷重建与校验；handoff、`local-gateway.md` | 已实现但仍待验证 | 模拟器与 ARM64 真机启停及覆盖升级回归 |
+| `H-HIST-01` | 全量远端分支/Tag/历史提交/PR 引入方式对账；补充节 | 已实现但仍待验证 | 全部 2 远端分支、1 PR（PR #1 `minSdk 26->34`）、21 Tag（至 `v1.0.8-47`）均 0 遗漏提交 |
+| `H-HIST-02` | 历史有效遗漏差异整合；补充节 | 已实现但仍待验证 | 0 遗漏历史代码；历史引入的人为限制全部进入 `H-RESTR-01..18` 清除 |
+| `H-RESTR-01` | 5 分钟不可续授权窗口（来源 `R-SRC-7`） | 已实现但仍待验证 | `a511010` 已在 `MobileActionWindow.kt` 解除（5 档含持续至撤销，17/17 PASS），待设备实测 |
+| `H-RESTR-02` | 25s 确认 / 30s 回复窗口（来源 `R-SRC-2`+`7`） | 已实现但仍待验证 | `a511010` 已在 `MobileActionFlow`/`MobileRequestProcessor` 解除（自主授权免 25s 阻断） |
+| `H-RESTR-03` | 强制停留当前私聊（来源 `R-SRC-7`+`8`） | 已实现但仍待验证 | `95a603b` 后台服务已推；Card B 正改造 `MobileActionChat`/`MobileSharingSession` |
+| `H-RESTR-04` | 离开页面/应用即停（来源 `R-SRC-7`+`8`） | 已实现但仍待验证 | `95a603b` 已推；Card B 正改造 `MobileActionChat`/`MobileSharingPanel` `ON_PAUSE` |
+| `H-RESTR-05` | 锁屏撤销全部能力（来源 `R-SRC-7`（OS `1`）） | 已实现但仍待验证 | `95a603b`+`a511010` 已推；Card B 正改造 `PhoneLock.kt` 尊重 `allowScreenLocked` |
+| `H-RESTR-06` | 每次操作均须确认（来源 `R-SRC-7`） | 已实现但仍待验证 | `a511010` 已在 4 核心文件全面解除（17 步 0 弹窗通过 `V4AutonomousAcceptanceTest`） |
+| `H-RESTR-07` | 手动等待 30s 工具缓存刷新（来源 `R-SRC-2`+`7`+`8`） | 已实现但仍待验证 | `a511010` 已加 `persistentRegistration` 旁路；Card B 正清客户端冷等路径 |
+| `H-RESTR-08` | 强制开新私聊会话（来源 `R-SRC-7`+`8`） | 已实现但仍待验证 | Card B 正移除 `MobileActionChat.kt` 强制新私聊死胡同 |
+| `H-RESTR-09` | 固定调用次数/租约动作上限（来源 `R-SRC-2`+`7`） | 已实现但仍待验证 | `a511010` 已解除 6 队列上限与多步调用限制；Card B 接线收口 |
+| `H-RESTR-10` | 固定读取量/返回长度上限（来源 `R-SRC-2`+`7`+`8`） | 已实现但仍待验证 | `a511010`+`97e086a` 已解除日历 31d/50 段与分页硬限；`3e3949b` 已放开文件浏览 |
+| `H-RESTR-11` | 固定参数裁剪/子集限制（来源 `R-SRC-7`（另 `DISC-08`）） | 已实现但仍待验证 | `97e086a`+`a511010` 已解除 5 字段/busy-only/空健康联系人裁剪；Card B 接 `MobileConnectorClient` |
+| `H-RESTR-12` | 固定目录范围/根目录限制（来源 `R-SRC-1`+`5`+`7`） | 已实现但仍待验证 | 已解除限制并接线，待分层实测 |
+| `H-RESTR-13` | 固定文件大小上限与单次单文件写（来源 `R-SRC-2`+`7`+`8`） | 已实现但仍待验证 | `97e086a`+`a511010`+`3e3949b` 已解除客户端硬限；`folder.py` 已推 `bd86ddf`（58/58 Py PASS） |
+| `H-RESTR-14` | 禁止后台接收与执行（来源 `R-SRC-1`+`2`+`7`+`8`） | 已实现但仍待验证 | `38d66ac`（`/wake`）+ `95a603b`（FGS+WorkManager 2.12）已推；Card B 接线中 |
+| `H-RESTR-15` | 多处只读 UI 墙（配对/文件/能力/云主机/子代理/Cron/死屏）（来源 `R-SRC-7`） | 已实现但仍待验证 | 已解除限制并接线，待分层实测 |
+| `H-RESTR-16` | 重复登录 / 重复授权 / 手输中继码（来源 `R-SRC-7`+`8`） | 已实现但仍待验证 | `a511010` 持续授权 + `97e086a` `POST /pair` 已推，待 Card B/D 接线 |
+| `H-RESTR-17` | 手动进入多层系统设置 / 缺返回自动检测（来源 `R-SRC-1`+`7`） | 已实现但仍待验证 | 已接入直达系统授权页与返回自动复查（API 34 模拟器过），待 L09 真机 |
+| `H-RESTR-18` | 审计新发现限制（版本白名单+`boot.py`+拦 `/api/files`+拦局域网 `http://`）（来源 `R-SRC-7`） | 已实现但仍待验证 | 4/4 核心已推（`574ecb9`/`97e086a`/`3e3949b`/`38d66ac`），待 Card B/D 接最后调用点 |
+| `H-PROMPT-01` | `PhoneContextPrompt.kt` 与 `MobileReadingPreset.kt` 预览与首轮发送一致性；Ch.6、`AGENTS.md` | 已实现但仍待验证 | 全部 50 个代码提交均 0 改动两文件、0 破坏 §6 净度，`V4AutonomousAcceptanceTest` 已加防回归断言；待 L07 首轮真机抓包实测 |
+| `H-PROMPT-02` | 全应用提示词与工具描述净度；Ch.6 | 已实现但仍待验证 | `boot.py`（`574ecb9`）与 `folder.py:11-13`（`bd86ddf`，58/58 Python PASS）均已合入 `origin/main` |
+| `H-UX-01` | 禁止一般内容常驻传统 Scrollbar；Ch.5 | 已实现但仍待验证 | 全部新页面均遵守无常驻滚动条规则；Card D 巡检存量页 |
+| `H-UX-02` | 竖屏单手重构与渐进式披露信息架构；Ch.5；关联 `R18` | 已实现但仍待验证 | 沿用 Card D 的分组入口。`ChatOverflowMenu.kt`、`ParitySettingsHub.kt` 与 `InterfacePreset.kt` 共同呈现三档菜单。用 `ChatMenuPresetDeviceTest`、`SettingsPresetDeviceTest`、`SessionMenuGuardDeviceTest` 核对分组、返回位置、权限变化与单条删除确认。`cdd176a` 在 Android 14 模拟器分别通过 17、11、13 项。`MessageRenameContinuityDeviceTest` 2 项通过，覆盖断线保稿、恢复后手动保存和撤权。`ChatTitleTransportTest` 用本机 HTTPS 核对请求与回执。待真实服务、真机单手操作及系统读屏复验 |
+| `H-UX-03` | R15 长回复流式输入与长历史首屏渲染性能；关联 `R15, R19` | 已实现但仍待验证 | 原 `e8ba564` 已推且生效（11/11 + 4/4 单测 PASS）；L05 `R15StreamingPerformanceDeviceTest` 已在 `3983fcd` 通过复验（API 34 模拟器过） |
+| `DISC-01` | 关联 `A-12`, `C-02`, `D-08` — `boot.py` 硬编码 `tool_search="off"`、`title_generation=False`、`api_mode="chat_completions"` | 已实现但仍待验证 | 原 `4c3d72d` 已修复推送（57/57 Python PASS），双架构载荷已重建 |
+| `DISC-02` | 关联 `V1-01/03/06`, `H-RESTR-18` — `MobileConnectorClient.kt` 硬编码 `{2.0.2..2.0.4}`、互斥注册、空健康/联系人 | 已实现但仍待验证 | `97e086a` 已实现 `MobileConnectorProtocolV2` |
+| `DISC-03` | 关联 `U-01`, `V3-02`, `H-RESTR-17` — `ListeningViews.kt:183` 误跳通用 `ACTION_SETTINGS` 而非 `TTS_SETTINGS` | 已实现但仍待验证 | `ff4c045` + `3e3949b` 已提供直达函数接线 |
+| `DISC-04` | 关联 `H-HIST-01` — 远端最新发行 `v1.0.8-47`（`c591d42`），本地 Tag 至 `v1.0.8-46` | 已实现但仍待验证 | 已同步矩阵与 `handoff.md` |
+| `DISC-05` | 关联 `H-TECH-01/02/03` — 冗余 `EXECUTE_APP_FUNCTIONS`、`lifecycle` 版本分裂、API 37 `ACCESS_LOCAL_NETWORK` | 已实现但仍待验证 | `d004317` + `593b04c` 已消除前两项，API 37 记入 `H-TECH-03` |
+| `DISC-06` | 关联 `H-TECH-01/02` — `technology-versions.csv` 过期且缺 CI | 已实现但仍待验证 | `593b04c` 已刷新 CSV 并合入 `.github/workflows/android-ci.yml` |
+| `DISC-07` | 关联 `A-11`, `K-01`, `H-RESTR-15` — `LibraryArtifactIndex:17` 拦 `/api/files` & `/api/fs`；Cloud 禁启连 | 已实现但仍待验证 | `241fdf4`（Cloud）+ `3e3949b`（`LibraryArtifactIndex`）已解除；`LibraryArtifactsScreen` 路由已闭环接线 |
+| `DISC-08` | 关联 `V1-02/05/07`, `V4-01/02/05/07` — 经源码证实之上游协议限制：`hermes-mobile-app-connector` `2.0.4`（`104633df`）缺 `calendar.update/delete`/日历 `alarms`/RRULE、`reminders.delete`/节假日跳过；Core `liveness.py:56` `os` 仅 `windows｜macos｜linux` | 经证实的平台或上游限制 | 官方连接器 `2.0.4` 缺日历改/删/提醒/重复与节假日跳过；本机 `phone_calendar` 为独立插件路径（个人包 `53` 不含） |
+| `DISC-09` | 关联 `V1-06`, `V4-06` — 经证实之 Android 平台限制：Android Health Connect 无 `stand_minutes`（34 读 + 12 写原生支持） | 经证实的平台或上游限制 | `97e086a` 已实现 34+12 指标并将 `stand_minutes` 如实返 `unavailable` |
+| `DISC-10` | 关联 `C-01`, `C-29` — `v1.0.8` 另有 19 家官方 T1 内置提供商（含 `nous`/`opencode-go`/`llamacpp` 等） | 已实现但仍待验证 | `574ecb9` + `78183b1` 已全部纳入 |
+| `DISC-11` | 关联 `E-11`, `E-13`, `E-15` — 91 条规范斜杠命令 + 跨重启持久 `hold_queue` | 已实现但仍待验证 | 已处理，待分层实测 |
+| `DISC-12` | 关联 `D-05`, `D-08` — 11 个内置辅助模型槽 + 插件槽 + MoA 预设 | 已实现但仍待验证 | `574ecb9` 已推 |
+| `DISC-13` | 关联 `O-01`, `O-04`, `P-10` — Cron 26 字段、Webhook `coalesce` 与 Shell Hooks `/api/ops/hooks` | 已实现但仍待验证 | `38d66ac` + `3e3949b` 已推 |
+| `DISC-14` | 关联 `P-06..11`, `U-01` — 21 内置 + 119 Catalog 渠道（含 `feishu`/`weixin`/`wecom`）+ 全双工 Live Voice | 已实现但仍待验证 | `933ce63` + `3e3949b` 已推 |
+| `DISC-15` | 关联 `J-04`, `S-05`, `V1-10`, `U16` — `hermes serve` 侧车暂不发 `on_session_prompt`；`/activity` 32 Agent 快照；Debug Share 6h 删 | 已实现但仍待验证 | `/activity` 已推 `38d66ac`+`ff4c045`；Debug Share 已推 `1598432`；`AgentProgressNotification` 运行态接线已由 `66fdc946`/`bcaf70da`/`e1d53806` 合入 |
+| `DISC-16` | 关联 `E-01`, `E-09` — 12 类 Mermaid 全量支持（原仅 3 类）、隐私门控音视频/URL 富卡片与 >4KB 智能折叠粘贴 | 已实现但仍待验证 | 原 `713a99f` 已推（8/8 PASS） |
+| `DISC-17` | 关联 `O-04`, `P-10`, `S-02/03`, `BLIND-09` — `VaultAndConfigClient.kt` 7 项实测线协议偏差（env 根 Map / reveal / DELETE JSON / config / raw yaml / checkpoints sessions / webhooks subscriptions） | 已实现但仍待验证 | `1f61828` 已修推送（5/5 单测 PASS）且 L06 R2 真原版 `v1.0.8` 7/7 LIVE PASS |
+| `DISC-18` | 关联 `A-01/03/04/05/08/10` — `GatewayConnectionClient.kt` 5 项实测线协议偏差（`remote`/扁平 SSH、`last-used`、`tokenSet`/camelCase OAuth、`oauth/complete` `url`/SSH 隧道、404 面降级） | 已实现但仍待验证 | `f93fc83` 已修推送（7/7 单测 PASS）且 L06 R2 真原版 `v1.0.8` 5/5 LIVE PASS |
+| `DISC-19` | 关联 `U-01`, `DISC-14` — `LiveVoiceClient.kt` 3 项实测线协议偏差（lease `{"lease","active"}`、session/release `engine`/`release_id`、status `selected`+`engines`） | 已实现但仍待验证 | `1f61828` 已修推送（5/5 单测 PASS）且 L06 R2 真原版 `v1.0.8` 3/3 LIVE PASS |
+| `DISC-20` | 关联 `M-04`, `X-01`, `BLIND-03` — 其余 3 文件实测偏差：(a) `connectors.*` 缺 `owner`；(b) Kanban 缓存键；(c) `onboarding.{state,start,set_run,skip}` null 与 `skip` 缺参 | 已实现但仍待验证 | 全部修复并推送：(a) `dd3e9e8`（L06 R2 5/5 RPC PASS）、(b) `6242ffd`（L06 R2 PASS）、(c) `a32247a`（无 sessionId 走 `set_run`，5/5 单测 PASS） |
+| `BLIND-01` | 关联 `O-01/02`, `U09` — Cron `allowItemWrites` 默认 `false` 锁死写操作 | 已实现但仍待验证 | `38d66ac` 已在客户端与页面改为默认 `true`；Card D 复核 `MainActivity` 全部调用点 |
+| `BLIND-02` | 关联 `GLOBAL_WS`（全局 WebSocket） — `NativeGatewaySocket` 静默丢弃 ~15 种服务端请求致后端挂起 120–300s | 已实现但仍待验证 | `38d66ac` 已实现 `ServerRequestRouter` + `4404` 立即拒绝（8/8 PASS）；Card D 挂载 `ServerRequestDialogHost` |
+| `BLIND-03` | 关联 `E/I/J/O/T` — 3,500+ 行死屏（Kanban/Routines/Analytics 侧栏硬编码 `false`）与未接线子代理 | 已实现但仍待验证 | 已接线，待分层实测 |
+| `BLIND-04` | 关联 `J-04`, `V1-10`, `U16` — `relay/server.py` 缺 `POST /activity`（1h 退避）与 `POST /devices/{id}/wake` | 已实现但仍待验证 | `38d66ac` 已补齐两端点 + `GET /v1/activity` 且实生效（30/30 PASS） |
+| `BLIND-05` | 关联 `V1-01/05`, `V2-05` — `PUT /devices/{id}` scope 抖动取消在途请求 + 重启后闹钟失效 | 已实现但仍待验证 | 已接入防抖与重启调度（`bcc843d..efc6f93`），待 L05/L06/L09 实测 |
+| `BLIND-06` | 关联 `J-02`, `E-02` — `ApprovalCard` 缺 `always`、拒绝 `reason` 与沙箱字段 | 已实现但仍待验证 | `38d66ac` 已实现；Card D 接 `ChatPromptDock:98` → `NativePromptActions:24` |
+| `BLIND-07` | 关联 `E-15`, `K-05`, `R16` — `NativeAttachmentUpload.kt:82` 缺 `media.attach_bytes`/`pdf.attach` | 已实现但仍待验证 | `38d66ac` 已接通且生效（`SideAttachmentUploadTest` 7/7 PASS） |
+| `BLIND-08` | 关联 `A-01`, `A-06` — 拦截局域网/Tailscale `http://` + `HermesFeatures.kt` 硬判 semver | 已实现但仍待验证 | `38d66ac`（私有 HTTP）+ `b8c728b`（能力标志，10/10+2/2 PASS）已推；Card D 接登录页确认按钮 |
+| `BLIND-09` | 关联 `O-04`, `P-10`, `S-02/03` — 缺 Vault / `.env` / 原始 YAML / Checkpoint Rollback / Inbound Webhooks CRUD | 已实现但仍待验证 | `3e3949b` 已推 `VaultAndConfigClient/Screen`（5/5 PASS）；Card D 挂载入口 |
+| `BLIND-10` | 关联 `U-03` — 缺 `hermes://` 深链接 | 已实现但仍待验证 | `3e3949b` 已推 `HermesDeepLinks.kt`；Card B 注册 Manifest + Card D 派发 |
+| `BLIND-11` | 关联 `C-29`, `M-04`, `R-01` — 缺 Bot Screen（`display.*`）、Local `llama.cpp` GGUF 管理与 Hosted OAuth Connectors | 已实现但仍待验证 | `78183b1` 已推全部 3 模块 9 文件（11/11 PASS）；Card D 挂载入口 |
+| `BLIND-12` | 关联 `H-TECH-01`, `W-02` — 缺多语言/RTL（原仅 `zh-CN`） | 已实现但仍待验证 | i18n/RTL 已接线且经 L05 模拟器阿拉伯语镜像实测通过（`3983fcd`），待物理真机 L09 与全量回归复核；发布构建有意保持 `isMinifyEnabled = false`（非缺陷，`app/proguard-rules.pro` 留作后续按需启用） |
 
 ### 50 项既有交接编号（R01–R28 / U01–U22）
 
@@ -618,7 +617,7 @@ V.4 最低自然语言验收集（禁写入提示词或硬编码流程，目标 
 | `U14` | 只把勾选附件交给指定任务，未选留草稿；文件类型按能力限制 | `E-12`, `K-05` | 已实现但仍待验证 |
 | `U15` | 用纯文字新稿替代指定旧任务，分别核对两项结果，不明不停旧任务 | `E-13` | 已实现但仍待验证 |
 | `U16` | 「消息与会话」逐机登记，离应用补收完成/审批/追问；隐藏正文，点击回原会话 | `V1-09/10/11`, `BLIND-04` | 已实现但仍待验证 |
-| `U17` | 设备日历、提醒、倒计时完整操作与参数、范围内自主连续执行 | `V1-01/02/05`, `V2-02/03`, `BLIND-05` | 已实现但仍待验证 |
+| `U17` | 设备日历、提醒、倒计时完整操作与参数、范围内自主连续执行 | `V1-01/02/05`, `V2-02/03`, `BLIND-05`, `V1-09` | 已实现但仍待验证 |
 | `U18` | 任务结束且草稿为空/无附件/待办时，点同轮建议只填稿 | `E-09` | 已实现但仍待验证 |
 | `U19` | 跨终端输入历史的读取、采集与同步 | `E-10` | 已实现但仍待验证 |
 | `U20` | 健康数据、联系人、持续授权及后台配置迁移 | `V1-03/06/11`, `V2-01` | 已实现但仍待验证 |
