@@ -828,6 +828,7 @@ class AppLocaleTest {
         for (locale in HermesLocale.explicitLocales) {
             val res = TestXmlResources.resourcesFor(locale)
             val ctx = TestXmlResources.multiLocaleContext(locale)
+
             fun label(resId: Int): String = TestXmlResources.getString(locale, resId)
             val overwrite = TestXmlResources.getString(locale, R.string.parity_top_overwrite, title)
             assertTrue(overwrite, title in overwrite)
@@ -855,7 +856,16 @@ class AppLocaleTest {
             if (locale != HermesLocale.EN) {
                 val enRes = TestXmlResources.resourcesFor(HermesLocale.EN)
                 assertFalse(locale.name, impact == allowed.warningText(enRes, HermesLocale.EN))
-                assertFalse(locale.name, add == TestXmlResources.getString(HermesLocale.EN, R.string.parity_start_add_draft, title, assistant))
+                assertFalse(
+                    locale.name,
+                    add ==
+                        TestXmlResources.getString(
+                            HermesLocale.EN,
+                            R.string.parity_start_add_draft,
+                            title,
+                            assistant,
+                        ),
+                )
             }
         }
     }
@@ -1009,9 +1019,19 @@ class AppLocaleTest {
                 assertFalse(name, entry in filterParityRouteCatalog(name, ctx, other, locale))
             }
         }
-        val results = filterParityRouteCatalog("تثبيت المهارات وإدارتها", TestXmlResources.multiLocaleContext(HermesLocale.AR), locale = HermesLocale.AR)
+        val results =
+            filterParityRouteCatalog(
+                "تثبيت المهارات وإدارتها",
+                TestXmlResources.multiLocaleContext(HermesLocale.AR),
+                locale = HermesLocale.AR,
+            )
         assertEquals(ParityRoute.SkillCurator, results.single().route)
-        val group = filterParityRouteCatalog("Memory and skills", TestXmlResources.multiLocaleContext(HermesLocale.EN), locale = HermesLocale.EN)
+        val group =
+            filterParityRouteCatalog(
+                "Memory and skills",
+                TestXmlResources.multiLocaleContext(HermesLocale.EN),
+                locale = HermesLocale.EN,
+            )
         assertTrue(group.any { it.route == ParityRoute.SkillCurator })
         assertTrue(group.any { it.route == ParityRoute.MemoryEditor })
     }
@@ -1071,7 +1091,12 @@ class AppLocaleTest {
         val languages = listOf(HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR)
         for (source in HermesLocale.entries) {
             val settings = TestXmlResources.getString(source, R.string.parity_nav_settings)
-            val pages = filterLocalSettingsEntries(settings, TestXmlResources.multiLocaleContext(HermesLocale.AR), HermesLocale.AR).map { it.localPage }
+            val pages =
+                filterLocalSettingsEntries(
+                    settings,
+                    TestXmlResources.multiLocaleContext(HermesLocale.AR),
+                    HermesLocale.AR,
+                ).map { it.localPage }
             assertTrue(settings, "general" in pages && "advanced" in pages)
         }
         val modules = filterParityRouteCatalog("", TestXmlResources.multiLocaleContext())
@@ -1093,7 +1118,12 @@ class AppLocaleTest {
                     assertEquals(page.titleRes, target.titleRes)
                     assertEquals(page.groupLabelRes, target.groupLabelRes)
                 }
-                val group = filterParityRouteCatalog(TestXmlResources.getString(typed, R.string.parity_setup_memory), ctx, locale = displayed)
+                val group =
+                    filterParityRouteCatalog(
+                        TestXmlResources.getString(typed, R.string.parity_setup_memory),
+                        ctx,
+                        locale = displayed,
+                    )
                 assertTrue(group.any { it.route == ParityRoute.SkillCurator })
                 assertTrue(group.any { it.route == ParityRoute.MemoryEditor })
             }

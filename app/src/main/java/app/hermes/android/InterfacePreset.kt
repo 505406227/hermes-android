@@ -63,8 +63,7 @@ internal enum class InterfaceMode(
 }
 
 @Composable
-internal fun InterfaceMode.layoutValue(): String =
-    stringResource(R.string.parity_preset_layout_value, stringResource(labelKey))
+internal fun InterfaceMode.layoutValue(): String = stringResource(R.string.parity_preset_layout_value, stringResource(labelKey))
 
 internal fun HermesLocale.listSeparator(): String =
     when (this) {

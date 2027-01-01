@@ -539,7 +539,14 @@ class MobileNavigationTest {
         val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
         assertNull(resourcesReadProblem(denied = false, verified = true, configured = true, profileError = false, issue = null, zhRes))
         assertTrue(
-            resourcesReadProblem(denied = true, verified = true, configured = true, profileError = false, issue = null, zhRes)!!.contains("无权"),
+            resourcesReadProblem(
+                denied = true,
+                verified = true,
+                configured = true,
+                profileError = false,
+                issue = null,
+                zhRes,
+            )!!.contains("无权"),
         )
         assertTrue(
             resourcesReadProblem(

@@ -4,8 +4,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.ApplicationInfo
-import android.content.res.Resources
 import android.content.pm.PackageManager
+import android.content.res.Resources
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler

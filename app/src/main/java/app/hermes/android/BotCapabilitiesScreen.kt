@@ -1,7 +1,6 @@
 package app.hermes.android
 
 import android.content.res.Resources
-
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.browser.customtabs.CustomTabsIntent

@@ -64,229 +64,229 @@ class SessionReplyActivity : ComponentActivity() {
                     LaunchedEffect(Unit) { finish() }
                     return@ProvideActivityHermesLocale
                 }
-            SelfAppControlGuard.ProtectScreen()
-            BackHandler { finish() }
-            HermesTheme(host.appearance) {
-                val scheme = HermesDesign.colors
-                val spacing = HermesDesign.dimens.spacing
-                val spec = HermesBubbleBoundsSpec.Default
-                val draft = host.draft
-                var listening by remember { mutableStateOf(false) }
-                var autoVoiceConsumed by rememberSaveable { mutableStateOf(false) }
-                val autoVoiceRequested = intent.getBooleanExtra(EXTRA_BUBBLE_AUTO_VOICE, false)
-                LaunchedEffect(draft.recovery != null) {
-                    if (draft.recovery != null) {
-                        autoVoiceConsumed = true
-                        requestingAudioPermission = false
+                SelfAppControlGuard.ProtectScreen()
+                BackHandler { finish() }
+                HermesTheme(host.appearance) {
+                    val scheme = HermesDesign.colors
+                    val spacing = HermesDesign.dimens.spacing
+                    val spec = HermesBubbleBoundsSpec.Default
+                    val draft = host.draft
+                    var listening by remember { mutableStateOf(false) }
+                    var autoVoiceConsumed by rememberSaveable { mutableStateOf(false) }
+                    val autoVoiceRequested = intent.getBooleanExtra(EXTRA_BUBBLE_AUTO_VOICE, false)
+                    LaunchedEffect(draft.recovery != null) {
+                        if (draft.recovery != null) {
+                            autoVoiceConsumed = true
+                            requestingAudioPermission = false
+                        }
                     }
-                }
-                val blocked = blockedCommandNotice(draft.text)
-                val sheetShape = RoundedCornerShape(topStart = spec.cornerRadius, topEnd = spec.cornerRadius)
+                    val blocked = blockedCommandNotice(draft.text)
+                    val sheetShape = RoundedCornerShape(topStart = spec.cornerRadius, topEnd = spec.cornerRadius)
 
-                Surface(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .imePadding()
-                            .navigationBarsPadding(),
-                    shape = sheetShape,
-                    color = scheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, scheme.outlineVariant),
-                    tonalElevation = 0.dp,
-                    shadowElevation = 0.dp,
-                ) {
-                    Column(
+                    Surface(
                         modifier =
                             Modifier
                                 .fillMaxWidth()
-                                .verticalScroll(rememberScrollState())
-                                .padding(horizontal = spacing.lg)
-                                .padding(bottom = spacing.md),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                .imePadding()
+                                .navigationBarsPadding(),
+                        shape = sheetShape,
+                        color = scheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, scheme.outlineVariant),
+                        tonalElevation = 0.dp,
+                        shadowElevation = 0.dp,
                     ) {
-                        HermesBottomSheetHandle()
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
+                        Column(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(horizontal = spacing.lg)
+                                    .padding(bottom = spacing.md),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Text(
-                                text = host.session.displayTitle.ifBlank { "回到会话" },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                color = scheme.onSurface,
-                                style = MaterialTheme.typography.titleMedium,
-                                modifier =
-                                    Modifier
-                                        .weight(1f)
-                                        .clickable { host.openConversation(ticket) }
-                                        .padding(vertical = 10.dp),
-                            )
-                            HermesIconTouchButton(
-                                icon = HermesIcon.Trash,
-                                contentDescription = "关闭气泡",
-                                onClick = {
-                                    host.close()
-                                    finish()
-                                },
-                            )
-                        }
-                        if (host.pendingConfirmation) {
-                            Surface(
-                                modifier =
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                        .clickable(role = Role.Button) { host.openConversation(ticket) },
-                                shape = RoundedCornerShape(HermesDesign.dimens.radii.pill),
-                                color = scheme.secondaryContainer,
-                                contentColor = scheme.onSecondaryContainer,
-                                tonalElevation = 0.dp,
-                                shadowElevation = 0.dp,
+                            HermesBottomSheetHandle()
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Row(
+                                Text(
+                                    text = host.session.displayTitle.ifBlank { "回到会话" },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = scheme.onSurface,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    modifier =
+                                        Modifier
+                                            .weight(1f)
+                                            .clickable { host.openConversation(ticket) }
+                                            .padding(vertical = 10.dp),
+                                )
+                                HermesIconTouchButton(
+                                    icon = HermesIcon.Trash,
+                                    contentDescription = "关闭气泡",
+                                    onClick = {
+                                        host.close()
+                                        finish()
+                                    },
+                                )
+                            }
+                            if (host.pendingConfirmation) {
+                                Surface(
                                     modifier =
                                         Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = spacing.lg, vertical = 12.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically,
+                                            .heightIn(min = 48.dp)
+                                            .clickable(role = Role.Button) { host.openConversation(ticket) },
+                                    shape = RoundedCornerShape(HermesDesign.dimens.radii.pill),
+                                    color = scheme.secondaryContainer,
+                                    contentColor = scheme.onSecondaryContainer,
+                                    tonalElevation = 0.dp,
+                                    shadowElevation = 0.dp,
                                 ) {
-                                    Text(
-                                        text = "回到会话处理待确认请求",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Medium,
-                                    )
-                                }
-                            }
-                        }
-                        normalizeBubbleReply(host.session.bubbleAnswer())?.let { replyText ->
-                            Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(HermesDesign.dimens.radii.card),
-                                color = scheme.surfaceContainer,
-                                tonalElevation = 0.dp,
-                                shadowElevation = 0.dp,
-                            ) {
-                                SelectionContainer {
-                                    Text(
-                                        text = replyText,
-                                        color = scheme.onSurface,
-                                        style = MaterialTheme.typography.bodyMedium,
+                                    Row(
                                         modifier =
                                             Modifier
                                                 .fillMaxWidth()
-                                                .heightIn(max = spec.keyboardBodyMaxHeight)
-                                                .verticalScroll(rememberScrollState())
-                                                .padding(horizontal = spacing.md, vertical = 10.dp),
-                                    )
+                                                .padding(horizontal = spacing.lg, vertical = 12.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = "回到会话处理待确认请求",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                    }
                                 }
                             }
-                        }
-                        val saved = draft.recovery
-                        if (saved != null) {
-                            Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(HermesDesign.dimens.radii.card),
-                                color = scheme.surfaceContainer,
-                                border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.65f)),
-                                tonalElevation = 0.dp,
-                                shadowElevation = 0.dp,
-                            ) {
-                                Column(
-                                    modifier = Modifier.fillMaxWidth().padding(spacing.md),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                            normalizeBubbleReply(host.session.bubbleAnswer())?.let { replyText ->
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(HermesDesign.dimens.radii.card),
+                                    color = scheme.surfaceContainer,
+                                    tonalElevation = 0.dp,
+                                    shadowElevation = 0.dp,
                                 ) {
-                                    Text(
-                                        text = if (saved.uncertain) "上次发送结果待核对，请先查看原会话" else "有未发送的气泡草稿",
-                                        color = scheme.onSurfaceVariant,
-                                        style = MaterialTheme.typography.labelMedium,
-                                    )
                                     SelectionContainer {
                                         Text(
-                                            text = saved.text,
+                                            text = replyText,
                                             color = scheme.onSurface,
                                             style = MaterialTheme.typography.bodyMedium,
                                             modifier =
                                                 Modifier
                                                     .fillMaxWidth()
-                                                    .heightIn(max = 144.dp)
-                                                    .verticalScroll(rememberScrollState()),
-                                        )
-                                    }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        HermesButton(
-                                            text = "丢弃",
-                                            onClick = { draft.resolveRecovery(false) },
-                                            style = HermesButtonStyle.Text,
-                                            destructive = true,
-                                        )
-                                        HermesButton(
-                                            text = "恢复到输入框",
-                                            onClick = { draft.resolveRecovery(true) },
-                                            style = HermesButtonStyle.Tonal,
+                                                    .heightIn(max = spec.keyboardBodyMaxHeight)
+                                                    .verticalScroll(rememberScrollState())
+                                                    .padding(horizontal = spacing.md, vertical = 10.dp),
                                         )
                                     }
                                 }
                             }
-                        } else {
-                            GuideField(
-                                value = draft.text,
-                                recording = { listening = it },
-                                enabled = !draft.sending,
-                                autoStartVoice = autoVoiceRequested && !autoVoiceConsumed,
-                                onAutoVoiceConsumed = { autoVoiceConsumed = true },
-                                onAudioPermissionRequestChange = { requestingAudioPermission = it },
-                                canListen = { SessionBubbleHost.editing(ticket) != null },
-                            ) { draft.text = it }
-                        }
-                        (draft.failure ?: blocked)?.let { message ->
-                            Text(
-                                text = message,
-                                color = scheme.error,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            val action = host.action
-                            val turn = host.session.live
-                            HermesButton(
-                                text = "收起",
-                                onClick = { finish() },
-                                style = HermesButtonStyle.Tonal,
-                            )
-                            HermesButton(
-                                text = action?.let { if (draft.text.isLongBubbleText()) "${it.label}全文" else it.label } ?: "暂不可发送",
-                                onClick = { host.send(ticket, action, turn) },
-                                style = HermesButtonStyle.Primary,
-                                leadingIcon =
-                                    if (action == ComposerAction.Send ||
-                                        action == ComposerAction.Queue ||
-                                        action == ComposerAction.Interject
+                            val saved = draft.recovery
+                            if (saved != null) {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(HermesDesign.dimens.radii.card),
+                                    color = scheme.surfaceContainer,
+                                    border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.65f)),
+                                    tonalElevation = 0.dp,
+                                    shadowElevation = 0.dp,
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(spacing.md),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        AppIconName.Send
-                                    } else {
-                                        null
-                                    },
-                                enabled =
-                                    action != null &&
-                                        !listening &&
-                                        !draft.sending &&
-                                        draft.recovery == null &&
-                                        draft.text.isNotBlank() &&
-                                        blocked == null,
-                            )
+                                        Text(
+                                            text = if (saved.uncertain) "上次发送结果待核对，请先查看原会话" else "有未发送的气泡草稿",
+                                            color = scheme.onSurfaceVariant,
+                                            style = MaterialTheme.typography.labelMedium,
+                                        )
+                                        SelectionContainer {
+                                            Text(
+                                                text = saved.text,
+                                                color = scheme.onSurface,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                modifier =
+                                                    Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(max = 144.dp)
+                                                        .verticalScroll(rememberScrollState()),
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            HermesButton(
+                                                text = "丢弃",
+                                                onClick = { draft.resolveRecovery(false) },
+                                                style = HermesButtonStyle.Text,
+                                                destructive = true,
+                                            )
+                                            HermesButton(
+                                                text = "恢复到输入框",
+                                                onClick = { draft.resolveRecovery(true) },
+                                                style = HermesButtonStyle.Tonal,
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                GuideField(
+                                    value = draft.text,
+                                    recording = { listening = it },
+                                    enabled = !draft.sending,
+                                    autoStartVoice = autoVoiceRequested && !autoVoiceConsumed,
+                                    onAutoVoiceConsumed = { autoVoiceConsumed = true },
+                                    onAudioPermissionRequestChange = { requestingAudioPermission = it },
+                                    canListen = { SessionBubbleHost.editing(ticket) != null },
+                                ) { draft.text = it }
+                            }
+                            (draft.failure ?: blocked)?.let { message ->
+                                Text(
+                                    text = message,
+                                    color = scheme.error,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                val action = host.action
+                                val turn = host.session.live
+                                HermesButton(
+                                    text = "收起",
+                                    onClick = { finish() },
+                                    style = HermesButtonStyle.Tonal,
+                                )
+                                HermesButton(
+                                    text = action?.let { if (draft.text.isLongBubbleText()) "${it.label}全文" else it.label } ?: "暂不可发送",
+                                    onClick = { host.send(ticket, action, turn) },
+                                    style = HermesButtonStyle.Primary,
+                                    leadingIcon =
+                                        if (action == ComposerAction.Send ||
+                                            action == ComposerAction.Queue ||
+                                            action == ComposerAction.Interject
+                                        ) {
+                                            AppIconName.Send
+                                        } else {
+                                            null
+                                        },
+                                    enabled =
+                                        action != null &&
+                                            !listening &&
+                                            !draft.sending &&
+                                            draft.recovery == null &&
+                                            draft.text.isNotBlank() &&
+                                            blocked == null,
+                                )
+                            }
                         }
                     }
                 }
-            }
             }
         }
         configureSheetWindow()

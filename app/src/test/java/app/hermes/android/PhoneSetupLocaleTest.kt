@@ -94,7 +94,10 @@ class PhoneSetupLocaleTest {
             assertNoCjk("notice.plain($locale)", phoneReceiverNotice(ollama, null, "Ollama Cloud", sendsKey = false, locale = locale))
             assertNoCjk("picker.loading($locale)", phoneModelPickerHint(ctx, true, null, true, "m", null, locale))
             assertNoCjk("picker.offline($locale)", phoneModelPickerHint(ctx, false, ServiceIssue.OFFLINE, true, "m", null, locale))
-            assertNoCjk("picker.restricted($locale)", phoneModelPickerHint(ctx, false, ServiceIssue.APP_RESTRICTED, false, "", null, locale))
+            assertNoCjk(
+                "picker.restricted($locale)",
+                phoneModelPickerHint(ctx, false, ServiceIssue.APP_RESTRICTED, false, "", null, locale),
+            )
             assertNoCjk("custom($locale)", customServiceName(locale))
             assertNoCjk("entryPort($locale)", phoneEntryAddressProblem("https://example.com:/v1", "fallback", locale))
             for (issue in ServiceIssue.entries + listOf(null)) {

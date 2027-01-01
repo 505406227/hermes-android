@@ -229,7 +229,12 @@ internal class LocalMobileActionDevice(
                     val items = entries(action)
                     MobileActionDescription(
                         summary = description(items, zone),
-                        weekdays = items.firstOrNull()?.weekdays.orEmpty().toList(),
+                        weekdays =
+                            items
+                                .firstOrNull()
+                                ?.weekdays
+                                .orEmpty()
+                                .toList(),
                     )
                 }
                 MobileAction.ListReminders ->
@@ -240,7 +245,15 @@ internal class LocalMobileActionDevice(
 
     override suspend fun describeWeekdays(action: MobileAction): List<String> =
         withContext(Dispatchers.IO) {
-            if (action is MobileAction.Cancel) entries(action).firstOrNull()?.weekdays.orEmpty().toList() else emptyList()
+            if (action is MobileAction.Cancel) {
+                entries(action)
+                    .firstOrNull()
+                    ?.weekdays
+                    .orEmpty()
+                    .toList()
+            } else {
+                emptyList()
+            }
         }
 
     override suspend fun describe(

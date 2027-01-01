@@ -291,180 +291,180 @@ class ProcessTextActivity : ComponentActivity() {
             ProvideActivityHermesLocale {
                 BackHandler { finish() }
                 HermesAppTheme(remember { HermesThemePreferences.create(applicationContext) }) {
-                val account = remember { dashboard.account }
-                val accountHash = account?.storage?.identity?.let(::externalHandoffAccountHash)
-                val expectedHash = rememberSaveable { accountHash.orEmpty() }
-                val gateway = account?.api?.nativeGateway
-                val authentication = rememberSaveable { mutableStateOf(gateway?.authenticationGeneration) }.value
+                    val account = remember { dashboard.account }
+                    val accountHash = account?.storage?.identity?.let(::externalHandoffAccountHash)
+                    val expectedHash = rememberSaveable { accountHash.orEmpty() }
+                    val gateway = account?.api?.nativeGateway
+                    val authentication = rememberSaveable { mutableStateOf(gateway?.authenticationGeneration) }.value
 
-                fun sameAccount() =
-                    dashboard.account === account &&
-                        accountHash.orEmpty() == expectedHash &&
-                        gateway?.authenticationGeneration == authentication
-                if (!sameAccount()) {
-                    LaunchedEffect(Unit) { finish() }
-                    return@HermesAppTheme
-                }
-                var profiles by remember { mutableStateOf(gateway?.knownDirectory?.profiles.orEmpty()) }
-                var selectedProfile by remember { mutableStateOf("") }
-                var selectedAccess by remember { mutableStateOf<PhoneProfileAccess?>(null) }
-                var selectedPreset by rememberSaveable { mutableStateOf(ProcessTextPreset.ASK_DIRECTLY) }
-                val signedIn = account != null && account.api.hasSession()
-                var loadError by remember { mutableStateOf(if (signedIn) null else "请先在 Hermes 中连接服务器。") }
-                var refresh by remember { mutableStateOf(0) }
-                var loading by remember { mutableStateOf(false) }
-                LaunchedEffect(refresh) {
-                    if (refresh == 0 || gateway == null || !signedIn || !sameAccount()) return@LaunchedEffect
-                    try {
-                        val directory = gateway.profileDirectory()
-                        if (!sameAccount()) return@LaunchedEffect
-                        profiles = directory.profiles
-                        loadError = if (profiles.isEmpty()) "没有可用的 Bot。请检查连接。" else null
-                    } catch (err: CancellationException) {
-                        throw err
-                    } catch (_: Exception) {
-                        loadError = "无法刷新 Bot 列表。检查连接后重试。"
-                    } finally {
-                        loading = false
+                    fun sameAccount() =
+                        dashboard.account === account &&
+                            accountHash.orEmpty() == expectedHash &&
+                            gateway?.authenticationGeneration == authentication
+                    if (!sameAccount()) {
+                        LaunchedEffect(Unit) { finish() }
+                        return@HermesAppTheme
                     }
-                }
-                LaunchedEffect(selectedAccess) {
-                    val original = selectedAccess ?: return@LaunchedEffect
-                    original.awaitRevocation()
-                    if (selectedAccess === original) {
-                        profiles = profiles - selectedProfile
-                        selectedAccess = null
-                        selectedProfile = ""
-                        loadError = "原 Bot 已不可用。请重新选择。"
+                    var profiles by remember { mutableStateOf(gateway?.knownDirectory?.profiles.orEmpty()) }
+                    var selectedProfile by remember { mutableStateOf("") }
+                    var selectedAccess by remember { mutableStateOf<PhoneProfileAccess?>(null) }
+                    var selectedPreset by rememberSaveable { mutableStateOf(ProcessTextPreset.ASK_DIRECTLY) }
+                    val signedIn = account != null && account.api.hasSession()
+                    var loadError by remember { mutableStateOf(if (signedIn) null else "请先在 Hermes 中连接服务器。") }
+                    var refresh by remember { mutableStateOf(0) }
+                    var loading by remember { mutableStateOf(false) }
+                    LaunchedEffect(refresh) {
+                        if (refresh == 0 || gateway == null || !signedIn || !sameAccount()) return@LaunchedEffect
+                        try {
+                            val directory = gateway.profileDirectory()
+                            if (!sameAccount()) return@LaunchedEffect
+                            profiles = directory.profiles
+                            loadError = if (profiles.isEmpty()) "没有可用的 Bot。请检查连接。" else null
+                        } catch (err: CancellationException) {
+                            throw err
+                        } catch (_: Exception) {
+                            loadError = "无法刷新 Bot 列表。检查连接后重试。"
+                        } finally {
+                            loading = false
+                        }
                     }
-                }
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                ) {
-                    Column(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp)
-                                .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    LaunchedEffect(selectedAccess) {
+                        val original = selectedAccess ?: return@LaunchedEffect
+                        original.awaitRevocation()
+                        if (selectedAccess === original) {
+                            profiles = profiles - selectedProfile
+                            selectedAccess = null
+                            selectedProfile = ""
+                            loadError = "原 Bot 已不可用。请重新选择。"
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = "交给 Hermes · ${request.source.label}",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(onClick = { finish() }) { Text("取消") }
-                        }
-
-                        if (!loadError.isNullOrBlank()) {
-                            Text(
-                                text = loadError.orEmpty(),
-                                color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-
-                        if (signedIn) {
-                            TextButton(
-                                enabled = !loading,
-                                onClick = {
-                                    if (!loading) {
-                                        loading = true
-                                        refresh++
-                                    }
-                                },
-                            ) {
+                        Column(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp)
+                                    .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    if (loading) {
-                                        "正在获取 Bot…"
-                                    } else if (profiles.isEmpty()) {
-                                        "获取 Bot 列表"
-                                    } else {
-                                        "刷新 Bot 列表"
-                                    },
+                                    text = "交给 Hermes · ${request.source.label}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = { finish() }) { Text("取消") }
+                            }
+
+                            if (!loadError.isNullOrBlank()) {
+                                Text(
+                                    text = loadError.orEmpty(),
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodySmall,
                                 )
                             }
-                        }
-                        if (profiles.isNotEmpty()) {
-                            Text("选择接收草稿的 Bot", style = MaterialTheme.typography.labelLarge)
-                            Row(
-                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                profiles.forEach { profile ->
-                                    HermesFilterChip(
-                                        label = profile,
-                                        selected = selectedProfile == profile,
-                                        onClick = {
-                                            val access = gateway?.phoneProfileAccess(profile)
-                                            if (sameAccount() && access?.current == true) {
-                                                selectedProfile = profile
-                                                selectedAccess = access
-                                            } else {
-                                                loadError = "原 Bot 已不可用。请刷新列表。"
-                                            }
+
+                            if (signedIn) {
+                                TextButton(
+                                    enabled = !loading,
+                                    onClick = {
+                                        if (!loading) {
+                                            loading = true
+                                            refresh++
+                                        }
+                                    },
+                                ) {
+                                    Text(
+                                        if (loading) {
+                                            "正在获取 Bot…"
+                                        } else if (profiles.isEmpty()) {
+                                            "获取 Bot 列表"
+                                        } else {
+                                            "刷新 Bot 列表"
                                         },
                                     )
                                 }
                             }
-                        }
-
-                        Text("快捷指令", style = MaterialTheme.typography.labelLarge)
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            ProcessTextPreset.entries.forEach { preset ->
-                                HermesFilterChip(
-                                    label = preset.label,
-                                    selected = selectedPreset == preset,
-                                    onClick = { selectedPreset = preset },
-                                )
-                            }
-                        }
-
-                        ProcessTextFields(
-                            request = request,
-                            preset = selectedPreset,
-                            ready = signedIn && !loading && selectedProfile in profiles && selectedAccess?.current == true,
-                            onReplace = { exactText ->
-                                setResult(Activity.RESULT_OK, Intent().putExtra(Intent.EXTRA_PROCESS_TEXT, exactText))
-                                finish()
-                            },
-                            onReview = { prompt ->
-                                if (loading ||
-                                    !sameAccount() ||
-                                    account?.api?.hasSession() != true ||
-                                    selectedAccess?.current != true ||
-                                    selectedProfile !in profiles ||
-                                    gateway?.phoneProfileAccess(selectedProfile) !== selectedAccess
+                            if (profiles.isNotEmpty()) {
+                                Text("选择接收草稿的 Bot", style = MaterialTheme.typography.labelLarge)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    loadError = "连接或权限已变化。请重新选择。"
-                                } else {
-                                    val launch =
-                                        Intent(this@ProcessTextActivity, MainActivity::class.java)
-                                            .setAction(HERMES_ACTION_EXTERNAL_HANDOFF)
-                                            .putExtra(EXTRA_HANDOFF_SOURCE, request.source.wireValue)
-                                            .putExtra(EXTRA_HANDOFF_PROFILE, selectedProfile)
-                                            .putExtra(EXTRA_HANDOFF_PROMPT, prompt)
-                                            .putExtra(EXTRA_HANDOFF_ACCOUNT_HASH, accountHash)
-                                            .addFlags(
-                                                Intent.FLAG_ACTIVITY_NEW_TASK or
-                                                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                                                    Intent.FLAG_ACTIVITY_SINGLE_TOP,
-                                            )
-                                    startActivity(launch)
-                                    finish()
+                                    profiles.forEach { profile ->
+                                        HermesFilterChip(
+                                            label = profile,
+                                            selected = selectedProfile == profile,
+                                            onClick = {
+                                                val access = gateway?.phoneProfileAccess(profile)
+                                                if (sameAccount() && access?.current == true) {
+                                                    selectedProfile = profile
+                                                    selectedAccess = access
+                                                } else {
+                                                    loadError = "原 Bot 已不可用。请刷新列表。"
+                                                }
+                                            },
+                                        )
+                                    }
                                 }
-                            },
-                        )
+                            }
+
+                            Text("快捷指令", style = MaterialTheme.typography.labelLarge)
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                ProcessTextPreset.entries.forEach { preset ->
+                                    HermesFilterChip(
+                                        label = preset.label,
+                                        selected = selectedPreset == preset,
+                                        onClick = { selectedPreset = preset },
+                                    )
+                                }
+                            }
+
+                            ProcessTextFields(
+                                request = request,
+                                preset = selectedPreset,
+                                ready = signedIn && !loading && selectedProfile in profiles && selectedAccess?.current == true,
+                                onReplace = { exactText ->
+                                    setResult(Activity.RESULT_OK, Intent().putExtra(Intent.EXTRA_PROCESS_TEXT, exactText))
+                                    finish()
+                                },
+                                onReview = { prompt ->
+                                    if (loading ||
+                                        !sameAccount() ||
+                                        account?.api?.hasSession() != true ||
+                                        selectedAccess?.current != true ||
+                                        selectedProfile !in profiles ||
+                                        gateway?.phoneProfileAccess(selectedProfile) !== selectedAccess
+                                    ) {
+                                        loadError = "连接或权限已变化。请重新选择。"
+                                    } else {
+                                        val launch =
+                                            Intent(this@ProcessTextActivity, MainActivity::class.java)
+                                                .setAction(HERMES_ACTION_EXTERNAL_HANDOFF)
+                                                .putExtra(EXTRA_HANDOFF_SOURCE, request.source.wireValue)
+                                                .putExtra(EXTRA_HANDOFF_PROFILE, selectedProfile)
+                                                .putExtra(EXTRA_HANDOFF_PROMPT, prompt)
+                                                .putExtra(EXTRA_HANDOFF_ACCOUNT_HASH, accountHash)
+                                                .addFlags(
+                                                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                                                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                                        Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                                                )
+                                        startActivity(launch)
+                                        finish()
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
-            }
             }
         }
     }

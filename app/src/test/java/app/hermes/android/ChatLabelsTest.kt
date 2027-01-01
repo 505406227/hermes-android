@@ -67,7 +67,11 @@ class ChatLabelsTest {
             val literal = call.copy(name = "mcp__Office_1__Tap.Control-3")
             assertTrue(requireNotNull(literal.mcpLabel(ctx, locale)).contains("Tap.Control-3"))
             val unknown = call.copy(preview = """{"text":"click"}""")
-            assertTrue(requireNotNull(unknown.mcpLabel(ctx, locale)).contains(TestXmlResources.getString(locale, R.string.parity_mobile_op_generic)))
+            assertTrue(
+                requireNotNull(unknown.mcpLabel(ctx, locale)).contains(
+                    TestXmlResources.getString(locale, R.string.parity_mobile_op_generic),
+                ),
+            )
             assertEquals(unknown.mcpLabel(ctx, locale), call.copy(preview = "{\"action\":\"click\"").mcpLabel(ctx, locale))
             assertNull(tool.mcpLabel(ctx, locale))
         }

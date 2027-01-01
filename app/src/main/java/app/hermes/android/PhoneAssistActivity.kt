@@ -37,99 +37,99 @@ class PhoneAssistActivity : ComponentActivity() {
                     LaunchedEffect(Unit) { finishInvalidOrClose(page) }
                     return@ProvideActivityHermesLocale
                 }
-            HermesAppTheme(remember { HermesThemePreferences.create(applicationContext) }) {
-                when (page) {
-                    is PhoneAssistPage.Preview ->
-                        PhoneAssistPreview(page, ::finish) { text ->
-                            if (!PhoneAssist.returnToChat(this, intent, text)) PhoneAssist.notice(this, "请重新读取当前页面")
-                            finish()
-                        }
-                    is PhoneAssistPage.Pick -> {
-                        val source = page.guide
-                        if (source != null) {
-                            val api = source.account.api
-                            var route by remember(source) { mutableStateOf(GuideRouteStatus.Checking) }
-                            var retry by remember(source) { mutableIntStateOf(0) }
-                            val running = PhoneAssistService.active?.guiding == true
-                            LaunchedEffect(source) {
-                                source.access.awaitRevocation()
-                                PhoneAssist.notice(this@PhoneAssistActivity, "授权已变更，请重新选择 Bot")
+                HermesAppTheme(remember { HermesThemePreferences.create(applicationContext) }) {
+                    when (page) {
+                        is PhoneAssistPage.Preview ->
+                            PhoneAssistPreview(page, ::finish) { text ->
+                                if (!PhoneAssist.returnToChat(this, intent, text)) PhoneAssist.notice(this, "请重新读取当前页面")
                                 finish()
                             }
-                            val network = rememberNetworkRevision(this, lifecycle)
-                            LaunchedEffect(source, retry, running, network, resumeVersion) {
-                                route = GuideRouteStatus.Checking
-                                if (!running) route = source.checkGuideRoute()
-                            }
-                            val stoppedRevision = PhoneAssistService.stoppedAutonomousRevision
-                            val autonomousActive =
-                                remember(source, resumeVersion, stoppedRevision) {
-                                    val store = MobileGrantStore.forContext(this@PhoneAssistActivity)
-                                    val subjects =
-                                        resolveAllScreenControlGrantSubjects(
-                                            this@PhoneAssistActivity,
-                                            source.account.api,
-                                            source.account,
-                                            source.profile,
-                                        )
-                                    val primarySubject =
-                                        resolveScreenControlGrantSubject(
-                                            this@PhoneAssistActivity,
-                                            source.account.api,
-                                            source.account,
-                                            source.profile,
-                                        )
-                                    evaluateScreenControlHealth(
-                                        store = store,
-                                        subjects = subjects,
-                                        primarySubject = primarySubject,
-                                        stoppedKeyCheck = { grant, guide ->
-                                            isScreenControlGrantStopped(
-                                                accountIdentity = source.account.storage.identity,
-                                                profile = source.profile,
-                                                grant = grant,
-                                                guide = guide,
+                        is PhoneAssistPage.Pick -> {
+                            val source = page.guide
+                            if (source != null) {
+                                val api = source.account.api
+                                var route by remember(source) { mutableStateOf(GuideRouteStatus.Checking) }
+                                var retry by remember(source) { mutableIntStateOf(0) }
+                                val running = PhoneAssistService.active?.guiding == true
+                                LaunchedEffect(source) {
+                                    source.access.awaitRevocation()
+                                    PhoneAssist.notice(this@PhoneAssistActivity, "授权已变更，请重新选择 Bot")
+                                    finish()
+                                }
+                                val network = rememberNetworkRevision(this, lifecycle)
+                                LaunchedEffect(source, retry, running, network, resumeVersion) {
+                                    route = GuideRouteStatus.Checking
+                                    if (!running) route = source.checkGuideRoute()
+                                }
+                                val stoppedRevision = PhoneAssistService.stoppedAutonomousRevision
+                                val autonomousActive =
+                                    remember(source, resumeVersion, stoppedRevision) {
+                                        val store = MobileGrantStore.forContext(this@PhoneAssistActivity)
+                                        val subjects =
+                                            resolveAllScreenControlGrantSubjects(
+                                                this@PhoneAssistActivity,
+                                                source.account.api,
+                                                source.account,
+                                                source.profile,
                                             )
-                                        },
-                                    ).health == PhoneControlGrantHealth.FullActive
+                                        val primarySubject =
+                                            resolveScreenControlGrantSubject(
+                                                this@PhoneAssistActivity,
+                                                source.account.api,
+                                                source.account,
+                                                source.profile,
+                                            )
+                                        evaluateScreenControlHealth(
+                                            store = store,
+                                            subjects = subjects,
+                                            primarySubject = primarySubject,
+                                            stoppedKeyCheck = { grant, guide ->
+                                                isScreenControlGrantStopped(
+                                                    accountIdentity = source.account.storage.identity,
+                                                    profile = source.profile,
+                                                    grant = grant,
+                                                    guide = guide,
+                                                )
+                                            },
+                                        ).health == PhoneControlGrantHealth.FullActive
+                                    }
+                                GuideSetup(
+                                    bot = source.displayName,
+                                    location = if (api.phone != null) "本机" else api.origin.host,
+                                    serviceEnabled = rememberPhoneAssistEnabled(resumeVersion),
+                                    route = route,
+                                    retryRoute = { retry++ },
+                                    resumeVersion = resumeVersion,
+                                    back = ::finish,
+                                    openSettings = { PhoneAssist.openSettings(this) },
+                                    loadTargets = { withContext(Dispatchers.IO) { phoneAssistTargets(this@PhoneAssistActivity) } },
+                                    autonomousActive = autonomousActive,
+                                    currentAccountIdentity = source.account.storage.identity,
+                                ) { target, goal ->
+                                    if (!autonomousActive && route == GuideRouteStatus.Ready) openTarget(target, page, goal)
                                 }
-                            GuideSetup(
-                                bot = source.displayName,
-                                location = if (api.phone != null) "本机" else api.origin.host,
-                                serviceEnabled = rememberPhoneAssistEnabled(resumeVersion),
-                                route = route,
-                                retryRoute = { retry++ },
-                                resumeVersion = resumeVersion,
-                                back = ::finish,
-                                openSettings = { PhoneAssist.openSettings(this) },
-                                loadTargets = { withContext(Dispatchers.IO) { phoneAssistTargets(this@PhoneAssistActivity) } },
-                                autonomousActive = autonomousActive,
-                                currentAccountIdentity = source.account.storage.identity,
-                            ) { target, goal ->
-                                if (!autonomousActive && route == GuideRouteStatus.Ready) openTarget(target, page, goal)
+                            } else {
+                                val replySource = page.replySource
+                                if (page.reply != null && replySource != null) {
+                                    LaunchedEffect(replySource) {
+                                        replySource.awaitRevocation()
+                                        finishInvalidReplyFill()
+                                    }
+                                    LaunchedEffect(replySource) {
+                                        replySource.profileAccess.awaitRevocation()
+                                        finishInvalidReplyFill()
+                                    }
+                                }
+                                PhoneAssistPicker(
+                                    resumeVersion,
+                                    page.reply != null,
+                                    ::finish,
+                                    { PhoneAssist.openSettings(this) },
+                                ) { picked -> openTarget(picked, page) }
                             }
-                        } else {
-                            val replySource = page.replySource
-                            if (page.reply != null && replySource != null) {
-                                LaunchedEffect(replySource) {
-                                    replySource.awaitRevocation()
-                                    finishInvalidReplyFill()
-                                }
-                                LaunchedEffect(replySource) {
-                                    replySource.profileAccess.awaitRevocation()
-                                    finishInvalidReplyFill()
-                                }
-                            }
-                            PhoneAssistPicker(
-                                resumeVersion,
-                                page.reply != null,
-                                ::finish,
-                                { PhoneAssist.openSettings(this) },
-                            ) { picked -> openTarget(picked, page) }
                         }
                     }
                 }
-            }
             }
         }
     }

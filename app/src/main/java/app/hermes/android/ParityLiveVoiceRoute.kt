@@ -1,9 +1,8 @@
 package app.hermes.android
 
-import android.content.res.Resources
-
 import android.Manifest
 import android.content.SharedPreferences
+import android.content.res.Resources
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts

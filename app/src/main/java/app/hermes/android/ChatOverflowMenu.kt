@@ -738,7 +738,8 @@ internal fun SessionEditDialog(
                 ) {
                     if (deleting) {
                         Text(
-                            policy.deleteAssessment?.warningText(LocalResources.current, LocalHermesLocale.current)
+                            policy.deleteAssessment
+                                ?.warningText(LocalResources.current, LocalHermesLocale.current)
                                 .orEmpty(),
                             style = MaterialTheme.typography.bodyMedium,
                             color = scheme.onSurfaceVariant,

@@ -231,7 +231,9 @@ internal fun InlineRewriteComposer(
                             !valid -> "会话已更新，修改已保留"
                             draft.failed -> "未能发送，修改已保留"
                             showRewindChanged -> rewindChangedText
-                            else -> androidx.compose.ui.res.stringResource(ComposerBlock.TextUpdating.messageRes)
+                            else ->
+                                androidx.compose.ui.res
+                                    .stringResource(ComposerBlock.TextUpdating.messageRes)
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = if (!valid || draft.failed) scheme.error else scheme.onSurfaceVariant,

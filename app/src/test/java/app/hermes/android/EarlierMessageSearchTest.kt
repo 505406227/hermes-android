@@ -312,7 +312,10 @@ class EarlierMessageSearchTest {
         assertEquals("Loading paused. Retry in 1 s.", pause.message(enRes, HermesLocale.EN, 61_001L))
         val retry = serverRetryHint(arRes, 62_000L, 41_000L)
         assertTrue(pause.message(arRes, HermesLocale.AR, 41_000L).orEmpty().contains(requireNotNull(retry)))
-        assertEquals(TestXmlResources.getString(HermesLocale.EN, R.string.parity_guide_rate_limited), pause.message(enRes, HermesLocale.EN, 62_000L))
+        assertEquals(
+            TestXmlResources.getString(HermesLocale.EN, R.string.parity_guide_rate_limited),
+            pause.message(enRes, HermesLocale.EN, 62_000L),
+        )
         assertEquals(1, calls)
         val limited = load()
         assertTrue(limited.message(arRes, HermesLocale.AR).orEmpty().contains("\u2068$hint\u2069"))

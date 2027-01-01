@@ -105,11 +105,9 @@ internal object TestXmlResources {
      * with `isReturnDefaultValues = true` discard `Configuration.setLocales(...)`, so known
      * fixed-order loops are dispatched by caller loop sequence and other calls use [defaultLocale].
      */
-    fun multiLocaleContext(defaultLocale: HermesLocale = HermesLocale.ZH_CN): Context =
-        MultiLocaleContext { defaultLocale }
+    fun multiLocaleContext(defaultLocale: HermesLocale = HermesLocale.ZH_CN): Context = MultiLocaleContext { defaultLocale }
 
-    fun multiLocaleContext(defaultLocaleProvider: () -> HermesLocale): Context =
-        MultiLocaleContext(defaultLocaleProvider)
+    fun multiLocaleContext(defaultLocaleProvider: () -> HermesLocale): Context = MultiLocaleContext(defaultLocaleProvider)
 
     private fun formatLocaleFor(locale: HermesLocale): Locale =
         if (locale == HermesLocale.SYSTEM) Locale.SIMPLIFIED_CHINESE else locale.pinnedResourceLocale()
@@ -228,8 +226,7 @@ internal object TestXmlResources {
         override fun getText(
             id: Int,
             def: CharSequence?,
-        ): CharSequence =
-            if (stringNamesById.containsKey(id)) getString(locale, id) else def.orEmpty()
+        ): CharSequence = if (stringNamesById.containsKey(id)) getString(locale, id) else def.orEmpty()
 
         override fun getQuantityString(
             id: Int,

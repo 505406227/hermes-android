@@ -1322,49 +1322,49 @@ class PhoneControlPauseTicketDeviceTest {
                     ProvideHermesLocaleLayoutDirection(effectiveLocale = HermesLocale.ZH_CN) {
                         CompositionLocalProvider(LocalSoftwareKeyboardController provides null) {
                             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                            val currentPart = unrelatedTurn.parts.single() as Part.Approval
-                            ApprovalMorphContent(
-                                p = LocalPalette.current,
-                                part = currentPart,
-                                busy = unrelatedSession.approvalBusy == currentPart.requestId,
-                                available = true,
-                                allowSession = true,
-                                allowPermanent = true,
-                                maxPanelHeight = 320.dp,
-                            ) { choice ->
-                                answerNativeApproval(
-                                    scope = testScope,
+                                val currentPart = unrelatedTurn.parts.single() as Part.Approval
+                                ApprovalMorphContent(
+                                    p = LocalPalette.current,
+                                    part = currentPart,
+                                    busy = unrelatedSession.approvalBusy == currentPart.requestId,
+                                    available = true,
+                                    allowSession = true,
+                                    allowPermanent = true,
+                                    maxPanelHeight = 320.dp,
+                                ) { choice ->
+                                    answerNativeApproval(
+                                        scope = testScope,
+                                        session = unrelatedSession,
+                                        turn = unrelatedTurn,
+                                        prompt = currentPart,
+                                        choice = choice,
+                                    ) { true }
+                                }
+                                ChatComposer(
+                                    p = LocalPalette.current,
                                     session = unrelatedSession,
-                                    turn = unrelatedTurn,
-                                    prompt = currentPart,
-                                    choice = choice,
-                                ) { true }
+                                    queue = ComposerQueue(),
+                                    actions =
+                                        ComposerQueueActions(
+                                            {},
+                                            { _, _ -> },
+                                            {},
+                                            { _, _ -> },
+                                            { _, _ -> },
+                                            {},
+                                            {},
+                                            { _, _ -> },
+                                            {},
+                                        ),
+                                    runningInput = RunningInput.Queue,
+                                    onSend = {},
+                                    onStop = {},
+                                    phoneAssistAccountIdentity = accountB.storage.identity,
+                                )
                             }
-                            ChatComposer(
-                                p = LocalPalette.current,
-                                session = unrelatedSession,
-                                queue = ComposerQueue(),
-                                actions =
-                                    ComposerQueueActions(
-                                        {},
-                                        { _, _ -> },
-                                        {},
-                                        { _, _ -> },
-                                        { _, _ -> },
-                                        {},
-                                        {},
-                                        { _, _ -> },
-                                        {},
-                                    ),
-                                runningInput = RunningInput.Queue,
-                                onSend = {},
-                                onStop = {},
-                                phoneAssistAccountIdentity = accountB.storage.identity,
-                            )
                         }
                     }
                 }
-            }
             }
 
             ui.onNodeWithTag("composer-phone-control-paused-bar").performScrollTo().assertIsDisplayed()
@@ -1461,29 +1461,29 @@ class PhoneControlPauseTicketDeviceTest {
                         LocalSoftwareKeyboardController provides null,
                     ) {
                         Box(Modifier.width(360.dp).height(viewportHeight.value)) {
-                        ChatComposer(
-                            p = LocalPalette.current,
-                            session = chatSession,
-                            queue = ComposerQueue(),
-                            actions =
-                                ComposerQueueActions(
-                                    {},
-                                    { _, _ -> },
-                                    {},
-                                    { _, _ -> },
-                                    { _, _ -> },
-                                    {},
-                                    {},
-                                    { _, _ -> },
-                                    {},
-                                ),
-                            runningInput = RunningInput.Queue,
-                            onSend = {},
-                            onStop = {},
-                            availableHeight = viewportHeight.value,
-                            phoneAssistAccountIdentity = accountB.storage.identity,
-                            promptMorph = morph,
-                        )
+                            ChatComposer(
+                                p = LocalPalette.current,
+                                session = chatSession,
+                                queue = ComposerQueue(),
+                                actions =
+                                    ComposerQueueActions(
+                                        {},
+                                        { _, _ -> },
+                                        {},
+                                        { _, _ -> },
+                                        { _, _ -> },
+                                        {},
+                                        {},
+                                        { _, _ -> },
+                                        {},
+                                    ),
+                                runningInput = RunningInput.Queue,
+                                onSend = {},
+                                onStop = {},
+                                availableHeight = viewportHeight.value,
+                                phoneAssistAccountIdentity = accountB.storage.identity,
+                                promptMorph = morph,
+                            )
                         }
                     }
                 }
