@@ -2,6 +2,8 @@ package app.hermes.android
 
 import android.content.Context
 import android.os.SystemClock
+import android.view.WindowInsets
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.runtime.MutableState
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
@@ -11,7 +13,9 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -103,6 +107,16 @@ class ChoiceCardDraftIsolationDeviceTest {
                 throw AssertionError("Timed out after ${timeoutMillis}ms waiting for $stage$suffix")
             }
             Thread.sleep(25L)
+        }
+    }
+
+    private fun dismissSoftKeyboard(scenario: ActivityScenario<MainActivity>) {
+        scenario.onActivity { activity ->
+            activity.currentFocus?.clearFocus()
+            activity.window.insetsController?.hide(WindowInsets.Type.ime())
+            activity
+                .getSystemService(InputMethodManager::class.java)
+                ?.hideSoftInputFromWindow(activity.window.decorView.windowToken, 0)
         }
     }
 
@@ -716,6 +730,8 @@ class ChoiceCardDraftIsolationDeviceTest {
                         runCatching { ui.onNode(choiceButton).assertIsEnabled() }.isSuccess
                     }
                     ui.onNodeWithTag("composer-text").performTextReplacement("北京")
+                    dismissSoftKeyboard(scenario)
+                    repeat(6) { ui.mainClock.advanceTimeBy(50L) }
                     var importDone = false
                     scenario.onActivity { activity ->
                         val state = checkNotNull(activity.workspaceState())
@@ -764,12 +780,76 @@ class ChoiceCardDraftIsolationDeviceTest {
                             ui.onNodeWithText("⏳").assertDoesNotExist()
                             ui.onNodeWithText("?").assertDoesNotExist()
                             ui.onNode(choiceButton).assertIsEnabled()
+                            ui.onNode(choiceButton).assertIsDisplayed()
                         }.isSuccess
                     }
 
                     // 2. Retry tap accepts once; inspect EVERY prompt.submit frame (including rejected #1).
                     ui.onNode(choiceButton).performClick()
-                    waitUntilCondition(8_000L) { server.acceptedSubmitCount.get() == 1 }
+                    var diagSubmitCount = 0
+                    var diagAcceptedCount = 0
+                    var diagChoiceDisplayed = false
+                    var diagLiveNull = false
+                    var diagRunJobActive = false
+                    var diagAwaitingDraftCommit = false
+                    var diagNativePendingNull = false
+                    var diagQueueSize = -1
+                    var diagQueuePaused = false
+                    var diagQueueAwaitingReview = false
+                    var diagQueueNotice: String? = null
+                    var diagHasAccessIssue = false
+                    var diagHasDraftStoreIssue = false
+                    var diagChoiceStillEnabled = false
+                    val retryDeadline = SystemClock.uptimeMillis() + 8_000L
+                    while (true) {
+                        try {
+                            ui.mainClock.advanceTimeBy(50L)
+                        } catch (_: IllegalStateException) {
+                            // No Compose root attached yet.
+                        }
+                        diagSubmitCount = server.submitCount.get()
+                        diagAcceptedCount = server.acceptedSubmitCount.get()
+                        if (diagAcceptedCount == 1) break
+                        if (SystemClock.uptimeMillis() >= retryDeadline) {
+                            diagChoiceDisplayed = runCatching { ui.onNode(choiceButton).assertIsDisplayed() }.isSuccess
+                            diagChoiceStillEnabled = runCatching { ui.onNode(choiceButton).assertIsEnabled() }.isSuccess
+                            scenario.onActivity { activity ->
+                                val session =
+                                    checkNotNull(activity.workspaceState())
+                                        .sessions.values
+                                        .single { it.botProfile == "default" && it.sessionId == sid }
+                                diagLiveNull = session.live == null
+                                diagRunJobActive = session.runJob?.isActive == true
+                                diagAwaitingDraftCommit = session.awaitingDraftCommit
+                                diagNativePendingNull = session.nativePending == null
+                                diagQueueSize = session.queue.entries.size
+                                diagQueuePaused = session.queue.paused
+                                diagQueueAwaitingReview = session.queue.awaitingReview
+                                diagQueueNotice = session.queueNotice
+                                diagHasAccessIssue = session.feedback.hasIssue(SessionIssue.Access)
+                                diagHasDraftStoreIssue = session.feedback.hasIssue(SessionIssue.DraftStore)
+                            }
+                            if (diagSubmitCount >= 2) {
+                                assertEquals(1, diagAcceptedCount)
+                            } else {
+                                assertTrue(diagChoiceDisplayed)
+                                assertTrue(diagLiveNull)
+                                assertFalse(diagRunJobActive)
+                                assertFalse(diagAwaitingDraftCommit)
+                                assertTrue(diagNativePendingNull)
+                                assertEquals(1, diagQueueSize)
+                                assertTrue(diagQueuePaused)
+                                assertFalse(diagQueueAwaitingReview)
+                                assertNull(diagQueueNotice)
+                                assertFalse(diagHasAccessIssue)
+                                assertFalse(diagHasDraftStoreIssue)
+                                assertTrue(diagChoiceStillEnabled)
+                                assertTrue(diagSubmitCount >= 2)
+                            }
+                            break
+                        }
+                        Thread.sleep(25L)
+                    }
                     val submits = server.promptSubmitFrames()
                     assertEquals(2, submits.size)
                     assertEquals(2, server.submitCount.get())
@@ -875,20 +955,41 @@ class ChoiceCardDraftIsolationDeviceTest {
                     waitUntilCondition(8_000L, stage = "fifo_nav_button") {
                         ui.onAllNodes(navMatcher).fetchSemanticsNodes().isNotEmpty()
                     }
-                    if (ui.onAllNodes(hasContentDescription(sidebarLabel, substring = true)).fetchSemanticsNodes().isNotEmpty()) {
+                    val clickedSidebar =
+                        ui.onAllNodes(hasContentDescription(sidebarLabel, substring = true)).fetchSemanticsNodes().isNotEmpty()
+                    if (clickedSidebar) {
                         ui.onNode(hasContentDescription(sidebarLabel, substring = true)).performClick()
                     } else {
                         ui.onNode(hasContentDescription(backLabel, substring = true)).performClick()
                     }
-                    ui.mainClock.advanceTimeBy(400L)
+                    repeat(12) { ui.mainClock.advanceTimeBy(50L) }
+                    val sessionRowMatcher =
+                        if (clickedSidebar) {
+                            hasAnyAncestor(hasTestTag("session-history-list")) and hasRole(Role.Tab) and hasText("选择出发城市")
+                        } else {
+                            hasText("选择出发城市")
+                        }
+                    var previousRowLeft: Float? = null
                     waitUntilCondition(8_000L, stage = "fifo_session_row_visible") {
                         runCatching {
-                            val node = ui.onNodeWithText("选择出发城市").assertIsDisplayed().fetchSemanticsNode()
-                            node.boundsInRoot.left >= 0f
+                            val node = ui.onNode(sessionRowMatcher).assertIsDisplayed().fetchSemanticsNode()
+                            val left = node.boundsInRoot.left
+                            val settled = left >= 0f && previousRowLeft == left
+                            previousRowLeft = left
+                            settled
                         }.getOrDefault(false)
                     }
-                    ui.onNodeWithText("选择出发城市").performClick()
+                    val rowNodesBeforeClick = ui.onAllNodes(sessionRowMatcher).fetchSemanticsNodes()
+                    val diagRowMatchCountBeforeClick = rowNodesBeforeClick.size
+                    val diagRowLeftBeforeClick = rowNodesBeforeClick.firstOrNull()?.boundsInRoot?.left ?: -1f
+                    val diagRowRightBeforeClick = rowNodesBeforeClick.firstOrNull()?.boundsInRoot?.right ?: -1f
+                    ui.onNode(sessionRowMatcher).performClick()
+                    ui.mainClock.advanceTimeBy(100L)
                     var diagSession: SessionState? = null
+                    var diagMatchingSessionCount = 0
+                    var diagCurrentBotProfile: String? = null
+                    var diagCurrentSessionId: String? = null
+                    var diagRowDisappearedAfterClick = false
                     var diagIsCurrent = false
                     var diagActiveListSeen = false
                     var diagWritePolicyWritable = false
@@ -908,10 +1009,14 @@ class ChoiceCardDraftIsolationDeviceTest {
                         }
                         scenario.onActivity { activity ->
                             val state = activity.workspaceState() ?: return@onActivity
-                            val session =
-                                state.sessions.values.firstOrNull {
+                            val matches =
+                                state.sessions.values.filter {
                                     it.botProfile == "default" && it.sessionId == sid
                                 }
+                            val session = matches.firstOrNull()
+                            diagMatchingSessionCount = matches.size
+                            diagCurrentBotProfile = state.current.botProfile
+                            diagCurrentSessionId = state.current.sessionId
                             diagSession = session
                             diagIsCurrent = session != null && state.current === session
                             diagWritePolicyWritable = session?.writePolicy?.canWrite == true
@@ -922,6 +1027,8 @@ class ChoiceCardDraftIsolationDeviceTest {
                             diagQueueIdle = session?.queueIdleConfirmed == true
                             diagJobActive = session?.runJob?.isActive == true
                         }
+                        diagRowDisappearedAfterClick =
+                            runCatching { ui.onNode(sessionRowMatcher).assertIsDisplayed() }.isFailure
                         diagActiveListSeen = server.frames.any { it.optString("method") == "session.active_list" }
                         diagResumeSent = server.frames.any { it.optString("method") == "session.resume" }
                         if (diagIsCurrent &&
@@ -933,6 +1040,14 @@ class ChoiceCardDraftIsolationDeviceTest {
                         }
                         if (SystemClock.uptimeMillis() >= attachDeadline) {
                             assertNotNull(diagSession)
+                            assertEquals(1, diagMatchingSessionCount)
+                            assertTrue(clickedSidebar)
+                            assertEquals(1, diagRowMatchCountBeforeClick)
+                            assertTrue(diagRowLeftBeforeClick >= 0f)
+                            assertTrue(diagRowRightBeforeClick > diagRowLeftBeforeClick)
+                            assertTrue(diagRowDisappearedAfterClick)
+                            assertEquals("default", diagCurrentBotProfile)
+                            assertEquals(sid, diagCurrentSessionId)
                             assertTrue(diagIsCurrent)
                             assertTrue(diagActiveListSeen)
                             assertTrue(diagWritePolicyWritable)

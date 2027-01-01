@@ -3912,6 +3912,16 @@ class TurnOrchestratorTest {
                     assertEquals("北京", returnedEntry.text)
                     assertTrue(returnedEntry.separateDraft)
 
+                    // #1872: With the refused option still in the paused queue, tapping a different
+                    // option must be blocked locally without silently dispatching either entry.
+                    val settledOther = mutableListOf<ChoiceSelectionOutcome>()
+                    assertFalse(h.orchestrator.chooseCardOption(session, "25:0", card, "上海") { settledOther += it })
+                    assertEquals(1, submitAttempts.get())
+                    assertTrue(settledOther.isEmpty())
+                    assertEquals(listOf("北京"), session.queue.entries.map { it.text })
+                    assertTrue(session.queue.paused)
+                    assertEquals(ChoiceCardPhase.Idle, h.orchestrator.choicePhaseFor(session, "25:0"))
+
                     val settled2 = mutableListOf<ChoiceSelectionOutcome>()
                     assertTrue(h.orchestrator.chooseCardOption(session, "25:0", card, "北京") { settled2 += it })
                     withTimeout(5_000L) {
