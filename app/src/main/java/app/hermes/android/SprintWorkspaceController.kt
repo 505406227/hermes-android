@@ -319,6 +319,7 @@ internal class SprintWorkspaceController(
         val bodyKey = routineDraftKey(profile, raw)
         deliveryRevocations.revoke(profile, raw)
         revokeDiscoveries(profile, raw)
+        PhoneAssist.revokeReplyFillForPhysicalSession(profile, raw)
         deniedPhysicalSessions[canonical] = true
         chatDraftPrefs?.dropSideSelections { it == canonical }
         deniedPhysicalPrefs.edit { putBoolean(canonical, true) }

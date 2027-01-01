@@ -169,6 +169,7 @@ internal fun clearRevokedProfileHistory(
         if (!canDisplayProfile(s.botProfile)) {
             s.holdForAccessLoss(coordinator)
             s.historyEpoch++
+            PhoneAssist.revokeReplyFillForSession(s.botProfile, s.key)
             s.subagentWatchJob?.cancel()
             s.subagentWatchJob = null
             s.cachedPreview = emptyList()
@@ -255,6 +256,7 @@ internal fun SessionState.holdPendingIfDenied(
 
 internal fun SessionState.clearUnavailableHistory(coordinator: TurnExecutionCoordinator? = null) {
     historyEpoch++
+    PhoneAssist.revokeReplyFillForSession(botProfile, key)
     holdForAccessLoss(coordinator)
     if (attachmentState != AttachmentState.Unattachable) attachmentState = AttachmentState.Detached
     subagentWatchJob?.cancel()

@@ -1327,6 +1327,10 @@ class PhoneAssistService : AccessibilityService() {
     }
 
     internal fun restrictReplyFill(source: PhoneAssistReplySource? = null) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post { restrictReplyFill(source) }
+            return
+        }
         val current = task ?: return
         if (current.reply != null && (source == null || current.replySource === source) && !permitted(current)) {
             finishInvalidReplyFill()
@@ -1839,8 +1843,9 @@ class PhoneAssistService : AccessibilityService() {
                         reply,
                         beginInput = { task === current && !finishIfPermittedDenied(current) },
                     )
+                val stillCurrent = task === current
                 if (result.accepted) finishSession()
-                result.message?.let { PhoneAssist.notice(this, it) }
+                if (stillCurrent) result.message?.let { PhoneAssist.notice(this, it) }
             }
         } finally {
             root.recycle()

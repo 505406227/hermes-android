@@ -255,8 +255,10 @@ class PhoneAssistActivity : ComponentActivity() {
         } catch (_: android.content.ActivityNotFoundException) {
             handedToService = false
             service.finishSession()
-            if (page.replySource != null && !PhoneAssist.restoreReplyFill(page.replySource)) {
-                finishInvalidReplyFill()
+            if (page.reply != null) {
+                page.replySource?.let(PhoneAssist::revokeReplyFill)
+                PhoneAssist.notice(this, "这个应用已不可用")
+                finish()
                 return
             }
             PhoneAssist.notice(this, "这个应用已不可用")
@@ -264,8 +266,10 @@ class PhoneAssistActivity : ComponentActivity() {
         } catch (_: SecurityException) {
             handedToService = false
             service.finishSession()
-            if (page.replySource != null && !PhoneAssist.restoreReplyFill(page.replySource)) {
-                finishInvalidReplyFill()
+            if (page.reply != null) {
+                page.replySource?.let(PhoneAssist::revokeReplyFill)
+                PhoneAssist.notice(this, "系统未允许打开这个应用")
+                finish()
                 return
             }
             PhoneAssist.notice(this, "系统未允许打开这个应用")

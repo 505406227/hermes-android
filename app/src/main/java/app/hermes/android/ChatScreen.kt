@@ -318,6 +318,7 @@ internal fun ChatScreen(
             account = fillAccount,
             profile = fillProfile.takeIf { fillSourceEligible },
             sessionKey = fillSessionKey,
+            session = session.takeIf { fillSourceEligible },
         )
     LaunchedEffect(fillAccount, fillProfile, fillSessionKey, fillSourceEligible, session.displayHistory) {
         PhoneAssist.syncActiveReplyChat(

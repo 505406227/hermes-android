@@ -238,33 +238,191 @@ class PhoneAssistReplySourceTest {
         assertFalse(rawSource.matchesMessage(listOf(wgMsg)))
     }
 
+    private fun bindActiveFill(source: PhoneAssistReplySource) {
+        val field = PhoneAssist::class.java.getDeclaredField("activeReplyFill").apply { isAccessible = true }
+        field.set(PhoneAssist, source)
+    }
+
     @Test
-    fun restoreReplyFillReArmsSyncAndRejectsRevokedSources() {
+    fun revokeFinishSyncAndStopManageActiveReplyFillLifecycle() {
         try {
             PhoneAssist.stop()
-            val account = syntheticAccount("rst")
+            val account = syntheticAccount("lc")
             val msg = ChatMsg(role = "assistant", parts = listOf(Part.Text("reply text")), serverId = 77L)
             val source = makeSource(account, profile = "bot-a", sessionKey = "sess-a", message = msg)
-            assertTrue(PhoneAssist.restoreReplyFill(source))
+            bindActiveFill(source)
             PhoneAssist.finishReplyFill(source)
 
-            // While detached, sync cannot see source until restoreReplyFill re-arms it (M1).
+            // Detached source is no longer tracked by activeReplyFill.
             PhoneAssist.syncActiveReplyChat(account, "bot-b", "sess-b", emptyList())
             assertFalse(source.isRevoked)
 
-            // Restoring re-arms syncActiveReplyChat so switching to Bot B revokes source.
-            assertTrue(PhoneAssist.restoreReplyFill(source))
+            // Active source is revoked when chat switches to Bot B.
+            bindActiveFill(source)
             PhoneAssist.syncActiveReplyChat(account, "bot-b", "sess-b", emptyList())
             assertTrue(source.isRevoked)
 
-            // Revoked sources cannot be restored.
-            assertFalse(PhoneAssist.restoreReplyFill(source))
-
-            // stop() clears and revokes an active restored source.
+            // Explicit revokeReplyFill marks source revoked immediately.
             val source2 = makeSource(account, profile = "bot-a", sessionKey = "sess-a", message = msg)
-            assertTrue(PhoneAssist.restoreReplyFill(source2))
-            PhoneAssist.stop()
+            bindActiveFill(source2)
+            PhoneAssist.revokeReplyFill(source2)
             assertTrue(source2.isRevoked)
+
+            // stop() clears and revokes an active source.
+            val source3 = makeSource(account, profile = "bot-a", sessionKey = "sess-a", message = msg)
+            bindActiveFill(source3)
+            PhoneAssist.stop()
+            assertTrue(source3.isRevoked)
+        } finally {
+            PhoneAssist.stop()
+        }
+    }
+
+    @Test
+    fun singleSessionRevocationInvalidatesOnlyTargetSessionAndChecksLiveSessionState() {
+        try {
+            PhoneAssist.stop()
+            val account = syntheticAccount("sess")
+            val allowFill = PhoneAssistPolicy(enabled = true, read = false, fill = true)
+            val reply = ChatMsg(role = "assistant", parts = listOf(Part.Text("session secret")), serverId = 12L)
+            val sessionA =
+                SessionState("sess-a").apply {
+                    botProfile = "bot-a"
+                    sessionId = profileSessionKey("bot-a", "phys-1")
+                    storedSessionId = profileSessionKey("bot-a", "stored-1")
+                    confirmedRealSid = "phys-real-1"
+                    messages = listOf(reply)
+                }
+            val aliasesA = sessionA.physicalAliases()
+            assertTrue("phys-1" in aliasesA)
+            assertTrue("stored-1" in aliasesA)
+            assertTrue("phys-real-1" in aliasesA)
+            val gcSafeSource =
+                PhoneAssistReplySource(
+                    account = account,
+                    profile = "bot-a",
+                    sessionKey = sessionA.key,
+                    messageServerId = reply.serverId,
+                    reply = reply.plainText,
+                    messageRef = WeakReference(reply),
+                    sessionRef = null,
+                    physicalSessionAliases = aliasesA,
+                )
+            assertTrue(gcSafeSource.isAuthorized(account, allowFill))
+            bindActiveFill(gcSafeSource)
+
+            // Bot B denial leaves Bot A untouched.
+            PhoneAssist.revokeReplyFillForSession("bot-b", "other-key")
+            PhoneAssist.revokeReplyFillForPhysicalSession("bot-b", "stored-1")
+            PhoneAssist.revokeReplyFillForPhysicalSession("bot-b", "phys-real-1")
+            assertFalse(gcSafeSource.isRevoked)
+
+            // Matching stored alias revokes Bot A even when sessionRef is null (GC-proof).
+            PhoneAssist.revokeReplyFillForPhysicalSession("bot-a", "stored-1")
+            assertTrue(gcSafeSource.isRevoked)
+            assertFalse(gcSafeSource.isAuthorized(account, allowFill))
+
+            // Dynamic sessionRef alias matching and canonical profileSessionKey matching.
+            val dynamicSession =
+                SessionState(profileSessionKey("bot-a", "canon-1")).apply {
+                    botProfile = "bot-a"
+                    confirmedRealSid = "late-alias"
+                    messages = listOf(reply)
+                }
+            val dynamicSource =
+                PhoneAssistReplySource(
+                    account = account,
+                    profile = "bot-a",
+                    sessionKey = dynamicSession.key,
+                    messageServerId = reply.serverId,
+                    reply = reply.plainText,
+                    messageRef = WeakReference(reply),
+                    sessionRef = WeakReference(dynamicSession),
+                )
+            assertTrue(dynamicSource.matchesPhysicalSession("bot-a", "canon-1"))
+            assertTrue(dynamicSource.matchesPhysicalSession("bot-a", "late-alias"))
+            assertFalse(dynamicSource.matchesPhysicalSession("bot-b", "late-alias"))
+
+            // Session-key revocation (clearUnavailableHistory path) revokes matching session only.
+            val sourceA2 =
+                PhoneAssistReplySource(
+                    account = account,
+                    profile = "bot-a",
+                    sessionKey = sessionA.key,
+                    messageServerId = reply.serverId,
+                    reply = reply.plainText,
+                    messageRef = WeakReference(reply),
+                    sessionRef = WeakReference(sessionA),
+                    expectedHistoryEpoch = sessionA.historyEpoch,
+                    expectedAccessRevision = sessionA.accessRevision,
+                    physicalSessionAliases = aliasesA,
+                )
+            bindActiveFill(sourceA2)
+            PhoneAssist.revokeReplyFillForSession("bot-a", sessionA.key)
+            assertTrue(sourceA2.isRevoked)
+
+            // Live session state guards fail closed on profile, restriction flags, epoch, access loss, or edit.
+            val sourceLive =
+                PhoneAssistReplySource(
+                    account = account,
+                    profile = "bot-a",
+                    sessionKey = sessionA.key,
+                    messageServerId = reply.serverId,
+                    reply = reply.plainText,
+                    messageRef = WeakReference(reply),
+                    sessionRef = WeakReference(sessionA),
+                    expectedHistoryEpoch = sessionA.historyEpoch,
+                    expectedAccessRevision = sessionA.accessRevision,
+                    physicalSessionAliases = aliasesA,
+                )
+            assertTrue(sourceLive.isAuthorized(account, allowFill))
+
+            sessionA.botProfile = "bot-b"
+            assertFalse(sourceLive.isAuthorized(account, allowFill))
+            sessionA.botProfile = "bot-a"
+            assertTrue(sourceLive.isAuthorized(account, allowFill))
+
+            sessionA.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.LegacyUnattachable)
+            assertFalse(sourceLive.isAuthorized(account, allowFill))
+            sessionA.writePolicy = SessionWritePolicy.Writable
+            assertTrue(sourceLive.isAuthorized(account, allowFill))
+
+            sessionA.directoryLegacy = true
+            assertFalse(sourceLive.isAuthorized(account, allowFill))
+            sessionA.directoryLegacy = false
+            assertTrue(sourceLive.isAuthorized(account, allowFill))
+
+            sessionA.hostedRoomKey = "room-1"
+            assertFalse(sourceLive.isAuthorized(account, allowFill))
+            sessionA.hostedRoomKey = null
+            assertTrue(sourceLive.isAuthorized(account, allowFill))
+
+            sessionA.previewUnavailable = true
+            assertFalse(sourceLive.isAuthorized(account, allowFill))
+            sessionA.previewUnavailable = false
+            assertTrue(sourceLive.isAuthorized(account, allowFill))
+
+            sessionA.awaitingEarlierReply = true
+            sessionA.cachedPreview = listOf(reply)
+            assertTrue(sessionA.showingPreview)
+            assertFalse(sourceLive.isAuthorized(account, allowFill))
+            sessionA.awaitingEarlierReply = false
+            sessionA.cachedPreview = emptyList()
+            assertTrue(sourceLive.isAuthorized(account, allowFill))
+
+            sessionA.historyEpoch++
+            assertFalse(sourceLive.isAuthorized(account, allowFill))
+            sessionA.historyEpoch--
+            assertTrue(sourceLive.isAuthorized(account, allowFill))
+
+            sessionA.messages = emptyList()
+            assertFalse(sourceLive.isAuthorized(account, allowFill))
+            sessionA.messages = listOf(reply)
+            assertTrue(sourceLive.isAuthorized(account, allowFill))
+
+            // Real accessRevision bump via holdForAccessLoss() permanently invalidates the captured source.
+            sessionA.holdForAccessLoss()
+            assertFalse(sourceLive.isAuthorized(account, allowFill))
         } finally {
             PhoneAssist.stop()
         }

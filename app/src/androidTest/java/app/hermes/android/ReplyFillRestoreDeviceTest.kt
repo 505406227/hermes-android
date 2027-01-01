@@ -195,11 +195,10 @@ class ReplyFillRestoreDeviceTest {
             }
 
             // Positive: permitted + unrestricted exposes menu item & CustomAction.
-            ui.runOnIdle {
-                val labels = allCustomActionLabels()
-                assertTrue("Expected 单独阅读 in $labels", "单独阅读" in labels)
-                assertTrue("Expected 填入其他应用 in $labels", "填入其他应用" in labels)
-            }
+            ui.waitForIdle()
+            val positiveLabels = allCustomActionLabels()
+            assertTrue("Expected 单独阅读 in $positiveLabels", "单独阅读" in positiveLabels)
+            assertTrue("Expected 填入其他应用 in $positiveLabels", "填入其他应用" in positiveLabels)
             ui.onNodeWithTag("reply-more-21").assertIsDisplayed().performClick()
             ui.onNodeWithText("单独阅读").assertIsDisplayed()
             ui.onNodeWithText("填入其他应用").assertIsDisplayed()
@@ -207,11 +206,10 @@ class ReplyFillRestoreDeviceTest {
 
             // Negative 1 (isolated): live revoke fill -> disappears from menu and CustomActions.
             ui.runOnIdle { assertTrue(PhoneAssistPolicy(enabled = true, read = false, fill = false).save(prefs)) }
-            ui.runOnIdle {
-                val labels = allCustomActionLabels()
-                assertTrue("Expected 单独阅读 in $labels", "单独阅读" in labels)
-                assertFalse("Unexpected 填入其他应用 in $labels", "填入其他应用" in labels)
-            }
+            ui.waitForIdle()
+            val revokedLabels = allCustomActionLabels()
+            assertTrue("Expected 单独阅读 in $revokedLabels", "单独阅读" in revokedLabels)
+            assertFalse("Unexpected 填入其他应用 in $revokedLabels", "填入其他应用" in revokedLabels)
             ui.onNodeWithTag("reply-more-21").performClick()
             ui.onNodeWithText("单独阅读").assertIsDisplayed()
             ui.onNodeWithText("填入其他应用").assertDoesNotExist()
@@ -222,7 +220,8 @@ class ReplyFillRestoreDeviceTest {
                 assertTrue(PhoneAssistPolicy(enabled = true, read = false, fill = true).save(prefs))
                 minimal = true
             }
-            ui.runOnIdle { assertFalse("填入其他应用" in allCustomActionLabels()) }
+            ui.waitForIdle()
+            assertFalse("填入其他应用" in allCustomActionLabels())
             ui.onNodeWithTag("reply-more-21").performClick()
             ui.onNodeWithText("单独阅读").assertIsDisplayed()
             ui.onNodeWithText("填入其他应用").assertDoesNotExist()
@@ -233,7 +232,8 @@ class ReplyFillRestoreDeviceTest {
                 minimal = false
                 session.writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.LegacyUnattachable)
             }
-            ui.runOnIdle { assertFalse("填入其他应用" in allCustomActionLabels()) }
+            ui.waitForIdle()
+            assertFalse("填入其他应用" in allCustomActionLabels())
             ui.onNodeWithTag("reply-more-21").performClick()
             ui.onNodeWithText("单独阅读").assertIsDisplayed()
             ui.onNodeWithText("填入其他应用").assertDoesNotExist()
@@ -244,7 +244,8 @@ class ReplyFillRestoreDeviceTest {
                 session.writePolicy = SessionWritePolicy.Writable
                 boundAccount = null
             }
-            ui.runOnIdle { assertFalse("填入其他应用" in allCustomActionLabels()) }
+            ui.waitForIdle()
+            assertFalse("填入其他应用" in allCustomActionLabels())
             ui.onNodeWithTag("reply-more-21").performClick()
             ui.onNodeWithText("单独阅读").assertIsDisplayed()
             ui.onNodeWithText("填入其他应用").assertDoesNotExist()

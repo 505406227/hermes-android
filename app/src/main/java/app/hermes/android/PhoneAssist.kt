@@ -45,6 +45,10 @@ internal class PhoneAssistReplySource(
     val profileAccess: PhoneProfileAccess = account.api.nativeGateway.phoneProfileAccess(profile),
     private val messageRef: WeakReference<ChatMsg>? = null,
     val allowWorkgroupBody: Boolean = false,
+    private val sessionRef: WeakReference<SessionState>? = null,
+    private val expectedHistoryEpoch: Long? = null,
+    private val expectedAccessRevision: Long? = null,
+    val physicalSessionAliases: Set<String> = emptySet(),
 ) {
     private val revoked = AtomicBoolean(false)
     private val ended = CompletableDeferred<Unit>()
@@ -84,6 +88,34 @@ internal class PhoneAssistReplySource(
             readable == reply
         }
 
+    fun matchesPhysicalSession(
+        targetProfile: String,
+        rawSessionId: String,
+    ): Boolean {
+        if (profile != targetProfile || rawSessionId.isBlank()) return false
+        if (rawSessionId in physicalSessionAliases) return true
+        if (sessionKey.rawSessionId() == rawSessionId || sessionKey == profileSessionKey(targetProfile, rawSessionId)) {
+            return true
+        }
+        val session = sessionRef?.get() ?: return false
+        return session.sessionId?.rawSessionId() == rawSessionId ||
+            session.storedSessionId?.rawSessionId() == rawSessionId ||
+            session.confirmedRealSid?.rawSessionId() == rawSessionId
+    }
+
+    private fun isSessionStillReadable(): Boolean {
+        val session = sessionRef?.get() ?: return true
+        return session.botProfile == profile &&
+            !session.previewUnavailable &&
+            (expectedHistoryEpoch == null || session.historyEpoch == expectedHistoryEpoch) &&
+            (expectedAccessRevision == null || session.accessRevision == expectedAccessRevision) &&
+            !session.directoryViewOnly &&
+            !session.directoryLegacy &&
+            !session.showingPreview &&
+            session.hostedRoomKey == null &&
+            matchesMessage(session.displayHistory)
+    }
+
     fun isAuthorized(
         currentAccount: DashboardAccount?,
         policy: PhoneAssistPolicy,
@@ -96,7 +128,8 @@ internal class PhoneAssistReplySource(
             account.api.hasSession() &&
             account.api.nativeGateway.authenticationGeneration == authentication &&
             profileAccess.current &&
-            (known == null || profile in known.profiles)
+            (known == null || profile in known.profiles) &&
+            isSessionStillReadable()
     }
 }
 
@@ -127,6 +160,7 @@ internal class PhoneAssistTickets(
     private var page: PhoneAssistPage? = null
     private var expires = 0L
 
+    @Synchronized
     fun issue(value: PhoneAssistPage): String {
         val previous = (page as? PhoneAssistPage.Pick)?.replySource
         val next = (value as? PhoneAssistPage.Pick)?.replySource
@@ -138,11 +172,13 @@ internal class PhoneAssistTickets(
         }
     }
 
+    @Synchronized
     fun get(id: String?): PhoneAssistPage? {
         if (elapsed() >= expires) clear()
         return if (id != null && id == token) page else null
     }
 
+    @Synchronized
     fun forget(id: String?) {
         if (id == token) {
             page = null
@@ -151,15 +187,18 @@ internal class PhoneAssistTickets(
         }
     }
 
+    @Synchronized
     fun revokeReplyFill(source: PhoneAssistReplySource) {
         source.revoke()
         if ((page as? PhoneAssistPage.Pick)?.replySource === source) clear()
     }
 
+    @Synchronized
     fun restrict(policy: PhoneAssistPolicy) {
         if (page?.let(policy::permits) == false) clear()
     }
 
+    @Synchronized
     fun clear() {
         (page as? PhoneAssistPage.Pick)?.replySource?.revoke()
         page = null
@@ -224,10 +263,24 @@ internal object PhoneAssist {
         if (activeReplyFill === source) activeReplyFill = null
     }
 
-    fun restoreReplyFill(source: PhoneAssistReplySource): Boolean {
-        if (source.isRevoked) return false
-        if (activeReplyFill == null) activeReplyFill = source
-        return activeReplyFill === source
+    fun revokeReplyFillForSession(
+        profile: String?,
+        sessionKey: String,
+    ) {
+        val current = activeReplyFill ?: return
+        if (current.profile == profile && current.sessionKey == sessionKey) {
+            revokeReplyFill(current)
+        }
+    }
+
+    fun revokeReplyFillForPhysicalSession(
+        profile: String,
+        rawSessionId: String,
+    ) {
+        val current = activeReplyFill ?: return
+        if (current.matchesPhysicalSession(profile, rawSessionId)) {
+            revokeReplyFill(current)
+        }
     }
 
     fun syncActiveReplyChat(
@@ -247,6 +300,7 @@ internal object PhoneAssist {
         account: DashboardAccount?,
         profile: String?,
         sessionKey: String,
+        session: SessionState? = null,
     ): ((ChatMsg, String, Boolean) -> Unit)? {
         val context = LocalContext.current
         if (account == null || profile.isNullOrBlank() || DashboardSessions.get(context).account !== account) {
@@ -261,6 +315,9 @@ internal object PhoneAssist {
             remember(account, profile, sessionKey) {
                 account.api.nativeGateway.phoneProfileAccess(profile)
             }
+        val capturedHistoryEpoch = session?.historyEpoch
+        val capturedAccessRevision = session?.accessRevision
+        val capturedAliases = session?.physicalAliases().orEmpty()
         var allowed by remember(prefs) { mutableStateOf(policy(context).canFill) }
         DisposableEffect(prefs) {
             val listener =
@@ -272,8 +329,20 @@ internal object PhoneAssist {
             onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
         }
         if (!allowed) return null
-        return remember(context, account, profile, sessionKey, capturedAuth, capturedAccess) {
+        return remember(
+            context,
+            account,
+            profile,
+            sessionKey,
+            session,
+            capturedAuth,
+            capturedAccess,
+            capturedHistoryEpoch,
+            capturedAccessRevision,
+            capturedAliases,
+        ) {
             { message: ChatMsg, body: String, allowWorkgroupBody: Boolean ->
+                val aliases = capturedAliases + session?.physicalAliases().orEmpty()
                 val source =
                     PhoneAssistReplySource(
                         account = account,
@@ -285,6 +354,10 @@ internal object PhoneAssist {
                         profileAccess = capturedAccess,
                         messageRef = WeakReference(message),
                         allowWorkgroupBody = allowWorkgroupBody,
+                        sessionRef = session?.let(::WeakReference),
+                        expectedHistoryEpoch = capturedHistoryEpoch,
+                        expectedAccessRevision = capturedAccessRevision,
+                        physicalSessionAliases = aliases,
                     )
                 fill(context, source)
                 Unit
@@ -444,6 +517,11 @@ internal object PhoneAssist {
         message: String,
     ) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
 }
+
+internal fun SessionState.physicalAliases(): Set<String> =
+    listOfNotNull(historySessionId, sessionId, storedSessionId, confirmedRealSid)
+        .map { it.rawSessionId() }
+        .filterTo(LinkedHashSet(), String::isNotBlank)
 
 internal fun observeAccessibilityServicesState(
     registerListener: (onChanged: () -> Unit) -> AutoCloseable?,
