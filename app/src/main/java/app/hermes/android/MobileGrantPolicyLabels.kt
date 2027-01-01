@@ -109,8 +109,7 @@ internal class MobileGrantPolicyLabels(
         )
     val availableSectionHeader = text("可授权能力", "Available capabilities", "الصلاحيات المتاحة")
 
-    fun activeSectionHeader(count: Int): String =
-        text("已授权（$count）", "Granted ($count)", "الممنوحة ($count)")
+    fun activeSectionHeader(count: Int): String = text("已授权（$count）", "Granted ($count)", "الممنوحة ($count)")
 
     val badgeBlocked = text("已禁止", "Blocked", "محظور")
     val badgeLegacy = text("旧规则", "Legacy", "قاعدة قديمة")
@@ -528,14 +527,12 @@ internal class MobileGrantPolicyLabels(
     fun ledgerStopDesc(
         capability: String,
         op: String,
-    ): String =
-        text("停止 $capability $op", "Stop $capability $op", "إيقاف $capability $op")
+    ): String = text("停止 $capability $op", "Stop $capability $op", "إيقاف $capability $op")
 
     fun ledgerRevokeDesc(
         capability: String,
         op: String,
-    ): String =
-        text("撤权 $capability $op", "Revoke $capability $op", "سحب $capability $op")
+    ): String = text("撤权 $capability $op", "Revoke $capability $op", "سحب $capability $op")
 
     fun ledgerLoadMore(remaining: Int): String =
         text("显示更多（剩余 $remaining 条）", "Show more ($remaining left)", "عرض المزيد ($remaining متبقٍ)")
