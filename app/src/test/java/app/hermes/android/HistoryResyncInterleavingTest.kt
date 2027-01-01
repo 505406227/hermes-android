@@ -127,6 +127,7 @@ class HistoryResyncInterleavingTest {
     private fun response(
         log: Transcript,
         offset: Int = 0,
+        profile: String = "alpha",
     ): MockResponse {
         val page = log.page(offset)
         val rows =
@@ -138,7 +139,7 @@ class HistoryResyncInterleavingTest {
             .setHeader("Content-Type", "application/json")
             .setBody(
                 """
-                {"profile":"alpha","session_id":"chat","messages":[$rows],
+                {"profile":"$profile","session_id":"chat","messages":[$rows],
                  "pagination":{"order":"latest","limit":$PAGE_SIZE,"offset":$offset,"has_more":${page.hasMore}}}
                 """.trimIndent(),
             )
@@ -1133,7 +1134,7 @@ class HistoryResyncInterleavingTest {
                         assertFalse(alphaKey in search.recorded)
 
                         // Another bot's same-named session continues cleanly.
-                        server.enqueue(response(Transcript(), offset = 0))
+                        server.enqueue(response(Transcript(), offset = 0, profile = "beta"))
                         val betaOutcome = loader.fetchHistory(betaKey, 0)
                         assertTrue(betaOutcome is SessionMessagesOutcome.Success)
                         assertTrue(betaKey in available)
