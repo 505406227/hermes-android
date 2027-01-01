@@ -25,6 +25,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Pure-JVM behavioral tests driving the extracted `TurnOrchestrator` controllers directly
@@ -3815,6 +3816,117 @@ class TurnOrchestratorTest {
                     val coldRekey = coldState.trackSession("sid-rekey", "alpha", fromNativeCreate = true)
                     assertEquals(ChoiceCardPhase.Uncertain(0), coldOrchestrator.choicePhaseFor(coldRekey, "srv:99:p0:0"))
                     assertFalse(coldOrchestrator.chooseCardOption(coldRekey, "srv:99:p0:0", card, "北京") {})
+                } finally {
+                    scope.cancel()
+                }
+            }
+        }
+
+    @Test
+    fun directChoiceCardRefusalCommitsFinishedTurnBeforeRetry(): Unit =
+        runBlocking {
+            withTimeout(10_000L) {
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                try {
+                    val h = Harness(scope)
+                    val card = AssistantCard.Choices("出发城市", listOf("北京", "上海"))
+                    val sid = "sid-card-refusal-retry"
+                    val epoch = "0123456789abcdef0123456789abcdef"
+                    val savedReply =
+                        DraftReply(
+                            profile = "alpha",
+                            sessionId = sid,
+                            message = MessageReply("assistant", "历史选项说明", 11L, "msg-11"),
+                        )
+                    val savedRefs =
+                        ReferenceSelection(
+                            target = ReferenceTarget(profile = "alpha", project = "proj-choice", session = sid),
+                            items = listOf(SessionReference(id = "sid-ref-direct", title = "直发引用标题")),
+                        )
+                    val session =
+                        h.state.trackSession(sid, "alpha", fromNativeCreate = true).apply {
+                            saveComposer(
+                                ComposerQueue(draftReply = savedReply, draftReferences = savedRefs),
+                                draft = "北京",
+                            )
+                        }
+                    h.state.currentKey = session.key
+
+                    val submitAttempts = AtomicInteger(0)
+                    val target = RunningTarget("alpha", sid, epoch, NativeAdmission("adm-retry-2", 2L))
+                    h.connect.openHook = { _, _, _ ->
+                        val fixture =
+                            AuthoritySocketFixture(
+                                owner = NativeUploadOwner("acct-a", "alpha"),
+                                target = target,
+                                reply = { method, _ ->
+                                    when (method) {
+                                        "prompt.submit" -> {
+                                            val attempt = submitAttempts.incrementAndGet()
+                                            if (attempt == 1) {
+                                                throw NativeGatewayRpcException(-32602, "invalid_params")
+                                            }
+                                            JSONObject()
+                                                .put("status", "accepted")
+                                                .put("admission_id", "adm-retry-2")
+                                                .put("execution_generation", 2L)
+                                                .put("replay_epoch", epoch)
+                                                .put("ref", JSONObject().put("session_id", sid))
+                                        }
+                                        "prompt.receipt" ->
+                                            JSONObject()
+                                                .put("status", "accepted")
+                                                .put("admission_id", "adm-retry-2")
+                                                .put("execution_generation", 2L)
+                                                .put("replay_epoch", epoch)
+                                                .put("ref", JSONObject().put("session_id", sid))
+                                        else -> JSONObject()
+                                    }
+                                },
+                            ).apply {
+                                resumeSnapshot =
+                                    JSONObject()
+                                        .put("session_id", sid)
+                                        .put("stored_session_id", sid)
+                                        .put("replay_epoch", epoch)
+                                        .put("last_sequence", 0L)
+                                        .put("subscription_id", "sub")
+                                        .put("pending", JSONArray())
+                                        .put("authority_epoch", 1L)
+                                        .put("execution_generation", 1L)
+                                        .put("queue_held", false)
+                            }
+                        fixture.attach()
+                    }
+
+                    val settled1 = mutableListOf<ChoiceSelectionOutcome>()
+                    assertTrue(h.orchestrator.chooseCardOption(session, "25:0", card, "北京") { settled1 += it })
+                    session.runJob?.join()
+                    assertEquals(1, submitAttempts.get())
+                    assertEquals(listOf(ChoiceSelectionOutcome.Rejected), settled1)
+                    assertEquals(ChoiceCardPhase.Idle, h.orchestrator.choicePhaseFor(session, "25:0"))
+                    // Pre-admission refusal leaves a finished non-null LiveTurn until committed.
+                    assertNotNull(session.live)
+                    assertTrue(session.live!!.finished)
+                    val returnedEntry = session.queue.entries.single()
+                    assertEquals("北京", returnedEntry.text)
+                    assertTrue(returnedEntry.separateDraft)
+
+                    val settled2 = mutableListOf<ChoiceSelectionOutcome>()
+                    assertTrue(h.orchestrator.chooseCardOption(session, "25:0", card, "北京") { settled2 += it })
+                    withTimeout(5_000L) {
+                        while (settled2.isEmpty()) kotlinx.coroutines.delay(5L)
+                    }
+                    assertEquals(2, submitAttempts.get())
+                    assertEquals(listOf(ChoiceSelectionOutcome.Accepted), settled2)
+                    assertEquals(ChoiceCardPhase.Accepted(0), h.orchestrator.choicePhaseFor(session, "25:0"))
+                    assertEquals("北京", session.input)
+                    assertEquals(savedReply, session.queue.draftReply)
+                    assertEquals(savedRefs, session.queue.draftReferences)
+                    assertTrue(session.queue.entries.isEmpty())
+                    val activeTurn = session.live
+                    assertNotNull(activeTurn)
+                    h.state.turnExecution.invalidateAndCancel(session, expectedTurn = activeTurn!!)
                 } finally {
                     scope.cancel()
                 }

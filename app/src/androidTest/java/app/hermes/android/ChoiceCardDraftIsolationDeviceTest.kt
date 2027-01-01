@@ -4,8 +4,11 @@ import android.content.Context
 import android.os.SystemClock
 import androidx.compose.runtime.MutableState
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasContentDescription
@@ -73,16 +76,31 @@ class ChoiceCardDraftIsolationDeviceTest {
 
     private fun hasRole(role: Role): SemanticsMatcher = SemanticsMatcher.expectValue(SemanticsProperties.Role, role)
 
-    private fun waitUntilCondition(
+    private fun choiceOptionMatcher(option: String): SemanticsMatcher =
+        hasRole(Role.Button) and
+            hasText(option) and
+            SemanticsMatcher("choiceOnClickLabel($option)") { node ->
+                node.config.getOrNull(SemanticsActions.OnClick)?.label == "选择：$option"
+            }
+
+    private inline fun waitUntilCondition(
         timeoutMillis: Long = 10_000L,
+        stage: String = "condition",
         condition: () -> Boolean,
     ) {
         val deadline = SystemClock.uptimeMillis() + timeoutMillis
+        var lastClockError: String? = null
         while (true) {
-            runCatching { ui.mainClock.advanceTimeBy(50L) }
+            try {
+                ui.mainClock.advanceTimeBy(50L)
+            } catch (e: IllegalStateException) {
+                // No Compose root attached yet before first frame; retain error for timeout diagnostics.
+                lastClockError = "${e.javaClass.simpleName}: ${e.message}"
+            }
             if (condition()) return
             if (SystemClock.uptimeMillis() >= deadline) {
-                throw AssertionError("Timed out after ${timeoutMillis}ms waiting for condition")
+                val suffix = lastClockError?.let { " (lastClockError=$it)" }.orEmpty()
+                throw AssertionError("Timed out after ${timeoutMillis}ms waiting for $stage$suffix")
             }
             Thread.sleep(25L)
         }
@@ -99,6 +117,24 @@ class ChoiceCardDraftIsolationDeviceTest {
             .apply { isAccessible = true }
             .get(workspace) as ChatState
     }
+
+    private fun persistWorkspaceSync(
+        storage: AccountStorageScope,
+        state: ChatState,
+    ): Boolean =
+        WorkspacePersistenceCoordinator(
+            prefs = storage.chatPreferences(context),
+            accountKey = storage.key,
+            isLogged = { state.logged },
+            isRestored = { state.restored },
+            currentSession = { state.current },
+            composerSession = { state.composer },
+            sessionOrder = { state.order },
+            sessions = { state.sessions },
+            saveReadingPosition = {},
+            returningCheckpoints = state.returnedDrafts::returningCheckpoints,
+            commitReturnedDraftsIfWaiting = { null },
+        ).persist(sync = true)
 
     private fun attachmentBody(sid: String): String = (1..20).joinToString("\n") { "$sid 附件段落 $it" }
 
@@ -569,24 +605,25 @@ class ChoiceCardDraftIsolationDeviceTest {
                 phoneSheetState.value = false
             }
             scenario = ActivityScenario.launch(MainActivity::class.java)
-            waitUntilCondition(10_000L) {
+            waitUntilCondition(10_000L, stage = "main_activity_ready") {
                 var ready = false
                 scenario.onActivity { activity ->
                     val state = activity.workspaceState()
                     if (state != null && state.logged && state.restored && state.queueRestoreReady) {
                         val existing =
                             state.sessions.values.firstOrNull { it.sessionId == sid }
-                                ?: state.trackSession(sid, "default", fromNativeCreate = true).also {
-                                    it.messages =
-                                        historyRows.map { (msgId, body) ->
-                                            ChatMsg(
-                                                "assistant",
-                                                listOf(Part.Text(body)),
-                                                serverId = msgId,
-                                            )
-                                        }
-                                    it.noMore = true
+                                ?: state.trackSession(sid, "default", fromNativeCreate = true)
+                        if (existing.messages.isEmpty()) {
+                            existing.messages =
+                                historyRows.map { (msgId, body) ->
+                                    ChatMsg(
+                                        "assistant",
+                                        listOf(Part.Text(body)),
+                                        serverId = msgId,
+                                    )
                                 }
+                            existing.noMore = true
+                        }
                         if (state.sessions.values.none { it.botProfile == "other" }) {
                             state.trackSession("sid-other", "other", fromNativeCreate = true)
                         }
@@ -597,7 +634,7 @@ class ChoiceCardDraftIsolationDeviceTest {
                 }
                 ready
             }
-            runCatching { ui.mainClock.advanceTimeBy(100L) }
+            ui.mainClock.advanceTimeBy(100L)
             block(scenario, storage, account)
         } finally {
             runCatching { scenario?.close() }
@@ -674,8 +711,8 @@ class ChoiceCardDraftIsolationDeviceTest {
         ).use { server ->
             withRegisteredMainActivity(server, sid) { scenario, _, _ ->
                 try {
-                    val choiceButton = hasRole(Role.Button) and hasText("北京")
-                    waitUntilCondition(10_000L) {
+                    val choiceButton = choiceOptionMatcher("北京")
+                    waitUntilCondition(10_000L, stage = "direct_choice_enabled") {
                         runCatching { ui.onNode(choiceButton).assertIsEnabled() }.isSuccess
                     }
                     ui.onNodeWithTag("composer-text").performTextReplacement("北京")
@@ -683,6 +720,11 @@ class ChoiceCardDraftIsolationDeviceTest {
                     scenario.onActivity { activity ->
                         val state = checkNotNull(activity.workspaceState())
                         val session = state.sessions.values.single { it.sessionId == sid }
+                        assertTrue(
+                            session.saveComposer(
+                                session.queue.copy(draftReply = savedReply, draftReferences = savedRefs),
+                            ),
+                        )
                         val store = ComposerAttachmentStore(context)
                         val intake =
                             AttachmentIntake(state, store) { target, items ->
@@ -692,11 +734,6 @@ class ChoiceCardDraftIsolationDeviceTest {
                             intake.paste(session) {
                                 SmartPastePolicy.classifyClipboardEntries(emptyList(), attachmentBody(sid))
                             },
-                        )
-                        assertTrue(
-                            session.saveComposer(
-                                session.queue.copy(draftReply = savedReply, draftReferences = savedRefs),
-                            ),
                         )
                         importDone = true
                     }
@@ -743,15 +780,15 @@ class ChoiceCardDraftIsolationDeviceTest {
                     assertEquals(0, server.uploadCount.get())
 
                     // 3. Switch bot + real Activity recreate preserves draft, attachment bytes, reply, and refs.
+                    //    Per #1869, do not call test-side persistWorkspaceSync here; Step 2's real send persisted it.
                     scenario.onActivity { activity ->
                         val state = checkNotNull(activity.workspaceState())
                         val other = state.sessions.values.single { it.botProfile == "other" }
                         state.currentKey = other.key
                     }
                     ui.mainClock.advanceTimeBy(100L)
-                    ui.waitForIdle()
                     scenario.recreate()
-                    waitUntilCondition(10_000L) {
+                    waitUntilCondition(10_000L, stage = "direct_recreate_verified") {
                         var verified = false
                         scenario.onActivity { activity ->
                             val state = activity.workspaceState() ?: return@onActivity
@@ -820,7 +857,7 @@ class ChoiceCardDraftIsolationDeviceTest {
                     val qualifiedSid = profileSessionKey("default", sid)
                     // Wait until client has genuinely observed working activity and listed the session
                     // before opening via the real sidebar UI so DirectorySessionRouter takes AttachLiveStream.
-                    waitUntilCondition(10_000L) {
+                    waitUntilCondition(10_000L, stage = "fifo_ready_to_attach") {
                         var readyToAttach = false
                         scenario.onActivity { activity ->
                             val state = activity.workspaceState() ?: return@onActivity
@@ -831,25 +868,86 @@ class ChoiceCardDraftIsolationDeviceTest {
                         readyToAttach
                     }
                     val sidebarLabel = context.getString(R.string.parity_menu_recents)
-                    ui.onNode(hasContentDescription(sidebarLabel, substring = true)).performClick()
-                    waitUntilCondition(8_000L) {
-                        runCatching { ui.onNodeWithText("选择出发城市").assertExists() }.isSuccess
+                    val backLabel = context.getString(R.string.parity_top_back)
+                    val navMatcher =
+                        hasContentDescription(sidebarLabel, substring = true) or
+                            hasContentDescription(backLabel, substring = true)
+                    waitUntilCondition(8_000L, stage = "fifo_nav_button") {
+                        ui.onAllNodes(navMatcher).fetchSemanticsNodes().isNotEmpty()
+                    }
+                    if (ui.onAllNodes(hasContentDescription(sidebarLabel, substring = true)).fetchSemanticsNodes().isNotEmpty()) {
+                        ui.onNode(hasContentDescription(sidebarLabel, substring = true)).performClick()
+                    } else {
+                        ui.onNode(hasContentDescription(backLabel, substring = true)).performClick()
+                    }
+                    ui.mainClock.advanceTimeBy(400L)
+                    waitUntilCondition(8_000L, stage = "fifo_session_row_visible") {
+                        runCatching {
+                            val node = ui.onNodeWithText("选择出发城市").assertIsDisplayed().fetchSemanticsNode()
+                            node.boundsInRoot.left >= 0f
+                        }.getOrDefault(false)
                     }
                     ui.onNodeWithText("选择出发城市").performClick()
-                    waitUntilCondition(15_000L) {
-                        var attached = false
+                    var diagSession: SessionState? = null
+                    var diagIsCurrent = false
+                    var diagActiveListSeen = false
+                    var diagWritePolicyWritable = false
+                    var diagDirectoryViewOnly = false
+                    var diagHasActiveOwner = false
+                    var diagQueueNotice: String? = null
+                    var diagResumeSent = false
+                    var diagAttachment: AttachmentState? = null
+                    var diagQueueIdle = false
+                    var diagJobActive = false
+                    val attachDeadline = SystemClock.uptimeMillis() + 15_000L
+                    while (true) {
+                        try {
+                            ui.mainClock.advanceTimeBy(50L)
+                        } catch (_: IllegalStateException) {
+                            // No Compose root attached yet.
+                        }
                         scenario.onActivity { activity ->
                             val state = activity.workspaceState() ?: return@onActivity
-                            val session = state.sessions.values.firstOrNull { it.sessionId == sid } ?: return@onActivity
-                            attached =
-                                state.current.sessionId == sid &&
-                                session.attachmentState == AttachmentState.Attached &&
-                                session.queueIdleConfirmed &&
-                                session.runJob?.isActive != true
+                            val session =
+                                state.sessions.values.firstOrNull {
+                                    it.botProfile == "default" && it.sessionId == sid
+                                }
+                            diagSession = session
+                            diagIsCurrent = session != null && state.current === session
+                            diagWritePolicyWritable = session?.writePolicy?.canWrite == true
+                            diagDirectoryViewOnly = session?.directoryViewOnly == true
+                            diagHasActiveOwner = session != null && state.turnExecution.hasActiveOwner(session)
+                            diagQueueNotice = session?.queueNotice
+                            diagAttachment = session?.attachmentState
+                            diagQueueIdle = session?.queueIdleConfirmed == true
+                            diagJobActive = session?.runJob?.isActive == true
                         }
-                        attached
+                        diagActiveListSeen = server.frames.any { it.optString("method") == "session.active_list" }
+                        diagResumeSent = server.frames.any { it.optString("method") == "session.resume" }
+                        if (diagIsCurrent &&
+                            diagAttachment == AttachmentState.Attached &&
+                            diagQueueIdle &&
+                            !diagJobActive
+                        ) {
+                            break
+                        }
+                        if (SystemClock.uptimeMillis() >= attachDeadline) {
+                            assertNotNull(diagSession)
+                            assertTrue(diagIsCurrent)
+                            assertTrue(diagActiveListSeen)
+                            assertTrue(diagWritePolicyWritable)
+                            assertFalse(diagDirectoryViewOnly)
+                            assertFalse(diagHasActiveOwner)
+                            assertNull(diagQueueNotice)
+                            assertTrue(diagResumeSent)
+                            assertEquals(AttachmentState.Attached, diagAttachment)
+                            assertTrue(diagQueueIdle)
+                            assertFalse(diagJobActive)
+                            break
+                        }
+                        Thread.sleep(25L)
                     }
-                    waitUntilCondition(8_000L) {
+                    waitUntilCondition(8_000L, stage = "fifo_active_list_seen") {
                         server.frames.any { it.optString("method") == "session.active_list" }
                     }
                     scenario.onActivity { activity ->
@@ -869,7 +967,7 @@ class ChoiceCardDraftIsolationDeviceTest {
                             ),
                         )
                     }
-                    val choiceButton = hasRole(Role.Button) and hasText("北京")
+                    val choiceButton = choiceOptionMatcher("北京")
                     waitUntilCondition(10_000L) {
                         runCatching { ui.onNode(choiceButton).assertIsEnabled() }.isSuccess
                     }
@@ -929,46 +1027,60 @@ class ChoiceCardDraftIsolationDeviceTest {
                         queued
                     }
                     assertEquals(0, server.submitCount.get())
-                    waitUntilCondition(5_000L) {
+                    waitUntilCondition(5_000L, stage = "fifo_hourglass_visible") {
                         runCatching {
                             ui.onNodeWithText("⏳").assertExists()
                             ui.onNodeWithText("✓").assertDoesNotExist()
                         }.isSuccess
                     }
+                    assertEquals(0, server.submitCount.get())
 
                     // Release session.holdQueue(false) on the already-attached session
                     // so real MainActivity Root dispatches FIFO naturally without poking queueIdleConfirmed.
                     scenario.onActivity { activity ->
+                        val state = checkNotNull(activity.workspaceState())
                         val session =
-                            checkNotNull(activity.workspaceState())
-                                .sessions.values
-                                .single { it.sessionId == sid }
+                            state.sessions.values.single {
+                                it.botProfile == "default" && it.sessionId == sid
+                            }
+                        assertTrue(state.current === session)
                         session.holdQueue(false)
                     }
-                    waitUntilCondition(10_000L) { server.acceptedSubmitCount.get() == 2 }
+                    waitUntilCondition(10_000L, stage = "fifo_two_submits_accepted") { server.acceptedSubmitCount.get() == 2 }
                     val submits = server.promptSubmitFrames()
+                    assertEquals(2, submits.size)
+                    assertEquals(2, server.submitCount.get())
+                    submits.forEach { frame ->
+                        assertEquals(sid, frame.getJSONObject("params").getString("session_id"))
+                    }
                     assertEquals(
                         listOf("先发这条", "北京"),
                         submits.map { it.getJSONObject("params").getString("text") },
                     )
                     assertIsolatedChoiceSubmitFrame(submits.last(), sid, "北京", forbidden)
                     assertEquals(0, server.uploadCount.get())
-                    waitUntilCondition(5_000L) {
+                    waitUntilCondition(5_000L, stage = "fifo_check_visible") {
                         runCatching {
                             ui.onNodeWithText("✓").assertExists()
                             ui.onNodeWithText("⏳").assertDoesNotExist()
                         }.isSuccess
                     }
                     scenario.onActivity { activity ->
+                        val state = checkNotNull(activity.workspaceState())
                         val session =
-                            checkNotNull(activity.workspaceState())
-                                .sessions.values
-                                .single { it.sessionId == sid }
+                            state.sessions.values.single {
+                                it.botProfile == "default" && it.sessionId == sid
+                            }
+                        assertTrue(state.current === session)
+                        assertTrue(session.queue.entries.isEmpty())
                         assertEquals("北京下周出发", session.input)
                         assertEquals(listOf(savedFile), session.draftAttachments)
                         assertEquals(savedReply, session.queue.draftReply)
                         assertEquals(savedRefs, session.queue.draftReferences)
                     }
+                    assertEquals(2, server.submitCount.get())
+                    assertEquals(2, server.promptSubmitFrames().size)
+                    assertEquals(0, server.uploadCount.get())
                 } finally {
                     savedFile?.let(ComposerAttachmentStore(context)::discard)
                 }
@@ -1009,9 +1121,9 @@ class ChoiceCardDraftIsolationDeviceTest {
                         ),
                     )
                 },
-            ) { scenario, _, _ ->
-                val choiceButton = hasRole(Role.Button) and hasText("北京")
-                waitUntilCondition(10_000L) {
+            ) { scenario, storage, _ ->
+                val choiceButton = choiceOptionMatcher("北京")
+                waitUntilCondition(10_000L, stage = "recreate_two_cards_enabled") {
                     ui.onAllNodes(choiceButton).fetchSemanticsNodes().size >= 2 &&
                         runCatching { ui.onAllNodes(choiceButton)[0].assertIsEnabled() }.isSuccess
                 }
@@ -1036,15 +1148,17 @@ class ChoiceCardDraftIsolationDeviceTest {
                 }
 
                 // Pause queue and recreate Activity (not OS process kill).
+                // Pre-seeds the synthetic session index in KEY_SESSIONS before ActivityScenario.recreate() (#1869).
                 scenario.onActivity { activity ->
+                    val state = checkNotNull(activity.workspaceState())
                     val session =
-                        checkNotNull(activity.workspaceState())
-                            .sessions.values
+                        state.sessions.values
                             .single { it.sessionId == sid }
                     assertTrue(session.saveComposer(session.queue.copy(paused = true)))
+                    assertTrue(persistWorkspaceSync(storage, state))
                 }
                 scenario.recreate()
-                waitUntilCondition(10_000L) {
+                waitUntilCondition(10_000L, stage = "recreate_state_ready") {
                     var ready = false
                     scenario.onActivity { activity ->
                         val state = activity.workspaceState() ?: return@onActivity

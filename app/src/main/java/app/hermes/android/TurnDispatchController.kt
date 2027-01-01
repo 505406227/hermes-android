@@ -1090,6 +1090,7 @@ internal class TurnDispatchController(
                 return enqueued
             }
         }
+        s.live?.takeIf { it.finished }?.let { settlement.commitTurn(s, it) }
         if (s.live != null || s.nativePending != null || s.preparingPhonePrompt) return false
         val singleAction =
             if (returnedEntry != null) {
