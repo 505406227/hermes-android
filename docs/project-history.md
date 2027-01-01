@@ -1,16 +1,16 @@
 # Hermes Android 的来路与关键取舍
 
-公开主线的根提交 `3494e05`（2026 年 12 月 15 日）已是 1.0.1 构建 24，当时启用 Compose 但不含本机服务器。最新验证指标、未通过项与冻结包 `53` 的证据口径统一以[开发交接](handoff.md#当前状态)和[覆盖矩阵](feature-coverage.md)为准；下文记录现行决策（H18、H17）、长期原则（H01–H06）与历史沿革归档（H07–H16）。
+公开主线的根提交 `3494e05`（2026 年 12 月 15 日）已是 1.0.1 构建 24，当时启用 Compose 但不含本机服务器。最新验证指标、未通过项与个人测试包 `53` 的证据口径统一以[开发交接](handoff.md#当前状态)和[覆盖矩阵](feature-coverage.md)为准；下文记录现行决策（H18、H17）、长期原则（H01–H06）与历史沿革归档（H07–H16）。
 
 > **提交映射说明**：本沿革中标明原包、原草稿或历史实测的提交保留原证（不代表同树新提交已重测或重签），括注“同树”为现主线 `main` 可达且 Git tree 完全一致的提交；纯代码定位提交已直接替换为现主线可达同树提交。
 
 ## 当前主线关键决策（H18 · 原 `d25abef3`[同树 `115811c7`] 及后续增量，2026-12-30）
 
-- **长期版本规则（用户决定）**：`versionName` 跟踪已验证支持的最高上游 Hermes Agent 版本（当前 `1.1.2`）；同一上游版本下的应用修复与优化保持 `versionName = "1.1.2"` 并单调递增 `versionCode`。机器可读标签与文件名保留构建号；严禁重签/重发 `1.1.2 (53)` 或修改历史标签。
+- **长期版本规则（用户决定）**：`versionName` 跟踪已验证支持的最高上游 Hermes Agent 版本（当前 `1.1.2`）；同一上游版本下的应用修复与优化保持 `versionName = "1.1.2"` 并单调递增 `versionCode`。机器可读标签与文件名保留构建号，修订版使用新的构建号和标签。
 - **OCR `1456` 分辨率对齐（工程选择，`aee0e389`）**：将 `MAX_OCR_LONG_SIDE` 与 `MAX_PHONE_VIEW_LONG_SIDE` 统一为 `1456`，默认超时 `28_000L`（超时或空结果维持严格 fail-closed），降低视觉识别延迟同时保留目标定位精度与敏感页拦截。
 - **更新文案本地化与 BiDi 修复（`1ab40ba7`）**：非修订版（`!sameRevision`）与无更新时的当前版本标签在 ZH/EN/AR 全量本地化，修复阿拉伯语 `AL` 起首 BiDi 顺序，并移除反向中文测试断言。
 - **审批边界收敛（`8a779aff` 替代未单独推送的 `cc15cd17`）**：明确移除 `cc15cd17` 引入的启发式 CUA 自动审批与整生命周期 `isPromptMorphed` TouchYield 豁免；保留上游原生审批、用户可控的 App 手机操控授权与 `ComposerPhoneControlPausedBar`（不重置历史）。
-- **W8 `phone_calendar` 主线合入（原 `21132055`[同树 `2c6dbd56`]）**：冻结包 `53`（原 `c7a0971b`，同树 `428fd852`）不含该路径；主线已合入并完成双 ABI 重打包（`phone_calendar=3, phone_documents=7`），覆盖 `ONCE` 读取、改期保留 `CalendarContract.Reminders` 行（非真实系统闹钟响铃）与撤权拦截。
+- **W8 `phone_calendar` 主线合入（原 `21132055`[同树 `2c6dbd56`]）**：个人测试包 `53`（原 `c7a0971b`，同树 `428fd852`）不含该路径；主线已合入并完成双 ABI 重打包（`phone_calendar=3, phone_documents=7`），覆盖 `ONCE` 读取、改期保留 `CalendarContract.Reminders` 行（非真实系统闹钟响铃）与撤权拦截。
 - **其余关键工程与架构里程碑**：
   - 无障碍状态实时刷新（`0e558a88`）：经监听与服务修订号实时更新开关状态。
   - 运行进度通知 v2 与渠道设置（`66fdc946`、`bcaf70da`、`e1d53806`）：接入多会话进度、每路由 `PendingIntent` 与 `hermes_agent_live_progress` 渠道控制。
@@ -19,7 +19,7 @@
   - 模块增量拆分（`66cb7401`、`eaa6f5ab`）：已合入 `SessionPersistenceModels.kt` 与 `ParityOpsRoutes.kt`（详见[模块边界蓝图](architecture/module-boundaries.md)）。
 - **状态指引**：CI（`52686830997`）、JVM/ktlint、API 34 定向与冷启/升级结果、W9 Phase B 未通过详情及后续未覆盖项均统一登记在[开发交接 · 当前状态](handoff.md#当前状态)。
 
-## 冻结个人包 `53` 决策快照（H17 · 原 `c7a0971b`[同树 `428fd852`]，2026-12-29 至 30 日）
+## 个人测试包 `53` 决策快照（H17 · 原 `c7a0971b`[同树 `428fd852`]，2026-12-29 至 30 日）
 
 - **上游 `v1.1.2` 对齐（用户与工程基线）**：`app/build.gradle.kts` 为 `versionCode = 53`、`versionName = "1.1.2"`、`minSdk = 34`（Android 14）、`targetSdk = 36`；内置运行时对齐上游 Hermes Agent `v1.1.2`（`d8778557d325`），打包 `anthropic` 与官方 `hermes-mobile-app-connector` `2.0.4` 并保留用户配置（`b4dc7ee8`、`2eae29da`），兼容远端 `v1.1.1`。
 - **发布构建有意保持 `isMinifyEnabled = false`**：当前发布构建不开启 R8 缩减，不视为缺陷；`app/proguard-rules.pro` 保留在库供未来按需启用。
@@ -28,7 +28,7 @@
 - **D-06 一体化首启入口与持久化队列（`c7a0971b`）**：现行规则见[首次使用](design-system/plain-language.md#首次使用)。整合非官方身份、Nous 致谢、官方应用链接、本机/远端连接与可选系统权限（零 Bot 自动授权、队列进度按安装持久化、部分拒绝或跳过仍可进入对话），替代早期两步向导原型。
 - **API 34 / 35+ `dataSync` 前台服务超时与重置（`c7a0971b`）**：`MobileConnectorBackgroundService.kt` 区分 API 34 单参 `onTimeout(startId)` 与 API 35+ 双参 `onTimeout(startId, fgsType)` 24 小时滚动窗口 6 小时上限，并通过 `currentFgsResetEpoch()` 追踪回前台后的配额重置。
 - **Stage 3 领域加固（`571ed6d2`–`8dad43dd`）**：合入多日历歧义消除、提醒失败关闭、损坏授权记录隔离、Health Connect 隐私边界与分组 IPC 及取消前核查、受理前 RPC 分类、自托管中继多线程 WSGI、触控让步、MCP/中继/认证/检索/阅读位置及账单、定时、回滚与 webhook 合同对齐。
-- **包 `53` 边界与冻结口径**：`phone_calendar` 相关提交（`7129a009`、`56dd4112`、`5fccde38`）未合入 `c7a0971b`（后续经 W8 `2c6dbd56` 合入主线）。正式签名授权**仅适用于构建 `53`**（产物与校验见[开发交接](handoff.md#当前状态)，禁止公开发布、严禁重签/重发）。
+- **构建 `53` 的范围**：`phone_calendar` 相关提交（`7129a009`、`56dd4112`、`5fccde38`）未合入 `c7a0971b`（后续经 W8 `2c6dbd56` 合入主线）。该版本仅供个人测试，未公开发布。产物与校验见[开发交接](handoff.md#当前状态)。
 
 ## 长期产品取舍（H01–H06）
 

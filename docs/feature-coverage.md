@@ -1,7 +1,7 @@
 # Hermes Android 全量能力覆盖矩阵
 
-> **当前 `main` 与冻结个人包 `53`（历史快照见下文）**
-> - **当前主线构建配置与验证状态**：当前 `versionCode` / `versionName` / `minSdk` / `targetSdk` 以 [`app/build.gradle.kts`](../app/build.gradle.kts) 为准，最新主线基线与分层验证结果统一见[开发交接](handoff.md#当前状态)（本处不重复抄录多套构建号或分数）。冻结个人 ARM64 包 `53` 仍对应原 `c7a0971b`[同树 `428fd852`]（SHA-256 `ea8d0910a360fbfd5367219bc23687bae5acda2d6a2dad796ed45d39116f4edd`，签名授权**仅适用于 `53`**，禁止公开发布、重签或重发）；公开 GitHub Releases `Latest` 为 **`v1.0.8-50`**，构建 `51`、`52` 为**已撤回草稿**。发布构建有意保持 `isMinifyEnabled = false`。
+> **当前 `main` 与个人测试包 `53`（历史快照见下文）**
+> - **当前主线构建配置与验证状态**：当前 `versionCode` / `versionName` / `minSdk` / `targetSdk` 以 [`app/build.gradle.kts`](../app/build.gradle.kts) 为准，最新主线基线与分层验证结果统一见[开发交接](handoff.md#当前状态)。公开版本见[发行说明](../RELEASE_NOTES.md)。发布构建保持 `isMinifyEnabled = false`。
 > - **独立未覆盖边界**：真实网关冷启动、FCM 与第三方渠道、官方连接器 `v2.0.4` 日历修改/重复提醒协议缺口（`DISC-08`）、真实系统闹钟/Cron 触发、可交互聊天/滚动/附件性能、L08 外部三方服务与 L09 ARM64 真机仍待单独验证。
 
 > **历史归档快照（仅供追溯，不代表当前验收结论）**
@@ -19,7 +19,7 @@
 
 ### 0.1 版本基线（历史快照：`bfde05e` 记录的原 `3983fcd`[同树 `ba90b1b`] 验收结果）
 
-> 当前 `origin/main` 主线构建号与基线见 [`app/build.gradle.kts`](../app/build.gradle.kts) 与[开发交接](handoff.md#当前状态)（冻结个人包 `53` 仍对应原 `c7a0971b`[同树 `428fd852`]）。以下表格保留 `3983fcd` 历史基线供追溯。
+> 当前 `origin/main` 主线构建号与基线见 [`app/build.gradle.kts`](../app/build.gradle.kts) 与[开发交接](handoff.md#当前状态)（个人测试包 `53` 仍对应原 `c7a0971b`[同树 `428fd852`]）。以下表格保留 `3983fcd` 历史基线供追溯。
 
 | 维度 | 精确仓库 / 版本 / Commit SHA | 状态 | 备注 |
 | --- | --- | --- | --- |
@@ -89,7 +89,7 @@
 | H-UX 第五章交互与 R15 性能 | 3 | 0 | 3 | 0 | 0 | 0 | 0 | **3/3 已闭环推送 + L05 R15 64 条 0 漂移实测 PASS（`Kotlin 2.5.0 + targetSdk=36` 复验 PASS）** |
 | DISC 源码审计、演进与 L06 增量 | 20 | 0 | 18 | 0 | 0 | 2 | 0 | **18/18 项工程增量均已闭环推入（含 L06 `DISC-17..20` 清零 + Q-05 31/31）**；2 项经证实上游/平台限制 |
 | BLIND 第 1 轮独立盲审增量 | 12 | 0 | 12 | 0 | 0 | 0 | 0 | **12/12 项已实现待真机回归**（`BLIND-12` i18n/RTL 已过 L05；发布保持 `isMinifyEnabled = false` 为既定配置，非缺陷） |
-| **合计** | **248** | **0** | **238** | **1** | **7** | **2** | **0** | **基线 248 项统计（`3983fcd` 快照，BLIND-12 口径已更新）；冻结包 53（`c7a0971b`）与当前 `main`（`d25abef3`）增量状态见文首** |
+| **合计** | **248** | **0** | **238** | **1** | **7** | **2** | **0** | **基线 248 项统计（`3983fcd` 快照，BLIND-12 口径已更新）；个人测试包 53（`c7a0971b`）与当前 `main`（`d25abef3`）增量状态见文首** |
 
 ---
 
@@ -571,9 +571,9 @@
 | **已推批次 1–37（全量功能+总装+L06+0错Lint）** | 原 `9745367..76c65fa`[同树 `5c069e2..39a6573`] | `PASS`(三路审) | `PASS`(0错Lint) | `PASS`(1,257/1,257) | `PASS`(88/88 Py+16K ABI) | 套件就绪 | **PASS(R1+R2 18/19+1 清零)** | `UNV` | `UNV` | `UNV` | `UNV` | 全量 A–X/V.1–V.4、Card B/D、17 项 L06 修复、双架构载荷离线重建 PASS |
 | **已推批次 38–47（Round 2 24 项闭环 + L05 18/18）** | 原 `0dd118c..ee04004`[同树 `1c47d1f..e09fb3d`] | `PASS`(三路审) | `PASS`(0错Lint) | `PASS`(1,293/1,293) | `PASS` | **PASS(18/18)** | 已通(R2) | `UNV` | `UNV` | `UNV` | `UNV` | Round 2 6 组 24/24 缺口清零 + 实测修复 `SystemPermissionRouter` Android 14 `SecurityException`（原 `404f846`[同树 `57e8fbf`]） |
 | **已推批次 48–50（Q-05 + T4/T2 + L-05 终极回归）** | 原 **`7abf09f..3983fcd`**[同树 `a4b2d12..ba90b1b`] | **`PASS`(三路审)** | **`PASS`(Kotlin 2.5.0 + `targetSdk=36` 全仓 0 错 Lint)** | **`PASS`(1,294/1,294, 204套)** | **`PASS`(ARM64 `verify_abi` 176/176 + 88/88 Py)** | **`PASS`(19/19 100% GREEN)** | **`PASS`(Q-05 Git 31/31 + R2 清零)** | `UNV` | `UNV` | `UNV` | `UNV` | 干净 AVD `HermesApi34Verify` (`x86_64`, `Kotlin 2.5.0 + targetSdk=36`)：`WebCommentModeDeviceTest` **1/1**(15.1s, 真 GeckoView 162)、`ParityModules` **8/8**、`R15` **2/2**（64 条中位 51–67 ms / 16 步分离流式 0 漂移 `baselineY=320.0`）、`Installation` **2/2**、`ReadingIsolation` **5/5**、`ReadingLine` **1/1**；原 `8d46206`[同树 `dfaf98d`] ARM64 APK (`296.5 MB`) `verify_abi.py` **176/176** (`example4K: []`) |
-| **冻结个人包 `53`（Stage 3 收口）** | 原 **`c7a0971b`**[同树 `428fd852`] | `PASS` | `PASS`（CI `52579056908` `5/5`） | `PASS`(355套/3,221项) | `PASS`(ktlint 1.5.0 + 178/178 16 KiB) | 部分（14 套 `151/151`，另 3 处过时断言；触控让手缺陷） | `PASS`(`v1.1.2` 双端 `11.09s`、`demo_lab_v112` `8/8`) | `UNV` | `UNV` | `UNV` | **`PASS`(仅个人 `53`)** | 冻结产物 `build/release-assets-53/Hermes-Android-1.1.2-53-arm64.apk`（SHA-256 `ea8d0910...116f4edd`）；同签 `50/51/52→53` 升级已核；不含 `phone_calendar`、OCR `1456`、更新文案本地化与审批边界收敛；签名授权仅限 `53`，禁公开发布 |
+| **个人测试包 `53`（Stage 3 收口）** | 原 **`c7a0971b`**[同树 `428fd852`] | `PASS` | `PASS`（CI `52579056908` `5/5`） | `PASS`(355套/3,221项) | `PASS`(ktlint 1.5.0 + 178/178 16 KiB) | 部分（14 套 `151/151`，另 3 处过时断言；触控让手缺陷） | `PASS`(`v1.1.2` 双端 `11.09s`、`demo_lab_v112` `8/8`) | `UNV` | `UNV` | `UNV` | **`PASS`(仅个人 `53`)** | 个人测试包 `build/release-assets-53/Hermes-Android-1.1.2-53-arm64.apk`（SHA-256 `ea8d0910...116f4edd`）；同签 `50/51/52→53` 升级已核；不含 `phone_calendar`、OCR `1456`、更新文案本地化与审批边界收敛；仅个人使用，未公开发布 |
 | **历史阶段快照（非当前基线）** | 原 **`d25abef3`**[同树 `115811c7`]（当时快照） | `PASS`（OCR/本地化/审批收敛） | `PASS`（CI `52686830997` 5 活动任务绿；`ktlintCheck` 绿） | `PASS`(当时 `362` 套 / `3,313` 项) | `PASS`（当时 `UI_COPY_AUDIT=5400/0`） | 定向通过 + 冷启动 A/B + 隔离冷升 | W8 `phone_calendar` 通过；W9 Check 0 + Phase A 通过 | 旧 W9 Phase B 未通过（`passed=false, score=15`） | `UNV` | `UNV` | `UNV` | 当时快照仅供追溯，现行基线与最新结果统一见[开发交接](handoff.md#当前状态) |
-| **下游独立验证门禁（尚未覆盖）** | 待后续复验/真机执行 | — | — | — | — | 待 W9 可验证正向区分后的滚动暂停方案复验、可交互聊天/滚动/附件性能、API 35/36 Predictive Back / FGS 6h | 待 `v2.0.4` 协议缺口（`DISC-08`）、Cron 与系统时钟闹钟响铃 | 待 W9 四应用实测通过（`V4-01..07` 已验与未验边界见下一行） | 待真 FCM/支付/三方渠道 | 待物理 ARM64 真机 | 严禁重签/重发 `1.1.2 (53)`；后续构建需按长期版本规则递增 `versionCode` 并另获签名授权（保持 `isMinifyEnabled = false`） | 严格分离已验与未验范围，绝不拿模拟器/单测替代真机与发版门禁 |
+| **下游独立验证门禁（尚未覆盖）** | 待后续复验/真机执行 | — | — | — | — | 待 W9 可验证正向区分后的滚动暂停方案复验、可交互聊天/滚动/附件性能、API 35/36 Predictive Back / FGS 6h | 待 `v2.0.4` 协议缺口（`DISC-08`）、Cron 与系统时钟闹钟响铃 | 待 W9 四应用实测通过（`V4-01..07` 已验与未验边界见下一行） | 待真 FCM/支付/三方渠道 | 待物理 ARM64 真机 | 按[发布流程](../CONTRIBUTING.md#发布新版本)核对新构建的签名和产物 | 严格分离已验与未验范围，绝不拿模拟器/单测替代真机与发版门禁 |
 | `V4-01`..`V4-07` 自然语言集 | 原 `8e234f8`[同树 `a511010`] 套件 + `10110f41`..`5edf879d` 模拟器 L07 | `PASS` | `PASS` | `PASS`(8/8) | `SYNTH`(真实执行器) | `UNV` | `UNV` | `V4-01..07` 模拟器 L07 已验（`V4-05`「此手机」本机通知已实发/元旦跳过/纯自然语言取消 0 交互通过；Cron/系统时钟触发仍待） | `UNV` | `UNV` | `UNV` | JVM 真实执行器套件 8/8 PASS 不能替代真实模型 L07 与真机 L09；详细每行边界见第 4 节 V.4（`V4-05` 本机通知已实发，其余待 `v2.0.4`/Cron/系统时钟/L09） |
 
 ---
@@ -591,7 +591,7 @@
 | `DISC-05` | 技术栈审计 | `H-TECH-01/02/03` | 冗余 `EXECUTE_APP_FUNCTIONS`、`lifecycle` 版本分裂、API 37 `ACCESS_LOCAL_NETWORK` | **`d004317` + `593b04c` 已消除前两项**，API 37 记入 `H-TECH-03` | `已实现但仍待验证` |
 | `DISC-06` | 技术栈审计 | `H-TECH-01/02` | `technology-versions.csv` 过期且缺 CI | **`593b04c` 已刷新 CSV 并合入 `.github/workflows/android-ci.yml`** | `已实现但仍待验证` |
 | `DISC-07` | Android 源码审计 | `A-11`, `K-01`, `H-RESTR-15` | `LibraryArtifactIndex:17` 拦 `/api/files` & `/api/fs`；Cloud 禁启连 | **`241fdf4`（Cloud）+ `3e3949b`（`LibraryArtifactIndex`）已解除**；`LibraryArtifactsScreen` 路由已按 Round 2 闭环 | `已实现但仍待验证` |
-| `DISC-08` | 上游连接器审计 | `V1-02/05/07`, `V4-01/02/05/07` | **经源码证实之上游协议限制**：`hermes-mobile-app-connector` `2.0.4`（`104633df`）缺 `calendar.update/delete`/日历 `alarms`/RRULE、`reminders.delete`/节假日跳过；Core `liveness.py:56` `os` 仅 `windows\|macos\|linux` | 如实记录；Android 原生执行器已完整实现 CRUD/提醒/RRULE/6 地区节假日（`97e086a`），并分列本机扩展与纯远端边界。**交叉说明**：`53` 后合入 `d25abef3` 的内嵌 `phone_calendar`（原 `21132055`[同树 `2c6dbd56`]，冻结包 `53` 不含）属独立本机插件路径（API 34 已验 `ONCE` 读取、改期保留 `CalendarContract.Reminders` 行[非真实系统闹钟响铃]与撤权返回 `authorization_revoked`），不改变上游连接器 `2.0.4` 的协议限制 | `经证实的平台或上游限制` |
+| `DISC-08` | 上游连接器审计 | `V1-02/05/07`, `V4-01/02/05/07` | **经源码证实之上游协议限制**：`hermes-mobile-app-connector` `2.0.4`（`104633df`）缺 `calendar.update/delete`/日历 `alarms`/RRULE、`reminders.delete`/节假日跳过；Core `liveness.py:56` `os` 仅 `windows\|macos\|linux` | 如实记录；Android 原生执行器已完整实现 CRUD/提醒/RRULE/6 地区节假日（`97e086a`），并分列本机扩展与纯远端边界。**交叉说明**：`53` 后合入 `d25abef3` 的内嵌 `phone_calendar`（原 `21132055`[同树 `2c6dbd56`]，个人测试包 `53` 不含）属独立本机插件路径（API 34 已验 `ONCE` 读取、改期保留 `CalendarContract.Reminders` 行[非真实系统闹钟响铃]与撤权返回 `authorization_revoked`），不改变上游连接器 `2.0.4` 的协议限制 | `经证实的平台或上游限制` |
 | `DISC-09` | 上游连接器审计 | `V1-06`, `V4-06` | **经证实之 Android 平台限制**：Android Health Connect 无 `stand_minutes`（34 读 + 12 写原生支持） | `97e086a` 已实现 34+12 指标并将 `stand_minutes` 如实返 `unavailable` | `经证实的平台或上游限制` |
 | `DISC-10` | 上游桌面端 / 连接器审计 | `C-01`, `C-29` | `v1.0.8` 另有 19 家官方 T1 内置提供商（含 `nous`/`opencode-go`/`llamacpp` 等） | **`574ecb9` + `78183b1` 已全部纳入**，已随 Round 2 接线 | `已实现但仍待验证` |
 | `DISC-11` | 上游桌面端审计 | `E-11`, `E-13`, `E-15` | 91 条规范斜杠命令 + 跨重启持久 `hold_queue` | Round 2 已闭环推送（`bcc843d..efc6f93`） | `已实现但仍待验证` |

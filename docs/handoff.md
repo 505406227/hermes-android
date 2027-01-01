@@ -12,9 +12,9 @@
 - 主工作树 `mo-app-android` 的 `main` 跟踪公开仓库 `origin/main`。保留未入库的设备测试草稿和待验材料。
 - [构建配置](../app/build.gradle.kts)要求 Android 14 及以上（`minSdk 34`、`targetSdk 36`），发布构建关闭 R8 压缩。
   内置 Hermes Agent `v1.1.2`，官方连接器 `2.0.4`，兼容远端 `v1.1.1`。原创代码采用 [MIT](../LICENSE)。
-- 公开 Latest 为 `v1.0.8-50`，`51`、`52` 已撤回为草稿。保持签名密钥、标签与 Releases 不变。
-  冻结的个人 ARM64 包 `53` 仅限本机覆盖升级恢复聊天，原提交 `c7a0971b` 与 `428fd852` 同树。
-  签名授权仅限 `53`，禁止重签、重发或公开发布。
+- 公开 Latest 为 `v1.0.8-50`，`51`、`52` 已撤回为草稿。后续版本按[发布流程](../CONTRIBUTING.md#发布新版本)处理。
+  构建 `53` 是用于恢复聊天的个人 ARM64 安装包，未公开发布，原提交 `c7a0971b` 与 `428fd852` 同树。
+  当次签名授权只覆盖该安装包。
   文件位于 `build/release-assets-53/Hermes-Android-1.1.2-53-arm64.apk`，
   SHA-256 为 `ea8d0910a360fbfd5367219bc23687bae5acda2d6a2dad796ed45d39116f4edd`。
 

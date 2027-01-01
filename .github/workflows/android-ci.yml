@@ -217,6 +217,25 @@ jobs:
           --junit-dir app/build/test-results/testDebugUnitTest
           --abi-json build/ci-reports/abi-arm64.json
 
+      - name: Show how to reproduce this ARM64 Debug build
+        run: |
+          revision=$(git rev-parse HEAD)
+          base="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${revision}"
+          {
+            echo '### ARM64 Debug · 复现构建'
+            printf '检出提交 `%s`\n\n' "$revision"
+            printf '[构建步骤](%s/CONTRIBUTING.md#复现-github-actions-的构建) · ' "$base"
+            printf '[核对正式版 APK 与提交](%s/CONTRIBUTING.md#核对正式版-apk-对应的提交)\n\n' "$base"
+            echo '本次生成调试包。正式版请核对发布标签和签名。'
+            echo
+            echo '```text'
+            java -version 2>&1
+            python -VV
+            uv --version
+            sha256sum app/build/outputs/apk/debug/app-debug.apk
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload test, ABI and profile reports
         if: always()
         uses: actions/upload-artifact@v4
