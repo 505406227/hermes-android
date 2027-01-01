@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.compose.runtime.MutableState
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -71,6 +72,21 @@ class ChoiceCardDraftIsolationDeviceTest {
         setOf("file.attach", "pdf.attach", "image.attach_bytes", "media.attach_bytes")
 
     private fun hasRole(role: Role): SemanticsMatcher = SemanticsMatcher.expectValue(SemanticsProperties.Role, role)
+
+    private fun waitUntilCondition(
+        timeoutMillis: Long = 10_000L,
+        condition: () -> Boolean,
+    ) {
+        val deadline = SystemClock.uptimeMillis() + timeoutMillis
+        while (true) {
+            runCatching { ui.mainClock.advanceTimeBy(50L) }
+            if (condition()) return
+            if (SystemClock.uptimeMillis() >= deadline) {
+                throw AssertionError("Timed out after ${timeoutMillis}ms waiting for condition")
+            }
+            Thread.sleep(25L)
+        }
+    }
 
     private fun MainActivity.workspaceState(): ChatState? {
         val workspace =
@@ -547,12 +563,13 @@ class ChoiceCardDraftIsolationDeviceTest {
                     read = read,
                 )
             }
+            ui.mainClock.autoAdvance = false
             instrumentation.runOnMainSync {
                 accountState.value = account
                 phoneSheetState.value = false
             }
             scenario = ActivityScenario.launch(MainActivity::class.java)
-            ui.waitUntil(10_000L) {
+            waitUntilCondition(10_000L) {
                 var ready = false
                 scenario.onActivity { activity ->
                     val state = activity.workspaceState()
@@ -580,9 +597,11 @@ class ChoiceCardDraftIsolationDeviceTest {
                 }
                 ready
             }
+            runCatching { ui.mainClock.advanceTimeBy(100L) }
             block(scenario, storage, account)
         } finally {
             runCatching { scenario?.close() }
+            ui.mainClock.autoAdvance = true
             instrumentation.runOnMainSync {
                 accountState.value = prevAccount
                 phoneSheetState.value = prevPhoneSheet
@@ -656,7 +675,7 @@ class ChoiceCardDraftIsolationDeviceTest {
             withRegisteredMainActivity(server, sid) { scenario, _, _ ->
                 try {
                     val choiceButton = hasRole(Role.Button) and hasText("北京")
-                    ui.waitUntil(10_000L) {
+                    waitUntilCondition(10_000L) {
                         runCatching { ui.onNode(choiceButton).assertIsEnabled() }.isSuccess
                     }
                     ui.onNodeWithTag("composer-text").performTextReplacement("北京")
@@ -682,7 +701,7 @@ class ChoiceCardDraftIsolationDeviceTest {
                         importDone = true
                     }
                     assertTrue(importDone)
-                    ui.waitUntil(8_000L) {
+                    waitUntilCondition(8_000L) {
                         var hasFile = false
                         scenario.onActivity { activity ->
                             val session =
@@ -701,8 +720,8 @@ class ChoiceCardDraftIsolationDeviceTest {
                     // 1. First tap hits explicit pre-admission RPC refusal (-32602):
                     //    neither "✓" nor "?" remains, and option stays retryable.
                     ui.onNode(choiceButton).performClick()
-                    ui.waitUntil(8_000L) { server.submitCount.get() == 1 }
-                    ui.waitUntil(5_000L) {
+                    waitUntilCondition(8_000L) { server.submitCount.get() == 1 }
+                    waitUntilCondition(5_000L) {
                         runCatching {
                             ui.onNodeWithText("✓").assertDoesNotExist()
                             ui.onNodeWithText("⏳").assertDoesNotExist()
@@ -713,7 +732,7 @@ class ChoiceCardDraftIsolationDeviceTest {
 
                     // 2. Retry tap accepts once; inspect EVERY prompt.submit frame (including rejected #1).
                     ui.onNode(choiceButton).performClick()
-                    ui.waitUntil(8_000L) { server.acceptedSubmitCount.get() == 1 }
+                    waitUntilCondition(8_000L) { server.acceptedSubmitCount.get() == 1 }
                     val submits = server.promptSubmitFrames()
                     assertEquals(2, submits.size)
                     assertEquals(2, server.submitCount.get())
@@ -729,9 +748,10 @@ class ChoiceCardDraftIsolationDeviceTest {
                         val other = state.sessions.values.single { it.botProfile == "other" }
                         state.currentKey = other.key
                     }
+                    ui.mainClock.advanceTimeBy(100L)
                     ui.waitForIdle()
                     scenario.recreate()
-                    ui.waitUntil(10_000L) {
+                    waitUntilCondition(10_000L) {
                         var verified = false
                         scenario.onActivity { activity ->
                             val state = activity.workspaceState() ?: return@onActivity
@@ -786,12 +806,18 @@ class ChoiceCardDraftIsolationDeviceTest {
             uploadRpcMethods = uploadRpcMethods,
             initialWorkingActivity = true,
         ).use { server ->
-            withRegisteredMainActivity(server, sid) { scenario, _, _ ->
+            withRegisteredMainActivity(
+                server = server,
+                sid = sid,
+                seedSession = { state, _ ->
+                    state.currentKey = state.sessions.values.single { it.botProfile == "other" }.key
+                },
+            ) { scenario, _, _ ->
                 try {
                     val qualifiedSid = profileSessionKey("default", sid)
                     // Wait until client has genuinely observed working activity and listed the session
                     // before opening via the real sidebar UI so DirectorySessionRouter takes AttachLiveStream.
-                    ui.waitUntil(10_000L) {
+                    waitUntilCondition(10_000L) {
                         var readyToAttach = false
                         scenario.onActivity { activity ->
                             val state = activity.workspaceState() ?: return@onActivity
@@ -803,23 +829,24 @@ class ChoiceCardDraftIsolationDeviceTest {
                     }
                     val sidebarLabel = context.getString(R.string.parity_menu_recents)
                     ui.onNode(hasContentDescription(sidebarLabel, substring = true)).performClick()
-                    ui.waitUntil(8_000L) {
+                    waitUntilCondition(8_000L) {
                         runCatching { ui.onNodeWithText("选择出发城市").assertExists() }.isSuccess
                     }
                     ui.onNodeWithText("选择出发城市").performClick()
-                    ui.waitUntil(15_000L) {
+                    waitUntilCondition(15_000L) {
                         var attached = false
                         scenario.onActivity { activity ->
                             val state = activity.workspaceState() ?: return@onActivity
                             val session = state.sessions.values.firstOrNull { it.sessionId == sid } ?: return@onActivity
                             attached =
+                                state.current.sessionId == sid &&
                                 session.attachmentState == AttachmentState.Attached &&
                                 session.queueIdleConfirmed &&
                                 session.runJob?.isActive != true
                         }
                         attached
                     }
-                    ui.waitUntil(8_000L) {
+                    waitUntilCondition(8_000L) {
                         server.frames.any { it.optString("method") == "session.active_list" }
                     }
                     scenario.onActivity { activity ->
@@ -840,7 +867,7 @@ class ChoiceCardDraftIsolationDeviceTest {
                         )
                     }
                     val choiceButton = hasRole(Role.Button) and hasText("北京")
-                    ui.waitUntil(10_000L) {
+                    waitUntilCondition(10_000L) {
                         runCatching { ui.onNode(choiceButton).assertIsEnabled() }.isSuccess
                     }
                     ui.onNodeWithTag("composer-text").performTextReplacement("北京下周出发")
@@ -858,7 +885,7 @@ class ChoiceCardDraftIsolationDeviceTest {
                             },
                         )
                     }
-                    ui.waitUntil(8_000L) {
+                    waitUntilCondition(8_000L) {
                         var hasFile = false
                         scenario.onActivity { activity ->
                             val session =
@@ -875,7 +902,7 @@ class ChoiceCardDraftIsolationDeviceTest {
 
                     // Tap "北京" while session.holdQueue(true) holds both items and draft is "北京下周出发".
                     ui.onNode(choiceButton).performClick()
-                    ui.waitUntil(5_000L) {
+                    waitUntilCondition(5_000L) {
                         var queued = false
                         scenario.onActivity { activity ->
                             val session =
@@ -899,8 +926,12 @@ class ChoiceCardDraftIsolationDeviceTest {
                         queued
                     }
                     assertEquals(0, server.submitCount.get())
-                    ui.onNodeWithText("⏳").assertExists()
-                    ui.onNodeWithText("✓").assertDoesNotExist()
+                    waitUntilCondition(5_000L) {
+                        runCatching {
+                            ui.onNodeWithText("⏳").assertExists()
+                            ui.onNodeWithText("✓").assertDoesNotExist()
+                        }.isSuccess
+                    }
 
                     // Release session.holdQueue(false) on the already-attached session
                     // so real MainActivity Root dispatches FIFO naturally without poking queueIdleConfirmed.
@@ -911,7 +942,7 @@ class ChoiceCardDraftIsolationDeviceTest {
                                 .single { it.sessionId == sid }
                         session.holdQueue(false)
                     }
-                    ui.waitUntil(10_000L) { server.acceptedSubmitCount.get() == 2 }
+                    waitUntilCondition(10_000L) { server.acceptedSubmitCount.get() == 2 }
                     val submits = server.promptSubmitFrames()
                     assertEquals(
                         listOf("先发这条", "北京"),
@@ -919,7 +950,7 @@ class ChoiceCardDraftIsolationDeviceTest {
                     )
                     assertIsolatedChoiceSubmitFrame(submits.last(), sid, "北京", forbidden)
                     assertEquals(0, server.uploadCount.get())
-                    ui.waitUntil(5_000L) {
+                    waitUntilCondition(5_000L) {
                         runCatching {
                             ui.onNodeWithText("✓").assertExists()
                             ui.onNodeWithText("⏳").assertDoesNotExist()
@@ -977,12 +1008,12 @@ class ChoiceCardDraftIsolationDeviceTest {
                 },
             ) { scenario, _, _ ->
                 val choiceButton = hasRole(Role.Button) and hasText("北京")
-                ui.waitUntil(10_000L) {
+                waitUntilCondition(10_000L) {
                     ui.onAllNodes(choiceButton).fetchSemanticsNodes().size >= 2 &&
                         runCatching { ui.onAllNodes(choiceButton)[0].assertIsEnabled() }.isSuccess
                 }
                 ui.onAllNodes(choiceButton)[0].performClick()
-                ui.waitUntil(5_000L) {
+                waitUntilCondition(5_000L) {
                     var enqueued = false
                     scenario.onActivity { activity ->
                         val session =
@@ -997,7 +1028,9 @@ class ChoiceCardDraftIsolationDeviceTest {
                     }
                     enqueued
                 }
-                ui.onNodeWithText("⏳").assertExists()
+                waitUntilCondition(5_000L) {
+                    runCatching { ui.onNodeWithText("⏳").assertExists() }.isSuccess
+                }
 
                 // Pause queue and recreate Activity (not OS process kill).
                 scenario.onActivity { activity ->
@@ -1008,7 +1041,7 @@ class ChoiceCardDraftIsolationDeviceTest {
                     assertTrue(session.saveComposer(session.queue.copy(paused = true)))
                 }
                 scenario.recreate()
-                ui.waitUntil(10_000L) {
+                waitUntilCondition(10_000L) {
                     var ready = false
                     scenario.onActivity { activity ->
                         val state = activity.workspaceState() ?: return@onActivity
@@ -1025,7 +1058,7 @@ class ChoiceCardDraftIsolationDeviceTest {
                     }
                     ready
                 }
-                ui.waitUntil(10_000L) {
+                waitUntilCondition(10_000L) {
                     runCatching {
                         ui.onNodeWithText("⏳").assertExists()
                         ui.onAllNodes(choiceButton)[1].assertIsEnabled()
@@ -1046,7 +1079,7 @@ class ChoiceCardDraftIsolationDeviceTest {
                     assertTrue(session.saveComposer(session.queue.copy(paused = false)))
                 }
                 ui.onAllNodes(choiceButton)[1].performClick()
-                ui.waitUntil(5_000L) {
+                waitUntilCondition(5_000L) {
                     var count = 0
                     scenario.onActivity { activity ->
                         val session =
