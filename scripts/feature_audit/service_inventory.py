@@ -47,9 +47,9 @@ def checksum(items):
     return result.hexdigest()
 
 
-def source_hash():
+def source_hash(root=ROOT, revision=None):
     return checksum((name, hashlib.sha256(data.decode("utf-8-sig").replace("\r\n", "\n")
-                                         .replace("\r", "\n").encode()).hexdigest()) for name, data in files())
+                                         .replace("\r", "\n").encode()).hexdigest()) for name, data in files(root, revision))
 
 
 def android(service):

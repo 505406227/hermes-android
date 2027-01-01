@@ -582,6 +582,93 @@ class HandoffBaselineTest(unittest.TestCase):
             p.write_text(json.dumps([{"headSha": SHA_B, "workflowName": "Android 14+ CI", "databaseId": 300, "status": "completed", "conclusion": "startup_failure"}]), encoding="utf-8")
             self.assertEqual(hb.evaluate_ci_runs(SHA_B, p)["status"], "fail")
 
+            # Same workflow failure -> success keeps status pass and notes priorFailure (#1772).
+            p.write_text(
+                json.dumps(
+                    [
+                        {"headSha": SHA_B, "workflowName": "Android 14+ CI", "databaseId": 400, "status": "completed", "conclusion": "failure"},
+                        {"headSha": SHA_B, "workflowName": "Android 14+ CI", "databaseId": 401, "status": "completed", "conclusion": "success"},
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            ci_recovered = hb.evaluate_ci_runs(SHA_B, p)
+            self.assertEqual(ci_recovered["status"], "pass")
+            self.assertTrue(ci_recovered["priorFailure"])
+            md_rec, _ok = hb.render_baseline_markdown(
+                target_sha=SHA_B,
+                versions=VER_54,
+                runtime_versions=None,
+                task_count=150,
+                fact_count=5095,
+                incomplete_count=0,
+                gap_notes=460,
+                runs_without_fact=0,
+                runs_summary={"totalRows": 1, "totalLinks": 1, "uniqueActions": 1, "missingDigest": 0, "allOutcomes": {"pass": 1}, "allAvailability": {}, "targetDigest": None, "matchedRows": 0, "matchedNonClean": False},
+                junit={"status": "unverified", "reason": "none"},
+                lint={"status": "unverified", "reason": "none"},
+                devices=[],
+                ci=ci_recovered,
+            )
+            self.assertIn("`completed / success`（同工作流曾失败）", md_rec)
+
+    def test_git_object_source_digest_cannot_be_overridden(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _init_git_repo(repo)
+            (repo / "gateway/runtime").mkdir(parents=True, exist_ok=True)
+            (repo / "gateway/runtime/runtime_payload.py").write_text(
+                'VERSION = "1.1.2"\nCONNECTOR_VERSION = "2.0.4"\n', encoding="utf-8"
+            )
+            (repo / "docs/feature-audit/facts").mkdir(parents=True, exist_ok=True)
+            (repo / "docs/feature-audit/runs").mkdir(parents=True, exist_ok=True)
+            (repo / "docs/feature-coverage.md").write_text(
+                "<!-- TASK_CATALOG_START -->\n| AC01 | 可达 | 手机 | g | s | t |\n<!-- TASK_CATALOG_END -->\n",
+                encoding="utf-8",
+            )
+            src = repo / "app/src/main/java/Sample.kt"
+            src.parent.mkdir(parents=True, exist_ok=True)
+            src.write_text("class Sample\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "add-src"], cwd=repo, check=True)
+            sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+            expected = hb.derive_git_source_digest(repo, sha)
+            self.assertIsNotNone(expected)
+            assert expected is not None
+            wrong = "0" * 64 if expected != "0" * 64 else "1" * 64
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(HERE / "handoff_baseline.py"),
+                    "--root", str(repo),
+                    "--target-sha", sha,
+                    "--source-digest", wrong,
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("SOURCE_DIGEST_MISMATCH", proc.stderr)
+
+            # Even without --source-digest, a v2 receipt carrying a wrong source_digest is rejected.
+            bad_rec = repo / "bad_rec.json"
+            bad_rec.write_text(json.dumps(_make_receipt(sha=sha, source_digest=wrong)), encoding="utf-8")
+            proc_rec = subprocess.run(
+                [
+                    sys.executable,
+                    str(HERE / "handoff_baseline.py"),
+                    "--root", str(repo),
+                    "--target-sha", sha,
+                    "--build-receipt", str(bad_rec),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            self.assertEqual(proc_rec.returncode, 0, proc_rec.stderr)
+            self.assertIn("source_digest 不匹配", proc_rec.stdout)
+
     def test_reads_config_from_git_object_not_working_tree(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td)

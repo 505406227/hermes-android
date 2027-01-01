@@ -439,7 +439,14 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     } else {
-                        key(current) { AccountContent(current) }
+                        val approvalScopeKey =
+                            "${current.account.storage.key}|" +
+                                "${current.account.api.nativeGateway.authenticationGeneration}|" +
+                                "${current.state.authGeneration}"
+                        val approvalJobSelections = rememberRetainedApprovalJobSelectionStore(approvalScopeKey)
+                        CompositionLocalProvider(LocalApprovalJobSelectionStore provides approvalJobSelections) {
+                            key(current) { AccountContent(current) }
+                        }
                         PhonePermissions.Present(
                             current.account.storage.identity,
                             if (current.account.api.phone != null) "本机" else current.account.api.origin.host,
@@ -802,7 +809,9 @@ internal fun Root(
     val compactChat = !minimal && compactChatWindow()
     val scheduleNavigation = remember(accountKey, state.authGeneration) { ScheduleNavigation() }
     val scheduledDrafts = remember(accountKey) { ScheduledDraftStore(ctx.accountPreferences("scheduledDrafts", accountKey)) }
-    val approvalJobSelections = remember(accountKey, state.authGeneration) { ApprovalJobSelectionStore() }
+    val approvalJobSelections =
+        LocalApprovalJobSelectionStore.current
+            ?: remember(accountKey, state.authGeneration) { ApprovalJobSelectionStore() }
     val navigation =
         rememberMobileNavigation(
             accountKey,

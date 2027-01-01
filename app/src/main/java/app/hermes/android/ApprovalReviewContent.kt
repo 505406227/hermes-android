@@ -33,6 +33,10 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.retain.RetainObserver
+import androidx.compose.runtime.retain.retain
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -118,11 +122,26 @@ internal data class ApprovalJobSelectionKey(
     }
 }
 
-internal class ApprovalJobSelectionStore {
+internal class ApprovalJobSelectionStore : RetainObserver {
     private val selections = mutableStateMapOf<ApprovalJobSelectionKey, Set<Int>>()
     private val originalSignatures = mutableMapOf<ApprovalJobSelectionKey.BaseIdentity, List<String>>()
 
     var unrecoverable: Boolean = false
+    var defaultUnchecked: Boolean = false
+
+    override fun onRetained() {}
+
+    override fun onEnteredComposition() {}
+
+    override fun onExitedComposition() {}
+
+    override fun onRetired() {
+        clearAll()
+    }
+
+    override fun onUnused() {
+        clearAll()
+    }
 
     fun resolveSelection(
         key: ApprovalJobSelectionKey?,
@@ -133,6 +152,7 @@ internal class ApprovalJobSelectionStore {
         selections[key]?.let { existing ->
             return existing.filterTo(LinkedHashSet()) { it in validIndices }
         }
+        if (defaultUnchecked) return emptySet()
         val priorSignature = originalSignatures[key.baseIdentity()]
         if (priorSignature != null && priorSignature != key.jobsSignature) {
             return emptySet()
@@ -153,7 +173,7 @@ internal class ApprovalJobSelectionStore {
             return
         }
         originalSignatures[base] = key.jobsSignature
-        selections[key] = jobs.mapTo(LinkedHashSet()) { it.index }
+        selections[key] = if (defaultUnchecked) emptySet() else jobs.mapTo(LinkedHashSet()) { it.index }
     }
 
     fun updateSelection(
@@ -177,6 +197,23 @@ internal class ApprovalJobSelectionStore {
         selections.clear()
         originalSignatures.clear()
         unrecoverable = false
+        defaultUnchecked = false
+    }
+}
+
+private val ApprovalRestoreMarkerSaver =
+    Saver<Boolean, Boolean>(
+        save = { true },
+        restore = { true },
+    )
+
+@Composable
+internal fun rememberRetainedApprovalJobSelectionStore(scopeKey: String): ApprovalJobSelectionStore {
+    val restored = rememberSaveable(scopeKey, saver = ApprovalRestoreMarkerSaver) { false }
+    return retain(scopeKey) {
+        ApprovalJobSelectionStore().apply {
+            defaultUnchecked = restored
+        }
     }
 }
 

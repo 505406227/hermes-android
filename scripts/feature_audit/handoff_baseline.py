@@ -15,7 +15,8 @@
   receipt, API level, package versionCode, `exit_code == 0`, `not timed_out`, `expected > 0`,
   `assumption` outcome handling, and independent `cases[]` re-tallying against `counts`).
 - CI runs filter strictly by exact 40-hex `headSha` AND workflow identity. Cancelled runs render
-  as `已取消` (never `待完成`), and prior failures in the same workflow keep status `fail`.
+  as `已取消` (never `待完成`); a `completed / success` rerun keeps `pass` with `（同工作流曾失败）`,
+  while non-success runs after a prior failure stay `fail`.
 - Audit `runs/*.jsonl` match strictly by exact 64-hex `digest`, never fuzzy build/timestamp text.
 """
 
@@ -116,6 +117,30 @@ def _git_head_and_clean(repo: Path) -> str:
     ).strip()
     if dirty:
         raise ValueError("Refusing to emit build receipt while tracked repository files are dirty")
+    untracked_inputs = subprocess.check_output(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "--",
+            "app/src",
+            "gateway",
+            "gradle",
+            "build.gradle.kts",
+            "settings.gradle.kts",
+            "app/build.gradle.kts",
+        ],
+        text=True,
+        encoding="utf-8",
+    ).strip()
+    if untracked_inputs:
+        sample = ", ".join(untracked_inputs.splitlines()[:5])
+        raise ValueError(
+            f"Refusing to emit build receipt while untracked build input files exist: {sample}"
+        )
     return sha
 
 
@@ -206,6 +231,20 @@ def collect_build_receipt(
         raise ValueError("Refusing post-hoc HEAD stamping: pass exactly one of --exec or --build-manifest")
 
     sha = _git_head_and_clean(repo)
+    git_src = derive_git_source_digest(repo, sha)
+    if git_src is not None:
+        if norm_source != git_src:
+            raise ValueError(
+                f"Provided --source-digest {norm_source[:12]} != Git object {git_src[:12]}"
+            )
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from service_inventory import source_hash
+
+        live_src = source_hash(root=repo, revision=None)
+        if live_src != norm_source:
+            raise ValueError(
+                f"Live app/src digest {live_src[:12]} != committed {sha[:8]} digest {norm_source[:12]}"
+            )
     versions = parse_gradle_versions_text(
         read_git_blob(repo, sha, "app/build.gradle.kts"), f"{sha[:8]}:app/build.gradle.kts"
     )
@@ -293,6 +332,31 @@ def collect_build_receipt(
         "junit_problems": junit_problems,
         "lint": lint_info,
     }
+
+
+def derive_git_source_digest(root: Path, commit_sha: str) -> str | None:
+    """Derive production source SHA-256 directly from the target Git commit object.
+
+    Returns None only for synthetic test repos that contain zero selected `app/src` blobs.
+    """
+    if not HEX40.fullmatch(commit_sha):
+        raise ValueError(f"Expected full 40-hex commit SHA, got {commit_sha!r}")
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from service_inventory import checksum
+    from ui_source import files as ui_files
+
+    items = [
+        (
+            name,
+            hashlib.sha256(
+                data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n").encode()
+            ).hexdigest(),
+        )
+        for name, data in ui_files(root=root, revision=commit_sha)
+    ]
+    if not items:
+        return None
+    return checksum(items)
 
 
 def _exact_sha40(candidate: object, target_sha: str) -> bool:
@@ -974,7 +1038,8 @@ def render_baseline_markdown(
             rid = latest["runId"]
             wf = ci["workflow"]
             if st == "pass":
-                return f"[{wf} `{short}` run {rid}](https://github.com/505406227/hermes-android/actions/runs/{rid})：`completed / success`"
+                note = "（同工作流曾失败）" if ci.get("priorFailure") else ""
+                return f"[{wf} `{short}` run {rid}](https://github.com/505406227/hermes-android/actions/runs/{rid})：`completed / success`{note}"
             strict_ok = False
             prior_note = "同工作流存在先前失败" if ci.get("priorFailure") else ""
             if st == "cancelled":
@@ -1112,12 +1177,19 @@ def main() -> int:
     gap_notes = sum(bool(f.get("gap")) for f in facts.values())
     runs_without_fact = len({k for r, _ in runs for k in r["ids"]} - facts.keys())
 
-    # Evaluate build receipt FIRST so effective source_digest comes from the verified receipt
-    # rather than relying solely on optional CLI --source-digest (prevents omitting CLI arg to hide failures).
+    git_source_digest = derive_git_source_digest(root, target_sha)
+    if args.source_digest and git_source_digest and args.source_digest.strip().lower() != git_source_digest:
+        raise SystemExit(
+            f"SOURCE_DIGEST_MISMATCH: --source-digest {args.source_digest[:12]} != Git object {git_source_digest[:12]}"
+        )
+    expected_source_digest = git_source_digest or args.source_digest
+
+    # Evaluate build receipt FIRST so effective source_digest comes strictly from the Git object
+    # (when present) or verified receipt rather than allowing external override.
     junit, lint, _env, build_binding = evaluate_build_receipt(
-        args.build_receipt, target_sha, versions, args.expected_variant, args.source_digest
+        args.build_receipt, target_sha, versions, args.expected_variant, expected_source_digest
     )
-    effective_source_digest = build_binding["source_digest"] if build_binding else args.source_digest
+    effective_source_digest = git_source_digest or (build_binding["source_digest"] if build_binding else args.source_digest)
     runs_summary = summarize_audit_runs(runs, effective_source_digest)
     devices = evaluate_device_sessions(
         target_sha, versions, args.device_json, args.expected_api, build_binding, effective_source_digest

@@ -7,16 +7,16 @@
 ### 当前状态
 
 <!-- AUTO_HANDOFF_BASELINE_START -->
-**自动基线（取自 Git 对象 `d7a72c05`）：`1.1.2`（`versionCode=54`，`minSdk=34`，`targetSdk=36`，内置 Hermes `v1.1.2` / 连接器 `2.0.4`）。** 以下由 `scripts/feature_audit/handoff_baseline.py` 确定性生成，勿手工改写；非同提交完整 SHA 的报告不得互相复用。
+**自动基线（取自 Git 对象 `41c05750`）：`1.1.2`（`versionCode=54`，`minSdk=34`，`targetSdk=36`，内置 Hermes `v1.1.2` / 连接器 `2.0.4`）。** 以下由 `scripts/feature_audit/handoff_baseline.py` 确定性生成，勿手工改写；非同提交完整 SHA 的报告不得互相复用。
 
 | 层次 / 来源 | 当前目标核验结果 |
 | --- | --- |
-| JVM 单元测试 | 待验：未提供 v2 构建回执（需由构建端绑定干净完整 SHA、源码指纹、双包摘要与同次产出清单） |
-| Lint 静态检查 | 待验：未提供 v2 构建回执（需由构建端绑定干净完整 SHA、源码指纹、双包摘要与同次产出清单） |
-| Android 14 (API 34) 模拟器 | `hav-d7a72c05` 待验：缺少同提交 v2 构建回执的源码指纹与双包摘要绑定，无法核实设备报告归属 |
-| GitHub Actions CI | [Android 14+ CI `d7a72c05` run 53107617565](https://github.com/505406227/hermes-android/actions/runs/53107617565)：`completed / success` |
+| JVM 单元测试 | 通过：415 套 / 4,110 项，失败 0、错误 0、跳过 0（`41c05750` / remote-api34-kvm-host） |
+| Lint 静态检查 | 通过：0 错、259 警告、30 提示（`41c05750` / remote-api34-kvm-host） |
+| Android 14 (API 34) 模拟器 | `hav-41c05750`（Android 14 (API 34) / `41c05750`）3 类 9/9 通过，16.63s |
+| GitHub Actions CI | [Android 14+ CI `41c05750` run 53114092364](https://github.com/505406227/hermes-android/actions/runs/53114092364)：`completed / success` |
 | `feature-audit` 静态事实（格式检查） | 150 任务 / 5,095 条事实 / 缺字段 0 / 缺口备注 460 / 孤立记录 0（不推断运行覆盖） |
-| `feature-audit` 执行记录（严格按 64 位源码指纹） | 待验：当前源码指纹 `83591d59c4be` 无匹配执行记录（0 条）；历史留存 2,165 条（1,068 唯一动作 / 4,873 关联，含无指纹 1 条：pass 2,063 / fail 93 / untested 5 / na 4（可用性：available 3, partial 18）） |
+| `feature-audit` 执行记录（严格按 64 位源码指纹） | 待验：当前源码指纹 `94c1a25cc5bc` 无匹配执行记录（0 条）；历史留存 2,165 条（1,068 唯一动作 / 4,873 关联，含无指纹 1 条：pass 2,063 / fail 93 / untested 5 / na 4（可用性：available 3, partial 18）） |
 <!-- AUTO_HANDOFF_BASELINE_END -->
 
 **手工决策、当前阻断与发布边界（脚本不覆盖此区；版本、依赖与自动报告仅由上方生成）：**

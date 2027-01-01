@@ -12,11 +12,23 @@
 - 首次只启动一台。为既有业务预留至少 12 GiB 可用内存，按波动增加。脚本起步检查更保守。先用低 CPU 配额，结合实际等待、吞吐和业务状态调整。配额是上限，单个等待指标不能说明磁盘是否饱和。
 - 发现争用时先停本项目的重任务。不要重启共享 ADB、执行全局 Gradle 停止命令或清理他人的目录。工具会在换页、内存或持续负载触发保护时尝试停止本次模拟器。需要确认主机稳定后再继续。测试过程中另行观察主机已有服务的健康状态。
 
-## 验证一批已冻结的双包
+## 构建回执与双包验证
 
-先核对被测应用与测试包均来自同一冻结输入、同一调试签名。保留测试源码指纹，脚本中的 `--source` 只记录传入的生产源码指纹。核对来源、版本、是否包含真实数据、x86_64 运行时锁定清单和两份 SHA-256。禁止使用正式构建、正式签名密钥、真实账户、用户会话或未筛查的安装包。脚本只上传所选调试 APK 与必需的验证脚本。
+独立构建机上的常规调试构建统一走仓库入口脚本，自动复用 Gradle 缓存、只刷新产出报告与双包，并在清理前调用 `scripts/feature_audit/handoff_baseline.py collect-build-receipt --exec` 产出同次 `hermes-build-receipt-v2`（宿主 Python 版本由 `.python-version` 约定，`lab.py` 工具环境另计）。禁止在构建后用事后 HEAD 补盖回执。
 
-在仓库根目录使用 PowerShell。预先将主机别名、Build Tools 路径、生产源码 SHA-256 及两个已审核的小写 APK 摘要放入当前进程的环境变量。两个端口仅用于独立命名空间，按已核验的空闲端口替换。记下本次随机会话号，后续命令沿用它。
+```bash
+# 在已同步干净提交的独立构建机仓库根目录执行：
+ANDROID_HOME=/opt/android-sdk ANDROID_SDK_ROOT=/opt/android-sdk \
+GRADLE_USER_HOME="$HERMES_GRADLE_HOME" PYTHONNOUSERSITE=1 \
+"$HERMES_BUILD_PYTHON" scripts/remote_validation/build_with_receipt.py \
+  --python "$HERMES_BUILD_PYTHON"
+```
+
+成功输出会直接打印 `RECEIPT_PATH`（默认 `build/receipts/<sha8>-v2.json`）、`COMMIT_SHA`、`SOURCE_DIGEST`、`JUNIT`、`LINT`、`ROOT_LAST_INSN_OFFSET`、`APP_APK_SHA256` 和 `TEST_APK_SHA256`。拉回该 JSON 与双包后，按回执中的字段传入下列环境变量即可（不要依赖手工抄写或翻查协作板）。若构建或任一产物缺失，脚本直接非零退出且不写回执。
+
+被测应用与测试包须来自同一回执、同一调试签名。禁止使用正式构建、正式签名密钥、真实账户、用户会话或未筛查的安装包。脚本只上传所选调试 APK 与必需的验证脚本。
+
+在仓库根目录使用 PowerShell。预先将主机别名、Build Tools 路径以及上述回执中的 `source_digest`、`apks.app_sha256`、`apks.test_sha256` 放入当前进程的环境变量。两个端口仅用于独立命名空间，按已核验的空闲端口替换。记下本次随机会话号，后续命令沿用它。
 
 ```powershell
 $script = 'scripts/remote_validation/lab.py'

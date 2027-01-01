@@ -17,16 +17,24 @@ import shlex
 import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_TASKS = (
     ":app:ktlintCheck",
     ":app:reviewKtlintBaseline",
+    ":app:lintReportDebug",
+    "--rerun",
     ":app:lintDebug",
+    ":app:packageDebug",
+    "--rerun",
     ":app:assembleDebug",
+    ":app:packageDebugAndroidTest",
+    "--rerun",
     ":app:assembleDebugAndroidTest",
     ":app:testDebugUnitTest",
+    "--rerun",
 )
 ROOT_CLASS = (
     "app/build/intermediates/built_in_kotlinc/debug/compileDebugKotlin/classes/"
@@ -34,11 +42,19 @@ ROOT_CLASS = (
 )
 
 
-def _compute_source_digest(repo: Path) -> str:
-    sys.path.insert(0, str(repo / "scripts" / "feature_audit"))
+def _compute_source_digest(repo: Path, revision: str, *, check_live: bool = True) -> str:
+    sys.path.insert(0, str(ROOT / "scripts" / "feature_audit"))
     from service_inventory import source_hash
 
-    return source_hash()
+    committed = source_hash(root=repo, revision=revision)
+    if check_live:
+        live = source_hash(root=repo, revision=None)
+        if live != committed:
+            raise ValueError(
+                f"Refusing to emit build receipt: live app/src digest {live[:12]} "
+                f"differs from committed {revision[:8]} digest {committed[:12]} (untracked source?)"
+            )
+    return committed
 
 
 def _verify_clean_head(repo: Path) -> str:
@@ -89,7 +105,24 @@ def _print_summary(repo: Path, receipt_path: Path) -> None:
         print(f"JUNIT_PROBLEMS={rec['junit_problems']}", file=sys.stderr)
 
 
-def _clear_leaf_outputs(junit_dir: Path, lint_xml: Path, app_apk: Path, test_apk: Path) -> None:
+def _verify_apk_zip_integrity(apk_path: Path) -> None:
+    if not apk_path.is_file():
+        raise ValueError(f"Missing APK for integrity check: {apk_path}")
+    with zipfile.ZipFile(apk_path, "r") as zf:
+        names = set(zf.namelist())
+    required = ("AndroidManifest.xml", "classes.dex")
+    missing = [name for name in required if name not in names]
+    if missing:
+        raise ValueError(f"Incomplete APK {apk_path.name}: missing {', '.join(missing)}")
+
+
+def _clear_leaf_outputs(
+    junit_dir: Path,
+    lint_xml: Path,
+    app_apk: Path,
+    test_apk: Path,
+    repo: Path | None = None,
+) -> None:
     for path in (lint_xml, app_apk, test_apk):
         if path.is_file():
             path.unlink()
@@ -98,6 +131,14 @@ def _clear_leaf_outputs(junit_dir: Path, lint_xml: Path, app_apk: Path, test_apk
             xml_file.unlink()
         if not any(junit_dir.iterdir()):
             shutil.rmtree(junit_dir, ignore_errors=True)
+    if repo is not None:
+        for rel in (
+            "app/build/intermediates/incremental/packageDebug",
+            "app/build/intermediates/incremental/packageDebugAndroidTest",
+        ):
+            inc_dir = repo / rel
+            if inc_dir.is_dir():
+                shutil.rmtree(inc_dir, ignore_errors=True)
 
 
 def main() -> int:
@@ -122,7 +163,7 @@ def main() -> int:
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip().lower()
     if not args.dry_run:
         sha = _verify_clean_head(repo)
-    source_digest = _compute_source_digest(repo)
+    source_digest = _compute_source_digest(repo, sha, check_live=not args.dry_run)
     receipt_path = args.output or (repo / "build/receipts" / f"{sha[:8]}-v2.json")
 
     gradle_cmd = [
@@ -169,10 +210,17 @@ def main() -> int:
         print("EXEC_CMD=" + shlex.join(collect_cmd))
         return 0
 
-    _clear_leaf_outputs(junit_dir, lint_xml, app_apk, test_apk)
+    _clear_leaf_outputs(junit_dir, lint_xml, app_apk, test_apk, repo=repo)
     proc = subprocess.run(collect_cmd, cwd=repo, env=os.environ.copy(), check=False)
     if proc.returncode != 0:
         return proc.returncode
+    try:
+        _verify_apk_zip_integrity(app_apk)
+        _verify_apk_zip_integrity(test_apk)
+    except ValueError:
+        if receipt_path.is_file():
+            receipt_path.unlink()
+        raise
     _print_summary(repo, receipt_path)
     return 0
 
