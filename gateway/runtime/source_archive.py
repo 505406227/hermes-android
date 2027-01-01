@@ -27,7 +27,7 @@ def local_sources():
         yield "gateway/phone-shell/" + name, HERE.parent / "phone-shell" / name
     for notice in sorted((HERE.parent / "notices").glob("*.txt")):
         yield "gateway/notices/" + notice.name, notice
-    for name in ("docs/local-gateway.md", "THIRD_PARTY_NOTICES.md"):
+    for name in ("docs/local-gateway.md", "THIRD_PARTY_NOTICES.md", ".python-version", "scripts/python_version_guard.py"):
         yield name, HERE.parents[1] / name
 
 

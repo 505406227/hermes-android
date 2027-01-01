@@ -1,4 +1,4 @@
-"""Build the embedded Hermes runtime from public inputs. Python 3.14, git and uv."""
+"""Build the embedded Hermes runtime from public inputs. CPython 3.14.11, git and uv."""
 
 import argparse
 import hashlib
@@ -389,6 +389,12 @@ def upstream(cache, offline):
 
 
 def main():
+    scripts_dir = ROOT.parents[1] / "scripts"
+    if str(scripts_dir) not in sys.path:
+        sys.path.insert(0, str(scripts_dir))
+    from python_version_guard import ensure_pinned_python
+
+    ensure_pinned_python(require_debug=True)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, help="Existing Git repository containing the pinned Hermes commit")
     parser.add_argument("--managed", action="store_true", help="Replace only Gradle's generated runtime files")
@@ -398,8 +404,6 @@ def main():
     parser.add_argument("--abi", choices=("x86_64", "arm64-v8a"), required=True)
     parser.add_argument("--offline", action="store_true")
     a = parser.parse_args()
-    if sys.version_info[:2] != (3, 14) or not __debug__:
-        raise SystemExit("Run CPython 3.14 without -O")
     work = a.work.resolve()
     if not a.managed and work.exists() and any(work.iterdir()):
         raise SystemExit("Choose an empty output directory outside the source tree")

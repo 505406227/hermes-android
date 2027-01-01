@@ -21,9 +21,25 @@ val payload = rootProject.file(prepared ?: "build/hermes-$abi")
 val archive = payload.resolve("runtime.tar.gz")
 val runtimeFiles = layout.buildDirectory.dir("embedded/$abi")
 
+val pythonExecutable = providers.gradleProperty("python").orElse("python")
+
+// Verify the build-host Python matches root `.python-version` only when Python-backed tasks run
+// (never during `./gradlew help` or `./gradlew tasks`), while preserving ABI/runtime task caches.
+val verifyBuildPython =
+    tasks.register<Exec>("verifyBuildPython") {
+        val guard = rootProject.file("scripts/python_version_guard.py")
+        val pin = rootProject.file(".python-version")
+        inputs.files(guard, pin)
+        inputs.property("pythonExecutable", pythonExecutable)
+        outputs.upToDateWhen { false }
+        workingDir(rootProject.projectDir)
+        commandLine(pythonExecutable.get(), "-I", "-B", guard.absolutePath, "--version-file", pin.absolutePath)
+    }
+
 // Development builds may reuse checked inputs. The installed app never needs a downloader.
 val provisionRuntime =
     tasks.register<Exec>("provisionRuntime") {
+        dependsOn(verifyBuildPython)
         onlyIf { prepared == null }
         inputs.files(
             rootProject.fileTree("gateway/runtime") {
@@ -37,7 +53,7 @@ val provisionRuntime =
         }
         workingDir(rootProject.projectDir)
         commandLine(
-            providers.gradleProperty("python").orElse("python").get(),
+            pythonExecutable.get(),
             "-I",
             "-B",
             "gateway/runtime/prepare.py",
@@ -55,11 +71,12 @@ val provisionRuntime =
 val shellAssets = layout.buildDirectory.dir("phone-shell")
 val phoneShell =
     tasks.register<Exec>("phoneShell") {
+        dependsOn(verifyBuildPython)
         inputs.files(rootProject.fileTree("gateway/phone-shell") { include("*.py", "*.js") })
         outputs.dir(shellAssets)
         workingDir(rootProject.projectDir)
         commandLine(
-            providers.gradleProperty("python").orElse("python").get(),
+            pythonExecutable.get(),
             "-I",
             "-B",
             "gateway/phone-shell/prepare.py",
@@ -73,7 +90,7 @@ val phoneShell =
 // -PgatewayRuntime bypasses provisioning. A valid archive can still carry obsolete phone tools.
 val verifyPrebuiltRuntime =
     tasks.register<Exec>("verifyPrebuiltRuntime") {
-        dependsOn(provisionRuntime)
+        dependsOn(verifyBuildPython, provisionRuntime)
         onlyIf { prepared != null }
         val stamp =
             layout.buildDirectory
@@ -97,7 +114,7 @@ val verifyPrebuiltRuntime =
         outputs.file(stamp)
         workingDir(rootProject.projectDir)
         commandLine(
-            providers.gradleProperty("python").orElse("python").get(),
+            pythonExecutable.get(),
             "-I",
             "-B",
             "gateway/runtime/runtime_payload.py",
@@ -108,7 +125,7 @@ val verifyPrebuiltRuntime =
     }
 val embedRuntime =
     tasks.register<Sync>("embedRuntime") {
-        dependsOn(verifyPrebuiltRuntime, phoneShell)
+        dependsOn(verifyBuildPython, verifyPrebuiltRuntime, phoneShell)
         from(shellAssets) {
             include("worker.js")
             into("assets/phone-shell")
@@ -340,17 +357,18 @@ ktlint {
 
 val observedBaseline =
     tasks.named<GenerateBaselineTask>("ktlintGenerateBaseline") {
+        mustRunAfter(verifyBuildPython)
         baselineFile.set(observedKtlint)
     }
 
 val reviewKtlintBaseline =
     tasks.register<Exec>("reviewKtlintBaseline") {
-        dependsOn(observedBaseline)
+        dependsOn(verifyBuildPython, observedBaseline)
         val verifier = rootProject.file("scripts/ktlint_baseline.py")
         inputs.files(verifier, file("ktlint-baseline.sha256"), observedKtlint)
         inputs.files(fileTree("src") { include("**/*.kt") })
         outputs.file(reviewedKtlint)
-        commandLine(providers.gradleProperty("python").orElse("python").get(), "-I", "-B", verifier)
+        commandLine(pythonExecutable.get(), "-I", "-B", verifier)
     }
 
 tasks.withType<GenerateReportsTask>().configureEach {

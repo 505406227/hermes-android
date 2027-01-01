@@ -42,6 +42,14 @@ def reviewed_baseline(module, observed):
 
 
 if __name__ == "__main__":
+    import sys
+
+    scripts_dir = Path(__file__).resolve().parent
+    if str(scripts_dir) not in sys.path:
+        sys.path.insert(0, str(scripts_dir))
+    from python_version_guard import ensure_pinned_python
+
+    ensure_pinned_python(require_debug=False)
     app = Path(__file__).resolve().parents[1] / "app"
     reports = app / "build" / "ktlint"
     reviewed_baseline(app, reports / "observed.xml").write(

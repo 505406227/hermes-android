@@ -153,6 +153,12 @@ def verify(archive):
 
 
 if __name__ == "__main__":
+    scripts_dir = ROOT.parents[1] / "scripts"
+    if str(scripts_dir) not in sys.path:
+        sys.path.insert(0, str(scripts_dir))
+    from python_version_guard import ensure_pinned_python
+
+    ensure_pinned_python(require_debug=False)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--stamp", type=Path)
