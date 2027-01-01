@@ -194,4 +194,267 @@ class GoalControlTest {
             assertTrue(runCatching { invalid.checkedGoal("default", "a", "epoch") }.exceptionOrNull() is NativeTurnUnconfirmed)
         }
     }
+
+    private fun inlineOwner(
+        prefs: ChatReadingPositionStoreTest.InMemoryReadingPrefs =
+            ChatReadingPositionStoreTest.InMemoryReadingPrefs(),
+        allowed: () -> Boolean = { true },
+    ): SessionActionOwner {
+        val session =
+            SessionState("s").apply {
+                sessionId = "a"
+                botProfile = "default"
+            }
+        return SessionActionOwner(
+            controller = OfflineComposerFixture().controller(),
+            session = session,
+            profile = "default",
+            auth = 1,
+            prefs = prefs,
+            onUnauthorized = {},
+            current = allowed,
+        )
+    }
+
+    private fun continuationReply(
+        revision: String = "after",
+        text: String = "继续执行 🚀",
+    ): JSONObject =
+        read(status = "active", revision = revision)
+            .put("dispatch", JSONObject().put("type", "send").put("message", text))
+            .put(
+                "goal_resume",
+                "1.0:2.0:${text.codePointCount(0, text.length)}:${phoneTextDigest(text)}",
+            )
+
+    @Test fun inlineGoalPauseAndResumeSendSessionControlOnly() =
+        runBlocking {
+            val fixture =
+                AuthoritySocketFixture(
+                    reply = { method, params ->
+                        assertEquals("session.control", method)
+                        when (params.getString("action")) {
+                            "goal.pause" -> read(status = "paused", revision = "paused-rev")
+                            "goal.resume" -> read(status = "active", revision = "resumed-rev")
+                            else -> error("Unexpected action ${params.opt("action")}")
+                        }
+                    },
+                )
+            val connection = fixture.attach(receivePrompts = false, control = true)
+            val attached = NativeAttachment("a", "a", JSONObject().put("replay_epoch", "epoch"))
+            val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+            val owner = inlineOwner(prefs = prefs)
+            val active = read(status = "active", revision = "before").sessionGoal("epoch")!!
+
+            val paused =
+                executeInlineGoalAction(
+                    owner = owner,
+                    before = active,
+                    action = GoalAction.Pause,
+                    features = modern,
+                ) { _, block -> block(connection, attached) }
+            assertTrue(paused is InlineGoalActionOutcome.Confirmed)
+            assertEquals("目标已暂停", paused.notice)
+            assertEquals("paused", paused.updated!!.goal!!.status)
+            assertEquals(false, (paused as InlineGoalActionOutcome.Confirmed).continuationSaved)
+
+            val resumed =
+                executeInlineGoalAction(
+                    owner = owner,
+                    before = paused.updated!!,
+                    action = GoalAction.Resume,
+                    features = modern,
+                ) { _, block -> block(connection, attached) }
+            assertTrue(resumed is InlineGoalActionOutcome.Confirmed)
+            assertEquals("目标已恢复，未另行提交消息", resumed.notice)
+            assertEquals("active", resumed.updated!!.goal!!.status)
+            assertFalse(prefs.contains(owner.key("goal-next")))
+            assertEquals(
+                listOf("session.resume", "session.control", "session.control"),
+                fixture.methods,
+            )
+            assertEquals("goal.pause", fixture.frames[1].getJSONObject("params").getString("action"))
+            assertEquals("goal.resume", fixture.frames[2].getJSONObject("params").getString("action"))
+        }
+
+    @Test fun inlineGoalResumePersistsContinuationWithoutSendingTurn() =
+        runBlocking {
+            val text = "继续执行 🚀"
+            val fixture =
+                AuthoritySocketFixture(
+                    reply = { method, _ ->
+                        assertEquals("session.control", method)
+                        continuationReply(revision = "after", text = text)
+                    },
+                )
+            val connection = fixture.attach(receivePrompts = false, control = true)
+            val attached = NativeAttachment("a", "a", JSONObject().put("replay_epoch", "epoch"))
+            val paused = read(status = "paused", revision = "before").sessionGoal("epoch")!!
+
+            val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+            val owner = inlineOwner(prefs = prefs)
+            val saved =
+                executeInlineGoalAction(
+                    owner = owner,
+                    before = paused,
+                    action = GoalAction.Resume,
+                    features = modern,
+                ) { _, block -> block(connection, attached) }
+            assertTrue(saved is InlineGoalActionOutcome.Confirmed)
+            assertTrue((saved as InlineGoalActionOutcome.Confirmed).continuationSaved)
+            assertEquals("目标已恢复。请核对下方继续提示，尚未发送", saved.notice)
+            val stored = GoalContinuation.decode(prefs.getString(owner.key("goal-next"), null))!!
+            assertEquals(text, stored.message)
+            assertEquals("epoch", stored.epoch)
+            assertEquals("after", stored.revision)
+            assertFalse(stored.attempted)
+            assertEquals(listOf("session.resume", "session.control"), fixture.methods)
+
+            val failingPrefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs(committed = { false })
+            val failingOwner = inlineOwner(prefs = failingPrefs)
+            val failedSave =
+                executeInlineGoalAction(
+                    owner = failingOwner,
+                    before = paused,
+                    action = GoalAction.Resume,
+                    features = modern,
+                ) { _, block -> block(connection, attached) }
+            assertTrue(failedSave is InlineGoalActionOutcome.Confirmed)
+            assertFalse((failedSave as InlineGoalActionOutcome.Confirmed).continuationSaved)
+            assertEquals("目标已恢复，未能保存继续提示，尚未发送", failedSave.notice)
+            assertEquals(
+                listOf("session.resume", "session.control", "session.control"),
+                fixture.methods,
+            )
+        }
+
+    @Test fun inlineGoalResumeRefusesWithoutNetworkWhenContinuationExists() =
+        runBlocking {
+            val fixture = AuthoritySocketFixture(reply = { _, _ -> continuationReply() })
+            val connection = fixture.attach(receivePrompts = false, control = true)
+            val attached = NativeAttachment("a", "a", JSONObject().put("replay_epoch", "epoch"))
+            val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+            val owner = inlineOwner(prefs = prefs)
+            val nextKey = owner.key("goal-next")
+            prefs.edit().putString(nextKey, "existing").commit()
+            val paused = read(status = "paused", revision = "before").sessionGoal("epoch")!!
+            var attachCalled = false
+
+            val outcome =
+                executeInlineGoalAction(
+                    owner = owner,
+                    before = paused,
+                    action = GoalAction.Resume,
+                    features = modern,
+                ) { _, block ->
+                    attachCalled = true
+                    block(connection, attached)
+                }
+            assertEquals(
+                InlineGoalActionOutcome.Refused("请先核对并清除上次继续提示，未恢复目标"),
+                outcome,
+            )
+            assertFalse(attachCalled)
+            assertEquals("existing", prefs.getString(nextKey, null))
+            assertEquals(listOf("session.resume"), fixture.methods)
+        }
+
+    @Test fun inlineGoalStaleTargetOrRevokedOwnerPerformsZeroWrites() =
+        runBlocking {
+            var allowed = true
+            var flipDuringReply = false
+            var replyBody = continuationReply()
+            val fixture =
+                AuthoritySocketFixture(
+                    reply = { _, _ ->
+                        if (flipDuringReply) allowed = false
+                        replyBody
+                    },
+                )
+            val connection = fixture.attach(receivePrompts = false, control = true)
+            val attached = NativeAttachment("a", "a", JSONObject().put("replay_epoch", "epoch"))
+            val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+            val owner = inlineOwner(prefs = prefs, allowed = { allowed })
+            val paused = read(status = "paused", revision = "before").sessionGoal("epoch")!!
+            val active = read(status = "active", revision = "before").sessionGoal("epoch")!!
+
+            // Revoked before tap: never attaches, never writes.
+            allowed = false
+            var attachCalled = false
+            assertEquals(
+                InlineGoalActionOutcome.Ignored,
+                executeInlineGoalAction(owner, paused, GoalAction.Resume, modern) { _, block ->
+                    attachCalled = true
+                    block(connection, attached)
+                },
+            )
+            assertFalse(attachCalled)
+            assertTrue(prefs.all.isEmpty())
+
+            // Edit rejected before attach.
+            allowed = true
+            assertTrue(
+                executeInlineGoalAction(owner, active, GoalAction.Edit, modern) { _, block ->
+                    attachCalled = true
+                    block(connection, attached)
+                } is InlineGoalActionOutcome.Refused,
+            )
+            assertFalse(attachCalled)
+
+            // Snapshot status does not accept Resume.
+            assertTrue(
+                executeInlineGoalAction(owner, active, GoalAction.Resume, modern) { _, block ->
+                    attachCalled = true
+                    block(connection, attached)
+                } is InlineGoalActionOutcome.Refused,
+            )
+            assertFalse(attachCalled)
+
+            // Mismatched attached replay_epoch refuses before sending RPC.
+            val staleEpoch = NativeAttachment("a", "a", JSONObject().put("replay_epoch", "other"))
+            assertTrue(
+                executeInlineGoalAction(owner, paused, GoalAction.Resume, modern) { _, block ->
+                    block(connection, staleEpoch)
+                } is InlineGoalActionOutcome.Refused,
+            )
+            assertEquals(listOf("session.resume"), fixture.methods)
+            assertTrue(prefs.all.isEmpty())
+
+            // Revoked inside attach before send: zero RPC, zero prefs write.
+            assertEquals(
+                InlineGoalActionOutcome.Ignored,
+                executeInlineGoalAction(owner, paused, GoalAction.Resume, modern) { _, block ->
+                    allowed = false
+                    block(connection, attached)
+                },
+            )
+            assertEquals(listOf("session.resume"), fixture.methods)
+            assertTrue(prefs.all.isEmpty())
+
+            // Revoked while RPC is in flight: zero prefs write even when reply has continuation.
+            allowed = true
+            flipDuringReply = true
+            assertEquals(
+                InlineGoalActionOutcome.Ignored,
+                executeInlineGoalAction(owner, paused, GoalAction.Resume, modern) { _, block ->
+                    block(connection, attached)
+                },
+            )
+            assertTrue(prefs.all.isEmpty())
+
+            // Unacknowledged reply does not persist continuation.
+            allowed = true
+            flipDuringReply = false
+            replyBody = continuationReply(revision = "before")
+            val unconfirmed =
+                executeInlineGoalAction(owner, paused, GoalAction.Resume, modern) { _, block ->
+                    block(connection, attached)
+                }
+            assertTrue(unconfirmed is InlineGoalActionOutcome.Unconfirmed)
+            assertTrue(prefs.all.isEmpty())
+            assertEquals(
+                listOf("session.resume", "session.control", "session.control"),
+                fixture.methods,
+            )
+        }
 }

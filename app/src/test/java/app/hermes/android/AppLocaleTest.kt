@@ -1141,6 +1141,12 @@ class AppLocaleTest {
             TestXmlResources.getString(HermesLocale.AR, R.string.parity_setup_general),
             ctx.forHermesLocale(HermesLocale.AR).resources.getString(R.string.parity_setup_general),
         )
-        assertTrue(ctx.forHermesLocale(HermesLocale.SYSTEM).resources.getString(R.string.parity_setup_general).isNotBlank())
+        assertTrue(
+            ctx
+                .forHermesLocale(HermesLocale.SYSTEM)
+                .resources
+                .getString(R.string.parity_setup_general)
+                .isNotBlank(),
+        )
     }
 }

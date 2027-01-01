@@ -1,6 +1,7 @@
 import org.gradle.api.attributes.Usage
 import org.jlleitschuh.gradle.ktlint.tasks.GenerateBaselineTask
 import org.jlleitschuh.gradle.ktlint.tasks.GenerateReportsTask
+import java.io.File
 import java.io.OutputStream
 import java.security.DigestInputStream
 import java.security.MessageDigest
@@ -375,7 +376,26 @@ tasks.withType<GenerateReportsTask>().configureEach {
     if (name.endsWith("Check")) dependsOn(reviewKtlintBaseline)
 }
 
+val kotlinPsiAuditClasspath =
+    configurations.create("kotlinPsiAuditClasspath") {
+        isCanBeConsumed = false
+        isCanBeResolved = true
+    }
+
+tasks.register("writeKotlinPsiAuditClasspath") {
+    val files = kotlinPsiAuditClasspath
+    val outputFile = layout.buildDirectory.file("audit/kotlin-psi-classpath.txt")
+    inputs.files(files)
+    outputs.file(outputFile)
+    doLast {
+        val target = outputFile.get().asFile
+        target.parentFile.mkdirs()
+        target.writeText(files.files.joinToString(File.pathSeparator) { it.absolutePath })
+    }
+}
+
 dependencies {
+    kotlinPsiAuditClasspath("org.jetbrains.kotlin:kotlin-compiler-embeddable:${libs.versions.kotlin.get()}")
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.foundation)

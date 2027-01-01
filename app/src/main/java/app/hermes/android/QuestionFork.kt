@@ -32,6 +32,10 @@ internal fun SessionState.acceptsForkDraft() =
 internal fun QuestionForkDialog(
     review: QuestionFork,
     close: () -> Unit,
+    onConfirm: () -> Unit = {
+        if (review.current()) review.start()
+        close()
+    },
 ) {
     val valid = review.current()
     AlertDialog(
@@ -66,10 +70,7 @@ internal fun QuestionForkDialog(
         confirmButton = {
             HermesButton(
                 if (review.draft == null) "创建分支" else "创建分支并存草稿",
-                {
-                    if (review.current()) review.start()
-                    close()
-                },
+                onConfirm,
                 enabled = valid,
                 maxLines = 2,
             )

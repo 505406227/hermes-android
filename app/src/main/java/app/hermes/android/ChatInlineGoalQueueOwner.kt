@@ -1,0 +1,479 @@
+package app.hermes.android
+
+import android.content.SharedPreferences
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+
+private const val DETACHED_HOLD_CHECK_WINDOW_MS = 15_000L
+private const val INLINE_GOAL_PENDING_CONTINUATION_NOTICE = "请先核对并清除上次继续提示，未恢复目标"
+private const val INLINE_GOAL_CHANGED_NOTICE = "目标状态已变化，请刷新后重试"
+private const val INLINE_GOAL_UNCONFIRMED_NOTICE = "目标状态未确认，请刷新后重试"
+private const val INLINE_GOAL_SAVED_NOTICE = "目标已恢复。请核对下方继续提示，尚未发送"
+private const val INLINE_GOAL_SAVE_FAILED_NOTICE = "目标已恢复，未能保存继续提示，尚未发送"
+private const val INLINE_GOAL_RESUMED_NO_PROMPT_NOTICE = "目标已恢复，未另行提交消息"
+
+private class PendingContinuationPresent : Exception()
+
+internal typealias InlineGoalAttach =
+    suspend (
+        write: Boolean,
+        block: suspend (NativeGatewayConnection, NativeAttachment) -> InlineGoalActionOutcome,
+    ) -> InlineGoalActionOutcome?
+
+internal sealed interface InlineGoalActionOutcome {
+    val updated: SessionGoalSnapshot? get() = null
+    val notice: String? get() = null
+
+    data class Confirmed(
+        override val updated: SessionGoalSnapshot,
+        override val notice: String,
+        val continuationSaved: Boolean = false,
+    ) : InlineGoalActionOutcome
+
+    data class Unconfirmed(
+        override val updated: SessionGoalSnapshot?,
+        override val notice: String = INLINE_GOAL_UNCONFIRMED_NOTICE,
+    ) : InlineGoalActionOutcome
+
+    data class Refused(
+        override val notice: String,
+    ) : InlineGoalActionOutcome
+
+    data class Failed(
+        override val notice: String,
+    ) : InlineGoalActionOutcome
+
+    data object Ignored : InlineGoalActionOutcome
+}
+
+internal suspend fun executeInlineGoalAction(
+    owner: SessionActionOwner,
+    before: SessionGoalSnapshot,
+    action: GoalAction,
+    features: HermesFeatures,
+    attach: InlineGoalAttach = { write, block -> owner.attached(write = write, block = block) },
+): InlineGoalActionOutcome {
+    if (!owner.allowed()) return InlineGoalActionOutcome.Ignored
+    if (action == GoalAction.Edit) {
+        return InlineGoalActionOutcome.Refused("请在目标详情中修改目标")
+    }
+    val nextKey = owner.key("goal-next")
+    if (action == GoalAction.Resume && owner.prefs.contains(nextKey)) {
+        return InlineGoalActionOutcome.Refused(INLINE_GOAL_PENDING_CONTINUATION_NOTICE)
+    }
+    val change = GoalChange(before = before, action = action)
+    if (!before.accepts(change, features)) {
+        return InlineGoalActionOutcome.Refused(INLINE_GOAL_CHANGED_NOTICE)
+    }
+    val route = owner.controlRoute
+    var submitted = false
+    var replied = false
+    try {
+        val result =
+            attach(true) { connection, attached ->
+                owner.verify()
+                if (route != owner.controlRoute) throw NativeTurnUnconfirmed()
+                val attachedEpoch = attached.snapshot.nativeText("replay_epoch")
+                if (attachedEpoch.isBlank() || attachedEpoch != before.epoch) {
+                    return@attached InlineGoalActionOutcome.Refused(INLINE_GOAL_CHANGED_NOTICE)
+                }
+                if (action == GoalAction.Resume && owner.prefs.contains(nextKey)) {
+                    return@attached InlineGoalActionOutcome.Refused(INLINE_GOAL_PENDING_CONTINUATION_NOTICE)
+                }
+                if (!before.accepts(change, features)) {
+                    return@attached InlineGoalActionOutcome.Refused(INLINE_GOAL_CHANGED_NOTICE)
+                }
+                val reply =
+                    connection.call("session.control", change.params(owner.id)) {
+                        owner.verify()
+                        if (route != owner.controlRoute || !before.accepts(change, features)) {
+                            throw ApiException("服务状态已变化", 403)
+                        }
+                        if (action == GoalAction.Resume && owner.prefs.contains(nextKey)) {
+                            throw PendingContinuationPresent()
+                        }
+                        submitted = true
+                    }
+                replied = true
+                owner.verify()
+                if (route != owner.controlRoute) throw NativeTurnUnconfirmed()
+                val after = reply.checkedGoal(owner.profile, owner.id, attachedEpoch)
+                if (after == null || !change.acknowledged(after)) {
+                    return@attached InlineGoalActionOutcome.Unconfirmed(updated = after)
+                }
+                when (action) {
+                    GoalAction.Pause ->
+                        InlineGoalActionOutcome.Confirmed(
+                            updated = after,
+                            notice = "目标已暂停",
+                        )
+                    GoalAction.Resume -> {
+                        val generated = GoalContinuation.from(reply, after)
+                        when {
+                            generated == null ->
+                                InlineGoalActionOutcome.Confirmed(
+                                    updated = after,
+                                    notice = INLINE_GOAL_RESUMED_NO_PROMPT_NOTICE,
+                                )
+                            !owner.retainsAccess() -> InlineGoalActionOutcome.Ignored
+                            owner.prefs.contains(nextKey) ->
+                                InlineGoalActionOutcome.Confirmed(
+                                    updated = after,
+                                    notice = INLINE_GOAL_SAVE_FAILED_NOTICE,
+                                    continuationSaved = false,
+                                )
+                            else -> {
+                                val saved =
+                                    owner.prefs
+                                        .edit()
+                                        .putString(nextKey, generated.encode())
+                                        .commit()
+                                InlineGoalActionOutcome.Confirmed(
+                                    updated = after,
+                                    notice =
+                                        if (saved) {
+                                            INLINE_GOAL_SAVED_NOTICE
+                                        } else {
+                                            INLINE_GOAL_SAVE_FAILED_NOTICE
+                                        },
+                                    continuationSaved = saved,
+                                )
+                            }
+                        }
+                    }
+                    GoalAction.Edit -> InlineGoalActionOutcome.Refused("请在目标详情中修改目标")
+                }
+            }
+        return when {
+            result != null -> result
+            !owner.allowed() -> InlineGoalActionOutcome.Ignored
+            else -> InlineGoalActionOutcome.Refused("当前服务未提供完整目标状态")
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: PendingContinuationPresent) {
+        return if (owner.allowed()) {
+            InlineGoalActionOutcome.Refused(INLINE_GOAL_PENDING_CONTINUATION_NOTICE)
+        } else {
+            InlineGoalActionOutcome.Ignored
+        }
+    } catch (error: Exception) {
+        if (submitted && !replied && error.definitelyDeclined(NativeWrite.Goal)) {
+            submitted = false
+        }
+        if (error is ApiException && error.httpCode == 401) {
+            return InlineGoalActionOutcome.Failed(owner.errorMessage(error, submitted))
+        }
+        if (!owner.allowed()) return InlineGoalActionOutcome.Ignored
+        return InlineGoalActionOutcome.Failed(owner.errorMessage(error, submitted))
+    }
+}
+
+@Stable
+internal class ChatInlineGoalQueueOwner(
+    val owner: SessionActionOwner?,
+    initialQueueReview: QueueReview?,
+    initialHeld: Boolean,
+    internal var scope: CoroutineScope,
+    internal var featuresProvider: () -> HermesFeatures,
+    internal var inspectDetachedProgressProvider: () -> Unit,
+) {
+    internal var queueReview: QueueReview? = initialQueueReview
+    var serverQueueHeld: Boolean = initialHeld
+        internal set
+    var goalSnapshot: SessionGoalSnapshot? by mutableStateOf(null)
+        private set
+    var goalDismissedRev: String? by mutableStateOf(null)
+        private set
+    var goalBusy: Boolean by mutableStateOf(false)
+        private set
+    var detachedHold: InlineDetachedHold? by mutableStateOf(null)
+        private set
+    var refreshTick: Int by mutableIntStateOf(0)
+        private set
+    var consumedRefreshTick: Int by mutableIntStateOf(0)
+        private set
+
+    val visibleGoal: SessionGoalSnapshot?
+        get() = goalSnapshot?.takeIf { it.goal != null && it.revision != goalDismissedRev }
+
+    val serverQueueRows: List<ServerQueueRow>
+        get() = queueReview?.snapshot?.rows.orEmpty()
+
+    val serverQueueCount: Int
+        get() = queueReview?.snapshot?.rows?.size ?: 0
+
+    val canMutateQueue: Boolean
+        get() = queueReview?.writable == true
+
+    val onDiscardLost: ((ServerQueueRow) -> Unit)?
+        get() =
+            if (canMutateQueue) {
+                { row -> runQueueDecision(row) }
+            } else {
+                null
+            }
+
+    val onCancelServerRow: ((ServerQueueRow) -> Unit)?
+        get() =
+            if (canMutateQueue) {
+                { row -> runQueueDecision(row) }
+            } else {
+                null
+            }
+
+    val onRecheckDetachedHold: (() -> Unit)?
+        get() = if (owner != null) ::recheckDetachedHold else null
+
+    val onInspectDetachedProgress: (() -> Unit)?
+        get() = if (owner != null) ({ inspectDetachedProgressProvider() }) else null
+
+    val onKeepDetachedPaused: (() -> Unit)?
+        get() = if (detachedHold != null) ::keepDetachedPaused else null
+
+    val onPauseGoal: (() -> Unit)?
+        get() =
+            if (owner != null && visibleGoal?.goal?.status == "active") {
+                { runGoalAction(GoalAction.Pause) }
+            } else {
+                null
+            }
+
+    val onResumeGoal: (() -> Unit)?
+        get() =
+            if (owner != null && visibleGoal?.goal?.status == "paused") {
+                { runGoalAction(GoalAction.Resume) }
+            } else {
+                null
+            }
+
+    val onDismissGoal: (() -> Unit)?
+        get() = if (visibleGoal != null) ::dismissGoal else null
+
+    val onResumeServerQueue: (() -> Unit)?
+        get() = if (serverQueueHeld && queueReview != null) ::resumeServerQueue else null
+
+    internal fun updateGoalSnapshot(snapshot: SessionGoalSnapshot?) {
+        goalSnapshot = snapshot
+    }
+
+    internal fun markRefreshConsumed(tick: Int) {
+        consumedRefreshTick = tick
+    }
+
+    internal fun syncDetachedHold(
+        active: Boolean,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        if (!active) {
+            detachedHold = null
+        } else if (detachedHold == null) {
+            detachedHold =
+                InlineDetachedHold(
+                    checkDeadlineAtMs = nowMs + DETACHED_HOLD_CHECK_WINDOW_MS,
+                    firstDetectedAtMs = nowMs,
+                )
+        }
+    }
+
+    fun runGoalAction(action: GoalAction) {
+        val lockedOwner = owner ?: return
+        val lockedBefore = goalSnapshot ?: return
+        val lockedFeatures = featuresProvider()
+        if (goalBusy || !lockedOwner.allowed() || lockedBefore.goal == null) return
+        goalBusy = true
+        scope.launch {
+            try {
+                val outcome =
+                    executeInlineGoalAction(
+                        owner = lockedOwner,
+                        before = lockedBefore,
+                        action = action,
+                        features = lockedFeatures,
+                    )
+                if (lockedOwner.allowed()) {
+                    outcome.updated?.let { goalSnapshot = it }
+                    outcome.notice?.let { lockedOwner.session.queueNotice = it }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } finally {
+                goalBusy = false
+            }
+        }
+    }
+
+    fun runQueueDecision(targetRow: ServerQueueRow?) {
+        val review = queueReview ?: return
+        val queue = review.snapshot ?: return
+        if (review.busy) return
+        val lockedOwner = owner
+        scope.launch {
+            val receipt = review.submit(QueueDecision(queue = queue, row = targetRow))
+            if (lockedOwner?.allowed() != true) return@launch
+            if (receipt !is TaskReceipt.Completed) {
+                lockedOwner.session.queueNotice = receipt.message
+            } else {
+                refreshTick++
+            }
+        }
+    }
+
+    fun recheckDetachedHold() {
+        if (owner == null) return
+        val now = System.currentTimeMillis()
+        detachedHold =
+            detachedHold?.copy(
+                checkDeadlineAtMs = now + DETACHED_HOLD_CHECK_WINDOW_MS,
+                rechecking = true,
+            )
+        refreshTick++
+    }
+
+    fun keepDetachedPaused() {
+        detachedHold = null
+    }
+
+    fun dismissGoal() {
+        val shown = visibleGoal ?: return
+        goalDismissedRev = shown.revision
+    }
+
+    fun resumeServerQueue() {
+        val review = queueReview ?: return
+        if (!serverQueueHeld) return
+        if (review.writable) {
+            runQueueDecision(null)
+        } else {
+            refreshTick++
+        }
+    }
+}
+
+@Composable
+internal fun rememberChatInlineGoalQueueOwner(
+    sprint: SprintWorkspaceController,
+    session: SessionState,
+    activeChatProfile: String?,
+    authGeneration: Int,
+    isPrivateAuthority: Boolean,
+    prefs: SharedPreferences,
+    taskAccess: TaskAccess,
+    observationCoordinator: SessionObservationCoordinator,
+    features: HermesFeatures,
+    onUnauthorized: (Int) -> Unit,
+    isCurrentTarget: (profile: String) -> Boolean,
+    onInspectDetachedProgress: () -> Unit,
+    scope: CoroutineScope = rememberCoroutineScope(),
+): ChatInlineGoalQueueOwner {
+    val latestFeatures by rememberUpdatedState(features)
+    val latestOnInspectDetachedProgress by rememberUpdatedState(onInspectDetachedProgress)
+    val inlineOwner =
+        remember(
+            sprint,
+            session,
+            activeChatProfile,
+            authGeneration,
+            isPrivateAuthority,
+            session.sessionId,
+        ) {
+            if (isPrivateAuthority &&
+                activeChatProfile != null &&
+                !session.sessionId.isNullOrBlank() &&
+                !session.placeholderSid &&
+                !session.previewUnavailable &&
+                !session.directoryViewOnly
+            ) {
+                val lockedProfile = activeChatProfile
+                SessionActionOwner(
+                    controller = sprint,
+                    session = session,
+                    profile = lockedProfile,
+                    auth = authGeneration,
+                    prefs = prefs,
+                    onUnauthorized = onUnauthorized,
+                    current = { isCurrentTarget(lockedProfile) },
+                )
+            } else {
+                null
+            }
+        }
+    val inlineQueueReview =
+        remember(inlineOwner, taskAccess) {
+            inlineOwner?.let { QueueReview(it, sprint, taskAccess) }
+        }
+    val inlineHeld = isPrivateAuthority && sprint.serverQueueHeld[session.key] == true
+    val holder =
+        remember(inlineOwner) {
+            ChatInlineGoalQueueOwner(
+                owner = inlineOwner,
+                initialQueueReview = inlineQueueReview,
+                initialHeld = inlineHeld,
+                scope = scope,
+                featuresProvider = { latestFeatures },
+                inspectDetachedProgressProvider = { latestOnInspectDetachedProgress() },
+            )
+        }
+    holder.queueReview = inlineQueueReview
+    holder.serverQueueHeld = inlineHeld
+    holder.scope = scope
+    holder.featuresProvider = { latestFeatures }
+    holder.inspectDetachedProgressProvider = { latestOnInspectDetachedProgress() }
+
+    LaunchedEffect(inlineOwner, inlineHeld, session.historyEpoch) {
+        val owner = inlineOwner ?: return@LaunchedEffect
+        if (!owner.allowed()) return@LaunchedEffect
+        try {
+            val goal = owner.readGoal(manual = false)
+            if (owner.allowed()) holder.updateGoalSnapshot(goal)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Leave existing goal snapshot untouched on background read failure.
+        }
+    }
+    LaunchedEffect(inlineOwner, inlineQueueReview, holder.refreshTick) {
+        val owner = inlineOwner ?: return@LaunchedEffect
+        val review = inlineQueueReview ?: return@LaunchedEffect
+        val explicit = holder.refreshTick > holder.consumedRefreshTick
+        if (observationCoordinator.inlineQueueFetchMode(
+                holder.refreshTick,
+                explicitUserAction = explicit,
+            ) != InlineQueueFetchMode.ExplicitUserRefresh
+        ) {
+            return@LaunchedEffect
+        }
+        // Consume once before suspending so held/historyEpoch updates never re-trigger resume.
+        holder.markRefreshConsumed(holder.refreshTick)
+        if (!owner.allowed()) return@LaunchedEffect
+        review.beginRead(writing = false)
+        try {
+            val fresh =
+                owner.attached(write = false) { _, attached ->
+                    attached.serverQueue()
+                }
+            if (fresh != null && owner.allowed()) review.observe(fresh)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Leave existing hold state untouched; user may retry explicitly.
+        } finally {
+            review.endRead()
+        }
+    }
+    LaunchedEffect(inlineHeld, inlineOwner) {
+        holder.syncDetachedHold(active = inlineHeld && inlineOwner != null)
+    }
+    return holder
+}

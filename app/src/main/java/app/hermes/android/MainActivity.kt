@@ -59,7 +59,6 @@ import androidx.core.util.Consumer
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import app.hermes.android.designsystem.HermesDesign
@@ -74,10 +73,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -5768,41 +5765,24 @@ internal fun Root(
             onResult = ::showResultDetails,
         )
     }
-    var memberApproval by remember(profiles, currentRoom?.key) { mutableStateOf<GroupSeatApproval?>(null) }
-    val approvalMemberId = memberApproval?.member?.id
+    val memberApprovalState =
+        rememberGroupMemberApprovalState(profiles, currentRoom?.key) { hint ->
+            state.hint = hint
+        }
+    val approvalMemberId = memberApprovalState.memberId
 
     fun openMemberApproval(member: HostedGroupMember) {
-        val activeRoom = currentRoom ?: return
-        val slot = currentRoomSlot ?: return
-        val original = taskAccess.owner(member.profile)
-        val host = taskAccess.owner(activeRoom.profile)
-        if (!member.isLocal ||
-            original == null ||
-            host == null ||
-            activeRoom.members.singleOrNull { it.id == member.id } != member
-        ) {
-            state.hint = "请先刷新群成员和 Bot 列表"
-            return
-        }
-        val canRead = groups.captureRoomRead(activeRoom)
-        memberApproval =
-            GroupSeatApproval(member, original) {
-                val latest = groups.roomForDraft(slot)
-                state.current === session &&
-                    taskAccess.retains(original) &&
-                    taskAccess.retains(host) &&
-                    canRead() &&
-                    latest?.key == activeRoom.key &&
-                    latest.members.singleOrNull { it.id == member.id } == member
-            }
+        memberApprovalState.open(
+            member = member,
+            activeRoom = currentRoom,
+            slot = currentRoomSlot,
+            groups = groups,
+            taskAccess = taskAccess,
+            isCurrentSession = { state.current === session },
+            onHint = { state.hint = it },
+        )
     }
-    val approvalActive = memberApproval?.allowed?.invoke() == true
-    LaunchedEffect(approvalActive, memberApproval) {
-        if (!approvalActive && memberApproval?.allowed?.invoke() == false) {
-            memberApproval = null
-            state.hint = "成员身份已变化，请重新选择"
-        }
-    }
+    val approvalActive = memberApprovalState.isActive()
     val roomProfile = currentRoom?.profile ?: session.botProfile ?: nextRoute() ?: primaryBot
     val forkClicks = remember(state, state.authGeneration) { ForkClickWindow() }
     val forkAction =
@@ -5820,7 +5800,22 @@ internal fun Root(
             forkLinks.any { it.childSessionId == qualified || it.parentSessionId == qualified || it.parentAlias == qualified }
         }
 
-    var reviewFork by remember(forkAction, taskAccess, session.historySessionId) { mutableStateOf<QuestionFork?>(null) }
+    val forkState = rememberQuestionForkState(forkAction, taskAccess, session.historySessionId)
+    val planSubmitter =
+        remember(state, profiles, taskAccess, directoryRouter, persistence, api, accountKey) {
+            createParallelPlanSubmitter(
+                state = state,
+                profiles = profiles,
+                taskAccess = taskAccess,
+                directoryRouter = directoryRouter,
+                persistence = persistence,
+                branchPrefs = ::branchPrefs,
+                canChat = ::canChat,
+                startNative = { target, text, key ->
+                    startNative(target, text, key, attachments = emptyList(), consumeDraft = false)
+                },
+            )
+        }
 
     fun createFork(
         message: ChatMsg,
@@ -5934,14 +5929,12 @@ internal fun Root(
             return
         }
         if (message.role == "user") {
-            reviewFork = QuestionFork(message, initialDraft, ::current) { createFork(message, initialDraft, ::current) }
+            forkState.open(QuestionFork(message, initialDraft, ::current) { createFork(message, initialDraft, ::current) })
         } else {
             createFork(message, initialDraft, ::current)
         }
     }
-    reviewFork?.let { review ->
-        QuestionForkDialog(review) { reviewFork = null }
-    }
+    QuestionForkHost(forkState)
 
     fun showForkComparison() {
         val id = forkContext ?: return
@@ -9594,166 +9587,29 @@ internal fun Root(
                                                     },
                                                 ) {
                                                     val recovery = parity.errorRecoveryController.recoveries.ticket(session, taskAccess)
-                                                    val inlineOwner =
-                                                        remember(
-                                                            sprint,
-                                                            session,
-                                                            activeChatProfile,
-                                                            uiAuth,
-                                                            isPrivateAuthority,
-                                                            session.sessionId,
-                                                        ) {
-                                                            if (isPrivateAuthority &&
-                                                                activeChatProfile != null &&
-                                                                !session.sessionId.isNullOrBlank() &&
-                                                                !session.placeholderSid &&
-                                                                !session.previewUnavailable &&
-                                                                !session.directoryViewOnly
-                                                            ) {
-                                                                SessionActionOwner(
-                                                                    controller = sprint,
-                                                                    session = session,
-                                                                    profile = activeChatProfile,
-                                                                    auth = uiAuth,
-                                                                    prefs = prefs,
-                                                                    onUnauthorized = ::handle401,
-                                                                    current = {
-                                                                        state.logged &&
-                                                                            state.authGeneration == uiAuth &&
-                                                                            state.current === session &&
-                                                                            !isSessionDenied(session) &&
-                                                                            !historyLoader.crossesForkBoundary(session) &&
-                                                                            canChat(activeChatProfile)
-                                                                    },
-                                                                )
-                                                            } else {
-                                                                null
-                                                            }
-                                                        }
-                                                    val inlineQueueReview =
-                                                        remember(inlineOwner, taskAccess) {
-                                                            inlineOwner?.let { QueueReview(it, sprint, taskAccess) }
-                                                        }
-                                                    var inlineGoalSnapshot by remember(
-                                                        inlineOwner,
-                                                    ) { mutableStateOf<SessionGoalSnapshot?>(null) }
-                                                    var inlineGoalDismissedRev by remember(inlineOwner) { mutableStateOf<String?>(null) }
-                                                    var inlineGoalBusy by remember(inlineOwner) { mutableStateOf(false) }
-                                                    var inlineDetachedHold by remember(
-                                                        inlineOwner,
-                                                    ) { mutableStateOf<InlineDetachedHold?>(null) }
-                                                    var inlineRefreshTick by remember(inlineOwner) { mutableIntStateOf(0) }
-                                                    var consumedInlineRefreshTick by remember(inlineOwner) { mutableIntStateOf(0) }
-                                                    val inlineHeld = isPrivateAuthority && sprint.serverQueueHeld[session.key] == true
-                                                    LaunchedEffect(inlineOwner, inlineHeld, session.historyEpoch) {
-                                                        val owner = inlineOwner ?: return@LaunchedEffect
-                                                        if (!owner.allowed()) return@LaunchedEffect
-                                                        runCatching {
-                                                            val goal = owner.readGoal(manual = false)
-                                                            if (owner.allowed()) inlineGoalSnapshot = goal
-                                                        }
-                                                    }
-                                                    LaunchedEffect(inlineOwner, inlineRefreshTick) {
-                                                        val owner = inlineOwner ?: return@LaunchedEffect
-                                                        val review = inlineQueueReview ?: return@LaunchedEffect
-                                                        val explicit = inlineRefreshTick > consumedInlineRefreshTick
-                                                        if (observationCoordinator.inlineQueueFetchMode(
-                                                                inlineRefreshTick,
-                                                                explicitUserAction = explicit,
-                                                            ) != InlineQueueFetchMode.ExplicitUserRefresh
-                                                        ) {
-                                                            return@LaunchedEffect
-                                                        }
-                                                        // Consume once before suspending so held/historyEpoch updates never re-trigger resume.
-                                                        consumedInlineRefreshTick = inlineRefreshTick
-                                                        if (!owner.allowed()) return@LaunchedEffect
-                                                        review.beginRead(writing = false)
-                                                        try {
-                                                            val fresh =
-                                                                owner.attached(write = false) { _, attached ->
-                                                                    attached.serverQueue()
-                                                                }
-                                                            if (fresh != null) review.observe(fresh)
-                                                        } catch (cancelled: CancellationException) {
-                                                            throw cancelled
-                                                        } catch (_: Exception) {
-                                                            // Leave existing hold state untouched; user may retry explicitly.
-                                                        } finally {
-                                                            review.endRead()
-                                                        }
-                                                    }
-                                                    LaunchedEffect(inlineHeld, inlineOwner) {
-                                                        if (!inlineHeld || inlineOwner == null) {
-                                                            inlineDetachedHold = null
-                                                        } else if (inlineDetachedHold == null) {
-                                                            val now = System.currentTimeMillis()
-                                                            inlineDetachedHold =
-                                                                InlineDetachedHold(
-                                                                    checkDeadlineAtMs = now + 15_000L,
-                                                                    firstDetectedAtMs = now,
-                                                                )
-                                                        }
-                                                    }
-                                                    val visibleInlineGoal =
-                                                        inlineGoalSnapshot?.takeIf {
-                                                            it.goal != null && it.revision != inlineGoalDismissedRev
-                                                        }
-
-                                                    fun runInlineGoalAction(action: GoalAction) {
-                                                        val owner = inlineOwner ?: return
-                                                        val before = inlineGoalSnapshot ?: return
-                                                        if (inlineGoalBusy || !owner.allowed() || before.goal == null) return
-                                                        inlineGoalBusy = true
-                                                        scope.launch {
-                                                            try {
-                                                                val change = GoalChange(before = before, action = action)
-                                                                val updated =
-                                                                    owner.attached(write = true) { connection, attached ->
-                                                                        val reply =
-                                                                            connection.call(
-                                                                                "session.control.goal",
-                                                                                change.params(owner.id),
-                                                                                owner::verify,
-                                                                            )
-                                                                        owner.verify()
-                                                                        val parsed =
-                                                                            reply.checkedGoal(
-                                                                                owner.profile,
-                                                                                owner.id,
-                                                                                attached.snapshot.nativeText("replay_epoch"),
-                                                                            )
-                                                                        if (change.acknowledged(parsed)) parsed else null
-                                                                    }
-                                                                if (updated != null && owner.allowed()) {
-                                                                    inlineGoalSnapshot = updated
-                                                                } else if (owner.allowed()) {
-                                                                    session.queueNotice = "目标状态未确认，请刷新后重试"
-                                                                }
-                                                            } catch (cancelled: CancellationException) {
-                                                                throw cancelled
-                                                            } catch (_: Exception) {
-                                                                if (owner.allowed()) {
-                                                                    session.queueNotice = "目标操作未能完成"
-                                                                }
-                                                            } finally {
-                                                                inlineGoalBusy = false
-                                                            }
-                                                        }
-                                                    }
-
-                                                    fun runInlineQueueDecision(targetRow: ServerQueueRow?) {
-                                                        val review = inlineQueueReview ?: return
-                                                        val queue = review.snapshot ?: return
-                                                        if (review.busy) return
-                                                        scope.launch {
-                                                            val receipt = review.submit(QueueDecision(queue = queue, row = targetRow))
-                                                            if (inlineOwner?.allowed() == true && receipt !is TaskReceipt.Completed) {
-                                                                session.queueNotice = receipt.message
-                                                            } else {
-                                                                inlineRefreshTick++
-                                                            }
-                                                        }
-                                                    }
+                                                    val inlineGoalQueue =
+                                                        rememberChatInlineGoalQueueOwner(
+                                                            sprint = sprint,
+                                                            session = session,
+                                                            activeChatProfile = activeChatProfile,
+                                                            authGeneration = uiAuth,
+                                                            isPrivateAuthority = isPrivateAuthority,
+                                                            prefs = prefs,
+                                                            taskAccess = taskAccess,
+                                                            observationCoordinator = observationCoordinator,
+                                                            features = wave2.hermesFeatures(api),
+                                                            onUnauthorized = ::handle401,
+                                                            isCurrentTarget = { profile ->
+                                                                state.logged &&
+                                                                    state.authGeneration == uiAuth &&
+                                                                    state.current === session &&
+                                                                    !isSessionDenied(session) &&
+                                                                    !historyLoader.crossesForkBoundary(session) &&
+                                                                    canChat(profile)
+                                                            },
+                                                            onInspectDetachedProgress = { coldStartRestore.retryHistory(session) },
+                                                            scope = scope,
+                                                        )
                                                     val routeRefreshInFlight =
                                                         remember(session, session.live, api, state.authGeneration) {
                                                             java.util.concurrent.atomic
@@ -10963,85 +10819,26 @@ internal fun Root(
                                                                 )
                                                             }
                                                         },
-                                                        serverQueueHeld = inlineHeld,
-                                                        serverQueueRows = inlineQueueReview?.snapshot?.rows.orEmpty(),
-                                                        serverQueueCount = inlineQueueReview?.snapshot?.rows?.size ?: 0,
-                                                        onDiscardLost =
-                                                            if (inlineQueueReview?.writable == true) {
-                                                                { row -> runInlineQueueDecision(row) }
-                                                            } else {
-                                                                null
-                                                            },
-                                                        onCancelServerRow =
-                                                            if (inlineQueueReview?.writable == true) {
-                                                                { row -> runInlineQueueDecision(row) }
-                                                            } else {
-                                                                null
-                                                            },
-                                                        detachedHold = inlineDetachedHold,
-                                                        onRecheckDetachedHold =
-                                                            if (inlineOwner != null) {
-                                                                {
-                                                                    val now = System.currentTimeMillis()
-                                                                    inlineDetachedHold =
-                                                                        inlineDetachedHold?.copy(
-                                                                            checkDeadlineAtMs = now + 15_000L,
-                                                                            rechecking = true,
-                                                                        )
-                                                                    inlineRefreshTick++
-                                                                }
-                                                            } else {
-                                                                null
-                                                            },
-                                                        onInspectDetachedProgress =
-                                                            if (inlineOwner != null) {
-                                                                { coldStartRestore.retryHistory(session) }
-                                                            } else {
-                                                                null
-                                                            },
-                                                        onKeepDetachedPaused =
-                                                            if (inlineDetachedHold != null) {
-                                                                { inlineDetachedHold = null }
-                                                            } else {
-                                                                null
-                                                            },
-                                                        goalSnapshot = visibleInlineGoal,
-                                                        goalBusy = inlineGoalBusy,
-                                                        onPauseGoal =
-                                                            if (inlineOwner != null && visibleInlineGoal?.goal?.status == "active") {
-                                                                { runInlineGoalAction(GoalAction.Pause) }
-                                                            } else {
-                                                                null
-                                                            },
-                                                        onResumeGoal =
-                                                            if (inlineOwner != null && visibleInlineGoal?.goal?.status == "paused") {
-                                                                { runInlineGoalAction(GoalAction.Resume) }
-                                                            } else {
-                                                                null
-                                                            },
-                                                        onDismissGoal =
-                                                            if (visibleInlineGoal != null) {
-                                                                { inlineGoalDismissedRev = visibleInlineGoal.revision }
-                                                            } else {
-                                                                null
-                                                            },
+                                                        serverQueueHeld = inlineGoalQueue.serverQueueHeld,
+                                                        serverQueueRows = inlineGoalQueue.serverQueueRows,
+                                                        serverQueueCount = inlineGoalQueue.serverQueueCount,
+                                                        onDiscardLost = inlineGoalQueue.onDiscardLost,
+                                                        onCancelServerRow = inlineGoalQueue.onCancelServerRow,
+                                                        detachedHold = inlineGoalQueue.detachedHold,
+                                                        onRecheckDetachedHold = inlineGoalQueue.onRecheckDetachedHold,
+                                                        onInspectDetachedProgress = inlineGoalQueue.onInspectDetachedProgress,
+                                                        onKeepDetachedPaused = inlineGoalQueue.onKeepDetachedPaused,
+                                                        goalSnapshot = inlineGoalQueue.visibleGoal,
+                                                        goalBusy = inlineGoalQueue.goalBusy,
+                                                        onPauseGoal = inlineGoalQueue.onPauseGoal,
+                                                        onResumeGoal = inlineGoalQueue.onResumeGoal,
+                                                        onDismissGoal = inlineGoalQueue.onDismissGoal,
                                                         serverQueueUnconfirmed =
                                                             isPrivateAuthority &&
                                                                 sprint.serverQueueUnconfirmed[session.key] == true,
                                                         serverQueueResuming = sprint.serverQueueResuming[session.key] == true,
                                                         serverQueueError = sprint.serverQueueError[session.key],
-                                                        onResumeServerQueue =
-                                                            if (inlineHeld && inlineQueueReview != null) {
-                                                                {
-                                                                    if (inlineQueueReview.writable) {
-                                                                        runInlineQueueDecision(null)
-                                                                    } else {
-                                                                        inlineRefreshTick++
-                                                                    }
-                                                                }
-                                                            } else {
-                                                                null
-                                                            },
+                                                        onResumeServerQueue = inlineGoalQueue.onResumeServerQueue,
                                                         moaProgress = wave2.moaProgressBySession[session.key] ?: MoaTurnProgress(),
                                                         moaReferencesByRowId = wave2.moaReferencesBySession[session.key].orEmpty(),
                                                         moaAggregatorByRowId = wave2.moaAggregatorBySession[session.key].orEmpty(),
@@ -11446,7 +11243,7 @@ internal fun Root(
                 if (!canReadCurrentRoom) {
                     showMembers = false
                     showGroupMembersSheet = false
-                    memberApproval = null
+                    memberApprovalState.dismiss()
                 }
                 if (!canReadCurrentRoom || !groupContextLoaded) showGroupContextSheet = false
             }
@@ -11652,9 +11449,9 @@ internal fun Root(
                     onDismiss = { showGroupContextSheet = false },
                 )
             }
-            memberApproval?.takeIf { approvalActive && canDisplayProfile(it.member.profile) }?.let { active ->
+            memberApprovalState.current?.takeIf { approvalActive && canDisplayProfile(it.member.profile) }?.let { active ->
                 MemberApprovalSheet(profiles, currentRoom, active.member, active.owner.grant, active.allowed) {
-                    memberApproval = null
+                    memberApprovalState.dismiss(active)
                 }
             }
         }
@@ -12128,164 +11925,7 @@ internal fun Root(
                                 gateway = api.nativeGateway.forSession(page.profile),
                                 onDismiss = { workspace = null },
                                 onOpenSession = { openWorkspaceSession(it, profile = page.profile) },
-                                onSubmit = submit@{ id, text, key ->
-                                    if (!state.logged ||
-                                        state.authGeneration != pageAuth ||
-                                        id.isBlank() ||
-                                        id.sessionProfile() != null ||
-                                        !canChat(page.profile) ||
-                                        taskAccess.sessionHidden(page.profile, id)
-                                    ) {
-                                        return@submit false
-                                    }
-                                    val hasParallelReceipt =
-                                        withContext(Dispatchers.IO) {
-                                            ParallelStore(branchPrefs(page.profile)).list().any { plan ->
-                                                plan.lanes.any { it.child == id && it.submissionId == key }
-                                            }
-                                        }
-                                    if (!state.logged ||
-                                        state.authGeneration != pageAuth ||
-                                        !canChat(page.profile) ||
-                                        taskAccess.sessionHidden(page.profile, id)
-                                    ) {
-                                        return@submit false
-                                    }
-                                    val index = directoryRouter.identityIndex()
-                                    val qualified = profileSessionKey(page.profile, id)
-                                    val canonical = index.canonicalKey(page.profile, id) ?: return@submit false
-                                    val allMatches = index.entriesMatching(qualified)
-                                    if (allMatches.size > 1) return@submit false
-                                    val isCanonical = !canonical.startsWith("raw:")
-                                    val existingMatches =
-                                        state.sessions.values.filter {
-                                            !it.placeholderSid &&
-                                                it.hostedRoomKey == null &&
-                                                it.botProfile == page.profile &&
-                                                (
-                                                    it.sessionId == id ||
-                                                        (
-                                                            !index.crossesForkBoundary(it) &&
-                                                                (
-                                                                    it.storedSessionId == id ||
-                                                                        (isCanonical && index.canonicalKey(it) == canonical)
-                                                                )
-                                                        )
-                                                )
-                                        }
-                                    if (existingMatches.size > 1) return@submit false
-                                    val existing = existingMatches.singleOrNull()
-                                    val dirEntry =
-                                        allMatches.singleOrNull()
-                                            ?: existing?.let(index::findDirectoryEntry)
-                                            ?: index.findDirectoryEntry(page.profile, id)
-                                    if (dirEntry?.archived == true || index.isArchivedKey(qualified)) {
-                                        existing?.let { it.writePolicy = directoryRouter.resolveWritePolicy(it, index) }
-                                        return@submit false
-                                    }
-                                    var createdFresh = false
-                                    var boundLinearStored: String? = null
-                                    val target =
-                                        if (existing != null) {
-                                            if (index.crossesForkBoundary(existing)) {
-                                                persistence.quarantineForkSession(existing)
-                                                return@submit false
-                                            }
-                                            if (index.isArchived(existing)) {
-                                                existing.writePolicy = directoryRouter.resolveWritePolicy(existing, index)
-                                                return@submit false
-                                            }
-                                            dirEntry?.let { existing.applyMergedDirectorySource(it) }
-                                            existing.writePolicy = directoryRouter.resolveWritePolicy(existing, index)
-                                            if (!existing.writePolicy.canWrite) return@submit false
-                                            existing
-                                        } else {
-                                            val canCreateLocal =
-                                                allMatches.isEmpty() &&
-                                                    canonical.startsWith("raw:") &&
-                                                    profiles.directoryVerified &&
-                                                    state.directory.hasResult &&
-                                                    page.profile !in state.directory.failedProfiles &&
-                                                    hasParallelReceipt
-                                            val knownDirect = dirEntry != null && isVerifiedDirectSource(dirEntry.source)
-                                            if (!canCreateLocal && !knownDirect) return@submit false
-                                            val priorKeys = state.sessions.keys.toSet()
-                                            val created =
-                                                state.trackSession(
-                                                    id,
-                                                    page.profile,
-                                                    fromNativeCreate = canCreateLocal,
-                                                    exactSlotOnly = true,
-                                                )
-                                            createdFresh = created.key !in priorKeys
-                                            dirEntry?.let { created.applyMergedDirectorySource(it) }
-                                            created.writePolicy = directoryRouter.resolveWritePolicy(created, index)
-                                            if (index.crossesForkBoundary(created) ||
-                                                index.isArchived(created) ||
-                                                !created.writePolicy.canWrite
-                                            ) {
-                                                if (createdFresh) {
-                                                    state.discardUnusedFreshSession(created, id, page.profile)
-                                                }
-                                                return@submit false
-                                            }
-                                            val resolvedStored =
-                                                dirEntry
-                                                    ?.storedSessionId
-                                                    ?.rawSessionId()
-                                                    ?.takeIf { it.isNotBlank() && it != id }
-                                            if (resolvedStored != null &&
-                                                state.sessions.values.any {
-                                                    it !== created &&
-                                                        !it.placeholderSid &&
-                                                        it.hostedRoomKey == null &&
-                                                        it.botProfile == page.profile &&
-                                                        (
-                                                            it.sessionId == resolvedStored ||
-                                                                it.storedSessionId == resolvedStored ||
-                                                                it.confirmedRealSid == resolvedStored
-                                                        )
-                                                }
-                                            ) {
-                                                if (createdFresh) state.discardUnusedFreshSession(created, id, page.profile)
-                                                return@submit false
-                                            }
-                                            if (resolvedStored != null && created.storedSessionId == null) {
-                                                created.storedSessionId = resolvedStored
-                                                created.writePolicy = directoryRouter.resolveWritePolicy(created, index)
-                                                if (index.crossesForkBoundary(created) ||
-                                                    index.isArchived(created) ||
-                                                    !created.writePolicy.canWrite
-                                                ) {
-                                                    if (createdFresh) {
-                                                        state.discardUnusedFreshSession(
-                                                            created,
-                                                            id,
-                                                            page.profile,
-                                                            expectedStoredId = resolvedStored,
-                                                        )
-                                                    }
-                                                    return@submit false
-                                                }
-                                                boundLinearStored = resolvedStored
-                                            }
-                                            created
-                                        }
-                                    if (target.live?.createKey == key || (target.nativePending != null && target.lastCreateKey == key)) {
-                                        true
-                                    } else {
-                                        val started = startNative(target, text, key, attachments = emptyList(), consumeDraft = false)
-                                        if (!started && createdFresh) {
-                                            state.discardUnusedFreshSession(
-                                                target,
-                                                id,
-                                                page.profile,
-                                                expectedStoredId = boundLinearStored,
-                                            )
-                                        }
-                                        started
-                                    }
-                                },
+                                onSubmit = { id, text, key -> planSubmitter.submit(page.profile, pageAuth, id, text, key) },
                                 onUnauthorized = { handle401(pageAuth) },
                                 onOpenSource = { id, row -> openWorkspaceSession(id, row, page.profile) },
                                 onReturnToSource = { id, draft ->
@@ -12727,148 +12367,23 @@ internal fun Root(
         val parityCurrentModel =
             sprint.sessionParameters[state.current.key]?.model?.ifBlank { null }
                 ?: sprint.modelCatalogFor(parityBot)?.currentModel?.ifBlank { null }
-        val phoneLock = remember(ctx) { AndroidPhoneLock(ctx) }
-        val latestAccount by rememberUpdatedState(dashboardAccount)
-        val latestSessionId by rememberUpdatedState(state.current.sessionId)
-        val latestTaskId by
-            rememberUpdatedState(
+        PhoneGrantLifecycleHost(
+            api = api,
+            grantStore = parity.mobileGrantStore,
+            coordinator = parity.mobileCoordinator,
+            dashboardAccount = dashboardAccount,
+            activeGrantBot = parityBot,
+            activeGrantBotLabel = parityBotLabel,
+            logged = state.logged,
+            authGeneration = state.authGeneration,
+            gatewayAuthGeneration = api.nativeGateway.authenticationGeneration,
+            currentSessionBotProfile = state.current.botProfile,
+            currentSessionId = state.current.sessionId,
+            currentTaskId =
                 state.current.live
                     ?.startedAt
                     ?.toString(),
-            )
-        val hostLifecycle = LocalLifecycleOwner.current.lifecycle
-        DisposableEffect(ctx, api, parity.mobileGrantStore, parity.mobileCoordinator) {
-            val binding =
-                PhonePermissions.bindSubjectPolicy(
-                    store = parity.mobileGrantStore,
-                    coordinator = parity.mobileCoordinator,
-                    subjectForFolder = { folder ->
-                        val account = latestAccount ?: return@bindSubjectPolicy null
-                        if (folder.owner != account.storage.identity) return@bindSubjectPolicy null
-                        resolveActiveMobileGrantSubject(ctx, api, account, folder.profile)
-                            ?: MobileGrantSubject(
-                                serverOrigin = api.origin.toString().trimEnd('/'),
-                                accountIdentity = folder.owner,
-                                deviceId = folder.deviceId,
-                                botProfile = folder.profile,
-                            )
-                    },
-                    inForeground = { hostLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) },
-                    screenUnlocked = { phoneLock.unlocked() },
-                    taskId = { latestTaskId },
-                    sessionId = { latestSessionId },
-                    allowPersistentPrompt = { folder ->
-                        val account = latestAccount ?: return@bindSubjectPolicy false
-                        folder.owner == account.storage.identity &&
-                            resolveActiveMobileGrantSubject(ctx, api, account, folder.profile) != null
-                    },
-                )
-            onDispose { binding.close() }
-        }
-        val assistService = PhoneAssistService.active
-        val assistRegRevision by MobileRegistration.revision.collectAsState()
-        LaunchedEffect(assistRegRevision, dashboardAccount, parityBot) {
-            val account = dashboardAccount ?: return@LaunchedEffect
-            val reg = runCatching { MobileRegistration(ctx, account.storage, parityBot, previous = false) }.getOrNull()
-            if (reg != null && (reg.withdrawn || reg.retired)) {
-                val folder = runCatching { PhoneFolders(ctx).folder(account.storage.identity, parityBot) }.getOrNull()
-                if (folder != null) {
-                    val legacySubject =
-                        MobileGrantSubject(
-                            serverOrigin = api.origin.toString().trimEnd('/'),
-                            accountIdentity = folder.owner,
-                            deviceId = folder.deviceId,
-                            botProfile = folder.profile,
-                        )
-                    parity.mobileCoordinator.revokeSubject(legacySubject)
-                }
-            }
-        }
-        val grantRevisionFlow = remember(parity.mobileGrantStore) { MutableStateFlow(0L) }
-        val grantStoreRevision by grantRevisionFlow.collectAsState()
-        DisposableEffect(parity.mobileGrantStore) {
-            val handle = parity.mobileGrantStore.addListener { grantRevisionFlow.update { it + 1L } }
-            onDispose {
-                handle.close()
-                PhoneAssistService.clearAutonomousGuideGrant()
-            }
-        }
-        val stoppedRevision = PhoneAssistService.stoppedAutonomousRevision
-        LaunchedEffect(
-            assistService,
-            dashboardAccount,
-            api.origin,
-            parityBot,
-            parityBotLabel,
-            state.logged,
-            state.authGeneration,
-            api.nativeGateway.authenticationGeneration,
-            assistRegRevision,
-            grantStoreRevision,
-            stoppedRevision,
-            latestTaskId,
-            latestSessionId,
-        ) {
-            PhoneAssistService.initStoppedAutonomousStore(ctx)
-            val account = dashboardAccount
-            if (!state.logged || account == null) {
-                PhoneAssistService.clearAutonomousGuideGrant()
-                return@LaunchedEffect
-            }
-            val subjects = resolveAllScreenControlGrantSubjects(ctx, api, account, parityBot)
-            val primarySubject =
-                if (subjects.isNotEmpty()) {
-                    resolveScreenControlGrantSubject(ctx, api, account, parityBot) ?: subjects.firstOrNull()
-                } else {
-                    null
-                }
-            val reconciled =
-                if (primarySubject != null) {
-                    reconcileScreenControlGrants(
-                        store = parity.mobileGrantStore,
-                        coordinator = parity.mobileCoordinator,
-                        primarySubject = primarySubject,
-                        allSubjects = (subjects + primarySubject).distinctBy { it.storageKey() },
-                        activeTaskId = latestTaskId,
-                        activeSessionId = latestSessionId,
-                        pauseStore = PhoneAssistService.autonomousPauses,
-                        stoppedKeyCheck = { grant, guide ->
-                            isScreenControlGrantStopped(account.storage.identity, parityBot, grant, guide)
-                        },
-                        onPreserveStopped = { _, _, newGrant, newGuide ->
-                            markScreenControlGrantStopped(account.storage.identity, parityBot, newGrant, newGuide)
-                        },
-                    )
-                } else {
-                    null
-                }
-            if (assistService == null) {
-                PhoneAssistService.clearAutonomousGuideGrant()
-                return@LaunchedEffect
-            }
-            val source = GuideSource(account, parityBot, parityBotLabel)
-            val syncedPair =
-                resolveAutonomousSyncedGrant(
-                    reconciled = reconciled,
-                    stoppedKeyCheck = { grant, guide ->
-                        isScreenControlGrantStopped(account.storage.identity, parityBot, grant, guide)
-                    },
-                )
-            val syncedRecord = syncedPair?.first
-            if (syncedRecord == null) {
-                PhoneAssistService.clearAutonomousGuideGrant()
-                return@LaunchedEffect
-            }
-            PhoneAssistService.syncAutonomousGuideGrant(
-                source = source,
-                store = parity.mobileGrantStore,
-                subjects = subjects,
-                primarySubject = primarySubject,
-                activeTaskId = latestTaskId,
-                activeSessionId = latestSessionId,
-                expectedGrant = syncedRecord,
-            )
-        }
+        )
         val localAgentProgressRuns by
             remember(state, taskAccess, sprint, profiles, verifiedRoutes, accountKey, api.origin) {
                 derivedStateOf(structuralEqualityPolicy()) {
