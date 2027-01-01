@@ -589,7 +589,7 @@ internal fun rememberChatInlineGoalQueueOwner(
                 scope = scope,
                 featuresProvider = { latestFeatures },
                 inspectDetachedProgressProvider = { latestOnInspectDetachedProgress() },
-                onFollowGoalTurnProviderInit = { latestOnFollowGoalTurn() },
+                onFollowGoalTurnProvider = { latestOnFollowGoalTurn() },
             )
         }
     if (holder.queueReview !== inlineQueueReview) holder.queueReview = inlineQueueReview
