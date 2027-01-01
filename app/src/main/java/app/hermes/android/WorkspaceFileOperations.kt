@@ -176,9 +176,12 @@ internal class WorkspaceFileOperations(
     private val label: String,
     private val ledger: ReportLedger,
     private val library: LibraryEditProof? = null,
+    private val routeEpoch: () -> Long = { 0L },
     private val expand: suspend (String, String, Long, () -> Unit) -> ExpandedMessageResult,
 ) {
     private val profile get() = owner.profile
+    private var resolvedDefaultCwd: String? = null
+    private var resolvedDefaultCwdEpoch: Long? = null
 
     suspend fun directory(
         area: FileArea,
@@ -187,7 +190,30 @@ internal class WorkspaceFileOperations(
     ): WorkspaceDirectoryListing =
         when (area) {
             FileArea.Managed -> client.listFiles(profile, path, verify)
-            FileArea.Workspace -> client.listFs(profile, path ?: client.getDefaultCwd(profile, verify), beforeSend = verify)
+            FileArea.Workspace -> {
+                val targetPath =
+                    if (path != null) {
+                        path
+                    } else {
+                        val currentEpoch = routeEpoch()
+                        val cached = resolvedDefaultCwd?.takeIf { resolvedDefaultCwdEpoch == currentEpoch }
+                        cached ?: client.getDefaultCwd(profile, verify).also { resolved ->
+                            if (routeEpoch() == currentEpoch) {
+                                resolvedDefaultCwd = resolved
+                                resolvedDefaultCwdEpoch = currentEpoch
+                            }
+                        }
+                    }
+                try {
+                    client.listFs(profile, targetPath, beforeSend = verify)
+                } catch (error: ApiException) {
+                    if (path == null && error.httpCode in setOf(403, 404)) {
+                        resolvedDefaultCwd = null
+                        resolvedDefaultCwdEpoch = null
+                    }
+                    throw error
+                }
+            }
         }
 
     private fun checkEntry(entry: WorkspaceFileEntry) {

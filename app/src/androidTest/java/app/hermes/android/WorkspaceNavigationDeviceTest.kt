@@ -1172,7 +1172,10 @@ class WorkspaceNavigationDeviceTest {
                 val captured = version
                 val review = RoomResultReview(room) { version == captured && captured > 0 }
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    RoomResultTool(review, rows) { visits += it }
+                    RoomResultTool(review, rows) {
+                        visits += it
+                        true
+                    }
                     ConversationTools(
                         profile = null,
                         review = ChatReview(session, { true }, { true }, { true }, { true }),

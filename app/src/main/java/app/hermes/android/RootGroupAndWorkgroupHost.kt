@@ -429,6 +429,28 @@ internal fun runIfInviteCurrent(
     return true
 }
 
+internal fun canCommitInviteDraftBinding(
+    meeting: WorkgroupMeetingState,
+    inviteSession: WorkgroupInviteSession,
+    logged: Boolean,
+    capturedAuth: Int,
+    currentAuth: Int,
+    currentRoomSlot: String?,
+    nextRoom: HostedGroupRoom?,
+    canDisplayProfile: (String?) -> Boolean,
+): Boolean {
+    if (!meeting.isCurrent(inviteSession)) return false
+    if (!logged || currentAuth != capturedAuth) return false
+    if (inviteSession.origin.key.startsWith("manual:") && currentRoomSlot != inviteSession.boundSlot) {
+        return false
+    }
+    return nextRoom == null ||
+        (
+            canDisplayProfile(nextRoom.profile) &&
+                nextRoom.members.all { canDisplayProfile(it.profile) }
+        )
+}
+
 internal fun canUseCollaborationTarget(
     minimal: Boolean,
     isCurrentSession: Boolean,
@@ -467,6 +489,111 @@ internal fun shouldClearGroupReadingAnchor(
     initialReading: Pair<Long, Int>?,
 ): Boolean = wasCurrent && newSend && !hasPendingGroupEvent && currentReading == initialReading
 
+internal fun isGroupDraftSlotTakenOver(
+    slot: String,
+    confirmedKey: String,
+    sourceRoom: HostedGroupRoom,
+    currentRoomForSlot: HostedGroupRoom?,
+    session: SessionState,
+    composer: SessionState,
+    sessions: Collection<SessionState>,
+    drafts: ComposerDraftStore?,
+): Boolean {
+    val slotOwnedByOtherEditor =
+        (composer !== session && composer.composerSlot == slot) ||
+            sessions.any { it !== session && it.composerSlot == slot }
+    val slotRebound = slot != confirmedKey && currentRoomForSlot !== sourceRoom
+    val persistedReplaced =
+        if (slot != confirmedKey && drafts != null) {
+            val persistedText = drafts.read(slot)
+            val persistedAttachments = drafts.readAttachments(slot)
+            val persistedQueue = drafts.readQueue(slot)
+            val hasPersistedDraft =
+                persistedText.isNotEmpty() ||
+                    persistedAttachments.isNotEmpty() ||
+                    persistedQueue != ComposerQueue()
+            val matchesSession =
+                persistedText == session.input &&
+                    persistedAttachments == session.draftAttachments &&
+                    persistedQueue == session.queue
+            hasPersistedDraft && !matchesSession
+        } else {
+            false
+        }
+    return slotOwnedByOtherEditor || slotRebound || persistedReplaced
+}
+
+internal fun settleConfirmedGroupSend(
+    slot: String,
+    sourceRoom: HostedGroupRoom,
+    confirmed: HostedGroupRoom,
+    session: SessionState,
+    text: String,
+    files: List<ComposerAttachment>,
+    consumeDraft: Boolean,
+    newSend: Boolean,
+    initialReading: Pair<Long, Int>?,
+    appState: ChatState,
+    roomForDraft: (String) -> HostedGroupRoom?,
+    bindRoom: (String, HostedGroupRoom?) -> Unit,
+    finishSend: (String) -> Unit,
+    reading: (HostedGroupRoom) -> Pair<Long, Int>?,
+    saveReading: (HostedGroupRoom, Long?, Int) -> Unit,
+    hasPendingGroupEvent: () -> Boolean,
+    persist: () -> Unit,
+): Boolean {
+    val slotTakenOver =
+        isGroupDraftSlotTakenOver(
+            slot = slot,
+            confirmedKey = confirmed.key,
+            sourceRoom = sourceRoom,
+            currentRoomForSlot = roomForDraft(slot),
+            session = session,
+            composer = appState.composer,
+            sessions = appState.sessions.values,
+            drafts = appState.drafts,
+        )
+    val wasCurrent = appState.current === session && !slotTakenOver
+    if (consumeDraft && !slotTakenOver) {
+        val remainingText = if (session.input.trim() == text.trim()) "" else session.input
+        check(
+            session.saveComposer(
+                session.queue,
+                remainingText,
+                session.draftAttachments - files.toSet(),
+            ),
+        ) { GROUP_DRAFT_UPDATE_ERROR }
+    }
+    bindRoom(confirmed.key, confirmed)
+    val target =
+        appState.groupSession(
+            roomKey = confirmed.key,
+            profile = confirmed.profile,
+            promoted = if (slotTakenOver) null else session,
+        )
+    if (wasCurrent) appState.currentKey = target.key
+    finishSend(confirmed.key)
+    session.feedback.resolve(SessionIssue.Group)
+    target.feedback.resolve(SessionIssue.Group)
+    val shouldClearAnchor =
+        shouldClearGroupReadingAnchor(
+            wasCurrent = wasCurrent,
+            newSend = newSend,
+            hasPendingGroupEvent = hasPendingGroupEvent(),
+            currentReading = reading(confirmed),
+            initialReading = initialReading,
+        )
+    if (shouldClearAnchor) {
+        // Recomposition can replace the list when the reply banner and keyboard close.
+        // Clear the previous anchor before that new list takes its initial position.
+        saveReading(confirmed, null, 0)
+        target.groupSentRevision++
+    }
+    if (!slotTakenOver && slot != confirmed.key) bindRoom(slot, null)
+    persist()
+    return slotTakenOver
+}
+
 internal fun sendHostedGroupMessage(
     scope: CoroutineScope,
     appState: ChatState,
@@ -501,39 +628,25 @@ internal fun sendHostedGroupMessage(
             val confirmed = groups.send(slot, text, files, attempt, consumeDraft = consumeDraft)
             if (auth != appState.authGeneration || !appState.logged) return@launch
             accepted = true
-            if (consumeDraft) {
-                val remainingText = if (session.input.trim() == text.trim()) "" else session.input
-                check(
-                    session.saveComposer(
-                        session.queue,
-                        remainingText,
-                        session.draftAttachments - files.toSet(),
-                    ),
-                ) { GROUP_DRAFT_UPDATE_ERROR }
-            }
-            val wasCurrent = appState.current === session
-            groups.bind(confirmed.key, confirmed)
-            val target = appState.groupSession(confirmed.key, confirmed.profile, session)
-            if (wasCurrent) appState.currentKey = target.key
-            groups.finishSend(confirmed.key)
-            session.feedback.resolve(SessionIssue.Group)
-            target.feedback.resolve(SessionIssue.Group)
-            val shouldClearAnchor =
-                shouldClearGroupReadingAnchor(
-                    wasCurrent = wasCurrent,
-                    newSend = newSend,
-                    hasPendingGroupEvent = hasPendingGroupEvent(),
-                    currentReading = groups.reading(confirmed),
-                    initialReading = position,
-                )
-            if (shouldClearAnchor) {
-                // Recomposition can replace the list when the reply banner and keyboard close.
-                // Clear the previous anchor before that new list takes its initial position.
-                groups.saveReading(confirmed, null, 0)
-                target.groupSentRevision++
-            }
-            if (slot != confirmed.key) groups.bind(slot, null)
-            persist()
+            settleConfirmedGroupSend(
+                slot = slot,
+                sourceRoom = sourceRoom,
+                confirmed = confirmed,
+                session = session,
+                text = text,
+                files = files,
+                consumeDraft = consumeDraft,
+                newSend = newSend,
+                initialReading = position,
+                appState = appState,
+                roomForDraft = groups::roomForDraft,
+                bindRoom = groups::bind,
+                finishSend = groups::finishSend,
+                reading = groups::reading,
+                saveReading = groups::saveReading,
+                hasPendingGroupEvent = hasPendingGroupEvent,
+                persist = persist,
+            )
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
@@ -848,11 +961,14 @@ internal fun WorkgroupInviteHost(
     workgroupStore: WorkgroupDraftStore,
     attachmentStore: ComposerAttachmentStore,
     preferredMember: String?,
+    currentRoomSlot: () -> String?,
+    canDisplayProfile: (String?) -> Boolean,
 ) {
     val inviteSession = groupState.activeInvite
     if (appState.logged && groupState.inviteGroup && inviteSession != null) {
         key(inviteSession) {
             val origin = inviteSession.origin
+            val inviteAuth = remember(inviteSession) { appState.authGeneration }
             val materialActions =
                 rememberWorkgroupMaterialActions(origin, workgroupStore, attachmentStore)
             HostedGroupInvite(
@@ -883,6 +999,18 @@ internal fun WorkgroupInviteHost(
                             workgroupStore,
                         )
                     }
+                },
+                canCommitDraft = { nextRoom ->
+                    canCommitInviteDraftBinding(
+                        meeting = groupState.meeting,
+                        inviteSession = inviteSession,
+                        logged = appState.logged,
+                        capturedAuth = inviteAuth,
+                        currentAuth = appState.authGeneration,
+                        currentRoomSlot = currentRoomSlot(),
+                        nextRoom = nextRoom,
+                        canDisplayProfile = canDisplayProfile,
+                    )
                 },
                 onDismiss = { groupState.dismissInvite(inviteSession) },
             )

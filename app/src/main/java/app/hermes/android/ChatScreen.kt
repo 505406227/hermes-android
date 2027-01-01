@@ -2374,27 +2374,38 @@ internal fun ChatScreen(
         ComposerRetryDialog(
             review,
             confirm = {
-                pendingRetry = null
-                val reason = review.issue()
-                val question = review.question
-                when {
-                    reason != null -> session.queueNotice = reason
-                    review.recovery != null ->
-                        if (review.draft.place("")) {
-                            val req = review.retryRequest()
-                            if (req != null && onRetryAction != null) onRetryAction(req) else onRetry()
-                        }
-                    question == null || !canRegenerateLast || regenerateBusy ->
-                        session.queueNotice = "请先核对上次问题。"
-                    review.asNew -> if (review.draft.place(question.plainText)) onSend(question.plainText)
-                    review.answer != null && onRegenerateLast != null ->
-                        if (review.draft.place("")) onRegenerateLast(review.answer)
-                    canEditResend && onEditResend != null ->
-                        if (review.draft.place("")) onEditResend(question, question.plainText) {}
-                    else -> session.queueNotice = "未能核对问题。请刷新对话。"
+                runIfPendingRetryCurrent(
+                    current = pendingRetry,
+                    expected = review,
+                    clear = { pendingRetry = null },
+                ) { active ->
+                    val reason = active.issue()
+                    val question = active.question
+                    when {
+                        reason != null -> session.queueNotice = reason
+                        active.recovery != null ->
+                            if (active.draft.place("")) {
+                                val req = active.retryRequest()
+                                if (req != null && onRetryAction != null) onRetryAction(req) else onRetry()
+                            }
+                        question == null || !canRegenerateLast || regenerateBusy ->
+                            session.queueNotice = "请先核对上次问题。"
+                        active.asNew -> if (active.draft.place(question.plainText)) onSend(question.plainText)
+                        active.answer != null && onRegenerateLast != null ->
+                            if (active.draft.place("")) onRegenerateLast(active.answer)
+                        canEditResend && onEditResend != null ->
+                            if (active.draft.place("")) onEditResend(question, question.plainText) {}
+                        else -> session.queueNotice = "未能核对问题。请刷新对话。"
+                    }
                 }
             },
-            dismiss = { pendingRetry = null },
+            dismiss = {
+                runIfPendingRetryCurrent(
+                    current = pendingRetry,
+                    expected = review,
+                    clear = { pendingRetry = null },
+                )
+            },
         )
     }
 
@@ -3164,14 +3175,24 @@ private fun LiveItem(
                 is Part.Error -> {
                     val native = live.native
                     if (part.retryable && native?.recoveryAction == NativeRecoveryAction.Reconnect) {
-                        val inspectAction =
+                        val retryIdentity =
                             remember(live, native, live.createKey, native.admissionId, native.generation) {
-                                RetryLastRequest.inspectOnly(live, native, NativeRecoveryAction.Reconnect)
+                                RetryLastIdentity(
+                                    turn = live,
+                                    native = native,
+                                    createKey = live.createKey,
+                                    admissionId = native.admissionId,
+                                    generation = native.generation,
+                                    recoveryAction = NativeRecoveryAction.Reconnect,
+                                )
                             }
                         ErrorRetryRow(
                             p,
                             part.text,
-                            onRefreshUnavailableRoute ?: { onRetryAction?.invoke(inspectAction) ?: onRetry() },
+                            onRefreshUnavailableRoute ?: {
+                                val inspectRequest = RetryLastRequest(RetryLastIntent.InspectOnly, retryIdentity)
+                                onRetryAction?.invoke(inspectRequest) ?: onRetry()
+                            },
                             actionLabel = if (onRefreshUnavailableRoute != null) "刷新状态" else "核对结果",
                         )
                     } else {
@@ -3193,34 +3214,36 @@ private fun LiveItem(
                             if (onRefreshUnavailableRoute != null) {
                                 ErrorRetryRow(p, notice, onRefreshUnavailableRoute, actionLabel = "刷新状态")
                             } else {
+                                val retryIdentity =
+                                    remember(live, native, live.createKey, native.admissionId, native.generation) {
+                                        RetryLastIdentity(
+                                            turn = live,
+                                            native = native,
+                                            createKey = live.createKey,
+                                            admissionId = native.admissionId,
+                                            generation = native.generation,
+                                            recoveryAction = NativeRecoveryAction.RetryMessage,
+                                        )
+                                    }
                                 var pendingConfirm by
                                     remember(live, native, live.createKey, native.admissionId, native.generation) {
                                         mutableStateOf<RetryLastRequest?>(null)
                                     }
-                                val inspectAction =
-                                    remember(live, native, live.createKey, native.admissionId, native.generation) {
-                                        RetryLastRequest.inspectOnly(
-                                            live,
-                                            native,
-                                            NativeRecoveryAction.RetryMessage,
-                                        )
-                                    }
-                                val confirmSnapshot =
-                                    remember(live, native, live.createKey, native.admissionId, native.generation) {
-                                        RetryLastRequest.confirmReplay(
-                                            live,
-                                            native,
-                                            NativeRecoveryAction.RetryMessage,
-                                        )
-                                    }
                                 ErrorRetryRow(
                                     p,
                                     notice,
-                                    { onRetryAction?.invoke(inspectAction) ?: onRetry() },
+                                    {
+                                        val inspectRequest =
+                                            RetryLastRequest(RetryLastIntent.InspectOnly, retryIdentity)
+                                        onRetryAction?.invoke(inspectRequest) ?: onRetry()
+                                    },
                                     actionLabel = "核对结果",
                                 )
                                 androidx.compose.material3.TextButton(
-                                    onClick = { pendingConfirm = confirmSnapshot },
+                                    onClick = {
+                                        pendingConfirm =
+                                            RetryLastRequest(RetryLastIntent.ConfirmReplay, retryIdentity)
+                                    },
                                 ) {
                                     Text("核对后重试")
                                 }
@@ -3232,49 +3255,74 @@ private fun LiveItem(
                                         cancelLabel = "返回查看",
                                         destructive = true,
                                         onConfirm = {
-                                            pendingConfirm = null
-                                            if (onRetryAction != null) {
-                                                onRetryAction(confirmRequest)
-                                            } else {
-                                                onRetry()
+                                            runIfPendingRetryCurrent(
+                                                current = pendingConfirm,
+                                                expected = confirmRequest,
+                                                clear = { pendingConfirm = null },
+                                            ) { active ->
+                                                if (onRetryAction != null) {
+                                                    onRetryAction(active)
+                                                } else {
+                                                    onRetry()
+                                                }
                                             }
                                         },
-                                        onDismiss = { pendingConfirm = null },
+                                        onDismiss = {
+                                            runIfPendingRetryCurrent(
+                                                current = pendingConfirm,
+                                                expected = confirmRequest,
+                                                clear = { pendingConfirm = null },
+                                            )
+                                        },
                                     )
                                 }
                             }
                         }
                     NativeRecoveryAction.BeforeAdmission ->
                         if (!hasRecoveryActions) {
-                            val retrySnapshot =
+                            val retryIdentity =
                                 remember(live, native, live.createKey, native.admissionId, native.generation) {
-                                    RetryLastRequest.confirmReplay(
-                                        live,
-                                        native,
-                                        NativeRecoveryAction.BeforeAdmission,
+                                    RetryLastIdentity(
+                                        turn = live,
+                                        native = native,
+                                        createKey = live.createKey,
+                                        admissionId = native.admissionId,
+                                        generation = native.generation,
+                                        recoveryAction = NativeRecoveryAction.BeforeAdmission,
                                     )
                                 }
                             ErrorRetryRow(
                                 p,
                                 notice,
-                                onRefreshUnavailableRoute ?: { onRetryAction?.invoke(retrySnapshot) ?: onRetry() },
+                                onRefreshUnavailableRoute ?: {
+                                    val retryRequest =
+                                        RetryLastRequest(RetryLastIntent.ConfirmReplay, retryIdentity)
+                                    onRetryAction?.invoke(retryRequest) ?: onRetry()
+                                },
                                 actionLabel = if (onRefreshUnavailableRoute != null) "刷新状态" else "重试原消息",
                             )
                         }
                     NativeRecoveryAction.Reconnect ->
                         if (!hasRecoveryActions) {
-                            val inspectAction =
+                            val retryIdentity =
                                 remember(live, native, live.createKey, native.admissionId, native.generation) {
-                                    RetryLastRequest.inspectOnly(
-                                        live,
-                                        native,
-                                        NativeRecoveryAction.Reconnect,
+                                    RetryLastIdentity(
+                                        turn = live,
+                                        native = native,
+                                        createKey = live.createKey,
+                                        admissionId = native.admissionId,
+                                        generation = native.generation,
+                                        recoveryAction = NativeRecoveryAction.Reconnect,
                                     )
                                 }
                             ErrorRetryRow(
                                 p,
                                 notice,
-                                onRefreshUnavailableRoute ?: { onRetryAction?.invoke(inspectAction) ?: onRetry() },
+                                onRefreshUnavailableRoute ?: {
+                                    val inspectRequest =
+                                        RetryLastRequest(RetryLastIntent.InspectOnly, retryIdentity)
+                                    onRetryAction?.invoke(inspectRequest) ?: onRetry()
+                                },
                                 actionLabel = if (onRefreshUnavailableRoute != null) "刷新状态" else "核对结果",
                             )
                         }
@@ -3289,6 +3337,22 @@ private fun LiveItem(
             }
         }
     }
+}
+
+/**
+ * Clears and dispatches a pending retry dialog only when [current] is still the exact
+ * dialog instance [expected], preventing stale callbacks from affecting a newer dialog.
+ */
+internal fun <T : Any> runIfPendingRetryCurrent(
+    current: T?,
+    expected: T,
+    clear: () -> Unit,
+    action: (T) -> Unit = {},
+): Boolean {
+    if (current !== expected) return false
+    clear()
+    action(expected)
+    return true
 }
 
 @Composable

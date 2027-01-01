@@ -452,6 +452,61 @@ internal fun BindResultNotificationIntents(
 }
 
 @Stable
+internal class RootConversationReads(
+    val unreadAccess: UnreadAccess,
+    val reads: ConversationReads,
+)
+
+@Composable
+internal fun rememberRootConversationReads(
+    api: Api,
+    state: ChatState,
+    profiles: BotProfileStore,
+    groups: HostedGroups,
+    sprint: SprintWorkspaceController,
+    markers: MessageReadState,
+    directoryRouter: DirectorySessionRouter,
+    resultInbox: ResultInboxStore,
+    onMarked: () -> Unit = {},
+): RootConversationReads {
+    val latestOnMarked by rememberUpdatedState(onMarked)
+    val unreadAccess =
+        remember(profiles, groups, sprint, markers) {
+            UnreadAccess(profiles, groups, sprint, markers)
+        }
+    val unreadIdentity = api.identity
+    val unreadAuthentication = api.nativeGateway.authenticationGeneration
+    val reads =
+        remember(
+            resultInbox,
+            markers,
+            state.authGeneration,
+            unreadAccess,
+            unreadIdentity,
+            unreadAuthentication,
+            directoryRouter,
+        ) {
+            val generation = state.authGeneration
+            ConversationReads(
+                resultInbox,
+                markers,
+                onMarked = { latestOnMarked() },
+                authorize = unreadAccess::capture,
+                identities = { directoryRouter.identityIndex() },
+            ) {
+                state.logged &&
+                    state.authGeneration == generation &&
+                    api.identity == unreadIdentity &&
+                    api.nativeGateway.authenticationGeneration == unreadAuthentication
+            }
+        }
+    return RootConversationReads(
+        unreadAccess = unreadAccess,
+        reads = reads,
+    )
+}
+
+@Stable
 internal class RootResultAndInboxAccess(
     val resultCache: WorkspaceReadCache?,
     val resultProfiles: Collection<String>?,
@@ -482,14 +537,12 @@ internal fun rememberRootResultAndInboxAccess(
     groups: HostedGroups,
     profiles: BotProfileStore,
     sprint: SprintWorkspaceController,
-    markers: MessageReadState,
+    conversationReads: RootConversationReads,
     taskAccess: TaskAccess,
     wave2: Wave2WorkspaceController,
     accountLibrary: AccountLibrary,
-    directoryRouter: DirectorySessionRouter,
     timelineReading: TimelineReading,
     historyLoader: SessionHistoryLoader,
-    parity: ParityRootState,
     session: SessionState,
     currentRoom: HostedGroupRoom?,
     currentRoomSlot: String?,
@@ -598,37 +651,6 @@ internal fun rememberRootResultAndInboxAccess(
             )
         }
     }
-    val unreadAccess =
-        remember(profiles, groups, sprint, markers) {
-            UnreadAccess(profiles, groups, sprint, markers)
-        }
-    val unreadIdentity = api.identity
-    val unreadAuthentication = api.nativeGateway.authenticationGeneration
-    val reads =
-        remember(
-            resultInbox,
-            markers,
-            state.authGeneration,
-            unreadAccess,
-            unreadIdentity,
-            unreadAuthentication,
-            parity,
-            directoryRouter,
-        ) {
-            val generation = state.authGeneration
-            ConversationReads(
-                resultInbox,
-                markers,
-                onMarked = { parity.onboardingStore.mastered(GuidanceCue.Unread) },
-                authorize = unreadAccess::capture,
-                identities = { directoryRouter.identityIndex() },
-            ) {
-                state.logged &&
-                    state.authGeneration == generation &&
-                    api.identity == unreadIdentity &&
-                    api.nativeGateway.authenticationGeneration == unreadAuthentication
-            }
-        }
     return RootResultAndInboxAccess(
         resultCache = resultCache,
         resultProfiles = resultProfiles,
@@ -637,8 +659,8 @@ internal fun rememberRootResultAndInboxAccess(
         resultEpoch = resultEpoch,
         resultAuth = resultAuth,
         taskSnapshot = taskSnapshot,
-        unreadAccess = unreadAccess,
-        reads = reads,
+        unreadAccess = conversationReads.unreadAccess,
+        reads = conversationReads.reads,
         canPresent = canPresent,
         buildPrivateChatReview = ::privateChatReview,
         buildRoomResultReview = ::roomResultReview,

@@ -486,6 +486,335 @@ class RootGroupAndWorkgroupHostTest {
     }
 
     @Test
+    fun groupFirstSendTakeoverPreservesNewEditorAndPersistedOnlyDraftAndBinding() {
+        val slot = newComposerSlot("bot-a")
+        val fileA = ComposerAttachment("file-a", "a.txt", "text/plain", 10)
+        val fileA2 = ComposerAttachment("file-a2", "a2.txt", "text/plain", 24)
+        val queueA2 = ComposerQueue(entries = listOf(QueuedPrompt("q2", "queued follow-up")), paused = true)
+        val sourceRoom = room(profile = "bot-a", id = "draft-1", created = false)
+        val confirmed = sourceRoom.copy(created = true)
+
+        // Case 1: new editor in RAM + new draft/attachments/queue + rebound group room on the same slot.
+        val prefs1 = OfflineComposerFixture().getSharedPreferences("drafts-ram", 0)
+        val drafts1 = ComposerDraftStore(prefs1)
+        val appState1 = ChatState(drafts1)
+        val sessionA1 =
+            SessionState("editor-a1").apply {
+                botProfile = "bot-a"
+                bindDraft(drafts1, slot)
+                saveComposer(ComposerQueue(), "A", listOf(fileA))
+            }
+        val sidebarB =
+            SessionState("sidebar-b").apply {
+                botProfile = "bot-a"
+                bindDraft(drafts1, "mo-bot/bot-a/sid-b")
+            }
+        val sessionA2 =
+            SessionState("editor-a2").apply {
+                botProfile = "bot-a"
+                bindDraft(drafts1, slot)
+                saveComposer(queueA2, "A2", listOf(fileA2))
+            }
+        val reboundRoom = room(profile = "bot-a", id = "draft-2", created = false)
+        appState1.sessions[sidebarB.key] = sidebarB
+        appState1.composer = sessionA2
+        appState1.currentKey = sidebarB.key
+
+        val bindings1 = mutableMapOf<String, HostedGroupRoom?>(slot to reboundRoom)
+        val finished1 = mutableListOf<String>()
+        var persists1 = 0
+        val takenOver1 =
+            settleConfirmedGroupSend(
+                slot = slot,
+                sourceRoom = sourceRoom,
+                confirmed = confirmed,
+                session = sessionA1,
+                text = "A",
+                files = listOf(fileA),
+                consumeDraft = true,
+                newSend = true,
+                initialReading = 1L to 0,
+                appState = appState1,
+                roomForDraft = bindings1::get,
+                bindRoom = { key, value -> bindings1[key] = value },
+                finishSend = { finished1 += it },
+                reading = { 1L to 0 },
+                saveReading = { _, _, _ -> fail("Must not clear reading anchor on takeover") },
+                hasPendingGroupEvent = { false },
+                persist = { persists1++ },
+            )
+        assertTrue(takenOver1)
+        val reopened1 = ComposerDraftStore(prefs1)
+        assertEquals("A2", reopened1.read(slot))
+        assertEquals(listOf(fileA2), reopened1.readAttachments(slot))
+        assertEquals(queueA2, reopened1.readQueue(slot))
+        assertSame(reboundRoom, bindings1[slot])
+        assertSame(confirmed, bindings1[confirmed.key])
+        assertEquals(listOf(confirmed.key), finished1)
+        assertEquals(1, persists1)
+        assertSame(sessionA2, appState1.composer)
+        val settledTarget1 = appState1.sessions.values.first { it.hostedRoomKey == confirmed.key }
+        assertNotSame(sessionA1, settledTarget1)
+        assertNotSame(sessionA2, settledTarget1)
+
+        // Case 2: persisted-only replacement (s2 is no longer in RAM after switching away to C).
+        val prefs2 = OfflineComposerFixture().getSharedPreferences("drafts-disk", 0)
+        val drafts2 = ComposerDraftStore(prefs2)
+        val appState2 = ChatState(drafts2)
+        val sessionDiskA =
+            SessionState("editor-disk-a").apply {
+                botProfile = "bot-a"
+                bindDraft(drafts2, slot)
+                saveComposer(ComposerQueue(), "A", listOf(fileA))
+            }
+        val sessionC =
+            SessionState("sidebar-c").apply {
+                botProfile = "bot-a"
+                bindDraft(drafts2, "mo-bot/bot-a/sid-c")
+            }
+        assertTrue(drafts2.save(slot, queueA2, "A2", listOf(fileA2)))
+        appState2.sessions[sessionC.key] = sessionC
+        appState2.composer = sessionC
+        appState2.currentKey = sessionC.key
+
+        val bindings2 = mutableMapOf<String, HostedGroupRoom?>(slot to sourceRoom)
+        val finished2 = mutableListOf<String>()
+        var persists2 = 0
+        val takenOver2 =
+            settleConfirmedGroupSend(
+                slot = slot,
+                sourceRoom = sourceRoom,
+                confirmed = confirmed,
+                session = sessionDiskA,
+                text = "A",
+                files = listOf(fileA),
+                consumeDraft = true,
+                newSend = true,
+                initialReading = null,
+                appState = appState2,
+                roomForDraft = bindings2::get,
+                bindRoom = { key, value -> bindings2[key] = value },
+                finishSend = { finished2 += it },
+                reading = { null },
+                saveReading = { _, _, _ -> fail("Must not clear reading anchor on persisted takeover") },
+                hasPendingGroupEvent = { false },
+                persist = { persists2++ },
+            )
+        assertTrue(takenOver2)
+        val reopened2 = ComposerDraftStore(prefs2)
+        assertEquals("A2", reopened2.read(slot))
+        assertEquals(listOf(fileA2), reopened2.readAttachments(slot))
+        assertEquals(queueA2, reopened2.readQueue(slot))
+        assertSame(sourceRoom, bindings2[slot])
+        assertSame(confirmed, bindings2[confirmed.key])
+        assertEquals(listOf(confirmed.key), finished2)
+        assertEquals(1, persists2)
+        assertEquals(sessionC.key, appState2.currentKey)
+    }
+
+    @Test
+    fun groupFirstSendNormalSwitchAwayConsumesDraftPromotesSessionAndUnbindsSlot() {
+        val slot = newComposerSlot("bot-a")
+        val fileA = ComposerAttachment("file-a", "a.txt", "text/plain", 10)
+        val sourceRoom = room(profile = "bot-a", id = "draft-1", created = false)
+        val confirmed = sourceRoom.copy(created = true)
+        val prefs = OfflineComposerFixture().getSharedPreferences("drafts-normal", 0)
+        val drafts = ComposerDraftStore(prefs)
+        val appState = ChatState(drafts)
+        val sessionA =
+            SessionState("editor-a").apply {
+                botProfile = "bot-a"
+                bindDraft(drafts, slot)
+                saveComposer(ComposerQueue(), "A", listOf(fileA))
+            }
+        val sidebarB =
+            SessionState("sidebar-b").apply {
+                botProfile = "bot-a"
+                bindDraft(drafts, "mo-bot/bot-a/sid-b")
+            }
+        val otherComposer =
+            SessionState("editor-other").apply {
+                botProfile = "bot-a"
+                bindDraft(drafts, "mo-bot/bot-a/new-other")
+            }
+        appState.sessions[sidebarB.key] = sidebarB
+        appState.composer = otherComposer
+        appState.currentKey = sidebarB.key
+
+        val bindings = mutableMapOf<String, HostedGroupRoom?>(slot to sourceRoom)
+        val finished = mutableListOf<String>()
+        var persists = 0
+        val takenOver =
+            settleConfirmedGroupSend(
+                slot = slot,
+                sourceRoom = sourceRoom,
+                confirmed = confirmed,
+                session = sessionA,
+                text = "A",
+                files = listOf(fileA),
+                consumeDraft = true,
+                newSend = true,
+                initialReading = null,
+                appState = appState,
+                roomForDraft = bindings::get,
+                bindRoom = { key, value -> bindings[key] = value },
+                finishSend = { finished += it },
+                reading = { null },
+                saveReading = { _, _, _ -> fail("Must not clear reading anchor after switch-away") },
+                hasPendingGroupEvent = { false },
+                persist = { persists++ },
+            )
+        assertFalse(takenOver)
+        assertSame(confirmed, bindings[confirmed.key])
+        assertNull(bindings[slot])
+        assertEquals(listOf(confirmed.key), finished)
+        assertEquals(1, persists)
+        assertSame(sessionA, appState.sessions[sessionA.key])
+        assertEquals(confirmed.key, sessionA.hostedRoomKey)
+        assertEquals(sidebarB.key, appState.currentKey)
+        val reopened = ComposerDraftStore(prefs)
+        assertEquals("", reopened.read(slot))
+        assertTrue(reopened.readAttachments(slot).isEmpty())
+        assertEquals(ComposerQueue(), reopened.readQueue(slot))
+    }
+
+    @Test
+    fun canCommitInviteDraftBindingRejectsStaleSameKeyReentryAuthAndProfileChanges() {
+        val state = GroupAndWorkgroupState()
+        val manualOrigin = WorkgroupOrigin(key = "manual:slot-x", host = "bot-a")
+        val nextRoom =
+            room(
+                profile = "bot-a",
+                id = "draft-x",
+                members = listOf(HostedGroupMember(profile = "bot-a"), HostedGroupMember(profile = "bot-b")),
+            )
+
+        val inviteA = state.meeting.open(manualOrigin, boundSlot = "slot-x", plan = null)
+        state.sheets.openInvite()
+        assertTrue(state.dismissInvite(inviteA))
+
+        val inviteB = state.meeting.open(manualOrigin, boundSlot = "slot-x", plan = null)
+        state.sheets.openInvite()
+        assertEquals(inviteA.inviteKey, inviteB.inviteKey)
+        assertNotSame(inviteA, inviteB)
+
+        // Stale invite A must be rejected on both Finish (nextRoom != null) and Private Chat (nextRoom == null).
+        assertFalse(
+            canCommitInviteDraftBinding(
+                meeting = state.meeting,
+                inviteSession = inviteA,
+                logged = true,
+                capturedAuth = 3,
+                currentAuth = 3,
+                currentRoomSlot = "slot-x",
+                nextRoom = nextRoom,
+                canDisplayProfile = { true },
+            ),
+        )
+        assertFalse(
+            canCommitInviteDraftBinding(
+                meeting = state.meeting,
+                inviteSession = inviteA,
+                logged = true,
+                capturedAuth = 3,
+                currentAuth = 3,
+                currentRoomSlot = "slot-x",
+                nextRoom = null,
+                canDisplayProfile = { true },
+            ),
+        )
+
+        // Current invite B succeeds only while logged, auth unchanged, slot unchanged, and profiles displayable.
+        assertTrue(
+            canCommitInviteDraftBinding(
+                meeting = state.meeting,
+                inviteSession = inviteB,
+                logged = true,
+                capturedAuth = 3,
+                currentAuth = 3,
+                currentRoomSlot = "slot-x",
+                nextRoom = nextRoom,
+                canDisplayProfile = { true },
+            ),
+        )
+        assertTrue(
+            canCommitInviteDraftBinding(
+                meeting = state.meeting,
+                inviteSession = inviteB,
+                logged = true,
+                capturedAuth = 3,
+                currentAuth = 3,
+                currentRoomSlot = "slot-x",
+                nextRoom = null,
+                canDisplayProfile = { false },
+            ),
+        )
+        assertFalse(
+            canCommitInviteDraftBinding(
+                meeting = state.meeting,
+                inviteSession = inviteB,
+                logged = false,
+                capturedAuth = 3,
+                currentAuth = 3,
+                currentRoomSlot = "slot-x",
+                nextRoom = nextRoom,
+                canDisplayProfile = { true },
+            ),
+        )
+        assertFalse(
+            canCommitInviteDraftBinding(
+                meeting = state.meeting,
+                inviteSession = inviteB,
+                logged = true,
+                capturedAuth = 3,
+                currentAuth = 4,
+                currentRoomSlot = "slot-x",
+                nextRoom = nextRoom,
+                canDisplayProfile = { true },
+            ),
+        )
+        assertFalse(
+            canCommitInviteDraftBinding(
+                meeting = state.meeting,
+                inviteSession = inviteB,
+                logged = true,
+                capturedAuth = 3,
+                currentAuth = 3,
+                currentRoomSlot = "slot-y",
+                nextRoom = nextRoom,
+                canDisplayProfile = { true },
+            ),
+        )
+        assertFalse(
+            canCommitInviteDraftBinding(
+                meeting = state.meeting,
+                inviteSession = inviteB,
+                logged = true,
+                capturedAuth = 3,
+                currentAuth = 3,
+                currentRoomSlot = "slot-x",
+                nextRoom = nextRoom,
+                canDisplayProfile = { it != "bot-b" },
+            ),
+        )
+
+        // Non-manual source invites stay valid even after the active composer slot changes.
+        val inboxInvite = state.meeting.open(WorkgroupOrigin("inbox:42", "bot-a"), boundSlot = "slot-x", plan = null)
+        assertTrue(
+            canCommitInviteDraftBinding(
+                meeting = state.meeting,
+                inviteSession = inboxInvite,
+                logged = true,
+                capturedAuth = 3,
+                currentAuth = 3,
+                currentRoomSlot = "slot-z",
+                nextRoom = nextRoom,
+                canDisplayProfile = { true },
+            ),
+        )
+    }
+
+    @Test
     fun runAuthorizedGroupMutationEnforcesAuthGenerationAnd401Handling() =
         runTest {
             var currentAuth = 7

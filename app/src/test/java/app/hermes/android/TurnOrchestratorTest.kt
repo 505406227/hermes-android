@@ -2357,4 +2357,174 @@ class TurnOrchestratorTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun rapidRetryAfterTransientCanChatDenialUsesFreshRequestAndRejectsStaleDialogCallbacks(): Unit =
+        runBlocking {
+            withTimeout(10_000L) {
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                try {
+                    val h = Harness(scope)
+                    val pending =
+                        NativeCheckpoint(
+                            epoch = "0123456789abcdef0123456789abcdef",
+                            firstSequence = 1L,
+                            admissionId = "",
+                            maybeAccepted = true,
+                        )
+                    val session =
+                        SessionState("s-rapid-retry").apply {
+                            botProfile = "alpha"
+                            sessionId = "sid-rapid-retry"
+                            pendingText = "retry me"
+                            lastCreateKey = "sub-rapid-retry"
+                            nativePending = pending
+                        }
+                    val native =
+                        NativeTurnStream(pending).apply { recoveryAction = NativeRecoveryAction.RetryMessage }
+                    val turn = LiveTurn(createKey = "sub-rapid-retry").apply { this.native = native }
+                    session.live = turn
+                    h.state.sessions[session.key] = session
+                    h.state.currentKey = session.key
+
+                    h.settlement.evaluateRetryLastHook = { s, t, action, request ->
+                        evaluateRetryLastPlan(
+                            session = s,
+                            turn = t,
+                            currentSession = h.state.current,
+                            action = action,
+                            request = request,
+                            isActionable = true,
+                            maySubmit = true,
+                            matchesPromptSnapshot = { _, _, _, _ -> true },
+                            hasActiveArmedRetry = { false },
+                            cancelArmedRetryAndDismiss = {},
+                        )
+                    }
+
+                    // Immutable identity remembered across rapid retries (never remember RetryLastRequest).
+                    val retryIdentity =
+                        RetryLastIdentity(
+                            turn = turn,
+                            native = native,
+                            createKey = turn.createKey,
+                            admissionId = native.admissionId,
+                            generation = native.generation,
+                            recoveryAction = NativeRecoveryAction.RetryMessage,
+                        )
+
+                    // 1. Cached bot list invalidates -> Connect exits early at canChat with RetryMessage intact.
+                    h.policy.chatAllowed = { false }
+                    val request1 = RetryLastRequest(RetryLastIntent.ConfirmReplay, retryIdentity)
+                    var pendingConfirm: RetryLastRequest? = request1
+                    val callback1: () -> Boolean = {
+                        var dispatched = false
+                        runIfPendingRetryCurrent(
+                            current = pendingConfirm,
+                            expected = request1,
+                            clear = { pendingConfirm = null },
+                        ) { active ->
+                            dispatched = h.orchestrator.retryLast(session, active)
+                        }
+                        dispatched
+                    }
+                    assertTrue(callback1())
+                    assertTrue(request1.isConsumed)
+                    assertNull(pendingConfirm)
+                    assertEquals(NativeRecoveryAction.RetryMessage, native.recoveryAction)
+                    assertEquals(0, h.connect.openCalls)
+
+                    // 2. Re-invoking old callback #1 or consumed request1 does nothing.
+                    assertFalse(callback1())
+                    assertFalse(h.orchestrator.retryLast(session, request1))
+                    assertEquals(0, h.connect.openCalls)
+
+                    // 3. Bot list recovers -> second confirm creates fresh request2 on same identity and connects.
+                    h.policy.chatAllowed = { true }
+                    val request2 = RetryLastRequest(RetryLastIntent.ConfirmReplay, retryIdentity)
+                    pendingConfirm = request2
+                    val started = CompletableDeferred<Unit>()
+                    val gate = CompletableDeferred<Unit>()
+                    h.connect.openHook = { _, _, _ ->
+                        started.complete(Unit)
+                        gate.await()
+                        throw NativeSubmissionUnconfirmed()
+                    }
+                    val callback2: () -> Boolean = {
+                        var dispatched = false
+                        runIfPendingRetryCurrent(
+                            current = pendingConfirm,
+                            expected = request2,
+                            clear = { pendingConfirm = null },
+                        ) { active ->
+                            dispatched = h.orchestrator.retryLast(session, active)
+                        }
+                        dispatched
+                    }
+                    assertTrue(callback2())
+                    started.await()
+                    assertTrue(request2.isConsumed)
+                    assertNull(pendingConfirm)
+                    assertEquals(1, h.connect.openCalls)
+                    gate.complete(Unit)
+                    session.runJob?.join()
+                    assertEquals(NativeRecoveryAction.RetryMessage, native.recoveryAction)
+
+                    // 4. Re-invoking callback #1 or #2 (or direct consumed requests) causes zero extra connects.
+                    assertFalse(callback1())
+                    assertFalse(callback2())
+                    assertFalse(h.orchestrator.retryLast(session, request1))
+                    assertFalse(h.orchestrator.retryLast(session, request2))
+                    assertEquals(1, h.connect.openCalls)
+
+                    // 5. Stale dialog A confirm/dismiss must never dismiss or confirm dialog B.
+                    val dialogA = RetryLastRequest(RetryLastIntent.ConfirmReplay, retryIdentity)
+                    val dialogB = RetryLastRequest(RetryLastIntent.ConfirmReplay, retryIdentity)
+                    var activeDialog: RetryLastRequest? = dialogB
+                    var actionCalls = 0
+                    assertFalse(
+                        runIfPendingRetryCurrent(
+                            current = activeDialog,
+                            expected = dialogA,
+                            clear = { activeDialog = null },
+                            action = { actionCalls++ },
+                        ),
+                    )
+                    assertSame(dialogB, activeDialog)
+                    assertEquals(0, actionCalls)
+                    assertFalse(
+                        runIfPendingRetryCurrent(
+                            current = activeDialog,
+                            expected = dialogA,
+                            clear = { activeDialog = null },
+                        ),
+                    )
+                    assertSame(dialogB, activeDialog)
+                    assertFalse(dialogB.isConsumed)
+
+                    // Current dialog B confirms once; repeated callback is ignored.
+                    assertTrue(
+                        runIfPendingRetryCurrent(
+                            current = activeDialog,
+                            expected = dialogB,
+                            clear = { activeDialog = null },
+                            action = { actionCalls++ },
+                        ),
+                    )
+                    assertNull(activeDialog)
+                    assertEquals(1, actionCalls)
+                    assertFalse(
+                        runIfPendingRetryCurrent(
+                            current = activeDialog,
+                            expected = dialogB,
+                            clear = { activeDialog = null },
+                            action = { actionCalls++ },
+                        ),
+                    )
+                    assertEquals(1, actionCalls)
+                } finally {
+                    scope.cancel()
+                }
+            }
+        }
 }

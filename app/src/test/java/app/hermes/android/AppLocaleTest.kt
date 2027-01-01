@@ -330,7 +330,7 @@ class AppLocaleTest {
     @Test
     fun xmlStringsResolveAllParityKeysAcrossZhCnEnArAndExtraLocalesWithoutFormatErrors() {
         val parityKeys = parseStringResources(File(TestXmlResources.resDir, "values/strings_parity.xml")).keys
-        assertEquals(813, parityKeys.size)
+        assertEquals(814, parityKeys.size)
         for (name in parityKeys) {
             val zh = TestXmlResources.getStringByName(HermesLocale.ZH_CN, name)
             val en = TestXmlResources.getStringByName(HermesLocale.EN, name)
@@ -416,7 +416,7 @@ class AppLocaleTest {
         val enStrings = parseStringResources(File(resDir, "values-en/strings_parity.xml"))
         val arStrings = parseStringResources(File(resDir, "values-ar/strings_parity.xml"))
 
-        assertEquals("default EN XML must contain all 813 parity keys", 813, enDefaultStrings.size)
+        assertEquals("default EN XML must contain all 814 parity keys", 814, enDefaultStrings.size)
         assertEquals("zh-Hans XML keys must match default EN keys", enDefaultStrings.keys, zhStrings.keys)
         assertEquals("en XML keys must match default EN keys", enDefaultStrings.keys, enStrings.keys)
         assertEquals("default EN XML must equal values-en XML", enDefaultStrings, enStrings)

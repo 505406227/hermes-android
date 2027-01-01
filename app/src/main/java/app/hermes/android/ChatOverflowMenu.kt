@@ -162,7 +162,7 @@ internal class RoomResultReview(
 internal fun RoomResultTool(
     review: RoomResultReview,
     results: List<TaskResult>,
-    onResult: (TaskResult) -> Unit,
+    onResult: (TaskResult) -> Boolean,
 ) {
     var opened by remember(review.room.key) { mutableStateOf<RoomResultReview?>(null) }
     val shown = opened
@@ -181,9 +181,8 @@ internal fun RoomResultTool(
         results = visible,
         group = true,
         onResult = { item ->
-            if (opened === shown && shown.current() && review.current() && item in visible) {
+            if (opened === shown && shown.current() && review.current() && item in visible && onResult(item)) {
                 opened = null
-                onResult(item)
             }
         },
         onDismiss = { if (opened === shown) opened = null },

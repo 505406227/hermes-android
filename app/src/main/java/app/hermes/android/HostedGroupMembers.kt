@@ -95,6 +95,7 @@ internal fun HostedGroupInvite(
     onWorkgroupChange: (WorkgroupProposal?) -> Unit = {},
     onWorkgroupDone: (HostedGroupRoom, WorkgroupProposal) -> Unit = { room, _ -> groups.bind(draftKey, room) },
     materials: @Composable () -> Unit = {},
+    canCommitDraft: (HostedGroupRoom?) -> Boolean = { true },
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -219,7 +220,12 @@ internal fun HostedGroupInvite(
                     enabled = editable && banner.canSaveDraft && chosen.size in 2..6,
                     onClick = {
                         try {
-                            groups.bind(draftKey, groupDraft(requireNotNull(host), chosen, draft, chosen.associateWith(::label)))
+                            val nextRoom =
+                                groupDraft(requireNotNull(host), chosen, draft, chosen.associateWith(::label))
+                            if (!hostAllowed || chosen.any { it !in roster } || !canCommitDraft(nextRoom)) {
+                                return@Button
+                            }
+                            groups.bind(draftKey, nextRoom)
                             if (workgroup != null) onWorkgroupChange(null)
                             onDismiss()
                         } catch (failure: Exception) {
@@ -285,6 +291,7 @@ internal fun HostedGroupInvite(
             if (draft != null && !draft.created && groups.pending(draft) == null) {
                 TextButton(
                     onClick = {
+                        if (!canCommitDraft(null)) return@TextButton
                         groups.bind(draftKey, null)
                         if (workgroup != null) onWorkgroupChange(null)
                         onDismiss()

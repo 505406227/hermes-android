@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.content.res.Resources
+import androidx.annotation.StringRes
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -141,7 +142,9 @@ internal class WorkspaceFileController(
         private set
     var deferredProblem by mutableStateOf<ServiceReadDeferred?>(null)
         private set
-    var deferredProblemPrefix by mutableStateOf<String?>(null)
+
+    @StringRes
+    var deferredProblemPrefixRes: Int? by mutableStateOf(null)
         private set
     var operation by mutableStateOf<String?>(null)
         private set
@@ -195,18 +198,24 @@ internal class WorkspaceFileController(
 
     private fun setProblem(message: String?) {
         deferredProblem = null
-        deferredProblemPrefix = null
+        deferredProblemPrefixRes = null
         problem = message
     }
 
     private fun setDeferredProblem(
         error: ServiceReadDeferred,
-        prefix: String? = null,
+        @StringRes prefixRes: Int? = null,
     ) {
         deferredProblem = error
-        deferredProblemPrefix = prefix
-        val detail = workspaceOperationIssue(error, resources?.invoke())
-        problem = if (prefix != null) "$prefix$detail" else detail
+        deferredProblemPrefixRes = prefixRes
+        val res = resources?.invoke()
+        val detail = workspaceOperationIssue(error, res)
+        problem =
+            if (prefixRes != null && res != null) {
+                joinLocalizedPrefix(res, prefixRes, detail)
+            } else {
+                detail
+            }
     }
 
     private fun invalidate() {
@@ -680,9 +689,17 @@ internal class WorkspaceFileController(
                 if (error is ApiException && error.httpCode in setOf(401, 403)) folder.listing = null
                 verify()
                 if (error is ServiceReadDeferred) {
-                    setDeferredProblem(error, prefix = "目录尚未更新。")
+                    setDeferredProblem(error, prefixRes = R.string.workspace_folder_not_updated)
                 } else {
-                    setProblem("目录尚未更新。${workspaceOperationIssue(error, resources?.invoke())}")
+                    val res = resources?.invoke()
+                    val detail = workspaceOperationIssue(error, res)
+                    setProblem(
+                        if (res != null) {
+                            joinLocalizedPrefix(res, R.string.workspace_folder_not_updated, detail)
+                        } else {
+                            detail
+                        },
+                    )
                 }
                 null
             }
@@ -925,6 +942,15 @@ internal class WorkspaceFileController(
             else -> leave()
         }
     }
+}
+
+internal fun joinLocalizedPrefix(
+    resources: Resources,
+    @StringRes prefixRes: Int,
+    body: String,
+): String {
+    val prefix = resources.getString(prefixRes)
+    return if (prefix.endsWith('。')) "$prefix$body" else "$prefix $body"
 }
 
 /** Mirrors v1.0.8 _format_ref_value, including trailing punctuation and line ranges.

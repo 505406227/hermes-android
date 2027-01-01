@@ -841,4 +841,5 @@
     <string name="parity_mobile_op_read_health">قراءة ملخص الصحة</string>
     <string name="parity_mobile_op_log_health">تسجيل بيانات الصحة</string>
     <string name="parity_mobile_op_generic">إجراء على الهاتف</string>
+    <string name="workspace_folder_not_updated">لم يتم تحديث المجلد بعد.</string>
 </resources>

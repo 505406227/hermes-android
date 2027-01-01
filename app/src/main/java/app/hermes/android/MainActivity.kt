@@ -836,7 +836,6 @@ internal fun Root(
         }
     val localSearch = remember(ctx, searchDatabaseName, state.logged, state.authGeneration) { LocalSessionSearch(ctx, searchDatabaseName) }
     val revokedHistoryRef = remember(api, state.logged, state.authGeneration) { arrayOfNulls<SessionHistoryLoader>(1) }
-    val readsRef = remember(state, state.authGeneration) { arrayOfNulls<ConversationReads>(1) }
     val profiles =
         remember(
             api,
@@ -1536,6 +1535,18 @@ internal fun Root(
         )
     val activeProfiles = directoryOwner.activeProfiles
     val directoryRouter = directoryOwner.directoryRouter
+    val conversationReads =
+        rememberRootConversationReads(
+            api = api,
+            state = state,
+            profiles = profiles,
+            groups = groups,
+            sprint = sprint,
+            markers = markers,
+            directoryRouter = directoryRouter,
+            resultInbox = resultInbox,
+            onMarked = { parity.onboardingStore.mastered(GuidanceCue.Unread) },
+        )
     val artifactReconciler = directoryOwner.artifactReconciler
     val observationCoordinator = directoryOwner.observationCoordinator
     val historyLoader = directoryOwner.historyLoader
@@ -1994,7 +2005,7 @@ internal fun Root(
                     override fun saveNow(session: SessionState) = latestSaveReadingPosition(session)
 
                     override fun enteringRead(entry: ConversationReads.Entry) {
-                        readsRef[0]?.entering(entry)
+                        conversationReads.reads.entering(entry)
                     }
                 },
             sync =
@@ -3445,14 +3456,12 @@ internal fun Root(
             groups = groups,
             profiles = profiles,
             sprint = sprint,
-            markers = markers,
+            conversationReads = conversationReads,
             taskAccess = taskAccess,
             wave2 = wave2,
             accountLibrary = accountLibrary,
-            directoryRouter = directoryRouter,
             timelineReading = timelineReading,
             historyLoader = historyLoader,
-            parity = parity,
             session = session,
             currentRoom = currentRoom,
             currentRoomSlot = currentRoomSlot,
@@ -3467,7 +3476,6 @@ internal fun Root(
             canDisplayProfile = ::canDisplayProfile,
             isSessionDenied = ::isSessionDenied,
         )
-    readsRef[0] = resultAccess.reads
 
     fun entryMatchesCurrent(entry: DirectorySession): Boolean =
         directoryRouter.identityIndex().findLocalSession(entry, state.sessions.values) === state.current
@@ -9037,6 +9045,8 @@ internal fun Root(
             workgroupStore = workgroupStore,
             attachmentStore = attachmentStore,
             preferredMember = session.botProfile ?: primaryBot,
+            currentRoomSlot = { roomSlot(state.current) },
+            canDisplayProfile = ::canDisplayProfile,
         )
         CurrentGroupRoomSheetsHost(
             groupState = groupWorkgroup,

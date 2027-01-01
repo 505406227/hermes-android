@@ -88,6 +88,7 @@ internal fun WorkspaceFilesRoute(
                     resources = { latestResources },
                 )
             val reports = ReportLedger(context.accountPreferences("library_reports", owner.account))
+            val routeEpoch = { if (services.instancePath == ServicePath.LOOPBACK) 0L else services.routeEpoch }
             WorkspaceFileController(
                 scope,
                 owner,
@@ -95,11 +96,18 @@ internal fun WorkspaceFilesRoute(
                 serverLabel,
                 source,
                 tracker,
-                WorkspaceFileOperations(client, owner, serverLabel, reports, focus?.library) { profile, sid, row, guard ->
+                WorkspaceFileOperations(
+                    client,
+                    owner,
+                    serverLabel,
+                    reports,
+                    focus?.library,
+                    routeEpoch = routeEpoch,
+                ) { profile, sid, row, guard ->
                     sprint.sessionControl.expandMessage(profile, sid, row, inlineImages = false, beforeSend = guard)
                 },
                 retained,
-                epoch = { if (services.instancePath == ServicePath.LOOPBACK) 0L else services.routeEpoch },
+                epoch = routeEpoch,
                 external = { openExternalUrlWithCustomTabs(context, it) },
                 insertDraft = { insert(it) },
                 leave = { exit() },

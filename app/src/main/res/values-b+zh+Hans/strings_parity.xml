@@ -841,4 +841,5 @@
     <string name="parity_mobile_op_read_health">读取健康汇总</string>
     <string name="parity_mobile_op_log_health">记录健康数据</string>
     <string name="parity_mobile_op_generic">手机操作</string>
+    <string name="workspace_folder_not_updated">目录尚未更新。</string>
 </resources>

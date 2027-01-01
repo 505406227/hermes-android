@@ -73,7 +73,9 @@ internal fun FileFeedback(
     val problemText =
         page.deferredProblem?.let { deferred ->
             val localized = deferred.localizedMessage(resources)
-            page.deferredProblemPrefix?.let { "$it$localized" } ?: localized
+            page.deferredProblemPrefixRes?.let { prefixRes ->
+                joinLocalizedPrefix(resources, prefixRes, localized)
+            } ?: localized
         } ?: page.problem
     problemText?.let { Text(it, modifier, color = MaterialTheme.colorScheme.error) }
 }

@@ -326,6 +326,9 @@ class InlineGoalContinuationClosureDeviceTest {
             // 2. Close dialog, verify continuation/draft unchanged, unmount, and reopen from persisted draft store.
             ui.onNodeWithText("关闭").assertIsEnabled().performClick()
             ui.waitForIdle()
+            ui.onNodeWithText(continuationText).assertDoesNotExist()
+            assertFalse(currentTriple.first.workflow.openGoal)
+            ui.onNodeWithTag("goal-continuation-review").assertIsDisplayed()
             val afterCloseContinuation =
                 requireNotNull(GoalContinuation.decode(currentTriple.second.goalContinuationRaw()))
             assertEquals(initialContinuation.id, afterCloseContinuation.id)

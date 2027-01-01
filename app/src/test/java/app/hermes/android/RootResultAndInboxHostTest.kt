@@ -585,4 +585,92 @@ class RootResultAndInboxHostTest {
         assertSame(openTargetB, state.openResult)
         assertTrue(requireNotNull(noticeBGranted).invoke())
     }
+
+    @Test
+    fun conversationReadEntrySnapshotExcludesLateArrivalAndRejectsSwitchOrRevocation() {
+        val liveA = profileSessionKey("alpha", "live-a")
+        val storedA = profileSessionKey("alpha", "stored-a")
+        val sessionA =
+            SessionState("local-a").apply {
+                botProfile = "alpha"
+                sessionId = "live-a"
+                storedSessionId = "stored-a"
+            }
+        val sessionB =
+            SessionState("local-b").apply {
+                botProfile = "alpha"
+                sessionId = "live-b"
+                storedSessionId = "stored-b"
+            }
+        val dirA =
+            DirectorySession(
+                sessionId = liveA,
+                aliases = setOf(storedA),
+                title = "Session A",
+                startedAt = 1L,
+                running = false,
+                storedSessionId = storedA,
+            )
+        val initialA = sampleResult(task = "old-a", profile = "alpha", owner = "live-a")
+        val lateA = sampleResult(task = "late-a", profile = "alpha", owner = "live-a")
+        val arrivals = mutableListOf(initialA)
+        val markKeyA = "lineage:$liveA"
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val markers = MessageReadState(prefs, "acct-1")
+        markers.mark(markKeyA, true)
+
+        // Capture entry for A before late result arrives.
+        val capturedA =
+            ConversationReads.Entry(
+                target = sessionA,
+                snapshot =
+                    privateEntrySnapshot(
+                        sessionA,
+                        dirA,
+                        arrivals,
+                        markers::marked,
+                        markers::hasRead,
+                    ),
+            )
+        arrivals += lateA
+        assertEquals(setOf(initialA.key), capturedA.snapshot.results)
+        assertFalse(lateA.key in capturedA.snapshot.results)
+        assertEquals(setOf(markKeyA), capturedA.snapshot.marks)
+
+        val unreadKeys = mutableSetOf(initialA.key, lateA.key)
+
+        fun tryConsumeVisible(
+            visibleSession: SessionState,
+            active: Boolean,
+        ): Boolean {
+            if (!active || !capturedA.matches(visibleSession)) return false
+            unreadKeys.removeAll(capturedA.snapshot.results)
+            markers.clearMarks(capturedA.snapshot.marks)
+            return true
+        }
+
+        // Switching to B or revoking active access must NOT consume old A or late A.
+        assertFalse(tryConsumeVisible(sessionB, active = true))
+        assertFalse(tryConsumeVisible(sessionA, active = false))
+        assertEquals(setOf(initialA.key, lateA.key), unreadKeys)
+        assertTrue(markers.marked(markKeyA))
+
+        // Revoking session A access revision or preview availability also rejects consumption.
+        val originalRevision = sessionA.accessRevision
+        sessionA.accessRevision = originalRevision + 1L
+        assertFalse(capturedA.matches(sessionA))
+        assertFalse(tryConsumeVisible(sessionA, active = true))
+        sessionA.accessRevision = originalRevision
+        sessionA.previewUnavailable = true
+        assertFalse(capturedA.matches(sessionA))
+        assertFalse(tryConsumeVisible(sessionA, active = true))
+        assertEquals(setOf(initialA.key, lateA.key), unreadKeys)
+        assertTrue(markers.marked(markKeyA))
+
+        // Restored valid A consumes only captured old A, keeping late A unread.
+        sessionA.previewUnavailable = false
+        assertTrue(tryConsumeVisible(sessionA, active = true))
+        assertEquals(setOf(lateA.key), unreadKeys)
+        assertFalse(markers.marked(markKeyA))
+    }
 }

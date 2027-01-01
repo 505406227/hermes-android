@@ -841,4 +841,5 @@
     <string name="parity_mobile_op_read_health">Read health summary</string>
     <string name="parity_mobile_op_log_health">Log health data</string>
     <string name="parity_mobile_op_generic">Phone action</string>
+    <string name="workspace_folder_not_updated">Folder not updated yet.</string>
 </resources>
