@@ -576,14 +576,15 @@ class RootSessionDirectoryAndEvictionOwnerTest {
                         firstSequence = 1L,
                         admissionId = "adm-1",
                     )
-                messages.add(
-                    ChatMsg(
-                        role = "assistant",
-                        parts = listOf(Part.Text("done")),
-                        nativeAdmissionId = "adm-1",
-                        completedReply = true,
-                    ),
-                )
+                messages =
+                    listOf(
+                        ChatMsg(
+                            role = "assistant",
+                            parts = listOf(Part.Text("done")),
+                            nativeAdmissionId = "adm-1",
+                            completedReply = true,
+                        ),
+                    )
             }
         val reconciled =
             observation.reconcileAfterHistorySync(

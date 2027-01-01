@@ -2588,9 +2588,11 @@ class TurnOrchestratorTest {
                         SessionState("s-card-direct").apply {
                             botProfile = "alpha"
                             sessionId = "sid-card"
-                            input = "北京"
-                            draftAttachments = listOf(attachment)
-                            queue = ComposerQueue(draftReferences = reference, draftReply = reply)
+                            saveComposer(
+                                queue = ComposerQueue(draftReferences = reference, draftReply = reply),
+                                draft = "北京",
+                                attachments = listOf(attachment),
+                            )
                             pendingInquiry = inquiry
                         }
                     h.state.sessions[session.key] = session
@@ -2673,15 +2675,17 @@ class TurnOrchestratorTest {
                         SessionState("s-card-queue").apply {
                             botProfile = "alpha"
                             sessionId = "sid-card-q"
-                            input = "北京下周出发"
-                            draftAttachments = listOf(attachment)
-                            queue =
-                                ComposerQueue(
-                                    entries = listOf(existing),
-                                    paused = false,
-                                    draftReferences = reference,
-                                    draftReply = reply,
-                                )
+                            saveComposer(
+                                queue =
+                                    ComposerQueue(
+                                        entries = listOf(existing),
+                                        paused = false,
+                                        draftReferences = reference,
+                                        draftReply = reply,
+                                    ),
+                                draft = "北京下周出发",
+                                attachments = listOf(attachment),
+                            )
                             pendingInquiry = inquiry
                         }
                     h.state.sessions[session.key] = session
@@ -2767,10 +2771,14 @@ class TurnOrchestratorTest {
             assertFalse(h.orchestrator.chooseCardOption(session, "13:0", card, "/shell id") { settled += it })
             assertFalse(h.orchestrator.chooseCardOption(session, "13:0", card, "!ls") { settled += it })
 
-            session.queue = ComposerQueue(entries = listOf(QueuedPrompt("q-1", "wait")), paused = true)
+            session.saveComposer(
+                ComposerQueue(entries = listOf(QueuedPrompt("q-1", "wait")), paused = true),
+                session.input,
+                session.draftAttachments,
+            )
             assertFalse(h.orchestrator.chooseCardOption(session, "13:0", card, "北京") { settled += it })
             assertEquals(1, session.queue.entries.size)
-            session.queue = ComposerQueue()
+            session.saveComposer(ComposerQueue(), session.input, session.draftAttachments)
 
             h.policy.groupRoom = { true }
             assertFalse(h.orchestrator.chooseCardOption(session, "13:0", card, "北京") { settled += it })
