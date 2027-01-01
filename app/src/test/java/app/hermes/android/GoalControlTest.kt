@@ -229,14 +229,25 @@ class GoalControlTest {
 
     @Test fun inlineGoalPauseAndResumeSendSessionControlOnly() =
         runBlocking {
+            var currentOnServer = read(status = "active", revision = "before")
             val fixture =
                 AuthoritySocketFixture(
                     reply = { method, params ->
-                        assertEquals("session.control", method)
-                        when (params.getString("action")) {
-                            "goal.pause" -> read(status = "paused", revision = "paused-rev")
-                            "goal.resume" -> read(status = "active", revision = "resumed-rev")
-                            else -> error("Unexpected action ${params.opt("action")}")
+                        when (method) {
+                            "session.control.read" -> currentOnServer
+                            "session.control" ->
+                                when (params.getString("action")) {
+                                    "goal.pause" ->
+                                        read(status = "paused", revision = "paused-rev").also {
+                                            currentOnServer = it
+                                        }
+                                    "goal.resume" ->
+                                        read(status = "active", revision = "resumed-rev").also {
+                                            currentOnServer = it
+                                        }
+                                    else -> error("Unexpected action ${params.opt("action")}")
+                                }
+                            else -> error("Unexpected method $method")
                         }
                     },
                 )
@@ -244,7 +255,7 @@ class GoalControlTest {
             val attached = NativeAttachment("a", "a", JSONObject().put("replay_epoch", "epoch"))
             val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
             val owner = inlineOwner(prefs = prefs)
-            val active = read(status = "active", revision = "before").sessionGoal("epoch")!!
+            val active = currentOnServer.sessionGoal("epoch")!!
 
             val paused =
                 executeInlineGoalAction(
@@ -270,11 +281,17 @@ class GoalControlTest {
             assertEquals("active", resumed.updated!!.goal!!.status)
             assertFalse(prefs.contains(owner.key("goal-next")))
             assertEquals(
-                listOf("session.resume", "session.control", "session.control"),
+                listOf(
+                    "session.resume",
+                    "session.control.read",
+                    "session.control",
+                    "session.control.read",
+                    "session.control",
+                ),
                 fixture.methods,
             )
-            assertEquals("goal.pause", fixture.frames[1].getJSONObject("params").getString("action"))
-            assertEquals("goal.resume", fixture.frames[2].getJSONObject("params").getString("action"))
+            assertEquals("goal.pause", fixture.frames[2].getJSONObject("params").getString("action"))
+            assertEquals("goal.resume", fixture.frames[4].getJSONObject("params").getString("action"))
         }
 
     @Test fun inlineGoalResumePersistsContinuationWithoutSendingTurn() =
@@ -283,8 +300,11 @@ class GoalControlTest {
             val fixture =
                 AuthoritySocketFixture(
                     reply = { method, _ ->
-                        assertEquals("session.control", method)
-                        continuationReply(revision = "after", text = text)
+                        when (method) {
+                            "session.control.read" -> read(status = "paused", revision = "before")
+                            "session.control" -> continuationReply(revision = "after", text = text)
+                            else -> error("Unexpected method $method")
+                        }
                     },
                 )
             val connection = fixture.attach(receivePrompts = false, control = true)
@@ -308,7 +328,10 @@ class GoalControlTest {
             assertEquals("epoch", stored.epoch)
             assertEquals("after", stored.revision)
             assertFalse(stored.attempted)
-            assertEquals(listOf("session.resume", "session.control"), fixture.methods)
+            assertEquals(
+                listOf("session.resume", "session.control.read", "session.control"),
+                fixture.methods,
+            )
 
             val failingPrefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs(committed = { false })
             val failingOwner = inlineOwner(prefs = failingPrefs)
@@ -323,7 +346,13 @@ class GoalControlTest {
             assertFalse((failedSave as InlineGoalActionOutcome.Confirmed).continuationSaved)
             assertEquals("目标已恢复，未能保存继续提示，尚未发送", failedSave.notice)
             assertEquals(
-                listOf("session.resume", "session.control", "session.control"),
+                listOf(
+                    "session.resume",
+                    "session.control.read",
+                    "session.control",
+                    "session.control.read",
+                    "session.control",
+                ),
                 fixture.methods,
             )
         }
@@ -364,11 +393,16 @@ class GoalControlTest {
             var allowed = true
             var flipDuringReply = false
             var replyBody = continuationReply()
+            var serverReadBody = read(status = "paused", revision = "before")
             val fixture =
                 AuthoritySocketFixture(
-                    reply = { _, _ ->
-                        if (flipDuringReply) allowed = false
-                        replyBody
+                    reply = { method, _ ->
+                        if (method == "session.control.read") {
+                            serverReadBody
+                        } else {
+                            if (flipDuringReply) allowed = false
+                            replyBody
+                        }
                     },
                 )
             val connection = fixture.attach(receivePrompts = false, control = true)
@@ -453,7 +487,34 @@ class GoalControlTest {
             assertTrue(unconfirmed is InlineGoalActionOutcome.Unconfirmed)
             assertTrue(prefs.all.isEmpty())
             assertEquals(
-                listOf("session.resume", "session.control", "session.control"),
+                listOf(
+                    "session.resume",
+                    "session.control.read",
+                    "session.control",
+                    "session.control.read",
+                    "session.control",
+                ),
+                fixture.methods,
+            )
+
+            // Same replay_epoch with revision r1 -> r2 on server refuses with zero session.control write.
+            val r1 = read(status = "paused", revision = "r1").sessionGoal("epoch")!!
+            serverReadBody = read(status = "paused", revision = "r2")
+            val staleRev =
+                executeInlineGoalAction(owner, r1, GoalAction.Resume, modern) { _, block ->
+                    block(connection, attached)
+                }
+            assertEquals(InlineGoalActionOutcome.Refused("目标状态已变化，请刷新后重试"), staleRev)
+            assertTrue(prefs.all.isEmpty())
+            assertEquals(
+                listOf(
+                    "session.resume",
+                    "session.control.read",
+                    "session.control",
+                    "session.control.read",
+                    "session.control",
+                    "session.control.read",
+                ),
                 fixture.methods,
             )
         }

@@ -14,6 +14,7 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 
 private const val DETACHED_HOLD_CHECK_WINDOW_MS = 15_000L
 private const val INLINE_GOAL_PENDING_CONTINUATION_NOTICE = "请先核对并清除上次继续提示，未恢复目标"
@@ -81,23 +82,33 @@ internal suspend fun executeInlineGoalAction(
     var replied = false
     try {
         val result =
-            attach(true) { connection, attached ->
+            attach(true) attached@{ connection, attached ->
                 owner.verify()
                 if (route != owner.controlRoute) throw NativeTurnUnconfirmed()
                 val attachedEpoch = attached.snapshot.nativeText("replay_epoch")
                 if (attachedEpoch.isBlank() || attachedEpoch != before.epoch) {
                     return@attached InlineGoalActionOutcome.Refused(INLINE_GOAL_CHANGED_NOTICE)
                 }
+                val currentReply =
+                    connection.call("session.control.read", JSONObject().put("session_id", owner.id)) {
+                        owner.verify()
+                        if (route != owner.controlRoute) throw NativeTurnUnconfirmed()
+                    }
+                owner.verify()
+                if (route != owner.controlRoute) throw NativeTurnUnconfirmed()
+                val current =
+                    currentReply.checkedGoal(owner.profile, owner.id, attachedEpoch)
+                        ?: return@attached InlineGoalActionOutcome.Refused(INLINE_GOAL_CHANGED_NOTICE)
                 if (action == GoalAction.Resume && owner.prefs.contains(nextKey)) {
                     return@attached InlineGoalActionOutcome.Refused(INLINE_GOAL_PENDING_CONTINUATION_NOTICE)
                 }
-                if (!before.accepts(change, features)) {
+                if (!current.accepts(change, features)) {
                     return@attached InlineGoalActionOutcome.Refused(INLINE_GOAL_CHANGED_NOTICE)
                 }
                 val reply =
                     connection.call("session.control", change.params(owner.id)) {
                         owner.verify()
-                        if (route != owner.controlRoute || !before.accepts(change, features)) {
+                        if (route != owner.controlRoute || !current.accepts(change, features)) {
                             throw ApiException("服务状态已变化", 403)
                         }
                         if (action == GoalAction.Resume && owner.prefs.contains(nextKey)) {
