@@ -127,6 +127,23 @@ class ChoiceCardDraftIsolationDeviceTest {
                         if (path.contains("/upload") || path.contains("/attachment")) {
                             uploadCount.incrementAndGet()
                         }
+                        val sessionRowJson = {
+                            JSONObject()
+                                .put("id", sessionId)
+                                .put("session_id", sessionId)
+                                .put("stored_session_id", sessionId)
+                                .put("title", "选择出发城市")
+                                .put("profile", "default")
+                                .put("source", "gateway")
+                                .put("message_count", historyRows.size)
+                                .put("started_at", nowSec - 60.0)
+                                .put("last_active", nowSec)
+                                .put("last_active_at", nowSec)
+                                .put("running", reportWorkingUntilResume.get())
+                                .put("archived", false)
+                                .put("hidden", false)
+                                .put("pinned", false)
+                        }
                         return when {
                             path.endsWith("/api/profiles/active") ->
                                 MockResponse()
@@ -176,30 +193,50 @@ class ChoiceCardDraftIsolationDeviceTest {
                                             .toString(),
                                     )
                             }
-                            path.endsWith("/api/sessions") || path.endsWith("/api/profiles/sessions") -> {
-                                val profile = url.queryParameter("profile").orEmpty()
-                                val rows = JSONArray()
-                                if (profile.isBlank() || profile == "default") {
-                                    rows.put(
-                                        JSONObject()
-                                            .put("id", sessionId)
-                                            .put("session_id", sessionId)
-                                            .put("stored_session_id", sessionId)
-                                            .put("title", "选择出发城市")
-                                            .put("profile", "default")
-                                            .put("source", "gateway")
-                                            .put("message_count", historyRows.size)
-                                            .put("started_at", nowSec - 60.0)
-                                            .put("last_active", nowSec)
-                                            .put("last_active_at", nowSec)
-                                            .put("running", reportWorkingUntilResume.get())
-                                            .put("archived", false),
-                                    )
-                                }
+                            path.endsWith("/api/sessions/$sessionId") ->
                                 MockResponse()
                                     .setResponseCode(200)
                                     .addHeader("Content-Type", "application/json")
-                                    .setBody(JSONObject().put("sessions", rows).toString())
+                                    .setBody(sessionRowJson().toString())
+                            path.endsWith("/api/profiles/sessions") -> {
+                                val profile = url.queryParameter("profile").orEmpty()
+                                val offset = url.queryParameter("offset")?.toIntOrNull() ?: 0
+                                val limit = url.queryParameter("limit")?.toIntOrNull() ?: PROFILE_HISTORY_LIMIT
+                                val includeRow = profile.isBlank() || profile == "all" || profile == "default"
+                                val rows = JSONArray()
+                                if (offset == 0 && includeRow) rows.put(sessionRowJson())
+                                MockResponse()
+                                    .setResponseCode(200)
+                                    .addHeader("Content-Type", "application/json")
+                                    .setBody(
+                                        JSONObject()
+                                            .put("sessions", rows)
+                                            .put("profile_totals", JSONObject().put("default", 1).put("other", 0))
+                                            .put("errors", JSONArray())
+                                            .put("total", if (includeRow) 1 else 0)
+                                            .put("offset", offset)
+                                            .put("limit", limit)
+                                            .toString(),
+                                    )
+                            }
+                            path.endsWith("/api/sessions") -> {
+                                val profile = url.queryParameter("profile").orEmpty()
+                                val offset = url.queryParameter("offset")?.toIntOrNull() ?: 0
+                                val limit = url.queryParameter("limit")?.toIntOrNull() ?: DIRECTORY_LIMIT
+                                val includeRow = profile.isBlank() || profile == "default"
+                                val rows = JSONArray()
+                                if (offset == 0 && includeRow) rows.put(sessionRowJson())
+                                MockResponse()
+                                    .setResponseCode(200)
+                                    .addHeader("Content-Type", "application/json")
+                                    .setBody(
+                                        JSONObject()
+                                            .put("sessions", rows)
+                                            .put("total", if (includeRow) 1 else 0)
+                                            .put("offset", offset)
+                                            .put("limit", limit)
+                                            .toString(),
+                                    )
                             }
                             path.endsWith("/api/ws") -> wsMockResponse()
                             else ->
@@ -417,6 +454,12 @@ class ChoiceCardDraftIsolationDeviceTest {
                 .apply { isAccessible = true }
         val accountState = stateField.get(sessions) as MutableState<DashboardAccount?>
         val prevAccount = accountState.value
+        val phoneSheetField =
+            DashboardSessions::class.java
+                .getDeclaredField("phoneSheet\$delegate")
+                .apply { isAccessible = true }
+        val phoneSheetState = phoneSheetField.get(sessions) as MutableState<Boolean>
+        val prevPhoneSheet = phoneSheetState.value
         val introPrefs = context.getSharedPreferences(ProjectIntroduction.PREFS_NAME, Context.MODE_PRIVATE)
         val hasPrevContinued = introPrefs.contains(ProjectIntroduction.KEY_CONTINUED)
         val prevContinued = introPrefs.getBoolean(ProjectIntroduction.KEY_CONTINUED, false)
@@ -484,7 +527,10 @@ class ChoiceCardDraftIsolationDeviceTest {
                     read = read,
                 )
             }
-            instrumentation.runOnMainSync { accountState.value = account }
+            instrumentation.runOnMainSync {
+                accountState.value = account
+                phoneSheetState.value = false
+            }
             scenario = ActivityScenario.launch(MainActivity::class.java)
             ui.waitUntil(10_000L) {
                 var ready = false
@@ -517,10 +563,15 @@ class ChoiceCardDraftIsolationDeviceTest {
             block(scenario, storage, account)
         } finally {
             runCatching { scenario?.close() }
-            instrumentation.runOnMainSync { accountState.value = prevAccount }
+            instrumentation.runOnMainSync {
+                accountState.value = prevAccount
+                phoneSheetState.value = prevPhoneSheet
+            }
             api.deactivate()
             runCatching { context.deleteDatabase(storage.searchDatabaseName) }
             runCatching {
+                val profileId = UUID.nameUUIDFromBytes(storage.key.trimEnd('/').toByteArray(Charsets.UTF_8))
+                context.deleteSharedPreferences("mo.bot-profiles.$profileId")
                 context.deleteSharedPreferences(
                     accountPreferenceName("bot_profile_cache", UUID.nameUUIDFromBytes(storage.identity.encodeToByteArray())),
                 )
@@ -586,7 +637,7 @@ class ChoiceCardDraftIsolationDeviceTest {
                 try {
                     val choiceButton = hasRole(Role.Button) and hasText("北京")
                     ui.waitUntil(10_000L) {
-                        runCatching { ui.onNode(choiceButton).assertExists() }.isSuccess
+                        runCatching { ui.onNode(choiceButton).assertIsEnabled() }.isSuccess
                     }
                     ui.onNodeWithTag("composer-text").performTextReplacement("北京")
                     var importDone = false
@@ -744,8 +795,7 @@ class ChoiceCardDraftIsolationDeviceTest {
                             attached =
                                 session.attachmentState == AttachmentState.Attached &&
                                 session.queueIdleConfirmed &&
-                                session.runJob?.isActive != true &&
-                                state.directory.activities[qualifiedSid] != NativeSessionActivity.Working
+                                session.runJob?.isActive != true
                         }
                         attached
                     }
@@ -771,7 +821,7 @@ class ChoiceCardDraftIsolationDeviceTest {
                     }
                     val choiceButton = hasRole(Role.Button) and hasText("北京")
                     ui.waitUntil(10_000L) {
-                        runCatching { ui.onNode(choiceButton).assertExists() }.isSuccess
+                        runCatching { ui.onNode(choiceButton).assertIsEnabled() }.isSuccess
                     }
                     ui.onNodeWithTag("composer-text").performTextReplacement("北京下周出发")
                     scenario.onActivity { activity ->
@@ -908,7 +958,8 @@ class ChoiceCardDraftIsolationDeviceTest {
             ) { scenario, _, _ ->
                 val choiceButton = hasRole(Role.Button) and hasText("北京")
                 ui.waitUntil(10_000L) {
-                    ui.onAllNodes(choiceButton).fetchSemanticsNodes().size >= 2
+                    ui.onAllNodes(choiceButton).fetchSemanticsNodes().size >= 2 &&
+                        runCatching { ui.onAllNodes(choiceButton)[0].assertIsEnabled() }.isSuccess
                 }
                 ui.onAllNodes(choiceButton)[0].performClick()
                 ui.waitUntil(5_000L) {
@@ -955,7 +1006,10 @@ class ChoiceCardDraftIsolationDeviceTest {
                     ready
                 }
                 ui.waitUntil(10_000L) {
-                    runCatching { ui.onNodeWithText("⏳").assertExists() }.isSuccess
+                    runCatching {
+                        ui.onNodeWithText("⏳").assertExists()
+                        ui.onAllNodes(choiceButton)[1].assertIsEnabled()
+                    }.isSuccess
                 }
                 // Card 1 remains locked after recreate; tapping it cannot duplicate-enqueue.
                 val buttonsAfterRecreate = ui.onAllNodes(choiceButton)
