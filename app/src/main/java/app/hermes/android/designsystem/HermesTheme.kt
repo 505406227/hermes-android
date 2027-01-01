@@ -24,7 +24,10 @@ import androidx.compose.ui.platform.LocalContext
 import app.hermes.android.AccentSelection
 import app.hermes.android.LocalActionAccent
 import app.hermes.android.LocalHermesAppearance
+import app.hermes.android.LocalHermesLocale
+import app.hermes.android.LocalLocalizedContext
 import app.hermes.android.LocalPalette
+import app.hermes.android.ProvideHermesLocaleLayoutDirection
 import app.hermes.android.ThemeColorTokens
 import app.hermes.android.paletteFromScheme
 import app.hermes.android.resolveColorScheme
@@ -286,11 +289,21 @@ fun HermesTheme(
             shapes = HermesShapes,
             typography = typography,
         ) {
-            Surface(
-                color = colorScheme.surface,
-                contentColor = colorScheme.onSurface,
-                content = content,
-            )
+            val surfaceContent: @Composable () -> Unit = {
+                Surface(
+                    color = colorScheme.surface,
+                    contentColor = colorScheme.onSurface,
+                    content = content,
+                )
+            }
+            if (LocalLocalizedContext.current == null) {
+                ProvideHermesLocaleLayoutDirection(
+                    effectiveLocale = LocalHermesLocale.current,
+                    content = surfaceContent,
+                )
+            } else {
+                surfaceContent()
+            }
         }
     }
 }
