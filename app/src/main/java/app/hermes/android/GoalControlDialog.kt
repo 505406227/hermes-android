@@ -154,8 +154,13 @@ internal fun GoalControlDialog(
             nextRaw = encoded
             nextPresent = value != null
         } else {
-            nextRaw = owner.goalContinuationRaw()
-            nextPresent = owner.hasGoalContinuationRecord()
+            val reloadedRaw = owner.goalContinuationRaw()
+            val reloadedPresent = owner.hasGoalContinuationRecord()
+            if (reloadedRaw != nextRaw || reloadedPresent != nextPresent) {
+                nextRaw = reloadedRaw
+                nextPresent = reloadedPresent
+                owner.session.workflow.revision++
+            }
         }
         return ok
     }

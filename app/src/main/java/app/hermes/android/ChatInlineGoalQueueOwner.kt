@@ -451,7 +451,7 @@ internal class ChatInlineGoalQueueOwner(
                         is InlineGoalActionOutcome.Unconfirmed -> {
                             val change = GoalChange(before = lockedBefore, action = action)
                             goalSnapshot = outcome.updated?.takeIf { change.acknowledged(it) }
-                            outcome.notice?.let { lockedOwner.session.queueNotice = it }
+                            lockedOwner.session.queueNotice = outcome.notice
                         }
                         else -> {
                             outcome.updated?.let { goalSnapshot = it }
@@ -462,6 +462,7 @@ internal class ChatInlineGoalQueueOwner(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } finally {
+                if (goalOpGeneration == opGen) goalOpGeneration++
                 goalBusy = false
             }
         }

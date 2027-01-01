@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import android.content.SharedPreferences
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
@@ -204,8 +206,7 @@ class GoalControlTest {
     }
 
     private fun inlineOwner(
-        prefs: ChatReadingPositionStoreTest.InMemoryReadingPrefs =
-            ChatReadingPositionStoreTest.InMemoryReadingPrefs(),
+        prefs: SharedPreferences = ChatReadingPositionStoreTest.InMemoryReadingPrefs(),
         sessionKey: String = "s",
         sessionId: String = "a",
         allowed: () -> Boolean = { true },
@@ -893,12 +894,12 @@ class GoalControlTest {
         // Commit failure during clear rolls back prior corrupted payload without losing it.
         val backing = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
         val failOnClear =
-            object : android.content.SharedPreferences by backing {
+            object : SharedPreferences by backing {
                 var failNextCommit = false
 
-                override fun edit(): android.content.SharedPreferences.Editor {
+                override fun edit(): SharedPreferences.Editor {
                     val inner = backing.edit()
-                    return object : android.content.SharedPreferences.Editor by inner {
+                    return object : SharedPreferences.Editor by inner {
                         override fun commit(): Boolean {
                             val ok = inner.commit()
                             return if (failNextCommit) {
@@ -987,5 +988,58 @@ class GoalControlTest {
             allowed = false
             holder.applyPassiveGoalRead(owner, route, seqC, opC, snap2)
             assertEquals(snap1, holder.goalSnapshot)
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun passiveGoalReadStartedWhileBusyNeverOverwritesActionReceipt() =
+        runTest {
+            val r1 = read(status = "active", revision = "r1")
+            val r2 = read(status = "paused", revision = "r2")
+            val snap1 = r1.sessionGoal("epoch")!!
+            val snap2 = r2.sessionGoal("epoch")!!
+            val gate = CompletableDeferred<Unit>()
+            val owner = inlineOwner()
+            val fixture =
+                AuthoritySocketFixture(
+                    reply = { method, _ ->
+                        when (method) {
+                            "session.control.read" -> r1
+                            "session.control" -> r2
+                            else -> error("Unexpected method $method")
+                        }
+                    },
+                )
+            val conn = fixture.attach(receivePrompts = false, control = true)
+            val att = NativeAttachment("a", "a", JSONObject().put("replay_epoch", "epoch"))
+            val holder =
+                ChatInlineGoalQueueOwner(
+                    owner = owner,
+                    initialQueueReview = null,
+                    initialHeld = false,
+                    scope = this,
+                    featuresProvider = { modern },
+                    inspectDetachedProgressProvider = {},
+                    attachAction = { _, block ->
+                        gate.await()
+                        block(conn, att)
+                    },
+                )
+            holder.updateGoalSnapshot(snap1)
+            val route = owner.controlRoute
+
+            // Start action (goalBusy=true), then start a passive read while the action is in flight.
+            holder.onPauseGoal?.invoke()
+            assertTrue(holder.goalBusy)
+            val (busyReadSeq, busyReadOpGen) = holder.beginPassiveGoalRead()
+
+            // Action completes with r2 and clears goalBusy; late passive read carrying r1 must be discarded.
+            gate.complete(Unit)
+            advanceUntilIdle()
+            assertFalse(holder.goalBusy)
+            assertEquals(snap2, holder.goalSnapshot)
+
+            holder.applyPassiveGoalRead(owner, route, busyReadSeq, busyReadOpGen, snap1)
+            assertEquals(snap2, holder.goalSnapshot)
         }
 }
