@@ -14,6 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -40,6 +41,8 @@ internal fun ProjectOrganizer(
     onBack: () -> Unit,
     onSuccess: () -> Unit,
     ownerLabel: String? = null,
+    scheduleNavigation: ScheduleNavigation? = null,
+    onBusyChange: (Boolean) -> Unit = {},
 ) {
     val owner = project.profile
     val ownerDisplay = ownerLabel?.takeIf(String::isNotBlank) ?: owner
@@ -47,13 +50,25 @@ internal fun ProjectOrganizer(
     var busy by remember(project) { mutableStateOf(false) }
     var search by rememberSaveable(project.profile, project.id) { mutableStateOf("") }
     val candidates = rows.filter { it.projectSessionId(owner) != null && access.canEdit(owner) }
+    SideEffect { onBusyChange(busy) }
 
     fun back() {
         if (!busy) {
             if (sessionId != null) sessionId = null else onBack()
         }
     }
-    BackHandler(enabled = LocalPaneBackEnabled.current) { back() }
+    val paneBackEnabled = LocalPaneBackEnabled.current
+    if (scheduleNavigation != null && paneBackEnabled) {
+        scheduleNavigation.Bind(
+            inPane = true,
+            canLeave = { !busy },
+            back = {
+                back()
+                true
+            },
+        )
+    }
+    BackHandler(enabled = paneBackEnabled) { back() }
     Column(Modifier.fillMaxSize()) {
         HermesPageTopBar(if (sessionId == null) "整理会话" else "选择归类", ::back, backEnabled = !busy)
         val selected = sessionId

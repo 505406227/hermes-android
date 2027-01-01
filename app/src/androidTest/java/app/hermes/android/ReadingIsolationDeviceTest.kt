@@ -271,35 +271,51 @@ class ReadingIsolationDeviceTest {
                                 ChatScreen(
                                     p = LocalPalette.current,
                                     session = chat,
-                                    hint = null,
-                                    nativeActions = actions,
+                                    access =
+                                        ChatSessionAccess(
+                                            allowHistory = canRead.value,
+                                            availableHeight = 420.dp,
+                                        ),
+                                    history =
+                                        ChatHistoryPaging(
+                                            loadScope = rememberCoroutineScope(),
+                                            loadPage = { _, _ -> null },
+                                            onRetryHistory = {},
+                                            messageAttachments = { message ->
+                                                lookup.add(requireNotNull(message.serverId))
+                                                if (canPreview.value) {
+                                                    userBubbleAttachmentsFromNames(
+                                                        message.attachmentNames.map { "local-$it" },
+                                                    )
+                                                } else {
+                                                    emptyList()
+                                                }
+                                            },
+                                        ),
+                                    turns =
+                                        ChatTurnActions(
+                                            onSend = { error("Draft submitted") },
+                                            onStop = { error("Unexpected stop") },
+                                            onRetry = {},
+                                            onSettled = {},
+                                            onTogglePart = { _, _ -> },
+                                            onApproval = { _, _, _ -> error("Approval is disconnected") },
+                                            onClarify = { _, _, _ -> error("Unexpected answer") },
+                                        ),
+                                    composer =
+                                        ChatComposerSlice(
+                                            queue = chat.queue,
+                                            queueActions = queue,
+                                            attachmentIntake = intake,
+                                            onSendDroppedPhoto = { _, _ -> false },
+                                            nativeActions = actions,
+                                        ),
                                     modifier = Modifier.fillMaxSize(),
-                                    availableHeight = 420.dp,
-                                    allowHistory = canRead.value,
-                                    loadScope = rememberCoroutineScope(),
-                                    loadPage = { _, _ -> null },
-                                    onSend = { error("Draft submitted") },
-                                    onStop = { error("Unexpected stop") },
-                                    queue = chat.queue,
-                                    queueActions = queue,
-                                    attachmentIntake = intake,
-                                    onSendDroppedPhoto = { _, _ -> false },
-                                    onBranch = {},
-                                    onApproval = { _, _, _ -> error("Approval is disconnected") },
-                                    onClarify = { _, _, _ -> error("Unexpected answer") },
-                                    onRetry = {},
-                                    onRetryHistory = {},
-                                    onTogglePart = { _, _ -> },
-                                    onSettled = {},
-                                    toolFullOutputs = rememberToolFullOutputMap(chat.displayHistory, chat.live, emptyMap()),
-                                    messageAttachments = { message ->
-                                        lookup.add(requireNotNull(message.serverId))
-                                        if (canPreview.value) {
-                                            userBubbleAttachmentsFromNames(message.attachmentNames.map { "local-$it" })
-                                        } else {
-                                            emptyList()
-                                        }
-                                    },
+                                    liveTasks =
+                                        ChatInlineTasksSlice(
+                                            toolFullOutputs =
+                                                rememberToolFullOutputMap(chat.displayHistory, chat.live, emptyMap()),
+                                        ),
                                 )
                             }
                         }

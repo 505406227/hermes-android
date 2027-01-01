@@ -34,26 +34,36 @@ class WorkgroupReplyRecoveryDeviceTest {
         ui.setContent {
             HermesTheme {
                 ChatScreen(
-                    LocalPalette.current,
-                    session,
-                    hint = null,
-                    allowChat = allowed.value,
-                    loadScope = rememberCoroutineScope(),
-                    loadPage = { _, _ -> null },
-                    onSend = { throw AssertionError("review must not send") },
-                    onStop = {},
-                    queue = ComposerQueue(),
-                    queueActions = queueActions,
-                    attachmentIntake = intake,
-                    onSendDroppedPhoto = { _, _ -> false },
-                    onBranch = {},
-                    onApproval = { _, _, _ -> },
-                    onClarify = { _, _, _ -> },
-                    onRetry = {},
-                    onRetryHistory = {},
-                    onTogglePart = { _, _ -> },
-                    onSettled = {},
-                    onWorkgroupProposal = { source, draft -> reviewed += source to draft },
+                    p = LocalPalette.current,
+                    session = session,
+                    access = ChatSessionAccess(allowChat = allowed.value),
+                    history =
+                        ChatHistoryPaging(
+                            loadScope = rememberCoroutineScope(),
+                            loadPage = { _, _ -> null },
+                            onRetryHistory = {},
+                        ),
+                    turns =
+                        ChatTurnActions(
+                            onSend = { throw AssertionError("review must not send") },
+                            onStop = {},
+                            onRetry = {},
+                            onSettled = {},
+                            onTogglePart = { _, _ -> },
+                            onApproval = { _, _, _ -> },
+                            onClarify = { _, _, _ -> },
+                        ),
+                    composer =
+                        ChatComposerSlice(
+                            queue = ComposerQueue(),
+                            queueActions = queueActions,
+                            attachmentIntake = intake,
+                            onSendDroppedPhoto = { _, _ -> false },
+                        ),
+                    group =
+                        ChatGroupSlice(
+                            onWorkgroupProposal = { source, draft -> reviewed += source to draft },
+                        ),
                 )
             }
         }

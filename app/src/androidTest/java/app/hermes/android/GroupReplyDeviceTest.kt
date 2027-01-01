@@ -10,10 +10,13 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesTheme
 import app.hermes.android.designsystem.LocalHermesReducedMotion
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -22,7 +25,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import java.util.Collections
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 class GroupReplyDeviceTest {
     @get:Rule val ui = createComposeRule()
@@ -325,4 +330,221 @@ class GroupReplyDeviceTest {
             ui.mainClock.autoAdvance = true
         }
     }
+
+    @Test
+    fun concurrentAutoAndManualRefreshRoomsIssueOneGroupListRpc() =
+        runBlocking {
+            withVisibleRoom { groups, _, room, _ ->
+                val listCalls = AtomicInteger(0)
+                val started = CompletableDeferred<Unit>()
+                val release = CompletableDeferred<JSONObject>()
+                val page = JSONArray(groups.rooms.filter { it.profile == room.profile }.map { it.saved() })
+                val fakeRead: suspend (Boolean, suspend (GroupRpc) -> Unit) -> Unit = { _, block ->
+                    block { method, params ->
+                        if (method == "groups.list") {
+                            listCalls.incrementAndGet()
+                            started.complete(Unit)
+                            release.await()
+                        } else {
+                            activeRoom(room)(method, params)
+                        }
+                    }
+                }
+                val auto =
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        groups.refreshRoomsWithRead(room.profile, manual = false, read = fakeRead)
+                    }
+                withTimeout(5_000L) { started.await() }
+                val manual =
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        groups.refreshRoomsWithRead(room.profile, manual = true, read = fakeRead)
+                    }
+                release.complete(JSONObject().put("rooms", page).put("next_offset", JSONObject.NULL))
+                auto.await()
+                manual.await()
+                assertEquals(1, listCalls.get())
+            }
+        }
+
+    @Test
+    fun cancellingOneRefreshRoomsCallerDoesNotCancelSharedGroupList() =
+        runBlocking {
+            withVisibleRoom { groups, _, room, _ ->
+                val listCalls = AtomicInteger(0)
+                val started = CompletableDeferred<Unit>()
+                val release = CompletableDeferred<JSONObject>()
+                val page = JSONArray(groups.rooms.filter { it.profile == room.profile }.map { it.saved() })
+                val fakeRead: suspend (Boolean, suspend (GroupRpc) -> Unit) -> Unit = { _, block ->
+                    block { method, params ->
+                        if (method == "groups.list") {
+                            listCalls.incrementAndGet()
+                            started.complete(Unit)
+                            release.await()
+                        } else {
+                            activeRoom(room)(method, params)
+                        }
+                    }
+                }
+                val callerA =
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        groups.refreshRoomsWithRead(room.profile, manual = false, read = fakeRead)
+                    }
+                withTimeout(5_000L) { started.await() }
+                val callerB =
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        groups.refreshRoomsWithRead(room.profile, manual = false, read = fakeRead)
+                    }
+                callerA.cancel()
+                assertTrue(runCatching { callerA.await() }.exceptionOrNull() is CancellationException)
+                release.complete(JSONObject().put("rooms", page).put("next_offset", JSONObject.NULL))
+                callerB.await()
+                assertEquals(1, listCalls.get())
+            }
+        }
+
+    @Test
+    fun retainProfilesCancelsInFlightRoomListAndPreventsV2FromJoiningV1() =
+        runBlocking {
+            withVisibleRoom { groups, _, room, _ ->
+                val listCalls = AtomicInteger(0)
+                val firstStarted = CompletableDeferred<Unit>()
+                val firstCancelled = CompletableDeferred<Unit>()
+                val firstGate = CompletableDeferred<JSONObject>()
+                val secondGate = CompletableDeferred<JSONObject>()
+                val page = JSONArray(groups.rooms.filter { it.profile == room.profile }.map { it.saved() })
+                val fakeRead: suspend (Boolean, suspend (GroupRpc) -> Unit) -> Unit = { _, block ->
+                    val callIndex = listCalls.incrementAndGet()
+                    block { method, params ->
+                        if (method == "groups.list") {
+                            if (callIndex == 1) {
+                                firstStarted.complete(Unit)
+                                try {
+                                    firstGate.await()
+                                } catch (cancelled: CancellationException) {
+                                    firstCancelled.complete(Unit)
+                                    throw cancelled
+                                }
+                            } else {
+                                secondGate.await()
+                            }
+                        } else {
+                            activeRoom(room)(method, params)
+                        }
+                    }
+                }
+
+                supervisorScope {
+                    val v1 =
+                        async(start = CoroutineStart.UNDISPATCHED) {
+                            groups.refreshRoomsWithRead(room.profile, manual = true, read = fakeRead)
+                        }
+                    withTimeout(5_000L) { firstStarted.await() }
+                    groups.retainProfiles(emptySet())
+                    withTimeout(5_000L) { firstCancelled.await() }
+                    val v1Error = runCatching { v1.await() }.exceptionOrNull()
+                    assertTrue(v1Error is NativeGatewayRpcException && v1Error.groupAccessLost())
+                }
+
+                groups.retainProfiles(setOf(room.profile))
+                val v2 =
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        groups.refreshRoomsWithRead(room.profile, manual = true, read = fakeRead)
+                    }
+                secondGate.complete(JSONObject().put("rooms", page).put("next_offset", JSONObject.NULL))
+                v2.await()
+                assertEquals(2, listCalls.get())
+            }
+        }
+
+    @Test
+    fun deferredAutoPollDoesNotStarveConcurrentManualRefreshRooms() =
+        runBlocking {
+            withVisibleRoom { groups, _, room, _ ->
+                val modes = Collections.synchronizedList(mutableListOf<Boolean>())
+                val autoStarted = CompletableDeferred<Unit>()
+                val autoGate = CompletableDeferred<Unit>()
+                val page = JSONArray(groups.rooms.filter { it.profile == room.profile }.map { it.saved() })
+                val fakeRead: suspend (Boolean, suspend (GroupRpc) -> Unit) -> Unit = { manual, block ->
+                    modes += manual
+                    if (!manual) {
+                        autoStarted.complete(Unit)
+                        autoGate.await()
+                        throw ServiceReadDeferred(ServiceIssue.RATE_LIMITED, null)
+                    }
+                    block { method, params ->
+                        if (method == "groups.list") {
+                            JSONObject().put("rooms", page).put("next_offset", JSONObject.NULL)
+                        } else {
+                            activeRoom(room)(method, params)
+                        }
+                    }
+                }
+
+                supervisorScope {
+                    val auto =
+                        async(start = CoroutineStart.UNDISPATCHED) {
+                            groups.refreshRoomsWithRead(room.profile, manual = false, read = fakeRead)
+                        }
+                    withTimeout(5_000L) { autoStarted.await() }
+                    val manual =
+                        async(start = CoroutineStart.UNDISPATCHED) {
+                            groups.refreshRoomsWithRead(room.profile, manual = true, read = fakeRead)
+                        }
+                    autoGate.complete(Unit)
+                    assertTrue(runCatching { auto.await() }.exceptionOrNull() is ServiceReadDeferred)
+                    manual.await()
+                }
+                assertEquals(listOf(false, true), modes)
+            }
+        }
+
+    @Test
+    fun roomIdsRefreshStaysIndependentOfInFlightRoomLists() =
+        runBlocking {
+            val app = InstrumentationRegistry.getInstrumentation().targetContext
+            val owner = "group-room-ids-${UUID.randomUUID()}"
+            val room = HostedGroupRoom("host", "target", "群", listOf(HostedGroupMember("alpha")), true, 1000, revision = 1)
+            val sentinel = IllegalStateException("room-ids-gateway-hit")
+            val snapshots = HostedGroupSnapshots(app, owner)
+            snapshots.initialize(emptyList())
+            snapshots.saveRooms(room.profile, listOf(room))
+            val groups = HostedGroups(app, owner) { throw sentinel }
+            try {
+                val listCalls = AtomicInteger(0)
+                val listStarted = CompletableDeferred<Unit>()
+                val listGate = CompletableDeferred<JSONObject>()
+                val page = JSONArray().put(room.saved())
+                val listJob =
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        groups.refreshRoomsWithRead(room.profile, manual = false) { _, block ->
+                            block { method, params ->
+                                if (method == "groups.list") {
+                                    listCalls.incrementAndGet()
+                                    listStarted.complete(Unit)
+                                    listGate.await()
+                                } else {
+                                    activeRoom(room)(method, params)
+                                }
+                            }
+                        }
+                    }
+                withTimeout(5_000L) { listStarted.await() }
+                val roomIdsJob =
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        runCatching {
+                            groups.refreshRooms(room.profile, setOf(room.id), manual = true)
+                        }.exceptionOrNull()
+                    }
+                assertFalse(roomIdsJob.isCompleted)
+                listGate.complete(JSONObject().put("rooms", page).put("next_offset", JSONObject.NULL))
+                listJob.await()
+                assertTrue(roomIdsJob.await() === sentinel)
+                assertEquals(1, listCalls.get())
+            } finally {
+                groups.close()
+                groups.resultInbox.clear()
+                groups.resultInbox.deactivate()
+                snapshots.clear()
+            }
+        }
 }

@@ -147,28 +147,38 @@ class LiveStreamingFoldCrashDeviceTest {
                             ChatScreen(
                                 p = LocalPalette.current,
                                 session = fixture.chat,
-                                hint = null,
-                                displayChoice = display,
-                                nativeActions = fixture.actions,
+                                access = ChatSessionAccess(allowHistory = true, availableHeight = maxHeight),
+                                history =
+                                    ChatHistoryPaging(
+                                        loadScope = rememberCoroutineScope(),
+                                        loadPage = { _, _ -> null },
+                                        onRetryHistory = {},
+                                        displayChoice = display,
+                                    ),
+                                turns =
+                                    ChatTurnActions(
+                                        onSend = {},
+                                        onStop = {},
+                                        onRetry = {},
+                                        onSettled = {},
+                                        onTogglePart = { _, _ -> },
+                                        onApproval = { _, _, _ -> },
+                                        onClarify = { _, _, _ -> },
+                                    ),
+                                composer =
+                                    ChatComposerSlice(
+                                        queue = fixture.chat.queue,
+                                        queueActions = fixture.queue,
+                                        attachmentIntake = fixture.intake,
+                                        onSendDroppedPhoto = { _, _ -> false },
+                                        nativeActions = fixture.actions,
+                                    ),
                                 modifier = Modifier.fillMaxSize(),
-                                availableHeight = maxHeight,
-                                allowHistory = true,
-                                loadScope = rememberCoroutineScope(),
-                                loadPage = { _, _ -> null },
-                                onSend = {},
-                                onStop = {},
-                                queue = fixture.chat.queue,
-                                queueActions = fixture.queue,
-                                attachmentIntake = fixture.intake,
-                                onSendDroppedPhoto = { _, _ -> false },
-                                onBranch = {},
-                                onApproval = { _, _, _ -> },
-                                onClarify = { _, _, _ -> },
-                                onRetry = {},
-                                onRetryHistory = {},
-                                onTogglePart = { _, _ -> },
-                                onSettled = {},
-                                toolFullOutputs = rememberToolFullOutputMap(fixture.chat.displayHistory, fixture.chat.live, emptyMap()),
+                                liveTasks =
+                                    ChatInlineTasksSlice(
+                                        toolFullOutputs =
+                                            rememberToolFullOutputMap(fixture.chat.displayHistory, fixture.chat.live, emptyMap()),
+                                    ),
                             )
                         }
                     }
@@ -293,28 +303,38 @@ class LiveStreamingFoldCrashDeviceTest {
                                 ChatScreen(
                                     p = LocalPalette.current,
                                     session = fixture.chat,
-                                    hint = null,
-                                    displayChoice = display,
-                                    nativeActions = fixture.actions,
+                                    access = ChatSessionAccess(allowHistory = true, availableHeight = maxHeight),
+                                    history =
+                                        ChatHistoryPaging(
+                                            loadScope = rememberCoroutineScope(),
+                                            loadPage = { _, _ -> null },
+                                            onRetryHistory = {},
+                                            displayChoice = display,
+                                        ),
+                                    turns =
+                                        ChatTurnActions(
+                                            onSend = {},
+                                            onStop = {},
+                                            onRetry = {},
+                                            onSettled = {},
+                                            onTogglePart = { _, _ -> },
+                                            onApproval = { _, _, _ -> },
+                                            onClarify = { _, _, _ -> },
+                                        ),
+                                    composer =
+                                        ChatComposerSlice(
+                                            queue = fixture.chat.queue,
+                                            queueActions = fixture.queue,
+                                            attachmentIntake = fixture.intake,
+                                            onSendDroppedPhoto = { _, _ -> false },
+                                            nativeActions = fixture.actions,
+                                        ),
                                     modifier = Modifier.fillMaxSize(),
-                                    availableHeight = maxHeight,
-                                    allowHistory = true,
-                                    loadScope = rememberCoroutineScope(),
-                                    loadPage = { _, _ -> null },
-                                    onSend = {},
-                                    onStop = {},
-                                    queue = fixture.chat.queue,
-                                    queueActions = fixture.queue,
-                                    attachmentIntake = fixture.intake,
-                                    onSendDroppedPhoto = { _, _ -> false },
-                                    onBranch = {},
-                                    onApproval = { _, _, _ -> },
-                                    onClarify = { _, _, _ -> },
-                                    onRetry = {},
-                                    onRetryHistory = {},
-                                    onTogglePart = { _, _ -> },
-                                    onSettled = {},
-                                    toolFullOutputs = rememberToolFullOutputMap(fixture.chat.displayHistory, fixture.chat.live, emptyMap()),
+                                    liveTasks =
+                                        ChatInlineTasksSlice(
+                                            toolFullOutputs =
+                                                rememberToolFullOutputMap(fixture.chat.displayHistory, fixture.chat.live, emptyMap()),
+                                        ),
                                 )
                             }
                         }

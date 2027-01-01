@@ -134,27 +134,35 @@ class RelayDeviceTest {
             ui.setContent {
                 HermesTheme {
                     ChatScreen(
-                        LocalPalette.current,
-                        session,
-                        hint = null,
-                        readState = markers.takeUnless { covered.value },
-                        resultInbox = store,
-                        unreadResults = listOf(answer),
-                        loadScope = rememberCoroutineScope(),
-                        loadPage = { _, _ -> null },
-                        onSend = {},
-                        onStop = {},
-                        queue = ComposerQueue(),
-                        queueActions = actions,
-                        attachmentIntake = intake,
-                        onSendDroppedPhoto = { _, _ -> false },
-                        onBranch = {},
-                        onApproval = { _, _, _ -> },
-                        onClarify = { _, _, _ -> },
-                        onRetry = {},
-                        onRetryHistory = {},
-                        onTogglePart = { _, _ -> },
-                        onSettled = {},
+                        p = LocalPalette.current,
+                        session = session,
+                        access = ChatSessionAccess(),
+                        history =
+                            ChatHistoryPaging(
+                                loadScope = rememberCoroutineScope(),
+                                loadPage = { _, _ -> null },
+                                onRetryHistory = {},
+                                readState = markers.takeUnless { covered.value },
+                                unreadResults = listOf(answer),
+                                resultInbox = store,
+                            ),
+                        turns =
+                            ChatTurnActions(
+                                onSend = {},
+                                onStop = {},
+                                onRetry = {},
+                                onSettled = {},
+                                onTogglePart = { _, _ -> },
+                                onApproval = { _, _, _ -> },
+                                onClarify = { _, _, _ -> },
+                            ),
+                        composer =
+                            ChatComposerSlice(
+                                queue = ComposerQueue(),
+                                queueActions = actions,
+                                attachmentIntake = intake,
+                                onSendDroppedPhoto = { _, _ -> false },
+                            ),
                     )
                 }
             }

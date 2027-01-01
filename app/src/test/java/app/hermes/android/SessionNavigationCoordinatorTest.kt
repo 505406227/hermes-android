@@ -1076,4 +1076,78 @@ class SessionNavigationCoordinatorTest {
         assertEquals("beta", state.current.botProfile)
         assertEquals(1, persistence.persistCalls)
     }
+
+    @Test
+    fun workspaceSessionOpenerForwardsEveryArgumentAndBeforeOpen() {
+        val opener: WorkspaceSessionOpener = coordinator
+        val activeEntry = directoryEntry("op1", source = "desktop")
+        val archivedEntry = directoryEntry("op2", source = "desktop", archived = true)
+        state.directory = SessionDirectory(stored = listOf(activeEntry, archivedEntry))
+
+        var capturedTarget: SessionState? = null
+        var capturedEntry: DirectorySession? = null
+        assertFalse(
+            opener.openSession(
+                id = "op1",
+                profile = "alpha",
+                rowId = 7L,
+                draft = "should not apply",
+                sourceHint = "desktop",
+                archived = false,
+            ) { target, entry ->
+                capturedTarget = target
+                capturedEntry = entry
+                false
+            },
+        )
+        assertEquals("alpha", capturedTarget?.botProfile)
+        assertEquals(activeEntry, capturedEntry)
+        assertTrue(state.sessions.values.none { it.sessionId == "op1" })
+        assertTrue(destination.requestedLocations.isEmpty())
+
+        assertTrue(
+            opener.openSession(
+                id = "op1",
+                profile = "alpha",
+                rowId = 42L,
+                draft = "forwarded draft",
+                sourceHint = "desktop",
+                archived = false,
+            ) { target, entry ->
+                target.botProfile == "alpha" && entry == activeEntry
+            },
+        )
+        assertEquals("op1", state.current.sessionId)
+        assertEquals("forwarded draft", state.current.input)
+        assertEquals(42L, destination.requestedLocations.single()?.rowId)
+        assertEquals(1, destination.revealCalls)
+
+        assertTrue(
+            opener.openSession(
+                id = "op2",
+                profile = "alpha",
+                sourceHint = "desktop",
+                archived = true,
+            ) { target, entry ->
+                target.botProfile == "alpha" && entry == archivedEntry
+            },
+        )
+        assertEquals("op2", state.current.sessionId)
+        assertTrue(state.current.archivedKnown)
+        assertEquals(SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived), state.current.writePolicy)
+
+        val unlisted = state.trackSession("op-unlisted", "alpha")
+        assertTrue(
+            opener.openSession(
+                id = "op-unlisted",
+                profile = "alpha",
+                sourceHint = "cron",
+                archived = false,
+            ) { target, entry ->
+                target === unlisted && entry == null
+            },
+        )
+        assertSame(unlisted, state.current)
+        assertEquals("cron", unlisted.sourceChannel)
+    }
 }

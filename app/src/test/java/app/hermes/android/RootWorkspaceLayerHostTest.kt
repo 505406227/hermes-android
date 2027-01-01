@@ -1,13 +1,27 @@
 package app.hermes.android
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class RootWorkspaceLayerHostTest {
+    @Before
+    fun setMain() = Dispatchers.setMain(Dispatchers.Unconfined)
+
+    @After
+    fun resetMain() = Dispatchers.resetMain()
+
     private fun owner(
         profile: String = "alpha",
         server: String = "https://host.example",
@@ -593,5 +607,209 @@ class RootWorkspaceLayerHostTest {
         assertTrue(isPaletteScheduleTaskValid(job, { false }, { listOf(job) }))
         assertFalse(isPaletteScheduleTaskValid(job, { true }, { listOf(job) }))
         assertFalse(isPaletteScheduleTaskValid(job, { false }, { listOf(job.copy(name = "Renamed")) }))
+    }
+
+    private fun searchFixture(generation: Int = 7): Triple<ChatState, MobileNavigation, RootSearchNavigationState> {
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val state =
+            ChatState(ComposerDraftStore(prefs)).apply {
+                logged = true
+                authGeneration = generation
+            }
+        val navigation = MobileNavigation(HomePage.Messages, "acct-1", generation)
+        val searchState = RootSearchNavigationState(state, LocalSessionSearch.forTesting())
+        return Triple(state, navigation, searchState)
+    }
+
+    @Test
+    fun rootSearchNavigationStateOwnsProjectCatalogAndPaletteConversation() {
+        val (state, _, searchState) = searchFixture()
+        val catalogA = InboxProjects(mapOf("alpha" to 10L), listOf("alpha"))
+        val catalogB = InboxProjects(mapOf("alpha" to 11L), listOf("alpha"))
+
+        searchState.bindProjectCatalog(catalogA)
+        assertSame(catalogA, searchState.projectCatalog)
+        searchState.bindProjectCatalog(catalogB)
+        searchState.clearProjectCatalog(catalogA)
+        assertSame(catalogB, searchState.projectCatalog)
+        searchState.clearProjectCatalog(catalogB)
+        assertNull(searchState.projectCatalog)
+
+        val other = SessionState("other")
+        searchState.markPaletteConversation(state.current)
+        assertFalse(searchState.consumePaletteConversation(other))
+        assertSame(state.current, searchState.paletteConversation)
+        assertTrue(searchState.consumePaletteConversation(state.current))
+        assertNull(searchState.paletteConversation)
+        assertFalse(searchState.consumePaletteConversation(state.current))
+        searchState.markPaletteConversation(other)
+        searchState.clearPaletteConversation()
+        assertNull(searchState.paletteConversation)
+    }
+
+    @Test
+    fun searchOriginFlowsCoverBlockedTabChatRoundTripAndOrdinarySearch() {
+        val (state, navigation, searchState) = searchFixture(generation = 7)
+        val detach = navigation.bindSearchOriginClearer(searchState::clearHistorySearchOrigin)
+        var drawerClosed = 0
+
+        // (a) Refused leave does not open search or alter origin; blocked tab switch keeps origin intact.
+        assertFalse(
+            searchState.openHistorySearch(
+                query = "blocked",
+                sessionQuery = null,
+                navigation = navigation,
+                current = state.current,
+                canLeave = false,
+                onOpened = { drawerClosed++ },
+            ),
+        )
+        assertEquals(HomePage.Messages, navigation.page)
+        assertNull(searchState.historySearchOrigin)
+        assertEquals(0, drawerClosed)
+
+        assertTrue(
+            searchState.openHistorySearch(
+                query = "first",
+                sessionQuery = null,
+                navigation = navigation,
+                current = state.current,
+                canLeave = true,
+                onOpened = { drawerClosed++ },
+            ),
+        )
+        val paletteOrigin = requireNotNull(searchState.historySearchOrigin)
+        assertEquals(HomePage.Messages, paletteOrigin.page)
+        assertEquals(HomePage.Search, navigation.page)
+        assertEquals(1, drawerClosed)
+
+        // (b) Search -> chat -> back to search preserves origin for exactly one restore.
+        navigation.chat()
+        assertEquals(HomePage.Chat, navigation.page)
+        assertSame(paletteOrigin, searchState.historySearchOrigin)
+        navigation.backFromChat()
+        assertEquals(HomePage.Search, navigation.page)
+        assertSame(paletteOrigin, searchState.takeHistorySearchOrigin(navigation))
+        assertNull(searchState.takeHistorySearchOrigin(navigation))
+
+        // (c) Palette -> search -> accepted tab switch -> ordinary search -> Back never restores old palette.
+        assertTrue(
+            searchState.openHistorySearch(
+                query = "stale",
+                sessionQuery = null,
+                navigation = navigation,
+                current = state.current,
+                canLeave = true,
+            ),
+        )
+        searchState.clearHistorySearchOrigin()
+        navigation.selectTab(HomeTab.Conversations, "alpha")
+        assertNull(searchState.historySearchOrigin)
+
+        searchState.requestHistorySearch(HistorySearchRequest("leftover"))
+        searchState.markPaletteConversation(state.current)
+        searchState.openOrdinarySearch(navigation)
+        assertEquals(HomePage.Search, navigation.page)
+        assertNull(searchState.historySearchOrigin)
+        assertNull(searchState.requestedHistorySearch)
+        assertNull(searchState.paletteConversation)
+        assertNull(searchState.takeHistorySearchOrigin(navigation))
+
+        // Generation mismatch consumes unconditionally without returning stale origin.
+        assertTrue(
+            searchState.openHistorySearch(
+                query = "gen",
+                sessionQuery = null,
+                navigation = navigation,
+                current = state.current,
+                canLeave = true,
+            ),
+        )
+        assertNull(searchState.takeHistorySearchOrigin(MobileNavigation(HomePage.Search, "acct-1", generation = 8)))
+        assertNull(searchState.historySearchOrigin)
+
+        // Leaving HomePage.Search via openProjects clears origin synchronously.
+        navigation.page = HomePage.Messages
+        assertTrue(
+            searchState.openHistorySearch(
+                query = "proj",
+                sessionQuery = null,
+                navigation = navigation,
+                current = state.current,
+                canLeave = true,
+            ),
+        )
+        navigation.openProjects()
+        assertEquals(HomePage.Projects, navigation.page)
+        assertNull(searchState.historySearchOrigin)
+        detach()
+    }
+
+    @Test
+    fun openPaletteProjectRefusesWhenPaneCannotLeaveWithoutRequestingOrNavigating() {
+        val (_, navigation, searchState) = searchFixture(generation = 7)
+        val alphaOwner = owner("alpha", grant = 10L)
+        val listingB = ProjectListing(MobileProject("alpha", "proj-b", "B", false, "", emptyList()))
+        val catalog = InboxProjects(mapOf("alpha" to 10L), listOf("alpha")).apply { entries = listOf(listingB) }
+        searchState.bindProjectCatalog(catalog)
+        navigation.page = HomePage.Chat
+        val scheduleNavigation = ScheduleNavigation()
+        val detach = scheduleNavigation.attach(inPane = true, ScheduleNavigation.Destination({ false }, { true }))
+
+        val refused =
+            openPaletteProjectIfAllowed(
+                proof = PaletteProof.Project(listingB),
+                owner = alphaOwner,
+                retainsOwner = true,
+                minimal = false,
+                canListSessions = true,
+                scheduleNavigation = scheduleNavigation,
+                searchState = searchState,
+                navigation = navigation,
+            )
+        assertEquals(PALETTE_PENDING_EDIT_MESSAGE, refused)
+        assertNull(navigation.requestedProject)
+        assertEquals(HomePage.Chat, navigation.page)
+
+        detach()
+        val accepted =
+            openPaletteProjectIfAllowed(
+                proof = PaletteProof.Project(listingB),
+                owner = alphaOwner,
+                retainsOwner = true,
+                minimal = false,
+                canListSessions = true,
+                scheduleNavigation = scheduleNavigation,
+                searchState = searchState,
+                navigation = navigation,
+            )
+        assertNull(accepted)
+        assertSame(listingB, navigation.requestedProject?.listing)
+        assertEquals(HomePage.Projects, navigation.page)
+    }
+
+    @Test
+    fun isDirectedProjectAllowedChecksVisibilityGrantAuthAndListingIdentity() {
+        val alphaOwner = owner("alpha", grant = 10L)
+        val listing = ProjectListing(MobileProject("alpha", "proj-1", "One", false, "", emptyList()))
+        val directed = DirectedProject(alphaOwner, listing)
+        val grants = mapOf<String, Long?>("alpha" to 10L)
+
+        assertTrue(isDirectedProjectAllowed(directed, listOf("alpha"), grants, 7L, listOf(listing)))
+        assertFalse(isDirectedProjectAllowed(directed, emptyList(), grants, 7L, listOf(listing)))
+        assertFalse(
+            isDirectedProjectAllowed(
+                DirectedProject(owner("beta", grant = 10L), listing),
+                listOf("alpha"),
+                grants,
+                7L,
+                listOf(listing),
+            ),
+        )
+        assertFalse(isDirectedProjectAllowed(directed, listOf("alpha"), mapOf("alpha" to 9L), 7L, listOf(listing)))
+        assertFalse(isDirectedProjectAllowed(directed, listOf("alpha"), mapOf("alpha" to null), 7L, listOf(listing)))
+        assertFalse(isDirectedProjectAllowed(directed, listOf("alpha"), grants, 8L, listOf(listing)))
+        assertFalse(isDirectedProjectAllowed(directed, listOf("alpha"), grants, 7L, listOf(listing.copy())))
+        assertFalse(isDirectedProjectAllowed(directed, listOf("alpha"), grants, 7L, listOf(listing, listing.copy())))
     }
 }

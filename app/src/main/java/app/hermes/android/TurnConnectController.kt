@@ -9,6 +9,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Pure-Kotlin native connection, retry, and directory-observation orchestration extracted from `MainActivity.kt`.
@@ -151,6 +152,7 @@ internal class TurnConnectController(
         native.notice = null
         native.recoveryAction = null
         var lostConnection = false
+        val terminalOutcome = AtomicReference<Result<Unit>?>(null)
         val job =
             ports.scope.launch(start = CoroutineStart.LAZY) {
                 val reconnect = NativeReconnectBudget(SystemClock::elapsedRealtime)
@@ -519,7 +521,6 @@ internal class TurnConnectController(
                                 (error is NativeGatewayRpcException && !retryableNativeFailure(error))
                         if (refusedBeforeSubmit && s.nativePending?.maybeAccepted == false && native.admissionId.isBlank()) {
                             val refusalMessage = nativePreSubmitRefusalMessage(error, access.isProfileChatUnavailable(target))
-                            reportOutcome(Result.failure(preserveNativePermissionError(error, refusalMessage)))
                             settlement.finishNative(s, turn, NativeCompletion("failed", refusalMessage), refusal = error)
                             if (stillOwned &&
                                 access.isLogged &&
@@ -531,6 +532,7 @@ internal class TurnConnectController(
                             ) {
                                 s.feedback.report(SessionIssue.Sending, refusalMessage, submissionId)
                             }
+                            terminalOutcome.set(Result.failure(preserveNativePermissionError(error, refusalMessage)))
                             return@launch
                         }
                         // Recovery of transport is never permission to issue a new prompt.
@@ -543,7 +545,7 @@ internal class TurnConnectController(
                             val failure = error as? ApiException
                             val safe = s.noSubmissionEffects(turn, pending) && failure?.maybeAccepted != true
                             ports.recordSubmissionFailure(s, turn, pending, error, safe, submissionId)
-                            reportOutcome(Result.failure(error))
+                            terminalOutcome.set(Result.failure(error))
                             return@launch
                         }
                         if (pending?.hasSubmissionRisk == true && retryableNativeFailure(error)) {
@@ -609,22 +611,27 @@ internal class TurnConnectController(
                 turn = turn,
                 lease = preflightLease,
             ) { cause, wasCurrent ->
-                if (wasCurrent && lostConnection && cause == null && ownsTurn()) {
-                    settlement.inspectInterrupted(s, turn, manual = false)
-                }
-                val hasRisk =
-                    s.nativePending?.hasSubmissionRisk == true ||
-                        !turn.native?.admissionId.isNullOrBlank()
-                val outcomeError =
-                    when {
-                        cause is CancellationException && !hasRisk ->
-                            ApiException("已停止发送，原稿已保留", maybeAccepted = false)
-                        cause is CancellationException ->
-                            ApiException("已停止发送，送达状态待核对，原稿已保留", maybeAccepted = true)
-                        cause is Exception -> cause
-                        else -> ApiException("发送未完成，草稿已保留", maybeAccepted = hasRisk)
+                val deferred = terminalOutcome.get()
+                if (deferred != null) {
+                    reportOutcome(deferred)
+                } else {
+                    if (wasCurrent && lostConnection && cause == null && ownsTurn()) {
+                        settlement.inspectInterrupted(s, turn, manual = false)
                     }
-                reportOutcome(Result.failure(outcomeError))
+                    val hasRisk =
+                        s.nativePending?.hasSubmissionRisk == true ||
+                            !turn.native?.admissionId.isNullOrBlank()
+                    val outcomeError =
+                        when {
+                            cause is CancellationException && !hasRisk ->
+                                ApiException("已停止发送，原稿已保留", maybeAccepted = false)
+                            cause is CancellationException ->
+                                ApiException("已停止发送，送达状态待核对，原稿已保留", maybeAccepted = true)
+                            cause is Exception -> cause
+                            else -> ApiException("发送未完成，草稿已保留", maybeAccepted = hasRisk)
+                        }
+                    reportOutcome(Result.failure(outcomeError))
+                }
             }
         if (attached == null) {
             job.cancel()

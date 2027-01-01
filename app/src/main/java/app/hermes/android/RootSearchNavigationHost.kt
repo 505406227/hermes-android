@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
@@ -13,8 +14,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 /**
- * Owns the 4 search navigation state vars (`cachedLocation`, `detachedSearchMatch`,
- * `requestedHistorySearch`, `historySearchOrigin`) and invalidation epochs for one Root owner.
+ * Owns the search navigation state vars (`cachedLocation`, `detachedSearchMatch`,
+ * `requestedHistorySearch`, `historySearchOrigin`, `projectCatalog`, `paletteConversation`)
+ * and invalidation epochs for one Root owner.
  */
 @Stable
 internal class RootSearchNavigationState(
@@ -25,6 +27,12 @@ internal class RootSearchNavigationState(
         private set
 
     var historySearchOrigin by mutableStateOf<NavigationOrigin?>(null)
+        private set
+
+    var projectCatalog by mutableStateOf<InboxProjects?>(null)
+        private set
+
+    var paletteConversation by mutableStateOf<SessionState?>(null)
         private set
 
     var cachedLocation by mutableStateOf<CachedSearchLocation?>(null)
@@ -166,6 +174,74 @@ internal class RootSearchNavigationState(
         }
     }
 
+    fun bindProjectCatalog(catalog: InboxProjects?) {
+        projectCatalog = catalog
+    }
+
+    fun clearProjectCatalog(expected: InboxProjects?) {
+        if (projectCatalog === expected) projectCatalog = null
+    }
+
+    fun markPaletteConversation(session: SessionState?) {
+        paletteConversation = session
+    }
+
+    fun clearPaletteConversation() {
+        paletteConversation = null
+    }
+
+    fun consumePaletteConversation(current: SessionState): Boolean {
+        if (paletteConversation !== current) return false
+        paletteConversation = null
+        return true
+    }
+
+    fun backOrResumePalette(
+        enabled: Boolean,
+        current: SessionState,
+        onResume: () -> Unit,
+        onBack: () -> Unit,
+    ) {
+        if (enabled && consumePaletteConversation(current)) {
+            onResume()
+        } else {
+            onBack()
+        }
+    }
+
+    fun openHistorySearch(
+        query: String,
+        sessionQuery: SessionQueryScope?,
+        navigation: MobileNavigation,
+        current: SessionState,
+        canLeave: Boolean,
+        onOpened: () -> Unit = {},
+    ): Boolean {
+        if (!canLeave) return false
+        val origin =
+            if (navigation.page != HomePage.Search) {
+                navigation.captureOrigin(current)
+            } else {
+                null
+            }
+        requestHistorySearch(HistorySearchRequest(query, sessionQuery), origin)
+        navigation.workspace = null
+        navigation.page = HomePage.Search
+        onOpened()
+        return true
+    }
+
+    fun openOrdinarySearch(navigation: MobileNavigation) {
+        clearHistorySearchOrigin()
+        requestedHistorySearch = null
+        clearPaletteConversation()
+        navigation.page = HomePage.Search
+    }
+
+    fun clearHistorySearchOrigin() {
+        historySearchOrigin = null
+    }
+
     fun requestHistorySearch(
         request: HistorySearchRequest,
         origin: NavigationOrigin? = null,
@@ -178,10 +254,12 @@ internal class RootSearchNavigationState(
         if (requestedHistorySearch === expected) requestedHistorySearch = null
     }
 
-    fun takeHistorySearchOrigin(): NavigationOrigin? {
+    fun takeHistorySearchOrigin(navigation: MobileNavigation? = null): NavigationOrigin? {
         val prior = historySearchOrigin
         historySearchOrigin = null
-        return prior
+        return prior?.takeIf {
+            navigation == null || (it.host === navigation && it.generation == navigation.generation)
+        }
     }
 }
 
@@ -195,6 +273,10 @@ internal fun rememberRootSearchNavigationState(
         remember(state, state.authGeneration, navigation, localSearch) {
             RootSearchNavigationState(state = state, localSearch = localSearch)
         }
+    DisposableEffect(searchState, navigation) {
+        val detach = navigation.bindSearchOriginClearer(searchState::clearHistorySearchOrigin)
+        onDispose { detach() }
+    }
     val searchRevision by localSearch.revision.collectAsState()
     LaunchedEffect(searchState, localSearch, searchRevision) {
         searchState.syncSearchRevision(searchRevision)
@@ -239,13 +321,7 @@ internal fun rememberRootSearchNavigationHost(
     searchNetwork: Long,
     canListSessions: (String?) -> Boolean,
     selectDirectorySession: (DirectorySession, Boolean) -> Unit,
-    openWorkspaceSession: (
-        id: String,
-        profile: String?,
-        sourceHint: String?,
-        archived: Boolean,
-        beforeOpen: (SessionState, DirectorySession?) -> Boolean,
-    ) -> Boolean,
+    sessionOpener: WorkspaceSessionOpener,
     revealDestinationChat: () -> Unit,
     requestLocation: (TimelineLocation?) -> Unit,
     handle401: (Int) -> Unit,
@@ -365,11 +441,11 @@ internal fun rememberRootSearchNavigationHost(
 
     fun openRemoteSearchResult(hit: RemoteSessionSearchHit) {
         if (!sessionQuery.canRead(hit) || !canListSessions(hit.profile)) return
-        openWorkspaceSession(
-            hit.sessionId,
-            hit.profile,
-            hit.source,
-            hit.archived,
+        sessionOpener.openSession(
+            id = hit.sessionId,
+            profile = hit.profile,
+            sourceHint = hit.source,
+            archived = hit.archived,
         ) { target, entry ->
             sessionQuery.canRead(hit) &&
                 target.botProfile == hit.profile &&

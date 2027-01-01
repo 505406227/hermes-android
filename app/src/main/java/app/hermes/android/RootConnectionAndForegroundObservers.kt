@@ -148,6 +148,8 @@ internal fun RootProfileAndRestoreObserversEffect(
         if (profiles.loginExpired) {
             unauthorized(state.authGeneration)
         } else if (profiles.directoryDenied) {
+            clearNextProfile()
+            clearSelectedBotFilter()
             organization.retainProfiles(emptySet())
             readingPositions.retainProfiles(emptySet())
             capabilityReads.retain(emptySet())

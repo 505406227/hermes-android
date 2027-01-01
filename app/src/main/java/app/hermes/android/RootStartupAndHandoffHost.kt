@@ -188,16 +188,11 @@ internal fun StartupTaskDestinationEffect(
     scheduleNavigation: ScheduleNavigation,
     inboxState: RootResultAndInboxState,
     isSessionDenied: (SessionState) -> Boolean,
-    openWorkspaceSession: (
-        id: String,
-        profile: String?,
-        sourceHint: String?,
-        beforeOpen: (SessionState, DirectorySession?) -> Boolean,
-    ) -> Boolean,
+    sessionOpener: WorkspaceSessionOpener,
 ) {
     val latestCurrentAccount by rememberUpdatedState(currentDashboardAccount)
     val latestIsSessionDenied by rememberUpdatedState(isSessionDenied)
-    val latestOpenWorkspaceSession by rememberUpdatedState(openWorkspaceSession)
+    val latestSessionOpener by rememberUpdatedState(sessionOpener)
     LaunchedEffect(dashboardAccount, startupModeChecked, directoryVerified) {
         val account = dashboardAccount ?: return@LaunchedEffect
         val destination = account.taskDestination ?: return@LaunchedEffect
@@ -223,10 +218,10 @@ internal fun StartupTaskDestinationEffect(
             return@LaunchedEffect
         }
         val opened =
-            latestOpenWorkspaceSession(
-                sid,
-                profile,
-                if (destination.scheduled) "cron" else null,
+            latestSessionOpener.openSession(
+                id = sid,
+                profile = profile,
+                sourceHint = if (destination.scheduled) "cron" else null,
             ) { target, entry ->
                 taskAccess.retains(owner, sid) &&
                     target.botProfile == profile &&

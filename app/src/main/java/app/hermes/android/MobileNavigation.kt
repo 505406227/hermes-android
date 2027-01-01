@@ -199,6 +199,13 @@ internal class MobileNavigation(
     private var projectOrigin: ProjectOrigin? by mutableStateOf(null)
     private var detailParent: HomeTab? by mutableStateOf(null)
     private var directoryOrigin: ProjectOrigin? by mutableStateOf(null)
+    private var searchOriginClearer: (() -> Unit)? = null
+    var requestedProject by mutableStateOf<DirectedProject?>(null)
+        private set
+    var pendingStandard by mutableStateOf<StandardModeDestination?>(null)
+        private set
+    var adjacentRequest by mutableStateOf<Pair<NavigationOrigin, Int>?>(null)
+        private set
     internal val returnPath: List<Any?>
         get() = listOf(backTo, viaHistory, directoryOrigin, projectOrigin, detailParent, libraryReturn, scheduleReturn, botReturn)
     val managementPage = mutableStateOf("")
@@ -244,10 +251,71 @@ internal class MobileNavigation(
             origin.projectFilter == projectFilter &&
             origin.unchanged(session)
 
+    fun bindSearchOriginClearer(clearer: () -> Unit): () -> Unit {
+        searchOriginClearer = clearer
+        return {
+            if (searchOriginClearer === clearer) searchOriginClearer = null
+        }
+    }
+
+    fun requestProject(project: DirectedProject) {
+        requestedProject = project
+    }
+
+    fun consumeRequestedProject(expected: DirectedProject): Boolean {
+        if (requestedProject !== expected) return false
+        requestedProject = null
+        return true
+    }
+
+    fun requestStandardMode(
+        label: (Resources) -> String,
+        source: SessionState,
+        shortcutOrigin: NavigationOrigin? = null,
+        ready: () -> Boolean = { true },
+        open: () -> Unit,
+    ) {
+        pendingStandard = StandardModeDestination(label, source, shortcutOrigin, ready, open)
+    }
+
+    fun cancelPendingStandard(expected: StandardModeDestination): Boolean {
+        if (pendingStandard !== expected) return false
+        pendingStandard = null
+        return true
+    }
+
+    fun takePendingStandard(expected: StandardModeDestination): StandardModeDestination? {
+        if (pendingStandard !== expected) return null
+        pendingStandard = null
+        return expected
+    }
+
+    fun clearPendingStandard() {
+        pendingStandard = null
+    }
+
+    fun requestAdjacent(
+        session: SessionState,
+        direction: Int,
+    ) {
+        adjacentRequest = captureOrigin(session) to direction
+    }
+
+    fun consumeAdjacent(): Pair<NavigationOrigin, Int>? {
+        val pending = adjacentRequest
+        adjacentRequest = null
+        return pending
+    }
+
+    fun clearAdjacent() {
+        adjacentRequest = null
+    }
+
     fun selectTab(
         destination: HomeTab,
         profile: String?,
     ) {
+        clearAdjacent()
         detailParent = null
         overlay = null
         workspace =
@@ -341,11 +409,14 @@ internal class MobileNavigation(
     }
 
     fun openProjects() {
+        val leavingSearch = page == HomePage.Search
         if (page != HomePage.Projects) {
             projectOrigin = ProjectOrigin(page, backTo, (workspace as? HermesWorkspace.Directory)?.tab)
         }
+        clearAdjacent()
         workspace = null
         page = HomePage.Projects
+        if (leavingSearch) searchOriginClearer?.invoke()
     }
 
     fun closeProjects() {
@@ -430,6 +501,7 @@ internal class MobileNavigation(
     }
 
     fun backFromChat() {
+        clearAdjacent()
         scheduleReturn = null
         libraryReturn = null
         botReturn = null

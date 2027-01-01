@@ -2,6 +2,8 @@ package app.hermes.android
 
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -71,6 +73,27 @@ internal class LibraryActions(
     }
 }
 
+/** Holds the single pending library-to-draft handoff behind a live read check and identity clear. */
+internal class LibraryPendingDraftState(
+    private val canRead: (SafeLibraryArtifact) -> Boolean,
+) {
+    var pendingDraft by mutableStateOf<LibraryDraft?>(null)
+        private set
+
+    val hasPendingDraft: Boolean
+        get() = pendingDraft != null
+
+    fun requestForward(request: LibraryDraft): Boolean {
+        if (!canRead(request.source)) return false
+        pendingDraft = request
+        return true
+    }
+
+    fun clearPendingDraft(expected: LibraryDraft) {
+        if (pendingDraft === expected) pendingDraft = null
+    }
+}
+
 /** One permission check for workbench, split pane, search and all result callbacks. */
 internal class AccountLibrary(
     private val controller: Wave2WorkspaceController,
@@ -82,6 +105,17 @@ internal class AccountLibrary(
     private val photos: SentPhotoStore? = null,
 ) {
     private val index = controller.libraryIndex
+    private val pendingDraftState = LibraryPendingDraftState(::canRead)
+
+    val pendingDraft: LibraryDraft?
+        get() = pendingDraftState.pendingDraft
+
+    val hasPendingDraft: Boolean
+        get() = pendingDraftState.hasPendingDraft
+
+    fun requestForward(request: LibraryDraft): Boolean = pendingDraftState.requestForward(request)
+
+    fun clearPendingDraft(expected: LibraryDraft) = pendingDraftState.clearPendingDraft(expected)
 
     init {
         groups.deliveryOwner = index::observedOwner

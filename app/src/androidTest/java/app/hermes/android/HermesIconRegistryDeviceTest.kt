@@ -63,24 +63,32 @@ class HermesIconRegistryDeviceTest {
                 val colors = HermesDesign.colors
                 SideEffect { ink = ensureMinimumContrast(colors.primary, colors.surfaceContainerLow) }
                 ChatScreen(
-                    LocalPalette.current,
-                    state.composer,
-                    hint = null,
-                    loadScope = rememberCoroutineScope(),
-                    loadPage = { _, _ -> null },
-                    onSend = { error("Empty state must not send") },
-                    onStop = {},
-                    queue = ComposerQueue(),
-                    queueActions = actions,
-                    attachmentIntake = intake,
-                    onSendDroppedPhoto = { _, _ -> false },
-                    onBranch = {},
-                    onApproval = { _, _, _ -> },
-                    onClarify = { _, _, _ -> },
-                    onRetry = {},
-                    onRetryHistory = {},
-                    onTogglePart = { _, _ -> },
-                    onSettled = {},
+                    p = LocalPalette.current,
+                    session = state.composer,
+                    access = ChatSessionAccess(),
+                    history =
+                        ChatHistoryPaging(
+                            loadScope = rememberCoroutineScope(),
+                            loadPage = { _, _ -> null },
+                            onRetryHistory = {},
+                        ),
+                    turns =
+                        ChatTurnActions(
+                            onSend = { error("Empty state must not send") },
+                            onStop = {},
+                            onRetry = {},
+                            onSettled = {},
+                            onTogglePart = { _, _ -> },
+                            onApproval = { _, _, _ -> },
+                            onClarify = { _, _, _ -> },
+                        ),
+                    composer =
+                        ChatComposerSlice(
+                            queue = ComposerQueue(),
+                            queueActions = actions,
+                            attachmentIntake = intake,
+                            onSendDroppedPhoto = { _, _ -> false },
+                        ),
                 )
             }
         }

@@ -909,4 +909,163 @@ class RootSessionDirectoryAndEvictionOwnerTest {
         assertEquals(listOf(betaActive), state.directory.sessions())
         assertEquals(false, deniedComplete)
     }
+
+    @Test
+    fun sessionDirectoryFilterStateScopesBotFilterAndExternalToggle() {
+        val filters = SessionDirectoryFilterState(authGeneration = 7)
+        assertNull(filters.selectedBotFilter)
+        assertFalse(filters.includeExternalChannels)
+
+        filters.selectBotFilter("beta")
+        filters.updateIncludeExternalChannels(true)
+        assertEquals("beta", filters.selectedBotFilter)
+        assertTrue(filters.includeExternalChannels)
+
+        assertFalse(filters.retainAllowed { it == "beta" || it == "alpha" })
+        assertEquals("beta", filters.selectedBotFilter)
+
+        assertTrue(filters.retainAllowed { it == "alpha" })
+        assertNull(filters.selectedBotFilter)
+        assertTrue(filters.includeExternalChannels)
+
+        filters.selectBotFilter("alpha")
+        filters.clearBotFilter()
+        assertNull(filters.selectedBotFilter)
+
+        val nextAuthFilters = SessionDirectoryFilterState(authGeneration = 8)
+        assertNull(nextAuthFilters.selectedBotFilter)
+        assertFalse(nextAuthFilters.includeExternalChannels)
+    }
+
+    @Test
+    fun profilesDirectoryRefreshStateGuardsOverlapAndStaleCompletions() =
+        runTest(dispatcher) {
+            val refreshState = ProfilesDirectoryRefreshState()
+            val profilesA = Any()
+            val profilesB = Any()
+            var currentProfiles: Any = profilesA
+            var currentAuth = 7
+            var pulls = 0
+            val unauthorized = mutableListOf<Int>()
+            val firstCall = CompletableDeferred<Unit>()
+            val secondCall = CompletableDeferred<Unit>()
+            var launches = 0
+
+            val startedA =
+                refreshState.launchIfIdle(
+                    scope = scope,
+                    capturedProfiles = profilesA,
+                    capturedAuth = 7,
+                    isLogged = { true },
+                    currentAuth = { currentAuth },
+                    currentProfiles = { currentProfiles },
+                    isAllowed = { true },
+                    isAlreadyVerified = { false },
+                    isVerifiedAfter = { true },
+                    onPullDirectory = { pulls++ },
+                    refreshDirectory = {
+                        launches++
+                        firstCall.await()
+                    },
+                    onUnauthorized = { unauthorized += it },
+                )
+            assertTrue(startedA)
+            assertTrue(refreshState.refreshing)
+            assertEquals(1, launches)
+
+            // Overlapping launch for the same store is rejected.
+            val overlapping =
+                refreshState.launchIfIdle(
+                    scope = scope,
+                    capturedProfiles = profilesA,
+                    capturedAuth = 7,
+                    isLogged = { true },
+                    currentAuth = { currentAuth },
+                    currentProfiles = { currentProfiles },
+                    isAllowed = { true },
+                    isAlreadyVerified = { false },
+                    onPullDirectory = { pulls++ },
+                    refreshDirectory = { launches++ },
+                    onUnauthorized = { unauthorized += it },
+                )
+            assertFalse(overlapping)
+            assertEquals(1, launches)
+
+            // Switching store instance resets refreshing so B can launch independently.
+            currentProfiles = profilesB
+            assertTrue(refreshState.bind(profilesB))
+            assertFalse(refreshState.refreshing)
+
+            val startedB =
+                refreshState.launchIfIdle(
+                    scope = scope,
+                    capturedProfiles = profilesB,
+                    capturedAuth = 7,
+                    isLogged = { true },
+                    currentAuth = { currentAuth },
+                    currentProfiles = { currentProfiles },
+                    isAllowed = { true },
+                    isAlreadyVerified = { false },
+                    isVerifiedAfter = { true },
+                    onPullDirectory = { pulls++ },
+                    refreshDirectory = {
+                        launches++
+                        secondCall.await()
+                    },
+                    onUnauthorized = { unauthorized += it },
+                )
+            assertTrue(startedB)
+            assertTrue(refreshState.refreshing)
+            assertEquals(2, launches)
+
+            // Stale completion from A must not clear B's refreshing flag or trigger pull/401.
+            firstCall.completeExceptionally(ApiException("unauthorized", httpCode = 401))
+            assertTrue(refreshState.refreshing)
+            assertEquals(0, pulls)
+            assertTrue(unauthorized.isEmpty())
+
+            // Current B completion clears refreshing and triggers directory pull once.
+            secondCall.complete(Unit)
+            assertFalse(refreshState.refreshing)
+            assertEquals(1, pulls)
+
+            // Auth change before 401 ignores stale unauthorized callback.
+            val thirdCall = CompletableDeferred<Unit>()
+            refreshState.launchIfIdle(
+                scope = scope,
+                capturedProfiles = profilesB,
+                capturedAuth = 7,
+                isLogged = { true },
+                currentAuth = { currentAuth },
+                currentProfiles = { currentProfiles },
+                isAllowed = { true },
+                isAlreadyVerified = { false },
+                onPullDirectory = { pulls++ },
+                refreshDirectory = { thirdCall.await() },
+                onUnauthorized = { unauthorized += it },
+            )
+            currentAuth = 8
+            thirdCall.completeExceptionally(ApiException("unauthorized", httpCode = 401))
+            assertTrue(unauthorized.isEmpty())
+            assertTrue(refreshState.refreshing)
+
+            // Changing authGeneration on the same store instance resets refreshing and runs cleanly.
+            assertTrue(
+                refreshState.launchIfIdle(
+                    scope = scope,
+                    capturedProfiles = profilesB,
+                    capturedAuth = 8,
+                    isLogged = { true },
+                    currentAuth = { currentAuth },
+                    currentProfiles = { currentProfiles },
+                    isAllowed = { true },
+                    isAlreadyVerified = { false },
+                    onPullDirectory = { pulls++ },
+                    refreshDirectory = { throw ApiException("unauthorized", httpCode = 401) },
+                    onUnauthorized = { unauthorized += it },
+                ),
+            )
+            assertFalse(refreshState.refreshing)
+            assertEquals(listOf(8), unauthorized)
+        }
 }

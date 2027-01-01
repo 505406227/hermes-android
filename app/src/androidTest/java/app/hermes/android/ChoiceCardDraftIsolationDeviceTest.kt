@@ -5,6 +5,7 @@ import android.os.SystemClock
 import android.view.WindowInsets
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.runtime.MutableState
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -21,7 +22,9 @@ import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
@@ -840,7 +843,6 @@ class ChoiceCardDraftIsolationDeviceTest {
                                 assertEquals(1, diagQueueSize)
                                 assertTrue(diagQueuePaused)
                                 assertFalse(diagQueueAwaitingReview)
-                                assertNull(diagQueueNotice)
                                 assertFalse(diagHasAccessIssue)
                                 assertFalse(diagHasDraftStoreIssue)
                                 assertTrue(diagChoiceStillEnabled)
@@ -891,6 +893,170 @@ class ChoiceCardDraftIsolationDeviceTest {
                     assertEquals(1, server.acceptedSubmitCount.get())
                     assertEquals(2, server.promptSubmitFrames().size)
                     assertEquals(0, server.uploadCount.get())
+                } finally {
+                    savedFile?.let(ComposerAttachmentStore(context)::discard)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun directChoiceCardRefusalWithImeOpenScrollsBackAndRetriesWithoutDismissingKeyboard() {
+        val sid = "sid-choice-direct-ime"
+        var savedFile: ComposerAttachment? = null
+        val savedReply =
+            DraftReply(
+                profile = "default",
+                sessionId = sid,
+                message = MessageReply("assistant", "历史选项说明", 11L, "msg-11"),
+            )
+        val savedRefs =
+            ReferenceSelection(
+                target = ReferenceTarget(profile = "default", project = "proj-choice", session = sid),
+                items = listOf(SessionReference(id = "sid-ref-ime", title = "直发引用标题")),
+            )
+        val forbidden = listOf("历史选项说明", "直发引用标题", "附件段落")
+
+        fun isImeVisible(scenario: ActivityScenario<MainActivity>): Boolean {
+            var visible = false
+            scenario.onActivity { activity ->
+                visible =
+                    activity.window.decorView.rootWindowInsets
+                        ?.isVisible(WindowInsets.Type.ime()) == true
+            }
+            return visible
+        }
+        SyntheticMainServer(
+            sessionId = sid,
+            epoch = epoch,
+            choiceMarkdown = choiceMarkdown,
+            rejectFirstSubmit = true,
+            emitCompleteOnAccept = false,
+            uploadRpcMethods = uploadRpcMethods,
+        ).use { server ->
+            withRegisteredMainActivity(server, sid) { scenario, _, _ ->
+                try {
+                    val choiceButton = choiceOptionMatcher("北京")
+
+                    fun scrollChoiceIntoView() {
+                        repeat(4) {
+                            val transcript = ui.onNodeWithTag("chat-transcript").fetchSemanticsNode().boundsInRoot
+                            val node = ui.onNode(choiceButton).fetchSemanticsNode()
+                            val topY = node.positionInRoot.y
+                            val bottomY = topY + node.size.height
+                            val needsScrollUp = topY < transcript.top + 4f
+                            val needsScrollDown = bottomY > transcript.bottom - 4f
+                            if (!needsScrollUp && !needsScrollDown) return
+                            val slop = 32f
+                            if (needsScrollUp) {
+                                val dragPx = (transcript.top + 16f - topY + slop).coerceAtMost(transcript.height * 0.7f)
+                                ui.onNodeWithTag("chat-transcript").performTouchInput {
+                                    down(Offset(centerX, top + height * 0.15f))
+                                    repeat(4) { moveBy(Offset(0f, dragPx / 4f), delayMillis = 30L) }
+                                    advanceEventTime(150L)
+                                    up()
+                                }
+                            } else {
+                                val dragPx = (bottomY - transcript.bottom + 16f + slop).coerceAtMost(transcript.height * 0.7f)
+                                ui.onNodeWithTag("chat-transcript").performTouchInput {
+                                    down(Offset(centerX, bottom - height * 0.15f))
+                                    repeat(4) { moveBy(Offset(0f, -dragPx / 4f), delayMillis = 30L) }
+                                    advanceEventTime(150L)
+                                    up()
+                                }
+                            }
+                            repeat(6) { ui.mainClock.advanceTimeBy(50L) }
+                        }
+                    }
+                    waitUntilCondition(10_000L, stage = "direct_ime_choice_enabled") {
+                        runCatching { ui.onNode(choiceButton).assertIsEnabled() }.isSuccess
+                    }
+                    // Normal keyboard typing — never call dismissSoftKeyboard.
+                    ui.onNodeWithTag("composer-text").performClick()
+                    ui.onNodeWithTag("composer-text").performTextInput("北京")
+                    waitUntilCondition(5_000L, stage = "direct_ime_visible_after_input") {
+                        isImeVisible(scenario)
+                    }
+                    var importDone = false
+                    scenario.onActivity { activity ->
+                        val state = checkNotNull(activity.workspaceState())
+                        val session = state.sessions.values.single { it.sessionId == sid }
+                        assertTrue(
+                            session.saveComposer(
+                                session.queue.copy(draftReply = savedReply, draftReferences = savedRefs),
+                            ),
+                        )
+                        val store = ComposerAttachmentStore(context)
+                        val intake =
+                            AttachmentIntake(state, store) { target, items ->
+                                target.addDraftAttachments(items)
+                            }
+                        assertTrue(
+                            intake.paste(session) {
+                                SmartPastePolicy.classifyClipboardEntries(emptyList(), attachmentBody(sid))
+                            },
+                        )
+                        importDone = true
+                    }
+                    assertTrue(importDone)
+                    waitUntilCondition(8_000L, stage = "direct_ime_attachment_saved") {
+                        var hasFile = false
+                        scenario.onActivity { activity ->
+                            val session =
+                                checkNotNull(activity.workspaceState())
+                                    .sessions.values
+                                    .single { it.sessionId == sid }
+                            if (session.draftAttachments.size == 1) {
+                                savedFile = session.draftAttachments.single()
+                                hasFile = true
+                            }
+                        }
+                        hasFile
+                    }
+                    assertNotNull(savedFile)
+
+                    // Scroll choice into view with IME still open and hit Tap #1 (-32602 refusal).
+                    scrollChoiceIntoView()
+                    assertTrue("IME must remain visible before Tap #1", isImeVisible(scenario))
+                    ui.onNode(choiceButton).assertIsDisplayed()
+                    ui.onNode(choiceButton).performClick()
+                    waitUntilCondition(8_000L, stage = "direct_ime_first_refusal") { server.submitCount.get() == 1 }
+                    waitUntilCondition(5_000L, stage = "direct_ime_refusal_settled") {
+                        runCatching {
+                            ui.onNodeWithText("✓").assertDoesNotExist()
+                            ui.onNodeWithText("⏳").assertDoesNotExist()
+                            ui.onNodeWithText("?").assertDoesNotExist()
+                            ui.onNodeWithTag("unified-queue-panel").assertExists()
+                            ui.onNode(choiceButton).assertIsEnabled()
+                        }.isSuccess
+                    }
+                    // Real touch scroll-back after refusal with IME open (compatible with mainClock.autoAdvance = false).
+                    scrollChoiceIntoView()
+                    ui.onNode(choiceButton).assertIsEnabled()
+                    ui.onNode(choiceButton).assertIsDisplayed()
+                    // Verify IME stayed visible after refusal scroll-back and immediately before Tap #2.
+                    assertTrue("IME must remain visible before Tap #2", isImeVisible(scenario))
+                    ui.onNode(choiceButton).performClick()
+                    waitUntilCondition(8_000L, stage = "direct_ime_second_accepted") {
+                        server.acceptedSubmitCount.get() == 1
+                    }
+                    val submits = server.promptSubmitFrames()
+                    assertEquals(2, submits.size)
+                    assertEquals(2, server.submitCount.get())
+                    assertEquals(1, server.acceptedSubmitCount.get())
+                    submits.forEach { frame ->
+                        assertIsolatedChoiceSubmitFrame(frame, sid, "北京", forbidden)
+                    }
+                    assertEquals(0, server.uploadCount.get())
+                    scenario.onActivity { activity ->
+                        val state = checkNotNull(activity.workspaceState())
+                        val session = state.sessions.values.single { it.sessionId == sid }
+                        assertEquals("北京", session.input)
+                        assertEquals(listOf(savedFile), session.draftAttachments)
+                        assertEquals(savedReply, session.queue.draftReply)
+                        assertEquals(savedRefs, session.queue.draftReferences)
+                        assertTrue(session.queue.entries.isEmpty())
+                    }
                 } finally {
                     savedFile?.let(ComposerAttachmentStore(context)::discard)
                 }

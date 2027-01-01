@@ -176,6 +176,7 @@ internal fun clearRevokedProfileHistory(
             s.cachedPreview = emptyList()
             s.readingPosition = null
             s.messages = emptyList()
+            s.pruneInProcessCardScopes()
             s.forkPreview = emptyList()
             s.appliedHistory = null
             s.awaitingEarlierReply = false

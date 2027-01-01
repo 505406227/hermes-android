@@ -392,7 +392,7 @@ private fun submitNativePrompt(
 
     // The original surface must still be present at the write. A verified reply belongs to
     // the original authorized card even after the user leaves the chat, sheet or bubble.
-    fun canAnswer() = !prompt.promptExpired() && !native.stopping && native.canAnswer(prompt)
+    fun canAnswer() = !prompt.promptExpired() && !session.blocksPromptResponses(turn) && native.canAnswer(prompt)
 
     if (!stillAttached() ||
         !isPresented() ||
@@ -426,7 +426,7 @@ private fun submitNativePrompt(
             when (status) {
                 NativePromptStatus.Review -> turn.promptFeedback[id] = CLARIFY_REVIEW_FEEDBACK
                 NativePromptStatus.Open -> {
-                    if (!native.stopping) turn.promptFeedback[id] = "还有问题待提交"
+                    if (!session.blocksPromptResponses(turn)) turn.promptFeedback[id] = "还有问题待提交"
                 }
                 NativePromptStatus.AwaitingSettlement -> {
                     turn.awaitingClarify[id] = connection
@@ -438,7 +438,11 @@ private fun submitNativePrompt(
             throw error
         } catch (_: PromptAbortedBeforeSend) {
             // The next write was withheld. Keep confirmed locks and the remaining drafts.
-            if (prompt is Part.Clarify && !native.stopping && ownsReply() && turn.parts.none { it === prompt }) {
+            if (prompt is Part.Clarify &&
+                !session.blocksPromptResponses(turn) &&
+                ownsReply() &&
+                turn.parts.none { it === prompt }
+            ) {
                 turn.promptFeedback[id] = "还有问题待提交"
             }
         } catch (_: Exception) {

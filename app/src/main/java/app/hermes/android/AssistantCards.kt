@@ -53,6 +53,7 @@ internal sealed interface ChoiceCardPhase {
 
     data class Uncertain(
         val index: Int,
+        val entryId: String? = null,
     ) : ChoiceCardPhase
 }
 

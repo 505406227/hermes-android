@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import kotlinx.coroutines.test.runTest
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -630,6 +631,316 @@ class ApprovalDecisionTest {
                 assertTrue(turn.waitingApproval)
             } finally {
                 connection.close()
+            }
+        }
+
+    @Test fun pendingStopBlocksNewPromptWritesAcrossSentUnknownRetryAndCorruptedRecords() =
+        runTest {
+            for (authority in listOf(false, true)) {
+                val batchPrompt =
+                    Part.Clarify(
+                        requestId = "srq-batch",
+                        questions =
+                            listOf(
+                                ClarifyQuestion("old", "备注", emptyList(), false),
+                                ClarifyQuestion("new", "项目", listOf("甲", "乙"), true),
+                            ),
+                        batch = true,
+                        lockedAnswers = mapOf("old" to listOf("上次")),
+                    )
+                val singlePrompt =
+                    Part.Clarify(
+                        requestId = "clarify-single",
+                        questions = listOf(ClarifyQuestion("one", "范围", listOf("甲", "乙"), false)),
+                        batch = false,
+                    )
+                val wire =
+                    AuthoritySocketFixture { method, _ ->
+                        when (method) {
+                            "session.events.since" ->
+                                JSONObject()
+                                    .put("session_id", "a")
+                                    .put("replay_epoch", "epoch")
+                                    .put("open_requests", JSONArray())
+                            else -> error("Unexpected write while stop is pending: $method")
+                        }
+                    }
+                val connection = wire.attach(sessionAuthority = authority)
+                try {
+                    val stream = NativeTurnStream(NativeCheckpoint("epoch", 0, "turn", maybeAccepted = true))
+                    stream.bind("turn", if (authority) 4L else null)
+                    stream.connection = connection
+                    val turn =
+                        LiveTurn().apply {
+                            native = stream
+                            parts = listOf(card, singlePrompt, batchPrompt)
+                            waitingApproval = true
+                            clarifyDrafts[singlePrompt.requestId] = mapOf("one" to ClarifyDraft(choices = listOf("甲")))
+                            clarifyDrafts[batchPrompt.requestId] =
+                                mapOf(
+                                    "old" to ClarifyDraft(text = "修订", reviewed = ClarifyReceipt(listOf("上次"))),
+                                    "new" to ClarifyDraft(choices = listOf("甲")),
+                                )
+                        }
+                    val chat =
+                        SessionState("session").apply {
+                            sessionId = "a"
+                            botProfile = "default"
+                            lastCreateKey = "create-1"
+                            live = turn
+                        }
+                    val stopKey = requireNotNull(StopRecord.capture(chat, turn)).key()
+                    val cases =
+                        listOf(
+                            Triple(STOP_SENT, stopKey, true),
+                            Triple(STOP_UNKNOWN, stopKey, false),
+                            Triple(STOP_RETRY, stopKey, false),
+                            Triple(STOP_UNKNOWN, "corrupt-stop-record", false),
+                        )
+                    for ((noticeText, opKey, dispatched) in cases) {
+                        val label = "authority=$authority notice=$noticeText op=$opKey"
+                        chat.feedback.report(SessionIssue.Stop, noticeText, opKey, stopDispatched = dispatched)
+                        assertFalse(label, stream.stopping)
+                        assertTrue(label, chat.hasPendingStopFor(turn))
+                        assertTrue(label, chat.blocksPromptResponses(turn))
+                        if (opKey == stopKey) {
+                            assertEquals(label, PendingStopAction.Check, chat.stopAction(turn))
+                        }
+                        val before = wire.methods.size
+                        answerNativeApproval(this, chat, turn, card, "deny") { true }
+                        answerNativeClarification(this, chat, turn, singlePrompt, skipAll = false) { true }
+                        answerNativeClarification(this, chat, turn, singlePrompt, skipAll = true) { true }
+                        answerNativeClarification(this, chat, turn, batchPrompt, skipAll = false) { true }
+                        answerNativeClarification(this, chat, turn, batchPrompt, skipAll = true) { true }
+                        testScheduler.runCurrent()
+                        assertEquals(label, before, wire.methods.size)
+                        assertNull(label, chat.approvalBusy)
+                    }
+                } finally {
+                    connection.close()
+                }
+            }
+        }
+
+    @Test fun stopArrivingBeforeSendAbortsPendingClarifyBatchWithoutOpenFeedback() =
+        runTest {
+            fun batchSnapshot() =
+                JSONObject()
+                    .put("session_id", "a")
+                    .put("replay_epoch", "epoch")
+                    .put(
+                        "open_requests",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("method", "clarify")
+                                .put("id", "srq-batch")
+                                .put(
+                                    "params",
+                                    JSONObject()
+                                        .put("session_id", "a")
+                                        .put(
+                                            "questions",
+                                            JSONArray()
+                                                .put(
+                                                    JSONObject()
+                                                        .put("qid", "new")
+                                                        .put("question", "项目")
+                                                        .put("multi_select", true)
+                                                        .put("choices", JSONArray(listOf("甲", "乙"))),
+                                                ).put(JSONObject().put("qid", "old").put("question", "备注")),
+                                        ).put("answers", JSONObject().put("old", "上次")),
+                                ),
+                        ),
+                    )
+
+            for (stopAfterFirstLock in listOf(false, true)) {
+                lateinit var chat: SessionState
+                lateinit var turn: LiveTurn
+                lateinit var stopKey: String
+                val wire =
+                    AuthoritySocketFixture { method, params ->
+                        when (method) {
+                            "session.events.since" -> {
+                                if (!stopAfterFirstLock) {
+                                    chat.feedback.report(SessionIssue.Stop, STOP_SENT, stopKey, stopDispatched = true)
+                                }
+                                batchSnapshot()
+                            }
+                            "clarify.lock" -> {
+                                assertEquals("old", params.getString("question_id"))
+                                chat.feedback.report(SessionIssue.Stop, STOP_SENT, stopKey, stopDispatched = true)
+                                JSONObject().put("status", "ok").put("remaining", JSONArray().put("new"))
+                            }
+                            else -> error("Unexpected RPC: $method")
+                        }
+                    }
+                val connection = wire.attach(sessionAuthority = true)
+                try {
+                    val prompt =
+                        requireNotNull(
+                            connection.recoverClarifications("a", NativeAdmission("turn", 4L), batchSnapshot()),
+                        ).single()
+                    connection.bindClarificationBatch(prompt.requestId, "a", 4L)
+                    val stream = NativeTurnStream(NativeCheckpoint("epoch", 0, "turn", maybeAccepted = true))
+                    stream.bind("turn", 4L)
+                    stream.connection = connection
+                    turn =
+                        LiveTurn().apply {
+                            native = stream
+                            parts = listOf(prompt)
+                            clarifyDrafts[prompt.requestId] =
+                                mapOf(
+                                    "old" to ClarifyDraft(text = "修订", reviewed = ClarifyReceipt(listOf("上次"))),
+                                    "new" to ClarifyDraft(choices = listOf("甲")),
+                                )
+                        }
+                    chat =
+                        SessionState("session").apply {
+                            sessionId = "a"
+                            botProfile = "default"
+                            lastCreateKey = "create-batch"
+                            live = turn
+                        }
+                    stopKey = requireNotNull(StopRecord.capture(chat, turn)).key()
+                    answerNativeClarification(this, chat, turn, prompt, skipAll = false) { true }
+                    testScheduler.runCurrent()
+
+                    assertNull(chat.approvalBusy)
+                    assertTrue(turn.promptFeedback[prompt.requestId] != "还有问题待提交")
+                    val keptDrafts = requireNotNull(turn.clarifyDrafts[prompt.requestId])
+                    assertEquals(listOf("甲"), keptDrafts["new"]?.choices)
+                    if (stopAfterFirstLock) {
+                        assertEquals(listOf("session.resume", "session.events.since", "clarify.lock"), wire.methods)
+                        val updated = turn.parts.single() as Part.Clarify
+                        assertEquals(listOf("修订"), updated.lockedAnswers["old"])
+                        assertFalse("new" in updated.lockedAnswers)
+                    } else {
+                        assertEquals(listOf("session.resume", "session.events.since"), wire.methods)
+                        assertSame(prompt, turn.parts.single())
+                    }
+                } finally {
+                    connection.close()
+                }
+            }
+        }
+
+    @Test fun inFlightApprovalAndClarifyRepliesStillSettleAfterPendingStop() =
+        runTest {
+            for (authority in listOf(false, true)) {
+                val clarify =
+                    Part.Clarify(
+                        requestId = "clarify-1",
+                        questions = listOf(ClarifyQuestion("one", "范围", listOf("甲", "乙"), false)),
+                        batch = false,
+                    )
+                lateinit var chat: SessionState
+                lateinit var turn: LiveTurn
+                lateinit var stopKey: String
+                val wire =
+                    AuthoritySocketFixture { method, _ ->
+                        // The RPC frame has left the client; persist same-turn STOP_SENT before the reply lands.
+                        chat.feedback.report(SessionIssue.Stop, STOP_SENT, stopKey, stopDispatched = true)
+                        when (method) {
+                            "approval.respond" -> if (authority) canonical() else JSONObject().put("resolved", true)
+                            "clarify.respond" ->
+                                if (authority) {
+                                    JSONObject().put("prompt_id", clarify.requestId).put("status", "resolved")
+                                } else {
+                                    JSONObject().put("resolved", true)
+                                }
+                            else -> error("Unexpected RPC: $method")
+                        }
+                    }
+                val connection = wire.attach(sessionAuthority = authority)
+                try {
+                    val stream = NativeTurnStream(NativeCheckpoint("epoch", 0, "turn", maybeAccepted = true))
+                    stream.bind("turn", if (authority) 4L else null)
+                    stream.connection = connection
+                    turn =
+                        LiveTurn().apply {
+                            native = stream
+                            parts = listOf(card, clarify)
+                            waitingApproval = true
+                            clarifyDrafts[clarify.requestId] = mapOf("one" to ClarifyDraft(choices = listOf("甲")))
+                        }
+                    chat =
+                        SessionState("session").apply {
+                            sessionId = "a"
+                            botProfile = "default"
+                            lastCreateKey = "create-inflight"
+                            live = turn
+                        }
+                    stopKey = requireNotNull(StopRecord.capture(chat, turn)).key()
+                    answerNativeApproval(this, chat, turn, card, "deny") { true }
+                    testScheduler.runCurrent()
+                    assertTrue(chat.blocksPromptResponses(turn))
+                    assertFalse(stream.stopping)
+                    assertEquals("deny", (turn.parts[0] as Part.Approval).resolved)
+                    assertFalse(turn.waitingApproval)
+                    assertNull(chat.approvalBusy)
+
+                    // Clear stop before launching clarify write, then trigger stop mid-flight again.
+                    // Clarify submission requires SessionAuthority (non-null execution generation).
+                    if (authority) {
+                        chat.feedback.resolve(SessionIssue.Stop, stopKey)
+                        answerNativeClarification(this, chat, turn, clarify, skipAll = false) { true }
+                        testScheduler.runCurrent()
+                        assertTrue(chat.blocksPromptResponses(turn))
+                        assertFalse(stream.stopping)
+                        assertEquals("已回答", (turn.parts[1] as Part.Clarify).resolved)
+                        assertNull(chat.approvalBusy)
+                    }
+                } finally {
+                    connection.close()
+                }
+            }
+        }
+
+    @Test fun stalePendingStopNeverBlocksNewTurn() =
+        runTest {
+            val cases =
+                listOf(
+                    StopRecord("default", "a", "epoch", "turn-old", 4L, "create-old"),
+                    StopRecord("default", "a", "epoch", "turn-old", 4L, ""),
+                    // Blank admission + submission intentionally fails closed via StopRecord.read == null.
+                    StopRecord("default", "a", "epoch-old", "", null, "create-new"),
+                    StopRecord("default", "a", "epoch", "", 99L, "create-new"),
+                )
+            for (staleRecord in cases) {
+                val wire =
+                    AuthoritySocketFixture { method, _ ->
+                        assertEquals("approval.respond", method)
+                        canonical()
+                    }
+                val connection = wire.attach(sessionAuthority = true)
+                try {
+                    val stream = NativeTurnStream(NativeCheckpoint("epoch", 0, "turn", maybeAccepted = true))
+                    stream.bind("turn", 4L)
+                    stream.connection = connection
+                    val newTurn =
+                        LiveTurn().apply {
+                            native = stream
+                            parts = listOf(card)
+                            waitingApproval = true
+                        }
+                    val chat =
+                        SessionState("session").apply {
+                            sessionId = "a"
+                            botProfile = "default"
+                            lastCreateKey = "create-new"
+                            live = newTurn
+                        }
+                    chat.feedback.report(SessionIssue.Stop, STOP_SENT, staleRecord.key(), stopDispatched = true)
+                    // Even before invalidateStaleStop runs, a stale StopRecord must not block the new turn.
+                    assertFalse(chat.hasPendingStopFor(newTurn))
+                    assertFalse(chat.blocksPromptResponses(newTurn))
+                    answerNativeApproval(this, chat, newTurn, card, "deny") { true }
+                    testScheduler.runCurrent()
+                    assertEquals(1, wire.methods.count { it == "approval.respond" })
+                    assertEquals("deny", (newTurn.parts.single() as Part.Approval).resolved)
+                } finally {
+                    connection.close()
+                }
             }
         }
 }

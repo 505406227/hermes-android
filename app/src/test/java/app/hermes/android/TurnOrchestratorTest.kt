@@ -3353,7 +3353,7 @@ class TurnOrchestratorTest {
                     h.connect.openHook = { _, _, _ -> throw ApiException("timeout", maybeAccepted = true) }
                     assertTrue(h.orchestrator.dispatchQueued(session, uncertainEntry))
                     session.runJob?.join()
-                    assertEquals(ChoiceCardPhase.Uncertain(1), h.orchestrator.choicePhaseFor(session, "22:1"))
+                    assertEquals(ChoiceCardPhase.Uncertain(1, uncertainEntry.id), h.orchestrator.choicePhaseFor(session, "22:1"))
                     session.live = null
                     session.nativePending = null
 
@@ -3384,7 +3384,7 @@ class TurnOrchestratorTest {
                     h.state.onQueuedEntrySteerSettled?.invoke(session, steerEntry.id, steerEntry.choiceOrigin, SteerDelivery.Rejected)
                     assertEquals(ChoiceCardPhase.Enqueued(0, steerEntry.id), h.orchestrator.choicePhaseFor(session, "22:3"))
                     h.state.onQueuedEntrySteerSettled?.invoke(session, steerEntry.id, steerEntry.choiceOrigin, SteerDelivery.Unknown)
-                    assertEquals(ChoiceCardPhase.Uncertain(0), h.orchestrator.choicePhaseFor(session, "22:3"))
+                    assertEquals(ChoiceCardPhase.Uncertain(0, steerEntry.id), h.orchestrator.choicePhaseFor(session, "22:3"))
 
                     assertTrue(h.orchestrator.chooseCardOption(session, "22:4", card, "上海") {})
                     val steerAccepted = session.queue.entries.last()
@@ -3814,7 +3814,7 @@ class TurnOrchestratorTest {
                             FakeDispatchPorts(coldState, scope, h.prefs, "acct-a"),
                         )
                     val coldRekey = coldState.trackSession("sid-rekey", "alpha", fromNativeCreate = true)
-                    assertEquals(ChoiceCardPhase.Uncertain(0), coldOrchestrator.choicePhaseFor(coldRekey, "srv:99:p0:0"))
+                    assertEquals(ChoiceCardPhase.Uncertain(0, "q-unc"), coldOrchestrator.choicePhaseFor(coldRekey, "srv:99:p0:0"))
                     assertFalse(coldOrchestrator.chooseCardOption(coldRekey, "srv:99:p0:0", card, "北京") {})
                 } finally {
                     scope.cancel()
@@ -3937,6 +3937,324 @@ class TurnOrchestratorTest {
                     val activeTurn = session.live
                     assertNotNull(activeTurn)
                     h.state.turnExecution.invalidateAndCancel(session, expectedTurn = activeTurn!!)
+                } finally {
+                    scope.cancel()
+                }
+            }
+        }
+
+    @Test
+    fun steerUnknownChoiceCardReviewedAndSendOneAcceptedTransitionsToAccepted(): Unit =
+        runBlocking {
+            withTimeout(10_000L) {
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                try {
+                    val h = Harness(scope)
+                    val card = AssistantCard.Choices("出发城市", listOf("北京", "上海"))
+                    val sid = "sid-steer-unc-sendone"
+                    val epoch = "0123456789abcdef0123456789abcdef"
+                    val session =
+                        h.state.trackSession(sid, "alpha", fromNativeCreate = true).apply {
+                            saveComposer(
+                                ComposerQueue(entries = listOf(QueuedPrompt("q-head", "head")), paused = false),
+                                draft = "keep-draft",
+                            )
+                        }
+                    h.state.currentKey = session.key
+                    assertTrue(h.orchestrator.chooseCardOption(session, "srv:41:p0:0", card, "北京") {})
+                    val steerEntry = session.queue.entries.last()
+                    // Simulate steer returning Unknown while the entry remains queued with uncertain = true.
+                    assertTrue(
+                        session.saveComposer(
+                            session.queue
+                                .remove("q-head")
+                                .copy(
+                                    entries =
+                                        session.queue.entries
+                                            .filterNot { it.id == "q-head" }
+                                            .map { if (it.id == steerEntry.id) it.copy(uncertain = true) else it },
+                                    paused = true,
+                                ),
+                        ),
+                    )
+                    h.state.onQueuedEntrySteerSettled?.invoke(session, steerEntry.id, steerEntry.choiceOrigin, SteerDelivery.Unknown)
+                    assertEquals(
+                        ChoiceCardPhase.Uncertain(0, steerEntry.id),
+                        h.orchestrator.choicePhaseFor(session, "srv:41:p0:0"),
+                    )
+                    // A mismatched entryId must never overwrite an unrelated Uncertain entry.
+                    h.state.onQueuedEntrySteerSettled?.invoke(session, "other-id", null, SteerDelivery.Accepted)
+                    assertEquals(
+                        ChoiceCardPhase.Uncertain(0, steerEntry.id),
+                        h.orchestrator.choicePhaseFor(session, "srv:41:p0:0"),
+                    )
+                    // User marks entry reviewed, then sends via SendOne -> Accepted transitions ? -> ✓.
+                    assertTrue(session.saveComposer(session.queue.reviewed(steerEntry.id)))
+                    val reviewedEntry = session.queue.entries.single { it.id == steerEntry.id }
+                    assertFalse(reviewedEntry.uncertain)
+                    val sendOneAction = requireNotNull(h.dispatch.buildSingleQueueAction(session, reviewedEntry))
+                    val target = RunningTarget("alpha", sid, epoch, NativeAdmission("adm-unc-1", 1L))
+                    val fixture =
+                        AuthoritySocketFixture(
+                            owner = NativeUploadOwner("acct-a", "alpha"),
+                            target = target,
+                            reply = { method, _ ->
+                                when (method) {
+                                    "prompt.submit", "prompt.receipt" ->
+                                        JSONObject()
+                                            .put("status", "accepted")
+                                            .put("admission_id", target.admission.id)
+                                            .put("execution_generation", 1L)
+                                            .put("replay_epoch", epoch)
+                                            .put("ref", JSONObject().put("session_id", sid))
+                                    else -> JSONObject()
+                                }
+                            },
+                        )
+                    fixture.resumeSnapshot =
+                        JSONObject()
+                            .put("session_id", sid)
+                            .put("stored_session_id", sid)
+                            .put("replay_epoch", epoch)
+                            .put("last_sequence", 0L)
+                            .put("subscription_id", "sub")
+                            .put("pending", JSONArray())
+                            .put("authority_epoch", 1L)
+                            .put("execution_generation", 1L)
+                            .put("queue_held", false)
+                    h.connect.openHook = { _, _, _ -> fixture.attach() }
+                    assertTrue(h.orchestrator.dispatchQueued(session, reviewedEntry, singleEntry = sendOneAction))
+                    withTimeout(5_000L) {
+                        while (h.orchestrator.choicePhaseFor(session, "srv:41:p0:0") != ChoiceCardPhase.Accepted(0)) {
+                            kotlinx.coroutines.delay(5L)
+                        }
+                    }
+                    assertEquals(ChoiceCardPhase.Accepted(0), h.orchestrator.choicePhaseFor(session, "srv:41:p0:0"))
+                    assertEquals("keep-draft", session.input)
+                    session.live?.let { h.state.turnExecution.invalidateAndCancel(session, expectedTurn = it) }
+
+                    // Cold-restart restore of uncertain queued entry -> reviewed -> SendOne accepted -> Accepted.
+                    val coldEntryId = "q-unc-cold-send"
+                    val coldOrigin = QueuedChoiceCardOrigin("alpha", "sid-unc-cold", "srv:52:p0:0", 1)
+                    val coldSourceSession = h.state.trackSession("sid-unc-cold", "alpha", fromNativeCreate = true)
+                    assertTrue(
+                        coldSourceSession.saveComposer(
+                            ComposerQueue(
+                                entries =
+                                    listOf(
+                                        QueuedPrompt(
+                                            id = coldEntryId,
+                                            text = "上海",
+                                            uncertain = true,
+                                            separateDraft = true,
+                                            choiceOrigin = coldOrigin,
+                                        ),
+                                    ),
+                                paused = true,
+                            ),
+                        ),
+                    )
+                    val coldState =
+                        ChatState(ComposerDraftStore(h.prefs)).apply {
+                            logged = true
+                            authGeneration = 2
+                        }
+                    val coldGuard = RetirableTurnAccessGuard(coldState, 2, FakePolicy().snapshot())
+                    val coldConnect =
+                        FakeConnectPorts(
+                            coldState,
+                            scope,
+                            h.prefs,
+                            displayAllowed = { coldGuard.canDisplayProfile(it) },
+                            accountKey = "acct-a",
+                        )
+                    val coldDispatch = FakeDispatchPorts(coldState, scope, h.prefs, "acct-a")
+                    val coldOrchestrator =
+                        TurnOrchestrator(
+                            coldGuard,
+                            FakeSettlementPorts(coldState, scope, h.prefs, "acct-a"),
+                            coldConnect,
+                            coldDispatch,
+                        )
+                    val coldSession = coldState.trackSession("sid-unc-cold", "alpha", fromNativeCreate = true)
+                    coldState.currentKey = coldSession.key
+                    assertEquals(
+                        ChoiceCardPhase.Uncertain(1, coldEntryId),
+                        coldOrchestrator.choicePhaseFor(coldSession, "srv:52:p0:0"),
+                    )
+                    assertTrue(coldSession.saveComposer(coldSession.queue.reviewed(coldEntryId)))
+                    val coldReviewed = coldSession.queue.entries.single { it.id == coldEntryId }
+                    val coldSendOne = requireNotNull(coldDispatch.buildSingleQueueAction(coldSession, coldReviewed))
+                    val coldTarget = RunningTarget("alpha", "sid-unc-cold", epoch, NativeAdmission("adm-unc-2", 1L))
+                    val coldFixture =
+                        AuthoritySocketFixture(
+                            owner = NativeUploadOwner("acct-a", "alpha"),
+                            target = coldTarget,
+                            reply = { method, _ ->
+                                when (method) {
+                                    "prompt.submit", "prompt.receipt" ->
+                                        JSONObject()
+                                            .put("status", "accepted")
+                                            .put("admission_id", coldTarget.admission.id)
+                                            .put("execution_generation", 1L)
+                                            .put("replay_epoch", epoch)
+                                            .put("ref", JSONObject().put("session_id", "sid-unc-cold"))
+                                    else -> JSONObject()
+                                }
+                            },
+                        )
+                    coldFixture.resumeSnapshot =
+                        JSONObject()
+                            .put("session_id", "sid-unc-cold")
+                            .put("stored_session_id", "sid-unc-cold")
+                            .put("replay_epoch", epoch)
+                            .put("last_sequence", 0L)
+                            .put("subscription_id", "sub")
+                            .put("pending", JSONArray())
+                            .put("authority_epoch", 1L)
+                            .put("execution_generation", 1L)
+                            .put("queue_held", false)
+                    coldConnect.openHook = { _, _, _ -> coldFixture.attach() }
+                    assertTrue(coldOrchestrator.dispatchQueued(coldSession, coldReviewed, singleEntry = coldSendOne))
+                    withTimeout(5_000L) {
+                        while (coldOrchestrator.choicePhaseFor(coldSession, "srv:52:p0:0") != ChoiceCardPhase.Accepted(1)) {
+                            kotlinx.coroutines.delay(5L)
+                        }
+                    }
+                    assertEquals(ChoiceCardPhase.Accepted(1), coldOrchestrator.choicePhaseFor(coldSession, "srv:52:p0:0"))
+                    coldSession.live?.let { coldState.turnExecution.invalidateAndCancel(coldSession, expectedTurn = it) }
+
+                    // A stale choiceOrigin with a different entryId must never hijack an active Enqueued entry.
+                    val guardSession =
+                        h.state.trackSession("sid-enq-guard", "alpha", fromNativeCreate = true).apply {
+                            saveComposer(
+                                ComposerQueue(entries = listOf(QueuedPrompt("q-guard-head", "head")), paused = false),
+                            )
+                        }
+                    h.state.currentKey = guardSession.key
+                    assertTrue(h.orchestrator.chooseCardOption(guardSession, "srv:63:p0:0", card, "上海") {})
+                    val activeEntryId =
+                        guardSession.queue.entries
+                            .last()
+                            .id
+                    assertEquals(
+                        ChoiceCardPhase.Enqueued(1, activeEntryId),
+                        h.orchestrator.choicePhaseFor(guardSession, "srv:63:p0:0"),
+                    )
+                    val staleOrigin = QueuedChoiceCardOrigin("alpha", "sid-enq-guard", "srv:63:p0:0", 0)
+                    h.state.onQueuedEntrySteerSettled?.invoke(
+                        guardSession,
+                        "stale-other-entry",
+                        staleOrigin,
+                        SteerDelivery.Accepted,
+                    )
+                    assertEquals(
+                        ChoiceCardPhase.Enqueued(1, activeEntryId),
+                        h.orchestrator.choicePhaseFor(guardSession, "srv:63:p0:0"),
+                    )
+                } finally {
+                    scope.cancel()
+                }
+            }
+        }
+
+    @Test
+    fun chooseCardOptionPreAdmissionRefusalReleasesExecutionOwnerBeforeOnSettledRetry(): Unit =
+        runBlocking {
+            withTimeout(10_000L) {
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                try {
+                    val h = Harness(scope)
+                    val epoch = "0123456789abcdef0123456789abcdef"
+                    val sid = "sid-refusal-release"
+                    val card = AssistantCard.Choices("出发城市", listOf("北京", "上海"))
+                    val session =
+                        h.state.trackSession(sid, "alpha", fromNativeCreate = true).apply {
+                            saveComposer(ComposerQueue(), draft = "北京")
+                        }
+                    h.state.currentKey = session.key
+
+                    val submitAttempts = AtomicInteger(0)
+                    val target = RunningTarget("alpha", sid, epoch, NativeAdmission("adm-sync-retry-2", 2L))
+                    h.connect.openHook = { _, _, _ ->
+                        AuthoritySocketFixture(
+                            owner = NativeUploadOwner("acct-a", "alpha"),
+                            target = target,
+                            reply = { method, _ ->
+                                when (method) {
+                                    "prompt.submit" -> {
+                                        val attempt = submitAttempts.incrementAndGet()
+                                        if (attempt == 1) {
+                                            throw NativeGatewayRpcException(-32602, "invalid_params")
+                                        }
+                                        JSONObject()
+                                            .put("status", "accepted")
+                                            .put("admission_id", "adm-sync-retry-2")
+                                            .put("execution_generation", 2L)
+                                            .put("replay_epoch", epoch)
+                                            .put("ref", JSONObject().put("session_id", sid))
+                                    }
+                                    "prompt.receipt" ->
+                                        JSONObject()
+                                            .put("status", "accepted")
+                                            .put("admission_id", "adm-sync-retry-2")
+                                            .put("execution_generation", 2L)
+                                            .put("replay_epoch", epoch)
+                                            .put("ref", JSONObject().put("session_id", sid))
+                                    else -> JSONObject()
+                                }
+                            },
+                        ).apply {
+                            resumeSnapshot =
+                                JSONObject()
+                                    .put("session_id", sid)
+                                    .put("stored_session_id", sid)
+                                    .put("replay_epoch", epoch)
+                                    .put("last_sequence", 0L)
+                                    .put("subscription_id", "sub")
+                                    .put("pending", JSONArray())
+                                    .put("authority_epoch", 1L)
+                                    .put("execution_generation", 1L)
+                                    .put("queue_held", false)
+                        }.attach()
+                    }
+
+                    val retryDone = CompletableDeferred<ChoiceSelectionOutcome>()
+                    val firstSettled = CompletableDeferred<ChoiceSelectionOutcome>()
+                    var sawFinishedOrNullLive = false
+                    var sawInactiveRunJob = false
+                    var sawNoActiveOwner = false
+                    var sawReturnedEntry = false
+                    var retryStarted = false
+                    assertTrue(
+                        h.orchestrator.chooseCardOption(session, "26:0", card, "北京") { outcome ->
+                            if (outcome == ChoiceSelectionOutcome.Rejected) {
+                                sawFinishedOrNullLive = session.live == null || session.live?.finished == true
+                                sawInactiveRunJob = session.runJob?.isActive != true
+                                sawNoActiveOwner = !h.state.turnExecution.hasActiveOwner(session)
+                                sawReturnedEntry =
+                                    session.queue.entries.singleOrNull()?.let {
+                                        it.text == "北京" && it.separateDraft
+                                    } == true
+                                retryStarted =
+                                    h.orchestrator.chooseCardOption(session, "26:0", card, "北京") { second ->
+                                        retryDone.complete(second)
+                                    }
+                            }
+                            firstSettled.complete(outcome)
+                        },
+                    )
+
+                    assertEquals(ChoiceSelectionOutcome.Rejected, firstSettled.await())
+                    assertTrue(sawFinishedOrNullLive)
+                    assertTrue(sawInactiveRunJob)
+                    assertTrue(sawNoActiveOwner)
+                    assertTrue(sawReturnedEntry)
+                    assertTrue(retryStarted)
+                    assertEquals(ChoiceSelectionOutcome.Accepted, retryDone.await())
+                    assertEquals(2, submitAttempts.get())
+                    assertEquals(ChoiceCardPhase.Accepted(0), h.orchestrator.choicePhaseFor(session, "26:0"))
+                    session.live?.let { h.state.turnExecution.invalidateAndCancel(session, expectedTurn = it) }
                 } finally {
                     scope.cancel()
                 }

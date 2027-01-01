@@ -11,6 +11,7 @@ import app.hermes.android.designsystem.resolveHermesWindowAppearance
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -926,5 +927,142 @@ class MobileNavigationTest {
         assertFalse(navigation.openDirectoryTab(HomeTab.Activity, "user", 9) { error("Help is read-only") })
         assertEquals(NavigationOverlay.Shortcuts, navigation.overlay)
         detach()
+    }
+
+    @Test
+    fun pendingStandardConfirmsOnceCancelsClearsRefusesSessionChangeAndIsNotSaved() {
+        val navigation = MobileNavigation(HomePage.Chat, "user", 9)
+        val saver = MobileNavigation.saver("user", 9)
+        val session = SessionState("private")
+        val other = SessionState("other")
+        var switches = 0
+        var opens = 0
+
+        navigation.requestStandardMode(
+            label = { "search" },
+            source = session,
+            open = { opens++ },
+        )
+        val first = requireNotNull(navigation.pendingStandard)
+        assertNull(saver.restore(save(saver, navigation))?.pendingStandard)
+
+        navigation.requestStandardMode(
+            label = { "other" },
+            source = session,
+            open = { error("Replaced request must not open") },
+        )
+        assertFalse(navigation.cancelPendingStandard(first))
+        assertNull(navigation.takePendingStandard(first))
+        val second = requireNotNull(navigation.pendingStandard)
+        assertTrue(navigation.cancelPendingStandard(second))
+        assertNull(navigation.pendingStandard)
+        assertFalse(navigation.cancelPendingStandard(second))
+
+        navigation.requestStandardMode(
+            label = { "confirm" },
+            source = session,
+            open = { opens++ },
+        )
+        val confirmable = requireNotNull(navigation.pendingStandard)
+        val taken = requireNotNull(navigation.takePendingStandard(confirmable))
+        assertNull(navigation.pendingStandard)
+        assertNull(navigation.takePendingStandard(confirmable))
+        taken.continueOnce(navigation, session) { switches++ }
+        taken.continueOnce(navigation, session) { error("Must not confirm twice") }
+        assertEquals(1, switches)
+        assertEquals(1, opens)
+
+        navigation.requestStandardMode(
+            label = { "wrong-session" },
+            source = session,
+            open = { error("Must not open for another session") },
+        )
+        val mismatched = requireNotNull(navigation.takePendingStandard(requireNotNull(navigation.pendingStandard)))
+        mismatched.continueOnce(navigation, other) { error("Must not switch for another session") }
+
+        navigation.requestStandardMode(
+            label = { "cleared" },
+            source = session,
+            open = { error("Must not open after clear") },
+        )
+        navigation.clearPendingStandard()
+        assertNull(navigation.pendingStandard)
+    }
+
+    @Test
+    fun requestedProjectConsumesOnlyMatchingInstanceAndIsNotSaved() {
+        val navigation = MobileNavigation(HomePage.Messages, "user", 9)
+        val saver = MobileNavigation.saver("user", 9)
+        val owner = TaskOwner("https://host.example", "acct", 9, 1L, "alpha", 10L, 1L to 2L)
+        val listingA = ProjectListing(MobileProject("alpha", "p1", "A", false, "", emptyList()))
+        val listingB = ProjectListing(MobileProject("alpha", "p2", "B", false, "", emptyList()))
+        val reqA = DirectedProject(owner, listingA)
+        val reqB = DirectedProject(owner, listingB)
+
+        navigation.requestProject(reqA)
+        assertSame(reqA, navigation.requestedProject)
+        assertNull(saver.restore(save(saver, navigation))?.requestedProject)
+        assertFalse(navigation.consumeRequestedProject(reqB))
+        assertSame(reqA, navigation.requestedProject)
+        assertTrue(navigation.consumeRequestedProject(reqA))
+        assertNull(navigation.requestedProject)
+        assertFalse(navigation.consumeRequestedProject(reqA))
+    }
+
+    @Test
+    fun adjacentRequestConsumesOnceClearsOnNavigationAndIsNotSaved() {
+        val navigation = MobileNavigation(HomePage.Chat, "user", 9)
+        val saver = MobileNavigation.saver("user", 9)
+        val session = SessionState("s1")
+
+        navigation.requestAdjacent(session, 1)
+        assertNull(saver.restore(save(saver, navigation))?.adjacentRequest)
+        val taken = requireNotNull(navigation.consumeAdjacent())
+        assertEquals(1, taken.second)
+        assertTrue(navigation.isCurrentOrigin(taken.first, session))
+        assertNull(navigation.consumeAdjacent())
+
+        navigation.requestAdjacent(session, -1)
+        navigation.selectTab(HomeTab.Activity, "alpha")
+        assertNull(navigation.adjacentRequest)
+
+        navigation.requestAdjacent(session, 1)
+        navigation.openProjects()
+        assertNull(navigation.adjacentRequest)
+
+        navigation.requestAdjacent(session, 1)
+        navigation.backFromChat()
+        assertNull(navigation.adjacentRequest)
+
+        navigation.requestAdjacent(session, -1)
+        navigation.clearAdjacent()
+        assertNull(navigation.adjacentRequest)
+    }
+
+    @Test
+    fun openProjectsClearsSearchOriginOnlyWhenLeavingSearchAndHonorsDetachIdentity() {
+        val navigation = MobileNavigation(HomePage.Messages, "user", 9)
+        var clears = 0
+        var newerClears = 0
+        val detachOld = navigation.bindSearchOriginClearer { clears++ }
+
+        navigation.openProjects()
+        assertEquals(0, clears)
+
+        navigation.page = HomePage.Search
+        navigation.openProjects()
+        assertEquals(1, clears)
+
+        val detachNew = navigation.bindSearchOriginClearer { newerClears++ }
+        detachOld()
+        navigation.page = HomePage.Search
+        navigation.openProjects()
+        assertEquals(1, clears)
+        assertEquals(1, newerClears)
+
+        detachNew()
+        navigation.page = HomePage.Search
+        navigation.openProjects()
+        assertEquals(1, newerClears)
     }
 }

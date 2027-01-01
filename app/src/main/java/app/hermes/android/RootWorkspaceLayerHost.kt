@@ -90,17 +90,27 @@ internal fun canOpenTeammateTarget(
     canDisplayProfile: (String) -> Boolean,
 ): Boolean = wait.canNavigateToTarget && canDisplayProfile(wait.targetProfile)
 
+internal class WorkspaceDirectoryLocals(
+    val forkChildKeys: Set<String>,
+    val webPreviewHost: WebPreviewHostController,
+    val subagentControlClient: SubagentControlClient,
+    val approvalJobSelections: ApprovalJobSelectionStore,
+)
+
+internal class WorkspaceSettingsLocals(
+    val capabilityClient: CapabilityManagementClient,
+    val memoryClient: MemoryEditorClient,
+    val agentDistributionClient: AgentDistributionClient?,
+    val botProfileClient: BotProfileClient,
+    val agentActions: AgentQuickPanelNavigationActions,
+)
+
 @Composable
 internal fun RootWorkspaceLayerHost(
     navigation: MobileNavigation,
     scheduleNavigation: ScheduleNavigation,
-    parity: ParityRootState,
-    forkChildKeys: Set<String>,
-    agentDistributionClient: AgentDistributionClient?,
-    botProfileClient: BotProfileClient,
-    subagentControlClient: SubagentControlClient,
-    agentActions: AgentQuickPanelNavigationActions,
-    approvalJobSelections: ApprovalJobSelectionStore,
+    directoryLocals: WorkspaceDirectoryLocals,
+    settingsLocals: WorkspaceSettingsLocals,
     canDisplayProfile: (String?) -> Boolean,
     homeState: SaveableStateHolder,
     directoryContent: @Composable (HomeTab) -> Unit,
@@ -109,36 +119,40 @@ internal fun RootWorkspaceLayerHost(
     scheduleContent: @Composable (HermesWorkspace.Schedule) -> Unit,
     plansContent: @Composable (HermesWorkspace.Plans) -> Unit,
 ) {
-    CompositionLocalProvider(
-        LocalShelfForkKeys provides forkChildKeys,
-        LocalCapabilityManagementClient provides parity.capabilityClient,
-        LocalMemoryEditorClient provides parity.memoryClient,
-        LocalWebPreviewHost provides parity.webPreviewHost,
-        LocalAgentDistributionClient provides agentDistributionClient,
-        LocalBotProfileClient provides botProfileClient,
-        LocalSubagentControlClient provides subagentControlClient,
-        LocalAgentQuickPanelActions provides agentActions,
-        LocalApprovalJobSelectionStore provides approvalJobSelections,
-    ) {
-        WorkspaceLayer(
-            navigation.workspace,
-            onClose = {
-                if (scheduleNavigation.canLeaveWorkspace()) navigation.closeWorkspace()
-            },
-        ) { page ->
-            val sourceProfile = workspaceSourceProfile(page)
-            if (sourceProfile != null && !canDisplayProfile(sourceProfile)) {
-                LaunchedEffect(page) { navigation.workspace = null }
-                return@WorkspaceLayer
-            }
-            when (page) {
-                is HermesWorkspace.Directory ->
+    WorkspaceLayer(
+        navigation.workspace,
+        onClose = {
+            if (scheduleNavigation.canLeaveWorkspace()) navigation.closeWorkspace()
+        },
+    ) { page ->
+        val sourceProfile = workspaceSourceProfile(page)
+        if (sourceProfile != null && !canDisplayProfile(sourceProfile)) {
+            LaunchedEffect(page) { navigation.workspace = null }
+            return@WorkspaceLayer
+        }
+        when (page) {
+            is HermesWorkspace.Directory ->
+                CompositionLocalProvider(
+                    LocalShelfForkKeys provides directoryLocals.forkChildKeys,
+                    LocalWebPreviewHost provides directoryLocals.webPreviewHost,
+                    LocalSubagentControlClient provides directoryLocals.subagentControlClient,
+                    LocalApprovalJobSelectionStore provides directoryLocals.approvalJobSelections,
+                ) {
                     homeState.SaveableStateProvider("directory:${page.tab.name}") { directoryContent(page.tab) }
-                is HermesWorkspace.Settings -> settingsContent(page)
-                is HermesWorkspace.Library -> libraryContent(page)
-                is HermesWorkspace.Schedule -> scheduleContent(page)
-                is HermesWorkspace.Plans -> plansContent(page)
-            }
+                }
+            is HermesWorkspace.Settings ->
+                CompositionLocalProvider(
+                    LocalCapabilityManagementClient provides settingsLocals.capabilityClient,
+                    LocalMemoryEditorClient provides settingsLocals.memoryClient,
+                    LocalAgentDistributionClient provides settingsLocals.agentDistributionClient,
+                    LocalBotProfileClient provides settingsLocals.botProfileClient,
+                    LocalAgentQuickPanelActions provides settingsLocals.agentActions,
+                ) {
+                    settingsContent(page)
+                }
+            is HermesWorkspace.Library -> libraryContent(page)
+            is HermesWorkspace.Schedule -> scheduleContent(page)
+            is HermesWorkspace.Plans -> plansContent(page)
         }
     }
 }

@@ -19,6 +19,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import org.json.JSONObject
+import java.util.IdentityHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 private const val STOPPED_LABEL = "已停止"
 private const val INTERRUPTED_LABEL = "已中断"
@@ -88,6 +90,31 @@ class SessionState(
     internal var confirmedTitleRevision = 0L
 
     override var messages by mutableStateOf<List<ChatMsg>>(emptyList())
+    private val inProcessCardScopeLock = Any()
+    private val inProcessCardScopes = IdentityHashMap<ChatMsg, String>()
+    private val nextInProcessCardScope = AtomicLong(1L)
+
+    /** Allocates a non-persistable in-process scope key tied strictly to [message] object identity. */
+    internal fun inProcessCardScope(message: ChatMsg): String =
+        synchronized(inProcessCardScopeLock) {
+            inProcessCardScopes.getOrPut(message) {
+                "mem:${nextInProcessCardScope.getAndIncrement()}"
+            }
+        }
+
+    internal fun pruneInProcessCardScopes() {
+        synchronized(inProcessCardScopeLock) {
+            if (inProcessCardScopes.isEmpty()) return
+            val liveRefs = IdentityHashMap<ChatMsg, Boolean>(messages.size + cachedPreview.size)
+            for (msg in messages) liveRefs[msg] = true
+            for (msg in cachedPreview) liveRefs[msg] = true
+            val iterator = inProcessCardScopes.entries.iterator()
+            while (iterator.hasNext()) {
+                if (!liveRefs.containsKey(iterator.next().key)) iterator.remove()
+            }
+        }
+    }
+
     internal var referenceTarget by mutableStateOf<ReferenceTarget?>(null)
     internal var projectStart by mutableStateOf<ProjectOpening?>(null)
     internal var projectIssue by mutableStateOf<String?>(null)
@@ -1069,6 +1096,7 @@ class ChatState internal constructor(
                 session.cachedPreview = emptyList()
                 session.readingPosition = null
                 session.messages = emptyList()
+                session.pruneInProcessCardScopes()
                 session.forkPreview = emptyList()
                 session.appliedHistory = null
                 session.awaitingEarlierReply = false

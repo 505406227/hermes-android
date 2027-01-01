@@ -83,6 +83,19 @@ internal interface SessionNavigationDestination {
     fun revealDestinationChat()
 }
 
+/** 供跨模块宿主使用的窄会话打开契约，不暴露例行续写或内部揭示开关。 */
+internal interface WorkspaceSessionOpener {
+    fun openSession(
+        id: String,
+        profile: String?,
+        rowId: Long? = null,
+        draft: String? = null,
+        sourceHint: String? = null,
+        archived: Boolean = false,
+        beforeOpen: ((SessionState, DirectorySession?) -> Boolean)? = null,
+    ): Boolean
+}
+
 /**
  * 会话导航协调器：拥有新建会话、Bot/群组草稿切换、目录/工作区会话打开、
  * 本机未读入口跳转与最近私聊选择逻辑。
@@ -100,7 +113,26 @@ internal class SessionNavigationCoordinator(
     private val sync: SessionNavigationSync,
     private val destination: SessionNavigationDestination,
     private val nowMs: () -> Long = System::currentTimeMillis,
-) {
+) : WorkspaceSessionOpener {
+    override fun openSession(
+        id: String,
+        profile: String?,
+        rowId: Long?,
+        draft: String?,
+        sourceHint: String?,
+        archived: Boolean,
+        beforeOpen: ((SessionState, DirectorySession?) -> Boolean)?,
+    ): Boolean =
+        openWorkspaceSession(
+            id = id,
+            rowId = rowId,
+            profile = profile,
+            draft = draft,
+            sourceHint = sourceHint,
+            archived = archived,
+            beforeOpen = beforeOpen,
+        )
+
     /**
      * ＋：开一个新会话并切过去（§用户需求 1）。
      * 旧会话的 run / 订阅 / 内容全部保持不动，绝不取消。

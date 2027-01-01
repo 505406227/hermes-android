@@ -1,5 +1,12 @@
 package app.hermes.android
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+
 /** A keyboard prompt may outlive the chat that opened it. Never retarget it or replace an active selection. */
 internal class ConversationTranscriptTarget(
     session: SessionState,
@@ -22,6 +29,128 @@ internal class ConversationTranscriptTarget(
         if (!canOpen(current, pending)) return false
         accept(TranscriptRequest(tool))
         return true
+    }
+}
+
+internal class TranscriptToolController(
+    private val target: ConversationTranscriptTarget?,
+    private val currentSession: () -> SessionState,
+    private val canRead: () -> Boolean,
+    private val sharingProvider: () -> TranscriptSharing? = { null },
+    val isAvailable: Boolean = false,
+) {
+    var request by mutableStateOf<TranscriptRequest?>(null)
+        private set
+
+    val isOpen: Boolean
+        get() = request != null
+
+    val isShareActive: Boolean
+        get() = request?.tool == TranscriptTool.Share
+
+    val sharing: TranscriptSharing?
+        get() = sharingProvider()
+
+    fun canOpen(): Boolean = target?.canOpen(currentSession(), request) == true
+
+    fun open(
+        tool: TranscriptTool,
+        origin: ShareAnchor? = null,
+        initialQuery: String = "",
+    ): Boolean {
+        val activeTarget = target ?: return false
+        if (!activeTarget.canOpen(currentSession(), request)) return false
+        request = TranscriptRequest(tool = tool, origin = origin, initialQuery = initialQuery)
+        return true
+    }
+
+    /** Share anchors from an already-verified message row may open directly while read access holds. */
+    fun openShare(origin: ShareAnchor? = null): Boolean {
+        if (!isAvailable || !canRead()) return false
+        request = TranscriptRequest(tool = TranscriptTool.Share, origin = origin)
+        return true
+    }
+
+    fun openShareFromCommand(
+        command: ComposerCommand,
+        onUnavailable: () -> Unit,
+    ) {
+        if (isAvailable && canRead()) {
+            command.open { openShare() }
+        } else {
+            onUnavailable()
+        }
+    }
+
+    fun exportFromPalette(
+        isCurrentSession: Boolean,
+        canReadSource: Boolean,
+        onReveal: () -> Unit,
+        onReject: (String) -> Unit,
+    ) {
+        if (!isCurrentSession || !isAvailable || !canReadSource || !openShare()) {
+            onReject("请先打开有记录的对话。")
+        } else {
+            onReveal()
+        }
+    }
+
+    /** Search triggered from a verified timeline or palette query when the current session remains readable. */
+    fun openSearchQuery(initialQuery: String): Boolean {
+        if (initialQuery.isBlank() || !isAvailable || !canRead()) return false
+        request = TranscriptRequest(tool = TranscriptTool.Search, initialQuery = initialQuery)
+        return true
+    }
+
+    fun close() {
+        request = null
+    }
+}
+
+/**
+ * Lifetime matches the exact 10 conversation/auth/permission keys so any transition resets
+ * an open transcript tool immediately.
+ */
+@Composable
+internal fun rememberTranscriptToolController(
+    session: SessionState,
+    roomKey: String?,
+    transcriptBinding: Any?,
+    transcriptAuth: Int,
+    transcriptAvailable: Boolean,
+    currentSession: () -> SessionState,
+    canRead: () -> Boolean,
+    sharing: TranscriptSharing? = null,
+): TranscriptToolController {
+    val latestCurrentSession by rememberUpdatedState(currentSession)
+    val latestCanRead by rememberUpdatedState(canRead)
+    val latestSharing by rememberUpdatedState(sharing)
+    return remember(
+        session,
+        session.historySessionId,
+        session.historyEpoch,
+        session.accessRevision,
+        session.previewUnavailable,
+        session.botProfile,
+        roomKey,
+        transcriptBinding,
+        transcriptAuth,
+        transcriptAvailable,
+    ) {
+        val available = transcriptAvailable && !session.previewUnavailable
+        val target =
+            if (available) {
+                ConversationTranscriptTarget(session, roomKey) { latestCanRead() }
+            } else {
+                null
+            }
+        TranscriptToolController(
+            target = target,
+            currentSession = { latestCurrentSession() },
+            canRead = { latestCanRead() },
+            sharingProvider = { latestSharing },
+            isAvailable = available,
+        )
     }
 }
 

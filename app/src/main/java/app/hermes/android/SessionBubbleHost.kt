@@ -883,7 +883,17 @@ internal class SessionBubbleHost(
                                     prompt is Part.Approval -> {
                                         val nativeStream = currentTurn?.native
                                         val contract = nativeStream?.connection?.contract
-                                        val canAnswer = nativeStream?.connection != null && nativeStream.canAnswer(prompt)
+                                        val stopPending = currentTurn != null && session.blocksPromptResponses(currentTurn)
+                                        val stopNotice =
+                                            if (stopPending) {
+                                                session.feedback.pendingStop()?.text
+                                            } else {
+                                                null
+                                            }
+                                        val canAnswer =
+                                            nativeStream?.connection != null &&
+                                                nativeStream.canAnswer(prompt) &&
+                                                !stopPending
                                         val direct =
                                             buildBubbleDirectApproval(
                                                 prompt,
@@ -899,7 +909,7 @@ internal class SessionBubbleHost(
                                                     appearance = appearance,
                                                     actionLabel = sendText,
                                                     actionEnabled = sendEnabled,
-                                                    statusNotice = promptFeedback ?: draft.failure,
+                                                    statusNotice = promptFeedback ?: draft.failure ?: stopNotice,
                                                     hasRecoveryDraft = draft.recovery != null,
                                                     directApproval = direct,
                                                     promptBusy = promptBusy,
@@ -912,7 +922,17 @@ internal class SessionBubbleHost(
                                     }
                                     prompt is Part.Clarify -> {
                                         val nativeStream = currentTurn?.native
-                                        val canAnswer = nativeStream?.connection != null && nativeStream.canAnswer(prompt)
+                                        val stopPending = currentTurn != null && session.blocksPromptResponses(currentTurn)
+                                        val stopNotice =
+                                            if (stopPending) {
+                                                session.feedback.pendingStop()?.text
+                                            } else {
+                                                null
+                                            }
+                                        val canAnswer =
+                                            nativeStream?.connection != null &&
+                                                nativeStream.canAnswer(prompt) &&
+                                                !stopPending
                                         val direct = if (canAnswer) buildBubbleDirectClarify(prompt) else null
                                         val text =
                                             direct?.question
@@ -937,8 +957,13 @@ internal class SessionBubbleHost(
                                                     appearance = appearance,
                                                     actionLabel = sendText,
                                                     actionEnabled = sendEnabled,
-                                                    statusNotice = clarifyNoticeState.notice,
-                                                    statusNoticeIsError = clarifyNoticeState.isError,
+                                                    statusNotice = clarifyNoticeState.notice ?: stopNotice,
+                                                    statusNoticeIsError =
+                                                        if (clarifyNoticeState.notice != null) {
+                                                            clarifyNoticeState.isError
+                                                        } else {
+                                                            false
+                                                        },
                                                     hasRecoveryDraft = draft.recovery != null,
                                                     directClarify = direct,
                                                     promptBusy = promptBusy,
@@ -1040,7 +1065,7 @@ internal class SessionBubbleHost(
             turn.parts
                 .filterIsInstance<Part.Approval>()
                 .lastOrNull { it.requestId == requestId && it.pendingQuestionOrApproval() } ?: return
-        if (native == null || native.connection == null || !native.canAnswer(prompt)) {
+        if (native == null || native.connection == null || session.blocksPromptResponses(turn) || !native.canAnswer(prompt)) {
             openFromBubble()
             return
         }
@@ -1079,7 +1104,7 @@ internal class SessionBubbleHost(
             turn.parts
                 .filterIsInstance<Part.Clarify>()
                 .lastOrNull { it.requestId == requestId && it.pendingQuestionOrApproval() } ?: return
-        if (native.connection == null || !native.canAnswer(prompt)) {
+        if (native.connection == null || session.blocksPromptResponses(turn) || !native.canAnswer(prompt)) {
             openFromBubble()
             return
         }

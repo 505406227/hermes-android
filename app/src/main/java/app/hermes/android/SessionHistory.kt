@@ -340,6 +340,7 @@ internal fun SessionState.applyLocalRewindState(
     historyRetrying = false
     messages = pruned
     cachedPreview = pruneMessagesForRewind(cachedPreview, targetMessageId, newHeadId)
+    pruneInProcessCardScopes()
     awaitingEarlierReply = false
     appliedHistory = null
     knownRawServerIds = keptRawIds
@@ -498,6 +499,7 @@ internal fun SessionState.applyLatestPage(
         }
     previewUnavailable = false
     reconcileLiveInput(evicted)
+    pruneInProcessCardScopes()
     knownRawServerIds = earlier + rawIds
     if (reset) earlierRawNonIdCount = 0
     serverLoaded = knownRawServerIds.size + earlierRawNonIdCount + rawNonIdCount
@@ -593,7 +595,10 @@ internal suspend fun runLoadMore(
             val hiddenOrDroppedIds = rawPageIds - mapped.mapNotNull { it.serverId }.toSet()
             if (hiddenOrDroppedIds.isNotEmpty()) {
                 val filteredHost = host.messages.filterNot { it.serverId != null && it.serverId in hiddenOrDroppedIds }
-                if (filteredHost.size != host.messages.size) host.messages = filteredHost
+                if (filteredHost.size != host.messages.size) {
+                    host.messages = filteredHost
+                    session?.pruneInProcessCardScopes()
+                }
                 onEvictHidden(hiddenOrDroppedIds)
             }
             val pageOldestId = rawPageIds.minOrNull()
@@ -621,6 +626,7 @@ internal suspend fun runLoadMore(
             val fresh = mergeOlder(mapped, bound).filter { it.serverId == null || it.serverId !in known }
             if (fresh.isNotEmpty() || unverified.isNotEmpty() || bound !== original) {
                 host.messages = prefix + fresh + bound
+                session?.pruneInProcessCardScopes()
             }
             val updated = known + rawPageIds
             val nonIdCount = raw.count { it.serverId == null }
@@ -704,6 +710,7 @@ private fun sameEchoTail(
 ): Boolean {
     if (local.serverId != null || local.localInterjectionOf != null || fetched.serverId == null || local.nativeFailure != null) return false
     if (local.localSubmissionId != null || !local.sameInputKind(fetched)) return false
+    if (local.nativeAdmissionId != null && fetched.nativeAdmissionId != local.nativeAdmissionId) return false
     if (fetched.role != local.role) return false
     if (fetched.messageUid != null && local.messageUid != null && fetched.messageUid != local.messageUid) return false
     val ft = fetched.plainText

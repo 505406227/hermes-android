@@ -20,6 +20,19 @@ internal fun SessionState.canRequestStop(turn: LiveTurn): Boolean {
         feedback.pendingStop() == null
 }
 
+internal fun SessionState.hasPendingStopFor(turn: LiveTurn): Boolean {
+    val pending = feedback.pendingStop() ?: return false
+    val record = StopRecord.read(pending.operation)
+    // Fail closed if the persisted stop record is unreadable/legacy until invalidated or reviewed.
+    // Otherwise match strictly via StopRecord.belongsTo so a stale record never blocks a new turn.
+    return record == null || record.belongsTo(this, turn)
+}
+
+internal fun SessionState.blocksPromptResponses(turn: LiveTurn): Boolean {
+    val native = turn.native ?: return false
+    return native.stopping || hasPendingStopFor(turn)
+}
+
 /** Stored in the account-specific conversation slot. Contains no text or repeatable command.
  * Before the admission arrives only a submission id may be known. It permits a receipt
  * check, never an interrupt on whichever task happens to occupy the session. */

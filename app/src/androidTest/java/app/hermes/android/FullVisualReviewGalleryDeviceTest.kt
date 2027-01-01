@@ -335,67 +335,89 @@ class FullVisualReviewGalleryDeviceTest {
                             overflow = {},
                         )
                         ChatScreen(
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
                             p = LocalPalette.current,
                             session = session,
-                            hint = null,
-                            loadScope = scope,
-                            loadPage = { _, _ -> null },
-                            queue = queue,
-                            queueActions = queueActions,
-                            attachmentIntake = intake,
-                            onSendDroppedPhoto = { _, _ -> false },
-                            onSend = {},
-                            onStop = {},
-                            onRetry = {},
-                            onRetryHistory = {},
-                            onTogglePart = { _, _ -> },
-                            onSettled = {},
-                            onApproval = { _, _, _ -> },
-                            onClarify = { _, _, _ -> },
-                            onBranch = {},
-                            onSpeakReply = { _, _ -> },
-                            canRegenerateLast = !viewOnly,
-                            onRegenerateLast = if (!viewOnly) ({}) else null,
-                            canEditResend = !viewOnly,
-                            onEditResend = if (!viewOnly) ({ _, _, done -> done(true) }) else null,
-                            allowSessionApproval = true,
-                            recoveryActions = recoveryActions,
-                            pendingRewindRecovery = pendingRewind,
-                            onRestorePendingRewind = if (pendingRewind != null) ({}) else null,
-                            onCheckPendingRewindProgress = if (pendingRewind != null) ({}) else null,
-                            onBringBackPendingRewindDraft = if (pendingRewind != null) ({ true }) else null,
-                            onDismissPendingRewind = if (pendingRewind != null) ({}) else null,
-                            serverQueue =
-                                ServerQueueControls(
-                                    held = serverQueueHeld,
-                                    count = serverQueueCount,
-                                    unconfirmed = serverQueueUnconfirmed,
-                                    onResume = if (serverQueueHeld) ({}) else null,
-                                    rows = serverQueueRows,
-                                    onDiscardLost = if (serverQueueRows.any { it.isLostUnknown }) ({}) else null,
+                            access =
+                                ChatSessionAccess(
+                                    externalChannelLabel = channel,
+                                    composerLayoutVariant = composerLayoutVariant,
                                 ),
-                            detachedHold =
-                                DetachedHoldControls(
-                                    hold = detachedHold,
-                                    onRecheck = if (detachedHold != null) ({}) else null,
-                                    onInspect = if (detachedHold != null) ({}) else null,
-                                    onKeepPaused = if (detachedHold != null) ({}) else null,
+                            history =
+                                ChatHistoryPaging(
+                                    loadScope = scope,
+                                    loadPage = { _, _ -> null },
+                                    onRetryHistory = {},
                                 ),
-                            goalStrip =
-                                GoalStripControls(
-                                    snapshot = goalSnapshot,
-                                    onPause = if (goalSnapshot != null) ({}) else null,
-                                    onResume = if (goalSnapshot != null) ({}) else null,
-                                    onDismiss = if (goalSnapshot != null) ({}) else null,
+                            turns =
+                                ChatTurnActions(
+                                    onSend = {},
+                                    onStop = {},
+                                    onRetry = {},
+                                    onSettled = {},
+                                    onTogglePart = { _, _ -> },
+                                    onApproval = { _, _, _ -> },
+                                    onClarify = { _, _, _ -> },
+                                    allowSessionApproval = true,
+                                    recoveryActions = recoveryActions,
                                 ),
-                            composerLayoutVariant = composerLayoutVariant,
-                            sessionChoices = if (viewOnly) null else liveChoices,
-                            externalChannelLabel = channel,
-                            timelineRemoteEntries = remote,
-                            statusBarConfig = ChatStatusBarConfig(),
-                            onOpenTimelineSheet = {},
-                            onTimelineJumpToNode = {},
+                            composer =
+                                ChatComposerSlice(
+                                    queue = queue,
+                                    queueActions = queueActions,
+                                    attachmentIntake = intake,
+                                    onSendDroppedPhoto = { _, _ -> false },
+                                ),
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            voice = VoiceDictationSlice(onSpeakReply = { _, _ -> }),
+                            rewind =
+                                ChatRewindSlice(
+                                    canEditResend = !viewOnly,
+                                    onEditResend = if (!viewOnly) ({ _, _, done -> done(true) }) else null,
+                                    canRegenerateLast = !viewOnly,
+                                    onRegenerateLast = if (!viewOnly) ({}) else null,
+                                    pendingRewindRecovery = pendingRewind,
+                                    onRestorePendingRewind = if (pendingRewind != null) ({}) else null,
+                                    onCheckPendingRewindProgress = if (pendingRewind != null) ({}) else null,
+                                    onBringBackPendingRewindDraft = if (pendingRewind != null) ({ true }) else null,
+                                    onDismissPendingRewind = if (pendingRewind != null) ({}) else null,
+                                ),
+                            transcript =
+                                ChatTranscriptToolsSlice(
+                                    timelineRemoteEntries = remote,
+                                    onOpenTimelineSheet = {},
+                                    onTimelineJumpToNode = {},
+                                ),
+                            controls =
+                                ChatStatusAndControlsSlice(
+                                    sessionChoices = if (viewOnly) null else liveChoices,
+                                    statusBarConfig = ChatStatusBarConfig(),
+                                ),
+                            queueControls =
+                                ChatQueueControlsSlice(
+                                    serverQueue =
+                                        ServerQueueControls(
+                                            held = serverQueueHeld,
+                                            count = serverQueueCount,
+                                            unconfirmed = serverQueueUnconfirmed,
+                                            onResume = if (serverQueueHeld) ({}) else null,
+                                            rows = serverQueueRows,
+                                            onDiscardLost = if (serverQueueRows.any { it.isLostUnknown }) ({}) else null,
+                                        ),
+                                    detachedHold =
+                                        DetachedHoldControls(
+                                            hold = detachedHold,
+                                            onRecheck = if (detachedHold != null) ({}) else null,
+                                            onInspect = if (detachedHold != null) ({}) else null,
+                                            onKeepPaused = if (detachedHold != null) ({}) else null,
+                                        ),
+                                    goalStrip =
+                                        GoalStripControls(
+                                            snapshot = goalSnapshot,
+                                            onPause = if (goalSnapshot != null) ({}) else null,
+                                            onResume = if (goalSnapshot != null) ({}) else null,
+                                            onDismiss = if (goalSnapshot != null) ({}) else null,
+                                        ),
+                                ),
                         )
                     }
                 }

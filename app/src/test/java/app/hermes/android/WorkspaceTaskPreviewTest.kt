@@ -240,4 +240,36 @@ class WorkspaceTaskPreviewTest {
         session.live?.parts = listOf(card.copy(description = "改为另一个操作"))
         assertNull(source.pendingCard(session))
     }
+
+    @Test
+    fun previewControllerDismissesOnlyMatchingInstanceAndClosesOnClear() {
+        val controller = WorkspaceTaskPreviewController()
+        var entered = 0
+        val first = WorkspaceTaskPreview(read = { null }, openSource = { entered++ })
+        val second = WorkspaceTaskPreview(read = { null }, openSource = { entered++ })
+
+        assertFalse(controller.isOpen)
+        controller.show(first)
+        assertTrue(controller.isOpen)
+        assertSame(first, controller.active)
+
+        controller.show(second)
+        controller.dismiss(first)
+        assertSame(second, controller.active)
+
+        controller.dismiss(second)
+        assertFalse(controller.isOpen)
+        assertNull(controller.active)
+
+        val live =
+            WorkspaceTaskPreview(
+                read = { WorkspaceTaskDetails("s", "t", "e", null, "进入") },
+                openSource = { entered++ },
+            )
+        controller.show(live)
+        controller.clear()
+        assertFalse(controller.isOpen)
+        assertFalse(live.enter())
+        assertEquals(0, entered)
+    }
 }

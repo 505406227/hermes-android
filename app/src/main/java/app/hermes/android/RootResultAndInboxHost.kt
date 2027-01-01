@@ -742,13 +742,7 @@ internal fun rememberRootResultAndInboxCoordinator(
     isSessionDenied: (SessionState) -> Boolean,
     currentForkParentMap: () -> Map<String, Set<String>>,
     openBotDraft: (String, Int) -> Unit,
-    openWorkspaceSession: (
-        id: String,
-        rowId: Long?,
-        profile: String?,
-        sourceHint: String?,
-        beforeOpen: (SessionState, DirectorySession?) -> Boolean,
-    ) -> Boolean,
+    sessionOpener: WorkspaceSessionOpener,
     selectGroup: (SessionState) -> Unit,
     draftForGroup: (HostedGroupRoom) -> SessionState,
     revealDestinationChat: () -> Unit,
@@ -985,11 +979,11 @@ internal fun rememberRootResultAndInboxCoordinator(
             ResultKind.Native -> {
                 if (!canListSessions(profile)) return false
                 val opened =
-                    openWorkspaceSession(
-                        source.owner,
-                        item.discussionRow,
-                        profile,
-                        null,
+                    sessionOpener.openSession(
+                        id = source.owner,
+                        rowId = item.discussionRow,
+                        profile = profile,
+                        sourceHint = null,
                     ) { target, directory ->
                         if (isSessionDenied(target) ||
                             directory?.allKnownKeys()?.any { taskAccess.sessionHidden(profile, it) } == true
@@ -1345,13 +1339,7 @@ internal fun RootParityReviewOverlay(
     isSessionDenied: (SessionState) -> Boolean,
     localSnapshot: (SessionState) -> UnreadSnapshot,
     openLocalEntry: (ConversationReads.Entry) -> Boolean,
-    openWorkspaceSession: (
-        id: String,
-        rowId: Long?,
-        profile: String?,
-        sourceHint: String?,
-        beforeOpen: (SessionState, DirectorySession?) -> Boolean,
-    ) -> Boolean,
+    sessionOpener: WorkspaceSessionOpener,
 ) {
     parity.review?.let { selection ->
         val source = selection.item.source
@@ -1411,11 +1399,11 @@ internal fun RootParityReviewOverlay(
                             openLocalEntry(ConversationReads.Entry(exact, localSnapshot(exact)))
                         source.location != null || sid.isNullOrBlank() -> false
                         else ->
-                            openWorkspaceSession(
-                                sid,
-                                null,
-                                targetProfile,
-                                if (source.schedule != null) "cron" else null,
+                            sessionOpener.openSession(
+                                id = sid,
+                                rowId = null,
+                                profile = targetProfile,
+                                sourceHint = if (source.schedule != null) "cron" else null,
                             ) { target, entry ->
                                 taskAccess.retains(owner, sid) &&
                                     target.botProfile == targetProfile &&

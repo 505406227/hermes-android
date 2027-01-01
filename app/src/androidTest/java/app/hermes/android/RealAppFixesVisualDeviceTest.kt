@@ -226,39 +226,56 @@ class RealAppFixesVisualDeviceTest {
                             overflow = {},
                         )
                         ChatScreen(
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
                             p = LocalPalette.current,
                             session = session,
-                            hint = null,
-                            loadScope = loadScope,
-                            loadPage = { _, _ -> null },
-                            queue = activeQueue,
-                            queueActions = queueActions,
-                            attachmentIntake = intake,
-                            onSendDroppedPhoto = { _, _ -> false },
-                            runningInput = RunningInput.Queue,
-                            onSend = {},
-                            onStop = {},
-                            onRetry = {},
-                            onRetryHistory = {},
-                            onTogglePart = { _, _ -> },
-                            onSettled = {},
-                            onApproval = { _, _, _ -> },
-                            onClarify = { _, _, _ -> },
-                            onBranch = {},
-                            serverQueue =
-                                ServerQueueControls(
-                                    held = serverQueueHeld,
-                                    count = serverQueueCount,
-                                    unconfirmed = serverQueueUnconfirmed,
-                                    onResume = if (serverQueueHeld) ({}) else null,
+                            access = ChatSessionAccess(),
+                            history =
+                                ChatHistoryPaging(
+                                    loadScope = loadScope,
+                                    loadPage = { _, _ -> null },
+                                    onRetryHistory = {},
                                 ),
-                            sessionChoices = choices,
-                            timelineRemoteEntries = remoteEntries,
-                            statusBarConfig = statusBarConfig,
-                            liveMetrics = liveMetrics,
-                            onOpenTimelineSheet = {},
-                            onTimelineJumpToNode = {},
+                            turns =
+                                ChatTurnActions(
+                                    onSend = {},
+                                    onStop = {},
+                                    onRetry = {},
+                                    onSettled = {},
+                                    onTogglePart = { _, _ -> },
+                                    onApproval = { _, _, _ -> },
+                                    onClarify = { _, _, _ -> },
+                                    runningInput = RunningInput.Queue,
+                                ),
+                            composer =
+                                ChatComposerSlice(
+                                    queue = activeQueue,
+                                    queueActions = queueActions,
+                                    attachmentIntake = intake,
+                                    onSendDroppedPhoto = { _, _ -> false },
+                                ),
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            transcript =
+                                ChatTranscriptToolsSlice(
+                                    timelineRemoteEntries = remoteEntries,
+                                    onOpenTimelineSheet = {},
+                                    onTimelineJumpToNode = {},
+                                ),
+                            controls =
+                                ChatStatusAndControlsSlice(
+                                    sessionChoices = choices,
+                                    statusBarConfig = statusBarConfig,
+                                    liveMetrics = liveMetrics,
+                                ),
+                            queueControls =
+                                ChatQueueControlsSlice(
+                                    serverQueue =
+                                        ServerQueueControls(
+                                            held = serverQueueHeld,
+                                            count = serverQueueCount,
+                                            unconfirmed = serverQueueUnconfirmed,
+                                            onResume = if (serverQueueHeld) ({}) else null,
+                                        ),
+                                ),
                         )
                     }
                 }

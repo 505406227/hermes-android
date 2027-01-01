@@ -6,6 +6,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -308,5 +309,101 @@ class HistoryWindowInvariantTest {
         assertEquals(setOf(1L), session.knownRawServerIds)
         assertEquals(2, session.serverLoaded)
         assertEquals(listOf("legacy-only"), session.messages.map { it.plainText })
+    }
+
+    @Test
+    fun inProcessCardScopePreservesIdentityAcrossPrependNeverPersistsAndPrunesDroppedRefs() =
+        runBlocking {
+            val anchor = ChatMsg("user", listOf(Part.Text("anchor")), serverId = 10L)
+            val cardMsg = ChatMsg("assistant", listOf(Part.Text("choice card")))
+            val duplicateTextCopy = cardMsg.copy()
+            session.messages = listOf(anchor, cardMsg)
+            session.knownRawServerIds = setOf(10L)
+            session.serverLoaded = 1
+            session.reachedBeginning = false
+            session.noMore = false
+
+            val originalScope = session.inProcessCardScope(cardMsg)
+            assertTrue(originalScope.startsWith("mem:"))
+            assertFalse(isPersistableChoiceCardKey(originalScope))
+            assertNotEquals(originalScope, session.inProcessCardScope(duplicateTextCopy))
+
+            assertTrue(
+                loadEarlierMessages(session) { _, _ ->
+                    HistoryPage(
+                        listOf(
+                            SessionMessage("user", "older-1", serverId = 1L),
+                            SessionMessage("assistant", "choice card", serverId = 2L),
+                        ),
+                        hasMore = false,
+                    )
+                },
+            )
+
+            // Prepending shifted cardMsg from index 1 to index 3; its object identity keeps the exact mem: scope.
+            assertEquals(3, session.messages.indexOfFirst { it === cardMsg })
+            assertEquals(originalScope, session.inProcessCardScope(cardMsg))
+            val prependedScope = session.inProcessCardScope(session.messages[1])
+            assertTrue(prependedScope.startsWith("mem:"))
+            assertNotEquals(originalScope, prependedScope)
+
+            // Dropped references are pruned after applyLatestPage so they never leak.
+            session.applyLatestPage(
+                HistoryPage(listOf(SessionMessage("user", "anchor", serverId = 10L)), hasMore = false),
+                replaceExisting = true,
+            )
+            assertNotEquals(originalScope, session.inProcessCardScope(cardMsg))
+            assertNotEquals(prependedScope, session.inProcessCardScope(duplicateTextCopy))
+        }
+
+    @Test
+    fun mergeHistoryWindowRetainsLocalAdmissionTailWhenFetchedAdmissionIsMissingOrDifferent() {
+        val localAdmA =
+            ChatMsg(
+                role = "assistant",
+                parts = listOf(Part.Text("same text")),
+                serverId = null,
+                sentAt = 1_000L,
+                nativeAdmissionId = "adm-A",
+            )
+        val fetchedMissingAdm =
+            ChatMsg(
+                role = "assistant",
+                parts = listOf(Part.Text("same text")),
+                serverId = 99L,
+                sentAt = 1_000L,
+                nativeAdmissionId = null,
+            )
+        val fetchedOtherAdm = fetchedMissingAdm.copy(nativeAdmissionId = "adm-B")
+        val fetchedSameAdm = fetchedMissingAdm.copy(nativeAdmissionId = "adm-A")
+
+        // Case 1: fetched lacks nativeAdmissionId -> keep local adm-A row.
+        val missingMerged = mergeHistoryWindow(listOf(fetchedMissingAdm), listOf(localAdmA), emptySet(), 99L, true)
+        assertEquals(listOf(99L, null), missingMerged.messages.map { it.serverId })
+        assertEquals(listOf(null, "adm-A"), missingMerged.messages.map { it.nativeAdmissionId })
+
+        // Case 2: fetched has different nativeAdmissionId -> keep local adm-A row.
+        val otherMerged = mergeHistoryWindow(listOf(fetchedOtherAdm), listOf(localAdmA), emptySet(), 99L, true)
+        assertEquals(listOf(99L, null), otherMerged.messages.map { it.serverId })
+        assertEquals(listOf("adm-B", "adm-A"), otherMerged.messages.map { it.nativeAdmissionId })
+
+        // Case 3: fetched has exact matching nativeAdmissionId -> local duplicate may be stripped safely.
+        val sameMerged = mergeHistoryWindow(listOf(fetchedSameAdm), listOf(localAdmA), emptySet(), 99L, true)
+        assertEquals(listOf(99L), sameMerged.messages.map { it.serverId })
+        assertEquals(listOf("adm-A"), sameMerged.messages.map { it.nativeAdmissionId })
+
+        // Multi-row echo block with mismatched admissionId must also stay retained.
+        val localUser = ChatMsg("user", listOf(Part.Text("ask")), serverId = null, sentAt = 900L)
+        val fetchedUser = ChatMsg("user", listOf(Part.Text("ask")), serverId = 98L, sentAt = 900L)
+        val blockMerged =
+            mergeHistoryWindow(
+                listOf(fetchedUser, fetchedOtherAdm),
+                listOf(localUser, localAdmA),
+                emptySet(),
+                98L,
+                true,
+            )
+        assertEquals(listOf(98L, 99L, null, null), blockMerged.messages.map { it.serverId })
+        assertEquals(listOf(null, "adm-B", null, "adm-A"), blockMerged.messages.map { it.nativeAdmissionId })
     }
 }

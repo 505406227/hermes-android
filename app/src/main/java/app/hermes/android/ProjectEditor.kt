@@ -14,6 +14,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,6 +36,13 @@ internal class ProjectEditorTarget(
     val suggestedName: String = "",
 )
 
+internal data class ProjectEditorLeaveState(
+    val inFlight: Boolean = false,
+    val unsaved: Boolean = false,
+    val pending: Boolean = false,
+    val needsRefresh: Boolean = false,
+)
+
 @Composable
 internal fun ProjectEditor(
     target: ProjectEditorTarget,
@@ -45,6 +54,13 @@ internal fun ProjectEditor(
     onShared: (ProjectSharing, ProjectRecord) -> Unit,
     restore: Boolean = false,
     botLabels: Map<String, String> = emptyMap(),
+    scheduleNavigation: ScheduleNavigation? = null,
+    externalLeaveRequest: Int = 0,
+    hasExternalLeavePending: Boolean = false,
+    onLeaveStateChanged: (ProjectEditorLeaveState) -> Unit = {},
+    onExternalLeaveConfirm: ((refresh: Boolean) -> Unit)? = null,
+    onExternalLeaveDismissed: () -> Unit = {},
+    onExternalLeaveBlocked: (DirectedProjectOutcome) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     var saved by remember(target) { mutableStateOf(target.original) }
@@ -71,6 +87,7 @@ internal fun ProjectEditor(
     var needsRefresh by remember(target) { mutableStateOf(false) }
     var changed by remember(target) { mutableStateOf(false) }
     var discard by remember(target) { mutableStateOf(false) }
+    var externalDiscard by remember(target) { mutableStateOf(false) }
     val editable = pending == null && !inFlight && !needsRefresh
     val unsaved =
         if (creating) {
@@ -78,13 +95,42 @@ internal fun ProjectEditor(
         } else {
             fields != record.fields
         }
+    val leaveState =
+        ProjectEditorLeaveState(
+            inFlight = inFlight,
+            unsaved = unsaved,
+            pending = pending != null,
+            needsRefresh = changed || needsRefresh,
+        )
+    SideEffect { onLeaveStateChanged(leaveState) }
 
     fun leave() {
         if (inFlight) return
         if (unsaved && pending == null) {
+            externalDiscard = false
             discard = true
         } else {
             onClose(changed || needsRefresh || pending != null)
+        }
+    }
+
+    LaunchedEffect(hasExternalLeavePending) {
+        if (!hasExternalLeavePending && externalDiscard) {
+            externalDiscard = false
+            discard = false
+        }
+    }
+
+    LaunchedEffect(externalLeaveRequest) {
+        if (externalLeaveRequest == 0) return@LaunchedEffect
+        when {
+            inFlight -> onExternalLeaveBlocked(DirectedProjectOutcome.BlockedInFlight)
+            pending != null -> onExternalLeaveBlocked(DirectedProjectOutcome.BlockedPending)
+            unsaved -> {
+                externalDiscard = true
+                discard = true
+            }
+            else -> onExternalLeaveConfirm?.invoke(changed || needsRefresh) ?: onClose(changed || needsRefresh)
         }
     }
 
@@ -153,7 +199,18 @@ internal fun ProjectEditor(
     }
 
     val formValid = fields.normalized().valid() && (initialPath.isEmpty() || projectDirectoryPath(initialPath))
-    BackHandler(enabled = LocalPaneBackEnabled.current) { leave() }
+    val paneBackEnabled = LocalPaneBackEnabled.current
+    if (scheduleNavigation != null && paneBackEnabled) {
+        scheduleNavigation.Bind(
+            inPane = true,
+            canLeave = { !inFlight && !unsaved && pending == null },
+            back = {
+                leave()
+                true
+            },
+        )
+    }
+    BackHandler(enabled = paneBackEnabled) { leave() }
     Column(Modifier.fillMaxSize()) {
         HermesPageTopBar(if (creating) "新建项目" else "项目资料", ::leave, backEnabled = !inFlight) {
             if (inFlight) {
@@ -255,8 +312,24 @@ internal fun ProjectEditor(
             confirmLabel = "放弃更改",
             cancelLabel = "继续编辑",
             destructive = true,
-            onDismiss = { discard = false },
-            onConfirm = { onClose(changed || needsRefresh) },
+            onDismiss = {
+                discard = false
+                if (externalDiscard) {
+                    externalDiscard = false
+                    onExternalLeaveDismissed()
+                }
+            },
+            onConfirm = {
+                if (inFlight) return@HermesConfirmDialog
+                discard = false
+                val fromExternal = externalDiscard
+                externalDiscard = false
+                if (fromExternal && onExternalLeaveConfirm != null) {
+                    onExternalLeaveConfirm(changed || needsRefresh)
+                } else {
+                    onClose(changed || needsRefresh)
+                }
+            },
         )
     }
 }

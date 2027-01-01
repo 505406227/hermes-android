@@ -180,26 +180,32 @@ class InputReentryDeviceTest {
                 if (open.value) {
                     HermesTheme {
                         ChatScreen(
-                            LocalPalette.current,
-                            session,
-                            hint = null,
-                            allowHistory = allowed.value,
-                            allowChat = false,
-                            loadScope = rememberCoroutineScope(),
-                            loadPage = { _, _ -> null },
-                            onSend = { error("Unexpected submission") },
-                            onStop = ::pauseOffline,
-                            queue = session.queue,
-                            queueActions = queueActions,
-                            attachmentIntake = intake,
-                            onSendDroppedPhoto = { _, _ -> false },
-                            onBranch = {},
-                            onApproval = { _, _, _ -> },
-                            onClarify = { _, _, _ -> },
-                            onRetry = {},
-                            onRetryHistory = {},
-                            onTogglePart = { _, _ -> },
-                            onSettled = {},
+                            p = LocalPalette.current,
+                            session = session,
+                            access = ChatSessionAccess(allowHistory = allowed.value, allowChat = false),
+                            history =
+                                ChatHistoryPaging(
+                                    loadScope = rememberCoroutineScope(),
+                                    loadPage = { _, _ -> null },
+                                    onRetryHistory = {},
+                                ),
+                            turns =
+                                ChatTurnActions(
+                                    onSend = { error("Unexpected submission") },
+                                    onStop = ::pauseOffline,
+                                    onRetry = {},
+                                    onSettled = {},
+                                    onTogglePart = { _, _ -> },
+                                    onApproval = { _, _, _ -> },
+                                    onClarify = { _, _, _ -> },
+                                ),
+                            composer =
+                                ChatComposerSlice(
+                                    queue = session.queue,
+                                    queueActions = queueActions,
+                                    attachmentIntake = intake,
+                                    onSendDroppedPhoto = { _, _ -> false },
+                                ),
                         )
                     }
                 }
@@ -951,28 +957,38 @@ class InputReentryDeviceTest {
                 HermesTheme {
                     Box(bounds, propagateMinConstraints = true) {
                         ChatScreen(
-                            LocalPalette.current,
-                            session,
-                            hint = null,
-                            allowHistory = false,
-                            historyBlockedMessage = blocked.value.takeIf { allowed.value },
-                            allowDraft = allowed.value,
-                            allowChat = true,
-                            loadScope = rememberCoroutineScope(),
-                            loadPage = { _, _ -> null },
-                            onSend = { error("Unexpected submission") },
-                            onStop = {},
-                            queue = session.queue,
-                            queueActions = queueActions,
-                            attachmentIntake = intake,
-                            onSendDroppedPhoto = { _, _ -> false },
-                            onBranch = {},
-                            onApproval = { _, _, _ -> },
-                            onClarify = { _, _, _ -> },
-                            onRetry = {},
-                            onRetryHistory = {},
-                            onTogglePart = { _, _ -> },
-                            onSettled = {},
+                            p = LocalPalette.current,
+                            session = session,
+                            access =
+                                ChatSessionAccess(
+                                    allowHistory = false,
+                                    historyBlockedMessage = blocked.value.takeIf { allowed.value },
+                                    allowDraft = allowed.value,
+                                    allowChat = true,
+                                ),
+                            history =
+                                ChatHistoryPaging(
+                                    loadScope = rememberCoroutineScope(),
+                                    loadPage = { _, _ -> null },
+                                    onRetryHistory = {},
+                                ),
+                            turns =
+                                ChatTurnActions(
+                                    onSend = { error("Unexpected submission") },
+                                    onStop = {},
+                                    onRetry = {},
+                                    onSettled = {},
+                                    onTogglePart = { _, _ -> },
+                                    onApproval = { _, _, _ -> },
+                                    onClarify = { _, _, _ -> },
+                                ),
+                            composer =
+                                ChatComposerSlice(
+                                    queue = session.queue,
+                                    queueActions = queueActions,
+                                    attachmentIntake = intake,
+                                    onSendDroppedPhoto = { _, _ -> false },
+                                ),
                         )
                     }
                 }

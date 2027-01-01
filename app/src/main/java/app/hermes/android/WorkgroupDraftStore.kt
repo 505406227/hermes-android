@@ -231,6 +231,17 @@ internal class WorkgroupDraftStore(
 
     fun project(room: HostedGroupRoom): String = prefs.getString("project:${room.key}", null) ?: room.name
 
+    fun proposalSource(
+        room: HostedGroupRoom,
+        eventId: String,
+        plan: WorkgroupProposal,
+    ): String =
+        if (stage(room)?.next == plan.stage && project(room) == plan.project) {
+            "next:${room.key}:${plan.stage.wire}"
+        } else {
+            "group:${room.key}:$eventId"
+        }
+
     fun projectStage(room: HostedGroupRoom): ProjectStageRoom? =
         projectStageRoom(room, prefs.getString("project:${room.key}", null), stage(room))
 

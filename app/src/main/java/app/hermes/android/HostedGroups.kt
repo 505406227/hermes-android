@@ -8,9 +8,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -73,7 +77,18 @@ internal class HostedGroups(
     private val inFlightActions = mutableSetOf<String>()
     private val seenBroadcastsLock = Any()
     private val seenBroadcasts = LinkedHashSet<String>()
+
+    private data class InFlightRoomList(
+        val version: Long?,
+        val manual: Boolean,
+        val job: Deferred<Unit>,
+    )
+
     private val peerTimers = CoroutineScope(Dispatchers.Default + SupervisorJob())
+    private val refreshScope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
+    private val roomListLock = Any()
+    private val inFlightRoomLists = mutableMapOf<String, InFlightRoomList>()
+    private val activeRoomListJobs = mutableMapOf<String, MutableSet<Deferred<Unit>>>()
     private val peerVault = PeerGrantVault(elapsed = SystemClock::elapsedRealtime, cleanup = peerTimers)
 
     fun retainPeerLogin(revision: Int) = peerVault.retainLogin(revision)
@@ -81,7 +96,12 @@ internal class HostedGroups(
     @Volatile
     private var allowedHosts: Set<String>? = null
 
+    @Volatile
+    private var closedFlag = false
+
     private var closed by mutableStateOf(false)
+
+    private fun currentProfileVersion(profile: String): Long? = synchronized(roomListLock) { profileVersions[profile] }
 
     init {
         for ((key, value) in storage.all) {
@@ -691,9 +711,17 @@ internal class HostedGroups(
         if (closed) return
         val previous = allowedHosts.orEmpty()
         allowedHosts = allowed
-        for (profile in (directory.keys + rosters.keys + previous + bindings.values.map { it.profile }) - allowed) {
+        val inFlightProfiles = synchronized(roomListLock) { inFlightRoomLists.keys.toSet() }
+        val candidates =
+            directory.keys +
+                rosters.keys +
+                previous +
+                inFlightProfiles +
+                bindings.values.map { it.profile }
+        for (profile in candidates - allowed) {
             if (profile in previous ||
                 profile in rosters ||
+                profile in inFlightProfiles ||
                 !directory[profile].isNullOrEmpty() ||
                 bindings.values.any { it.profile == profile && it.created }
             ) {
@@ -736,9 +764,21 @@ internal class HostedGroups(
         rememberDirectory(room.profile, remaining, changedKey = room.key)
     }
 
-    private fun forgetProfile(profile: String) {
+    private fun forgetProfile(
+        profile: String,
+        activeJob: Job? = null,
+    ) {
         peerVault.forget(profile)
-        profileVersions[profile] = (profileVersions[profile] ?: 0) + 1
+        val staleJobs =
+            synchronized(roomListLock) {
+                profileVersions[profile] = (profileVersions[profile] ?: 0L) + 1L
+                inFlightRoomLists.remove(profile)
+                activeRoomListJobs
+                    .remove(profile)
+                    .orEmpty()
+                    .filter { it !== activeJob }
+            }
+        staleJobs.forEach { it.cancel() }
         val rooms = directory[profile].orEmpty() + bindings.values.filter { it.profile == profile && it.created }
         for (room in rooms.distinctBy { it.key }) forgetHistory(room)
         clearBoundRoomContexts { it.profile == profile }
@@ -826,14 +866,83 @@ internal class HostedGroups(
         profile: String,
         manual: Boolean = true,
     ) {
-        directoryLock.withLock {
-            ensureHost(profile)
-            val version = profileVersions[profile]
+        refreshRoomsWithRead(profile, manual) { isManual, block ->
+            gatewayFor(profile).withRoomReads(profile, isManual, block = block)
+        }
+    }
+
+    internal suspend fun refreshRoomsWithRead(
+        profile: String,
+        manual: Boolean = true,
+        read: suspend (manual: Boolean, block: suspend (GroupRpc) -> Unit) -> Unit,
+    ) {
+        var retried = false
+        while (true) {
+            val (job, needsStart, retryOnDefer) =
+                synchronized(roomListLock) {
+                    ensureHost(profile)
+                    val version = profileVersions[profile]
+                    val existing = inFlightRoomLists[profile]
+                    if (existing != null &&
+                        existing.version == version &&
+                        !existing.job.isCompleted &&
+                        !existing.job.isCancelled &&
+                        (!retried || existing.manual)
+                    ) {
+                        Triple(existing.job, false, manual && !existing.manual && !retried)
+                    } else {
+                        lateinit var created: Deferred<Unit>
+                        created =
+                            refreshScope.async(start = CoroutineStart.LAZY) {
+                                val activeJob = currentCoroutineContext()[Job]
+                                try {
+                                    directoryLock.withLock {
+                                        ensureHost(profile)
+                                        val runVersion = currentProfileVersion(profile)
+                                        if (closedFlag || runVersion != version) {
+                                            throw NativeGatewayRpcException(4003, "permission_denied")
+                                        }
+                                        try {
+                                            read(manual) { call ->
+                                                refreshDirectory(profile, runVersion, call)
+                                            }
+                                        } catch (failure: Exception) {
+                                            val stillSameVersion = currentProfileVersion(profile) == runVersion
+                                            if (!closedFlag && stillSameVersion && failure.groupAccessLost()) {
+                                                forgetProfile(profile, activeJob)
+                                            }
+                                            throw failure
+                                        }
+                                    }
+                                } finally {
+                                    synchronized(roomListLock) {
+                                        if (inFlightRoomLists[profile]?.job === activeJob) {
+                                            inFlightRoomLists.remove(profile)
+                                        }
+                                        activeRoomListJobs[profile]?.let { set ->
+                                            set.remove(created)
+                                            if (set.isEmpty()) activeRoomListJobs.remove(profile)
+                                        }
+                                    }
+                                }
+                            }
+                        inFlightRoomLists[profile] = InFlightRoomList(version, manual, created)
+                        activeRoomListJobs.getOrPut(profile) { mutableSetOf() }.add(created)
+                        Triple(created, true, false)
+                    }
+                }
+            if (needsStart) {
+                job.start()
+            }
             try {
-                gatewayFor(profile).withRoomReads(profile, manual) { call -> refreshDirectory(profile, version, call) }
-            } catch (failure: Exception) {
-                if (!closed && profileVersions[profile] == version && failure.groupAccessLost()) forgetProfile(profile)
-                throw failure
+                job.await()
+                return
+            } catch (deferred: ServiceReadDeferred) {
+                if (!retryOnDefer) throw deferred
+                retried = true
+            } catch (cancelled: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                throw NativeGatewayRpcException(4003, "permission_denied")
             }
         }
     }
@@ -921,7 +1030,7 @@ internal class HostedGroups(
         val previous = directory[profile].orEmpty().associateBy { it.key }
         val roomVersionsAtStart = roomVersions.toMap()
         val rows = listGroupRooms(profile, call = call)
-        if (!allowed(profile) || profileVersions[profile] != version) return
+        if (closedFlag || !allowed(profile) || currentProfileVersion(profile) != version) return
         val currentDir = directory[profile].orEmpty().associateBy { it.key }
         val concurrent = currentDir.filter { (key, item) -> previous[key] != item }
         val mutated = currentDir.filterKeys { key -> roomVersionsAtStart[key] != roomVersions[key] }
@@ -944,6 +1053,7 @@ internal class HostedGroups(
             bound.profile == profile &&
                 (bound.key !in available.keys || available[bound.key]?.contextLoaded == false)
         }
+        if (closedFlag || !allowed(profile) || currentProfileVersion(profile) != version) return
         rememberDirectory(profile, available.values.toList(), changedKey = null)
         val now = SystemClock.elapsedRealtime()
         val stale =
@@ -2272,6 +2382,7 @@ internal class HostedGroups(
     }
 
     fun close() {
+        closedFlag = true
         closed = true
         noticeGrant = null
         for (roomKey in histories.keys.toList()) {
@@ -2293,6 +2404,13 @@ internal class HostedGroups(
         capabilitiesByProfile.clear()
         synchronized(actionLock) { inFlightActions.clear() }
         synchronized(seenBroadcastsLock) { seenBroadcasts.clear() }
+        val activeRoomLists =
+            synchronized(roomListLock) {
+                inFlightRoomLists.clear()
+                activeRoomListJobs.values.flatten().also { activeRoomListJobs.clear() }
+            }
+        activeRoomLists.forEach { it.cancel() }
+        refreshScope.cancel()
         peerVault.clear()
         peerTimers.cancel()
     }

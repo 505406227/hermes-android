@@ -40,27 +40,38 @@ class ReplyContinuityDeviceTest {
             ui.setContent {
                 HermesTheme {
                     ChatScreen(
-                        LocalPalette.current,
-                        session,
-                        hint = null,
-                        loadScope = rememberCoroutineScope(),
-                        loadPage = { _, _ -> null },
-                        onSend = {},
-                        onStop = {},
-                        queue = ComposerQueue(),
-                        queueActions = queueActions,
-                        attachmentIntake = intake,
-                        onSendDroppedPhoto = { _, _ -> false },
-                        onBranch = {},
-                        onApproval = { _, _, _ -> },
-                        onClarify = { _, _, _ -> },
-                        onRetry = {},
-                        onRetryHistory = {},
-                        onTogglePart = { _, _ -> },
-                        onSettled = {
-                            session.messages = session.messages.commitAssistant(ChatMsg("assistant", it.historyParts(), serverId = 7L))
-                            session.live = null
-                        },
+                        p = LocalPalette.current,
+                        session = session,
+                        access = ChatSessionAccess(),
+                        history =
+                            ChatHistoryPaging(
+                                loadScope = rememberCoroutineScope(),
+                                loadPage = { _, _ -> null },
+                                onRetryHistory = {},
+                            ),
+                        turns =
+                            ChatTurnActions(
+                                onSend = {},
+                                onStop = {},
+                                onRetry = {},
+                                onSettled = {
+                                    session.messages =
+                                        session.messages.commitAssistant(
+                                            ChatMsg("assistant", it.historyParts(), serverId = 7L),
+                                        )
+                                    session.live = null
+                                },
+                                onTogglePart = { _, _ -> },
+                                onApproval = { _, _, _ -> },
+                                onClarify = { _, _, _ -> },
+                            ),
+                        composer =
+                            ChatComposerSlice(
+                                queue = ComposerQueue(),
+                                queueActions = queueActions,
+                                attachmentIntake = intake,
+                                onSendDroppedPhoto = { _, _ -> false },
+                            ),
                     )
                 }
             }

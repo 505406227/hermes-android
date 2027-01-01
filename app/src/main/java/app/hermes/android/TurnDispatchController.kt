@@ -796,7 +796,7 @@ internal class TurnDispatchController(
                 } ?: return null
         val origin = match.choiceOrigin ?: return null
         return if (match.uncertain) {
-            ChoiceCardPhase.Uncertain(origin.optionIndex)
+            ChoiceCardPhase.Uncertain(origin.optionIndex, match.id)
         } else {
             ChoiceCardPhase.Enqueued(origin.optionIndex, match.id)
         }
@@ -868,17 +868,31 @@ internal class TurnDispatchController(
             val matched =
                 choicePhases.entries
                     .filter { (key, phase) ->
-                        key.startsWith(prefix) && phase is ChoiceCardPhase.Enqueued && phase.entryId == entryId
-                    }.map { (key, phase) -> key to (phase as ChoiceCardPhase.Enqueued).index }
-                    .toMutableList()
+                        key.startsWith(prefix) &&
+                            (
+                                (phase is ChoiceCardPhase.Enqueued && phase.entryId == entryId) ||
+                                    (phase is ChoiceCardPhase.Uncertain && phase.entryId == entryId)
+                            )
+                    }.map { (key, phase) ->
+                        val optionIndex =
+                            when (phase) {
+                                is ChoiceCardPhase.Enqueued -> phase.index
+                                is ChoiceCardPhase.Uncertain -> phase.index
+                                else -> error("Unreachable phase: $phase")
+                            }
+                        key to optionIndex
+                    }.toMutableList()
             if (persistedOrigin != null &&
                 persistedOrigin.matches(profile, sid, persistedOrigin.cardKey)
             ) {
                 val originKey = choiceTrackerKey(s.key, persistedOrigin.cardKey)
                 val existing = choicePhases[originKey]
-                if ((existing == null || existing === ChoiceCardPhase.Idle || existing is ChoiceCardPhase.Enqueued) &&
-                    matched.none { it.first == originKey }
-                ) {
+                val canClaimOrigin =
+                    existing == null ||
+                        existing === ChoiceCardPhase.Idle ||
+                        (existing is ChoiceCardPhase.Enqueued && existing.entryId == entryId) ||
+                        (existing is ChoiceCardPhase.Uncertain && existing.entryId == entryId)
+                if (canClaimOrigin && matched.none { it.first == originKey }) {
                     matched += originKey to persistedOrigin.optionIndex
                 }
             }
@@ -889,7 +903,7 @@ internal class TurnDispatchController(
                         rejectedChoiceEntries.remove(key)
                     }
                     SteerDelivery.Unknown -> {
-                        choicePhases[key] = ChoiceCardPhase.Uncertain(optionIndex)
+                        choicePhases[key] = ChoiceCardPhase.Uncertain(optionIndex, entryId)
                         rejectedChoiceEntries.remove(key)
                     }
                     SteerDelivery.Rejected -> Unit
@@ -926,17 +940,31 @@ internal class TurnDispatchController(
             val matched =
                 choicePhases.entries
                     .filter { (key, phase) ->
-                        key.startsWith(prefix) && phase is ChoiceCardPhase.Enqueued && phase.entryId == entryId
-                    }.map { (key, phase) -> key to (phase as ChoiceCardPhase.Enqueued).index }
-                    .toMutableList()
+                        key.startsWith(prefix) &&
+                            (
+                                (phase is ChoiceCardPhase.Enqueued && phase.entryId == entryId) ||
+                                    (phase is ChoiceCardPhase.Uncertain && phase.entryId == entryId)
+                            )
+                    }.map { (key, phase) ->
+                        val optionIndex =
+                            when (phase) {
+                                is ChoiceCardPhase.Enqueued -> phase.index
+                                is ChoiceCardPhase.Uncertain -> phase.index
+                                else -> error("Unreachable phase: $phase")
+                            }
+                        key to optionIndex
+                    }.toMutableList()
             if (persistedOrigin != null &&
                 persistedOrigin.matches(profile, sid, persistedOrigin.cardKey)
             ) {
                 val originKey = choiceTrackerKey(s.key, persistedOrigin.cardKey)
                 val existing = choicePhases[originKey]
-                if ((existing == null || existing === ChoiceCardPhase.Idle || existing is ChoiceCardPhase.Enqueued) &&
-                    matched.none { it.first == originKey }
-                ) {
+                val canClaimOrigin =
+                    existing == null ||
+                        existing === ChoiceCardPhase.Idle ||
+                        (existing is ChoiceCardPhase.Enqueued && existing.entryId == entryId) ||
+                        (existing is ChoiceCardPhase.Uncertain && existing.entryId == entryId)
+                if (canClaimOrigin && matched.none { it.first == originKey }) {
                     matched += originKey to persistedOrigin.optionIndex
                 }
             }
@@ -963,7 +991,7 @@ internal class TurnDispatchController(
                         rejectedChoiceEntries.remove(trackerKey)
                     }
                     ChoiceSelectionOutcome.Uncertain -> {
-                        choicePhases[trackerKey] = ChoiceCardPhase.Uncertain(optionIndex)
+                        choicePhases[trackerKey] = ChoiceCardPhase.Uncertain(optionIndex, entryId)
                         rejectedChoiceEntries.remove(trackerKey)
                     }
                     ChoiceSelectionOutcome.Rejected -> {
@@ -1120,7 +1148,8 @@ internal class TurnDispatchController(
                             candidateTrackerKeys.forEach(rejectedChoiceEntries::remove)
                         }
                         ChoiceSelectionOutcome.Uncertain -> {
-                            choicePhases[trackerKey] = ChoiceCardPhase.Uncertain(optionIndex)
+                            choicePhases[trackerKey] =
+                                ChoiceCardPhase.Uncertain(optionIndex, submissionKey.takeIf { returnedEntry != null })
                             candidateTrackerKeys.forEach(rejectedChoiceEntries::remove)
                         }
                         ChoiceSelectionOutcome.Rejected -> {

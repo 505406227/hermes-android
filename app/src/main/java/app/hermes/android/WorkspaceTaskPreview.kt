@@ -5,7 +5,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -268,3 +272,40 @@ internal fun WorkspaceTaskPreviewSheet(
         }
     }
 }
+
+internal class WorkspaceTaskPreviewController {
+    var active by mutableStateOf<WorkspaceTaskPreview?>(null)
+        private set
+
+    val isOpen: Boolean
+        get() = active != null
+
+    fun show(preview: WorkspaceTaskPreview?) {
+        active = preview
+    }
+
+    fun dismiss(expected: WorkspaceTaskPreview) {
+        if (active === expected) active = null
+    }
+
+    fun clear() {
+        active?.close()
+        active = null
+    }
+
+    @Composable
+    fun Sheet() {
+        val preview = active ?: return
+        WorkspaceTaskPreviewSheet(preview) { dismiss(preview) }
+    }
+}
+
+@Composable
+internal fun rememberWorkspaceTaskPreviewController(
+    navigation: MobileNavigation,
+    workspace: HermesWorkspace?,
+    taskAccess: TaskAccess,
+): WorkspaceTaskPreviewController =
+    remember(navigation, workspace, taskAccess) {
+        WorkspaceTaskPreviewController()
+    }

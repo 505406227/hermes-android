@@ -158,27 +158,37 @@ class R15StreamingPerformanceDeviceTest {
                                 ChatScreen(
                                     p = LocalPalette.current,
                                     session = chat,
-                                    hint = null,
-                                    nativeActions = actions,
+                                    access = ChatSessionAccess(allowHistory = true, availableHeight = 440.dp),
+                                    history =
+                                        ChatHistoryPaging(
+                                            loadScope = rememberCoroutineScope(),
+                                            loadPage = { _, _ -> null },
+                                            onRetryHistory = {},
+                                        ),
+                                    turns =
+                                        ChatTurnActions(
+                                            onSend = { error("Unexpected submit") },
+                                            onStop = { error("Unexpected stop") },
+                                            onRetry = {},
+                                            onSettled = {},
+                                            onTogglePart = { _, _ -> },
+                                            onApproval = { _, _, _ -> error("Unexpected approval") },
+                                            onClarify = { _, _, _ -> error("Unexpected clarify") },
+                                        ),
+                                    composer =
+                                        ChatComposerSlice(
+                                            queue = chat.queue,
+                                            queueActions = queue,
+                                            attachmentIntake = intake,
+                                            onSendDroppedPhoto = { _, _ -> false },
+                                            nativeActions = actions,
+                                        ),
                                     modifier = Modifier.fillMaxSize(),
-                                    availableHeight = 440.dp,
-                                    allowHistory = true,
-                                    loadScope = rememberCoroutineScope(),
-                                    loadPage = { _, _ -> null },
-                                    onSend = { error("Unexpected submit") },
-                                    onStop = { error("Unexpected stop") },
-                                    queue = chat.queue,
-                                    queueActions = queue,
-                                    attachmentIntake = intake,
-                                    onSendDroppedPhoto = { _, _ -> false },
-                                    onBranch = {},
-                                    onApproval = { _, _, _ -> error("Unexpected approval") },
-                                    onClarify = { _, _, _ -> error("Unexpected clarify") },
-                                    onRetry = {},
-                                    onRetryHistory = {},
-                                    onTogglePart = { _, _ -> },
-                                    onSettled = {},
-                                    toolFullOutputs = rememberToolFullOutputMap(chat.displayHistory, chat.live, emptyMap()),
+                                    liveTasks =
+                                        ChatInlineTasksSlice(
+                                            toolFullOutputs =
+                                                rememberToolFullOutputMap(chat.displayHistory, chat.live, emptyMap()),
+                                        ),
                                 )
                             }
                         }

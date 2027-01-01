@@ -165,6 +165,7 @@ internal fun MobileHome(
     creationModels: ((String) -> BotCreationCatalog)? = null,
     onBackFromArchive: (() -> Unit)? = null,
     peerCoordinator: GroupPeerCoordinator? = null,
+    onSearch: () -> Unit = { navigation.page = HomePage.Search },
 ) {
     val page = navigation.page
     val minimal = mode == UsageMode.Minimal
@@ -302,7 +303,7 @@ internal fun MobileHome(
                             onArchived = { navigation.page = HomePage.Archived },
                             onPartners = home.partners,
                             onDirectory = home.directory,
-                            onSearch = { navigation.page = HomePage.Search },
+                            onSearch = onSearch,
                             onChat = home.newPrivate,
                             onCreateBot = { navigation.page = HomePage.CreateBot },
                             onCreateGroup = { navigation.page = HomePage.CreateGroup },

@@ -187,6 +187,8 @@ internal fun TemporaryTaskSheet(
                         source.pendingCard(session) === prompt
                 }
                 val guard = { replyVisible() && retainsPrompt() }
+                val stopPending = session.blocksPromptResponses(live)
+                session.feedback.pendingStop()?.let { Text(it.text, color = scheme.primary) }
                 CompositionLocalProvider(
                     LocalPromptGuard provides guard,
                     LocalApprovalJobSelectionStore provides approvalJobSelections,
@@ -278,6 +280,7 @@ internal fun TemporaryTaskSheet(
                                 }
                             },
                             progressiveLongerApproval = progressiveLongerApproval,
+                            stopPending = stopPending,
                         )
                     }
                 }

@@ -8,12 +8,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.CancellationException
@@ -50,6 +52,118 @@ internal data class RootSessionEvictionStores(
     val readingPositions: ChatReadingPositionStore,
     val artifactTracker: ArtifactDiscoveryTracker,
 )
+
+/**
+ * Holds session-directory filter state scoped to a single auth generation so directory
+ * observation can read [includeExternalChannels] without creating a composition cycle.
+ */
+@Stable
+internal class SessionDirectoryFilterState(
+    val authGeneration: Int = 0,
+) {
+    var selectedBotFilter by mutableStateOf<String?>(null)
+        private set
+    var includeExternalChannels by mutableStateOf(false)
+        private set
+
+    fun selectBotFilter(profile: String?) {
+        selectedBotFilter = profile
+    }
+
+    fun clearBotFilter() {
+        selectedBotFilter = null
+    }
+
+    fun updateIncludeExternalChannels(enabled: Boolean) {
+        includeExternalChannels = enabled
+    }
+
+    fun retainAllowed(canDisplayProfile: (String) -> Boolean): Boolean {
+        val current = selectedBotFilter ?: return false
+        if (canDisplayProfile(current)) return false
+        selectedBotFilter = null
+        return true
+    }
+}
+
+@Composable
+internal fun rememberSessionDirectoryFilterState(authGeneration: Int): SessionDirectoryFilterState =
+    remember(authGeneration) { SessionDirectoryFilterState(authGeneration) }
+
+/**
+ * Guards manual `/api/profiles` retry calls against overlapping launches and stale completions
+ * after the active `BotProfileStore` instance or auth generation changes.
+ */
+@Stable
+internal class ProfilesDirectoryRefreshState {
+    private var boundProfiles: Any? = null
+    private var boundAuth: Int? = null
+    var refreshing by mutableStateOf(false)
+        private set
+
+    fun bind(
+        profiles: Any?,
+        authGeneration: Int? = boundAuth,
+    ): Boolean {
+        if (boundProfiles === profiles && boundAuth == authGeneration) return false
+        boundProfiles = profiles
+        boundAuth = authGeneration
+        refreshing = false
+        return true
+    }
+
+    fun launchIfIdle(
+        scope: CoroutineScope,
+        capturedProfiles: Any?,
+        capturedAuth: Int,
+        isLogged: () -> Boolean,
+        currentAuth: () -> Int,
+        currentProfiles: () -> Any?,
+        isAllowed: () -> Boolean,
+        isAlreadyVerified: () -> Boolean,
+        isVerifiedAfter: () -> Boolean = isAlreadyVerified,
+        onPullDirectory: () -> Unit,
+        refreshDirectory: suspend () -> Unit,
+        onUnauthorized: (Int) -> Unit,
+    ): Boolean {
+        bind(capturedProfiles, capturedAuth)
+        if (!isLogged() || currentAuth() != capturedAuth || refreshing || !isAllowed()) {
+            return false
+        }
+        if (isAlreadyVerified()) {
+            onPullDirectory()
+            return true
+        }
+        refreshing = true
+        scope.launch {
+            try {
+                refreshDirectory()
+                if (isLogged() &&
+                    currentAuth() == capturedAuth &&
+                    currentProfiles() === capturedProfiles &&
+                    isVerifiedAfter()
+                ) {
+                    onPullDirectory()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (failure is ApiException &&
+                    failure.httpCode == 401 &&
+                    currentAuth() == capturedAuth &&
+                    currentProfiles() === capturedProfiles
+                ) {
+                    onUnauthorized(capturedAuth)
+                }
+            } finally {
+                if (currentProfiles() === capturedProfiles && currentAuth() == capturedAuth) {
+                    refreshing = false
+                }
+            }
+        }
+        return true
+    }
+}
 
 /**
  * Holds the currently visible directory session rows scoped to a single [SessionTranscriptCache]
@@ -517,6 +631,40 @@ internal class SessionDirectoryObservationOwner internal constructor(
     private val directoryPollingRef: AtomicReference<DirectoryPolling>,
     private val visibleWindow: VisibleSessionWindow,
 ) {
+    private val profilesRefresh = ProfilesDirectoryRefreshState()
+
+    val refreshingDirectory: Boolean
+        get() = profilesRefresh.refreshing
+
+    internal fun bindProfiles(profiles: BotProfileStore) {
+        profilesRefresh.bind(profiles)
+    }
+
+    fun retryProfilesDirectory(): Boolean {
+        val capturedProfiles = depsState.value.profiles
+        val capturedAuth = state.authGeneration
+        return profilesRefresh.launchIfIdle(
+            scope = scope,
+            capturedProfiles = capturedProfiles,
+            capturedAuth = capturedAuth,
+            isLogged = { state.logged },
+            currentAuth = { state.authGeneration },
+            currentProfiles = { depsState.value.profiles },
+            isAllowed = {
+                !capturedProfiles.directoryDenied &&
+                    api.services.shouldCheck(api.services.rest("/api/profiles"), manual = true) &&
+                    api.services.shouldCheck(api.services.rest("/api/profiles/active"), manual = true)
+            },
+            isAlreadyVerified = {
+                capturedProfiles.directoryVerified && capturedProfiles.directoryError.isBlank()
+            },
+            isVerifiedAfter = { capturedProfiles.directoryVerified },
+            onPullDirectory = { directoryPolling.pull() },
+            refreshDirectory = { capturedProfiles.refreshDirectory() },
+            onUnauthorized = ::handle401,
+        )
+    }
+
     val activeProfiles: SnapshotStateMap<String?, Boolean>
         get() = handlesRef.get().activeProfiles
 
@@ -1526,6 +1674,7 @@ internal fun rememberSessionDirectoryObservationOwner(
                 visibleWindow = visibleWindow,
             )
         }
+    SideEffect { owner.bindProfiles(profiles) }
     ownerRef[0] = owner
     return SessionDirectoryObservationBinding(
         owner = owner,

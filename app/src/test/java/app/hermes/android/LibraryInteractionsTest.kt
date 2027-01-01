@@ -437,4 +437,35 @@ class LibraryInteractionsTest {
                 assertFalse(reportPreviewGrant())
             }
         }
+
+    @Test
+    fun pendingDraftStateHonorsRevocationAndIdentityClear() {
+        val item = entry().copy(id = "p1", kind = LibraryArtifactKind.TEXT, payloadText = "正文", title = "草稿")
+        var allowed = true
+        val actions =
+            LibraryActions(
+                owner = "fixture",
+                canRead = { allowed && it == item },
+                jump = {},
+                setKept = { _, _ -> false },
+                dismiss = { false },
+                undo = { false },
+                downloadable = { false },
+                download = { error("no download") },
+                capture = { _, _ -> { allowed } },
+            )
+        val pending = LibraryPendingDraftState(actions.canRead)
+        val first = LibraryDraft(item, requireNotNull(item.transferContent()), actions)
+        assertTrue(pending.requestForward(first))
+        assertTrue(pending.hasPendingDraft)
+        val second = LibraryDraft(item, requireNotNull(item.transferContent()), actions)
+        assertTrue(pending.requestForward(second))
+        pending.clearPendingDraft(first)
+        assertSame(second, pending.pendingDraft)
+        allowed = false
+        assertFalse(pending.requestForward(LibraryDraft(item, requireNotNull(item.transferContent()), actions)))
+        assertSame(second, pending.pendingDraft)
+        pending.clearPendingDraft(second)
+        assertNull(pending.pendingDraft)
+    }
 }

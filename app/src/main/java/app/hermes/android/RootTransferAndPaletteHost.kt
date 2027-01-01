@@ -179,6 +179,41 @@ internal fun isPaletteProjectListingValid(
         entries.singleOrNull { it.project.id == project.id && it.project.profile == profile } === listing
 }
 
+internal fun openPaletteProjectIfAllowed(
+    proof: PaletteProof.Project,
+    owner: TaskOwner,
+    retainsOwner: Boolean,
+    minimal: Boolean,
+    canListSessions: Boolean,
+    scheduleNavigation: ScheduleNavigation,
+    searchState: RootSearchNavigationState,
+    navigation: MobileNavigation,
+): String? {
+    validatePaletteOpenPreconditions(
+        retainsOwner = retainsOwner,
+        permissionCheck = proof.permission,
+        minimal = minimal,
+        canListSessions = canListSessions,
+        canLeaveWorkspace = scheduleNavigation.canLeaveWorkspace(),
+        canLeavePane = scheduleNavigation.canLeavePane(),
+    )?.let { return it }
+    val catalog = searchState.projectCatalog ?: return PALETTE_RECORD_CHANGED_MESSAGE
+    if (!isPaletteProjectListingValid(
+            listing = proof.listing,
+            profile = owner.profile,
+            ownerGrant = owner.grant,
+            visibleProfiles = catalog.visible.toSet(),
+            grants = catalog.grants.mapNotNull { (k, v) -> v?.let { k to it } }.toMap(),
+            entries = catalog.entries,
+        )
+    ) {
+        return PALETTE_RECORD_CHANGED_MESSAGE
+    }
+    navigation.requestProject(DirectedProject(owner, proof.listing))
+    navigation.openProjects()
+    return null
+}
+
 internal fun isPaletteArtifactValid(
     item: SafeLibraryArtifact,
     profile: String,
@@ -226,9 +261,7 @@ internal class RootPaletteRecordRouter(
     private val setNextProfile: (String?) -> Unit,
     private val revealDestinationChat: () -> Unit,
     private val minimal: Boolean,
-    private val paletteCatalog: () -> InboxProjects?,
-    private val onRequestedProject: (DirectedProject) -> Unit,
-    private val onPaletteConversation: (SessionState?) -> Unit,
+    private val searchState: RootSearchNavigationState,
 ) {
     fun placePrivateDraft(
         recipient: PrivateDraftRecipient,
@@ -277,6 +310,18 @@ internal class RootPaletteRecordRouter(
         owner: TaskOwner,
     ): String? {
         val profile = owner.profile
+        if (proof is PaletteProof.Project) {
+            return openPaletteProjectIfAllowed(
+                proof = proof,
+                owner = owner,
+                retainsOwner = taskAccess.retains(owner),
+                minimal = minimal,
+                canListSessions = canListSessions(profile),
+                scheduleNavigation = scheduleNavigation,
+                searchState = searchState,
+                navigation = navigation,
+            )
+        }
         validatePaletteOpenPreconditions(
             retainsOwner = taskAccess.retains(owner),
             permissionCheck = proof.permission,
@@ -297,7 +342,7 @@ internal class RootPaletteRecordRouter(
                 if (!sessionNavigation.openLocalEntryAt(entry, location)) {
                     return PALETTE_MESSAGE_STALE_MESSAGE
                 }
-                onPaletteConversation(target)
+                searchState.markPaletteConversation(target)
             }
             is PaletteProof.Session -> {
                 val row = proof.entry
@@ -344,7 +389,7 @@ internal class RootPaletteRecordRouter(
                         return PALETTE_RECORD_CHANGED_MESSAGE
                     }
                     val opened =
-                        sessionNavigation.openWorkspaceSession(
+                        sessionNavigation.openSession(
                             id = raw,
                             profile = profile,
                             sourceHint = row.source,
@@ -362,7 +407,7 @@ internal class RootPaletteRecordRouter(
                         }
                     if (!opened) return PALETTE_RECORD_CHANGED_MESSAGE
                 }
-                onPaletteConversation(state.current)
+                searchState.markPaletteConversation(state.current)
             }
             is PaletteProof.Group -> {
                 val room = proof.room
@@ -371,24 +416,9 @@ internal class RootPaletteRecordRouter(
                 }
                 sessionNavigation.openGroup(room)
                 revealDestinationChat()
-                onPaletteConversation(state.current)
+                searchState.markPaletteConversation(state.current)
             }
-            is PaletteProof.Project -> {
-                val catalog = paletteCatalog() ?: return PALETTE_RECORD_CHANGED_MESSAGE
-                if (!isPaletteProjectListingValid(
-                        listing = proof.listing,
-                        profile = profile,
-                        ownerGrant = owner.grant,
-                        visibleProfiles = catalog.visible.toSet(),
-                        grants = catalog.grants.mapNotNull { (k, v) -> v?.let { k to it } }.toMap(),
-                        entries = catalog.entries,
-                    )
-                ) {
-                    return PALETTE_RECORD_CHANGED_MESSAGE
-                }
-                onRequestedProject(DirectedProject(owner, proof.listing))
-                navigation.openProjects()
-            }
+            is PaletteProof.Project -> error("Handled before switch")
             is PaletteProof.Artifact -> {
                 val item = proof.item
                 if (!isPaletteArtifactValid(item, profile, accountLibrary::canRead)) {
@@ -449,10 +479,9 @@ internal fun RootTransferDestinationOverlay(
     sharedContent: SharedContentInbox?,
     currentAssistDraft: () -> PhoneAssistDraft?,
     clearAssistDraft: () -> Unit,
-    currentPendingLibraryDraft: () -> LibraryDraft?,
-    clearPendingLibraryDraft: () -> Unit,
+    accountLibrary: AccountLibrary,
     showFirstQuestion: Boolean,
-    postponeFirstQuestion: () -> Unit,
+    firstQuestionHost: FirstQuestionPlacementState,
     currentRoom: HostedGroupRoom?,
     isSameDashboardAccount: () -> Boolean,
     canReadAssistPage: () -> Boolean,
@@ -469,11 +498,11 @@ internal fun RootTransferDestinationOverlay(
 ) {
     val scope = rememberCoroutineScope()
     val pageDraft = currentAssistDraft()
-    val forwarded = currentPendingLibraryDraft()
+    val forwarded = accountLibrary.pendingDraft
     val selectedTransfer = forwarded?.takeIf { pageDraft == null && !minimal && it.available(libraryActions) }
     if (forwarded != null && selectedTransfer == null) {
         LaunchedEffect(forwarded) {
-            if (currentPendingLibraryDraft() === forwarded) clearPendingLibraryDraft()
+            accountLibrary.clearPendingDraft(forwarded)
         }
     }
     if (selectedTransfer == null &&
@@ -596,7 +625,7 @@ internal fun RootTransferDestinationOverlay(
             if (placeIncoming(target, batch)) open()
             return
         }
-        if (batch !== request.batch || currentPendingLibraryDraft() !== request || request.busy) return
+        if (batch !== request.batch || accountLibrary.pendingDraft !== request || request.busy) return
         val owner = attachmentIntake.dropOwner(target) ?: return
         scope.launch {
             val saved =
@@ -606,7 +635,7 @@ internal fun RootTransferDestinationOverlay(
                     attachmentStore,
                     { attachmentIntake.remainingPhotoSlots(target) },
                 ) {
-                    currentPendingLibraryDraft() === request &&
+                    accountLibrary.pendingDraft === request &&
                         currentAssistDraft() == null &&
                         attachmentIntake.owns(owner) &&
                         stillOpen(target) &&
@@ -614,7 +643,7 @@ internal fun RootTransferDestinationOverlay(
                         stillSelected()
                 }
             if (saved) {
-                if (currentPendingLibraryDraft() === request) clearPendingLibraryDraft()
+                accountLibrary.clearPendingDraft(request)
                 open()
             }
         }
@@ -670,7 +699,7 @@ internal fun RootTransferDestinationOverlay(
             if (prepared != null) finish()
             return
         }
-        if (batch !== request.batch || currentPendingLibraryDraft() !== request || request.busy) return
+        if (batch !== request.batch || accountLibrary.pendingDraft !== request || request.busy) return
         val editor = PasteTarget(target)
         scope.launch {
             val saved =
@@ -680,14 +709,14 @@ internal fun RootTransferDestinationOverlay(
                     attachmentStore,
                     { attachmentIntake.remainingPhotoSlots(target) },
                 ) {
-                    currentPendingLibraryDraft() === request &&
+                    accountLibrary.pendingDraft === request &&
                         currentAssistDraft() == null &&
                         permitted() &&
                         canShareInto(target) &&
                         editor.current(target)
                 }
             if (saved) {
-                if (currentPendingLibraryDraft() === request) clearPendingLibraryDraft()
+                accountLibrary.clearPendingDraft(request)
                 if (permitted() && state.preparePrivateDraft(profile, slot, target) { true } != null) {
                     finish()
                 }
@@ -702,11 +731,9 @@ internal fun RootTransferDestinationOverlay(
         attachmentStore,
         library = selectedTransfer,
         showFirstQuestion = showFirstQuestion,
-        postponeFirstQuestion = postponeFirstQuestion,
+        postponeFirstQuestion = firstQuestionHost::postpone,
         cancelLibrary = {
-            selectedTransfer?.let { req ->
-                if (currentPendingLibraryDraft() === req) clearPendingLibraryDraft()
-            }
+            selectedTransfer?.let(accountLibrary::clearPendingDraft)
         },
         rooms =
             if (minimal || page != null) {

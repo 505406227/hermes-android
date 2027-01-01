@@ -221,24 +221,35 @@ class ComposerEditingDeviceTest {
                                 ChatScreen(
                                     p = LocalPalette.current,
                                     session = current,
-                                    hint = null,
+                                    access = ChatSessionAccess(),
+                                    history =
+                                        ChatHistoryPaging(
+                                            loadScope = rememberCoroutineScope(),
+                                            loadPage = { _, _ -> null },
+                                            onRetryHistory = {},
+                                        ),
+                                    turns =
+                                        ChatTurnActions(
+                                            onSend = onSend,
+                                            onStop = onStop,
+                                            onRetry = {},
+                                            onSettled = {},
+                                            onTogglePart = { _, _ -> },
+                                            onApproval = { _, _, _ -> },
+                                            onClarify = { _, _, _ -> },
+                                        ),
+                                    composer =
+                                        ChatComposerSlice(
+                                            queue = current.queue,
+                                            queueActions = queueActions,
+                                            attachmentIntake = intake,
+                                            onSendDroppedPhoto = { _, _ -> false },
+                                        ),
                                     modifier = Modifier.hermesExternalKeyboardShortcuts { false },
-                                    loadScope = rememberCoroutineScope(),
-                                    loadPage = { _, _ -> null },
-                                    onSend = onSend,
-                                    onStop = onStop,
-                                    queue = current.queue,
-                                    queueActions = queueActions,
-                                    attachmentIntake = intake,
-                                    onSendDroppedPhoto = { _, _ -> false },
-                                    onBranch = {},
-                                    onApproval = { _, _, _ -> },
-                                    onClarify = { _, _, _ -> },
-                                    onRetry = {},
-                                    onRetryHistory = {},
-                                    onTogglePart = { _, _ -> },
-                                    onSettled = {},
-                                    slashCapabilities = SlashCommandCapabilities(sessionAuthority = true),
+                                    slash =
+                                        ChatSlashSlice(
+                                            slashCapabilities = SlashCommandCapabilities(sessionAuthority = true),
+                                        ),
                                 )
                             } else {
                                 ChatComposer(

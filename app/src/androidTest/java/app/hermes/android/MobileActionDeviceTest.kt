@@ -1,15 +1,27 @@
 package app.hermes.android
 
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.AlarmManager
 import android.app.Notification
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
+import android.net.Uri
+import android.os.Binder
+import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.Settings
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assert
@@ -23,8 +35,13 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.lifecycle.Lifecycle
+import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesTheme
+import app.hermes.android.gateway.GatewayService
+import app.hermes.android.gateway.PhoneProtocol
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -44,8 +61,13 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import java.io.File
 import java.net.InetAddress
 import java.net.Proxy
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.temporal.ChronoUnit
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -1622,6 +1644,872 @@ class MobileActionDeviceTest {
                 assertTrue(reg.registered)
                 assertTrue(reg.paused)
             }
+        }
+    }
+
+    private class FakeReminderPhoneLock(
+        @Volatile var isUnlocked: Boolean = true,
+    ) : PhoneLock {
+        private val listeners = mutableListOf<() -> Unit>()
+
+        override fun unlocked(): Boolean = isUnlocked
+
+        override fun observe(onLock: () -> Unit): AutoCloseable {
+            synchronized(listeners) { listeners += onLock }
+            return AutoCloseable { synchronized(listeners) { listeners.remove(onLock) } }
+        }
+
+        fun lock() {
+            isUnlocked = false
+            val snapshot = synchronized(listeners) { listeners.toList() }
+            snapshot.forEach { it() }
+        }
+    }
+
+    private class LocalPhoneProfileFixture(
+        val home: String,
+        val server: MockWebServer,
+        val binding: PhoneBinding,
+        val access: PhoneAccess,
+    ) : AutoCloseable {
+        override fun close() {
+            access.release()
+            binding.close()
+            runCatching { server.shutdown() }
+        }
+    }
+
+    private fun startLocalPhoneProfileFixture(
+        app: Context,
+        home: String,
+        profiles: List<String>,
+    ): LocalPhoneProfileFixture {
+        val server = MockWebServer()
+        val first = profiles.first()
+        val profilesJson = profiles.joinToString(",") { """{"name":"$it"}""" }
+        server.dispatcher =
+            object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.requestUrl?.encodedPath.orEmpty()
+                    return when {
+                        path.endsWith("/api/profiles") ->
+                            MockResponse()
+                                .setResponseCode(200)
+                                .addHeader("Content-Type", "application/json")
+                                .setBody("""{"profiles":[$profilesJson]}""")
+                        path.endsWith("/api/profiles/active") ->
+                            MockResponse()
+                                .setResponseCode(200)
+                                .addHeader("Content-Type", "application/json")
+                                .setBody("""{"current":"$first","active":"$first"}""")
+                        else -> MockResponse().setResponseCode(404).setBody("{}")
+                    }
+                }
+            }
+        server.start(InetAddress.getByName("127.0.0.1"), 0)
+        val binder =
+            object : Binder() {
+                override fun onTransact(
+                    code: Int,
+                    data: Parcel,
+                    reply: Parcel?,
+                    flags: Int,
+                ): Boolean {
+                    data.enforceInterface(PhoneProtocol.DESCRIPTOR)
+                    data.readString()
+                    if (code == PhoneProtocol.HTTP && reply != null) {
+                        reply.writeNoException()
+                        reply.writeString("ticket-local-reminder-test-01")
+                        return true
+                    }
+                    return false
+                }
+            }
+        val binding = PhoneBinding(app)
+        binding.onServiceConnected(ComponentName(app, GatewayService::class.java), binder)
+        val access = PhoneAccess(home, server.port, binding)
+        return LocalPhoneProfileFixture(home, server, binding, access)
+    }
+
+    private fun isolatedReminderContext(
+        app: Context,
+        prefix: String,
+    ): Context =
+        object : ContextWrapper(app) {
+            override fun getApplicationContext(): Context = this
+
+            override fun getSharedPreferences(
+                name: String,
+                mode: Int,
+            ) = app.getSharedPreferences(
+                when (name) {
+                    "phone_entry",
+                    "dashboard_servers",
+                    "mo_dashboard_local_spaces",
+                    "mobile-reminders-v1",
+                    -> "$prefix.$name"
+                    else -> name
+                },
+                mode,
+            )
+        }
+
+    private fun grantReminderPermissions(app: Context) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val pkg = app.packageName
+        ParcelFileDescriptor
+            .AutoCloseInputStream(
+                instrumentation.uiAutomation.executeShellCommand(
+                    "pm grant $pkg android.permission.POST_NOTIFICATIONS",
+                ),
+            ).use { it.readBytes() }
+        ParcelFileDescriptor
+            .AutoCloseInputStream(
+                instrumentation.uiAutomation.executeShellCommand(
+                    "appops set $pkg SCHEDULE_EXACT_ALARM allow",
+                ),
+            ).use { it.readBytes() }
+    }
+
+    private fun seedLocalReminderLogin(
+        ctx: Context,
+        home: String,
+        identity: String,
+        profiles: List<String>,
+    ): PhoneReminderLogin {
+        val login = PhoneReminderLogin(home, identity)
+        login.issue(ctx)
+        val phonePrefs = ctx.getSharedPreferences("phone_entry", Context.MODE_PRIVATE)
+        assertTrue(
+            phonePrefs
+                .edit()
+                .remove("setup_local")
+                .putString("active", home)
+                .putString(PHONE_REMINDER_LOGIN, login.epoch)
+                .commit(),
+        )
+        assertTrue(MobileReminderRoster(ctx, identity).record(profiles, complete = true))
+        return login
+    }
+
+    private fun cleanupIsolatedReminderState(
+        app: Context,
+        prefix: String,
+        identity: String,
+        ids: List<String>,
+    ) {
+        val manager = app.getSystemService(NotificationManager::class.java)
+        val alarms = app.getSystemService(AlarmManager::class.java)
+        for (id in ids) {
+            manager.cancel("mobile:$id", 1)
+            val pending =
+                PendingIntent.getBroadcast(
+                    app,
+                    0,
+                    Intent(app, MobileReminderReceiver::class.java)
+                        .setAction("app.hermes.android.MOBILE_REMINDER")
+                        .setData(Uri.fromParts("hermes-alarm", id, null)),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_NO_CREATE,
+                )
+            if (pending != null) {
+                runCatching { alarms.cancel(pending) }
+                pending.cancel()
+            }
+        }
+        val key = UUID.nameUUIDFromBytes(identity.encodeToByteArray())
+        for (feature in listOf("mobile_reminder_roster", "bot_profile_cache")) {
+            app.deleteSharedPreferences(accountPreferenceName(feature, key))
+        }
+        for (name in listOf("phone_entry", "dashboard_servers", "mo_dashboard_local_spaces", "mobile-reminders-v1")) {
+            app.deleteSharedPreferences("$prefix.$name")
+        }
+        File(app.filesDir, "delivery-evidence/${phoneTextDigest(identity)}").deleteRecursively()
+    }
+
+    private data class ReminderDialogCase(
+        val key: String,
+        val id: String,
+        val dashboard: DashboardSessions,
+        val phone: PhoneLock,
+        val reminders: MobileReminders,
+        val context: Context,
+        val onFinish: () -> Unit,
+        val recover: suspend (PhoneReminderLogin, (PhoneStartupPhase) -> Unit) -> Boolean,
+    )
+
+    private fun setDashboardField(
+        dashboard: DashboardSessions,
+        name: String,
+        value: Any?,
+    ) {
+        val field = DashboardSessions::class.java.getDeclaredField(name).apply { isAccessible = true }
+        field.set(dashboard, value)
+    }
+
+    private fun findAccessibilityTextAcrossWindows(
+        uiAutomation: android.app.UiAutomation,
+        needle: String,
+    ): Boolean =
+        findAccessibilityText(uiAutomation.rootInActiveWindow, needle) ||
+            uiAutomation.windows.any { findAccessibilityText(it.root, needle) }
+
+    private fun findAccessibilityText(
+        node: AccessibilityNodeInfo?,
+        needle: String,
+    ): Boolean {
+        if (node == null) return false
+        if (node.text?.toString()?.contains(needle) == true) return true
+        if (node.contentDescription?.toString()?.contains(needle) == true) return true
+        for (i in 0 until node.childCount) {
+            if (findAccessibilityText(node.getChild(i), needle)) return true
+        }
+        return false
+    }
+
+    @Test fun coldLocalReminderNotificationIsOpaqueAndRecoversSameEpochToRevealAndKeepNextWeekAlarm() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        grantReminderPermissions(app)
+        val prefix = "r44-cold-${UUID.randomUUID()}"
+        val isolated = isolatedReminderContext(app, prefix)
+        val home = UUID.randomUUID().toString().replace("-", "")
+        val identity = requireNotNull(phoneReminderIdentity(home))
+        val profile = "rose"
+        val owner = mobileReminderOwner(identity, profile)
+        val weeklyId = UUID.randomUUID().toString()
+        val secretLabel = "保密周提醒"
+        val reminders = MobileReminders(isolated)
+        val notifications = app.getSystemService(NotificationManager::class.java)
+        val alarmIntent =
+            Intent(isolated, MobileReminderReceiver::class.java)
+                .setAction("app.hermes.android.MOBILE_REMINDER")
+                .setData(Uri.fromParts("hermes-alarm", weeklyId, null))
+        var localFixture: LocalPhoneProfileFixture? = null
+        var coldDashboard: DashboardSessions? = null
+        try {
+            reminders.prepareChannel()
+            val permDeadline = SystemClock.elapsedRealtime() + 5_000L
+            while (!reminders.permitted() && SystemClock.elapsedRealtime() < permDeadline) {
+                Thread.sleep(50L)
+            }
+            assertTrue("Reminders must be permitted for cold tap-back test", reminders.permitted())
+
+            // Simulate persisted state after normal process reclaim (NOT force-stop).
+            val savedLogin = seedLocalReminderLogin(isolated, home, identity, listOf(profile))
+            val boot = Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, -1)
+            val dueInstant = Instant.now().minusSeconds(120).truncatedTo(ChronoUnit.MINUTES)
+            val dueZdt = dueInstant.atZone(ZoneOffset.UTC)
+            val dueMs = dueInstant.toEpochMilli()
+            val weekly =
+                MobileReminder(
+                    owner = owner,
+                    id = weeklyId,
+                    label = secretLabel,
+                    alarm = true,
+                    due = dueMs,
+                    boot = boot,
+                    profile = profile,
+                    weekdays = setOf(dueZdt.dayOfWeek.name.lowercase(Locale.ROOT)),
+                    localTime = String.format(Locale.ROOT, "%02d:%02d", dueZdt.hour, dueZdt.minute),
+                    zoneId = "UTC",
+                    phoneLogin = savedLogin.epoch,
+                )
+            val reminderPrefs = isolated.getSharedPreferences("mobile-reminders-v1", Context.MODE_PRIVATE)
+            assertTrue(reminderPrefs.edit().putString(weeklyId, weekly.encode()).commit())
+            PendingIntent.getBroadcast(
+                isolated,
+                0,
+                alarmIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+
+            // Fresh DashboardSessions models normal process reclaim: account == null, resumeHome == home.
+            val dashboard = DashboardSessions(isolated).also { coldDashboard = it }
+            assertNull(dashboard.account)
+            assertTrue(dashboard.phoneSheet)
+            assertEquals(home, dashboard.resumeHome)
+            assertEquals(savedLogin.epoch, dashboard.coldReminderRecoveryLogin()?.epoch)
+
+            reminders.fire(weeklyId, dashboard)
+            val notifyDeadline = SystemClock.elapsedRealtime() + 5_000L
+            var posted =
+                notifications.activeNotifications.firstOrNull {
+                    it.tag == "mobile:$weeklyId" && it.id == 1
+                }
+            while (posted == null && SystemClock.elapsedRealtime() < notifyDeadline) {
+                Thread.sleep(50L)
+                posted =
+                    notifications.activeNotifications.firstOrNull {
+                        it.tag == "mobile:$weeklyId" && it.id == 1
+                    }
+            }
+            assertNotNull("Expected opaque reminder notification", posted)
+            val notification = requireNotNull(posted).notification
+            assertEquals(Notification.VISIBILITY_SECRET, notification.visibility)
+            assertEquals(MOBILE_REMINDER_RETENTION, notification.timeoutAfter)
+            assertTrue(notification.flags and Notification.FLAG_AUTO_CANCEL != 0)
+            assertEquals("应用提醒已到时间", notification.extras.getString(Notification.EXTRA_TITLE))
+            assertEquals("点按后在原账号中核对事项", notification.extras.getString(Notification.EXTRA_TEXT))
+            assertFalse(
+                notification.extras
+                    .getString(Notification.EXTRA_TITLE)
+                    .orEmpty()
+                    .contains(secretLabel),
+            )
+            assertFalse(
+                notification.extras
+                    .getString(Notification.EXTRA_TEXT)
+                    .orEmpty()
+                    .contains(secretLabel),
+            )
+            assertTrue(requireNotNull(notification.contentIntent).isImmutable)
+            assertTrue(requireNotNull(notification.contentIntent).isActivity)
+
+            val expectedNextDue = dueMs + 604_800_000L
+            val nextPendingBefore =
+                PendingIntent.getBroadcast(
+                    isolated,
+                    0,
+                    alarmIntent,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_NO_CREATE,
+                )
+            assertNotNull("Expected next-week alarm PendingIntent", nextPendingBefore)
+            val activeRawBefore = requireNotNull(reminderPrefs.getString(weeklyId, null))
+            assertFalse(activeRawBefore.contains("renewal_pending"))
+            val activeBefore = requireNotNull(MobileReminder.decode(weeklyId, activeRawBefore))
+            assertEquals(expectedNextDue, activeBefore.due)
+            assertEquals(savedLogin.epoch, activeBefore.phoneLogin)
+
+            val fixture = startLocalPhoneProfileFixture(app, home, listOf(profile)).also { localFixture = it }
+            val recoverCalls = AtomicInteger(0)
+            val finished = AtomicBoolean(false)
+            val lock = FakeReminderPhoneLock(isUnlocked = true)
+            ui.setContent {
+                HermesTheme {
+                    MobileReminderReviewDialog(
+                        id = weeklyId,
+                        dashboard = dashboard,
+                        phone = lock,
+                        reminders = reminders,
+                        context = isolated,
+                        onFinish = { finished.set(true) },
+                        recover = { expectedLogin, onPhase ->
+                            recoverCalls.incrementAndGet()
+                            assertEquals(savedLogin.epoch, expectedLogin.epoch)
+                            onPhase(PhoneStartupPhase.VERIFY)
+                            dashboard.enterPhone(fixture.access, source = null)
+                            true
+                        },
+                    )
+                }
+            }
+            ui.waitUntil(timeoutMillis = 5_000L) {
+                runCatching { ui.onNodeWithText(secretLabel, substring = true).assertExists() }.isSuccess
+            }
+            assertEquals(1, recoverCalls.get())
+            assertFalse(finished.get())
+            assertEquals(savedLogin.epoch, dashboard.livePhoneReminderLogin()?.epoch)
+            ui.onNodeWithText("https://on-device.hermes.invalid/ · $profile", substring = true).assertExists()
+
+            // Reviewing the fired occurrence leaves phone_entry and next-week alarm intact.
+            val phonePrefs = isolated.getSharedPreferences("phone_entry", Context.MODE_PRIVATE)
+            assertEquals(home, phonePrefs.getString("active", null))
+            assertEquals(savedLogin.epoch, phonePrefs.getString(PHONE_REMINDER_LOGIN, null))
+            assertFalse(phonePrefs.contains("setup_local"))
+            val nextPendingAfter =
+                PendingIntent.getBroadcast(
+                    isolated,
+                    0,
+                    alarmIntent,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_NO_CREATE,
+                )
+            assertNotNull(nextPendingAfter)
+            val activeRawAfter = requireNotNull(reminderPrefs.getString(weeklyId, null))
+            assertFalse(activeRawAfter.contains("renewal_pending"))
+            val activeAfter = requireNotNull(MobileReminder.decode(weeklyId, activeRawAfter))
+            assertEquals(expectedNextDue, activeAfter.due)
+            assertEquals(savedLogin.epoch, activeAfter.phoneLogin)
+        } finally {
+            ui.runOnIdle { coldDashboard?.chooseAnother() }
+            localFixture?.close()
+            cleanupIsolatedReminderState(app, prefix, identity, listOf(weeklyId))
+        }
+    }
+
+    @Test fun coldLocalReminderHandlesChangedRaceSignOutReentryExpiryRosterAndLockWithoutLeak() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefix = "r44-edge-${UUID.randomUUID()}"
+        val home = UUID.randomUUID().toString().replace("-", "")
+        val identity = requireNotNull(phoneReminderIdentity(home))
+        val profile = "rose"
+        val owner = mobileReminderOwner(identity, profile)
+        val now = System.currentTimeMillis()
+        val boot = Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, -1)
+        val secretLabel = "保密竞态提醒"
+        val activeCase = mutableStateOf<ReminderDialogCase?>(null)
+        ui.setContent {
+            HermesTheme {
+                activeCase.value?.let { current ->
+                    key(current.key) {
+                        MobileReminderReviewDialog(
+                            id = current.id,
+                            dashboard = current.dashboard,
+                            phone = current.phone,
+                            reminders = current.reminders,
+                            context = current.context,
+                            onFinish = current.onFinish,
+                            recover = current.recover,
+                        )
+                    }
+                }
+            }
+        }
+
+        fun writeRecent(
+            ctx: Context,
+            id: String,
+            epoch: String?,
+            closedAt: Long = now - 1_000L,
+        ) {
+            val item =
+                MobileReminder(
+                    owner,
+                    id,
+                    secretLabel,
+                    true,
+                    closedAt - 5_000L,
+                    boot,
+                    profile,
+                    phoneLogin = epoch,
+                )
+            val record = MobileReminderRecord(item, MobileReminderOutcome.Submitted, item.due, closedAt)
+            val prefs = ctx.getSharedPreferences("mobile-reminders-v1", Context.MODE_PRIVATE)
+            assertTrue(prefs.edit().putString(record.key, record.encode()).commit())
+        }
+
+        // Case 1: GatewayIssue("changed") race with matching epoch succeeds and reveals details.
+        run {
+            val subPrefix = "$prefix-race-ok"
+            val isolated = isolatedReminderContext(app, subPrefix)
+            val id = UUID.randomUUID().toString()
+            val login = seedLocalReminderLogin(isolated, home, identity, listOf(profile))
+            writeRecent(isolated, id, login.epoch)
+            val dashboard = DashboardSessions(isolated)
+            val fixture = startLocalPhoneProfileFixture(app, home, listOf(profile))
+            val lock = FakeReminderPhoneLock(isUnlocked = true)
+            try {
+                ui.runOnIdle {
+                    activeCase.value =
+                        ReminderDialogCase(
+                            key = "race-ok",
+                            id = id,
+                            dashboard = dashboard,
+                            phone = lock,
+                            reminders = MobileReminders(isolated),
+                            context = isolated,
+                            onFinish = {},
+                            recover = { _, _ ->
+                                dashboard.enterPhone(fixture.access, source = null)
+                                throw GatewayIssue("changed")
+                            },
+                        )
+                }
+                ui.waitUntil(timeoutMillis = 5_000L) {
+                    runCatching { ui.onNodeWithText(secretLabel, substring = true).assertExists() }.isSuccess
+                }
+                assertEquals(login.epoch, dashboard.livePhoneReminderLogin()?.epoch)
+            } finally {
+                ui.runOnIdle {
+                    activeCase.value = null
+                    dashboard.chooseAnother()
+                }
+                fixture.close()
+                cleanupIsolatedReminderState(app, subPrefix, identity, listOf(id))
+            }
+        }
+
+        // Case 2: GatewayIssue("changed") race with a DIFFERENT epoch rejects without leaking label.
+        run {
+            val subPrefix = "$prefix-race-bad"
+            val isolated = isolatedReminderContext(app, subPrefix)
+            val id = UUID.randomUUID().toString()
+            val login1 = seedLocalReminderLogin(isolated, home, identity, listOf(profile))
+            writeRecent(isolated, id, login1.epoch)
+            val dashboard = DashboardSessions(isolated)
+            val fixture = startLocalPhoneProfileFixture(app, home, listOf(profile))
+            val lock = FakeReminderPhoneLock(isUnlocked = true)
+            try {
+                ui.runOnIdle {
+                    activeCase.value =
+                        ReminderDialogCase(
+                            key = "race-bad",
+                            id = id,
+                            dashboard = dashboard,
+                            phone = lock,
+                            reminders = MobileReminders(isolated),
+                            context = isolated,
+                            onFinish = {},
+                            recover = { _, _ ->
+                                val login2 = seedLocalReminderLogin(isolated, home, identity, listOf(profile))
+                                setDashboardField(dashboard, "phoneReminderLogin", login2)
+                                dashboard.enterPhone(fixture.access, source = null)
+                                throw GatewayIssue("changed")
+                            },
+                        )
+                }
+                ui.waitUntil(timeoutMillis = 5_000L) {
+                    runCatching { ui.onNodeWithText("无法核对这条提醒", substring = true).assertExists() }.isSuccess
+                }
+                ui.onNodeWithText(secretLabel, substring = true).assertDoesNotExist()
+            } finally {
+                ui.runOnIdle {
+                    activeCase.value = null
+                    dashboard.chooseAnother()
+                }
+                fixture.close()
+                cleanupIsolatedReminderState(app, subPrefix, identity, listOf(id))
+            }
+        }
+
+        // Case 3: Sign-out, same-home re-login, expired record, revoked roster, and locked screen.
+        run {
+            val subPrefix = "$prefix-reject"
+            val isolated = isolatedReminderContext(app, subPrefix)
+            val oldId = UUID.randomUUID().toString()
+            val expiredId = UUID.randomUUID().toString()
+            val revokedId = UUID.randomUUID().toString()
+            val login1 = seedLocalReminderLogin(isolated, home, identity, listOf(profile))
+            login1.end(isolated, isolated.getSharedPreferences("phone_entry", Context.MODE_PRIVATE))
+            val login2 = seedLocalReminderLogin(isolated, home, identity, listOf(profile))
+            writeRecent(isolated, oldId, login1.epoch)
+            writeRecent(isolated, expiredId, login2.epoch, closedAt = now - MOBILE_REMINDER_RETENTION)
+            writeRecent(isolated, revokedId, login2.epoch)
+            val roster = MobileReminderRoster(isolated, identity)
+            val rosterPrefs =
+                isolated.getSharedPreferences(
+                    accountPreferenceName(
+                        "mobile_reminder_roster",
+                        UUID.nameUUIDFromBytes(identity.encodeToByteArray()),
+                    ),
+                    Context.MODE_PRIVATE,
+                )
+            assertTrue(rosterPrefs.edit().putStringSet("unconfirmed_cancellations", setOf(revokedId)).commit())
+            assertEquals(false, roster.permits(owner, revokedId))
+            val phonePrefs = isolated.getSharedPreferences("phone_entry", Context.MODE_PRIVATE)
+            val dashboard = DashboardSessions(isolated)
+            val recoverCalls = AtomicInteger(0)
+            val phoneBefore = phonePrefs.all.toMap()
+            try {
+                for (blockedId in listOf(oldId, expiredId, revokedId)) {
+                    val lock = FakeReminderPhoneLock(isUnlocked = true)
+                    ui.runOnIdle {
+                        activeCase.value =
+                            ReminderDialogCase(
+                                key = "blocked-$blockedId",
+                                id = blockedId,
+                                dashboard = dashboard,
+                                phone = lock,
+                                reminders = MobileReminders(isolated),
+                                context = isolated,
+                                onFinish = {},
+                                recover = { _, _ ->
+                                    recoverCalls.incrementAndGet()
+                                    false
+                                },
+                            )
+                    }
+                    ui.waitUntil(timeoutMillis = 5_000L) {
+                        runCatching {
+                            ui.onNodeWithText("无法核对这条提醒", substring = true).assertExists()
+                        }.isSuccess
+                    }
+                    ui.onNodeWithText(secretLabel, substring = true).assertDoesNotExist()
+                    assertEquals(0, recoverCalls.get())
+                    assertEquals(phoneBefore, phonePrefs.all.toMap())
+                }
+
+                // Locked screen refuses before read/recover and finishes immediately on lock.
+                val lockedFinished = AtomicBoolean(false)
+                val closedLock = FakeReminderPhoneLock(isUnlocked = false)
+                ui.runOnIdle {
+                    activeCase.value =
+                        ReminderDialogCase(
+                            key = "locked-initial",
+                            id = oldId,
+                            dashboard = dashboard,
+                            phone = closedLock,
+                            reminders = MobileReminders(isolated),
+                            context = isolated,
+                            onFinish = { lockedFinished.set(true) },
+                            recover = { _, _ ->
+                                recoverCalls.incrementAndGet()
+                                false
+                            },
+                        )
+                }
+                ui.waitUntil(timeoutMillis = 5_000L) { lockedFinished.get() }
+                assertEquals(0, recoverCalls.get())
+                assertEquals(phoneBefore, phonePrefs.all.toMap())
+
+                val liveLock = FakeReminderPhoneLock(isUnlocked = true)
+                val liveFinished = AtomicBoolean(false)
+                ui.runOnIdle {
+                    activeCase.value =
+                        ReminderDialogCase(
+                            key = "locked-live",
+                            id = oldId,
+                            dashboard = dashboard,
+                            phone = liveLock,
+                            reminders = MobileReminders(isolated),
+                            context = isolated,
+                            onFinish = { liveFinished.set(true) },
+                            recover = { _, _ -> false },
+                        )
+                }
+                ui.runOnIdle { liveLock.lock() }
+                assertTrue(liveFinished.get())
+
+                // After sign-out/cancelPhoneResume, retry button is hidden and phone_entry stays cleared.
+                ui.runOnIdle {
+                    dashboard.cancelPhoneResume()
+                    assertNull(dashboard.coldReminderRecoveryLogin())
+                    activeCase.value =
+                        ReminderDialogCase(
+                            key = "signed-out",
+                            id = oldId,
+                            dashboard = dashboard,
+                            phone = FakeReminderPhoneLock(isUnlocked = true),
+                            reminders = MobileReminders(isolated),
+                            context = isolated,
+                            onFinish = {},
+                            recover = { _, _ ->
+                                recoverCalls.incrementAndGet()
+                                false
+                            },
+                        )
+                }
+                ui.waitUntil(timeoutMillis = 5_000L) {
+                    runCatching { ui.onNodeWithText("无法核对这条提醒", substring = true).assertExists() }.isSuccess
+                }
+                ui.onNodeWithText("重新核对").assertDoesNotExist()
+                ui.onNodeWithText(secretLabel, substring = true).assertDoesNotExist()
+                assertEquals(0, recoverCalls.get())
+            } finally {
+                ui.runOnIdle { activeCase.value = null }
+                cleanupIsolatedReminderState(app, subPrefix, identity, listOf(oldId, expiredId, revokedId))
+            }
+        }
+
+        // Case 4: Real MobileReminderActivity enforces FLAG_SECURE, rejects invalid URI, and leaves phone_entry intact.
+        val realPhonePrefs = app.getSharedPreferences("phone_entry", Context.MODE_PRIVATE)
+        val realPhoneBefore = realPhonePrefs.all.toMap()
+        val badIntent =
+            MobileReminderNotifications.intent(app, UUID.randomUUID().toString()).apply {
+                data = Uri.parse(dataString + "#fragment")
+            }
+        ActivityScenario.launch<MobileReminderActivity>(badIntent).use { scenario ->
+            assertEquals(Lifecycle.State.DESTROYED, scenario.state)
+        }
+        val missingId = UUID.randomUUID().toString()
+        val missingIntent = MobileReminderNotifications.intent(app, missingId)
+        ActivityScenario.launch<MobileReminderActivity>(missingIntent).use { scenario ->
+            var activityRef: MobileReminderActivity? = null
+            scenario.onActivity { activity ->
+                activityRef = activity
+                assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+            }
+            val uiAutomation = InstrumentationRegistry.getInstrumentation().uiAutomation
+            val serviceInfo = uiAutomation.serviceInfo
+            val previousFlags = serviceInfo?.flags
+            if (serviceInfo != null &&
+                (serviceInfo.flags and AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS) == 0
+            ) {
+                serviceInfo.flags = serviceInfo.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+                uiAutomation.serviceInfo = serviceInfo
+            }
+            try {
+                val deadline = SystemClock.elapsedRealtime() + 5_000L
+                var sawNeutralError = false
+                while (!sawNeutralError && SystemClock.elapsedRealtime() < deadline) {
+                    runCatching { ui.mainClock.advanceTimeBy(50L) }
+                    sawNeutralError = findAccessibilityTextAcrossWindows(uiAutomation, "无法核对这条提醒")
+                    if (!sawNeutralError) Thread.sleep(50L)
+                }
+                assertTrue("Expected neutral error in MobileReminderActivity", sawNeutralError)
+                assertFalse(findAccessibilityTextAcrossWindows(uiAutomation, secretLabel))
+            } finally {
+                if (serviceInfo != null && previousFlags != null && serviceInfo.flags != previousFlags) {
+                    serviceInfo.flags = previousFlags
+                    uiAutomation.serviceInfo = serviceInfo
+                }
+            }
+            runCatching { scenario.moveToState(Lifecycle.State.CREATED) }
+            val finishDeadline = SystemClock.elapsedRealtime() + 5_000L
+            while (
+                activityRef?.isFinishing != true &&
+                activityRef?.isDestroyed != true &&
+                SystemClock.elapsedRealtime() < finishDeadline
+            ) {
+                Thread.sleep(50L)
+            }
+            assertTrue(activityRef?.isFinishing == true || activityRef?.isDestroyed == true)
+        }
+        assertEquals(realPhoneBefore, realPhonePrefs.all.toMap())
+    }
+
+    @Test
+    fun coldReminderEnterPhoneRefusesCancelAndReloginWhileSuspended() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefix = "rem-race-${UUID.randomUUID().toString().take(8)}"
+        val prefixA = "$prefix-a"
+        val prefixB = "$prefix-b"
+        val isolatedA = isolatedReminderContext(app, prefixA)
+        val isolatedB = isolatedReminderContext(app, prefixB)
+        val home = "d".repeat(32)
+        val identity = requireNotNull(phoneReminderIdentity(home))
+        val phonePrefsA = isolatedA.getSharedPreferences("phone_entry", Context.MODE_PRIVATE)
+        val phonePrefsB = isolatedB.getSharedPreferences("phone_entry", Context.MODE_PRIVATE)
+        val originalLogin = PhoneReminderLogin(home, identity).also { it.issue(isolatedA) }
+        check(
+            phonePrefsA
+                .edit()
+                .putString("active", home)
+                .putString(PHONE_REMINDER_LOGIN, originalLogin.epoch)
+                .commit(),
+        )
+        check(MobileReminderRoster(isolatedA, identity).record(listOf("rose"), complete = true))
+        check(MobileReminderRoster(isolatedB, identity).record(listOf("rose"), complete = true))
+        val profileHits =
+            java.util.concurrent.atomic
+                .AtomicInteger(0)
+        val reachedProfilesA = java.util.concurrent.CountDownLatch(1)
+        val releaseProfilesA = java.util.concurrent.CountDownLatch(1)
+        val reachedProfilesB = java.util.concurrent.CountDownLatch(1)
+        val releaseProfilesB = java.util.concurrent.CountDownLatch(1)
+        val server = MockWebServer()
+        server.dispatcher =
+            object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.requestUrl?.encodedPath.orEmpty()
+                    return when {
+                        path.endsWith("/api/profiles") -> {
+                            when (profileHits.incrementAndGet()) {
+                                1 -> {
+                                    reachedProfilesA.countDown()
+                                    releaseProfilesA.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                                }
+                                2 -> {
+                                    reachedProfilesB.countDown()
+                                    releaseProfilesB.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                                }
+                            }
+                            MockResponse()
+                                .setResponseCode(200)
+                                .addHeader("Content-Type", "application/json")
+                                .setBody("""{"profiles":[{"name":"rose"}]}""")
+                        }
+                        path.endsWith("/api/profiles/active") ->
+                            MockResponse()
+                                .setResponseCode(200)
+                                .addHeader("Content-Type", "application/json")
+                                .setBody("""{"current":"rose","active":"rose"}""")
+                        else -> MockResponse().setResponseCode(404).setBody("{}")
+                    }
+                }
+            }
+        server.start(InetAddress.getByName("127.0.0.1"), 0)
+        val binder =
+            object : Binder() {
+                override fun onTransact(
+                    code: Int,
+                    data: Parcel,
+                    reply: Parcel?,
+                    flags: Int,
+                ): Boolean {
+                    data.enforceInterface(PhoneProtocol.DESCRIPTOR)
+                    data.readString()
+                    if (code == PhoneProtocol.HTTP && reply != null) {
+                        reply.writeNoException()
+                        reply.writeString("ticket-local-reminder-race-01")
+                        return true
+                    }
+                    return false
+                }
+            }
+        val bindingA = PhoneBinding(app)
+        val bindingB1 = PhoneBinding(app)
+        val bindingB2 = PhoneBinding(app)
+        bindingA.onServiceConnected(ComponentName(app, GatewayService::class.java), binder)
+        bindingB1.onServiceConnected(ComponentName(app, GatewayService::class.java), binder)
+        bindingB2.onServiceConnected(ComponentName(app, GatewayService::class.java), binder)
+        val accessA = PhoneAccess(home, server.port, bindingA)
+        val accessB1 = PhoneAccess(home, server.port, bindingB1)
+        val accessB2 = PhoneAccess(home, server.port, bindingB2)
+        try {
+            // Case A: another launcher cancels recovery (clearing login/resumeHome while phoneSheet stays true).
+            val dashboardA = DashboardSessions(isolatedA)
+            val expectedA = checkNotNull(dashboardA.coldReminderRecoveryLogin())
+            val failedA =
+                runBlocking {
+                    val job =
+                        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).async {
+                            runCatching {
+                                dashboardA.enterPhone(accessA, source = null, requiredReminderLogin = expectedA)
+                            }.exceptionOrNull()
+                        }
+                    assertTrue(reachedProfilesA.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                    dashboardA.cancelPhoneResume()
+                    assertTrue(dashboardA.phoneSheet)
+                    releaseProfilesA.countDown()
+                    job.await()
+                }
+            assertTrue(failedA is GatewayIssue && failedA.reason == "changed")
+            assertNull(dashboardA.account)
+            assertNull(dashboardA.livePhoneReminderLogin())
+            assertNull(phonePrefsA.getString(PHONE_REMINDER_LOGIN, null))
+
+            // Case B: while cold recovery B1 is suspended on /api/profiles, a fresh same-home login B2 completes.
+            val loginB1 = PhoneReminderLogin(home, identity).also { it.issue(isolatedB) }
+            check(
+                phonePrefsB
+                    .edit()
+                    .putString("active", home)
+                    .putString(PHONE_REMINDER_LOGIN, loginB1.epoch)
+                    .commit(),
+            )
+            val dashboardB = DashboardSessions(isolatedB)
+            val expectedB1 = checkNotNull(dashboardB.coldReminderRecoveryLogin())
+            val failedB1 =
+                runBlocking {
+                    val job =
+                        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).async {
+                            runCatching {
+                                dashboardB.enterPhone(accessB1, source = null, requiredReminderLogin = expectedB1)
+                            }.exceptionOrNull()
+                        }
+                    assertTrue(reachedProfilesB.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                    dashboardB.cancelPhoneResume()
+                    dashboardB.enterPhone(accessB2, source = null, requiredReminderLogin = null)
+                    releaseProfilesB.countDown()
+                    job.await()
+                }
+            assertTrue(failedB1 is GatewayIssue && failedB1.reason == "changed")
+            val activeLoginB2 = checkNotNull(dashboardB.livePhoneReminderLogin())
+            assertTrue(activeLoginB2 !== expectedB1)
+            assertTrue(activeLoginB2.epoch != expectedB1.epoch)
+            assertEquals(activeLoginB2.epoch, phonePrefsB.getString(PHONE_REMINDER_LOGIN, null))
+            assertTrue(dashboardB.account != null)
+        } finally {
+            releaseProfilesA.countDown()
+            releaseProfilesB.countDown()
+            accessA.release()
+            accessB1.release()
+            accessB2.release()
+            bindingA.close()
+            bindingB1.close()
+            bindingB2.close()
+            runCatching { server.shutdown() }
+            cleanupIsolatedReminderState(app, prefixA, identity, emptyList())
+            cleanupIsolatedReminderState(app, prefixB, identity, emptyList())
         }
     }
 }

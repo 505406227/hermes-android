@@ -13,9 +13,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -460,6 +460,116 @@ internal class ParityRootState(
         review = null
         commandPaletteController.close()
     }
+
+    fun dismissChatOverlay(expected: ParityChatOverlay) {
+        if (activeChatOverlay === expected) activeChatOverlay = null
+    }
+}
+
+internal fun openParityManagementPage(
+    navigation: MobileNavigation,
+    page: String,
+    owner: TaskOwner?,
+    fallbackProfile: String,
+) {
+    val model = page == "bot"
+    navigation.workspace =
+        HermesWorkspace.Settings(
+            owner?.profile ?: fallbackProfile,
+            openBot = model,
+            requestedOwner = owner,
+            requestedField = if (model) BotProfileField.Model else null,
+        )
+    navigation.managementPage.value = page
+}
+
+internal fun openParityVerifiedSession(
+    profile: String,
+    sessionId: String,
+    taskAccess: TaskAccess,
+    sessionOpener: WorkspaceSessionOpener,
+    isSessionDenied: (SessionState) -> Boolean,
+    onHint: (String) -> Unit,
+) {
+    val owner = taskAccess.owner(profile)
+    if (owner == null ||
+        !taskAccess.retains(owner, sessionId) ||
+        !sessionOpener.openSession(id = sessionId, profile = profile) { target, _ ->
+            target.botProfile == profile && taskAccess.retains(owner, sessionId) && !isSessionDenied(target)
+        }
+    ) {
+        onHint("无法打开原对话。请检查权限或刷新列表。")
+    }
+}
+
+internal fun handleParityCommandCenterAction(
+    action: CommandCenterAction,
+    taskAccess: TaskAccess,
+    scheduleNavigation: ScheduleNavigation,
+    sprint: SprintWorkspaceController,
+    parity: ParityRootState,
+    resultAccess: RootResultAndInboxAccess,
+    resultCoordinator: RootResultAndInboxCoordinator,
+    sessionNavigation: SessionNavigationCoordinator,
+    localSnapshot: (SessionState) -> UnreadSnapshot,
+    openLocalEntry: (ConversationReads.Entry) -> Boolean,
+    isSessionDenied: (SessionState) -> Boolean,
+    onHint: (String) -> Unit,
+) {
+    val item = action.item
+    val source = item.source
+    val owner = source.owner ?: return
+    val sid = source.sessionId
+    if (!taskAccess.retains(owner, sid?.takeIf(String::isNotBlank)) ||
+        owner.profile != source.profile ||
+        source.location != null &&
+        taskAccess.resolve(source.location, true) == null
+    ) {
+        return
+    }
+    when (action) {
+        is CommandCenterAction.OpenArtifacts -> resultCoordinator.reviewTask(item, showArtifacts = true)
+        is CommandCenterAction.ContinueTask, is CommandCenterAction.ModifyTask -> {
+            if (!scheduleNavigation.canLeaveWorkspace() || !scheduleNavigation.canLeavePane()) return
+            val sessionTarget = taskAccess.resolve(source.location, true)
+            val scheduled = source.schedule
+            val opened =
+                when {
+                    source.result != null ->
+                        resultCoordinator.openResultDiscussion(
+                            source.result,
+                            resultAccess.resultAuth,
+                            source.result,
+                            resultAccess.resultEpoch,
+                            null,
+                        )
+                    sessionTarget != null ->
+                        openLocalEntry(
+                            ConversationReads.Entry(sessionTarget, localSnapshot(sessionTarget)),
+                        )
+                    sid.isNullOrBlank() || source.location != null -> false
+                    scheduled != null &&
+                        (scheduled.running || !sprint.routinesInbox.canContinue(source.profile, sid)) -> false
+                    else ->
+                        sessionNavigation.openWorkspaceSession(
+                            sid,
+                            profile = source.profile,
+                            sourceHint = if (scheduled == null) null else "cron",
+                            allowRoutineContinuation = scheduled != null,
+                        ) { exact, directory ->
+                            taskAccess.retains(owner, sid) &&
+                                exact.botProfile == source.profile &&
+                                !isSessionDenied(exact) &&
+                                !exact.previewUnavailable &&
+                                directory?.allKnownKeys()?.none {
+                                    taskAccess.sessionHidden(source.profile, it)
+                                } != false
+                        }
+                }
+            if (opened) parity.activeRoute = null else onHint("未能打开原任务。请刷新后重试。")
+        }
+        else -> source.result?.let(resultCoordinator::showResultDetails) ?: resultCoordinator.reviewTask(item)
+    }
 }
 
 @Composable
@@ -766,81 +876,61 @@ internal fun MobileNavigation.openDirectorySetting(
     }
 }
 
+internal class ParityRouteEnvironment(
+    val api: Api,
+    val accountKey: String,
+    val dashboardAccount: DashboardAccount?,
+    val profiles: BotProfileStore,
+    val templates: TaskTemplateStore,
+    val templateRouting: TemplateRouting,
+    val attachments: ComposerAttachmentStore,
+    val avatars: Map<String, Bitmap>,
+    val sprint: SprintWorkspaceController,
+    val wave2: Wave2WorkspaceController,
+    val localeManager: AppLocaleManager,
+    val themeLibrary: ThemeLibrary,
+    val themePreferences: HermesThemePreferences,
+)
+
+internal class ParityRouteCallbacks(
+    val onRefreshCapabilities: (String) -> Unit,
+    val onOpenManagementPage: (String, TaskOwner?) -> Unit,
+    val onUseExample: (ExampleDestination, String) -> Int?,
+    val onOpenSession: (profile: String, sessionId: String) -> Unit,
+    val onTaskAction: (CommandCenterAction) -> Unit,
+    val onContinueRoutineInChat: RoutineContinuation,
+    val onSwitchServer: () -> Unit,
+    val onSignOut: () -> Unit,
+    val onUnauthorized: (Int) -> Unit,
+    val canChangeTab: () -> Boolean,
+    val onNavigate: (HomeTab) -> Unit,
+    val onSelectBot: (String) -> Unit,
+    val addKanbanQuote: (NavigationOverlay.Page?, SessionState, String, Boolean) -> Boolean,
+    val addPreparedText: (SessionState, String) -> Boolean,
+)
+
 @Composable
-internal fun ParityRootOverlaysHost(
+internal fun ParityPlatformEffectsHost(
     parity: ParityRootState,
-    agentActions: AgentQuickPanelNavigationActions,
     api: Api,
     accountKey: String,
-    dashboardAccount: DashboardAccount?,
     activeAccountIdentity: String?,
     activeProfile: String,
     activeProfileLabel: String,
     authorizedBots: List<Pair<String, String>>,
-    avatars: Map<String, Bitmap>,
+    isDirectoryDenied: (String) -> Boolean,
     session: SessionState,
-    inputHistory: ComposerHistory?,
-    addKanbanQuote: (NavigationOverlay.Page?, SessionState, String, Boolean) -> Boolean,
-    addPreparedText: (SessionState, String) -> Boolean,
-    profiles: BotProfileStore,
-    templates: TaskTemplateStore,
-    templateRouting: TemplateRouting,
-    attachments: ComposerAttachmentStore,
-    sprint: SprintWorkspaceController,
-    wave2: Wave2WorkspaceController,
-    localeManager: AppLocaleManager,
-    themeLibrary: ThemeLibrary,
-    themePreferences: HermesThemePreferences,
-    directorySessions: List<DirectorySession>,
-    batchAccess: SessionBatchAccess,
-    commandCenterSnapshot: CommandCenterSnapshot,
-    uiAuth: Int,
-    online: Boolean,
-    workgroupRooms: List<HostedGroupRoom> = emptyList(),
-    projects: List<ProjectListing> = emptyList(),
-    capabilitySnapshots: Map<String, ProfileCapabilitySnapshot> = emptyMap(),
-    libraryArtifacts: List<SafeLibraryArtifact> = emptyList(),
-    workspaces: WorkspaceReadStores,
-    onRefreshPalette: (String, Boolean) -> Unit,
-    onSearchHistory: (String) -> Boolean,
-    onOpenManagementPage: (String, TaskOwner?) -> Unit,
-    onOpenPaletteRecord: (PaletteProof, TaskOwner) -> String?,
-    onPaletteDraft: (TaskOwner, Boolean) -> String?,
-    onInsertQuickCommand: (TaskLocation, CommandPaletteTarget.RunQuickCommand) -> String?,
-    currentModelLabel: String? = null,
     taskAccess: TaskAccess,
     taskTools: SubagentControlClient,
-    onTaskAction: (CommandCenterAction) -> Unit,
-    webDraft: WebDraftDelivery?,
-    onUseExample: (ExampleDestination, String) -> Int?,
-    onOpenSession: (profile: String, sessionId: String) -> Unit,
-    onStopTurn: (TaskLocation) -> TaskReceipt,
-    timelineReading: TimelineReading,
-    onJumpToTimelineRow: (TimelineLocation?) -> Unit,
-    onSearchInConversation: (String) -> Unit = {},
-    onExecuteBranchFromMessage: (ChatMsg) -> Unit,
-    onPaste: (SessionState) -> Boolean,
-    queueScreen: @Composable (dismiss: () -> Unit) -> Unit,
-    interjectionScreen: @Composable (ParityChatOverlay.Interject, () -> Unit) -> Unit,
-    onRunScheduled: suspend (RecoveryTicket, ArmedRetryTask) -> Result<Unit>,
-    onExportSession: () -> Unit = {},
-    onReconnectServer: () -> Unit = {},
-    onCheckUpdates: () -> Unit = {},
-    onOpenScheduledTasks: (profile: String?) -> Unit,
-    onOpenLibrary: (profile: String?) -> Unit,
-    canChangeTab: () -> Boolean,
-    onNavigate: (HomeTab) -> Unit,
-    onSelectBot: (String) -> Unit,
-    onContinueRoutineInChat: RoutineContinuation,
-    onSwitchServer: () -> Unit,
-    onSignOut: () -> Unit,
-    onUnauthorized: (Int) -> Unit,
+    sprint: SprintWorkspaceController,
+    commandCenterSnapshot: CommandCenterSnapshot,
     localAgentRuns: List<LocalAgentRunProgress>,
-    suppressCommandPaletteOverlay: Boolean = false,
+    webDraft: WebDraftDelivery?,
+    onStopTurn: (TaskLocation) -> TaskReceipt,
+    onRunScheduled: suspend (RecoveryTicket, ArmedRetryTask) -> Result<Unit>,
 ) {
     val context = LocalContext.current
     val p = LocalPalette.current
-    val scope = rememberCoroutineScope()
 
     // Re-probe Android 14+ special & notification permissions automatically on return from OS Settings.
     // On revocation, immediately stop dependent foreground/notification actions and NEVER auto-replay on re-grant.
@@ -878,133 +968,11 @@ internal fun ParityRootOverlaysHost(
         }
     }
 
-    // Reconcile directory unread state & clear optimistic unread guard when viewing an active remote session.
-    fun pageOwner(profile: String): TaskOwner? =
-        if (!taskAccess.active || sprint.isDirectoryDenied(profile)) null else taskOwner(api, uiAuth, profile, profiles, sprint)
-
-    fun pendingRoster() = profiles.directory == null && !profiles.directoryDenied && !profiles.loginExpired && taskAccess.active
-
-    SideEffect {
-        parity.ownerForBot = ::pageOwner
-        parity.defaultPage = { route -> route.boundPage(session.botProfile ?: activeProfile, pendingRoster(), ::pageOwner) }
-        parity.onCommandPaletteTarget = dispatch@{ target, item ->
-            val audience = item.scope.audience
-            val currentProfile = item.scope.profileId ?: activeProfile
-            val owner = audience?.owners?.get(currentProfile)
-            if (audience == null ||
-                !taskAccess.active ||
-                audience.login != uiAuth ||
-                audience.authentication != api.nativeGateway.authenticationGeneration ||
-                item.scope.accountId != accountKey ||
-                item.scope.normalizedServerOrigin != api.origin.toString().trimEnd('/') ||
-                pageOwner(currentProfile) != owner ||
-                audience.origin != null &&
-                (taskAccess.resolve(audience.origin) !== session || session.historyEpoch != audience.originHistory)
-            ) {
-                parity.commandPaletteController.reject("内容或权限已变化。请重新搜索。")
-                return@dispatch
-            }
-            dispatchParityCommandPaletteTarget(
-                item = item,
-                owner = owner,
-                onRecord = onOpenPaletteRecord,
-                onQuick = onInsertQuickCommand,
-                onManagementPage = onOpenManagementPage,
-                target = target,
-                parity = parity,
-                activeProfile = activeProfile,
-                onSessionModel = { selection ->
-                    val commands = parity.sessionModelCommands
-                    val issue =
-                        if (commands == null ||
-                            item.scope.accountId != accountKey ||
-                            item.scope.normalizedServerOrigin != api.origin.toString().trimEnd('/') ||
-                            item.scope.profileId != activeProfile ||
-                            item.scope.sessionId != session.sessionId
-                        ) {
-                            "先打开要切换模型的对话。"
-                        } else {
-                            commands.execute(item.scope, selection)
-                        }
-                    if (issue != null) parity.commandPaletteController.reject(issue)
-                },
-                onRunAction = { selection ->
-                    val location = selection.location
-                    if (taskAccess.actionable(location) !== session ||
-                        location == null ||
-                        selection.sessionId != location.sessionId ||
-                        selection.runId != location.startedAt?.toString()
-                    ) {
-                        parity.commandPaletteController.reject("原任务已变化。请重新选择。")
-                    } else {
-                        when (selection.action) {
-                            CommandPaletteActiveRunAction.STOP_CURRENT_TURN -> {
-                                val receipt = onStopTurn(location)
-                                Toast.makeText(context, receipt.message, Toast.LENGTH_SHORT).show()
-                            }
-                            CommandPaletteActiveRunAction.STOP_ENTIRE_TASK -> parity.chooseStop(session, location)
-                            CommandPaletteActiveRunAction.STEER_ACTIVE_RUN ->
-                                parity.openChatOverlay(
-                                    ParityChatOverlay.Interject(location, taskAccess.routeEpoch),
-                                )
-                            CommandPaletteActiveRunAction.OPEN_QUEUE -> parity.openChatOverlay(ParityChatOverlay.QueueAndStop)
-                            CommandPaletteActiveRunAction.INSPECT_ERROR_RECOVERY -> {
-                                val ticket = selection.recovery
-                                val controller = parity.errorRecoveryController
-                                val card = controller.visibleCard
-                                if (ticket != null &&
-                                    card != null &&
-                                    card.first === ticket &&
-                                    controller.recoveries.ticket(session, taskAccess) === ticket
-                                ) {
-                                    scope.launch {
-                                        if (controller.visibleCard === card &&
-                                            taskAccess.resolve(location, true) === session &&
-                                            parity.navigation.page == HomePage.Chat &&
-                                            parity.navigation.workspace == null
-                                        ) {
-                                            card.second.bringIntoView()
-                                        }
-                                    }
-                                } else {
-                                    parity.commandPaletteController.reject("原错误已变化。请重新查看。")
-                                }
-                            }
-                            CommandPaletteActiveRunAction.INSPECT_SUBAGENTS,
-                            CommandPaletteActiveRunAction.REVIEW_PENDING_APPROVAL,
-                            CommandPaletteActiveRunAction.REVIEW_PENDING_CLARIFICATION,
-                            -> {
-                                val reviewed = selection.reviewed
-                                val row =
-                                    commandCenterSnapshot.items.singleOrNull {
-                                        it.source == reviewed && it.source.prompt === reviewed?.prompt && !it.expired
-                                    }
-                                val parent = taskAccess.resolve(reviewed?.location, sameTurn = true)
-                                when {
-                                    row == null || parent == null || reviewed == null ->
-                                        parity.commandPaletteController.reject("原任务已变化。请刷新后查看。")
-                                    selection.action == CommandPaletteActiveRunAction.INSPECT_SUBAGENTS && row.activeSubagentCount > 0 ->
-                                        onTaskAction(CommandCenterAction.JumpToSource(row))
-                                    row.canApproveOrRespond && reviewed.pendingCard(parent) != null ->
-                                        onTaskAction(CommandCenterAction.ApproveOrRespond(row))
-                                    else -> Toast.makeText(context, "原请求已处理或已失效。", Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        }
-                    }
-                },
-                onDraft = onPaletteDraft,
-                onExportSession = onExportSession,
-                onReconnectServer = onReconnectServer,
-                onCheckUpdates = onCheckUpdates,
-                onOpenScheduledTasks = onOpenScheduledTasks,
-                onOpenLibrary = onOpenLibrary,
-            )
-        }
-    }
-
     // Sync launcher dynamic shortcuts & quick tile status cleanly with account boundary cleanup.
-    val accountHash = remember(activeAccountIdentity, accountKey) { parityAccountHash(activeAccountIdentity ?: accountKey) }
+    val accountHash =
+        remember(activeAccountIdentity, accountKey) {
+            parityAccountHash(activeAccountIdentity ?: accountKey)
+        }
     LaunchedEffect(accountHash, authorizedBots) {
         val topBots = authorizedBots.take(4).map { (prof, label) -> LauncherShortcutBot(prof, label) }
         SystemIntegrationShortcuts.publish(context, accountHash, topBots)
@@ -1023,15 +991,7 @@ internal fun ParityRootOverlaysHost(
     val allowedProgressProfiles =
         filterAuthorizedProgressProfiles(
             profiles = authorizedBots.map { it.first },
-            isDirectoryDenied = { prof ->
-                !canDisplayBotProfile(
-                    prof,
-                    profiles.directory,
-                    profiles.directoryVerified,
-                    profiles.directoryDenied,
-                ) ||
-                    sprint.isDirectoryDenied(prof)
-            },
+            isDirectoryDenied = isDirectoryDenied,
         )
     var trackedKeepAwakeKeys by remember(accountKey) { mutableStateOf(emptySet<String>()) }
     val progressLocale = LocalHermesLocale.current
@@ -1092,453 +1052,6 @@ internal fun ParityRootOverlaysHost(
         }
     }
 
-    // Never send a search term for indexing. An explicit refresh updates the current Bot.
-    val searching = parity.commandPaletteController.visible
-    val roster =
-        profiles.directory
-            ?.profiles
-            .orEmpty()
-            .mapNotNull(::pageOwner)
-            .associateBy { it.profile }
-    val activeOwner = roster[activeProfile]
-    val histories = if (searching) taskAccess.paletteHistories() else emptyList()
-    val currentCommandIssue =
-        when {
-            parity.chatCommands == null -> "先打开可编辑的私聊。"
-            session.input.isNotEmpty() || session.draftAttachments.isNotEmpty() -> "先处理当前草稿，再填入命令。"
-            else -> null
-        }
-    var refresh by remember(activeOwner) { mutableStateOf(0) }
-    var refreshing by remember(activeOwner) { mutableStateOf(false) }
-    var issue by remember(activeOwner) { mutableStateOf<String?>(null) }
-    var livePlugins by remember(activeOwner) { mutableStateOf<List<HubAgentPlugin>>(emptyList()) }
-    var liveToolsets by remember(activeOwner) { mutableStateOf<List<ToolsetItem>>(emptyList()) }
-    val savedJobs =
-        if (searching) {
-            roster.keys.flatMap { profile ->
-                key(profile) {
-                    val cache = workspaces.forProfile(profile)
-                    val revision by cache.accessRevision.collectAsState()
-                    remember(cache, revision, refresh, refreshing) {
-                        cache
-                            .cachedJobs()
-                            .orEmpty()
-                            .filter {
-                                (it.profile == null || it.profile == profile) && !cache.cannotReadJob(it.id)
-                            }.map { profile to it }
-                    }
-                }
-            }
-        } else {
-            emptyList()
-        }
-    LaunchedEffect(activeOwner, refresh) {
-        if (activeOwner == null || refresh == 0 || !online) return@LaunchedEffect
-        refreshing = true
-        issue = null
-        var failed = false
-
-        suspend fun read(action: suspend () -> Unit) {
-            if (pageOwner(activeProfile) != activeOwner || !profiles.directoryVerified) return
-            try {
-                action()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (problem: Exception) {
-                failed = true
-                if ((problem as? ApiException)?.httpCode == 401 && pageOwner(activeProfile) == activeOwner) {
-                    onUnauthorized(uiAuth)
-                }
-            }
-        }
-        try {
-            read { api.scheduledTasks(activeProfile).jobs(workspaces.forProfile(activeProfile), true) }
-            read {
-                val data = parity.capabilityClient.getPluginsHub(activeProfile).plugins
-                if (pageOwner(activeProfile) == activeOwner) livePlugins = data
-            }
-            read {
-                val data = parity.capabilityClient.listToolsets(activeProfile)
-                if (pageOwner(activeProfile) == activeOwner) liveToolsets = data
-            }
-            if (failed) issue = "部分目录未更新。可再次刷新。"
-        } finally {
-            refreshing = false
-        }
-    }
-
-    // Keep command confirmations attached to the exact reviewed execution, even on a reused session ID.
-    val runLocation = taskAccess.locate(session)
-    val runItem =
-        commandCenterSnapshot.items.singleOrNull {
-            runLocation != null && it.source.location == runLocation && it.source.runId != null
-        }
-    val pendingCards =
-        commandCenterSnapshot.items.filter { item ->
-            !item.expired &&
-                item.canApproveOrRespond &&
-                item.source.pendingCard(taskAccess.resolve(item.source.location, sameTurn = true)) != null
-        }
-    val approvals = pendingCards.filter { it.category == CommandCenterCategory.APPROVAL }
-    val questions = pendingCards.filter { it.category == CommandCenterCategory.CLARIFICATION }
-
-    fun firstSource(items: List<CommandCenterItem>) =
-        (items.firstOrNull { it.source.location == runLocation } ?: items.firstOrNull())?.source
-    val errorTicket =
-        parity.errorRecoveryController.visibleCard?.first?.takeIf {
-            parity.navigation.page == HomePage.Chat &&
-                parity.navigation.workspace == null &&
-                parity.errorRecoveryController.recoveries.ticket(session, taskAccess) === it
-        }
-    val currentTurnRunning = session.live != null && session.live?.finished == false
-    val canStopRun = session.live?.let(session::canRequestStop) == true
-    val supportsHold = sprint.serverQueueSupportsHold[session.key] == true
-    val steerIssue =
-        if (currentTurnRunning && parity.commandPaletteController.visible) {
-            taskAccess.interjectionIssue(runLocation, session, taskAccess.routeEpoch)
-        } else {
-            null
-        }
-    val modelOwner = parity.sessionModelCommands?.owner
-    val catalogForProfile =
-        sprint.modelCatalogFor(activeProfile)?.takeIf {
-            authorizedBots.any { (id, _) -> id == activeProfile }
-        }
-    val choices = sprint.sessionParameters[session.key]
-    val draft = session.queue.firstTurn?.takeIf { session.sessionId == null && it.profile == activeProfile }
-    val chosenProvider =
-        if (session.sessionId == null) draft?.provider ?: catalogForProfile?.currentProvider else choices?.provider
-    val chosenModel =
-        if (session.sessionId == null) draft?.model ?: catalogForProfile?.currentModel else choices?.model
-    val modelIssue =
-        when {
-            modelOwner == null -> "先打开可切换模型的对话。"
-            choices?.modelIssue != null -> choices.modelIssue.reason
-            else -> sprint.modelCatalogIssues[activeProfile]?.reason
-        }
-    val modelFavorites = sprint.modelLibrary(activeProfile, uiAuth)?.favorites.orEmpty()
-    val modelEntries =
-        remember(catalogForProfile, chosenProvider, chosenModel, modelFavorites) {
-            catalogForProfile?.paletteModels(chosenProvider.orEmpty(), chosenModel.orEmpty(), modelFavorites).orEmpty()
-        }
-    val paletteLocale = LocalHermesLocale.current
-    LaunchedEffect(
-        accountKey,
-        paletteLocale,
-        activeProfile,
-        session.sessionId,
-        modelOwner,
-        modelIssue,
-        modelEntries,
-        runLocation,
-        canStopRun,
-        supportsHold,
-        steerIssue,
-        session.displayTitle,
-        session.queue.entries.size,
-        commandCenterSnapshot.counts,
-        histories,
-        searching,
-        roster,
-        uiAuth,
-        session.historyEpoch,
-        currentCommandIssue,
-        parity.chatCommands,
-        directorySessions,
-        authorizedBots,
-        workgroupRooms,
-        projects,
-        capabilitySnapshots.toMap(),
-        libraryArtifacts,
-        parity.artifactTracker.revision,
-        savedJobs,
-        livePlugins,
-        liveToolsets,
-        sprint.modelCatalogFor(activeProfile),
-        currentModelLabel,
-        runItem,
-        approvals,
-        questions,
-        errorTicket,
-        online,
-    ) {
-        val originStr = api.origin.toString().trimEnd('/')
-        val scopeMeta =
-            CommandPaletteScope(
-                serverOrigin = originStr,
-                accountId = accountKey,
-                profileId = activeProfile,
-                sessionId = session.sessionId,
-                modelOwner = modelOwner,
-                audience = PaletteAudience(uiAuth, api.nativeGateway.authenticationGeneration, roster, runLocation, session.historyEpoch),
-            )
-        if (!searching) {
-            parity.commandPaletteController.updateSnapshot(CommandPaletteDataSourceSnapshot(scope = scopeMeta, locale = paletteLocale))
-            return@LaunchedEffect
-        }
-        val profileLabels = roster.keys.associateWith { profiles.summaries[it]?.label?.ifBlank { null } ?: it }
-        val allowedProfileSet = roster.keys
-        val agents =
-            profileLabels.map { (prof, label) ->
-                val summary = profiles.summaries[prof]
-                val catalog = sprint.modelCatalogFor(prof)
-                CommandPaletteAgentEntry(
-                    profileId = prof,
-                    displayName = label,
-                    description = summary?.title.orEmpty(),
-                    currentModel = catalog?.currentModel?.takeIf(String::isNotBlank),
-                    isCurrent = prof == activeProfile,
-                )
-            }
-        val byLogical = histories.groupBy { it.location.owner.profile to it.location.sessionId }
-        val byPhysical = histories.groupBy { it.location.owner.profile to it.location.historySessionId }
-        val sessions =
-            directorySessions
-                .mapNotNull { entry ->
-                    val profile = entry.sessionId.sessionProfile() ?: return@mapNotNull null
-                    if (profile !in allowedProfileSet ||
-                        entry.allKnownKeys().any {
-                            sprint.isPhysicalSessionDenied(profile, it.rawSessionId())
-                        }
-                    ) {
-                        return@mapNotNull null
-                    }
-                    val logical = byLogical[profile to entry.sessionId.rawSessionId()].orEmpty()
-                    val physical = byPhysical[profile to entry.storedSessionId.rawSessionId()].orEmpty()
-                    val history = logical.singleOrNull() ?: physical.singleOrNull()
-                    if (logical.any { it !== history } || physical.any { it !== history }) return@mapNotNull null
-                    val selection = taskAccess.captureDirectoryPermission(roster.getValue(profile), entry.allKnownKeys())
-                    entry.paletteSession(profileLabels[profile], history, selection)
-                }.toMutableList()
-        val indexed = sessions.mapTo(mutableSetOf()) { it.profileId to it.sessionId }
-        histories.forEach { history ->
-            val profile = history.location.owner.profile
-            val sid = history.location.sessionId ?: return@forEach
-            if (indexed.add(profile to sid)) {
-                sessions +=
-                    CommandPaletteSessionEntry(
-                        sid,
-                        history.title,
-                        profileId = profile,
-                        profileLabel = profileLabels[profile],
-                        proof = PaletteProof.Session(null, history),
-                    )
-            }
-        }
-        val messages =
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                histories.flatMap { it.messagesForSearch() }
-            }
-        val workgroups =
-            workgroupRooms.map { room ->
-                CommandPaletteWorkgroupEntry(
-                    workgroupId = room.key,
-                    name = room.name,
-                    membersSummary = "${room.profile} · ${room.members.size} 位成员",
-                    proof = PaletteProof.Group(room),
-                    updatedAtMs = room.updatedAt,
-                )
-            }
-        val projectEntries =
-            projects.map { listing ->
-                CommandPaletteProjectEntry(
-                    projectId = listing.project.id,
-                    proof = PaletteProof.Project(listing),
-                    name = listing.project.name,
-                    pathOrSummary = listing.project.directories.firstOrNull() ?: listing.project.description,
-                    sharedBotCount =
-                        listing.project.record
-                            ?.agents
-                            ?.size ?: 1,
-                )
-            }
-        val trackedArtifacts =
-            parity.artifactTracker.allTrackedArtifacts(allowed = { source ->
-                val issuer = roster[source.profile]
-                issuer != null && source.ownedBy(issuer) && taskAccess.retains(issuer, source.sessionId)
-            })
-        val artifactEntries =
-            (
-                libraryArtifacts.mapNotNull { item ->
-                    val address = roster[item.profile] ?: return@mapNotNull null
-                    val permit = taskAccess.captureDirectoryPermission(address, setOf(item.sessionId))
-                    CommandPaletteArtifactEntry(
-                        artifactId = item.id,
-                        proof = PaletteProof.Artifact(item, permit),
-                        title = item.title,
-                        kindLabel = item.kind.name,
-                        profileId = item.profile,
-                        updatedAtMs = item.timestampMs,
-                    )
-                } +
-                    trackedArtifacts.map { tracked ->
-                        CommandPaletteArtifactEntry(
-                            artifactId = phoneTextDigest(tracked.key),
-                            proof =
-                                PaletteProof.Tracked(
-                                    tracked,
-                                    permission =
-                                        taskAccess.captureDirectoryPermission(
-                                            roster.getValue(tracked.profile),
-                                            setOf(tracked.sessionId),
-                                        ),
-                                ),
-                            title = tracked.title,
-                            kindLabel = if (tracked.path == null) tracked.kind.label else "${tracked.area.label} · ${tracked.kind.label}",
-                            profileId = tracked.profile,
-                            updatedAtMs = tracked.updatedAtMs,
-                        )
-                    }
-            )
-        val fileEntries =
-            trackedArtifacts.mapNotNull { tracked ->
-                val path = tracked.path?.takeIf(String::isNotBlank) ?: return@mapNotNull null
-                CommandPaletteFileEntry(
-                    path = path,
-                    displayName = tracked.title,
-                    proof =
-                        PaletteProof.Tracked(
-                            tracked,
-                            openFile = true,
-                            permission = taskAccess.captureDirectoryPermission(roster.getValue(tracked.profile), setOf(tracked.sessionId)),
-                        ),
-                    locationSummary = "${tracked.profile} · ${tracked.area.label} · $path",
-                    sessionId = tracked.sessionId,
-                    profileId = tracked.profile,
-                )
-            }
-        val capSnap = capabilitySnapshots[activeProfile]
-        val skillEntries =
-            capSnap?.skills.orEmpty().map { sk ->
-                CommandPaletteSkillEntry(
-                    skillId = sk.name,
-                    name = sk.name,
-                    description = sk.description,
-                    enabled = sk.enabled,
-                    profileId = activeProfile,
-                )
-            }
-        val toolEntries =
-            buildList {
-                liveToolsets.forEach { ts ->
-                    add(
-                        CommandPaletteToolEntry(
-                            toolName = ts.name,
-                            displayName = ts.label.ifBlank { ts.name },
-                            description = (listOf(ts.description) + ts.tools).filter(String::isNotBlank).joinToString(" · "),
-                            toolsetOrServer = ts.platformLabel.ifBlank { ts.platform },
-                            profileId = activeProfile,
-                        ),
-                    )
-                }
-                capSnap?.mcpServers.orEmpty().forEach { mcp ->
-                    add(
-                        CommandPaletteToolEntry(
-                            toolName = "mcp:${mcp.name}",
-                            displayName = mcp.name,
-                            description = if (mcp.enabled) "MCP 已启用" else "MCP 未启用",
-                            toolsetOrServer = "MCP",
-                            profileId = activeProfile,
-                        ),
-                    )
-                }
-            }
-        val pluginEntries =
-            livePlugins.map { pl ->
-                CommandPalettePluginEntry(
-                    pluginId = pl.name,
-                    name = pl.name,
-                    description = pl.description,
-                    enabled = !pl.userHidden && pl.runtimeStatus != "disabled",
-                    profileId = activeProfile,
-                )
-            }
-        val catalog = catalogForProfile
-        val providerEntries =
-            catalog
-                ?.uniqueRoutes()
-                .orEmpty()
-                .map { prov ->
-                    CommandPaletteProviderEntry(
-                        slug = prov.slug,
-                        name = prov.name,
-                        authenticated = prov.authenticated,
-                        modelCount = prov.models.size,
-                    )
-                }.withLocalProviderCatalog()
-        val scheduledEntries =
-            savedJobs.map { (profile, task) ->
-                CommandPaletteScheduledTaskEntry(
-                    taskId = task.id,
-                    name = task.name,
-                    scheduleSummary = task.schedule.display.ifBlank { task.schedule.value.ifBlank { task.next } },
-                    ownerProfileId = profile,
-                    proof = PaletteProof.Schedule(task),
-                    paused = !task.enabled || task.state.equals("paused", ignoreCase = true),
-                )
-            }
-        val activeRun =
-            CommandPaletteActiveRunSnapshot(
-                isRunning = currentTurnRunning,
-                location = runLocation,
-                runId = session.live?.startedAt?.toString(),
-                sessionId = session.sessionId,
-                queuedCount = session.queue.entries.size,
-                activeSubagentCount = runItem?.activeSubagentCount ?: 0,
-                childRun = runItem?.source,
-                pendingApprovalCount = approvals.size,
-                approval = firstSource(approvals),
-                pendingClarificationCount = questions.size,
-                clarification = firstSource(questions),
-                hasActiveError = errorTicket != null,
-                recovery = errorTicket,
-                statusSummary =
-                    if (currentTurnRunning) {
-                        listOf(originStr, activeProfile, session.displayTitle).joinToString(" · ")
-                    } else {
-                        ""
-                    },
-                stopUnavailable = if (canStopRun) null else "请先核对原任务和停止状态。",
-                stopImpact =
-                    if (supportsHold) {
-                        "服务器也会暂停后续消息及关联目标。"
-                    } else {
-                        "服务器上的后续消息可能继续执行。"
-                    },
-                steerUnavailable = steerIssue,
-            )
-        parity.commandPaletteController.updateSnapshot(
-            CommandPaletteDataSourceSnapshot(
-                scope = scopeMeta,
-                locale = paletteLocale,
-                connected = online,
-                currentModelLabel = chosenModel?.takeIf { it.isNotBlank() },
-                modelIssue = modelIssue,
-                modelScopeLabel =
-                    if (session.sessionId == null) "$activeProfile 的新对话" else "$activeProfile · ${session.displayTitle}",
-                defaultModelLabel = catalog?.currentModel?.takeIf(String::isNotBlank),
-                activeSessionId = session.sessionId,
-                activeProfileId = activeProfile,
-                sessions = sessions,
-                messages = messages,
-                agents = agents,
-                workgroups = workgroups,
-                projects = projectEntries,
-                artifacts = artifactEntries,
-                files = fileEntries,
-                skills = skillEntries,
-                tools = toolEntries,
-                plugins = pluginEntries,
-                models = modelEntries,
-                providers = providerEntries,
-                scheduledTasks = scheduledEntries,
-                activeRun = activeRun,
-                slashCapabilities = parity.chatCommands ?: SlashCommandCapabilities(),
-                commandIssue = currentCommandIssue,
-            ),
-        )
-    }
-
     // 1. Server-initiated WebSocket reverse-request dialogs (sudo, secret, vault.*, setup_beat, etc.)
     ServerRequestDialogHost(
         router = parity.serverRequestRouter,
@@ -1546,59 +1059,7 @@ internal fun ParityRootOverlaysHost(
         authorizedProfiles = authorizedBots.mapTo(mutableSetOf()) { it.first },
     )
 
-    // 2. Top-anchored expanding search overlay (Ctrl/Cmd+K or header trigger outside Chat inline host)
-    val paletteTimelineEntries = timelineReading.index?.entries.orEmpty()
-    val paletteTimelineVisible = if (timelineReading.current()) session.displayHistory else emptyList()
-    val paletteTimelineBookmarks = timelineReading.bookmarks
-    val paletteTimelineNodes =
-        remember(paletteTimelineVisible, paletteTimelineBookmarks, paletteTimelineEntries) {
-            if (paletteTimelineVisible.isEmpty() && paletteTimelineEntries.isEmpty()) {
-                emptyList()
-            } else {
-                mergeTimelineWithServerIndex(
-                    deriveLoadedTimelineNodes(paletteTimelineVisible, paletteTimelineBookmarks),
-                    paletteTimelineEntries,
-                    paletteTimelineBookmarks,
-                )
-            }
-        }
-    if (!suppressCommandPaletteOverlay) {
-        CommandPaletteSheet(
-            controller = parity.commandPaletteController,
-            onSearchHistory = onSearchHistory,
-            scopeLabel =
-                when {
-                    refreshing -> "正在刷新目录…"
-                    issue != null -> issue
-                    !online -> "仅查本机已载入的对话和功能。连接后可刷新。"
-                    else -> "查本机已载入的对话和功能。计划和扩展按 $activeProfileLabel 刷新。"
-                },
-            onRefresh =
-                if (!online || activeOwner == null || refreshing) {
-                    null
-                } else {
-                    {
-                        if (searching && !refreshing && pageOwner(activeProfile) == activeOwner && profiles.directoryVerified) {
-                            refreshing = true
-                            onRefreshPalette(activeProfile, true)
-                            refresh++
-                        }
-                    }
-                },
-            timelineNodes = paletteTimelineNodes,
-            questionsOnlyReadingMode = timelineReading.navigator.questionsOnlyReadingMode,
-            onToggleQuestionsOnly = { enabled ->
-                if (timelineReading.current()) timelineReading.navigator.questionsOnlyReadingMode = enabled
-            },
-            onJumpToTimelineNode = { node ->
-                parity.commandPaletteController.close()
-                onJumpToTimelineRow(timelineReading.locate(node))
-            },
-            onToggleTimelineBookmark = timelineReading::toggle,
-        )
-    }
-
-    // 3. Multi-tab Web Preview & Live Element Comment Workspace Dialog
+    // 2. Multi-tab Web Preview & Live Element Comment Workspace Dialog
     val previewSource = session.previewSession(activeProfile)
     val previewProvenance =
         remember(api.origin, accountKey, activeProfile, activeProfileLabel, previewSource) {
@@ -1610,7 +1071,7 @@ internal fun ParityRootOverlaysHost(
                 sourceLabel = activeProfileLabel,
             )
         }
-    androidx.compose.runtime.CompositionLocalProvider(LocalWebDraft provides webDraft) {
+    CompositionLocalProvider(LocalWebDraft provides webDraft) {
         WebPreviewWorkspaceDialog(
             controller = parity.webPreviewHost,
             p = p,
@@ -1631,44 +1092,42 @@ internal fun ParityRootOverlaysHost(
             onDismiss = { if (parity.stopRequest === request) parity.stopRequest = null },
         )
     }
+}
 
-    // 8. Chat Tool Overlays (Timeline, Input History, Inline Edit, Branch, Batch, Queue, Artifacts, Media, Agent Panel)
-    parity.activeChatOverlay?.let { overlay ->
-        ParityChatOverlayHost(
-            overlay = overlay,
-            taskAccess = taskAccess,
-            libraryIndex = wave2.libraryIndex,
-            parity = parity,
-            api = api,
-            accountKey = accountKey,
-            activeProfile = activeProfile,
-            agentActions = agentActions,
-            session = session,
-            inputHistory = inputHistory,
-            addPreparedText = addPreparedText,
-            sprint = sprint,
-            directorySessions = directorySessions,
-            batchAccess = batchAccess,
-            uiAuth = uiAuth,
-            timelineReading = timelineReading,
-            onJumpToTimelineRow = onJumpToTimelineRow,
-            onSearchInConversation = onSearchInConversation,
-            onExecuteBranchFromMessage = onExecuteBranchFromMessage,
-            onPaste = onPaste,
-            queueScreen = queueScreen,
-            interjectionScreen = interjectionScreen,
-            onOpenSession = onOpenSession,
-            onDismiss = { if (parity.activeChatOverlay === overlay) parity.activeChatOverlay = null },
-        )
-    }
+@Composable
+internal fun ParityRouteOverlayHost(
+    parity: ParityRootState,
+    env: ParityRouteEnvironment,
+    callbacks: ParityRouteCallbacks,
+    activeProfile: String,
+    authorizedBots: List<Pair<String, String>>,
+    session: SessionState,
+    directorySessions: List<DirectorySession>,
+    capabilitySnapshots: Map<String, ProfileCapabilitySnapshot>,
+    commandCenterSnapshot: CommandCenterSnapshot,
+    taskAccess: TaskAccess,
+    uiAuth: Int,
+    online: Boolean,
+    pageOwner: (String) -> TaskOwner?,
+    pendingRoster: () -> Boolean,
+) {
+    val context = LocalContext.current
+    val profiles = env.profiles
 
     // Help is an ordinary destination. It never opens itself on login or upgrade.
     if (parity.directoryOpen) {
         WorkspaceDialog(onClose = { parity.directoryOpen = false }) {
             WorkspaceIndex(
                 keyboardHelp = parity.navigation.overlay == NavigationOverlay.Shortcuts,
-                canChangeTab = canChangeTab(),
-                onNavigate = { parity.navigation.openDirectoryTab(it, accountKey, uiAuth, onNavigate) },
+                canChangeTab = callbacks.canChangeTab(),
+                onNavigate = {
+                    parity.navigation.openDirectoryTab(
+                        it,
+                        env.accountKey,
+                        uiAuth,
+                        callbacks.onNavigate,
+                    )
+                },
                 onOpenRoute = { parity.openRoute(it) },
                 onOpenCommandPalette = {
                     parity.directoryOpen = false
@@ -1676,13 +1135,17 @@ internal fun ParityRootOverlaysHost(
                 },
                 onBack = { parity.directoryOpen = false },
                 onOpenLocal = { localPage ->
-                    parity.navigation.openDirectorySetting(localPage, accountKey, uiAuth, onNavigate)
+                    parity.navigation.openDirectorySetting(
+                        localPage,
+                        env.accountKey,
+                        uiAuth,
+                        callbacks.onNavigate,
+                    )
                 },
             )
         }
     }
 
-    // 10. Full-Screen Parity Module Route Host
     val visiblePage = parity.navigation.overlay as? NavigationOverlay.Page
     val opening = parity.navigation.guideOpening
     val helpAnchor = parity.navigation.guideAnchor
@@ -1722,7 +1185,7 @@ internal fun ParityRootOverlaysHost(
         BoundRoutePage(
             page,
             activeProfile,
-            ::pageOwner,
+            pageOwner,
             pendingRoster(),
             onDismiss = ::closePage,
             visitKey = if (route == ParityRoute.OnboardingReplay && helpAnchor != null) helpAnchor else page,
@@ -1730,9 +1193,10 @@ internal fun ParityRootOverlaysHost(
             val routeEditor = remember(page) { taskAccess.locate(session) }
 
             fun addToOriginal(text: String): Boolean {
-                val original = page.targetsDraft(parity.navigation, routeEditor, session, taskAccess, boundProfile)
-                if (route == ParityRoute.Kanban) return addKanbanQuote(page, session, text, original)
-                if (original && addPreparedText(session, text)) return true
+                val original =
+                    page.targetsDraft(parity.navigation, routeEditor, session, taskAccess, boundProfile)
+                if (route == ParityRoute.Kanban) return callbacks.addKanbanQuote(page, session, text, original)
+                if (original && callbacks.addPreparedText(session, text)) return true
                 Toast.makeText(context, "未能保存草稿。请先打开原对话。", Toast.LENGTH_SHORT).show()
                 return false
             }
@@ -1741,30 +1205,30 @@ internal fun ParityRootOverlaysHost(
                 routeFocus = page.focus,
                 isCurrentPage = isCurrentPage,
                 capabilitySnapshot = capabilitySnapshots[boundProfile] ?: ProfileCapabilitySnapshot(),
-                reloadCapabilities = { onRefreshPalette(boundProfile, false) },
-                api = api,
-                accountKey = accountKey,
-                dashboardAccount = dashboardAccount,
+                reloadCapabilities = { callbacks.onRefreshCapabilities(boundProfile) },
+                api = env.api,
+                accountKey = env.accountKey,
+                dashboardAccount = env.dashboardAccount,
                 activeProfile = boundProfile,
                 activeProfileLabel = profiles.summaries[boundProfile]?.label?.ifBlank { null } ?: boundProfile,
                 authorizedBots = authorizedBots,
-                avatars = avatars,
+                avatars = env.avatars,
                 session = session,
                 profiles = profiles,
-                templates = templates,
-                templateRouting = templateRouting,
-                attachments = attachments,
-                sprint = sprint,
-                wave2 = wave2,
+                templates = env.templates,
+                templateRouting = env.templateRouting,
+                attachments = env.attachments,
+                sprint = env.sprint,
+                wave2 = env.wave2,
                 capabilityClient = parity.capabilityClient,
                 memoryClient = parity.memoryClient,
-                localeManager = localeManager,
-                themeLibrary = themeLibrary,
-                themePreferences = themePreferences,
+                localeManager = env.localeManager,
+                themeLibrary = env.themeLibrary,
+                themePreferences = env.themePreferences,
                 onboardingStore = parity.onboardingStore,
                 helpState = helpState,
                 guideDestination = guideDestination,
-                onUseExample = onUseExample,
+                onUseExample = callbacks.onUseExample,
                 onManageBot = { profile ->
                     parity.navigation.showGuideSettings(page, taskAccess.owner(profile))
                 },
@@ -1775,10 +1239,14 @@ internal fun ParityRootOverlaysHost(
                 uiAuth = uiAuth,
                 online = online,
                 onDismiss = ::closePage,
-                onSelectBot = onSelectBot,
+                onSelectBot = callbacks.onSelectBot,
                 onNavigateRoute = { next, focus ->
                     val navigate: () -> Unit = {
-                        if (page.owner != null) parity.openForBot(next, page.owner, focus) else parity.openRoute(next, focus)
+                        if (page.owner != null) {
+                            parity.openForBot(next, page.owner, focus)
+                        } else {
+                            parity.openRoute(next, focus)
+                        }
                     }
                     if (route == ParityRoute.OnboardingReplay) {
                         parity.navigation.navigateGuide(page, navigate)
@@ -1788,22 +1256,23 @@ internal fun ParityRootOverlaysHost(
                 },
                 onInsertDraft = ::addToOriginal,
                 onSendSlashCommand = ::addToOriginal,
-                onOpenSession = onOpenSession,
-                onReview = onTaskAction,
+                onOpenSession = callbacks.onOpenSession,
+                onReview = callbacks.onTaskAction,
                 taskAccess = taskAccess,
                 onRequestStop = { item ->
                     val source = item.source
-                    val location = source.location ?: source.sessionId?.let { taskAccess.locate(source.profile, it) }
+                    val location =
+                        source.location ?: source.sessionId?.let { taskAccess.locate(source.profile, it) }
                     parity.chooseStop(session, location, item)
                 },
-                onContinueRoutineInChat = onContinueRoutineInChat,
-                onSwitchServer = onSwitchServer,
-                onSignOut = onSignOut,
-                onUnauthorized = onUnauthorized,
+                onContinueRoutineInChat = callbacks.onContinueRoutineInChat,
+                onSwitchServer = callbacks.onSwitchServer,
+                onSignOut = callbacks.onSignOut,
+                onUnauthorized = callbacks.onUnauthorized,
                 onOpenStorageUsage = {
                     if (isCurrentPage()) {
                         closePage()
-                        onOpenManagementPage(STORAGE_USAGE_PAGE, null)
+                        callbacks.onOpenManagementPage(STORAGE_USAGE_PAGE, null)
                     }
                 },
                 artifactTracker = parity.artifactTracker,
@@ -1813,7 +1282,7 @@ internal fun ParityRootOverlaysHost(
 }
 
 @Composable
-private fun ParityChatOverlayHost(
+internal fun ParityChatOverlayHost(
     overlay: ParityChatOverlay,
     taskAccess: TaskAccess,
     libraryIndex: LibraryArtifactIndex,
@@ -1840,8 +1309,6 @@ private fun ParityChatOverlayHost(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val p = LocalPalette.current
-    val scope = rememberCoroutineScope()
 
     when (overlay) {
         ParityChatOverlay.Timeline ->
@@ -1924,121 +1391,16 @@ private fun ParityChatOverlayHost(
         is ParityChatOverlay.Interject -> interjectionScreen(overlay, onDismiss)
         ParityChatOverlay.ArtifactDiscovery ->
             ConversationDiscoveries(api, parity, taskAccess, session, libraryIndex, onDismiss)
-        ParityChatOverlay.SmartPasteAndRichMedia -> {
-            val originalOwner = remember { taskAccess.locate(session) }
-            val historyEpoch = remember { session.historyEpoch }
-
-            fun ownsHistory() = session.historyEpoch == historyEpoch && taskAccess.resolve(originalOwner) === session
-            val mediaProfile = originalOwner?.owner?.profile
-            val access = remember { mediaProfile?.let { api.nativeGateway.phoneProfileAccess(it) } }
-            var permitted by remember { mutableStateOf(access?.current == true) }
-            DisposableEffect(access) {
-                val detach =
-                    access?.onRevoked {
-                        parity.richEmbedMetadataClient.clearGrantCache(access)
-                        scope.launch { permitted = false }
-                    }
-                onDispose { detach?.dispose() }
-            }
-            val granted = permitted && ownsHistory()
-            val history = if (granted) session.displayHistory else emptyList()
-            var page by remember { mutableStateOf(0) }
-            val end = (history.size - page * 10).coerceIn(0, history.size)
-            val start = (end - 10).coerceAtLeast(0)
-            val recent = history.subList(start, end).map { it.plainText }
-            val descriptors =
-                remember(recent) {
-                    recent
-                        .flatMap { RichEmbedUrlClassifier.extractFromMarkdown(it, maxItems = 8) }
-                        .distinctBy { mediaReference(it.canonicalUrl) }
-                }
-            val mediaItems =
-                remember(recent) {
-                    recent
-                        .flatMap(::transcriptMedia)
-                        .distinctBy { it.id }
-                        .map { media -> media.copy(id = mediaReference("$mediaProfile/${session.key}/${media.id}")) }
-                }
-            WorkspaceDialog(onClose = onDismiss) {
-                ProfileSettingsLayout("智能粘贴与富媒体预览", onDismiss) {
-                    val original = remember { session }
-                    val slot = remember { session.composerSlot }
-                    val revision = remember { session.accessRevision }
-                    TextButton(
-                        enabled = original === session && original.composerSlot == slot && original.accessRevision == revision,
-                        onClick = {
-                            if (original.composerSlot == slot && original.accessRevision == revision && onPaste(original)) onDismiss()
-                        },
-                    ) { Text("从剪贴板粘贴文字或图片") }
-                    if (granted && history.isNotEmpty()) {
-                        val range = if (end == 0) "消息已变化。请返回最新一组。" else "第 ${start + 1}–$end 条消息"
-                        Text(range)
-                        if (page > 0) TextButton(onClick = { page-- }) { Text("查看后 10 条") }
-                        if (mediaItems.isEmpty() && descriptors.isEmpty()) Text("这组消息没有可预览的媒体。")
-                    }
-                    if (granted) {
-                        val consent = parity.richEmbedConsentStore
-                        ProfileSettingSwitch(
-                            title = "外链预览",
-                            checked = consent.modeFor(accountKey) != RichEmbedPrivacyMode.OFF,
-                            onCheckedChange = { enabled ->
-                                if (!ownsHistory() || access?.current != true) return@ProfileSettingSwitch
-                                consent.setMode(accountKey, if (enabled) RichEmbedPrivacyMode.ASK else RichEmbedPrivacyMode.OFF)
-                                if (!enabled) {
-                                    consent.clearAllowed(accountKey)
-                                    parity.richEmbedMetadataClient.clearAccountCache(accountKey)
-                                }
-                            },
-                            supporting = "关闭后停止播放并清除本次登录的预览授权。",
-                        )
-                    }
-                    if (granted && access != null && mediaProfile != null) {
-                        mediaItems.forEach { media ->
-                            key(api.services, session.key, media.id, parity.richEmbedConsentStore.revision(accountKey)) {
-                                TranscriptMediaCard(
-                                    p = p,
-                                    item = media,
-                                    accountKey = accountKey,
-                                    playbackMemory = parity.transcriptPlaybackMemory,
-                                    consentStore = parity.richEmbedConsentStore,
-                                    metadataClient = parity.richEmbedMetadataClient,
-                                    profile = mediaProfile,
-                                    grant = access,
-                                )
-                            }
-                        }
-                    }
-                    if (granted && access != null) {
-                        descriptors.forEach { descriptor ->
-                            key(api.services, session.key, access, mediaReference(descriptor.canonicalUrl)) {
-                                RichUrlEmbedCard(
-                                    p = p,
-                                    descriptor = descriptor,
-                                    accountKey = accountKey,
-                                    grant = access,
-                                    consentStore = parity.richEmbedConsentStore,
-                                    metadataClient = parity.richEmbedMetadataClient,
-                                    onOpenUrl = { url ->
-                                        if (!ownsHistory() || !access.current) return@RichUrlEmbedCard
-                                        runCatching {
-                                            val uri = Uri.parse(url)
-                                            if (uri.scheme.equals("https", ignoreCase = true)) {
-                                                context.startActivity(
-                                                    Intent(Intent.ACTION_VIEW, uri).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) },
-                                                )
-                                            }
-                                        }.onFailure {
-                                            Toast.makeText(context, "无法打开链接。请检查浏览器。", Toast.LENGTH_SHORT).show()
-                                        }
-                                    },
-                                )
-                            }
-                        }
-                    }
-                    if (granted && start > 0) TextButton(onClick = { page++ }) { Text("查看前 10 条") }
-                }
-            }
-        }
+        ParityChatOverlay.SmartPasteAndRichMedia ->
+            SmartPasteMediaOverlay(
+                api = api,
+                parity = parity,
+                taskAccess = taskAccess,
+                session = session,
+                accountKey = accountKey,
+                onPaste = onPaste,
+                onDismiss = onDismiss,
+            )
         is ParityChatOverlay.AgentQuickPanel -> {
             val target = overlay.owner?.takeIf { it.profile == overlay.profile }
             val scope = overlay.modelOwner?.takeIf { session.botProfile == target?.profile }
@@ -2062,6 +1424,138 @@ private fun ParityChatOverlayHost(
                     ),
                 onDismiss = onDismiss,
             )
+        }
+    }
+}
+
+@Composable
+private fun SmartPasteMediaOverlay(
+    api: Api,
+    parity: ParityRootState,
+    taskAccess: TaskAccess,
+    session: SessionState,
+    accountKey: String,
+    onPaste: (SessionState) -> Boolean,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val p = LocalPalette.current
+    val scope = rememberCoroutineScope()
+    val originalOwner = remember { taskAccess.locate(session) }
+    val historyEpoch = remember { session.historyEpoch }
+
+    fun ownsHistory() = session.historyEpoch == historyEpoch && taskAccess.resolve(originalOwner) === session
+    val mediaProfile = originalOwner?.owner?.profile
+    val access = remember { mediaProfile?.let { api.nativeGateway.phoneProfileAccess(it) } }
+    var permitted by remember { mutableStateOf(access?.current == true) }
+    DisposableEffect(access) {
+        val detach =
+            access?.onRevoked {
+                parity.richEmbedMetadataClient.clearGrantCache(access)
+                scope.launch { permitted = false }
+            }
+        onDispose { detach?.dispose() }
+    }
+    val granted = permitted && ownsHistory()
+    val history = if (granted) session.displayHistory else emptyList()
+    var page by remember { mutableStateOf(0) }
+    val end = (history.size - page * 10).coerceIn(0, history.size)
+    val start = (end - 10).coerceAtLeast(0)
+    val recent = history.subList(start, end).map { it.plainText }
+    val descriptors =
+        remember(recent) {
+            recent
+                .flatMap { RichEmbedUrlClassifier.extractFromMarkdown(it, maxItems = 8) }
+                .distinctBy { mediaReference(it.canonicalUrl) }
+        }
+    val mediaItems =
+        remember(recent) {
+            recent
+                .flatMap(::transcriptMedia)
+                .distinctBy { it.id }
+                .map { media -> media.copy(id = mediaReference("$mediaProfile/${session.key}/${media.id}")) }
+        }
+    WorkspaceDialog(onClose = onDismiss) {
+        ProfileSettingsLayout("智能粘贴与富媒体预览", onDismiss) {
+            val original = remember { session }
+            val slot = remember { session.composerSlot }
+            val revision = remember { session.accessRevision }
+            TextButton(
+                enabled = original === session && original.composerSlot == slot && original.accessRevision == revision,
+                onClick = {
+                    if (original.composerSlot == slot && original.accessRevision == revision && onPaste(original)) onDismiss()
+                },
+            ) { Text("从剪贴板粘贴文字或图片") }
+            if (granted && history.isNotEmpty()) {
+                val range = if (end == 0) "消息已变化。请返回最新一组。" else "第 ${start + 1}–$end 条消息"
+                Text(range)
+                if (page > 0) TextButton(onClick = { page-- }) { Text("查看后 10 条") }
+                if (mediaItems.isEmpty() && descriptors.isEmpty()) Text("这组消息没有可预览的媒体。")
+            }
+            if (granted) {
+                val consent = parity.richEmbedConsentStore
+                ProfileSettingSwitch(
+                    title = "外链预览",
+                    checked = consent.modeFor(accountKey) != RichEmbedPrivacyMode.OFF,
+                    onCheckedChange = { enabled ->
+                        if (!ownsHistory() || access?.current != true) return@ProfileSettingSwitch
+                        consent.setMode(accountKey, if (enabled) RichEmbedPrivacyMode.ASK else RichEmbedPrivacyMode.OFF)
+                        if (!enabled) {
+                            consent.clearAllowed(accountKey)
+                            parity.richEmbedMetadataClient.clearAccountCache(accountKey)
+                        }
+                    },
+                    supporting = "关闭后停止播放并清除本次登录的预览授权。",
+                )
+            }
+            if (granted && access != null && mediaProfile != null) {
+                mediaItems.forEach { media ->
+                    key(api.services, session.key, media.id, parity.richEmbedConsentStore.revision(accountKey)) {
+                        TranscriptMediaCard(
+                            p = p,
+                            item = media,
+                            accountKey = accountKey,
+                            playbackMemory = parity.transcriptPlaybackMemory,
+                            consentStore = parity.richEmbedConsentStore,
+                            metadataClient = parity.richEmbedMetadataClient,
+                            profile = mediaProfile,
+                            grant = access,
+                        )
+                    }
+                }
+            }
+            if (granted && access != null) {
+                descriptors.forEach { descriptor ->
+                    key(api.services, session.key, access, mediaReference(descriptor.canonicalUrl)) {
+                        RichUrlEmbedCard(
+                            p = p,
+                            descriptor = descriptor,
+                            accountKey = accountKey,
+                            grant = access,
+                            consentStore = parity.richEmbedConsentStore,
+                            metadataClient = parity.richEmbedMetadataClient,
+                            onOpenUrl = { url ->
+                                if (!ownsHistory() || !access.current) return@RichUrlEmbedCard
+                                runCatching {
+                                    val uri = Uri.parse(url)
+                                    if (uri.scheme.equals("https", ignoreCase = true)) {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, uri).apply {
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            },
+                                        )
+                                    }
+                                }.onFailure {
+                                    Toast
+                                        .makeText(context, "无法打开链接。请检查浏览器。", Toast.LENGTH_SHORT)
+                                        .show()
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+            if (granted && start > 0) TextButton(onClick = { page++ }) { Text("查看前 10 条") }
         }
     }
 }

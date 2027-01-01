@@ -229,21 +229,37 @@ class RootGroupAndWorkgroupHostTest {
     }
 
     @Test
-    fun syncRoomChangeAndSyncRoomAccessEnforceVisibilityAndRevocation() {
+    fun syncRoomStateAndSyncRoomAccessEnforceVisibilityAndRevocation() {
         val state = GroupAndWorkgroupState()
         state.openMembers()
         state.openGroupManage()
         state.openGroupMembersSheet()
         state.openGroupContextSheet()
 
-        state.syncRoomChange(pendingManageRoom = "group:room-a", currentRoomKey = "group:room-b")
+        state.requestGroupManage("group:room-a", "host", authGeneration = 0, canRead = { true })
+        state.syncRoomState(
+            currentRoomKey = "group:room-b",
+            activeSessionRoomKey = "group:room-b",
+            authGeneration = 0,
+            canDisplayProfile = { true },
+            canReadCurrentRoom = true,
+        )
         assertFalse(state.showGroupManage)
+        assertNull(state.sheets.pendingManageRequest)
         assertFalse(state.showGroupMembersSheet)
         assertFalse(state.showGroupContextSheet)
         assertTrue(state.showMembers)
 
-        state.syncRoomChange(pendingManageRoom = "group:room-b", currentRoomKey = "group:room-b")
+        state.requestGroupManage("group:room-b", "host", authGeneration = 0, canRead = { true })
+        state.syncRoomState(
+            currentRoomKey = "group:room-b",
+            activeSessionRoomKey = "group:room-b",
+            authGeneration = 0,
+            canDisplayProfile = { true },
+            canReadCurrentRoom = true,
+        )
         assertTrue(state.showGroupManage)
+        assertNull(state.sheets.pendingManageRequest)
 
         var revokedCount = 0
         state.openGroupMembersSheet()
@@ -256,18 +272,201 @@ class RootGroupAndWorkgroupHostTest {
         assertTrue(state.showMembers)
         assertTrue(state.showGroupMembersSheet)
         assertFalse(state.showGroupContextSheet)
+        assertTrue(state.showGroupManage)
         assertEquals(0, revokedCount)
 
         state.openGroupContextSheet()
+        state.requestGroupManage("group:room-b", "host", authGeneration = 0, canRead = { true })
         state.sheets.syncRoomAccess(
             canReadCurrentRoom = false,
             groupContextLoaded = true,
             onApprovalRevoked = { revokedCount++ },
         )
         assertFalse(state.showMembers)
+        assertFalse(state.showGroupManage)
+        assertNull(state.sheets.pendingManageRequest)
         assertFalse(state.showGroupMembersSheet)
         assertFalse(state.showGroupContextSheet)
         assertEquals(1, revokedCount)
+
+        // Re-granting read access must NOT resurrect the closed dialog or pending request.
+        state.sheets.syncRoomAccess(
+            canReadCurrentRoom = true,
+            groupContextLoaded = true,
+            onApprovalRevoked = { revokedCount++ },
+        )
+        state.syncRoomState(
+            currentRoomKey = "group:room-b",
+            activeSessionRoomKey = "group:room-b",
+            authGeneration = 0,
+            canDisplayProfile = { true },
+            canReadCurrentRoom = true,
+        )
+        assertFalse(state.showGroupManage)
+        assertNull(state.sheets.pendingManageRequest)
+    }
+
+    @Test
+    fun sameGroupManageRequestReopensOnceAndNeverReopensAfterDismiss() {
+        val state = GroupAndWorkgroupState()
+        val firstRequest =
+            state.requestGroupManage("group:room-a", "host", authGeneration = 0, canRead = { true })
+        state.syncRoomState(
+            currentRoomKey = "group:room-a",
+            activeSessionRoomKey = "group:room-a",
+            authGeneration = 0,
+            canDisplayProfile = { true },
+            canReadCurrentRoom = true,
+        )
+        assertTrue(state.showGroupManage)
+        assertNull(state.sheets.pendingManageRequest)
+
+        state.closeGroupManage()
+        state.syncRoomState(
+            currentRoomKey = "group:room-a",
+            activeSessionRoomKey = "group:room-a",
+            authGeneration = 0,
+            canDisplayProfile = { true },
+            canReadCurrentRoom = true,
+        )
+        assertFalse(state.showGroupManage)
+
+        // Returning from Messages and long-pressing the same room A creates a new request identity.
+        val secondRequest =
+            state.requestGroupManage("group:room-a", "host", authGeneration = 0, canRead = { true })
+        assertNotSame(firstRequest, secondRequest)
+        state.syncRoomState(
+            currentRoomKey = "group:room-a",
+            activeSessionRoomKey = "group:room-a",
+            authGeneration = 0,
+            canDisplayProfile = { true },
+            canReadCurrentRoom = true,
+        )
+        assertTrue(state.showGroupManage)
+        assertNull(state.sheets.pendingManageRequest)
+
+        state.closeGroupManage()
+        state.syncRoomState(
+            currentRoomKey = "group:room-a",
+            activeSessionRoomKey = "group:room-a",
+            authGeneration = 0,
+            canDisplayProfile = { true },
+            canReadCurrentRoom = true,
+        )
+        assertFalse(state.showGroupManage)
+    }
+
+    @Test
+    fun crossRoomManageRequestWaitsOneTransientFrameAndDiscardsOnSwitchOrAuthRevoke() {
+        val state = GroupAndWorkgroupState()
+        state.syncRoomState(
+            currentRoomKey = "group:room-a",
+            activeSessionRoomKey = "group:room-a",
+            authGeneration = 0,
+            canDisplayProfile = { true },
+            canReadCurrentRoom = true,
+        )
+
+        val requestB =
+            state.requestGroupManage("group:room-b", "host", authGeneration = 0, canRead = { true })
+        // Transient frame: activeSession already switched to B while currentRoom is still A.
+        state.syncRoomState(
+            currentRoomKey = "group:room-a",
+            activeSessionRoomKey = "group:room-b",
+            authGeneration = 0,
+            canDisplayProfile = { true },
+            canReadCurrentRoom = true,
+        )
+        assertFalse(state.showGroupManage)
+        assertSame(requestB, state.sheets.pendingManageRequest)
+
+        // Next frame: currentRoom catches up to B and consumes the request once.
+        state.syncRoomState(
+            currentRoomKey = "group:room-b",
+            activeSessionRoomKey = "group:room-b",
+            authGeneration = 0,
+            canDisplayProfile = { true },
+            canReadCurrentRoom = true,
+        )
+        assertTrue(state.showGroupManage)
+        assertNull(state.sheets.pendingManageRequest)
+
+        // Failed open / switch to C discards pending request for A with zero resurrection on return.
+        state.requestGroupManage("group:room-a", "host", authGeneration = 0, canRead = { true })
+        state.syncRoomState(
+            currentRoomKey = "group:room-b",
+            activeSessionRoomKey = "group:room-c",
+            authGeneration = 0,
+            canDisplayProfile = { true },
+            canReadCurrentRoom = true,
+        )
+        assertFalse(state.showGroupManage)
+        assertNull(state.sheets.pendingManageRequest)
+
+        state.syncRoomState(
+            currentRoomKey = "group:room-a",
+            activeSessionRoomKey = "group:room-a",
+            authGeneration = 0,
+            canDisplayProfile = { true },
+            canReadCurrentRoom = true,
+        )
+        assertFalse(state.showGroupManage)
+
+        // Revoked read permission or authGeneration mismatch discards pending request permanently.
+        var readable = true
+        state.requestGroupManage("group:room-a", "host", authGeneration = 0, canRead = { readable })
+        readable = false
+        state.syncRoomState(
+            currentRoomKey = "group:room-a",
+            activeSessionRoomKey = "group:room-a",
+            authGeneration = 0,
+            canDisplayProfile = { true },
+            canReadCurrentRoom = true,
+        )
+        assertFalse(state.showGroupManage)
+        assertNull(state.sheets.pendingManageRequest)
+
+        readable = true
+        state.syncRoomState(
+            currentRoomKey = "group:room-a",
+            activeSessionRoomKey = "group:room-a",
+            authGeneration = 0,
+            canDisplayProfile = { true },
+            canReadCurrentRoom = true,
+        )
+        assertFalse(state.showGroupManage)
+
+        state.requestGroupManage("group:room-a", "host", authGeneration = 0, canRead = { true })
+        state.syncRoomState(
+            currentRoomKey = "group:room-a",
+            activeSessionRoomKey = "group:room-a",
+            authGeneration = 1,
+            canDisplayProfile = { true },
+            canReadCurrentRoom = true,
+        )
+        assertFalse(state.showGroupManage)
+        assertNull(state.sheets.pendingManageRequest)
+
+        // With pendingManageRequest == null and same room key, losing read access (logout / empty members)
+        // must immediately clear showGroupManage so it never resurrects when access returns.
+        state.openGroupManage()
+        assertTrue(state.showGroupManage)
+        state.syncRoomState(
+            currentRoomKey = "group:room-a",
+            activeSessionRoomKey = "group:room-a",
+            authGeneration = 1,
+            canDisplayProfile = { true },
+            canReadCurrentRoom = false,
+        )
+        assertFalse(state.showGroupManage)
+        state.syncRoomState(
+            currentRoomKey = "group:room-a",
+            activeSessionRoomKey = "group:room-a",
+            authGeneration = 1,
+            canDisplayProfile = { true },
+            canReadCurrentRoom = true,
+        )
+        assertFalse(state.showGroupManage)
     }
 
     @Test

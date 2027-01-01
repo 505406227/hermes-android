@@ -4,6 +4,7 @@ import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.net.Uri
+import android.view.KeyEvent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
@@ -19,6 +20,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -73,14 +75,19 @@ class ReaderDeliveryDeviceTest {
             ui.onNodeWithText(label).performClick()
         }
         choose("添加回应")
-        ui.onNodeWithText("关闭").performClick()
+        ui.onNodeWithTag("reaction-picker-popup").assertIsDisplayed()
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        ui.waitUntil(5_000L) {
+            ui.onAllNodes(hasTestTag("reaction-picker-popup")).fetchSemanticsNodes().isEmpty()
+        }
+        ui.runOnIdle { assertTrue(sent.isEmpty()) }
         choose("添加回应")
-        ui.onNodeWithContentDescription("回应 👍").performScrollTo().performClick()
+        ui.onNodeWithContentDescription("回应 👍").performClick()
         choose("更换回应")
-        ui.onNodeWithContentDescription("当前回应 👍").assertIsNotEnabled()
-        ui.onNodeWithContentDescription("回应 👀").performScrollTo().performClick()
+        ui.onNodeWithContentDescription("取消回应 👍").assertIsDisplayed()
+        ui.onNodeWithContentDescription("回应 👀").performClick()
         choose("更换回应")
-        ui.onNodeWithText("取消我的回应 👀").performClick()
+        ui.onNodeWithContentDescription("取消回应 👀").performClick()
         ui.runOnIdle { assertEquals(listOf("👍", "👀", null), sent) }
     }
 
@@ -390,33 +397,41 @@ class ReaderDeliveryDeviceTest {
                         },
                     ) {
                         ChatScreen(
-                            LocalPalette.current,
-                            session,
-                            hint = null,
-                            loadScope = rememberCoroutineScope(),
-                            loadPage = { _, _ -> null },
-                            onSend = {},
-                            onStop = {},
-                            queue = ComposerQueue(),
-                            queueActions = actions,
-                            attachmentIntake = intake,
-                            onSendDroppedPhoto = { _, _ -> false },
-                            onBranch = {},
-                            onApproval = { _, _, _ -> },
-                            onClarify = { _, _, _ -> },
-                            onRetry = {},
-                            onRetryHistory = {},
-                            onTogglePart = { _, _ -> },
-                            onSettled = {},
-                            readState = owner.takeUnless { covered },
-                            onConversationDisplayed = { visible ->
-                                if (visible) {
-                                    DisposableEffect(Unit) {
-                                        reported.set(true)
-                                        onDispose { reported.set(false) }
-                                    }
-                                }
-                            },
+                            p = LocalPalette.current,
+                            session = session,
+                            access = ChatSessionAccess(),
+                            history =
+                                ChatHistoryPaging(
+                                    loadScope = rememberCoroutineScope(),
+                                    loadPage = { _, _ -> null },
+                                    onRetryHistory = {},
+                                    readState = owner.takeUnless { covered },
+                                    onConversationDisplayed = { visible ->
+                                        if (visible) {
+                                            DisposableEffect(Unit) {
+                                                reported.set(true)
+                                                onDispose { reported.set(false) }
+                                            }
+                                        }
+                                    },
+                                ),
+                            turns =
+                                ChatTurnActions(
+                                    onSend = {},
+                                    onStop = {},
+                                    onRetry = {},
+                                    onSettled = {},
+                                    onTogglePart = { _, _ -> },
+                                    onApproval = { _, _, _ -> },
+                                    onClarify = { _, _, _ -> },
+                                ),
+                            composer =
+                                ChatComposerSlice(
+                                    queue = ComposerQueue(),
+                                    queueActions = actions,
+                                    attachmentIntake = intake,
+                                    onSendDroppedPhoto = { _, _ -> false },
+                                ),
                         )
                     }
                 }

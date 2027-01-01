@@ -37,6 +37,29 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
+internal enum class DirectedProjectOutcome {
+    Accepted,
+    Stale,
+    BlockedInFlight,
+    BlockedPending,
+    Dismissed,
+}
+
+internal fun isDirectedProjectAllowed(
+    directed: DirectedProject,
+    visible: Collection<String>,
+    grants: Map<String, Long?>,
+    authGeneration: Long,
+    entries: List<ProjectListing>,
+): Boolean {
+    val target = directed.listing.project
+    return target.profile in visible &&
+        directed.owner.profile == target.profile &&
+        directed.owner.grant == grants[target.profile] &&
+        directed.owner.authentication == authGeneration &&
+        entries.singleOrNull { it.project.id == target.id && it.project.profile == target.profile } === directed.listing
+}
+
 internal class InboxProjects(
     val grants: Map<String, Long?>,
     val visible: List<String>,
@@ -138,7 +161,8 @@ internal fun MobileProjectsScreen(
     onStart: (ProjectOpening) -> Unit,
     onOpen: (MessageFeedRow, MobileProject) -> Unit,
     directed: DirectedProject? = null,
-    onDirected: (DirectedProject, Boolean) -> Unit = { _, _ -> },
+    onDirected: (DirectedProject, DirectedProjectOutcome) -> Unit = { _, _ -> },
+    scheduleNavigation: ScheduleNavigation = remember { ScheduleNavigation() },
     onUnauthorized: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -150,27 +174,106 @@ internal fun MobileProjectsScreen(
     val visible = catalog.visible
     val entries = catalog.entries
     val projects = entries.map { it.project }
-    LaunchedEffect(directed) {
-        if (directed != null) {
-            val target = directed.listing.project
-            val allowed =
-                target.profile in visible &&
-                    directed.owner.profile == target.profile &&
-                    directed.owner.grant == grants[target.profile] &&
-                    directed.owner.authentication == gateway.authenticationGeneration &&
-                    entries.singleOrNull { it.project.id == target.id && it.project.profile == target.profile } === directed.listing
-            if (allowed) {
-                selectedId = target.id
-                selectedBot = target.profile
-                archived = target.archived
-            }
-            onDirected(directed, allowed)
-        }
-    }
+    val owners = visible.filter { grants[it] != null }
     val listing = entries.singleOrNull { it.project.id == selectedId && it.project.profile == selectedBot }
     val project = listing?.project
     val record = project?.record
     val grant = grants[project?.profile]
+    val editable = project != null && project.kind == ProjectKind.Saved && !project.archived && access.canEdit(project.profile)
+    var editor by remember(gateway) { mutableStateOf<ProjectEditorTarget?>(null) }
+    var editorLeave by remember(editor) { mutableStateOf(ProjectEditorLeaveState()) }
+    var externalLeaveRequest by remember(editor) { mutableIntStateOf(0) }
+    var pendingDirected by remember(editor) { mutableStateOf<DirectedProject?>(null) }
+    var choosingOwner by remember(gateway) { mutableStateOf(false) }
+    var organizing by remember(project) { mutableStateOf(false) }
+    var organizingBusy by remember(project, organizing) { mutableStateOf(false) }
+    val currentEditor = editor
+    val editorInvalid =
+        currentEditor != null &&
+            (
+                currentEditor.owner !in owners ||
+                    grants[currentEditor.owner] != currentEditor.grant ||
+                    gateway.authenticationGeneration != currentEditor.authentication
+            )
+    LaunchedEffect(organizing, editable) {
+        if (!organizing || !editable) organizingBusy = false
+    }
+    LaunchedEffect(editorInvalid, pendingDirected) {
+        if (!editorInvalid) return@LaunchedEffect
+        val pending = pendingDirected ?: return@LaunchedEffect
+        pendingDirected = null
+        val stillAllowed =
+            isDirectedProjectAllowed(
+                directed = pending,
+                visible = catalog.visible,
+                grants = catalog.grants,
+                authGeneration = gateway.authenticationGeneration,
+                entries = catalog.entries,
+            )
+        onDirected(pending, if (stillAllowed) DirectedProjectOutcome.Dismissed else DirectedProjectOutcome.Stale)
+    }
+
+    fun closeEditor(
+        closing: ProjectEditorTarget,
+        refresh: Boolean,
+    ) {
+        editor = null
+        if (refresh) {
+            catalog.entries =
+                catalog.entries.filterNot {
+                    it.project.profile == closing.owner || it.project.id == closing.original?.id
+                }
+            catalog.refresh()
+        }
+    }
+
+    LaunchedEffect(directed) {
+        val prev = pendingDirected
+        if (prev != null && prev !== directed) {
+            pendingDirected = null
+            onDirected(prev, DirectedProjectOutcome.Dismissed)
+        }
+        if (directed == null) return@LaunchedEffect
+        val allowed =
+            isDirectedProjectAllowed(
+                directed = directed,
+                visible = catalog.visible,
+                grants = catalog.grants,
+                authGeneration = gateway.authenticationGeneration,
+                entries = catalog.entries,
+            )
+        if (!allowed) {
+            onDirected(directed, DirectedProjectOutcome.Stale)
+            return@LaunchedEffect
+        }
+        val activeEditor = editor != null && !editorInvalid
+        val organizingActive = organizing && project != null && editable && editor == null && !choosingOwner
+        when {
+            activeEditor && editorLeave.inFlight -> onDirected(directed, DirectedProjectOutcome.BlockedInFlight)
+            activeEditor && editorLeave.pending -> onDirected(directed, DirectedProjectOutcome.BlockedPending)
+            activeEditor && editorLeave.unsaved -> {
+                pendingDirected = directed
+                externalLeaveRequest++
+            }
+            organizingActive && organizingBusy -> onDirected(directed, DirectedProjectOutcome.BlockedInFlight)
+            else -> {
+                val target = directed.listing.project
+                val closingEditor = editor
+                if (activeEditor && closingEditor != null && editorLeave.needsRefresh) {
+                    closeEditor(closingEditor, refresh = true)
+                } else {
+                    editor = null
+                }
+                choosingOwner = false
+                organizing = false
+                pendingDirected = null
+                selectedId = target.id
+                selectedBot = target.profile
+                archived = target.archived
+                onDirected(directed, DirectedProjectOutcome.Accepted)
+            }
+        }
+    }
     val browser =
         remember(record, grant, gateway) {
             if (record != null && !record.archived && grant != null && record.primary != null && record.profile in visible) {
@@ -194,9 +297,6 @@ internal fun MobileProjectsScreen(
             else -> onBack()
         }
     }
-    var editor by remember(gateway) { mutableStateOf<ProjectEditorTarget?>(null) }
-    var choosingOwner by remember(gateway) { mutableStateOf(false) }
-    val owners = visible.filter { grants[it] != null }
 
     fun openEditor(
         owner: String,
@@ -218,7 +318,7 @@ internal fun MobileProjectsScreen(
     }
     val target = editor
     if (target != null) {
-        if (target.owner !in owners || grants[target.owner] != target.grant || gateway.authenticationGeneration != target.authentication) {
+        if (editorInvalid) {
             ProfileSettingsLayout("项目资料", { editor = null }) { Text("项目所属 Bot 或登录已变化，请返回重新选择") }
             return
         }
@@ -227,16 +327,7 @@ internal fun MobileProjectsScreen(
             profiles.summaries[target.owner]?.label ?: target.owner,
             access,
             onUnauthorized,
-            onClose = { refresh ->
-                editor = null
-                if (refresh) {
-                    catalog.entries =
-                        catalog.entries.filterNot {
-                            it.project.profile == target.owner || it.project.id == target.original?.id
-                        }
-                    catalog.refresh()
-                }
-            },
+            onClose = { refresh -> closeEditor(target, refresh) },
             onShared = { sharing, fresh ->
                 editor = null
                 val remaining = catalog.entries.filterNot { it.project.id == fresh.id && it.project.profile in sharing.grants }
@@ -263,6 +354,47 @@ internal fun MobileProjectsScreen(
             },
             restore = target.original?.archived == true,
             botLabels = profiles.summaries.mapValues { it.value.label },
+            scheduleNavigation = scheduleNavigation,
+            externalLeaveRequest = externalLeaveRequest,
+            hasExternalLeavePending = pendingDirected != null,
+            onLeaveStateChanged = { if (editorLeave != it) editorLeave = it },
+            onExternalLeaveConfirm = { refresh ->
+                val pending = pendingDirected
+                pendingDirected = null
+                val stillAllowed =
+                    pending != null &&
+                        pending === directed &&
+                        isDirectedProjectAllowed(
+                            directed = pending,
+                            visible = catalog.visible,
+                            grants = catalog.grants,
+                            authGeneration = gateway.authenticationGeneration,
+                            entries = catalog.entries,
+                        )
+                if (!stillAllowed) {
+                    // Never close the editor or drop draft A when the directed request was stale or replaced.
+                    if (pending != null) onDirected(pending, DirectedProjectOutcome.Stale)
+                } else {
+                    closeEditor(target, refresh)
+                    val next = pending.listing.project
+                    choosingOwner = false
+                    organizing = false
+                    selectedId = next.id
+                    selectedBot = next.profile
+                    archived = next.archived
+                    onDirected(pending, DirectedProjectOutcome.Accepted)
+                }
+            },
+            onExternalLeaveDismissed = {
+                val pending = pendingDirected
+                pendingDirected = null
+                if (pending != null) onDirected(pending, DirectedProjectOutcome.Dismissed)
+            },
+            onExternalLeaveBlocked = { outcome ->
+                val pending = pendingDirected
+                pendingDirected = null
+                if (pending != null) onDirected(pending, outcome)
+            },
         )
         return
     }
@@ -279,8 +411,6 @@ internal fun MobileProjectsScreen(
         }
         return
     }
-    var organizing by remember(project) { mutableStateOf(false) }
-    val editable = project != null && project.kind == ProjectKind.Saved && !project.archived && access.canEdit(project.profile)
     if (organizing && project != null && editable) {
         ProjectOrganizer(
             project = project,
@@ -291,6 +421,8 @@ internal fun MobileProjectsScreen(
             onBack = { organizing = false },
             onSuccess = { organizing = false },
             ownerLabel = profiles.summaries[project.profile]?.label ?: project.profile,
+            scheduleNavigation = scheduleNavigation,
+            onBusyChange = { organizingBusy = it },
         )
         return
     }

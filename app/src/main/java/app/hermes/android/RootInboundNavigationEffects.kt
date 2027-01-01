@@ -27,11 +27,7 @@ internal fun RootQuickReplyReturnEffect(
     noticeOpenings: NoticeOpenings,
     canListSessions: (String?) -> Boolean,
     isSessionDenied: (SessionState) -> Boolean,
-    openWorkspaceSession: (
-        id: String,
-        profile: String?,
-        beforeOpen: (SessionState, DirectorySession?) -> Boolean,
-    ) -> Boolean,
+    sessionOpener: WorkspaceSessionOpener,
 ) {
     val ctx = LocalContext.current
     LaunchedEffect(activity.pendingQuickReplyReturn, profiles.directoryVerified, state.logged) {
@@ -57,7 +53,10 @@ internal fun RootQuickReplyReturnEffect(
             return@LaunchedEffect
         }
         val opened =
-            openWorkspaceSession(record.sessionId, record.profile) { target, directory ->
+            sessionOpener.openSession(
+                id = record.sessionId,
+                profile = record.profile,
+            ) { target, directory ->
                 target.botProfile == record.profile &&
                     target.hostedRoomKey == null &&
                     !target.previewUnavailable &&
@@ -100,11 +99,7 @@ internal fun RootAgentProgressJumpEffect(
     isSessionDenied: (SessionState) -> Boolean,
     localSnapshot: (SessionState) -> UnreadSnapshot,
     openLocalEntry: (ConversationReads.Entry) -> Boolean,
-    openWorkspaceSession: (
-        id: String,
-        profile: String?,
-        beforeOpen: (SessionState, DirectorySession?) -> Boolean,
-    ) -> Boolean,
+    sessionOpener: WorkspaceSessionOpener,
 ) {
     val ctx = LocalContext.current
     val currentLocale by rememberUpdatedState(LocalHermesLocale.current)
@@ -216,7 +211,10 @@ internal fun RootAgentProgressJumpEffect(
                     )
                 dirTarget != null -> {
                     val sid = dirTarget.sessionId.rawSessionId().ifBlank { route.sessionKey }
-                    openWorkspaceSession(sid, route.profileKey) { target, directory ->
+                    sessionOpener.openSession(
+                        id = sid,
+                        profile = route.profileKey,
+                    ) { target, directory ->
                         target.botProfile == route.profileKey &&
                             target.hostedRoomKey == null &&
                             !target.previewUnavailable &&
@@ -249,12 +247,7 @@ internal fun RootInboundDeepLinkHost(
     canChat: (String?) -> Boolean,
     canEditTarget: (SessionState) -> Boolean,
     isSessionDenied: (SessionState) -> Boolean,
-    openWorkspaceSession: (
-        id: String,
-        profile: String?,
-        draft: String?,
-        beforeOpen: (SessionState, DirectorySession?) -> Boolean,
-    ) -> Boolean,
+    sessionOpener: WorkspaceSessionOpener,
     placePrivateDraft: (PrivateDraftRecipient, String, List<ComposerAttachment>) -> Boolean,
     revealDestinationChat: () -> Unit,
     openBotDraft: (String, Int) -> Unit,
@@ -283,7 +276,7 @@ internal fun RootInboundDeepLinkHost(
                         canChat = canChat,
                         canEditTarget = canEditTarget,
                         isSessionDenied = isSessionDenied,
-                        openWorkspaceSession = openWorkspaceSession,
+                        sessionOpener = sessionOpener,
                         placePrivateDraft = placePrivateDraft,
                         revealDestinationChat = revealDestinationChat,
                         openBotDraft = openBotDraft,
@@ -305,12 +298,7 @@ private fun resolveInboundDeepLinkOpen(
     canChat: (String?) -> Boolean,
     canEditTarget: (SessionState) -> Boolean,
     isSessionDenied: (SessionState) -> Boolean,
-    openWorkspaceSession: (
-        id: String,
-        profile: String?,
-        draft: String?,
-        beforeOpen: (SessionState, DirectorySession?) -> Boolean,
-    ) -> Boolean,
+    sessionOpener: WorkspaceSessionOpener,
     placePrivateDraft: (PrivateDraftRecipient, String, List<ComposerAttachment>) -> Boolean,
     revealDestinationChat: () -> Unit,
     openBotDraft: (String, Int) -> Unit,
@@ -349,7 +337,11 @@ private fun resolveInboundDeepLinkOpen(
                 sid != null && requested != null -> {
                     val local = requested.local?.let { taskAccess.resolve(it) }
                     val opened =
-                        openWorkspaceSession(sid, profile, prompt) { target, row ->
+                        sessionOpener.openSession(
+                            id = sid,
+                            profile = profile,
+                            draft = prompt,
+                        ) { target, row ->
                             row == requested.directory &&
                                 target.botProfile == profile &&
                                 !target.stale &&

@@ -314,30 +314,39 @@ class V50AllSubPagesCaptureDeviceTest {
                                         overflow = {},
                                     )
                                     ChatScreen(
-                                        modifier = Modifier.weight(1f).fillMaxWidth(),
                                         p = LocalPalette.current,
                                         session = session,
-                                        hint = null,
-                                        loadScope = scope,
-                                        loadPage = { _, _ -> null },
-                                        queue = session.queue,
-                                        queueActions = sampleQueueActions(),
-                                        attachmentIntake = intake,
-                                        onSendDroppedPhoto = { _, _ -> false },
-                                        onSend = {},
-                                        onStop = {},
-                                        onRetry = {},
-                                        onRetryHistory = {},
-                                        onTogglePart = { _, _ -> },
-                                        onSettled = {},
-                                        onApproval = { _, _, _ -> },
-                                        onClarify = { _, _, _ -> },
-                                        onBranch = {},
-                                        nativeActions = nativeActions,
-                                        sessionChoices = warmChoices,
-                                        allowChat = true,
-                                        allowHistory = true,
-                                        voiceAction = VoiceCaptureAction(sendFinal = false, start = {}),
+                                        access = ChatSessionAccess(allowHistory = true, allowChat = true),
+                                        history =
+                                            ChatHistoryPaging(
+                                                loadScope = scope,
+                                                loadPage = { _, _ -> null },
+                                                onRetryHistory = {},
+                                            ),
+                                        turns =
+                                            ChatTurnActions(
+                                                onSend = {},
+                                                onStop = {},
+                                                onRetry = {},
+                                                onSettled = {},
+                                                onTogglePart = { _, _ -> },
+                                                onApproval = { _, _, _ -> },
+                                                onClarify = { _, _, _ -> },
+                                            ),
+                                        composer =
+                                            ChatComposerSlice(
+                                                queue = session.queue,
+                                                queueActions = sampleQueueActions(),
+                                                attachmentIntake = intake,
+                                                onSendDroppedPhoto = { _, _ -> false },
+                                                nativeActions = nativeActions,
+                                            ),
+                                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                                        voice =
+                                            VoiceDictationSlice(
+                                                voiceAction = VoiceCaptureAction(sendFinal = false, start = {}),
+                                            ),
+                                        controls = ChatStatusAndControlsSlice(sessionChoices = warmChoices),
                                     )
                                     if (showError429) {
                                         ChatErrorToastPill(

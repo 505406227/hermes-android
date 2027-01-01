@@ -133,6 +133,159 @@ internal fun FirstQuestion(
     }
 }
 
+internal data class FirstQuestionPlacementContext(
+    val questionAuth: Int,
+    val currentAuth: Int,
+    val hasDashboardAccount: Boolean,
+    val dashboardAccountCurrent: Boolean,
+    val logged: Boolean,
+    val restored: Boolean,
+    val queueRestoreReady: Boolean,
+    val directoryVerified: Boolean,
+    val singleSiteWorkspace: Boolean,
+    val canChatProfile: Boolean,
+    val canEditTarget: Boolean,
+    val isCurrentComposer: Boolean,
+    val isCurrentSession: Boolean,
+    val hasComposerDraft: Boolean,
+    val hasLiveTurn: Boolean,
+    val hasNativePending: Boolean,
+    val stale: Boolean,
+    val placeholderSid: Boolean,
+    val hasHostedRoomKey: Boolean,
+    val draftHasGroupRoom: Boolean,
+    val hasSessionId: Boolean,
+    val externalChannel: Boolean,
+) {
+    val canPlaceDirectly: Boolean
+        get() =
+            hasDashboardAccount &&
+                dashboardAccountCurrent &&
+                questionAuth == currentAuth &&
+                logged &&
+                restored &&
+                queueRestoreReady &&
+                directoryVerified &&
+                singleSiteWorkspace &&
+                canChatProfile &&
+                canEditTarget &&
+                isCurrentComposer &&
+                isCurrentSession &&
+                !hasComposerDraft &&
+                !hasLiveTurn &&
+                !hasNativePending &&
+                !stale &&
+                !placeholderSid &&
+                !hasHostedRoomKey &&
+                !draftHasGroupRoom &&
+                !hasSessionId &&
+                !externalChannel
+}
+
+internal class FirstQuestionPlacementState(
+    val question: SharedContentBatch?,
+    val questionAuth: Int,
+) {
+    var chooseQuestion by mutableStateOf<Boolean?>(null)
+        private set
+
+    fun matchesAuth(currentAuth: Int): Boolean = questionAuth == currentAuth
+
+    fun requestChoose() {
+        if (question != null) chooseQuestion = true
+    }
+
+    fun postpone() {
+        chooseQuestion = false
+    }
+
+    fun isVisible(
+        restored: Boolean,
+        queueRestoreReady: Boolean,
+        onChatPage: Boolean,
+        workspaceOpen: Boolean,
+        inGroupRoom: Boolean,
+    ): Boolean =
+        question != null &&
+            queueRestoreReady &&
+            restored &&
+            onChatPage &&
+            !workspaceOpen &&
+            !inGroupRoom
+
+    fun isDirect(
+        visible: Boolean,
+        canPlace: Boolean,
+    ): Boolean = visible && canPlace
+
+    fun isInline(
+        visible: Boolean,
+        direct: Boolean,
+    ): Boolean = visible && (chooseQuestion == false || (chooseQuestion == null && direct))
+
+    fun showPicker(
+        inline: Boolean,
+        restored: Boolean,
+        onChatPage: Boolean,
+        workspaceOpen: Boolean,
+        directoryVerified: Boolean,
+    ): Boolean =
+        !inline &&
+            chooseQuestion != false &&
+            restored &&
+            onChatPage &&
+            !workspaceOpen &&
+            (directoryVerified || chooseQuestion == true)
+}
+
+@Composable
+internal fun rememberFirstQuestionPlacementState(
+    question: SharedContentBatch?,
+    authGeneration: Int,
+): FirstQuestionPlacementState =
+    remember(question?.id, authGeneration) {
+        FirstQuestionPlacementState(question = question, questionAuth = authGeneration)
+    }
+
+@Composable
+internal fun FirstQuestionBannerHost(
+    placement: FirstQuestionPlacementState,
+    sharedContent: SharedContentInbox?,
+    visible: Boolean,
+    direct: Boolean,
+    shareLocale: HermesLocale,
+    accountLabel: () -> String,
+    session: SessionState,
+    state: ChatState,
+    canPlace: (SessionState) -> Boolean,
+) {
+    if (!visible) return
+    val question = placement.question ?: return
+    if (sharedContent == null) return
+    val destination =
+        if (direct) {
+            shareLocale.questionDestination(accountLabel(), session.botProfile)
+        } else {
+            ShareText.SAVED.localized(shareLocale)
+        }
+    ReadyQuestion(
+        question = question,
+        destination = destination,
+        add =
+            if (!direct) {
+                null
+            } else {
+                {
+                    if (canPlace(session)) {
+                        sharedContent.place(question, state, session, canEdit = canPlace)
+                    }
+                }
+            },
+        choose = placement::requestChoose,
+        remove = { sharedContent.removeFirstQuestion(question) },
+    )
+}
+
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun ReadyQuestion(

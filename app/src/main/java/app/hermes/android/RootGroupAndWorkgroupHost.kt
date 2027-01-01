@@ -121,6 +121,17 @@ internal class CollaborationOverlayState {
     }
 }
 
+/**
+ * Identity-scoped request to open the group management dialog for a specific room and auth epoch.
+ * Uses reference equality so re-requesting the exact same [roomKey] always yields a distinct value.
+ */
+internal class PendingGroupManageRequest(
+    val roomKey: String,
+    val profile: String,
+    val authGeneration: Int,
+    val canRead: () -> Boolean,
+)
+
 @Stable
 internal class GroupSheetVisibilityState(
     val authGeneration: Int = 0,
@@ -135,6 +146,9 @@ internal class GroupSheetVisibilityState(
         private set
     var showGroupContextSheet by mutableStateOf(false)
         private set
+    var pendingManageRequest by mutableStateOf<PendingGroupManageRequest?>(null)
+        private set
+    private var lastSyncedRoomKey: String? = null
 
     val hasBackBlockingSheet: Boolean
         get() = showMembers || showGroupManage || inviteGroup
@@ -164,10 +178,12 @@ internal class GroupSheetVisibilityState(
     }
 
     fun openGroupManage() {
+        pendingManageRequest = null
         showGroupManage = true
     }
 
     fun closeGroupManage() {
+        pendingManageRequest = null
         showGroupManage = false
     }
 
@@ -187,13 +203,61 @@ internal class GroupSheetVisibilityState(
         showGroupContextSheet = false
     }
 
-    fun syncRoomChange(
-        pendingManageRoom: String?,
+    fun requestGroupManage(
+        roomKey: String,
+        profile: String,
+        authGeneration: Int,
+        canRead: () -> Boolean,
+    ): PendingGroupManageRequest {
+        val request =
+            PendingGroupManageRequest(
+                roomKey = roomKey,
+                profile = profile,
+                authGeneration = authGeneration,
+                canRead = canRead,
+            )
+        pendingManageRequest = request
+        return request
+    }
+
+    fun clearPendingGroupManage() {
+        pendingManageRequest = null
+    }
+
+    fun syncRoomState(
         currentRoomKey: String?,
+        activeSessionRoomKey: String?,
+        authGeneration: Int,
+        canDisplayProfile: (String?) -> Boolean,
+        canReadCurrentRoom: Boolean,
     ) {
-        showGroupManage = pendingManageRoom != null && pendingManageRoom == currentRoomKey
-        showGroupMembersSheet = false
-        showGroupContextSheet = false
+        if (currentRoomKey != lastSyncedRoomKey) {
+            lastSyncedRoomKey = currentRoomKey
+            showGroupManage = false
+            showGroupMembersSheet = false
+            showGroupContextSheet = false
+        }
+        if (!canReadCurrentRoom || this.authGeneration != authGeneration) {
+            showGroupManage = false
+            pendingManageRequest = null
+            return
+        }
+        val pending = pendingManageRequest ?: return
+        val authMismatch =
+            pending.authGeneration != authGeneration || this.authGeneration != authGeneration
+        val unauthorized = !pending.canRead() || !canDisplayProfile(pending.profile)
+        val wrongActiveSession = activeSessionRoomKey != pending.roomKey
+        if (authMismatch || unauthorized || wrongActiveSession) {
+            pendingManageRequest = null
+            showGroupManage = false
+            return
+        }
+        if (currentRoomKey == pending.roomKey) {
+            pendingManageRequest = null
+            showGroupManage = canReadCurrentRoom
+        }
+        // Only the transient frame where activeSessionRoomKey == pending.roomKey and
+        // currentRoomKey != pending.roomKey retains pendingManageRequest.
     }
 
     fun syncRoomAccess(
@@ -203,6 +267,8 @@ internal class GroupSheetVisibilityState(
     ) {
         if (!canReadCurrentRoom) {
             showMembers = false
+            showGroupManage = false
+            pendingManageRequest = null
             showGroupMembersSheet = false
             onApprovalRevoked()
         }
@@ -299,11 +365,37 @@ internal class GroupAndWorkgroupState(
         return true
     }
 
-    fun syncRoomChange(
-        pendingManageRoom: String?,
+    fun requestGroupManage(
+        roomKey: String,
+        profile: String,
+        authGeneration: Int,
+        canRead: () -> Boolean,
+    ): PendingGroupManageRequest =
+        sheets.requestGroupManage(
+            roomKey = roomKey,
+            profile = profile,
+            authGeneration = authGeneration,
+            canRead = canRead,
+        )
+
+    fun clearPendingGroupManage() {
+        sheets.clearPendingGroupManage()
+    }
+
+    fun syncRoomState(
         currentRoomKey: String?,
+        activeSessionRoomKey: String?,
+        authGeneration: Int,
+        canDisplayProfile: (String?) -> Boolean,
+        canReadCurrentRoom: Boolean,
     ) {
-        sheets.syncRoomChange(pendingManageRoom, currentRoomKey)
+        sheets.syncRoomState(
+            currentRoomKey = currentRoomKey,
+            activeSessionRoomKey = activeSessionRoomKey,
+            authGeneration = authGeneration,
+            canDisplayProfile = canDisplayProfile,
+            canReadCurrentRoom = canReadCurrentRoom,
+        )
     }
 }
 
@@ -1183,7 +1275,7 @@ internal fun CollaborationOverlaysHost(
     roomSlot: (SessionState) -> String?,
     isSessionDenied: (SessionState) -> Boolean,
     startReviewNative: ReviewNativeStarter,
-    openWorkspaceSession: (String, String?) -> Boolean,
+    sessionOpener: WorkspaceSessionOpener,
     revealDestinationChat: () -> Unit,
     onUnauthorized: (Int) -> Unit,
 ) {
@@ -1192,7 +1284,7 @@ internal fun CollaborationOverlaysHost(
     val latestRoomSlot by rememberUpdatedState(roomSlot)
     val latestIsSessionDenied by rememberUpdatedState(isSessionDenied)
     val latestStartReviewNative by rememberUpdatedState(startReviewNative)
-    val latestOpenWorkspaceSession by rememberUpdatedState(openWorkspaceSession)
+    val latestSessionOpener by rememberUpdatedState(sessionOpener)
     val latestRevealDestinationChat by rememberUpdatedState(revealDestinationChat)
     val latestOnUnauthorized by rememberUpdatedState(onUnauthorized)
 
@@ -1293,7 +1385,7 @@ internal fun CollaborationOverlaysHost(
                     val opened =
                         when {
                             !canUseCollaboration(target) -> false
-                            id != null -> latestOpenWorkspaceSession(id, lane.profile)
+                            id != null -> latestSessionOpener.openSession(id = id, profile = lane.profile)
                             pending != null && taskAccess.locate(pending) != null -> {
                                 appState.currentKey = pending.key
                                 latestRevealDestinationChat()
@@ -1378,6 +1470,41 @@ internal fun WorkgroupInviteHost(
 }
 
 @Composable
+internal fun GroupRoomSheetSyncEffect(
+    groupState: GroupAndWorkgroupState,
+    appState: ChatState,
+    currentRoom: HostedGroupRoom?,
+    groups: HostedGroups,
+    canDisplayProfile: (String?) -> Boolean,
+) {
+    val activeSessionRoomKey = appState.current.hostedRoomKey
+    val currentRoomKey = currentRoom?.key
+    val canReadCurrentManageRoom =
+        appState.logged &&
+            currentRoom != null &&
+            currentRoom.created &&
+            currentRoom.members.isNotEmpty() &&
+            canDisplayProfile(currentRoom.profile) &&
+            groups.canReadRoom(currentRoom)
+    val latestCanDisplayProfile by rememberUpdatedState(canDisplayProfile)
+    LaunchedEffect(
+        currentRoomKey,
+        activeSessionRoomKey,
+        groupState.sheets.pendingManageRequest,
+        appState.authGeneration,
+        canReadCurrentManageRoom,
+    ) {
+        groupState.syncRoomState(
+            currentRoomKey = currentRoomKey,
+            activeSessionRoomKey = activeSessionRoomKey,
+            authGeneration = appState.authGeneration,
+            canDisplayProfile = { latestCanDisplayProfile(it) },
+            canReadCurrentRoom = canReadCurrentManageRoom,
+        )
+    }
+}
+
+@Composable
 internal fun CurrentGroupRoomSheetsHost(
     groupState: GroupAndWorkgroupState,
     appState: ChatState,
@@ -1402,7 +1529,10 @@ internal fun CurrentGroupRoomSheetsHost(
     val groupHist = groups.history(currentRoom)
     val groupCaps = groups.manageCapabilities(currentRoom)
     val canReadCurrentRoom =
-        canDisplayProfile(currentRoom.profile) && groups.canReadRoom(currentRoom)
+        currentRoom.created &&
+            currentRoom.members.isNotEmpty() &&
+            canDisplayProfile(currentRoom.profile) &&
+            groups.canReadRoom(currentRoom)
     val groupContextLoaded =
         canReadCurrentRoom && (currentRoom.contextLoaded || groupHist.contextLoaded)
     val groupContext =

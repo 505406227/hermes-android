@@ -89,11 +89,24 @@ internal class BotProfilePreferences(
         }
     }
 
+    private val selectedProfile = mutableStateOf(selected())
+    val activeProfile: String? get() = selectedProfile.value
+
     fun selected(): String? = prefs.getString(scope + "selected", null)?.takeIf(String::isNotBlank)
 
     fun select(profile: String?) {
         require(profile == null || profile.isNotBlank())
         prefs.edit { putString(scope + "selected", profile) }
+        selectedProfile.value = profile
+    }
+
+    /** Clears only the in-memory active profile without wiping the persisted preference on disk. */
+    fun clearActiveProfile() {
+        selectedProfile.value = null
+    }
+
+    fun selectOrClear(profile: String?) {
+        if (profile == null) clearActiveProfile() else select(profile)
     }
 
     private fun profileScope(profile: String): String {

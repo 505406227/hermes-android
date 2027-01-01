@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
@@ -84,6 +85,94 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+
+private suspend fun openPhoneBinding(
+    dashboard: DashboardSessions,
+    binding: PhoneBinding,
+    source: DashboardAccount?,
+    requiredReminderLogin: PhoneReminderLogin? = null,
+    onPhase: (PhoneStartupPhase) -> Unit,
+    finishEditing: suspend (PhoneBinding) -> Unit,
+) {
+    onPhase(PhoneStartupPhase.START)
+    val access = binding.start { onPhase(phoneStartupPhase(it)) }
+    currentCoroutineContext().ensureActive()
+    if (requiredReminderLogin != null && dashboard.coldReminderRecoveryLogin() !== requiredReminderLogin) {
+        throw GatewayIssue("changed")
+    }
+    onPhase(PhoneStartupPhase.VERIFY)
+    dashboard.enterPhone(access, source, requiredReminderLogin) { finishEditing(binding) }
+}
+
+/**
+ * Shared auto-resume sequence for an already-configured local GatewayService login.
+ * Never calls `cancelPhoneResume()`, `forgetPhoneLogin()`, or `setupMode()`.
+ */
+internal suspend fun recoverSavedPhoneLogin(
+    dashboard: DashboardSessions,
+    binding: PhoneBinding,
+    expectedHome: String? = dashboard.resumeHome,
+    source: DashboardAccount? = null,
+    requiredReminderLogin: PhoneReminderLogin? = null,
+    onSettings: (ProviderSummary) -> Unit = {},
+    onPhase: (PhoneStartupPhase) -> Unit = {},
+    canOpen: (ProviderSummary) -> Boolean = { true },
+    onMismatch: () -> Unit = {},
+    finishEditing: suspend (PhoneBinding) -> Unit = {},
+): Boolean {
+    if (requiredReminderLogin != null && dashboard.coldReminderRecoveryLogin() !== requiredReminderLogin) {
+        onMismatch()
+        return false
+    }
+    onPhase(PhoneStartupPhase.BIND)
+    val saved = binding.bind()
+    onSettings(saved)
+    if (!canOpen(saved) ||
+        !saved.configured ||
+        expectedHome == null ||
+        saved.home != expectedHome ||
+        saved.home != dashboard.resumeHome ||
+        (
+            requiredReminderLogin != null &&
+                (
+                    dashboard.coldReminderRecoveryLogin() !== requiredReminderLogin ||
+                        saved.home != requiredReminderLogin.home
+                )
+        )
+    ) {
+        onMismatch()
+        return false
+    }
+    openPhoneBinding(dashboard, binding, source, requiredReminderLogin, onPhase, finishEditing)
+    return true
+}
+
+internal suspend fun recoverSavedPhoneLogin(
+    context: Context,
+    dashboard: DashboardSessions,
+    expectedLogin: PhoneReminderLogin,
+    onPhase: (PhoneStartupPhase) -> Unit = {},
+): Boolean {
+    val binding = PhoneBinding(context.applicationContext)
+    return try {
+        recoverSavedPhoneLogin(
+            dashboard = dashboard,
+            binding = binding,
+            expectedHome = expectedLogin.home,
+            source = null,
+            requiredReminderLogin = expectedLogin,
+            onPhase = onPhase,
+        )
+    } finally {
+        if (dashboard.account
+                ?.api
+                ?.phone
+                ?.binding !== binding
+        ) {
+            binding.close()
+        }
+    }
+}
 
 internal fun DashboardSessions.phoneSettingsEntry(localName: String): List<SettingsServerEntry> {
     val current =
@@ -623,21 +712,25 @@ internal fun PhoneGatewaySheet(
         }
     }
 
-    suspend fun open() {
-        phase = PhoneStartupPhase.START
-        val access = binding.start { phase = phoneStartupPhase(it) }
-        currentCoroutineContext().ensureActive()
-        phase = PhoneStartupPhase.VERIFY
-        dashboard.enterPhone(access, source) {
-            readyForChat = true
-            binding.onLost = { editingPreview = false }
-            try {
-                if (binding.alive) snapshotFlow { editingPreview }.first { !it }
-            } finally {
-                binding.onLost = null
-                readyForChat = false
-            }
+    suspend fun finishPreviewEditing(activeBinding: PhoneBinding) {
+        readyForChat = true
+        activeBinding.onLost = { editingPreview = false }
+        try {
+            if (activeBinding.alive) snapshotFlow { editingPreview }.first { !it }
+        } finally {
+            activeBinding.onLost = null
+            readyForChat = false
         }
+    }
+
+    suspend fun open() {
+        openPhoneBinding(
+            dashboard = dashboard,
+            binding = binding,
+            source = source,
+            onPhase = { phase = it },
+            finishEditing = ::finishPreviewEditing,
+        )
     }
 
     fun cancelStart(openRemote: Boolean = false) {
@@ -682,19 +775,25 @@ internal fun PhoneGatewaySheet(
     LaunchedEffect(binding) {
         if (!binding.alive && phase == null) return@LaunchedEffect
         guarded(PhoneStartupPhase.BIND) {
-            val saved = binding.bind()
-            settings = saved
-            val restored = draft?.form
-            if (restored != null && (restored.active.isEmpty() || saved.profiles.any { it.id == restored.active })) {
-                updateForm(restored)
-            } else {
-                pick(saved.profiles.firstOrNull())
-            }
-            if (attempt == 0 && saved.configured && saved.home == dashboard.resumeHome) {
-                open()
-            } else {
-                dashboard.clearPhoneStartupHandoff()
-            }
+            recoverSavedPhoneLogin(
+                dashboard = dashboard,
+                binding = binding,
+                expectedHome = dashboard.resumeHome,
+                source = source,
+                onSettings = { saved ->
+                    settings = saved
+                    val restored = draft?.form
+                    if (restored != null && (restored.active.isEmpty() || saved.profiles.any { it.id == restored.active })) {
+                        updateForm(restored)
+                    } else {
+                        pick(saved.profiles.firstOrNull())
+                    }
+                },
+                onPhase = { phase = it },
+                canOpen = { attempt == 0 },
+                onMismatch = { dashboard.clearPhoneStartupHandoff() },
+                finishEditing = ::finishPreviewEditing,
+            )
         }
     }
 

@@ -127,13 +127,7 @@ internal fun rememberRootForkAndInquiryCoordinator(
     canChat: (String?) -> Boolean,
     canEditTarget: (SessionState) -> Boolean,
     onNextProfile: (String?) -> Unit,
-    openWorkspaceSession: (
-        id: String,
-        rowId: Long?,
-        profile: String?,
-        draft: String?,
-        beforeOpen: (SessionState, DirectorySession?) -> Boolean,
-    ) -> Boolean,
+    sessionOpener: WorkspaceSessionOpener,
     revealDestinationChat: () -> Unit,
     handle401: (Int) -> Unit,
 ): RootForkAndInquiryCoordinator {
@@ -182,7 +176,12 @@ internal fun rememberRootForkAndInquiryCoordinator(
                 }
                 val cleanDraft = initialDraft?.takeIf(String::isNotBlank)
                 val opened =
-                    openWorkspaceSession(id, destination.watermark, owner, cleanDraft) { target, _ ->
+                    sessionOpener.openSession(
+                        id = id,
+                        profile = owner,
+                        rowId = destination.watermark,
+                        draft = cleanDraft,
+                    ) { target, _ ->
                         permitted() &&
                             target === child &&
                             target.botProfile == owner &&
