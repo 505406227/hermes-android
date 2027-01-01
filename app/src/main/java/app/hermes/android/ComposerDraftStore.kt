@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 
 internal val damagedComposerAttachment = ComposerAttachment("damaged-selection", "附件记录已损坏，请移除后重选", "application/octet-stream", 0)
 
@@ -96,6 +97,17 @@ internal class ComposerDraftStore(
     }
 
     fun read(slot: String): String = prefs.getString(key(slot), null).orEmpty()
+
+    fun readMarker(slot: String): String? = prefs.getString(markerKey(slot), null)
+
+    fun ensureMarker(slot: String): String =
+        prefs.writing {
+            val existing = prefs.getString(markerKey(slot), null)
+            if (!existing.isNullOrBlank()) return@writing existing
+            val created = UUID.randomUUID().toString()
+            prefs.edit().putString(markerKey(slot), created).commit()
+            created
+        }
 
     /** Transfer only text. A failed commit must not leave the appended value visible on reopen. */
     internal fun publishRoutineDraft(
@@ -450,6 +462,7 @@ internal class ComposerDraftStore(
         queue: ComposerQueue,
         draft: String,
         attachments: List<ComposerAttachment> = emptyList(),
+        preserveMarker: String? = null,
     ) {
         if (editor is AliasMoveEditor && !editor.accepts(prefs)) return
         val rawQueue = if (queue == ComposerQueue()) null else queue.encode()
@@ -489,6 +502,13 @@ internal class ComposerDraftStore(
         } else {
             editor.putString(attachmentKey(slot), attachments.toAttachmentJson().toString())
         }
+        when {
+            preserveMarker != null -> editor.putString(markerKey(slot), preserveMarker)
+            draft.isEmpty() && attachments.isEmpty() && queue == ComposerQueue() -> {
+                editor.remove(markerKey(slot))
+            }
+            else -> editor.putString(markerKey(slot), UUID.randomUUID().toString())
+        }
     }
 
     fun write(
@@ -501,6 +521,11 @@ internal class ComposerDraftStore(
                 editor.remove(key(slot))
             } else {
                 editor.putString(key(slot), text)
+            }
+            if (text.isEmpty() && readAttachments(slot).isEmpty() && readQueue(slot) == ComposerQueue()) {
+                editor.remove(markerKey(slot))
+            } else {
+                editor.putString(markerKey(slot), UUID.randomUUID().toString())
             }
             editor.apply()
         }
@@ -517,6 +542,8 @@ internal class ComposerDraftStore(
             if (from == to) return@writing true
             val stored = prefs.all
             val guarded = archivePreferenceMoves(from, to).flatMap { listOf(it.first, it.second) }.toMutableList()
+            guarded.add(markerKey(from))
+            guarded.add(markerKey(to))
             if (from == "new" || to == "new") guarded.add("mo_composer_initial_bot")
             if (guarded.any { it in stored && stored[it] !is String }) return@writing false
             val sourceProfile = slotProfile(from)
@@ -602,8 +629,17 @@ internal class ComposerDraftStore(
                 }
                 editor.remove(rewriteKey(from)).remove(rewriteReplyKey(from))
             }
+            val sourceMarker = readMarker(from)
+            val targetMarker = readMarker(to)
             val useSource = incoming && !occupied
-            writeTo(editor, to, combined, if (useSource) text else target, if (useSource) files else targetFiles)
+            writeTo(
+                editor,
+                to,
+                combined,
+                if (useSource) text else target,
+                if (useSource) files else targetFiles,
+                preserveMarker = if (useSource) sourceMarker else targetMarker,
+            )
             val left = ComposerQueue(entries = retained, paused = retained.isNotEmpty())
             writeTo(editor, from, left, "", emptyList())
 
@@ -760,6 +796,8 @@ internal class ComposerDraftStore(
         private fun queueKey(slot: String): String = "mo_composer_queue:$slot"
 
         private fun attachmentKey(slot: String): String = "mo_composer_attachments:$slot"
+
+        private fun markerKey(slot: String): String = "mo_draft_marker:$slot"
     }
 }
 

@@ -365,6 +365,17 @@ class SessionState(
         return true
     }
 
+    internal fun ensureDraftMarker(): String? {
+        flushEditorDraft()
+        val store = inputDraftStore ?: return null
+        val slot = inputSlot ?: return null
+        val hasContent =
+            inputText.isNotEmpty() ||
+                draftAttachments.isNotEmpty() ||
+                queue != ComposerQueue()
+        return if (hasContent) store.ensureMarker(slot) else store.readMarker(slot)
+    }
+
     internal fun fitsComposerAttachments(attachments: List<ComposerAttachment>): Boolean {
         val error =
             when {

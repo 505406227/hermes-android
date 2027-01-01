@@ -188,7 +188,7 @@ internal class WorkspaceFixture : Closeable {
         "合成",
         ledger,
         LibraryEditProof(item, delivery, grant),
-        ::original,
+        expand = ::original,
     )
 
     fun controller(scope: CoroutineScope): WorkspaceFileController =

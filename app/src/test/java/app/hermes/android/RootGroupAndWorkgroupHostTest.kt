@@ -2,6 +2,7 @@ package app.hermes.android
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
@@ -487,13 +488,28 @@ class RootGroupAndWorkgroupHostTest {
 
     private fun snapshot(session: SessionState): GroupSendDraftSnapshot {
         session.flushEditorDraft()
+        val marker = session.ensureDraftMarker()
         return GroupSendDraftSnapshot(
+            initialEditorText = session.composerEditor.text,
             initialInput = session.input,
             initialAttachments = session.draftAttachments,
             initialQueue = session.queue,
             initialDraftEditVersion = session.draftEditVersion,
+            originDraftMarker = marker,
+            isResumeAttempt = false,
         )
     }
+
+    private fun resumeSnapshot(): GroupSendDraftSnapshot =
+        GroupSendDraftSnapshot(
+            initialEditorText = null,
+            initialInput = "",
+            initialAttachments = emptyList(),
+            initialQueue = ComposerQueue(),
+            initialDraftEditVersion = -1L,
+            originDraftMarker = null,
+            isResumeAttempt = true,
+        )
 
     @Test
     fun normalFirstGroupSendWithDeliverBindingAndCopyClearsDraftPromotesSelectsAndUnbinds() {
@@ -531,6 +547,7 @@ class RootGroupAndWorkgroupHostTest {
                     sourceRoom = sourceRoom,
                     confirmed = confirmed,
                     origin = origin,
+                    resolvedOriginMarker = origin.originDraftMarker,
                     sentText = "A",
                     session = sessionA,
                     files = listOf(fileA),
@@ -548,8 +565,8 @@ class RootGroupAndWorkgroupHostTest {
                 )
             assertEquals(
                 GroupSendSettlementPlan(
-                    consumeOriginalDraft = true,
-                    promoteSession = true,
+                    consumeTarget = sessionA,
+                    promoteTarget = sessionA,
                     unbindOriginalSlot = true,
                     followToConfirmedRoom = true,
                 ),
@@ -611,6 +628,7 @@ class RootGroupAndWorkgroupHostTest {
                 sourceRoom = sourceRoom,
                 confirmed = confirmed,
                 origin = origin1,
+                resolvedOriginMarker = origin1.originDraftMarker,
                 sentText = "A",
                 session = sessionA1,
                 files = listOf(fileA),
@@ -628,8 +646,8 @@ class RootGroupAndWorkgroupHostTest {
             )
         assertEquals(
             GroupSendSettlementPlan(
-                consumeOriginalDraft = false,
-                promoteSession = false,
+                consumeTarget = null,
+                promoteTarget = null,
                 unbindOriginalSlot = false,
                 followToConfirmedRoom = false,
             ),
@@ -674,6 +692,7 @@ class RootGroupAndWorkgroupHostTest {
                 sourceRoom = sourceRoom,
                 confirmed = confirmed,
                 origin = origin2,
+                resolvedOriginMarker = origin2.originDraftMarker,
                 sentText = "A",
                 session = sessionDiskA,
                 files = listOf(fileA),
@@ -691,8 +710,8 @@ class RootGroupAndWorkgroupHostTest {
             )
         assertEquals(
             GroupSendSettlementPlan(
-                consumeOriginalDraft = false,
-                promoteSession = false,
+                consumeTarget = null,
+                promoteTarget = null,
                 unbindOriginalSlot = false,
                 followToConfirmedRoom = false,
             ),
@@ -735,6 +754,7 @@ class RootGroupAndWorkgroupHostTest {
                 sourceRoom = sourceRoom,
                 confirmed = confirmed,
                 origin = origin,
+                resolvedOriginMarker = origin.originDraftMarker,
                 sentText = "A",
                 session = sessionA,
                 files = listOf(fileA),
@@ -752,8 +772,8 @@ class RootGroupAndWorkgroupHostTest {
             )
         assertEquals(
             GroupSendSettlementPlan(
-                consumeOriginalDraft = true,
-                promoteSession = true,
+                consumeTarget = sessionA,
+                promoteTarget = sessionA,
                 unbindOriginalSlot = true,
                 followToConfirmedRoom = false,
             ),
@@ -805,6 +825,7 @@ class RootGroupAndWorkgroupHostTest {
                 sourceRoom = sourceRoom,
                 confirmed = confirmed,
                 origin = originA,
+                resolvedOriginMarker = originA.originDraftMarker,
                 sentText = "A",
                 session = promotedA,
                 files = listOf(fileA),
@@ -822,8 +843,8 @@ class RootGroupAndWorkgroupHostTest {
             )
         assertEquals(
             GroupSendSettlementPlan(
-                consumeOriginalDraft = true,
-                promoteSession = true,
+                consumeTarget = promotedA,
+                promoteTarget = promotedA,
                 unbindOriginalSlot = false,
                 followToConfirmedRoom = true,
             ),
@@ -859,6 +880,7 @@ class RootGroupAndWorkgroupHostTest {
                 sourceRoom = sourceRoom,
                 confirmed = confirmed,
                 origin = originB,
+                resolvedOriginMarker = originB.originDraftMarker,
                 sentText = "A",
                 session = promotedB,
                 files = listOf(fileA),
@@ -876,8 +898,8 @@ class RootGroupAndWorkgroupHostTest {
             )
         assertEquals(
             GroupSendSettlementPlan(
-                consumeOriginalDraft = true,
-                promoteSession = true,
+                consumeTarget = promotedB,
+                promoteTarget = promotedB,
                 unbindOriginalSlot = true,
                 followToConfirmedRoom = true,
             ),
@@ -917,6 +939,7 @@ class RootGroupAndWorkgroupHostTest {
                     sourceRoom = confirmed,
                     confirmed = confirmed,
                     origin = origin,
+                    resolvedOriginMarker = origin.originDraftMarker,
                     sentText = "收到",
                     session = session,
                     files = emptyList(),
@@ -989,6 +1012,7 @@ class RootGroupAndWorkgroupHostTest {
                 sourceRoom = confirmed,
                 confirmed = confirmed,
                 origin = resumeOrigin,
+                resolvedOriginMarker = resumeOrigin.originDraftMarker,
                 sentText = "A",
                 session = resumeSession,
                 files = emptyList(),
@@ -1027,6 +1051,7 @@ class RootGroupAndWorkgroupHostTest {
                 sourceRoom = draftRoom,
                 confirmed = movedConfirmed,
                 origin = movedOrigin,
+                resolvedOriginMarker = movedOrigin.originDraftMarker,
                 sentText = "A",
                 session = movedSession,
                 files = emptyList(),
@@ -1047,6 +1072,294 @@ class RootGroupAndWorkgroupHostTest {
         assertFalse(movedPlan.followToConfirmedRoom)
         assertEquals(movedSession.key, movedState.currentKey)
         assertNull(movedSession.hostedRoomKey)
+    }
+
+    @Test
+    fun sameFrameEditorEditWithoutFlushPreservesDraftViaEditorTextIdentity() {
+        val confirmed = room(profile = "bot-a", id = "room-same-frame", created = true)
+        val prefs = OfflineComposerFixture().getSharedPreferences("drafts-same-frame", 0)
+        val drafts = ComposerDraftStore(prefs)
+        val appState = ChatState(drafts)
+        val session =
+            SessionState("group:${confirmed.key}").apply {
+                botProfile = "bot-a"
+                hostedRoomKey = confirmed.key
+                bindDraft(drafts, "group:${confirmed.key}")
+                saveComposer(ComposerQueue(), "收到", emptyList())
+            }
+        val origin = snapshot(session)
+        appState.sessions[session.key] = session
+        appState.currentKey = session.key
+
+        // Same-frame clear + retype identical text without an intervening flushEditorDraft().
+        session.composerEditor.edit {
+            replace(0, length, "")
+            append("收到")
+        }
+        assertNotSame(origin.initialEditorText, session.composerEditor.text)
+
+        val bindings = mutableMapOf<String, HostedGroupRoom?>(confirmed.key to confirmed)
+        val plan =
+            settleConfirmedGroupSend(
+                slot = confirmed.key,
+                sourceRoom = confirmed,
+                confirmed = confirmed,
+                origin = origin,
+                resolvedOriginMarker = origin.originDraftMarker,
+                sentText = "收到",
+                session = session,
+                files = emptyList(),
+                consumeDraft = true,
+                newSend = true,
+                initialReading = null,
+                appState = appState,
+                roomForDraft = bindings::get,
+                bindRoom = { key, value -> bindings[key] = value },
+                finishSend = {},
+                reading = { null },
+                saveReading = { _, _, _ -> },
+                hasPendingGroupEvent = { false },
+                persist = {},
+            )
+        assertNull(plan.consumeTarget)
+        assertFalse(plan.consumeOriginalDraft)
+        assertEquals("收到", session.input)
+        assertEquals("收到", ComposerDraftStore(prefs).read("group:${confirmed.key}"))
+    }
+
+    @Test
+    fun switchAwayClearRetypeIdenticalTextAndAttachmentsPreservesDraftViaMarker() {
+        val slot = newComposerSlot("bot-a")
+        val fileA = ComposerAttachment("img-a", "photo.png", "image/png", 42)
+        val sourceRoom = room(profile = "bot-a", id = "draft-retype", created = false)
+        val confirmed = sourceRoom.copy(created = true)
+        val prefs = OfflineComposerFixture().getSharedPreferences("drafts-retype-marker", 0)
+        val drafts = ComposerDraftStore(prefs)
+        val appState = ChatState(drafts)
+
+        val sessionA1 = appState.newChatFor("bot-a")
+        assertEquals(slot, sessionA1.composerSlot)
+        sessionA1.saveComposer(ComposerQueue(), "A", listOf(fileA))
+        val origin = snapshot(sessionA1)
+        val marker1 = requireNotNull(origin.originDraftMarker)
+
+        appState.newChatFor("bot-b")
+        val sessionA2 = appState.newChatFor("bot-a")
+        assertNotSame(sessionA1, sessionA2)
+        assertEquals(marker1, drafts.readMarker(slot))
+
+        // Clear and retype identical text + identical attachment, then switch away to C.
+        sessionA2.saveComposer(ComposerQueue(), "", emptyList())
+        sessionA2.saveComposer(ComposerQueue(), "A", listOf(fileA))
+        val marker2 = requireNotNull(drafts.readMarker(slot))
+        assertFalse(marker1 == marker2)
+        val sessionC = appState.newChatFor("bot-c")
+
+        val bindings = mutableMapOf<String, HostedGroupRoom?>(slot to confirmed)
+        val plan =
+            settleConfirmedGroupSend(
+                slot = slot,
+                sourceRoom = sourceRoom,
+                confirmed = confirmed,
+                origin = origin,
+                resolvedOriginMarker = marker1,
+                sentText = "A",
+                session = sessionA1,
+                files = listOf(fileA),
+                consumeDraft = true,
+                newSend = true,
+                initialReading = null,
+                appState = appState,
+                roomForDraft = bindings::get,
+                bindRoom = { key, value -> bindings[key] = value },
+                finishSend = {},
+                reading = { null },
+                saveReading = { _, _, _ -> },
+                hasPendingGroupEvent = { false },
+                persist = {},
+            )
+        assertNull(plan.consumeTarget)
+        assertNull(plan.promoteTarget)
+        assertFalse(plan.unbindOriginalSlot)
+        assertFalse(plan.followToConfirmedRoom)
+        assertEquals(sessionC.key, appState.currentKey)
+        assertSame(confirmed, bindings[slot])
+        val reopened = ComposerDraftStore(prefs)
+        assertEquals("A", reopened.read(slot))
+        assertEquals(listOf(fileA), reopened.readAttachments(slot))
+        assertEquals(marker2, reopened.readMarker(slot))
+    }
+
+    @Test
+    fun switchAwayUneditedContinuationClearsAndPromotesContinuationWithoutDuplicate() {
+        val slot = newComposerSlot("bot-a")
+        val fileA = ComposerAttachment("img-a", "photo.png", "image/png", 42)
+        val sourceRoom = room(profile = "bot-a", id = "draft-cont", created = false)
+        val confirmed = sourceRoom.copy(created = true)
+        val prefs = OfflineComposerFixture().getSharedPreferences("drafts-cont", 0)
+        val drafts = ComposerDraftStore(prefs)
+        val appState = ChatState(drafts)
+
+        val sessionA1 = appState.newChatFor("bot-a")
+        sessionA1.saveComposer(ComposerQueue(), "A", listOf(fileA))
+        val origin = snapshot(sessionA1)
+        val marker1 = requireNotNull(origin.originDraftMarker)
+
+        appState.newChatFor("bot-b")
+        val sessionA2 = appState.newChatFor("bot-a")
+        assertNotSame(sessionA1, sessionA2)
+        assertEquals(slot, sessionA2.composerSlot)
+        assertEquals(marker1, drafts.readMarker(slot))
+
+        val bindings = mutableMapOf<String, HostedGroupRoom?>(slot to confirmed)
+        val plan =
+            settleConfirmedGroupSend(
+                slot = slot,
+                sourceRoom = sourceRoom,
+                confirmed = confirmed,
+                origin = origin,
+                resolvedOriginMarker = marker1,
+                sentText = "A",
+                session = sessionA1,
+                files = listOf(fileA),
+                consumeDraft = true,
+                newSend = true,
+                initialReading = 3L to 8,
+                appState = appState,
+                roomForDraft = bindings::get,
+                bindRoom = { key, value -> bindings[key] = value },
+                finishSend = {},
+                reading = { 3L to 8 },
+                saveReading = { _, _, _ -> },
+                hasPendingGroupEvent = { false },
+                persist = {},
+            )
+        assertSame(sessionA2, plan.consumeTarget)
+        assertSame(sessionA2, plan.promoteTarget)
+        assertTrue(plan.unbindOriginalSlot)
+        assertTrue(plan.followToConfirmedRoom)
+        assertEquals("", sessionA2.input)
+        assertTrue(sessionA2.draftAttachments.isEmpty())
+        assertEquals(confirmed.key, sessionA2.hostedRoomKey)
+        assertEquals(sessionA2.key, appState.currentKey)
+        assertNull(bindings[slot])
+        assertSame(confirmed, bindings[confirmed.key])
+        val reopened = ComposerDraftStore(prefs)
+        assertEquals("", reopened.read(slot))
+        assertTrue(reopened.readAttachments(slot).isEmpty())
+        assertNull(reopened.readMarker(slot))
+    }
+
+    @Test
+    fun resumeSendWithOriginDraftMarkerProtectsModifiedRetypedAndSwappedAttachmentDrafts() {
+        val img1 = ComposerAttachment("img-1", "first.png", "image/png", 100)
+        val img2 = ComposerAttachment("img-2", "second.png", "image/png", 120)
+        val confirmed = room(profile = "bot-a", id = "room-resume-marker", created = true)
+
+        val prepared =
+            HostedGroupIntent.prepare(
+                roomId = confirmed.id,
+                text = "A",
+                files = listOf(img1),
+                consumeDraft = true,
+                originDraftMarker = "marker-origin-1",
+            )
+        val roundTripped = HostedGroupIntent.read(JSONObject(prepared.saved()))
+        assertEquals("marker-origin-1", roundTripped.originDraftMarker)
+        val legacyJson = JSONObject(prepared.saved()).apply { remove("origin_draft_marker") }
+        assertNull(HostedGroupIntent.read(legacyJson).originDraftMarker)
+
+        fun settleResume(
+            tag: String,
+            mutateDraft: (SessionState) -> Unit,
+            persistedMarkerOverride: String? = null,
+            useLegacyNullMarker: Boolean = false,
+        ): Pair<GroupSendSettlementPlan, ComposerDraftStore> {
+            val prefs = OfflineComposerFixture().getSharedPreferences("drafts-resume-marker-$tag", 0)
+            val drafts = ComposerDraftStore(prefs)
+            val appState = ChatState(drafts)
+            val session =
+                SessionState("group:${confirmed.key}").apply {
+                    botProfile = "bot-a"
+                    hostedRoomKey = confirmed.key
+                    bindDraft(drafts, "group:${confirmed.key}")
+                    saveComposer(ComposerQueue(), "A", listOf(img1))
+                }
+            val marker = requireNotNull(session.ensureDraftMarker())
+            appState.sessions[session.key] = session
+            appState.currentKey = session.key
+            mutateDraft(session)
+            val bindings = mutableMapOf<String, HostedGroupRoom?>(confirmed.key to confirmed)
+            val intent =
+                HostedGroupIntent
+                    .prepare(
+                        roomId = confirmed.id,
+                        text = "A",
+                        files = listOf(img1),
+                        consumeDraft = true,
+                        originDraftMarker = if (useLegacyNullMarker) null else persistedMarkerOverride ?: marker,
+                    ).copy(accepted = true)
+            val plan =
+                settleConfirmedGroupSend(
+                    slot = confirmed.key,
+                    sourceRoom = confirmed,
+                    confirmed = confirmed,
+                    origin = resumeSnapshot(),
+                    resolvedOriginMarker = intent.originDraftMarker,
+                    sentText = "A",
+                    session = session,
+                    files = listOf(img1),
+                    consumeDraft = true,
+                    newSend = false,
+                    initialReading = null,
+                    appState = appState,
+                    roomForDraft = bindings::get,
+                    bindRoom = { key, value -> bindings[key] = value },
+                    finishSend = {},
+                    reading = { null },
+                    saveReading = { _, _, _ -> },
+                    hasPendingGroupEvent = { false },
+                    persist = {},
+                )
+            return plan to ComposerDraftStore(prefs)
+        }
+
+        // (a) User typed "B" -> preserved.
+        val (typedBPlan, typedBStore) = settleResume("typed-b", { it.input = "B" })
+        assertFalse(typedBPlan.consumeOriginalDraft)
+        assertEquals("B", typedBStore.read("group:${confirmed.key}"))
+
+        // (b) User cleared and retyped identical "A" -> marker rotated -> preserved.
+        val (retypedPlan, retypedStore) =
+            settleResume(
+                "retyped-a",
+                { s ->
+                    s.input = ""
+                    s.input = "A"
+                },
+            )
+        assertFalse(retypedPlan.consumeOriginalDraft)
+        assertEquals("A", retypedStore.read("group:${confirmed.key}"))
+        assertEquals(listOf(img1), retypedStore.readAttachments("group:${confirmed.key}"))
+
+        // (c) User kept text "A" and swapped image attachment -> preserved.
+        val (swappedPlan, swappedStore) =
+            settleResume("swapped-img", { s -> s.saveComposer(s.queue, "A", listOf(img2)) })
+        assertFalse(swappedPlan.consumeOriginalDraft)
+        assertEquals("A", swappedStore.read("group:${confirmed.key}"))
+        assertEquals(listOf(img2), swappedStore.readAttachments("group:${confirmed.key}"))
+
+        // (d) Untouched "A" + [img1] with matching origin marker -> cleared cleanly.
+        val (untouchedPlan, untouchedStore) = settleResume("untouched", {})
+        assertTrue(untouchedPlan.consumeOriginalDraft)
+        assertEquals("", untouchedStore.read("group:${confirmed.key}"))
+        assertTrue(untouchedStore.readAttachments("group:${confirmed.key}").isEmpty())
+        assertNull(untouchedStore.readMarker("group:${confirmed.key}"))
+
+        // (e) Legacy intent with null originDraftMarker -> preserved.
+        val (legacyPlan, legacyStore) = settleResume("legacy-null", {}, useLegacyNullMarker = true)
+        assertFalse(legacyPlan.consumeOriginalDraft)
+        assertEquals("A", legacyStore.read("group:${confirmed.key}"))
     }
 
     @Test

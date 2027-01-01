@@ -642,10 +642,11 @@ class RootResultAndInboxHostTest {
         fun tryConsumeVisible(
             visibleSession: SessionState,
             active: Boolean,
+            entry: ConversationReads.Entry = capturedA,
         ): Boolean {
-            if (!active || !capturedA.matches(visibleSession)) return false
-            unreadKeys.removeAll(capturedA.snapshot.results)
-            markers.clearMarks(capturedA.snapshot.marks)
+            if (!active || !entry.matches(visibleSession)) return false
+            unreadKeys.removeAll(entry.snapshot.results)
+            markers.clearMarks(entry.snapshot.marks)
             return true
         }
 
@@ -655,21 +656,34 @@ class RootResultAndInboxHostTest {
         assertEquals(setOf(initialA.key, lateA.key), unreadKeys)
         assertTrue(markers.marked(markKeyA))
 
-        // Revoking session A access revision or preview availability also rejects consumption.
-        val originalRevision = sessionA.accessRevision
-        sessionA.accessRevision = originalRevision + 1L
-        assertFalse(capturedA.matches(sessionA))
-        assertFalse(tryConsumeVisible(sessionA, active = true))
-        sessionA.accessRevision = originalRevision
+        // Revoking session A preview availability or access revision rejects consumption.
         sessionA.previewUnavailable = true
         assertFalse(capturedA.matches(sessionA))
         assertFalse(tryConsumeVisible(sessionA, active = true))
         assertEquals(setOf(initialA.key, lateA.key), unreadKeys)
         assertTrue(markers.marked(markKeyA))
 
-        // Restored valid A consumes only captured old A, keeping late A unread.
         sessionA.previewUnavailable = false
-        assertTrue(tryConsumeVisible(sessionA, active = true))
+        sessionA.holdForAccessLoss()
+        assertFalse(capturedA.matches(sessionA))
+        assertFalse(tryConsumeVisible(sessionA, active = true))
+        assertEquals(setOf(initialA.key, lateA.key), unreadKeys)
+        assertTrue(markers.marked(markKeyA))
+
+        // Restored valid A with fresh snapshot consumes only captured old A, keeping late A unread.
+        val recapturedA =
+            ConversationReads.Entry(
+                target = sessionA,
+                snapshot =
+                    privateEntrySnapshot(
+                        sessionA,
+                        dirA,
+                        listOf(initialA),
+                        markers::marked,
+                        markers::hasRead,
+                    ),
+            )
+        assertTrue(tryConsumeVisible(sessionA, active = true, entry = recapturedA))
         assertEquals(setOf(lateA.key), unreadKeys)
         assertFalse(markers.marked(markKeyA))
     }

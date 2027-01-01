@@ -490,18 +490,24 @@ internal fun shouldClearGroupReadingAnchor(
 ): Boolean = wasCurrent && newSend && !hasPendingGroupEvent && currentReading == initialReading
 
 internal data class GroupSendDraftSnapshot(
+    val initialEditorText: CharSequence?,
     val initialInput: String,
     val initialAttachments: List<ComposerAttachment>,
     val initialQueue: ComposerQueue,
     val initialDraftEditVersion: Long,
+    val originDraftMarker: String?,
+    val isResumeAttempt: Boolean,
 )
 
 internal data class GroupSendSettlementPlan(
-    val consumeOriginalDraft: Boolean,
-    val promoteSession: Boolean,
+    val consumeTarget: SessionState?,
+    val promoteTarget: SessionState?,
     val unbindOriginalSlot: Boolean,
     val followToConfirmedRoom: Boolean,
-)
+) {
+    val consumeOriginalDraft: Boolean get() = consumeTarget != null
+    val promoteSession: Boolean get() = promoteTarget != null
+}
 
 internal fun isSameGroupSendBinding(
     currentRoomForSlot: HostedGroupRoom?,
@@ -525,7 +531,9 @@ internal fun evaluateGroupSendSettlement(
     sourceRoom: HostedGroupRoom,
     confirmed: HostedGroupRoom,
     origin: GroupSendDraftSnapshot,
+    resolvedOriginMarker: String?,
     sentText: String,
+    sentFiles: List<ComposerAttachment>,
     consumeDraft: Boolean,
     session: SessionState,
     composer: SessionState,
@@ -548,27 +556,27 @@ internal fun evaluateGroupSendSettlement(
         }
     val slotReboundToOtherRoom =
         slot != confirmed.key && !isSameGroupSendBinding(currentRoomForSlot, sourceRoom, confirmed)
+    val diskMarker = if (slot != confirmed.key && drafts != null) drafts.readMarker(slot) else null
+    val persistedText = if (slot != confirmed.key && drafts != null) drafts.read(slot) else ""
+    val persistedAttachments =
+        if (slot != confirmed.key && drafts != null) drafts.readAttachments(slot) else emptyList()
+    val persistedQueue =
+        if (slot != confirmed.key && drafts != null) drafts.readQueue(slot) else ComposerQueue()
+    val persistedHasContent =
+        persistedText.isNotEmpty() ||
+            persistedAttachments.isNotEmpty() ||
+            persistedQueue != ComposerQueue()
+    val markerMatchesDisk = resolvedOriginMarker != null && diskMarker == resolvedOriginMarker
     val persistedReplacedOnOriginalSlot =
-        if (slot != confirmed.key && drafts != null) {
-            val persistedText = drafts.read(slot)
-            val persistedAttachments = drafts.readAttachments(slot)
-            val persistedQueue = drafts.readQueue(slot)
-            val persistedHasContent =
-                persistedText.isNotEmpty() ||
-                    persistedAttachments.isNotEmpty() ||
-                    persistedQueue != ComposerQueue()
-            if (alreadyPromotedOrExisting) {
-                persistedHasContent
-            } else {
-                persistedHasContent &&
-                    (
-                        persistedText != origin.initialInput ||
-                            persistedAttachments != origin.initialAttachments ||
-                            persistedQueue != origin.initialQueue
-                    )
-            }
-        } else {
-            false
+        when {
+            slot == confirmed.key || drafts == null || !persistedHasContent -> false
+            alreadyPromotedOrExisting -> true
+            resolvedOriginMarker != null -> !markerMatchesDisk
+            origin.isResumeAttempt -> true
+            else ->
+                persistedText != origin.initialInput ||
+                    persistedAttachments != origin.initialAttachments ||
+                    persistedQueue != origin.initialQueue
         }
     val otherEditorHasContent =
         otherEditorsOnOriginalSlot.any {
@@ -576,30 +584,75 @@ internal fun evaluateGroupSendSettlement(
                 it.draftAttachments.isNotEmpty() ||
                 it.queue != ComposerQueue()
         }
-    val originalSlotHasNewEditor = otherEditorsOnOriginalSlot.isNotEmpty()
+    val singleOtherEditor = otherEditorsOnOriginalSlot.singleOrNull()
+    val isUneditedContinuationEditor =
+        !alreadyPromotedOrExisting &&
+            slot != confirmed.key &&
+            !slotReboundToOtherRoom &&
+            singleOtherEditor != null &&
+            markerMatchesDisk &&
+            singleOtherEditor.input.trim() == sentText.trim() &&
+            singleOtherEditor.draftAttachments == sentFiles &&
+            (origin.isResumeAttempt || singleOtherEditor.queue == origin.initialQueue)
     val sessionOwnsSend =
         alreadyPromotedOrExisting ||
             (
                 slot != confirmed.key &&
-                    !originalSlotHasNewEditor &&
+                    otherEditorsOnOriginalSlot.isEmpty() &&
                     !persistedReplacedOnOriginalSlot &&
                     !slotReboundToOtherRoom &&
                     session.composerSlot == slot
             )
-    val draftUnmodified =
-        session.draftEditVersion == origin.initialDraftEditVersion &&
-            session.input == origin.initialInput &&
-            session.draftAttachments == origin.initialAttachments
-    val draftMatchesSentText = origin.initialInput.trim() == sentText.trim()
+    val promoteTarget =
+        when {
+            isUneditedContinuationEditor -> singleOtherEditor
+            sessionOwnsSend -> session
+            else -> null
+        }
+    val sessionMarkerMatches =
+        if (resolvedOriginMarker != null && drafts != null) {
+            drafts.readMarker(session.composerSlot) == resolvedOriginMarker
+        } else {
+            !origin.isResumeAttempt
+        }
+    val sessionDraftEligibleToConsume =
+        if (origin.isResumeAttempt) {
+            resolvedOriginMarker != null &&
+                drafts != null &&
+                drafts.readMarker(session.composerSlot) == resolvedOriginMarker &&
+                session.input.trim() == sentText.trim() &&
+                session.draftAttachments == sentFiles
+        } else {
+            origin.initialEditorText != null &&
+                session.composerEditor.text === origin.initialEditorText &&
+                session.draftEditVersion == origin.initialDraftEditVersion &&
+                session.input == origin.initialInput &&
+                session.input.trim() == sentText.trim() &&
+                session.draftAttachments == origin.initialAttachments &&
+                sessionMarkerMatches
+        }
+    val consumeTarget =
+        when {
+            !consumeDraft -> null
+            isUneditedContinuationEditor -> singleOtherEditor
+            sessionOwnsSend && sessionDraftEligibleToConsume -> session
+            else -> null
+        }
+    val unbindOriginalSlot =
+        slot != confirmed.key &&
+            !slotReboundToOtherRoom &&
+            (
+                isUneditedContinuationEditor ||
+                    (!otherEditorHasContent && !persistedReplacedOnOriginalSlot)
+            )
+    val followToConfirmedRoom =
+        promoteTarget != null &&
+            (currentSession === session || currentSession === promoteTarget)
     return GroupSendSettlementPlan(
-        consumeOriginalDraft = consumeDraft && sessionOwnsSend && draftUnmodified && draftMatchesSentText,
-        promoteSession = sessionOwnsSend,
-        unbindOriginalSlot =
-            slot != confirmed.key &&
-                !slotReboundToOtherRoom &&
-                !otherEditorHasContent &&
-                !persistedReplacedOnOriginalSlot,
-        followToConfirmedRoom = currentSession === session && sessionOwnsSend,
+        consumeTarget = consumeTarget,
+        promoteTarget = promoteTarget,
+        unbindOriginalSlot = unbindOriginalSlot,
+        followToConfirmedRoom = followToConfirmedRoom,
     )
 }
 
@@ -608,6 +661,7 @@ internal fun settleConfirmedGroupSend(
     sourceRoom: HostedGroupRoom,
     confirmed: HostedGroupRoom,
     origin: GroupSendDraftSnapshot,
+    resolvedOriginMarker: String?,
     sentText: String,
     session: SessionState,
     files: List<ComposerAttachment>,
@@ -624,13 +678,23 @@ internal fun settleConfirmedGroupSend(
     persist: () -> Unit,
 ): GroupSendSettlementPlan {
     session.flushEditorDraft()
+    if (slot != confirmed.key) {
+        if (appState.composer !== session && appState.composer.composerSlot == slot) {
+            appState.composer.flushEditorDraft()
+        }
+        appState.sessions.values
+            .filter { it !== session && it.composerSlot == slot }
+            .forEach { it.flushEditorDraft() }
+    }
     val plan =
         evaluateGroupSendSettlement(
             slot = slot,
             sourceRoom = sourceRoom,
             confirmed = confirmed,
             origin = origin,
+            resolvedOriginMarker = resolvedOriginMarker,
             sentText = sentText,
+            sentFiles = files,
             consumeDraft = consumeDraft,
             session = session,
             composer = appState.composer,
@@ -639,13 +703,14 @@ internal fun settleConfirmedGroupSend(
             currentRoomForSlot = roomForDraft(slot),
             drafts = appState.drafts,
         )
-    if (plan.consumeOriginalDraft) {
-        val remainingText = if (session.input.trim() == sentText.trim()) "" else session.input
+    val consumeTarget = plan.consumeTarget
+    if (consumeTarget != null) {
+        val remainingText = if (consumeTarget.input.trim() == sentText.trim()) "" else consumeTarget.input
         check(
-            session.saveComposer(
-                session.queue,
+            consumeTarget.saveComposer(
+                consumeTarget.queue,
                 remainingText,
-                session.draftAttachments - files.toSet(),
+                consumeTarget.draftAttachments - files.toSet(),
             ),
         ) { GROUP_DRAFT_UPDATE_ERROR }
     }
@@ -654,7 +719,7 @@ internal fun settleConfirmedGroupSend(
         appState.groupSession(
             roomKey = confirmed.key,
             profile = confirmed.profile,
-            promoted = if (plan.promoteSession) session else null,
+            promoted = plan.promoteTarget,
         )
     if (plan.followToConfirmedRoom) appState.currentKey = target.key
     finishSend(confirmed.key)
@@ -698,34 +763,58 @@ internal fun sendHostedGroupMessage(
     val position = groups.reading(sourceRoom)
     val previous = groups.pending(sourceRoom)
     val newSend = previous == null
-    val attempt =
-        GroupSendAttempt(
-            previous?.takeIf {
-                it.consumeDraft == consumeDraft && it.sameDraft(text, files)
-            },
-        )
+    val isResumeAttempt =
+        previous != null && previous.consumeDraft == consumeDraft && previous.sameDraft(text, files)
+    val attempt = GroupSendAttempt(previous?.takeIf { isResumeAttempt })
     if (session.groupSending || (text.isBlank() && files.isEmpty())) return false
-    session.flushEditorDraft()
     val origin =
-        GroupSendDraftSnapshot(
-            initialInput = session.input,
-            initialAttachments = session.draftAttachments,
-            initialQueue = session.queue,
-            initialDraftEditVersion = session.draftEditVersion,
-        )
+        if (isResumeAttempt) {
+            GroupSendDraftSnapshot(
+                initialEditorText = null,
+                initialInput = "",
+                initialAttachments = emptyList(),
+                initialQueue = ComposerQueue(),
+                initialDraftEditVersion = -1L,
+                originDraftMarker = null,
+                isResumeAttempt = true,
+            )
+        } else {
+            session.flushEditorDraft()
+            val marker = session.ensureDraftMarker()
+            GroupSendDraftSnapshot(
+                initialEditorText = session.composerEditor.text,
+                initialInput = session.input,
+                initialAttachments = session.draftAttachments,
+                initialQueue = session.queue,
+                initialDraftEditVersion = session.draftEditVersion,
+                originDraftMarker = marker,
+                isResumeAttempt = false,
+            )
+        }
     val auth = appState.authGeneration
     session.groupSending = true
     scope.launch {
         var accepted = false
         try {
-            val confirmed = groups.send(slot, text, files, attempt, consumeDraft = consumeDraft)
+            val confirmed =
+                groups.send(
+                    slot,
+                    text,
+                    files,
+                    attempt,
+                    consumeDraft = consumeDraft,
+                    originDraftMarker = if (isResumeAttempt) null else origin.originDraftMarker,
+                )
             if (auth != appState.authGeneration || !appState.logged) return@launch
             accepted = true
+            val resolvedOriginMarker =
+                groups.originDraftMarker(confirmed.key) ?: origin.originDraftMarker
             settleConfirmedGroupSend(
                 slot = slot,
                 sourceRoom = sourceRoom,
                 confirmed = confirmed,
                 origin = origin,
+                resolvedOriginMarker = resolvedOriginMarker,
                 sentText = text,
                 session = session,
                 files = files,

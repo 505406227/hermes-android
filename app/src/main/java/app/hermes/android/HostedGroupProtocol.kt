@@ -737,6 +737,7 @@ internal data class HostedGroupIntent(
     val payload: String? = null,
     val accepted: Boolean = false,
     val consumeDraft: Boolean = true,
+    val originDraftMarker: String? = null,
 ) {
     fun sameDraft(
         body: String,
@@ -753,6 +754,7 @@ internal data class HostedGroupIntent(
             .put("payload", payload)
             .put("accepted", accepted)
             .put("consume_draft", consumeDraft)
+            .apply { if (originDraftMarker != null) put("origin_draft_marker", originDraftMarker) }
             .toString()
 
     companion object {
@@ -766,6 +768,7 @@ internal data class HostedGroupIntent(
                 data.opt("payload") as? String,
                 data.optBoolean("accepted"),
                 data.optBoolean("consume_draft", true),
+                data.opt("origin_draft_marker") as? String,
             )
 
         fun prepare(
@@ -774,12 +777,21 @@ internal data class HostedGroupIntent(
             files: List<ComposerAttachment>,
             threadId: String = "",
             consumeDraft: Boolean = true,
+            originDraftMarker: String? = null,
         ): HostedGroupIntent {
             require(text.isNotBlank() || files.isNotEmpty()) { "请输入消息或选择附件" }
             require(text.toByteArray().size <= 65536) { "群消息过长，请分段发送" }
             groupAttachmentError(files)?.let { throw IllegalArgumentException(it) }
             val id = UUID.randomUUID().toString()
-            return HostedGroupIntent(id, roomId, text, files, threadId.ifBlank { id }, consumeDraft = consumeDraft)
+            return HostedGroupIntent(
+                id,
+                roomId,
+                text,
+                files,
+                threadId.ifBlank { id },
+                consumeDraft = consumeDraft,
+                originDraftMarker = originDraftMarker,
+            )
         }
     }
 }

@@ -1358,12 +1358,15 @@ internal class HostedGroups(
         }
     }
 
+    fun originDraftMarker(roomKey: String): String? = intents[roomKey]?.originDraftMarker
+
     suspend fun send(
         draftKey: String,
         text: String,
         attachments: List<ComposerAttachment>,
         attempt: GroupSendAttempt,
         consumeDraft: Boolean = true,
+        originDraftMarker: String? = null,
     ): HostedGroupRoom {
         val room = requireNotNull(roomForDraft(draftKey)) { "请选择群成员" }
         val source = if (consumeDraft) followUp(room) else null
@@ -1397,7 +1400,14 @@ internal class HostedGroups(
                         ((previous.accepted || (previous.payload == null && room.created)) && !resuming) -> {
                         // A plain message starts a new discussion. Reusing even the most recent
                         // thread bypasses lead/auto routing and can supersede an unfinished task.
-                        HostedGroupIntent.prepare(room.id, text, attachments, source?.threadId.orEmpty(), consumeDraft) to true
+                        HostedGroupIntent.prepare(
+                            room.id,
+                            text,
+                            attachments,
+                            source?.threadId.orEmpty(),
+                            consumeDraft,
+                            originDraftMarker = originDraftMarker,
+                        ) to true
                     }
                     resuming -> previous to false
                     else -> throw GroupSendBlocked("请先核对上一条群消息")

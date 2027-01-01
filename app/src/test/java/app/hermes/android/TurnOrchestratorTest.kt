@@ -1915,9 +1915,11 @@ class TurnOrchestratorTest {
                     sessionId = "sid-prompt"
                     pendingText = "original message"
                     lastCreateKey = "sub-prompt"
-                    input = "unsent draft"
-                    draftAttachments = listOf(attachment)
-                    queue = ComposerQueue(entries = listOf(queued), draftReferences = reference)
+                    saveComposer(
+                        ComposerQueue(entries = listOf(queued), draftReferences = reference),
+                        "unsent draft",
+                        listOf(attachment),
+                    )
                     nativePending = pending
                 }
             val native = NativeTurnStream(pending).apply { recoveryAction = NativeRecoveryAction.BeforeAdmission }

@@ -238,8 +238,8 @@ class UiCopyAuditXmlLayoutTest(unittest.TestCase):
         self.assertTrue(en_translatable.issubset(ar_all.keys()), f"values-ar missing: {en_translatable - ar_all.keys()}")
         en_parity = self._read_strings(self.RES / "values/strings_parity.xml")
         zh_parity = self._read_strings(self.RES / "values-b+zh+Hans/strings_parity.xml")
-        self.assertGreaterEqual(len(en_parity), 813)
-        self.assertIn("workspace_folder_not_updated", en_parity)
+        self.assertEqual(len([k for k in en_parity if k.startswith("parity_")]), 813)
+        self.assertEqual({k for k in en_parity if not k.startswith("parity_")}, {"workspace_folder_not_updated"})
         self.assertEqual(set(zh_parity.keys()), set(en_parity.keys()))
         self.assertEqual(
             en_parity,
@@ -259,7 +259,8 @@ class UiCopyAuditXmlLayoutTest(unittest.TestCase):
         han_re = re.compile(r"[\u4e00-\u9fff]")
         en_parity = self._read_strings(self.RES / "values/strings_parity.xml")
         ar_parity = self._read_strings(self.RES / "values-ar/strings_parity.xml")
-        self.assertGreaterEqual(len(en_parity), 813)
+        self.assertEqual(len([k for k in ar_parity if k.startswith("parity_")]), 813)
+        self.assertEqual({k for k in ar_parity if not k.startswith("parity_")}, {"workspace_folder_not_updated"})
         self.assertEqual(set(ar_parity.keys()), set(en_parity.keys()))
         self.assertEqual((self.RES / "values-ar/strings_parity.xml").read_text(encoding="utf-8").count("\u200e"), 2)
         total = len(en_parity) + len(self._read_strings(self.RES / "values-b+zh+Hans/strings_parity.xml")) + len(ar_parity)
@@ -277,7 +278,6 @@ class UiCopyAuditXmlLayoutTest(unittest.TestCase):
                     self.assertIsNone(han_re.search(val), f"Unexpected Han in {dirname}:{key}: {val!r}")
             total += len(entries)
         expected_total = len(en_parity) * 3 + sum(self.PARTIAL_DIRS.values())
-        self.assertGreaterEqual(total, 4803)
         self.assertEqual(total, expected_total)
 
     def test_zh_hans_uses_zh_pattern_and_values_uses_en_pattern(self):
