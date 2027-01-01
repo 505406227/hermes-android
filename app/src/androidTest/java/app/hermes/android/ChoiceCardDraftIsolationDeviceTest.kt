@@ -810,7 +810,10 @@ class ChoiceCardDraftIsolationDeviceTest {
                 server = server,
                 sid = sid,
                 seedSession = { state, _ ->
-                    state.currentKey = state.sessions.values.single { it.botProfile == "other" }.key
+                    state.currentKey =
+                        state.sessions.values
+                            .single { it.botProfile == "other" }
+                            .key
                 },
             ) { scenario, _, _ ->
                 try {
