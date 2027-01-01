@@ -881,9 +881,9 @@ internal fun Root(
     val groupPeers =
         remember(groups, activity.dashboard.credentialRevision) {
             val auth = state.authGeneration
-            GroupPeerCoordinator(activity.dashboard, api, groups, profiles) {
+            GroupPeerCoordinator(activity.dashboard, api, groups, profiles, current = {
                 state.logged && state.authGeneration == auth
-            }
+            })
         }
     val workgroupStore = remember(profiles) { WorkgroupDraftStore(ctx.applicationContext, accountKey) }
     val readingPositions = remember(api) { ChatReadingPositionStore(ctx.accountPreferences("readingPositions", accountKey), accountKey) }
@@ -2786,6 +2786,7 @@ internal fun Root(
                 override val state: ChatState = state
                 override val scope: CoroutineScope = scope
                 override val prefs: SharedPreferences = prefs
+                override val accountKey: String = accountKey
                 override val ownerIdentity: () -> String = ownerId
 
                 override fun gatewayAuthGeneration(profile: String): Long = api.nativeGateway.withProfile(profile).authenticationGeneration
@@ -4763,6 +4764,23 @@ internal fun Root(
             tap.target(visibleResults, receipts.entries)
         }
     val requestedSource = requestedItem?.source
+    val hiddenResult =
+        requestedSource?.takeIf { source ->
+            minimal &&
+                !profiles.directoryDenied &&
+                !profiles.loginExpired &&
+                source.confirmStandardMode(
+                    verified = profiles.directoryVerified && source.profile in verifiedRoutes,
+                    refreshFailed =
+                        !profiles.directoryVerified &&
+                            !profiles.directoryDenied &&
+                            profiles.directoryError.isNotBlank(),
+                    cachedGrant = source.profile?.let(profiles::avatarGrant) != null,
+                )
+        }
+    val canOpenResult =
+        requestedResult == null || scheduleNavigation.canLeaveWorkspace() && scheduleNavigation.canLeavePane()
+
     fun openResultDiscussion(
         item: TaskResult,
         generation: Int,

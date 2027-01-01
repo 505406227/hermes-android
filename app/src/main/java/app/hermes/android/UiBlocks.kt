@@ -228,7 +228,6 @@ fun ToolBlock(
     val link = part.name == LinkReaderTool
     val action = part.action()
     val locale = LocalHermesLocale.current
-    val context = androidx.compose.ui.platform.LocalContext.current
     val mcp = remember(part.name, part.preview, locale, context) { part.mcpLabel(context, locale) }
     val toolName = mcp ?: action.title(locale)
     val sourceHost = remember(link, part.preview) { if (link) linkHost(part.preview) else null }

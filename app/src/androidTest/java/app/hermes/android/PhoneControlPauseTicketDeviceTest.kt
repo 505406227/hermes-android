@@ -1365,6 +1365,7 @@ class PhoneControlPauseTicketDeviceTest {
                     }
                 }
             }
+            }
 
             ui.onNodeWithTag("composer-phone-control-paused-bar").performScrollTo().assertIsDisplayed()
             ui.onNodeWithText("本会话允许").performScrollTo().performClick()
@@ -1483,6 +1484,7 @@ class PhoneControlPauseTicketDeviceTest {
                             phoneAssistAccountIdentity = accountB.storage.identity,
                             promptMorph = morph,
                         )
+                        }
                     }
                 }
             }

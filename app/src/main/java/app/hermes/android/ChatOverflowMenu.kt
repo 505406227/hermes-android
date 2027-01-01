@@ -56,7 +56,7 @@ internal fun MinimalConversationMenu(
             { expanded = true },
             selected = expanded,
         )
-        ContextActionMenu(expanded, { consume() }) {
+        ContextActionMenu(expanded, { expanded = false }) {
             ContextActionItem(stringResource(R.string.parity_chat_new), simpleIcon(AppIconName.NewChat)) {
                 expanded = false
                 onNew()

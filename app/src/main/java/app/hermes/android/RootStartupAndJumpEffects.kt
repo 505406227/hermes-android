@@ -255,7 +255,7 @@ internal fun RootStartupModeAndHandoffEffects(
     getRequestedResult: () -> ResultNoticeTap?,
     getRequestedPrompt: () -> InboxTarget.Prompt?,
     getRequestedGroupAction: () -> InboxTarget.Group?,
-    getRequestedLocation: () -> GroupEventLocation?,
+    getRequestedLocation: () -> TimelineLocation?,
     getOpenResult: () -> ResultReadingTarget?,
     canDisplayProfile: (String?) -> Boolean,
     isSessionDenied: (SessionState) -> Boolean,

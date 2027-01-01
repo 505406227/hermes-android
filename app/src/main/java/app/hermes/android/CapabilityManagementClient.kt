@@ -256,6 +256,7 @@ internal fun parityCapabilityAccess(
     api: Api,
     ownerForBot: (String) -> TaskOwner?,
     activePage: () -> NavigationOverlay.Page? = { null },
+    resources: (() -> Resources)? = null,
 ): CapabilityAccess =
     object : CapabilityAccess {
         override fun serverPrimaryProfile(): String? =

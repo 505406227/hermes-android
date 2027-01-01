@@ -145,7 +145,6 @@ internal fun rememberMessageFeed(
             includeCached = true,
             index = identityIndex,
             denied = denied,
-            locale = LocalHermesLocale.current,
         )
     val items = mergeSidebarAllItems(active, emptyList(), archivedItems, identityIndex.forkChildKeys)
     val resultsByProfile = results.groupBy { it.source.profile }

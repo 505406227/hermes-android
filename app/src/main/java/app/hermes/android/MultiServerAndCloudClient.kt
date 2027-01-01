@@ -357,7 +357,7 @@ internal class ServerDiscoveryReads(
             // An older service may support the list but not the separate refresh command.
             val missing = result.missingCloudEndpoint()
             val knownAbsent = cloudChecked && !cloud.supported
-            val wait = if (missing) result.exceptionOrNull().cloudRetryHint(now()) else null
+            val wait = if (missing) result.exceptionOrNull().cloudRetryHint(now(), resources?.invoke()) else null
             val machines =
                 result.getOrNull() ?: when {
                     missing && (!refresh || knownAbsent) ->
