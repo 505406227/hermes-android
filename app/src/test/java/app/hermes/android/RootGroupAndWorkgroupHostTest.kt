@@ -1108,11 +1108,9 @@ class RootGroupAndWorkgroupHostTest {
         appState.sessions[session.key] = session
         appState.currentKey = session.key
 
-        // Same-frame clear + retype identical text without an intervening flushEditorDraft().
-        session.composerEditor.edit {
-            replace(0, length, "")
-            append("收到")
-        }
+        // Two separate same-frame edits (clear then retype identical text) without an intervening flushEditorDraft().
+        session.composerEditor.edit { replace(0, length, "") }
+        session.composerEditor.edit { append("收到") }
         assertNotSame(origin.initialEditorText, session.composerEditor.text)
 
         val bindings = mutableMapOf<String, HostedGroupRoom?>(confirmed.key to confirmed)
