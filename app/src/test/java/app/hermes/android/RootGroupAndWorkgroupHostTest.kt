@@ -473,21 +473,21 @@ class RootGroupAndWorkgroupHostTest {
 
         val unkeyed = detachedMatch(botProfile = "bot-a", qualifiedKey = "", epoch = 9L)
         assertTrue(isDetachedSearchMatchVisible(unkeyed, { true }, { 0L }))
-        assertFalse(isDetachedSearchMatchAllowed({ unkeyed }, unkeyed) { 0L })
+        assertFalse(isDetachedSearchMatchAllowed({ unkeyed }, unkeyed, currentEpoch = { 0L }))
 
         val mismatchedPrefix = detachedMatch(botProfile = "bot-b", qualifiedKey = profileSessionKey("bot-a", "sid-1"))
-        assertFalse(isDetachedSearchMatchAllowed({ mismatchedPrefix }, mismatchedPrefix) { 3L })
+        assertFalse(isDetachedSearchMatchAllowed({ mismatchedPrefix }, mismatchedPrefix, currentEpoch = { 3L }))
 
         // Live getter checks synchronous state before recomposition.
-        assertTrue(isDetachedSearchMatchAllowed({ current }, matchA) { 4L })
-        assertFalse(isDetachedSearchMatchAllowed({ current }, matchA) { 5L })
+        assertTrue(isDetachedSearchMatchAllowed({ current }, matchA, currentEpoch = { 4L }))
+        assertFalse(isDetachedSearchMatchAllowed({ current }, matchA, currentEpoch = { 5L }))
 
         current = null
-        assertFalse(isDetachedSearchMatchAllowed({ current }, matchA) { 4L })
+        assertFalse(isDetachedSearchMatchAllowed({ current }, matchA, currentEpoch = { 4L }))
 
         current = matchB
-        assertFalse(isDetachedSearchMatchAllowed({ current }, matchA) { 4L })
-        assertTrue(isDetachedSearchMatchAllowed({ current }, matchB) { 4L })
+        assertFalse(isDetachedSearchMatchAllowed({ current }, matchA, currentEpoch = { 4L }))
+        assertTrue(isDetachedSearchMatchAllowed({ current }, matchB, currentEpoch = { 4L }))
 
         // Dismissing stale match A must leave newer match B intact.
         var clearCalls = 0
