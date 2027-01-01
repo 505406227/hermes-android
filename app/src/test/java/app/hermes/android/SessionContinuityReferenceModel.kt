@@ -127,7 +127,11 @@ internal class StatefulAuthorityTransport {
         if (!online) return Result.failure(IllegalStateException("offline"))
         if (isDenied(key)) return Result.failure(SecurityException("permission_denied"))
         val rec = record(key)
-        return Result.success(rec.acceptedTurns.entries.firstOrNull { it.value == submissionId }?.key)
+        return Result.success(
+            rec.acceptedTurns.entries
+                .firstOrNull { it.value == submissionId }
+                ?.key,
+        )
     }
 
     fun cancelAdmission(
@@ -327,7 +331,8 @@ internal class SessionContinuityReferenceModel(
                         )
                 }
                 val afterCounters = transport.counters(op.key)
-                if (wasOnline && faultPlanned == TransportFault.DROP_BEFORE_ACCEPT &&
+                if (wasOnline &&
+                    faultPlanned == TransportFault.DROP_BEFORE_ACCEPT &&
                     (afterCounters.submitRequests != beforeSubmits + 1 || afterCounters.serverAccepted != beforeAccepted)
                 ) {
                     violations +=
@@ -343,14 +348,15 @@ internal class SessionContinuityReferenceModel(
                             "Offline submitTurn unexpectedly incremented submitRequests for ${op.key}",
                         )
                 }
-                res.onSuccess { admId ->
-                    checkpoints[op.key] = cp.copy(admissionId = admId)
-                    drafts[op.key] = ""
-                }.onFailure { err ->
-                    if (err is SecurityException || err.message == "offline") {
-                        checkpoints[op.key] = null
+                res
+                    .onSuccess { admId ->
+                        checkpoints[op.key] = cp.copy(admissionId = admId)
+                        drafts[op.key] = ""
+                    }.onFailure { err ->
+                        if (err is SecurityException || err.message == "offline") {
+                            checkpoints[op.key] = null
+                        }
                     }
-                }
                 if (transport.counters(peer) != peerBefore || checkpointOf(peer) != peerCpBefore) {
                     violations +=
                         InvariantViolation(
@@ -448,9 +454,12 @@ internal class SessionContinuityReferenceModel(
             is ContinuityOp.RecreateApp -> {
                 val saved = snapshotIndex()
                 val beforeSubmits = totalSubmits()
-                val fresh = SessionContinuityReferenceModel(transport)
-                fresh.restoreFrom(saved)
-                restoreFrom(fresh.snapshotIndex())
+                drafts.clear()
+                checkpoints.clear()
+                stoppedPhoneWork.clear()
+                persistedWriteAheadAtSubmit.clear()
+                phoneRevokedAtCancel.clear()
+                restoreFrom(saved)
                 if (drafts != saved.drafts ||
                     checkpoints != saved.checkpoints ||
                     stoppedPhoneWork != saved.stoppedPhoneWork ||

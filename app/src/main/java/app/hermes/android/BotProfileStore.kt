@@ -469,8 +469,10 @@ internal class BotProfileStore(
         profile: String,
         error: Exception,
         creating: Boolean = false,
+        expectedGrant: Long? = null,
     ) {
         if (closed || profile !in directory?.profiles.orEmpty()) return
+        if (expectedGrant != null && avatarGrant(profile) != expectedGrant) return
         val unavailable =
             when (error) {
                 is NativeGatewayRpcException ->

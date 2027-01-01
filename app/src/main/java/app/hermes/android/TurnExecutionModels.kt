@@ -44,6 +44,13 @@ internal data class ExecutionLease(
     }
 }
 
+internal data class CancelOutcome(
+    val handle: TurnExecutionHandle?,
+    val cancelledJob: Job?,
+) {
+    val cancelled: Boolean get() = handle != null || cancelledJob != null
+}
+
 /**
  * Coordinates per-session execution ownership with monotonic tokens and single-settlement latches.
  *
@@ -64,19 +71,27 @@ internal class TurnExecutionCoordinator {
             !handle.invalidated && activeBySession[handle.token.sessionKey] === handle
         }
 
+    private fun isBusyLocked(session: SessionState): Boolean {
+        val existing = activeBySession[session.key]
+        if (existing != null && !existing.invalidated) {
+            val existingJob = existing.job
+            if (existing.kind == ExecutionKind.PREFLIGHT || existingJob == null || !existingJob.isCompleted) {
+                return true
+            }
+        }
+        return session.runJob?.isCompleted == false
+    }
+
+    /** Returns `true` when an uncompleted job (including unstarted `LAZY` jobs) or preflight lease owns [session]. */
+    fun hasActiveOwner(session: SessionState): Boolean = synchronized(lock) { isBusyLocked(session) }
+
     /**
      * Synchronously acquires a preflight lease before suspending (closes the `startNative` vs `connectNative` race).
      * Returns `null` if an active, non-invalidated slot already owns [sessionKey].
      */
     fun tryAcquirePreflight(session: SessionState): ExecutionLease? =
         synchronized(lock) {
-            val existing = activeBySession[session.key]
-            if (existing != null && !existing.invalidated) {
-                if (existing.kind == ExecutionKind.PREFLIGHT || existing.job?.isActive == true) {
-                    return@synchronized null
-                }
-            }
-            if (session.runJob?.isActive == true) return@synchronized null
+            if (isBusyLocked(session)) return@synchronized null
             val handle =
                 TurnExecutionHandle(
                     token = ExecutionToken(session.key, nextSequence.getAndIncrement()),
@@ -115,13 +130,7 @@ internal class TurnExecutionCoordinator {
                     session.runJob = job
                     promoted
                 } else {
-                    val existing = activeBySession[session.key]
-                    if (existing != null && !existing.invalidated) {
-                        if (existing.kind == ExecutionKind.PREFLIGHT || existing.job?.isActive == true) {
-                            return@synchronized null
-                        }
-                    }
-                    if (session.runJob?.isActive == true) return@synchronized null
+                    if (isBusyLocked(session)) return@synchronized null
                     val created =
                         TurnExecutionHandle(
                             token = ExecutionToken(session.key, nextSequence.getAndIncrement()),
@@ -148,7 +157,7 @@ internal class TurnExecutionCoordinator {
     fun invalidateAndCancel(
         session: SessionState,
         expectedTurn: LiveTurn? = null,
-    ): TurnExecutionHandle? {
+    ): CancelOutcome {
         var removed: TurnExecutionHandle? = null
         var jobToCancel: Job? = null
         synchronized(lock) {
@@ -174,7 +183,7 @@ internal class TurnExecutionCoordinator {
             }
         }
         jobToCancel?.cancel()
-        return removed
+        return CancelOutcome(handle = removed, cancelledJob = jobToCancel)
     }
 
     /**

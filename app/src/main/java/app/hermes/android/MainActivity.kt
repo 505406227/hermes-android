@@ -1688,7 +1688,7 @@ internal fun Root(
             if (matched.crossesForkBoundary(forkChildKeys, combinedEntries, forkParents)) {
                 matched.applyQuarantinedWritePolicy()
             }
-            matched.clearUnavailableHistory()
+            matched.clearUnavailableHistory(state.turnExecution)
         }
         val matchedLocalKeys = matchedSessions.map { it.key }
         sprint.markPhysicalSessionDenied(sid)
@@ -2719,6 +2719,7 @@ internal fun Root(
                     sprint,
                     finish = { result -> finishNative(s, turn, result, inspectedOnly = true) },
                     unauthorized = ::handle401,
+                    coordinator = state.turnExecution,
                 )
             }
             return
@@ -2733,6 +2734,7 @@ internal fun Root(
             persist = { persistence.persist(sync = true) },
             finish = { result -> finishNative(s, turn, result, inspectedOnly = true) },
             unauthorized = ::handle401,
+            coordinator = state.turnExecution,
         )
     }
 
@@ -2768,7 +2770,9 @@ internal fun Root(
                 reportOutcome(Result.failure(ApiException("会话连接未就绪")))
                 return
             }
-        if (s.runJob?.isActive == true || (preflightLease != null && !preflightLease.isCurrent())) {
+        if ((preflightLease == null && state.turnExecution.hasActiveOwner(s)) ||
+            (preflightLease != null && (s.runJob?.isCompleted == false || !preflightLease.isCurrent()))
+        ) {
             reportOutcome(Result.failure(ApiException("当前会话正在发送其他消息")))
             return
         }
@@ -3233,7 +3237,10 @@ internal fun Root(
                             handle401(auth)
                             return@launch
                         }
-                        profiles.reportChatRouteFailure(target, error, creating = s.sessionId == null)
+                        val stillOwned = ownsTurn()
+                        if (stillOwned) {
+                            profiles.reportChatRouteFailure(target, error, creating = s.sessionId == null, expectedGrant = grant)
+                        }
                         val refusedBeforeSubmit =
                             error is ReferenceUnavailable ||
                                 error is ProjectOpeningError ||
@@ -3246,7 +3253,17 @@ internal fun Root(
                             val refusalMessage = nativePreSubmitRefusalMessage(error, target in profiles.chatUnavailable)
                             reportOutcome(Result.failure(preserveNativePermissionError(error, refusalMessage)))
                             finishNative(s, turn, NativeCompletion("failed", refusalMessage), refusal = error)
-                            if (s.queueNotice == null) s.feedback.report(SessionIssue.Sending, refusalMessage, submissionId)
+                            if (stillOwned &&
+                                state.logged &&
+                                auth == state.authGeneration &&
+                                state.sessions[s.key] === s &&
+                                s.botProfile == target &&
+                                profiles.avatarGrant(target) == grant &&
+                                !isSessionDenied(s) &&
+                                s.queueNotice == null
+                            ) {
+                                s.feedback.report(SessionIssue.Sending, refusalMessage, submissionId)
+                            }
                             return@launch
                         }
                         // Recovery of transport is never permission to issue a new prompt.
@@ -3543,7 +3560,7 @@ internal fun Root(
             native.recoveryAction = NativeRecoveryAction.Reconnect
         } else {
             if (!canDisplayProfile(s.botProfile)) {
-                clearRevokedProfileHistory(listOf(s), profiles.awaitingDirectoryCheck, ::canDisplayProfile)
+                clearRevokedProfileHistory(listOf(s), profiles.awaitingDirectoryCheck, state.turnExecution, ::canDisplayProfile)
             } else {
                 s.attachmentState = AttachmentState.Detached
                 s.queueNotice = "未能接管。可刷新历史后重试。"
@@ -3555,12 +3572,11 @@ internal fun Root(
     fun observeDirectorySession(s: SessionState) {
         if (s.placeholderSid || isSessionDenied(s)) return
         if (!canDisplayProfile(s.botProfile)) {
-            clearRevokedProfileHistory(listOf(s), profiles.awaitingDirectoryCheck, ::canDisplayProfile)
+            clearRevokedProfileHistory(listOf(s), profiles.awaitingDirectoryCheck, state.turnExecution, ::canDisplayProfile)
             return
         }
         if (s.sessionId.isNullOrBlank() ||
-            state.turnExecution.current(s.key) != null ||
-            s.runJob?.isActive == true ||
+            state.turnExecution.hasActiveOwner(s) ||
             s.nativePending != null ||
             !canChat(s.botProfile)
         ) {
@@ -3616,7 +3632,12 @@ internal fun Root(
                     if (!historyLoader.isProfileAllowed(s.botProfile)) {
                         withContext(Dispatchers.Main) {
                             if (auth == state.authGeneration && state.sessions[s.key] === s) {
-                                clearRevokedProfileHistory(listOf(s), profiles.awaitingDirectoryCheck, ::canDisplayProfile)
+                                clearRevokedProfileHistory(
+                                    listOf(s),
+                                    profiles.awaitingDirectoryCheck,
+                                    state.turnExecution,
+                                    ::canDisplayProfile,
+                                )
                             }
                         }
                         return@launch
@@ -3768,7 +3789,7 @@ internal fun Root(
                         throw cancelled
                     } catch (error: Exception) {
                         if (s.runJob !== coroutineContext[Job]) return@launch
-                        profiles.reportChatRouteFailure(target, error)
+                        if (mayOpen()) profiles.reportChatRouteFailure(target, error, expectedGrant = grant)
                         if (directoryObservationFailed(s, auth, reconnect, error, attemptedResume)) return@launch
                     } finally {
                         val native = s.live?.native
@@ -3782,12 +3803,19 @@ internal fun Root(
                     NativeReconnectWake.pause(reconnect.nextDelayMs())
                 }
             }
-        s.runJob = job
-        job.invokeOnCompletion {
-            if (s.runJob === job) {
-                s.directoryOpening = false
-                s.runJob = null
-            }
+        val attached =
+            state.turnExecution.attachJob(
+                session = s,
+                kind = ExecutionKind.DIRECTORY_OBSERVE,
+                job = job,
+                onCompleted = { _, wasCurrent ->
+                    if (wasCurrent) s.directoryOpening = false
+                },
+            )
+        if (attached == null) {
+            s.directoryOpening = false
+            job.cancel()
+            return
         }
         job.start()
     }
@@ -5517,7 +5545,7 @@ internal fun Root(
             }
         }
         LaunchedEffect(profiles, wave2, botDirectory, profiles.directoryVerified, profiles.directoryDenied) {
-            clearRevokedProfileHistory(state.sessions.values, profiles.awaitingDirectoryCheck, ::canDisplayProfile)
+            clearRevokedProfileHistory(state.sessions.values, profiles.awaitingDirectoryCheck, state.turnExecution, ::canDisplayProfile)
             historyLoader.evictRevokedProfiles()
             if (detachedSearchMatch?.let { !canDisplayProfile(it.botProfile) } == true) detachedSearchMatch = null
             if (cachedLocation != null && !canDisplayProfile(state.current.botProfile)) cachedLocation = null
@@ -5527,7 +5555,7 @@ internal fun Root(
                         !s.previewUnavailable &&
                         !personalAccess.awaitingRecovery(s) &&
                         s.live == null &&
-                        s.runJob?.isActive != true &&
+                        !state.turnExecution.hasActiveOwner(s) &&
                         !s.preparingPhonePrompt &&
                         (
                             s.nativePending != null ||
@@ -6080,7 +6108,7 @@ internal fun Root(
         }
     }
     LaunchedEffect(localSearch, session, session.historySessionId, showSessionHistory, mixedForkHistory) {
-        clearRevokedProfileHistory(listOf(session), profiles.awaitingDirectoryCheck, ::canDisplayProfile)
+        clearRevokedProfileHistory(listOf(session), profiles.awaitingDirectoryCheck, state.turnExecution, ::canDisplayProfile)
         if (!showSessionHistory) {
             historyLoader.evictRevokedProfiles()
             return@LaunchedEffect
@@ -7904,16 +7932,15 @@ internal fun Root(
                 }
         if (matches.any { it.key == state.currentKey }) newChat()
         matches.forEach { doomed ->
-            doomed.runJob?.cancel()
+            state.turnExecution.invalidateAndCancel(doomed)
             doomed.subagentWatchJob?.cancel()
             doomed.saveComposer(ComposerQueue(), "", emptyList())
             state.sessions.remove(doomed.key)
             state.order.remove(doomed.key)
         }
         mixedMatches.forEach { mixed ->
-            mixed.runJob?.cancel()
             mixed.applyQuarantinedWritePolicy()
-            mixed.clearUnavailableHistory()
+            mixed.clearUnavailableHistory(state.turnExecution)
         }
         state.appScope.launch {
             qualifiedIds.forEach { localSearch.forget(it) }

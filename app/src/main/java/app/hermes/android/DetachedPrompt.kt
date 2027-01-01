@@ -212,12 +212,13 @@ internal fun SessionState.reviewDetachedPrompt(
     persist: () -> Boolean,
     finish: (NativeCompletion) -> Unit,
     unauthorized: (Int) -> Unit,
+    coordinator: TurnExecutionCoordinator? = null,
 ) {
     val stream = turn.native ?: return
     val checkpoint = nativePending ?: return
     if (turn.finished ||
         live !== turn ||
-        runJob?.isActive == true ||
+        (coordinator?.hasActiveOwner(this) ?: (runJob?.isCompleted == false)) ||
         stream.connection != null ||
         !checkpoint.hasSubmissionRisk ||
         checkpoint.plainDesktop
@@ -287,7 +288,14 @@ internal fun SessionState.reviewDetachedPrompt(
                 }
             }
         }
-    runJob = job
-    job.invokeOnCompletion { if (runJob === job) runJob = null }
+    if (coordinator != null) {
+        if (coordinator.attachJob(this, ExecutionKind.DETACHED_REVIEW, job, turn = turn) == null) {
+            job.cancel()
+            return
+        }
+    } else {
+        runJob = job
+        job.invokeOnCompletion { if (runJob === job) runJob = null }
+    }
     job.start()
 }

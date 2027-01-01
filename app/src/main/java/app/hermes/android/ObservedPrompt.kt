@@ -71,9 +71,10 @@ internal fun SessionState.reviewObservedPrompt(
     controller: SprintWorkspaceController,
     finish: (NativeCompletion) -> Unit,
     unauthorized: (Int) -> Unit,
+    coordinator: TurnExecutionCoordinator? = null,
 ) {
     val checkpoint = observedPrompt(turn) ?: return
-    if (runJob?.isActive == true) return
+    if (coordinator?.hasActiveOwner(this) ?: (runJob?.isCompleted == false)) return
     val stream = turn.native ?: return
     val location = access.locate(this) ?: return
     val session = location.sessionId?.takeIf(String::isNotBlank) ?: return
@@ -105,7 +106,14 @@ internal fun SessionState.reviewObservedPrompt(
                 }
             }
         }
-    runJob = job
-    job.invokeOnCompletion { if (runJob === job) runJob = null }
+    if (coordinator != null) {
+        if (coordinator.attachJob(this, ExecutionKind.OBSERVED_REVIEW, job, turn = turn) == null) {
+            job.cancel()
+            return
+        }
+    } else {
+        runJob = job
+        job.invokeOnCompletion { if (runJob === job) runJob = null }
+    }
     job.start()
 }

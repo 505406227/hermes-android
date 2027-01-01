@@ -157,6 +157,7 @@ internal fun CachedSessionPreviewEffect(
 internal fun clearRevokedProfileHistory(
     sessions: Collection<SessionState>,
     awaitingDirectoryCheck: Boolean = false,
+    coordinator: TurnExecutionCoordinator? = null,
     canDisplayProfile: (String?) -> Boolean,
 ) {
     if (awaitingDirectoryCheck) {
@@ -166,7 +167,7 @@ internal fun clearRevokedProfileHistory(
     }
     sessions.forEach { s ->
         if (!canDisplayProfile(s.botProfile)) {
-            s.holdForAccessLoss()
+            s.holdForAccessLoss(coordinator)
             s.historyEpoch++
             s.subagentWatchJob?.cancel()
             s.subagentWatchJob = null
@@ -242,16 +243,19 @@ internal fun SessionState.matchesSessionKey(sid: String): Boolean {
 }
 
 /** A restore scan observes an existing denial. It must not invalidate a newer, explicit read. */
-internal fun SessionState.holdPendingIfDenied(denied: Boolean): Boolean {
+internal fun SessionState.holdPendingIfDenied(
+    denied: Boolean,
+    coordinator: TurnExecutionCoordinator? = null,
+): Boolean {
     if (previewUnavailable) return true
     if (!denied) return false
-    clearUnavailableHistory()
+    clearUnavailableHistory(coordinator)
     return true
 }
 
-internal fun SessionState.clearUnavailableHistory() {
+internal fun SessionState.clearUnavailableHistory(coordinator: TurnExecutionCoordinator? = null) {
     historyEpoch++
-    holdForAccessLoss()
+    holdForAccessLoss(coordinator)
     if (attachmentState != AttachmentState.Unattachable) attachmentState = AttachmentState.Detached
     subagentWatchJob?.cancel()
     subagentWatchJob = null
@@ -730,7 +734,7 @@ internal class SessionHistoryLoader(
                                     if (session.crossesForkBoundary(forkChildKeys, combinedEntries, forkParents)) {
                                         session.applyQuarantinedWritePolicy()
                                     }
-                                    session.clearUnavailableHistory()
+                                    session.clearUnavailableHistory(state.turnExecution)
                                     evictedSessions += session
                                 }
                             }
@@ -832,7 +836,12 @@ internal class SessionHistoryLoader(
     ) {
         if (s.botProfile == null || s.placeholderSid) return
         if (!canDisplayProfile(s.botProfile)) {
-            clearRevokedProfileHistory(listOf(s), awaitingDirectoryCheck(), canDisplayProfile)
+            clearRevokedProfileHistory(
+                listOf(s),
+                awaitingDirectoryCheck(),
+                coordinator = state.turnExecution,
+                canDisplayProfile = canDisplayProfile,
+            )
             return
         }
         if (crossesForkBoundary(s)) {
@@ -922,9 +931,14 @@ internal class SessionHistoryLoader(
                     }
                     is SessionMessagesOutcome.Failure ->
                         if (!canDisplayProfile(s.botProfile)) {
-                            clearRevokedProfileHistory(listOf(s), awaitingDirectoryCheck(), canDisplayProfile)
+                            clearRevokedProfileHistory(
+                                listOf(s),
+                                awaitingDirectoryCheck(),
+                                coordinator = state.turnExecution,
+                                canDisplayProfile = canDisplayProfile,
+                            )
                         } else if (outcome.httpCode in setOf(403, 404)) {
-                            if (!s.previewUnavailable) s.clearUnavailableHistory()
+                            if (!s.previewUnavailable) s.clearUnavailableHistory(state.turnExecution)
                             s.historyError = historyErrorMessage(outcome.httpCode, outcome.message)
                         } else if (s.messages.isEmpty() || force) {
                             s.historyError = historyErrorMessage(outcome.httpCode, outcome.message)

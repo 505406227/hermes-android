@@ -77,6 +77,8 @@ internal interface ColdStartSessionHost {
     fun setNextBot(profile: String?)
 
     fun sessions(): Map<String, SessionState>
+
+    fun turnExecution(): TurnExecutionCoordinator? = null
 }
 
 /** 冷启动恢复所需的会话创建、记录重建与未提交草稿退回动作。 */
@@ -169,6 +171,8 @@ internal open class ChatStateColdStartAdapter(
     override fun setNextBot(profile: String?) {
         state.nextBot = profile
     }
+
+    override fun turnExecution(): TurnExecutionCoordinator = state.turnExecution
 
     override fun sessions(): Map<String, SessionState> = state.sessions
 
@@ -321,7 +325,7 @@ internal class ColdStartRestoreCoordinator(
 
     fun restorePending(s: SessionState) {
         if (access.awaitingVerification(s)) return
-        if (s.holdPendingIfDenied(access.isSessionDenied(s))) return
+        if (s.holdPendingIfDenied(access.isSessionDenied(s), sessionHost.turnExecution())) return
         if (hasDeferredDraft(s) && checkedDraftEditor(s) === s) {
             // Re-read only after access returns. The user may have changed the account or removed the conversation.
             val index = readSavedSessionIndex(prefs)
@@ -672,7 +676,7 @@ internal class ColdStartRestoreCoordinator(
                         access.isPhysicalSessionDenied(item.botProfile, item.sid) ||
                             access.isPhysicalSessionDenied(item.botProfile, item.historySid) ||
                             access.isPhysicalSessionDenied(item.botProfile, item.confirmedSid)
-                    val heldDenied = s.holdPendingIfDenied(deniedCollision)
+                    val heldDenied = s.holdPendingIfDenied(deniedCollision, sessionHost.turnExecution())
                     quarantinedByKey[s.key] = s.forkQuarantined
                     if (mergedChanged || (!prevQuarantined && s.forkQuarantined) || heldDenied) {
                         collisionQuarantined = true
@@ -758,7 +762,7 @@ internal class ColdStartRestoreCoordinator(
                             it.belongsTo(accountKey, item.botProfile, item.sid) && item.nativePending?.admissionId.isNullOrBlank()
                         }
                 }
-                if (!s.holdPendingIfDenied(deniedOnColdStart)) {
+                if (!s.holdPendingIfDenied(deniedOnColdStart, sessionHost.turnExecution())) {
                     if (s.live == null && s.nativePending == null) s.observedNative = item.observedNative
                     if (s.retainedSubagents.isEmpty()) {
                         item.subagents?.let {
@@ -945,7 +949,11 @@ internal class ColdStartRestoreCoordinator(
     fun retryHistory(s: SessionState) {
         if (access.awaitingVerification(s)) return
         if (!access.canDisplayProfile(s.botProfile)) {
-            clearRevokedProfileHistory(listOf(s), canDisplayProfile = access::canDisplayProfile)
+            clearRevokedProfileHistory(
+                listOf(s),
+                coordinator = sessionHost.turnExecution(),
+                canDisplayProfile = access::canDisplayProfile,
+            )
             return
         }
         historyLoader.requestSessionHistory(s, force = true, manual = true)

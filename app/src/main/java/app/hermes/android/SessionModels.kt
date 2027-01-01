@@ -287,7 +287,7 @@ class SessionState(
     internal var accessRevision by mutableLongStateOf(0L)
         private set
 
-    internal fun holdForAccessLoss() {
+    internal fun holdForAccessLoss(coordinator: TurnExecutionCoordinator? = null) {
         accessRevision++
         subagentEditors.clear()
         feedback.resolve(SessionIssue.Stop)
@@ -301,8 +301,13 @@ class SessionState(
         if (held != queue && !saveComposer(held)) queue = held
         rewrite?.let { saveRewrite(it) }
         rewrite = null
-        runJob?.cancel()
-        runJob = null
+        if (coordinator != null) {
+            coordinator.invalidateAndCancel(this)
+        } else {
+            runJob?.cancel()
+            runJob = null
+        }
+        directoryOpening = false
         live = null
         approvalBusy = null
         observedNative = null
@@ -993,7 +998,7 @@ class ChatState internal constructor(
     internal fun holdUnauthorizedQueues(allowed: Set<String>) {
         for (session in sessions.values.toList() + composer) {
             if (allowed.isEmpty() || session.botProfile?.let { it !in allowed } == true) {
-                session.holdForAccessLoss()
+                session.holdForAccessLoss(turnExecution)
                 session.historyEpoch++
                 session.subagentWatchJob?.cancel()
                 session.subagentWatchJob = null
