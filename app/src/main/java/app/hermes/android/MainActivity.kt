@@ -2365,23 +2365,6 @@ internal fun Root(
         watch.start()
     }
 
-    fun finishNative(
-        s: SessionState,
-        turn: LiveTurn,
-        result: NativeCompletion,
-        refusal: Exception? = null,
-        inspectedOnly: Boolean = false,
-    ) {
-        val native = turn.native ?: return
-        if (s.live !== turn || turn.finished || !state.turnExecution.claimFinish(turn)) return
-        try {
-            finishNativeGuarded(s, turn, native, result, refusal, inspectedOnly)
-        } catch (t: Throwable) {
-            if (!turn.finished) state.turnExecution.releaseFinishClaim(turn)
-            throw t
-        }
-    }
-
     fun finishNativeGuarded(
         s: SessionState,
         turn: LiveTurn,
@@ -2630,6 +2613,23 @@ internal fun Root(
         }
     }
 
+    fun finishNative(
+        s: SessionState,
+        turn: LiveTurn,
+        result: NativeCompletion,
+        refusal: Exception? = null,
+        inspectedOnly: Boolean = false,
+    ) {
+        val native = turn.native ?: return
+        if (s.live !== turn || turn.finished || !state.turnExecution.claimFinish(turn)) return
+        try {
+            finishNativeGuarded(s, turn, native, result, refusal, inspectedOnly)
+        } catch (t: Throwable) {
+            if (!turn.finished) state.turnExecution.releaseFinishClaim(turn)
+            throw t
+        }
+    }
+
     fun holdDesktopDelivery(
         s: SessionState,
         turn: LiveTurn? = s.live,
@@ -2734,46 +2734,6 @@ internal fun Root(
             finish = { result -> finishNative(s, turn, result, inspectedOnly = true) },
             unauthorized = ::handle401,
         )
-    }
-
-    fun connectNative(
-        s: SessionState,
-        turn: LiveTurn,
-        retrySubmission: Boolean = false,
-        onAdmissionOutcome: ((Result<Unit>) -> Unit)? = null,
-        expectedSessionEpoch: Long? = null,
-        prepared: PreparedProjectSession? = null,
-        reviewDelivery: ReviewDelivery? = null,
-        retryTicket: RecoveryTicket? = null,
-        singleEntry: LocalQueueAction? = null,
-        queueRoute: Long? = null,
-        allowTakeover: (() -> Boolean)? = null,
-        allowRetry: () -> Boolean = { true },
-        mobileSendOwnership: MobileTemporarySendOwnership? = null,
-        preflightLease: ExecutionLease? = null,
-    ) {
-        var leasePromoted = false
-        try {
-            connectNativeGuarded(
-                s = s,
-                turn = turn,
-                retrySubmission = retrySubmission,
-                onAdmissionOutcome = onAdmissionOutcome,
-                expectedSessionEpoch = expectedSessionEpoch,
-                prepared = prepared,
-                reviewDelivery = reviewDelivery,
-                retryTicket = retryTicket,
-                singleEntry = singleEntry,
-                queueRoute = queueRoute,
-                allowTakeover = allowTakeover,
-                allowRetry = allowRetry,
-                mobileSendOwnership = mobileSendOwnership,
-                preflightLease = preflightLease,
-                markLeasePromoted = { leasePromoted = true },
-            )
-        } finally {
-            if (!leasePromoted) preflightLease?.release()
-        }
     }
 
     fun connectNativeGuarded(
@@ -3392,6 +3352,46 @@ internal fun Root(
         job.start()
     }
 
+    fun connectNative(
+        s: SessionState,
+        turn: LiveTurn,
+        retrySubmission: Boolean = false,
+        onAdmissionOutcome: ((Result<Unit>) -> Unit)? = null,
+        expectedSessionEpoch: Long? = null,
+        prepared: PreparedProjectSession? = null,
+        reviewDelivery: ReviewDelivery? = null,
+        retryTicket: RecoveryTicket? = null,
+        singleEntry: LocalQueueAction? = null,
+        queueRoute: Long? = null,
+        allowTakeover: (() -> Boolean)? = null,
+        allowRetry: () -> Boolean = { true },
+        mobileSendOwnership: MobileTemporarySendOwnership? = null,
+        preflightLease: ExecutionLease? = null,
+    ) {
+        var leasePromoted = false
+        try {
+            connectNativeGuarded(
+                s = s,
+                turn = turn,
+                retrySubmission = retrySubmission,
+                onAdmissionOutcome = onAdmissionOutcome,
+                expectedSessionEpoch = expectedSessionEpoch,
+                prepared = prepared,
+                reviewDelivery = reviewDelivery,
+                retryTicket = retryTicket,
+                singleEntry = singleEntry,
+                queueRoute = queueRoute,
+                allowTakeover = allowTakeover,
+                allowRetry = allowRetry,
+                mobileSendOwnership = mobileSendOwnership,
+                preflightLease = preflightLease,
+                markLeasePromoted = { leasePromoted = true },
+            )
+        } finally {
+            if (!leasePromoted) preflightLease?.release()
+        }
+    }
+
     suspend fun observeDirectoryTurn(
         s: SessionState,
         connection: NativeGatewayConnection,
@@ -3834,44 +3834,6 @@ internal fun Root(
                 revealDestinationChat()
             }
         }
-
-    suspend fun startNative(
-        s: SessionState,
-        text: String,
-        key: String,
-        restoring: Boolean = false,
-        fromQueue: Boolean = false,
-        attachments: List<ComposerAttachment> = if (restoring) s.nativePending?.attachments.orEmpty() else s.draftAttachments,
-        consumeDraft: Boolean = true,
-        onAdmissionOutcome: ((Result<Unit>) -> Unit)? = null,
-        displayText: String? = null,
-        rewrittenReply: DraftReply? = null,
-        singleEntry: LocalQueueAction? = null,
-        reviewDelivery: ReviewDelivery? = null,
-    ): Boolean {
-        val preflightLease = state.turnExecution.tryAcquirePreflight(s) ?: return false
-        var leaseHandedOff = false
-        try {
-            return startNativeGuarded(
-                s = s,
-                text = text,
-                key = key,
-                restoring = restoring,
-                fromQueue = fromQueue,
-                attachments = attachments,
-                consumeDraft = consumeDraft,
-                onAdmissionOutcome = onAdmissionOutcome,
-                displayText = displayText,
-                rewrittenReply = rewrittenReply,
-                singleEntry = singleEntry,
-                reviewDelivery = reviewDelivery,
-                preflightLease = preflightLease,
-                markLeaseHandedOff = { leaseHandedOff = true },
-            )
-        } finally {
-            if (!leaseHandedOff) preflightLease.release()
-        }
-    }
 
     suspend fun startNativeGuarded(
         s: SessionState,
@@ -4504,6 +4466,44 @@ internal fun Root(
             preflightLease = preflightLease,
         )
         return true
+    }
+
+    suspend fun startNative(
+        s: SessionState,
+        text: String,
+        key: String,
+        restoring: Boolean = false,
+        fromQueue: Boolean = false,
+        attachments: List<ComposerAttachment> = if (restoring) s.nativePending?.attachments.orEmpty() else s.draftAttachments,
+        consumeDraft: Boolean = true,
+        onAdmissionOutcome: ((Result<Unit>) -> Unit)? = null,
+        displayText: String? = null,
+        rewrittenReply: DraftReply? = null,
+        singleEntry: LocalQueueAction? = null,
+        reviewDelivery: ReviewDelivery? = null,
+    ): Boolean {
+        val preflightLease = state.turnExecution.tryAcquirePreflight(s) ?: return false
+        var leaseHandedOff = false
+        try {
+            return startNativeGuarded(
+                s = s,
+                text = text,
+                key = key,
+                restoring = restoring,
+                fromQueue = fromQueue,
+                attachments = attachments,
+                consumeDraft = consumeDraft,
+                onAdmissionOutcome = onAdmissionOutcome,
+                displayText = displayText,
+                rewrittenReply = rewrittenReply,
+                singleEntry = singleEntry,
+                reviewDelivery = reviewDelivery,
+                preflightLease = preflightLease,
+                markLeaseHandedOff = { leaseHandedOff = true },
+            )
+        } finally {
+            if (!leaseHandedOff) preflightLease.release()
+        }
     }
 
     fun applyLocalRewind(
