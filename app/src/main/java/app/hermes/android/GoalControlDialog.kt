@@ -36,7 +36,9 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 private sealed interface GoalDiscardTarget {
-    data class Draft(val key: String) : GoalDiscardTarget
+    data class Draft(
+        val key: String,
+    ) : GoalDiscardTarget
 
     data class Continuation(
         val owner: SessionActionOwner,
