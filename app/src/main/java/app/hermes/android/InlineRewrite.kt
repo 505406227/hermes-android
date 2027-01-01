@@ -218,8 +218,7 @@ internal fun InlineRewriteComposer(
                                     draft.keyboardEdits,
                                     allowed = { !draft.submitting },
                                     multiline = true,
-                                )
-                                .testTag("composer-text"),
+                                ).testTag("composer-text"),
                         lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 5),
                         textStyle = inputStyle,
                         cursorBrush = SolidColor(scheme.primary),
