@@ -399,26 +399,6 @@ internal fun shouldAcceptFetchedTitle(
 
 private fun archivedEntriesOf(sprint: SprintWorkspaceController): Collection<DirectorySession> = sprint.archivedEntries.values.flatten()
 
-private fun forkChildKeysFor(
-    state: ChatState,
-    sprint: SprintWorkspaceController,
-    links: Collection<SessionForkLink> = state.knownForkLinks,
-): Set<String> =
-    sessionForkChildKeys(
-        state.directory.sessions().asSequence() + archivedEntriesOf(sprint).asSequence(),
-        links,
-    )
-
-private fun forkParentMapFor(
-    state: ChatState,
-    sprint: SprintWorkspaceController,
-    links: Collection<SessionForkLink> = state.knownForkLinks,
-): Map<String, Set<String>> =
-    sessionForkParentMap(
-        state.directory.sessions().asSequence() + archivedEntriesOf(sprint).asSequence(),
-        links,
-    )
-
 private fun sessionAliasesFor(
     state: ChatState,
     sprint: SprintWorkspaceController,
@@ -1395,7 +1375,6 @@ internal fun rememberSessionDirectoryObservationOwner(
     capabilityReads: CapabilityReads,
     chatContracts: MutableMap<String, NativeChatContract>,
     eviction: SessionEvictionCoordinator,
-    revokedHistoryRef: Array<SessionHistoryLoader?>,
     environment: RootDirectoryEnvironment,
     onUnauthorized: (Int) -> Unit,
 ): SessionDirectoryObservationBinding {
@@ -1558,7 +1537,7 @@ internal fun rememberSessionDirectoryObservationOwner(
         }
     SideEffect {
         historyRef[0] = historyLoader
-        revokedHistoryRef[0] = historyLoader
+        profiles.bindHistoryRevocation { allowed -> invalidateRevokedHistory(state, historyLoader, allowed) }
     }
     historyLoader.update(historySearch, ::canDisplayProfile) { gen -> onUnauthorizedState.value(gen) }
 

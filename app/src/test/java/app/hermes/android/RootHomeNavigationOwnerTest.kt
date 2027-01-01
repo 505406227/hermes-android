@@ -1,24 +1,372 @@
 package app.hermes.android
 
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
 import android.content.res.Resources
+import androidx.compose.material3.DrawerState
+import androidx.compose.material3.DrawerValue
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RootHomeNavigationOwnerTest {
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    private val dispatcher = UnconfinedTestDispatcher()
+
+    private class TestDevice(
+        private val files: File,
+        private val cache: File,
+    ) : ContextWrapper(null) {
+        private val backing = DeliveryPersistenceTest.Device(files)
+
+        override fun getApplicationContext(): Context = this
+
+        override fun getFilesDir(): File = files
+
+        override fun getCacheDir(): File = cache
+
+        override fun getSharedPreferences(
+            name: String,
+            mode: Int,
+        ): SharedPreferences = backing.getSharedPreferences(name, mode)
+    }
+
+    private class NoopHistorySearch : SessionHistorySearch {
+        override fun beginHistoryRead(
+            storedId: String,
+            offset: Int,
+        ) = TranscriptPreviewRead(storedId, offset, TranscriptPreviewPass(), true)
+
+        override fun forgetSession(
+            scope: CoroutineScope,
+            storedId: String,
+        ) = Unit
+
+        override suspend fun restoreKnownNotices(
+            storedId: String,
+            messages: List<SessionMessage>,
+        ) = messages
+
+        override suspend fun recordHistory(
+            storedId: String,
+            messages: List<SessionMessage>,
+            latestPageHasMore: Boolean,
+            read: TranscriptPreviewRead,
+        ) = Unit
+    }
+
+    private class NoOpKeepAwakeBackend : PhoneKeepAwakeBackend {
+        override fun acquirePartialCpuLock(timeoutMs: Long): Boolean = false
+
+        override fun releasePartialCpuLock() = Unit
+
+        override fun readBatteryStatus(): BatteryStatusSnapshot = BatteryStatusSnapshot()
+    }
+
+    private class OwnerHarness(
+        val owner: RootHomeNavigationOwner,
+        val state: ChatState,
+        val navigation: MobileNavigation,
+        val scheduleNavigation: ScheduleNavigation,
+        val searchState: RootSearchNavigationState,
+        val parity: ParityRootState,
+        val botPreferences: BotProfilePreferences,
+        val profiles: BotProfileStore,
+        val sprint: SprintWorkspaceController,
+        val groups: HostedGroups,
+        val inboxState: RootResultAndInboxState,
+        var leaveForkCalls: Int = 0,
+        var revealCalls: Int = 0,
+    )
+
+    private fun withOwner(
+        roster: List<String> = listOf("alpha", "beta"),
+        defaultProfile: String = "alpha",
+        initialPage: HomePage = HomePage.Messages,
+        authGeneration: Int = 3,
+        block: suspend OwnerHarness.() -> Unit,
+    ) = runTest(dispatcher) {
+        val device = TestDevice(tempFolder.newFolder("files"), tempFolder.newFolder("cache"))
+        val accountKey = "nav-owner-acct"
+        val prefs = device.getSharedPreferences("prefs", Context.MODE_PRIVATE)
+        val state =
+            ChatState(ComposerDraftStore(prefs)).apply {
+                logged = true
+                this.authGeneration = authGeneration
+            }
+        val scope = CoroutineScope(dispatcher)
+        val navigation = MobileNavigation(initialPage, owner = accountKey, generation = authGeneration)
+        val scheduleNavigation = ScheduleNavigation()
+        val searchState = RootSearchNavigationState(state, LocalSessionSearch.forTesting())
+        val botPreferences = BotProfilePreferences(prefs, accountKey)
+        val readingPositions =
+            ChatReadingPositionStore(
+                device.accountPreferences("readingPositions", accountKey),
+                accountKey,
+            )
+        val drawer = DrawerState(DrawerValue.Closed)
+        withDashboardTestApi { _, api ->
+            val profiles =
+                BotProfileStore(
+                    client = BotProfileClient { _, _, _ -> JSONObject() },
+                    loadDirectory = { NativeProfileDirectory(defaultProfile, roster) },
+                    cache = null,
+                    dispatcher = dispatcher,
+                )
+            val groupsWithGateway = HostedGroups(device, accountKey, api.nativeGateway::withProfile)
+            val inputHistories = ComposerHistoryBook(device, accountKey, api)
+            val sprint =
+                SprintWorkspaceController(
+                    context = device,
+                    api = api,
+                    accountKey = accountKey,
+                    scope = scope,
+                    currentAuthGeneration = { state.authGeneration },
+                    isLogged = { state.logged },
+                )
+            val personalAccess =
+                PersonalSessionAccess(
+                    prefs = device.accountPreferences("personalAccess", accountKey),
+                    recoverSources = { emptySet() },
+                )
+            val taskAccess = TaskAccess(api, state, profiles, sprint, personalAccess)
+            val wave2 =
+                Wave2WorkspaceController(
+                    context = device,
+                    api = api,
+                    sprint = sprint,
+                    accountKey = accountKey,
+                    scope = scope,
+                    currentAuthGeneration = { state.authGeneration },
+                    isLogged = { state.logged },
+                    isProfileAllowed = { true },
+                    directoryGrant = profiles::avatarGrant,
+                )
+            val access =
+                RootSessionAccessPolicy(
+                    state = state,
+                    profiles = profiles,
+                    botPreferences = botPreferences,
+                    groups = groupsWithGateway,
+                    readingPositions = readingPositions,
+                    inputHistories = inputHistories,
+                )
+            access.bindDirectoryOwners(sprint, personalAccess, taskAccess)
+            val accountLibrary =
+                AccountLibrary(
+                    controller = wave2,
+                    groups = groupsWithGateway,
+                    current = { true },
+                    canDisplay = { true },
+                    denied = { _, _ -> false },
+                    aliases = { _, _ -> emptySet() },
+                )
+            val usageTracker = CommandPaletteUsageTracker(SharedPreferencesCommandPaletteUsageStore(prefs))
+            val paletteController =
+                CommandPaletteController(
+                    usageTracker = usageTracker,
+                    context = null,
+                    onDispatchTarget = { _, _ -> },
+                )
+            val errorRecoveryController =
+                ErrorRecoveryController(
+                    RetryAfterScheduler(
+                        store = SharedPreferencesRetryAfterTaskStore(prefs),
+                        policy =
+                            RetryLifecyclePolicy(
+                                restartPolicy = RetryRestartPolicy.INVALIDATE_ON_RESTART,
+                                maxOverdueWindowMs = 30_000L,
+                            ),
+                    ),
+                )
+            val mobileGrantStore = MobileGrantStore(InMemoryMobileGrantStorage())
+            val parity =
+                ParityRootState(
+                    navigation = navigation,
+                    serverRequestRouter = ServerRequestRouter(),
+                    webPreviewHost = WebPreviewHostController(),
+                    commandPaletteController = paletteController,
+                    errorRecoveryController = errorRecoveryController,
+                    onboardingStore = OnboardingStore(prefs, scopeKey = accountKey),
+                    mobileGrantStore = mobileGrantStore,
+                    mobileCoordinator = MobileExecutionCoordinator(mobileGrantStore),
+                    richEmbedConsentStore = RichEmbedConsentStore(),
+                    richEmbedMetadataClient = RichEmbedMetadataClient(RichEmbedConsentStore(), services = api.services),
+                    transcriptPlaybackMemory = TranscriptPlaybackMemory(),
+                    artifactTracker = ArtifactDiscoveryTracker(prefs, accountKey),
+                    capabilityClient =
+                        CapabilityManagementClient(
+                            origin = api.origin,
+                            client = api.authenticatedHttpClient,
+                            identity = { api.identity },
+                        ),
+                    memoryClient =
+                        MemoryEditorClient(
+                            origin = api.origin,
+                            client = api.authenticatedHttpClient,
+                            identity = { api.identity },
+                        ),
+                    keepAwakeController = KeepAwakeController(NoOpKeepAwakeBackend()),
+                    agentProgressProjector = AgentProgressProjector(),
+                    agentProgressPublisher = AgentProgressNotificationPublisher(device),
+                    chatStatusBarConfigStore = ChatStatusBarConfigStore(prefs, scopeKey = accountKey),
+                )
+            parity.ownerForBot = taskAccess::owner
+            val persistence =
+                WorkspacePersistenceCoordinator(
+                    prefs = prefs,
+                    accountKey = accountKey,
+                    isLogged = { state.logged },
+                    isRestored = { true },
+                    currentSession = { state.current },
+                    composerSession = { state.composer },
+                    sessionOrder = { state.order },
+                    sessions = { state.sessions },
+                    saveReadingPosition = {},
+                    returningCheckpoints = { emptySet() },
+                    commitReturnedDraftsIfWaiting = { null },
+                )
+            val router =
+                DirectorySessionRouter(
+                    state = state,
+                    archivedEntries = { emptyList() },
+                    forkLinks = { emptyList() },
+                    routinesSnapshots = { emptyMap() },
+                    isProfileActive = { false },
+                    canListSessions = access::canListSessions,
+                    isSessionDenied = access::isSessionDenied,
+                    isPhysicalDenied = taskAccess::sessionHidden,
+                    onForkQuarantined = {},
+                )
+            val observation =
+                SessionObservationCoordinator(
+                    readStoredReceipt = { _, _, _, _ -> JSONObject() },
+                    onClearedStaleObserved = { _, _ -> },
+                    onTerminalObserved = { _, _, _ -> },
+                    onUnauthorized = {},
+                )
+            val historyLoader =
+                SessionHistoryLoader(
+                    api = api,
+                    state = state,
+                    scope = scope,
+                    authGeneration = state.authGeneration,
+                    localSearch = NoopHistorySearch(),
+                    canDisplayProfile = access::canDisplayProfile,
+                    onUnauthorized = {},
+                )
+            val inboxState =
+                RootResultAndInboxState(
+                    ownerAuthGeneration = authGeneration,
+                    currentAuthGeneration = { state.authGeneration },
+                    isLogged = { state.logged },
+                )
+            lateinit var harness: OwnerHarness
+            val sessionNavigation =
+                buildSessionNavigationCoordinator(
+                    state = state,
+                    scope = scope,
+                    directoryRouter = router,
+                    persistence = persistence,
+                    bindGroup = groupsWithGateway::bind,
+                    roomForDraft = groupsWithGateway::roomForDraft,
+                    profiles = profiles,
+                    botPreferences = botPreferences,
+                    historyLoader = historyLoader,
+                    observationCoordinator = observation,
+                    navigation = navigation,
+                    nextRoute = access::nextRoute,
+                    canDisplayProfile = access::canDisplayProfile,
+                    canListSessions = access::canListSessions,
+                    isSessionDenied = access::isSessionDenied,
+                    isPhysicalDenied = taskAccess::sessionHidden,
+                    crossesForkBoundary = access::crossesForkBoundary,
+                    hydrateReadingPosition = access::hydrateReadingPosition,
+                    touchReadingPosition = access::touchReadingPosition,
+                    saveReadingPosition = access::saveReadingPositionNow,
+                    enteringRead = {},
+                    watchSubagents = {},
+                    observeDirectorySession = {},
+                    setNextProfile = botPreferences::selectOrClear,
+                    setRequestedLocation = {},
+                    revealDestinationChat = {
+                        harness.revealCalls++
+                        revealWorkspaceDestinationChat(navigation, searchState, drawer, scope)
+                    },
+                )
+            val owner =
+                RootHomeNavigationOwner(
+                    state = state,
+                    navigation = navigation,
+                    scheduleNavigation = scheduleNavigation,
+                    searchState = searchState,
+                    parity = parity,
+                    taskAccess = taskAccess,
+                    accountLibrary = accountLibrary,
+                    botPreferences = botPreferences,
+                    wave2 = wave2,
+                    sessionNavigation = sessionNavigation,
+                    access = access,
+                    drawer = drawer,
+                    inboxState = inboxState,
+                    scope = scope,
+                    leaveFork = { harness.leaveForkCalls++ },
+                    switchTo = sessionNavigation::switchTo,
+                    revealDestinationChat = {
+                        harness.revealCalls++
+                        revealWorkspaceDestinationChat(navigation, searchState, drawer, scope)
+                    },
+                    notifyKanbanIssue = {},
+                )
+            harness =
+                OwnerHarness(
+                    owner = owner,
+                    state = state,
+                    navigation = navigation,
+                    scheduleNavigation = scheduleNavigation,
+                    searchState = searchState,
+                    parity = parity,
+                    botPreferences = botPreferences,
+                    profiles = profiles,
+                    sprint = sprint,
+                    groups = groupsWithGateway,
+                    inboxState = inboxState,
+                )
+            try {
+                profiles.refreshDirectory()
+                harness.block()
+            } finally {
+                groupsWithGateway.close()
+                profiles.close()
+                state.appScope.cancel()
+                scope.cancel()
+            }
+        }
+    }
+
     @Before
     fun setUpMainDispatcher() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
+        Dispatchers.setMain(dispatcher)
     }
 
     @After
@@ -515,4 +863,180 @@ class RootHomeNavigationOwnerTest {
         assertEquals(1, switched)
         assertEquals(1, opened)
     }
+
+    @Test
+    fun openScheduleOrActivityEnforcesAuthRosterAndFallsBackToActivity() =
+        withOwner(roster = listOf("alpha", "beta")) {
+            owner.openScheduleOrActivity(primaryBot = "alpha", uiAuth = 3)
+            assertEquals(HermesWorkspace.Schedule(sourceProfile = "alpha"), navigation.workspace)
+
+            navigation.workspace = null
+            owner.openScheduleOrActivity(primaryBot = null, uiAuth = 3)
+            assertEquals(HermesWorkspace.Schedule(sourceProfile = "alpha"), navigation.workspace)
+
+            // Unauthorized primaryBot never opens a revoked schedule; it falls back to Activity.
+            navigation.workspace = null
+            owner.openScheduleOrActivity(primaryBot = "revoked", uiAuth = 3)
+            assertEquals(HermesWorkspace.Directory(HomeTab.Activity), navigation.workspace)
+
+            // Stale auth generation or logged-out state fails closed without navigating.
+            navigation.workspace = null
+            owner.openScheduleOrActivity(primaryBot = "alpha", uiAuth = 2)
+            assertNull(navigation.workspace)
+
+            state.logged = false
+            owner.openScheduleOrActivity(primaryBot = "alpha", uiAuth = 3)
+            assertNull(navigation.workspace)
+        }
+
+    @Test
+    fun openScheduleOrActivityFallsBackToActivityWhenRosterEmpty() =
+        withOwner(roster = emptyList(), defaultProfile = "") {
+            owner.openScheduleOrActivity(primaryBot = null, uiAuth = 3)
+            assertEquals(HermesWorkspace.Directory(HomeTab.Activity), navigation.workspace)
+        }
+
+    @Test
+    fun openKanbanOrActivityUsesTaskOwnerAndFallsBackWhenUnavailable() =
+        withOwner(roster = listOf("alpha")) {
+            owner.openKanbanOrActivity(primaryBot = "alpha")
+            val page = navigation.overlay as? NavigationOverlay.Page
+            assertEquals(ParityRoute.Kanban, page?.route)
+            assertEquals("alpha", page?.owner?.profile)
+
+            navigation.closeOverlays()
+            owner.openKanbanOrActivity(primaryBot = null)
+            assertEquals(HermesWorkspace.Directory(HomeTab.Activity), navigation.workspace)
+
+            navigation.workspace = null
+            sprint.setDirectoryDenied("alpha", true)
+            owner.openKanbanOrActivity(primaryBot = "alpha")
+            assertEquals(HermesWorkspace.Directory(HomeTab.Activity), navigation.workspace)
+
+            // Stale navigation generation fails closed before touching overlays or tabs.
+            navigation.workspace = null
+            state.authGeneration = 4
+            owner.openKanbanOrActivity(primaryBot = "alpha")
+            assertNull(navigation.workspace)
+            assertNull(navigation.overlay)
+        }
+
+    @Test
+    fun openBotsManagementRespectsTabLeaveGuardAndSetsBotsPage() =
+        withOwner {
+            val detach =
+                scheduleNavigation.attach(
+                    inPane = false,
+                    ScheduleNavigation.Destination(canLeave = { false }, back = { false }),
+                )
+            owner.openBotsManagement()
+            assertNull(navigation.workspace)
+            assertEquals("", navigation.managementPage.value)
+            detach()
+
+            owner.openBotsManagement()
+            assertTrue(navigation.workspace is HermesWorkspace.Settings)
+            assertEquals("bots", navigation.managementPage.value)
+        }
+
+    @Test
+    fun navigationHelpersHandleSelectionForkRevealModuleResultsPaletteSearchAndDirectory() =
+        withOwner(initialPage = HomePage.Chat) {
+            owner.openModule(ParityRoute.Kanban)
+            assertEquals(ParityRoute.Kanban, (navigation.overlay as? NavigationOverlay.Page)?.route)
+
+            navigation.closeOverlays()
+            owner.openSearch()
+            assertTrue(parity.commandPaletteController.visible)
+
+            parity.commandPaletteController.close()
+            assertFalse(parity.commandPaletteController.visible)
+            owner.resumePaletteResults()
+            assertTrue(parity.commandPaletteController.visible)
+
+            parity.commandPaletteController.close()
+            owner.openDirectory()
+            assertTrue(parity.directoryOpen)
+
+            // In Minimal mode, search and directory request confirmation instead of opening directly.
+            parity.closeAll()
+            botPreferences.setUsageMode(UsageMode.Minimal)
+            owner.openSearch()
+            assertFalse(parity.commandPaletteController.visible)
+            assertTrue(navigation.pendingStandard != null)
+
+            navigation.clearPendingStandard()
+            owner.openDirectory()
+            assertFalse(parity.directoryOpen)
+            assertTrue(navigation.pendingStandard != null)
+            navigation.clearPendingStandard()
+            botPreferences.setUsageMode(UsageMode.Standard)
+
+            assertTrue(owner.openResultsHistory())
+            assertTrue(inboxState.showResults)
+            inboxState.closeResultsHistory()
+            inboxState.retire()
+            assertFalse(owner.openResultsHistory())
+            assertFalse(inboxState.showResults)
+
+            owner.leaveCurrentFork()
+            assertEquals(1, leaveForkCalls)
+
+            val active = state.trackSession("sid-reveal", "alpha")
+            state.currentKey = active.key
+            searchState.markPaletteConversation(active)
+            owner.revealDestination()
+            assertEquals(1, revealCalls)
+            assertNull(searchState.paletteConversation)
+
+            navigation.fromSettings("alpha", selecting = true)
+            owner.leaveSelection()
+            assertNull(navigation.settingsOrigin)
+            assertEquals(
+                HermesWorkspace.Settings("alpha", ConsolidatedSettingsSection.SESSION_MAINTENANCE),
+                navigation.workspace,
+            )
+
+            navigation.workspace = HermesWorkspace.Directory(HomeTab.Activity)
+            navigation.showDetail(HermesWorkspace.Schedule(sourceProfile = "alpha"))
+            owner.closeWorkspace()
+            assertEquals(HermesWorkspace.Directory(HomeTab.Activity), navigation.workspace)
+
+            owner.openProjects()
+            assertEquals(HomePage.Projects, navigation.page)
+            assertNull(navigation.workspace)
+        }
+
+    @Test
+    fun conversationCommandsDelegateNewChatDraftGroupAndLocalEntry() =
+        withOwner(roster = listOf("alpha"), initialPage = HomePage.Messages) {
+            owner.newChat()
+            assertEquals("alpha", state.current.botProfile)
+
+            // Stale expectedAuth refuses to open a new bot draft.
+            val beforeKey = state.currentKey
+            owner.openBotDraft("alpha", expectedAuth = 2)
+            assertEquals(beforeKey, state.currentKey)
+            assertEquals(0, revealCalls)
+
+            owner.openBotDraft("alpha", expectedAuth = 3)
+            assertEquals("alpha", state.current.botProfile)
+            assertEquals(1, revealCalls)
+
+            val room =
+                HostedGroupRoom(
+                    profile = "alpha",
+                    id = "room-1",
+                    name = "Room 1",
+                    members = emptyList(),
+                    created = false,
+                    updatedAt = 10L,
+                )
+            assertTrue(owner.openGroup(room))
+            assertEquals(room.key, state.current.hostedRoomKey)
+
+            val local = state.trackSession("sid-local", "alpha")
+            assertTrue(owner.openLocalEntry(ConversationReads.Entry(local, UnreadSnapshot())))
+            assertEquals(local.key, state.currentKey)
+        }
 }

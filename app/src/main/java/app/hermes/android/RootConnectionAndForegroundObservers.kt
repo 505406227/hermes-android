@@ -46,12 +46,6 @@ internal fun resolveRootNetworkRoute(
     )
 }
 
-internal fun resolveRootNetworkRoute(
-    api: Api,
-    network: NetworkEnvironment,
-    logged: Boolean,
-): RootNetworkRouteState = resolveRootNetworkRoute(api.services, network, logged)
-
 /** Holds Root-scoped account, server health, and scheduled-task cache revision state. */
 @Stable
 internal class RootConnectionStatusState(
@@ -155,9 +149,7 @@ internal fun RootProfileAndRestoreObserversEffect(
     wave2: Wave2WorkspaceController,
     personalAccess: PersonalSessionAccess,
     coldStartRestore: ColdStartRestoreCoordinator,
-    canDisplayProfile: (String?) -> Boolean,
-    canListSessions: (String?) -> Boolean,
-    canChat: (String?) -> Boolean,
+    access: RootSessionAccessPolicy,
     onRestoreDefaultBot: () -> Unit,
     onClearRevokedSearchMatches: () -> Unit,
     onClearNextProfile: () -> Unit,
@@ -203,7 +195,7 @@ internal fun RootProfileAndRestoreObserversEffect(
         val cached =
             preview.filter {
                 val profile = it.sessionId.sessionProfile()
-                canListSessions(profile) &&
+                access.canListSessions(profile) &&
                     (
                         !current.hasResult ||
                             profile in current.failedProfiles &&
@@ -226,13 +218,13 @@ internal fun RootProfileAndRestoreObserversEffect(
             state.sessions.values,
             profiles.awaitingDirectoryCheck,
             state.turnExecution,
-            canDisplayProfile,
+            access::canDisplayProfile,
         )
         historyLoader.evictRevokedProfiles()
         clearRevokedSearchMatches()
         if (state.logged) {
             state.sessions.values.toList().forEach { s ->
-                if (canChat(s.botProfile) &&
+                if (access.canChat(s.botProfile) &&
                     !s.previewUnavailable &&
                     !personalAccess.awaitingRecovery(s) &&
                     s.live == null &&
@@ -248,7 +240,11 @@ internal fun RootProfileAndRestoreObserversEffect(
                     coldStartRestore.restorePending(s)
                 }
             }
-            resumeAllowedSubagentWatches(state.sessions.values, canDisplayProfile, directoryOwner::watchSubagents)
+            resumeAllowedSubagentWatches(
+                state.sessions.values,
+                access::canDisplayProfile,
+                directoryOwner::watchSubagents,
+            )
         }
         val found = botDirectory ?: return@LaunchedEffect
         if (!profiles.directoryVerified) return@LaunchedEffect
@@ -283,7 +279,7 @@ internal fun RootProfileAndRestoreObserversEffect(
         state.sessions.values.forEach { s ->
             val observed = s in released && s.observedNative != null && s.nativePending == null
             if ((!s.directoryViewOnly || observed) &&
-                canChat(s.botProfile) &&
+                access.canChat(s.botProfile) &&
                 !s.previewUnavailable &&
                 !personalAccess.awaitingRecovery(s) &&
                 s.live == null &&
@@ -299,7 +295,7 @@ internal fun RootProfileAndRestoreObserversEffect(
                 coldStartRestore.restorePending(s)
             }
         }
-        resumeAllowedSubagentWatches(released, canDisplayProfile, directoryOwner::watchSubagents)
+        resumeAllowedSubagentWatches(released, access::canDisplayProfile, directoryOwner::watchSubagents)
     }
 
     val recoveryReady = !personalAccess.recovering || (state.queueRestoreReady && profiles.directoryVerified)
@@ -317,12 +313,12 @@ internal fun RootProfileAndRestoreObserversEffect(
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             for (sid in personalAccess.pending) {
                 if (!personalAccess.recovering) {
-                    if (canDisplayProfile(sid.sessionProfile())) historyLoader.loadHistoryPage(sid, 0)
+                    if (access.canDisplayProfile(sid.sessionProfile())) historyLoader.loadHistoryPage(sid, 0)
                     continue
                 }
                 val profile = sid.sessionProfile() ?: continue
                 // Listing a directory and reading one known physical conversation are separate grants.
-                if (!canDisplayProfile(profile) || sprint.isPhysicalSessionDenied(profile, sid)) continue
+                if (!access.canDisplayProfile(profile) || sprint.isPhysicalSessionDenied(profile, sid)) continue
                 val grant = profiles.avatarGrant(profile) ?: continue
                 val owner = historyLoader.sourceAt(profile)
                 val auth = state.authGeneration
@@ -334,7 +330,7 @@ internal fun RootProfileAndRestoreObserversEffect(
                         profiles.directoryVerified &&
                         profiles.avatarGrant(profile) == grant &&
                         historyLoader.sourceAt(profile) == owner &&
-                        canDisplayProfile(profile) &&
+                        access.canDisplayProfile(profile) &&
                         !sprint.isPhysicalSessionDenied(profile, sid)
                 val result =
                     historyLoader.fetchExactHistoryPage(
@@ -918,14 +914,6 @@ internal fun CloseStoresEffect(
             profiles.close()
         }
     }
-}
-
-@Composable
-internal fun LoggedSessionEffectGate(
-    logged: Boolean,
-    content: @Composable () -> Unit,
-) {
-    if (logged) content()
 }
 
 @Composable

@@ -1,8 +1,16 @@
 package app.hermes.android
 
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -15,6 +23,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
 import java.util.UUID
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -818,8 +827,163 @@ class RootWorkspaceLayerHostTest {
         assertFalse(isDirectedProjectAllowed(directed, listOf("alpha"), grants, 7L, listOf(listing, listing.copy())))
     }
 
+    private class TestDevice(
+        private val files: File,
+        private val cache: File,
+    ) : ContextWrapper(null) {
+        private val backing = DeliveryPersistenceTest.Device(files)
+
+        override fun getApplicationContext(): Context = this
+
+        override fun getFilesDir(): File = files
+
+        override fun getCacheDir(): File = cache
+
+        override fun getSharedPreferences(
+            name: String,
+            mode: Int,
+        ): SharedPreferences = backing.getSharedPreferences(name, mode)
+    }
+
+    private fun testSessionNavigation(
+        state: ChatState,
+        scope: CoroutineScope,
+        directoryRouter: DirectorySessionRouter,
+        groups: HostedGroups,
+        access: RootSessionAccessPolicy,
+        revealed: () -> Unit,
+    ): SessionNavigationCoordinator =
+        SessionNavigationCoordinator(
+            state = state,
+            scope = scope,
+            directoryRouter = directoryRouter,
+            access =
+                object : SessionNavigationAccess {
+                    override fun nextRoute(): String? = access.nextRoute()
+
+                    override fun canStartChat(profile: String?): Boolean = access.canChat(profile)
+
+                    override fun canDisplayProfile(profile: String?): Boolean = access.canDisplayProfile(profile)
+
+                    override fun canListSessions(profile: String?): Boolean = access.canListSessions(profile)
+
+                    override fun isSessionDenied(session: SessionState): Boolean = access.isSessionDenied(session)
+
+                    override fun isPhysicalDenied(
+                        profile: String?,
+                        sessionId: String?,
+                    ): Boolean = false
+
+                    override fun crossesForkBoundary(session: SessionState): Boolean = access.crossesForkBoundary(session)
+                },
+            persistence =
+                object : SessionNavigationPersistence {
+                    override fun persist(): Boolean = true
+
+                    override fun quarantineForkSession(session: SessionState) = Unit
+                },
+            groups =
+                object : SessionNavigationGroups {
+                    override fun bind(
+                        draftKey: String,
+                        room: HostedGroupRoom,
+                    ) = groups.bind(draftKey, room)
+
+                    override fun roomForDraft(draftKey: String): HostedGroupRoom? = groups.roomForDraft(draftKey)
+                },
+            reading =
+                object : SessionNavigationReading {
+                    override fun hydrate(
+                        session: SessionState,
+                        touch: Boolean,
+                    ) = Unit
+
+                    override fun touch(session: SessionState) = Unit
+
+                    override fun saveNow(session: SessionState) = Unit
+
+                    override fun enteringRead(entry: ConversationReads.Entry) = Unit
+                },
+            sync =
+                object : SessionNavigationSync {
+                    override fun requestHistory(session: SessionState) = Unit
+
+                    override fun watchSubagents(session: SessionState) = Unit
+
+                    override fun observeDirectorySession(session: SessionState) = Unit
+
+                    override suspend fun reconcileObservedCheckpoint(
+                        session: SessionState,
+                        profile: String,
+                        authGen: Int,
+                        current: () -> Boolean,
+                    ): ObservationReconcileOutcome = ObservationReconcileOutcome.Unconfirmed
+                },
+            destination =
+                object : SessionNavigationDestination {
+                    override fun selectBotProfile(profile: String) = Unit
+
+                    override fun setNextProfile(profile: String?) = Unit
+
+                    override fun setRequestedLocation(location: TimelineLocation?) = Unit
+
+                    override fun setBotReturn(returnTo: HermesWorkspace.Settings?) = Unit
+
+                    override fun revealDestinationChat() = revealed()
+                },
+        )
+
+    private fun testParityRootState(
+        device: Context,
+        api: Api,
+        accountKey: String,
+        navigation: MobileNavigation,
+    ): ParityRootState {
+        val grantStore = MobileGrantStore(InMemoryMobileGrantStorage())
+        val consentStore = RichEmbedConsentStore()
+        return ParityRootState(
+            navigation = navigation,
+            serverRequestRouter = ServerRequestRouter(),
+            webPreviewHost = WebPreviewHostController(),
+            commandPaletteController =
+                CommandPaletteController(
+                    usageTracker = CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()),
+                    onDispatchTarget = { _, _ -> },
+                ),
+            errorRecoveryController =
+                ErrorRecoveryController(
+                    RetryAfterScheduler(
+                        store = InMemoryRetryAfterTaskStore(),
+                        backend = NoOpRetryAfterBackgroundBackend,
+                    ),
+                ),
+            onboardingStore = OnboardingStore(device.accountPreferences("onboarding", accountKey), accountKey),
+            mobileGrantStore = grantStore,
+            mobileCoordinator = MobileExecutionCoordinator(grantStore),
+            richEmbedConsentStore = consentStore,
+            richEmbedMetadataClient = RichEmbedMetadataClient(consentStore, services = api.services),
+            transcriptPlaybackMemory = TranscriptPlaybackMemory(),
+            artifactTracker = ArtifactDiscoveryTracker(device, accountKey),
+            capabilityClient = CapabilityManagementClient(api.origin, api.authenticatedHttpClient, { api.identity }),
+            memoryClient = MemoryEditorClient(api.origin, api.authenticatedHttpClient, { api.identity }),
+            keepAwakeController =
+                KeepAwakeController(
+                    object : PhoneKeepAwakeBackend {
+                        override fun acquirePartialCpuLock(timeoutMs: Long): Boolean = true
+
+                        override fun releasePartialCpuLock() = Unit
+
+                        override fun readBatteryStatus(): BatteryStatusSnapshot = BatteryStatusSnapshot()
+                    },
+                ),
+            agentProgressProjector = AgentProgressProjector(),
+            agentProgressPublisher = AgentProgressNotificationPublisher(device),
+            chatStatusBarConfigStore = ChatStatusBarConfigStore(device.accountPreferences("status", accountKey)),
+        )
+    }
+
     @Test
-    fun resolveHostedGroupTargetsFiltersCreatedVisibleReadableRooms() {
+    fun authorizedCronTargetsFiltersCreatedVisibleReadableRooms() {
         val account = "w5-5-targets-${UUID.randomUUID()}"
         val device = DeliveryPersistenceTest.Device(temp.newFolder())
         val createdAlpha = room(profile = "alpha", id = "room-created", name = "Alpha Ready")
@@ -832,8 +996,175 @@ class RootWorkspaceLayerHostTest {
 
         assertEquals(
             listOf(CronRoomDeliveryOption(roomId = "room-created", hostProfile = "alpha", roomName = "Alpha Ready")),
-            resolveHostedGroupTargets(groups) { it == "alpha" },
+            groups.authorizedCronTargets { it == "alpha" },
         )
-        assertEquals(emptyList<CronRoomDeliveryOption>(), resolveHostedGroupTargets(groups) { false })
+        assertEquals(emptyList<CronRoomDeliveryOption>(), groups.authorizedCronTargets { false })
     }
+
+    @Test
+    fun rootWorkspaceLayerHostOmitsLoggedParameter() {
+        val hostClass = Class.forName("app.hermes.android.RootWorkspaceLayerHostKt")
+        val methods = hostClass.declaredMethods.filter { it.name == "RootWorkspaceLayerHost" }
+        assertTrue(methods.isNotEmpty())
+        methods.forEach { method ->
+            assertFalse(method.parameterTypes.any { it == Boolean::class.javaPrimitiveType })
+        }
+        assertTrue(hostClass.declaredMethods.none { it.name == "RootWorkspaceLayerHost\$default" })
+    }
+
+    @Test
+    fun rootPaletteRecordRouterPlacesDraftWithoutSetNextProfileAndReadsMinimalLive() =
+        runTest(UnconfinedTestDispatcher()) {
+            withDashboardTestApi { _, api ->
+                val filesDir = temp.newFolder("palette-files")
+                val cacheDir = temp.newFolder("palette-cache")
+                val device = TestDevice(filesDir, cacheDir)
+                val account = "w6-5-palette-${UUID.randomUUID()}"
+                val prefs = device.getSharedPreferences("prefs", Context.MODE_PRIVATE)
+                val scope = CoroutineScope(UnconfinedTestDispatcher())
+                val state =
+                    ChatState(ComposerDraftStore(prefs)).apply {
+                        logged = true
+                        authGeneration = 7
+                    }
+                val profiles =
+                    BotProfileStore(
+                        client = BotProfileClient(api.nativeGateway),
+                        loadDirectory = { NativeProfileDirectory("alpha", listOf("alpha")) },
+                        dispatcher = UnconfinedTestDispatcher(),
+                    )
+                val createdRoom = room(profile = "alpha", id = "room-1", name = "Design")
+                HostedGroupSnapshots(device, account).saveRooms("alpha", listOf(createdRoom))
+                val groups = HostedGroups(device, account) { api.nativeGateway.forSession(it) }
+                try {
+                    runBlocking { profiles.refreshDirectory() }
+                    val botPreferences = BotProfilePreferences(prefs, account)
+                    botPreferences.setUsageMode(UsageMode.Standard)
+                    val sprint =
+                        SprintWorkspaceController(
+                            context = device,
+                            api = api,
+                            accountKey = account,
+                            scope = scope,
+                            currentAuthGeneration = { state.authGeneration },
+                            isLogged = { state.logged },
+                        )
+                    val wave2 =
+                        Wave2WorkspaceController(
+                            context = device,
+                            api = api,
+                            sprint = sprint,
+                            accountKey = account,
+                            scope = scope,
+                            currentAuthGeneration = { state.authGeneration },
+                            isLogged = { state.logged },
+                            isProfileAllowed = { true },
+                            directoryGrant = profiles::avatarGrant,
+                        )
+                    val taskAccess = TaskAccess(api, state, profiles, sprint)
+                    val personalAccess = PersonalSessionAccess(prefs) { emptySet() }
+                    val readingPositions = ChatReadingPositionStore(prefs, account)
+                    val inputHistories = ComposerHistoryBook(device, account, api)
+                    val access =
+                        RootSessionAccessPolicy(
+                            state = state,
+                            profiles = profiles,
+                            botPreferences = botPreferences,
+                            groups = groups,
+                            readingPositions = readingPositions,
+                            inputHistories = inputHistories,
+                        ).apply { bindDirectoryOwners(sprint, personalAccess, taskAccess) }
+                    val navigation = MobileNavigation(HomePage.Chat, account, state.authGeneration)
+                    val scheduleNavigation = ScheduleNavigation()
+                    val directoryRouter =
+                        DirectorySessionRouter(
+                            state = state,
+                            archivedEntries = access::currentArchivedEntries,
+                            forkLinks = { state.knownForkLinks },
+                            routinesSnapshots = { sprint.routinesSnapshots },
+                            isProfileActive = access::canDisplayProfile,
+                            canListSessions = access::canListSessions,
+                            isSessionDenied = access::isSessionDenied,
+                            isPhysicalDenied = taskAccess::sessionHidden,
+                        )
+                    var reveals = 0
+                    val sessionNavigation =
+                        testSessionNavigation(state, scope, directoryRouter, groups, access) { reveals++ }
+                    val parity = testParityRootState(device, api, account, navigation)
+                    val persistence =
+                        WorkspacePersistenceCoordinator(
+                            prefs = prefs,
+                            accountKey = account,
+                            isLogged = { state.logged },
+                            isRestored = { true },
+                            currentSession = { state.current },
+                            composerSession = { state.composer },
+                            sessionOrder = { state.order },
+                            sessions = { state.sessions },
+                            saveReadingPosition = {},
+                            returningCheckpoints = { emptySet() },
+                            commitReturnedDraftsIfWaiting = { null },
+                        )
+                    val accountLibrary =
+                        AccountLibrary(
+                            controller = wave2,
+                            groups = groups,
+                            current = { state.logged },
+                            canDisplay = access::canDisplayProfile,
+                            denied = taskAccess::sessionHidden,
+                            aliases = access::sessionAliases,
+                        )
+                    val alphaOwner = requireNotNull(taskAccess.owner("alpha"))
+                    state.composer.botProfile = "alpha"
+                    val slot = state.privateDraftSlot("alpha")
+                    state.composer.bindDraft(state.drafts, slot)
+                    val recipient = PrivateDraftRecipient(alphaOwner, groups.attachmentScope(slot), state.composer)
+                    val router =
+                        RootPaletteRecordRouter(
+                            state = state,
+                            navigation = navigation,
+                            sessionNavigation = sessionNavigation,
+                            scheduleNavigation = scheduleNavigation,
+                            taskAccess = taskAccess,
+                            access = access,
+                            sprint = sprint,
+                            wave2 = wave2,
+                            groups = groups,
+                            parity = parity,
+                            workspaces = WorkspaceReadStores(device, account),
+                            accountLibrary = accountLibrary,
+                            botPreferences = botPreferences,
+                            persistence = persistence,
+                            directoryRouter = directoryRouter,
+                            attachmentIntake =
+                                AttachmentIntake(state, ComposerAttachmentStore(device)) { _, _ -> true },
+                            privateDraftRecipient = { if (it == "alpha") recipient else null },
+                            localSnapshot = { UnreadSnapshot() },
+                            revealDestinationChat = { reveals++ },
+                            searchState = RootSearchNavigationState(state, LocalSessionSearch.forTesting()),
+                        )
+
+                    assertTrue(router.placePrivateDraft(recipient, "hello draft", emptyList()))
+                    assertEquals("alpha", botPreferences.activeProfile)
+                    assertEquals("alpha", state.nextBot)
+                    assertSame(state.composer, state.current)
+                    assertEquals(1, reveals)
+
+                    val loadedRoom = groups.rooms.single { it.key == createdRoom.key }
+                    assertNull(router.openPaletteRecord(PaletteProof.Group(loadedRoom), alphaOwner))
+                    assertEquals(2, reveals)
+
+                    botPreferences.setUsageMode(UsageMode.Minimal)
+                    assertEquals(
+                        PALETTE_RECORD_CHANGED_MESSAGE,
+                        router.openPaletteRecord(PaletteProof.Group(loadedRoom), alphaOwner),
+                    )
+                    assertEquals(2, reveals)
+                } finally {
+                    scope.cancel()
+                    state.appScope.cancel()
+                    profiles.close()
+                }
+            }
+        }
 }

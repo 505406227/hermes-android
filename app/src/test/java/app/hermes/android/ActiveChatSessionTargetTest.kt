@@ -1,0 +1,425 @@
+package app.hermes.android
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.util.UUID
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ActiveChatSessionTargetTest {
+    @get:Rule val temp = TemporaryFolder()
+
+    private val profile = "rose"
+    private var roster = listOf(profile, "other")
+    private val origin = "https://example.invalid/".toHttpUrl()
+    private val client = OkHttpClient.Builder().addInterceptor { error("No network") }.build()
+    private val auth =
+        HermesNativeAuth(
+            origin,
+            client,
+            object : NativeCredentialStore {
+                override fun read() = NativeCredentials("test", "fixture", 4_000_000_000L, "local-reader")
+
+                override fun write(credentials: NativeCredentials?) = error("No credential changes")
+            },
+        )
+
+    private class NoopHistorySearch : SessionHistorySearch {
+        override fun beginHistoryRead(
+            storedId: String,
+            offset: Int,
+        ) = TranscriptPreviewRead(storedId, offset, TranscriptPreviewPass(), true)
+
+        override fun forgetSession(
+            scope: CoroutineScope,
+            storedId: String,
+        ) = Unit
+
+        override suspend fun restoreKnownNotices(
+            storedId: String,
+            messages: List<SessionMessage>,
+        ) = messages
+
+        override suspend fun recordHistory(
+            storedId: String,
+            messages: List<SessionMessage>,
+            latestPageHasMore: Boolean,
+            read: TranscriptPreviewRead,
+        ) = Unit
+    }
+
+    private lateinit var api: Api
+    private lateinit var account: String
+    private lateinit var device: DeliveryPersistenceTest.Device
+    private lateinit var prefs: ChatReadingPositionStoreTest.InMemoryReadingPrefs
+    private lateinit var profiles: BotProfileStore
+    private lateinit var botPreferences: BotProfilePreferences
+    private lateinit var state: ChatState
+    private lateinit var sprint: SprintWorkspaceController
+    private lateinit var groups: HostedGroups
+    private lateinit var personalAccess: PersonalSessionAccess
+    private lateinit var taskAccess: TaskAccess
+    private lateinit var access: RootSessionAccessPolicy
+    private lateinit var historyLoader: SessionHistoryLoader
+    private lateinit var session: SessionState
+
+    @Before
+    fun setup() {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        roster = listOf(profile, "other")
+        api = Api(origin, client, auth)
+        account = "w6-target-${UUID.randomUUID()}"
+        device = DeliveryPersistenceTest.Device(temp.newFolder())
+        prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        profiles =
+            BotProfileStore(
+                BotProfileClient { _, _, _ -> error("No profile requests") },
+                loadDirectory = { NativeProfileDirectory(roster.first(), roster) },
+                dispatcher = Dispatchers.Unconfined,
+            )
+        runBlocking { profiles.refreshDirectory() }
+        botPreferences = BotProfilePreferences(prefs, account)
+        state = ChatState(ComposerDraftStore(prefs)).apply { logged = true }
+        sprint =
+            SprintWorkspaceController(
+                device,
+                api,
+                account,
+                state.appScope,
+                { state.authGeneration },
+                { state.logged },
+            )
+        groups = HostedGroups(device, account) { error("No gateway") }
+        personalAccess = PersonalSessionAccess(prefs, recoverSources = { emptySet() })
+        taskAccess = TaskAccess(api, state, profiles, sprint, personalAccess)
+        access =
+            RootSessionAccessPolicy(
+                state = state,
+                profiles = profiles,
+                botPreferences = botPreferences,
+                groups = groups,
+                readingPositions = ChatReadingPositionStore(prefs, account),
+                inputHistories = ComposerHistoryBook(device, account, api),
+            ).apply {
+                bindDirectoryOwners(sprint, personalAccess, taskAccess)
+            }
+        historyLoader =
+            SessionHistoryLoader(
+                api = api,
+                state = state,
+                scope = state.appScope,
+                authGeneration = state.authGeneration,
+                localSearch = NoopHistorySearch(),
+                canDisplayProfile = access::canDisplayProfile,
+                onUnauthorized = {},
+                archivedEntries = { sprint.archivedEntries.values.flatten() },
+            )
+        session = state.trackSession("sid-1", profile, fromNativeCreate = true)
+        state.currentKey = session.key
+    }
+
+    @After
+    fun tearDown() {
+        if (::state.isInitialized) state.appScope.cancel()
+        if (::profiles.isInitialized) profiles.close()
+        if (::api.isInitialized) api.deactivate()
+        Dispatchers.resetMain()
+    }
+
+    private fun refreshRoster(next: List<String>) {
+        roster = next
+        runBlocking { profiles.refreshDirectory() }
+    }
+
+    private fun buildTarget(
+        session: SessionState = this.session,
+        capturedAuth: Int = state.authGeneration,
+        profile: String? = session.botProfile,
+        room: HostedGroupRoom? = null,
+        minimal: Boolean = false,
+        showVerifiedHistory: Boolean = true,
+        showSessionHistory: Boolean = true,
+        isPrivateAuthority: Boolean = true,
+        policy: RootSessionAccessPolicy = access,
+        crossesForkBoundary: (SessionState) -> Boolean = historyLoader::crossesForkBoundary,
+    ): ActiveChatSessionTarget =
+        ActiveChatSessionTarget(
+            state = state,
+            session = session,
+            capturedAuth = capturedAuth,
+            profile = profile,
+            room = room,
+            minimal = minimal,
+            showVerifiedHistory = showVerifiedHistory,
+            showSessionHistory = showSessionHistory,
+            isPrivateAuthority = isPrivateAuthority,
+            access = policy,
+            crossesForkBoundary = crossesForkBoundary,
+        )
+
+    @Test
+    fun switchDistinguishesIsCurrentFromIsTrackedUntilEvicted() {
+        val target = buildTarget()
+        assertTrue(target.isCurrent())
+        assertTrue(target.isTracked())
+        assertTrue(target.canReadHistoryNow())
+        assertTrue(target.canWriteNow())
+
+        val other = state.trackSession("sid-2", profile, fromNativeCreate = true)
+        state.currentKey = other.key
+        assertFalse(target.isCurrent())
+        assertTrue(target.isTracked())
+        assertFalse(target.canReadHistoryNow())
+        assertFalse(target.canWriteNow())
+
+        state.sessions.remove(session.key)
+        assertFalse(target.isCurrent())
+        assertFalse(target.isTracked())
+    }
+
+    @Test
+    fun authFlipAndLogoutInvalidateCurrentTrackedAndWritePredicates() {
+        val target = buildTarget()
+        assertTrue(target.isAuthCurrent())
+        assertTrue(target.isCurrentUnforked(requirePrivateRoom = true))
+        assertTrue(target.isCurrentForProfile(profile))
+
+        state.authGeneration += 1
+        assertFalse(target.isAuthCurrent())
+        assertFalse(target.isCurrent())
+        assertFalse(target.isTracked())
+        assertFalse(target.isCurrentUnforked())
+        assertFalse(target.isCurrentForProfile(profile))
+        assertFalse(target.canReadHistoryNow())
+        assertFalse(target.canWriteNow())
+
+        state.authGeneration = target.capturedAuth
+        state.logged = false
+        assertFalse(target.isAuthCurrent())
+        assertFalse(target.isCurrent())
+        assertFalse(target.isTracked())
+    }
+
+    @Test
+    fun denialDistinctionsKeepAwaitingStatesSeparateFromPhysicalDenial() {
+        val qualifiedSid = profileSessionKey(profile, "sid-1")
+        val recoveringPrefs =
+            ChatReadingPositionStoreTest.InMemoryReadingPrefs().apply {
+                edit().putString("pending", "corrupted").apply()
+            }
+        val recoveringAccess =
+            PersonalSessionAccess(recoveringPrefs, recoverSources = { setOf(qualifiedSid) })
+        val recoveringTaskAccess = TaskAccess(api, state, profiles, sprint, recoveringAccess)
+        val recoveringPolicy =
+            RootSessionAccessPolicy(
+                state = state,
+                profiles = profiles,
+                botPreferences = botPreferences,
+                groups = groups,
+                readingPositions = ChatReadingPositionStore(prefs, account),
+                inputHistories = ComposerHistoryBook(device, account, api),
+            ).apply {
+                bindDirectoryOwners(sprint, recoveringAccess, recoveringTaskAccess)
+            }
+        val recoveringTarget = buildTarget(policy = recoveringPolicy)
+        assertTrue(recoveringAccess.awaitingRecovery(session))
+        assertFalse(sprint.isPhysicalSessionDenied(profile, "sid-1"))
+        assertTrue(recoveringTarget.isSessionDenied)
+        assertTrue(recoveringTaskAccess.sessionHidden(profile, "sid-1"))
+        assertFalse(recoveringTarget.canReadHistoryNow())
+
+        val awaitingAccount = "w6-await-${UUID.randomUUID()}"
+        val awaitingPrefsName = "mo.bot-profiles." + UUID.nameUUIDFromBytes(awaitingAccount.encodeToByteArray())
+        BotProfileCache(device, awaitingAccount).saveDirectory(NativeProfileDirectory(profile, listOf(profile)))
+        assertTrue(
+            device
+                .getSharedPreferences(awaitingPrefsName, 0)
+                .edit()
+                .putInt("denied", 99)
+                .commit(),
+        )
+        val awaitingProfiles =
+            BotProfileStore(
+                BotProfileClient { _, _, _ -> error("No profile requests") },
+                loadDirectory = { NativeProfileDirectory(profile, listOf(profile)) },
+                cache = BotProfileCache(device, awaitingAccount),
+                dispatcher = Dispatchers.Unconfined,
+            )
+        try {
+            assertTrue(awaitingProfiles.awaitingDirectoryCheck)
+            val awaitingTaskAccess = TaskAccess(api, state, awaitingProfiles, sprint)
+            val awaitingPolicy =
+                RootSessionAccessPolicy(
+                    state = state,
+                    profiles = awaitingProfiles,
+                    botPreferences = botPreferences,
+                    groups = groups,
+                    readingPositions = ChatReadingPositionStore(prefs, awaitingAccount),
+                    inputHistories = ComposerHistoryBook(device, awaitingAccount, api),
+                ).apply {
+                    bindDirectoryOwners(sprint, personalAccess, awaitingTaskAccess)
+                }
+            val awaitingTarget = buildTarget(policy = awaitingPolicy)
+            assertFalse(sprint.isPhysicalSessionDenied(profile, "sid-1"))
+            assertTrue(awaitingTaskAccess.sessionHidden(profile, "sid-1"))
+            assertTrue(awaitingTarget.isSessionDenied)
+            assertFalse(awaitingTarget.isCurrentUnforked())
+        } finally {
+            awaitingProfiles.close()
+        }
+
+        val target = buildTarget()
+        assertFalse(target.isSessionDenied)
+        assertFalse(sprint.isPhysicalSessionDenied(profile, "sid-1"))
+        sprint.markPhysicalSessionDenied(qualifiedSid)
+        assertTrue(sprint.isPhysicalSessionDenied(profile, "sid-1"))
+        assertFalse(profiles.awaitingDirectoryCheck)
+        assertFalse(personalAccess.awaitingRecovery(session))
+        assertTrue(target.isSessionDenied)
+        assertFalse(target.canReadHistoryNow())
+        assertFalse(target.canWriteNow())
+    }
+
+    @Test
+    fun forkBoundaryDelegateInvokedLiveIncludingQuarantinedHistoryLoaderCheck() {
+        var calls = 0
+        var dynamicFork = false
+        val dynamicTarget =
+            buildTarget(
+                crossesForkBoundary = {
+                    calls++
+                    dynamicFork
+                },
+            )
+        assertEquals(0, calls)
+        assertTrue(dynamicTarget.isCurrentUnforked())
+        assertEquals(1, calls)
+        dynamicFork = true
+        assertFalse(dynamicTarget.isCurrentUnforked())
+        assertEquals(2, calls)
+        assertTrue(dynamicTarget.crossesForkNow())
+        assertEquals(3, calls)
+
+        val loaderTarget = buildTarget(crossesForkBoundary = historyLoader::crossesForkBoundary)
+        assertFalse(loaderTarget.crossesForkNow())
+        assertTrue(loaderTarget.isCurrentUnforked())
+        session.forkQuarantined = true
+        assertTrue(loaderTarget.crossesForkNow())
+        assertFalse(loaderTarget.isCurrentUnforked())
+        assertFalse(loaderTarget.isCurrentForProfile(profile))
+        assertFalse(loaderTarget.canWriteNow())
+
+        session.forkQuarantined = false
+        val parent =
+            DirectorySession(
+                sessionId = profileSessionKey(profile, "parent"),
+                aliases = setOf(profileSessionKey(profile, "parent")),
+                title = "Parent",
+                startedAt = 1L,
+                running = false,
+                storedSessionId = profileSessionKey(profile, "parent"),
+            )
+        val child =
+            DirectorySession(
+                sessionId = profileSessionKey(profile, "child"),
+                aliases = setOf(profileSessionKey(profile, "child")),
+                title = "Child",
+                startedAt = 2L,
+                running = false,
+                storedSessionId = profileSessionKey(profile, "child"),
+                branchedFrom = "parent",
+            )
+        val forkedSession =
+            state.trackSession("parent", profile, fromNativeCreate = true).apply {
+                storedSessionId = "child"
+            }
+        state.currentKey = forkedSession.key
+        state.directory = state.directory.copy(stored = listOf(parent, child))
+        state.knownForkLinks =
+            listOf(
+                SessionForkLink(
+                    profileSessionKey(profile, "parent"),
+                    profileSessionKey(profile, "child"),
+                    "Parent",
+                    "Child",
+                ),
+            )
+        val forkedTarget = buildTarget(session = forkedSession)
+        assertTrue(forkedTarget.crossesForkNow())
+        assertFalse(forkedTarget.isCurrentUnforked())
+    }
+
+    @Test
+    fun ownsTaskSeparatesResolveFromActionableAndRoomRevocationTakesEffectLive() {
+        val location = requireNotNull(taskAccess.locate(session))
+        val target = buildTarget()
+        assertTrue(target.ownsTask(taskAccess, location, requireActionable = false))
+        assertTrue(target.ownsTask(taskAccess, location, requireActionable = true))
+
+        session.receiptEditorKey = "other"
+        assertTrue(target.ownsTask(taskAccess, location, requireActionable = false))
+        assertFalse(target.ownsTask(taskAccess, location, requireActionable = true))
+
+        val room =
+            HostedGroupRoom(
+                profile = profile,
+                id = "room-1",
+                name = "Design",
+                members = listOf(HostedGroupMember(profile)),
+                created = false,
+                updatedAt = 0L,
+            )
+        val roomTarget = buildTarget(room = room, showVerifiedHistory = false, showSessionHistory = true)
+        assertTrue(roomTarget.historyReady)
+        assertFalse(roomTarget.isCurrentUnforked(requirePrivateRoom = true))
+        assertTrue(roomTarget.isCurrentUnforked(requirePrivateRoom = false))
+        assertTrue(roomTarget.canReadRoomNow(groups, room))
+        assertTrue(roomTarget.canReadHistoryNow())
+
+        groups.retainProfiles(setOf("other"))
+        assertFalse(roomTarget.canReadRoomNow(groups, room))
+
+        refreshRoster(listOf("other"))
+        assertFalse(roomTarget.canDisplayProfileNow(profile))
+        assertFalse(roomTarget.canListSessionsNow(profile))
+        assertFalse(roomTarget.canChatNow(profile))
+    }
+
+    @Test
+    fun executionOwnerPreflightAndLazyJobStayDistinctFromRunJobIsActive() {
+        val coordinator = TurnExecutionCoordinator()
+        assertFalse(coordinator.hasActiveOwner(session))
+        assertFalse(session.runJob?.isActive == true)
+
+        val lease = requireNotNull(coordinator.tryAcquirePreflight(session))
+        assertTrue(coordinator.hasActiveOwner(session))
+        assertFalse(session.runJob?.isActive == true)
+        lease.release()
+        assertFalse(coordinator.hasActiveOwner(session))
+
+        val lazyJob = state.appScope.launch(start = CoroutineStart.LAZY) {}
+        session.runJob = lazyJob
+        try {
+            assertTrue(coordinator.hasActiveOwner(session))
+            assertFalse(session.runJob?.isActive == true)
+        } finally {
+            lazyJob.cancel()
+        }
+    }
+}

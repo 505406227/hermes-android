@@ -68,12 +68,7 @@ internal class RootChatSlashAndReplyHandle(
 
 @Composable
 internal fun rememberRootChatSlashAndReplyHost(
-    session: SessionState,
-    state: ChatState,
-    uiAuth: Int,
-    isInGroupRoom: Boolean,
-    showVerifiedHistory: Boolean,
-    isPrivateAuthority: Boolean,
+    target: ActiveChatSessionTarget,
     authoritativeHistoryCurrent: Boolean,
     sessionChoices: SessionChoiceControls?,
     activeParamState: SessionParameterState?,
@@ -86,24 +81,19 @@ internal fun rememberRootChatSlashAndReplyHost(
     parity: ParityRootState,
     navigation: MobileNavigation,
     mayReadNow: () -> Boolean,
-    canEditTarget: (SessionState) -> Boolean,
-    canChat: (String?) -> Boolean,
 ): RootChatSlashAndReplyHandle {
+    val session = target.session
     val reviewedTask = taskAccess.locate(session)
     val commandRoute = taskAccess.routeEpoch
-    val pendingRewrite = if (isPrivateAuthority) sprint.pendingRecoveryFor(session) else null
+    val pendingRewrite = if (target.isPrivateAuthority) sprint.pendingRecoveryFor(session) else null
 
     fun stillPendingRewrite(): Boolean {
         val current =
             pendingRewrite != null &&
-                state.current === session &&
-                state.logged &&
-                state.authGeneration == uiAuth &&
-                canEditTarget(session) &&
+                target.canWriteNow() &&
                 taskAccess.routeEpoch == commandRoute &&
-                canChat(session.botProfile) &&
                 sprint.pendingRecoveryFor(session) == pendingRewrite
-        if (!current && state.current === session && canEditTarget(session)) {
+        if (!current && target.isCurrent() && target.canEditTargetNow(session)) {
             session.queueNotice = "恢复记录或连接已变化。请重新核对。"
         }
         return current
@@ -117,9 +107,9 @@ internal fun rememberRootChatSlashAndReplyHost(
         }
     val chatSlashCaps =
         buildChatSlashCapabilities(
-            isInGroupRoom = isInGroupRoom,
-            showVerifiedHistory = showVerifiedHistory,
-            isPrivateAuthority = isPrivateAuthority,
+            isInGroupRoom = target.room != null,
+            showVerifiedHistory = target.showVerifiedHistory,
+            isPrivateAuthority = target.isPrivateAuthority,
             authoritativeHistoryCurrent = authoritativeHistoryCurrent,
             session = session,
             params = sessionChoices?.state ?: activeParamState,
@@ -135,11 +125,11 @@ internal fun rememberRootChatSlashAndReplyHost(
         onDispose { if (parity.chatCommands === chatSlashCaps) parity.chatCommands = null }
     }
     val retainsReplyTarget = {
-        taskAccess.actionable(reviewedTask) === session && state.authGeneration == uiAuth
+        target.ownsTask(taskAccess, reviewedTask, requireActionable = true) && target.isAuthCurrent()
     }
     val replyVisible =
         rememberPromptPresentation(session) {
-            state.current === session && navigation.page == HomePage.Chat && mayReadNow()
+            target.isCurrent() && navigation.page == HomePage.Chat && mayReadNow()
         }
     val mayReply = { retainsReplyTarget() && replyVisible() }
     val chooseCommandStop: (String) -> Unit = { stopCommandInput ->
@@ -149,7 +139,9 @@ internal fun rememberRootChatSlashAndReplyHost(
         ) {
             if (extractSlashOverlayQuery(stopCommandInput.trim()) != null) session.input = ""
             parity.chooseStop(session, reviewedTask)
-        } else if (state.current === session && taskAccess.resolve(reviewedTask) === session) {
+        } else if (target.isCurrent() &&
+            target.ownsTask(taskAccess, reviewedTask, requireActionable = false)
+        ) {
             session.queueNotice = "任务或输入已变化。请重新选择。"
         }
     }
@@ -176,50 +168,35 @@ internal class RootChatRewindActions(
     val onDismissPendingRewind: () -> Unit,
 )
 
-@Composable
-internal fun rememberRootChatRewindActions(
-    session: SessionState,
+internal fun buildRootChatRewindActions(
+    target: ActiveChatSessionTarget,
     state: ChatState,
-    activeChatProfile: String?,
-    uiAuth: Int,
     authoritativeHistoryCurrent: Boolean,
-    isPrivateAuthority: Boolean,
     expectedHistoryFingerprint: TranscriptFingerprint?,
     commandRoute: Long,
     stillPendingRewrite: () -> Boolean,
     sprint: SprintWorkspaceController,
     taskAccess: TaskAccess,
-    historyLoader: SessionHistoryLoader,
+    onReloadHistory: () -> Unit,
     attachmentStore: ComposerAttachmentStore,
-    canChat: (String?) -> Boolean,
-    canEditTarget: (SessionState) -> Boolean,
     supportsStructuredReply: (String) -> Boolean,
     onApplyLocalRewind: (targetMessageId: Long, newHeadId: Long?) -> Unit,
     onSubmitRewoundTurn: suspend (String, String, List<ComposerAttachment>, DraftReply?) -> Unit,
     handle401: (Int) -> Unit,
 ): RootChatRewindActions {
-    val canRewindAuthoritative = authoritativeHistoryCurrent && activeChatProfile != null
-    val canActOnPendingRewind = isPrivateAuthority && activeChatProfile != null && session.sessionId != null
-    val profile = activeChatProfile
+    val session = target.session
+    val authProfile = target.profile?.takeIf { authoritativeHistoryCurrent }
+    val pendingProfile = target.profile?.takeIf { target.isPrivateAuthority && session.sessionId != null }
     val retainSelection: () -> Boolean = {
-        profile != null && state.current === session && canChat(profile)
+        val profile = target.profile
+        profile != null && target.isCurrent() && target.canChatNow(profile)
     }
     val retainedPending: () -> Boolean = {
-        state.current === session &&
-            state.logged &&
-            uiAuth == state.authGeneration &&
-            canEditTarget(session) &&
-            commandRoute == taskAccess.routeEpoch &&
-            canChat(session.botProfile)
-    }
-    val onReloadHistory: () -> Unit = {
-        historyLoader.requestSessionHistory(session, force = true)
+        target.canWriteNow() && commandRoute == taskAccess.routeEpoch
     }
     val supportsReply: () -> Boolean = {
-        profile != null &&
-            uiAuth == state.authGeneration &&
-            state.logged &&
-            supportsStructuredReply(profile)
+        val profile = target.profile
+        profile != null && target.isAuthCurrent() && supportsStructuredReply(profile)
     }
     val onHint: (String) -> Unit = { message ->
         session.feedback.report(SessionIssue.Rewrite, message)
@@ -229,7 +206,7 @@ internal fun rememberRootChatRewindActions(
     }
     return RootChatRewindActions(
         onEditResend =
-            if (canRewindAuthoritative && profile != null) {
+            authProfile?.let { profile ->
                 { targetMsg, newText, finishEdit ->
                     sprint.editResend(
                         retainSelection = retainSelection,
@@ -238,7 +215,7 @@ internal fun rememberRootChatRewindActions(
                         targetMsg = targetMsg,
                         newText = newText,
                         finishEdit = finishEdit,
-                        authGen = uiAuth,
+                        authGen = target.capturedAuth,
                         onRewindConfirmed = onApplyLocalRewind,
                         onReloadHistory = onReloadHistory,
                         supportsReply = supportsReply,
@@ -249,11 +226,9 @@ internal fun rememberRootChatRewindActions(
                         resolveAttachments = resolveAttachments,
                     )
                 }
-            } else {
-                null
             },
         onUndoLastTurn =
-            if (canRewindAuthoritative && profile != null) {
+            authProfile?.let { profile ->
                 {
                     sprint.undoLastTurn(
                         retainSelection = retainSelection,
@@ -262,7 +237,7 @@ internal fun rememberRootChatRewindActions(
                         supportsReply = supportsReply,
                         session = session,
                         profile = profile,
-                        authGen = uiAuth,
+                        authGen = target.capturedAuth,
                         onRewindConfirmed = onApplyLocalRewind,
                         onReloadHistory = onReloadHistory,
                         onHint = onHint,
@@ -270,18 +245,16 @@ internal fun rememberRootChatRewindActions(
                         expectedHistoryFingerprint = expectedHistoryFingerprint,
                     )
                 }
-            } else {
-                null
             },
         onRegenerateLast =
-            if (canRewindAuthoritative && profile != null) {
+            authProfile?.let { profile ->
                 { assistantMsg ->
                     sprint.regenerateLast(
                         retainSelection = retainSelection,
                         session = session,
                         profile = profile,
                         assistantMsg = assistantMsg,
-                        authGen = uiAuth,
+                        authGen = target.capturedAuth,
                         onRewindConfirmed = onApplyLocalRewind,
                         onReloadHistory = onReloadHistory,
                         supportsReply = supportsReply,
@@ -292,17 +265,15 @@ internal fun rememberRootChatRewindActions(
                         expectedHistoryFingerprint = expectedHistoryFingerprint,
                     )
                 }
-            } else {
-                null
             },
         onRestorePendingRewind =
-            if (canActOnPendingRewind && profile != null) {
+            pendingProfile?.let { profile ->
                 resume@{
                     if (!stillPendingRewrite()) return@resume
                     sprint.restorePendingRecovery(
                         session = session,
                         profile = profile,
-                        authGen = uiAuth,
+                        authGen = target.capturedAuth,
                         retained = retainedPending,
                         onRewindConfirmed = onApplyLocalRewind,
                         onReloadHistory = onReloadHistory,
@@ -319,28 +290,24 @@ internal fun rememberRootChatRewindActions(
                         },
                     )
                 }
-            } else {
-                null
             },
         onCheckPendingRewindProgress =
-            if (canActOnPendingRewind && profile != null) {
+            pendingProfile?.let { profile ->
                 resume@{
                     if (!stillPendingRewrite()) return@resume
                     sprint.checkPendingRecoveryProgress(
                         session = session,
                         profile = profile,
-                        authGen = uiAuth,
+                        authGen = target.capturedAuth,
                         retained = retainedPending,
                         onReloadHistory = onReloadHistory,
                         onHint = onHint,
                         onUnauthorized = handle401,
                     )
                 }
-            } else {
-                null
             },
         onBringBackPendingRewindDraft =
-            if (isPrivateAuthority) {
+            if (target.isPrivateAuthority) {
                 { approved ->
                     stillPendingRewrite() &&
                         sprint.bringBackPendingRecoveryDraft(
@@ -360,30 +327,61 @@ internal fun rememberRootChatRewindActions(
     )
 }
 
-internal fun buildUnavailableRouteRefreshForSession(
-    session: SessionState,
+@Composable
+internal fun rememberRootChatRewindActions(
+    target: ActiveChatSessionTarget,
     state: ChatState,
+    authoritativeHistoryCurrent: Boolean,
+    expectedHistoryFingerprint: TranscriptFingerprint?,
+    commandRoute: Long,
+    stillPendingRewrite: () -> Boolean,
+    sprint: SprintWorkspaceController,
+    taskAccess: TaskAccess,
+    historyLoader: SessionHistoryLoader,
+    attachmentStore: ComposerAttachmentStore,
+    supportsStructuredReply: (String) -> Boolean,
+    onApplyLocalRewind: (targetMessageId: Long, newHeadId: Long?) -> Unit,
+    onSubmitRewoundTurn: suspend (String, String, List<ComposerAttachment>, DraftReply?) -> Unit,
+    handle401: (Int) -> Unit,
+): RootChatRewindActions =
+    buildRootChatRewindActions(
+        target = target,
+        state = state,
+        authoritativeHistoryCurrent = authoritativeHistoryCurrent,
+        expectedHistoryFingerprint = expectedHistoryFingerprint,
+        commandRoute = commandRoute,
+        stillPendingRewrite = stillPendingRewrite,
+        sprint = sprint,
+        taskAccess = taskAccess,
+        onReloadHistory = { historyLoader.requestSessionHistory(target.session, force = true) },
+        attachmentStore = attachmentStore,
+        supportsStructuredReply = supportsStructuredReply,
+        onApplyLocalRewind = onApplyLocalRewind,
+        onSubmitRewoundTurn = onSubmitRewoundTurn,
+        handle401 = handle401,
+    )
+
+internal fun buildUnavailableRouteRefreshForSession(
+    target: ActiveChatSessionTarget,
     api: Api,
     profiles: BotProfileStore,
     sprint: SprintWorkspaceController,
-    directoryRouter: DirectorySessionRouter,
     taskAccess: TaskAccess,
     inFlight: AtomicBoolean,
     scope: CoroutineScope,
-    canDisplayProfile: (String?) -> Boolean,
-    isSessionDenied: (SessionState) -> Boolean,
     retryLast: (SessionState, Boolean) -> Boolean,
     handle401: (Int) -> Unit,
 ): (() -> Unit)? {
+    val session = target.session
     val profile =
         session.botProfile
             ?.takeIf {
                 it in profiles.chatUnavailable &&
-                    state.logged &&
-                    !isSessionDenied(session) &&
+                    target.isAuthCurrent() &&
+                    !target.isDeniedNow() &&
                     !session.directoryViewOnly
             } ?: return null
-    val auth = state.authGeneration
+    val auth = target.capturedAuth
     val gateway = api.nativeGateway.withProfile(profile)
     val gatewayAuth = gateway.authenticationGeneration
     val ownerAccount = api.taskAccountKey()
@@ -400,22 +398,19 @@ internal fun buildUnavailableRouteRefreshForSession(
         return null
     }
     val sameTurn = {
-        val idx = directoryRouter.identityIndex()
         val curAuth =
             api.nativeGateway
                 .withProfile(profile)
                 .authenticationGeneration
-        state.logged &&
-            state.authGeneration == auth &&
+        target.isTracked() &&
             curAuth == gatewayAuth &&
             api.taskAccountKey() == ownerAccount &&
-            state.sessions[session.key] === session &&
             session.live === capturedTurn &&
             !capturedTurn.finished &&
             session.botProfile == profile &&
-            canDisplayProfile(profile) &&
-            !isSessionDenied(session) &&
-            !idx.crossesForkBoundary(session) &&
+            target.canDisplayProfileNow(profile) &&
+            !target.isDeniedNow() &&
+            !target.crossesForkNow() &&
             sprint.isSessionEpochCurrent(session.key, epoch) &&
             !session.directoryViewOnly
     }
@@ -438,7 +433,7 @@ internal fun buildUnavailableRouteRefreshForSession(
             val pendingRisk =
                 session.observedNative != null ||
                     session.nativePending?.hasSubmissionRisk == true
-            taskAccess.actionable(loc) === session &&
+            target.ownsTask(taskAccess, loc, requireActionable = true) &&
                 pendingRisk &&
                 retryLast(session, false)
         },
@@ -449,35 +444,27 @@ internal fun buildUnavailableRouteRefreshForSession(
 
 @Composable
 internal fun rememberUnavailableRouteRefreshForSession(
-    session: SessionState,
-    state: ChatState,
+    target: ActiveChatSessionTarget,
     api: Api,
     profiles: BotProfileStore,
     sprint: SprintWorkspaceController,
-    directoryRouter: DirectorySessionRouter,
     taskAccess: TaskAccess,
     scope: CoroutineScope,
-    canDisplayProfile: (String?) -> Boolean,
-    isSessionDenied: (SessionState) -> Boolean,
     retryLast: (SessionState, Boolean) -> Boolean,
     handle401: (Int) -> Unit,
 ): (() -> Unit)? {
     val routeRefreshInFlight =
-        remember(session, session.live, api, state.authGeneration) {
+        remember(target.session, target.session.live, api, target.capturedAuth) {
             AtomicBoolean(false)
         }
     return buildUnavailableRouteRefreshForSession(
-        session = session,
-        state = state,
+        target = target,
         api = api,
         profiles = profiles,
         sprint = sprint,
-        directoryRouter = directoryRouter,
         taskAccess = taskAccess,
         inFlight = routeRefreshInFlight,
         scope = scope,
-        canDisplayProfile = canDisplayProfile,
-        isSessionDenied = isSessionDenied,
         retryLast = retryLast,
         handle401 = handle401,
     )
@@ -485,10 +472,9 @@ internal fun rememberUnavailableRouteRefreshForSession(
 
 @Composable
 internal fun RootChatRecoveryActionsHost(
+    target: ActiveChatSessionTarget,
     recovery: RecoveryTicket,
     focus: () -> Unit,
-    session: SessionState,
-    state: ChatState,
     parity: ParityRootState,
     taskAccess: TaskAccess,
     navigation: MobileNavigation,
@@ -497,21 +483,20 @@ internal fun RootChatRecoveryActionsHost(
     activeParamState: SessionParameterState?,
     compactActiveSession: (() -> Unit)?,
     reviewSessionControl: (SlashCommandId, ComposerCommand?) -> Unit,
-    canChat: (String?) -> Boolean,
-    canEditTarget: (SessionState) -> Boolean,
     onRetryHistory: () -> Unit,
     onRetryLast: () -> Unit,
     onChangedDirectory: (String) -> Unit,
     onSwitchServer: () -> Unit,
     onOpenBotDraft: (String, Int) -> Unit,
 ) {
+    val session = target.session
     val modelCommands = parity.sessionModelCommands
     ErrorRecoveryHost(
         controller = parity.errorRecoveryController,
         ticket = recovery,
         access = taskAccess,
         stillVisible = {
-            state.current === session &&
+            target.isCurrent() &&
                 navigation.page == HomePage.Chat &&
                 !isWorkspaceOpen() &&
                 parity.errorRecoveryController.recoveries.ticket(session, taskAccess) === recovery
@@ -526,7 +511,7 @@ internal fun RootChatRecoveryActionsHost(
         onRestoreDraft = {
             if (session.queue.entries.isNotEmpty()) {
                 parity.openChatOverlay(ParityChatOverlay.QueueAndStop)
-            } else if (session.live == null && canEditTarget(session)) {
+            } else if (session.live == null && target.canEditTargetNow(session)) {
                 focus()
             } else {
                 session.queueNotice = "原消息保留在对话中。停止当前轮可取回未发送的原稿。"
@@ -536,13 +521,13 @@ internal fun RootChatRecoveryActionsHost(
         onCompactContext = {
             val profile = recovery.target.owner.profile
             if (compactActiveSession != null &&
-                canChat(profile) &&
+                target.canChatNow(profile) &&
                 session.live == null &&
                 session.controlsAvailable(profile) &&
                 sprint.compactingSessionKey == null &&
                 activeParamState?.applying != true
             ) {
-                if (taskAccess.resolve(recovery.target) === session &&
+                if (target.ownsTask(taskAccess, recovery.target, requireActionable = false) &&
                     session.botProfile == profile
                 ) {
                     reviewSessionControl(SlashCommandId.Compact, null)
@@ -559,8 +544,8 @@ internal fun RootChatRecoveryActionsHost(
         onSessionModel = {
             if (modelCommands == null ||
                 parity.sessionModelCommands !== modelCommands ||
-                state.current !== session ||
-                taskAccess.resolve(recovery.target) !== session
+                !target.isCurrent() ||
+                !target.ownsTask(taskAccess, recovery.target, requireActionable = false)
             ) {
                 "对话或权限已变。请重新选择模型。"
             } else {
@@ -585,32 +570,27 @@ internal fun RootChatRecoveryActionsHost(
 }
 
 internal fun buildChatRewriteAsNewAction(
+    target: ActiveChatSessionTarget,
     mayRead: Boolean,
     toolsEditable: Boolean,
-    session: SessionState,
-    state: ChatState,
-    uiAuth: Int,
-    currentRoom: HostedGroupRoom?,
     groups: HostedGroups,
-    activeChatProfile: String?,
     chatContracts: Map<String, NativeChatContract>,
     scope: CoroutineScope,
-    roomSlot: (SessionState) -> String?,
-    canChat: (String?) -> Boolean,
     onSendGroup: (SessionState, String, (Boolean) -> Unit) -> Boolean,
     onStartRewritten: suspend (SessionState, String, String, DraftReply?) -> Boolean,
-): ((String, (Boolean) -> Unit) -> Boolean)? =
-    when {
+): ((String, (Boolean) -> Unit) -> Boolean)? {
+    val session = target.session
+    val currentRoom = target.room
+    val activeChatProfile = target.profile
+    return when {
         !mayRead || !toolsEditable || session.queue.hasSources -> null
         currentRoom != null &&
             groups.pending(currentRoom) == null &&
             groups.followUp(currentRoom) == null -> (
             { text, finishEdit ->
-                state.logged &&
-                    uiAuth == state.authGeneration &&
-                    state.current === session &&
-                    groups.canReadRoom(currentRoom) &&
-                    roomSlot(session)?.let(groups::roomForDraft)?.key == currentRoom.key &&
+                target.isCurrent() &&
+                    target.canReadRoomNow(groups, currentRoom) &&
+                    target.roomSlotOf(session)?.let(groups::roomForDraft)?.key == currentRoom.key &&
                     groups.pending(currentRoom) == null &&
                     groups.followUp(currentRoom) == null &&
                     onSendGroup(session, text, finishEdit)
@@ -621,10 +601,8 @@ internal fun buildChatRewriteAsNewAction(
             chatContracts[activeChatProfile] == NativeChatContract.PlainDesktop -> (
             { text, finishEdit ->
                 val ok =
-                    state.logged &&
-                        uiAuth == state.authGeneration &&
-                        state.current === session &&
-                        canChat(session.botProfile) &&
+                    target.isCurrent() &&
+                        target.canChatNow(session.botProfile) &&
                         session.canSubmitInDirectory() &&
                         session.live == null &&
                         session.nativePending == null &&
@@ -650,6 +628,7 @@ internal fun buildChatRewriteAsNewAction(
         )
         else -> null
     }
+}
 
 @Composable
 internal fun ObserveTimelineProgressiveLoad(
@@ -693,10 +672,8 @@ internal fun ObserveHistoryErrorRecovery(
 }
 
 internal fun chatRecoveryActionsOrNull(
+    target: ActiveChatSessionTarget,
     recovery: RecoveryTicket?,
-    currentRoom: HostedGroupRoom?,
-    session: SessionState,
-    state: ChatState,
     parity: ParityRootState,
     taskAccess: TaskAccess,
     navigation: MobileNavigation,
@@ -705,23 +682,20 @@ internal fun chatRecoveryActionsOrNull(
     activeParamState: SessionParameterState?,
     compactActiveSession: (() -> Unit)?,
     reviewSessionControl: (SlashCommandId, ComposerCommand?) -> Unit,
-    canChat: (String?) -> Boolean,
-    canEditTarget: (SessionState) -> Boolean,
     onRetryHistory: () -> Unit,
     onRetryLast: () -> Unit,
     onChangedDirectory: (String) -> Unit,
     onSwitchServer: () -> Unit,
     onOpenBotDraft: (String, Int) -> Unit,
 ): (@Composable (() -> Unit) -> Unit)? =
-    if (recovery == null || currentRoom != null) {
+    if (recovery == null || target.room != null) {
         null
     } else {
         { focus ->
             RootChatRecoveryActionsHost(
+                target = target,
                 recovery = recovery,
                 focus = focus,
-                session = session,
-                state = state,
                 parity = parity,
                 taskAccess = taskAccess,
                 navigation = navigation,
@@ -730,8 +704,6 @@ internal fun chatRecoveryActionsOrNull(
                 activeParamState = activeParamState,
                 compactActiveSession = compactActiveSession,
                 reviewSessionControl = reviewSessionControl,
-                canChat = canChat,
-                canEditTarget = canEditTarget,
                 onRetryHistory = onRetryHistory,
                 onRetryLast = onRetryLast,
                 onChangedDirectory = onChangedDirectory,
@@ -742,42 +714,29 @@ internal fun chatRecoveryActionsOrNull(
     }
 
 internal fun isSlashCommandAllowed(
-    minimal: Boolean,
+    target: ActiveChatSessionTarget,
     chatOwnsKeyboard: Boolean,
-    canEditTarget: Boolean,
-    currentRoom: HostedGroupRoom?,
-    showVerifiedHistory: Boolean,
-    showSessionHistory: Boolean,
-    canChat: Boolean,
     isImporting: Boolean,
     taskAccess: TaskAccess,
     commandRoute: Long,
     reviewedTask: TaskLocation?,
-    session: SessionState,
 ): Boolean =
-    !minimal &&
+    !target.minimal &&
         chatOwnsKeyboard &&
-        canEditTarget &&
-        (
-            if (currentRoom == null) {
-                showVerifiedHistory
-            } else {
-                showSessionHistory
-            }
-        ) &&
-        canChat &&
+        target.canEditTargetNow(target.session) &&
+        target.historyReady &&
+        target.canChatNow(target.session.botProfile) &&
         !isImporting &&
         taskAccess.routeEpoch == commandRoute &&
         (
-            taskAccess.actionable(reviewedTask) === session ||
+            target.ownsTask(taskAccess, reviewedTask, requireActionable = true) ||
                 reviewedTask == null &&
-                session.sessionId == null
+                target.session.sessionId == null
         )
 
 internal fun dispatchChatSlashCommand(
+    target: ActiveChatSessionTarget,
     request: ComposerCommand,
-    session: SessionState,
-    minimal: Boolean,
     parity: ParityRootState,
     taskAccess: TaskAccess,
     reviewedTask: TaskLocation?,
@@ -787,10 +746,10 @@ internal fun dispatchChatSlashCommand(
     chooseCommandStop: (String) -> Unit,
     reviewSessionControl: (SlashCommandId, ComposerCommand?) -> Unit,
     chatOwnsKeyboard: () -> Boolean,
-    canEditTarget: (SessionState) -> Boolean,
     isImporting: (SessionState) -> Boolean,
     onNewChat: () -> Unit,
 ) {
+    val session = target.session
     val issue = request.issue()
 
     fun unavailable() {
@@ -814,11 +773,11 @@ internal fun dispatchChatSlashCommand(
                 }
             SlashCommandId.Title -> {
                 topBarActions.openTitleRenameOrNotice(request) {
-                    !minimal &&
+                    !target.minimal &&
                         chatOwnsKeyboard() &&
-                        canEditTarget(session) &&
+                        target.canEditTargetNow(session) &&
                         !isImporting(session) &&
-                        taskAccess.actionable(reviewedTask) === session
+                        target.ownsTask(taskAccess, reviewedTask, requireActionable = true)
                 }
             }
             SlashCommandId.Save ->
@@ -839,25 +798,14 @@ internal fun dispatchChatSlashCommand(
 }
 
 internal fun buildConfirmWorkflowTurnAction(
-    isPrivateAuthority: Boolean,
-    session: SessionState,
-    state: ChatState,
-    uiAuth: Int,
-    activeChatProfile: String?,
-    isSessionDenied: (SessionState) -> Boolean,
-    crossesForkBoundary: (SessionState) -> Boolean,
+    target: ActiveChatSessionTarget,
     onStartNative: suspend (SessionState, String, String, String) -> Boolean,
 ): (suspend (WorkflowReview) -> Boolean)? =
-    if (isPrivateAuthority && session.sessionId != null) {
+    if (target.isPrivateAuthority && target.session.sessionId != null) {
         { review ->
-            state.logged &&
-                state.current === session &&
-                state.authGeneration == uiAuth &&
-                session.botProfile == activeChatProfile &&
-                !isSessionDenied(session) &&
-                !crossesForkBoundary(session) &&
+            target.isCurrentForProfile(target.profile) &&
                 onStartNative(
-                    session,
+                    target.session,
                     review.prompt,
                     review.id,
                     review.display,
@@ -866,6 +814,106 @@ internal fun buildConfirmWorkflowTurnAction(
     } else {
         null
     }
+
+internal fun buildChatSlashSlice(
+    target: ActiveChatSessionTarget,
+    slashHandle: RootChatSlashAndReplyHandle,
+    handoffProfile: String?,
+    wave2: Wave2WorkspaceController,
+    parity: ParityRootState,
+    taskAccess: TaskAccess,
+    topBarActions: RootChatTopBarActions,
+    sidePanel: ChatPanelMotion?,
+    transcriptTools: TranscriptToolController,
+    reviewSessionControl: (SlashCommandId, ComposerCommand?) -> Unit,
+    chatOwnsKeyboard: () -> Boolean,
+    isImporting: (SessionState) -> Boolean,
+    onNewChat: () -> Unit,
+    onStartNative: suspend (SessionState, String, String, String) -> Boolean,
+    handle401: (Int) -> Unit,
+): ChatSlashSlice {
+    val session = target.session
+    return ChatSlashSlice(
+        slashCapabilities = slashHandle.chatSlashCaps,
+        commandAllowed = {
+            isSlashCommandAllowed(
+                target = target,
+                chatOwnsKeyboard = chatOwnsKeyboard(),
+                isImporting = isImporting(session),
+                taskAccess = taskAccess,
+                commandRoute = slashHandle.commandRoute,
+                reviewedTask = slashHandle.reviewedTask,
+            )
+        },
+        onSlashCommand = { request ->
+            dispatchChatSlashCommand(
+                target = target,
+                request = request,
+                parity = parity,
+                taskAccess = taskAccess,
+                reviewedTask = slashHandle.reviewedTask,
+                topBarActions = topBarActions,
+                sidePanel = sidePanel,
+                transcriptTools = transcriptTools,
+                chooseCommandStop = slashHandle.chooseCommandStop,
+                reviewSessionControl = reviewSessionControl,
+                chatOwnsKeyboard = chatOwnsKeyboard,
+                isImporting = isImporting,
+                onNewChat = onNewChat,
+            )
+        },
+        onConfirmWorkflowTurn =
+            buildConfirmWorkflowTurnAction(
+                target = target,
+                onStartNative = onStartNative,
+            ),
+        onLoadHandoff =
+            buildLoadHandoffAction(
+                handoffProfile = handoffProfile,
+                wave2 = wave2,
+                session = session,
+                uiAuth = target.capturedAuth,
+                handle401 = handle401,
+            ),
+        handoffBusy = wave2.handoffBusyBySession[session.key] == true,
+        handoffError = wave2.handoffErrorBySession[session.key],
+        onConfirmHandoff =
+            buildConfirmHandoffAction(
+                handoffProfile = handoffProfile,
+                wave2 = wave2,
+                session = session,
+                uiAuth = target.capturedAuth,
+                handle401 = handle401,
+            ),
+    )
+}
+
+internal fun buildChatRewindSlice(
+    target: ActiveChatSessionTarget,
+    authoritativeHistoryCurrent: Boolean,
+    pendingRewrite: PendingRewindRecovery?,
+    rewindActions: RootChatRewindActions,
+    regeneratingSessionKey: String?,
+): ChatRewindSlice {
+    val session = target.session
+    val idle = session.live?.finished != false
+    return ChatRewindSlice(
+        canEditResend = authoritativeHistoryCurrent && idle,
+        onEditResend = rewindActions.onEditResend,
+        onUndoLastTurn = rewindActions.onUndoLastTurn,
+        canRegenerateLast =
+            authoritativeHistoryCurrent &&
+                idle &&
+                findLastRewindableUserMessage(session.messages) != null,
+        regenerateBusy = regeneratingSessionKey == session.key,
+        onRegenerateLast = rewindActions.onRegenerateLast,
+        pendingRewindRecovery = pendingRewrite,
+        onRestorePendingRewind = rewindActions.onRestorePendingRewind,
+        onCheckPendingRewindProgress = rewindActions.onCheckPendingRewindProgress,
+        onBringBackPendingRewindDraft = rewindActions.onBringBackPendingRewindDraft,
+        onDismissPendingRewind = rewindActions.onDismissPendingRewind,
+    )
+}
 
 internal fun buildLoadHandoffAction(
     handoffProfile: String?,

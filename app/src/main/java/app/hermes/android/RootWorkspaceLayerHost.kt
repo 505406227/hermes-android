@@ -118,9 +118,7 @@ internal fun RootWorkspaceLayerHost(
     libraryContent: @Composable (HermesWorkspace.Library) -> Unit,
     scheduleContent: @Composable (HermesWorkspace.Schedule) -> Unit,
     plansContent: @Composable (HermesWorkspace.Plans) -> Unit,
-    logged: Boolean = true,
 ) {
-    if (!logged) return
     WorkspaceLayer(
         navigation.workspace,
         onClose = {

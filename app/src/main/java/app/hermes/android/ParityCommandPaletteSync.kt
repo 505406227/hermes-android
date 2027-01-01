@@ -60,11 +60,9 @@ internal fun rememberMergedTimelineNodes(
 internal class ParityPaletteScope(
     val api: Api,
     val accountKey: String,
-    val activeProfile: String,
-    val activeProfileLabel: String,
+    val parityContext: ParitySessionContext,
     val session: SessionState,
     val uiAuth: Int,
-    val online: Boolean,
     val taskAccess: TaskAccess,
     val pageOwner: (String) -> TaskOwner?,
     val pendingRoster: () -> Boolean,
@@ -74,14 +72,11 @@ internal class ParityPaletteSources(
     val profiles: BotProfileStore,
     val sprint: SprintWorkspaceController,
     val workspaces: WorkspaceReadStores,
-    val authorizedBots: List<Pair<String, String>>,
     val directorySessions: List<DirectorySession>,
-    val workgroupRooms: List<HostedGroupRoom>,
     val projects: List<ProjectListing>,
     val capabilitySnapshots: Map<String, ProfileCapabilitySnapshot>,
     val libraryArtifacts: List<SafeLibraryArtifact>,
     val commandCenterSnapshot: CommandCenterSnapshot,
-    val currentModelLabel: String?,
 )
 
 internal class ParityPaletteActions(
@@ -115,10 +110,15 @@ internal fun ParityCommandPaletteOwner(
     val scope = rememberCoroutineScope()
     val api = scopeState.api
     val accountKey = scopeState.accountKey
-    val activeProfile = scopeState.activeProfile
+    val parityContext = scopeState.parityContext
+    val activeProfile = parityContext.parityBot
+    val activeProfileLabel = parityContext.parityBotLabel
+    val authorizedBots = parityContext.parityAuthBots
+    val workgroupRooms = parityContext.parityWorkgroups
+    val currentModelLabel = parityContext.parityCurrentModel
     val session = scopeState.session
     val uiAuth = scopeState.uiAuth
-    val online = scopeState.online
+    val online = sources.profiles.directoryVerified
     val taskAccess = scopeState.taskAccess
     val pageOwner = scopeState.pageOwner
     val profiles = sources.profiles
@@ -368,7 +368,7 @@ internal fun ParityCommandPaletteOwner(
     val modelOwner = parity.sessionModelCommands?.owner
     val catalogForProfile =
         sprint.modelCatalogFor(activeProfile)?.takeIf {
-            sources.authorizedBots.any { (id, _) -> id == activeProfile }
+            authorizedBots.any { (id, _) -> id == activeProfile }
         }
     val choices = sprint.sessionParameters[session.key]
     val draft = session.queue.firstTurn?.takeIf { session.sessionId == null && it.profile == activeProfile }
@@ -413,8 +413,8 @@ internal fun ParityCommandPaletteOwner(
         currentCommandIssue,
         parity.chatCommands,
         sources.directorySessions,
-        sources.authorizedBots,
-        sources.workgroupRooms,
+        authorizedBots,
+        workgroupRooms,
         sources.projects,
         sources.capabilitySnapshots.toMap(),
         sources.libraryArtifacts,
@@ -423,7 +423,7 @@ internal fun ParityCommandPaletteOwner(
         livePlugins,
         liveToolsets,
         sprint.modelCatalogFor(activeProfile),
-        sources.currentModelLabel,
+        currentModelLabel,
         runItem,
         approvals,
         questions,
@@ -511,7 +511,7 @@ internal fun ParityCommandPaletteOwner(
                 histories.flatMap { it.messagesForSearch() }
             }
         val workgroups =
-            sources.workgroupRooms.map { room ->
+            workgroupRooms.map { room ->
                 CommandPaletteWorkgroupEntry(
                     workgroupId = room.key,
                     name = room.name,
@@ -749,7 +749,7 @@ internal fun ParityCommandPaletteOwner(
                     refreshing -> "正在刷新目录…"
                     issue != null -> issue
                     !online -> "仅查本机已载入的对话和功能。连接后可刷新。"
-                    else -> "查本机已载入的对话和功能。计划和扩展按 ${scopeState.activeProfileLabel} 刷新。"
+                    else -> "查本机已载入的对话和功能。计划和扩展按 $activeProfileLabel 刷新。"
                 },
             onRefresh =
                 if (!online || activeOwner == null || refreshing) {
@@ -785,10 +785,15 @@ internal fun refreshParityPalette(
     profile: String,
     includeProjects: Boolean,
     searchState: RootSearchNavigationState,
-    refreshCapabilities: (profile: String, includeDetails: Boolean, manual: Boolean, includeMemory: Boolean) -> Unit,
+    directoryOwner: SessionDirectoryObservationOwner,
 ) {
     if (includeProjects) searchState.projectCatalog?.refresh()
-    refreshCapabilities(profile, true, true, false)
+    directoryOwner.refreshCapabilities(
+        targetProfile = profile,
+        includeDetails = true,
+        manual = true,
+        includeMemory = false,
+    )
 }
 
 internal fun handlePaletteDraftAction(
@@ -874,19 +879,30 @@ internal fun checkUpdatesFromPalette(
     }
 }
 
+internal fun openPaletteWorkspace(
+    profile: String?,
+    primaryBot: String?,
+    taskAccess: TaskAccess,
+    navigation: MobileNavigation,
+    onHint: (String) -> Unit,
+    workspace: (TaskOwner) -> HermesWorkspace.SidebarPage,
+) {
+    val owner = (profile ?: primaryBot)?.let(taskAccess::owner)
+    if (owner == null) {
+        onHint(CHANGED_ROUTE_OWNER)
+    } else {
+        navigation.showDetail(workspace(owner))
+    }
+}
+
 internal fun openPaletteScheduledTasks(
     profile: String?,
     primaryBot: String?,
     taskAccess: TaskAccess,
     navigation: MobileNavigation,
     onHint: (String) -> Unit,
-) {
-    val owner = (profile ?: primaryBot)?.let(taskAccess::owner)
-    if (owner == null) {
-        onHint(CHANGED_ROUTE_OWNER)
-    } else {
-        navigation.showDetail(HermesWorkspace.Schedule(sourceProfile = owner.profile, requestedOwner = owner))
-    }
+) = openPaletteWorkspace(profile, primaryBot, taskAccess, navigation, onHint) { owner ->
+    HermesWorkspace.Schedule(sourceProfile = owner.profile, requestedOwner = owner)
 }
 
 internal fun openPaletteLibrary(
@@ -895,11 +911,6 @@ internal fun openPaletteLibrary(
     taskAccess: TaskAccess,
     navigation: MobileNavigation,
     onHint: (String) -> Unit,
-) {
-    val owner = (profile ?: primaryBot)?.let(taskAccess::owner)
-    if (owner == null) {
-        onHint(CHANGED_ROUTE_OWNER)
-    } else {
-        navigation.showDetail(HermesWorkspace.Library(profile = owner.profile, requestedOwner = owner))
-    }
+) = openPaletteWorkspace(profile, primaryBot, taskAccess, navigation, onHint) { owner ->
+    HermesWorkspace.Library(profile = owner.profile, requestedOwner = owner)
 }

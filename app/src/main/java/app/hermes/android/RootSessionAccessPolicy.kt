@@ -1,8 +1,10 @@
 package app.hermes.android
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -36,6 +38,18 @@ internal class RootSessionAccessPolicy(
         ownersRef.set(DirectoryOwners(sprint, personalAccess, taskAccess))
     }
 
+    fun unbindDirectoryOwners(
+        sprint: SprintWorkspaceController,
+        personalAccess: PersonalSessionAccess,
+        taskAccess: TaskAccess,
+    ) {
+        ownersRef.get()?.let {
+            if (it.sprint === sprint && it.personalAccess === personalAccess && it.taskAccess === taskAccess) {
+                ownersRef.compareAndSet(it, null)
+            }
+        }
+    }
+
     val routes: List<String>
         get() = profiles.directory?.profiles.orEmpty()
 
@@ -55,16 +69,12 @@ internal class RootSessionAccessPolicy(
             .orEmpty()
 
     fun currentForkChildKeys(links: Collection<SessionForkLink> = state.knownForkLinks): Set<String> =
-        sessionForkChildKeys(
-            state.directory.sessions().asSequence() + currentArchivedEntries().asSequence(),
-            links,
-        )
+        ownersRef.get()?.let { forkChildKeysFor(state, it.sprint, links) }
+            ?: sessionForkChildKeys(state.directory.sessions().asSequence(), links)
 
     fun currentForkParentMap(links: Collection<SessionForkLink> = state.knownForkLinks): Map<String, Set<String>> =
-        sessionForkParentMap(
-            state.directory.sessions().asSequence() + currentArchivedEntries().asSequence(),
-            links,
-        )
+        ownersRef.get()?.let { forkParentMapFor(state, it.sprint, links) }
+            ?: sessionForkParentMap(state.directory.sessions().asSequence(), links)
 
     fun crossesForkBoundary(session: SessionState): Boolean = session.crossesForkBoundary(state, ::currentArchivedEntries)
 
@@ -92,6 +102,15 @@ internal class RootSessionAccessPolicy(
             awaitingRecovery = owners.personalAccess::awaitingRecovery,
             isPhysicalHidden = owners.taskAccess::sessionHidden,
         )
+    }
+
+    fun isStartupHandoffSessionDenied(target: SessionState): Boolean {
+        val owners = ownersRef.get() ?: return true
+        return isSessionDenied(target) ||
+            target.knownSessionKeys().any {
+                it in owners.personalAccess.pending || owners.taskAccess.sessionHidden(target.botProfile, it)
+            } ||
+            roomSlot(target)?.let(groups::roomForDraft) != null
     }
 
     fun canEditTarget(session: SessionState): Boolean {
@@ -180,3 +199,121 @@ internal fun rememberRootSessionAccessPolicy(
             inputHistories = inputHistories,
         )
     }
+
+@Composable
+internal fun BindRootSessionAccessOwners(
+    access: RootSessionAccessPolicy,
+    sprint: SprintWorkspaceController,
+    personalAccess: PersonalSessionAccess,
+    taskAccess: TaskAccess,
+) {
+    val bound =
+        remember(access, sprint, personalAccess, taskAccess) {
+            access.bindDirectoryOwners(sprint, personalAccess, taskAccess)
+            Any()
+        }
+    DisposableEffect(bound) {
+        onDispose { access.unbindDirectoryOwners(sprint, personalAccess, taskAccess) }
+    }
+}
+
+internal fun forkChildKeysFor(
+    state: ChatState,
+    sprint: SprintWorkspaceController,
+    links: Collection<SessionForkLink> = state.knownForkLinks,
+): Set<String> =
+    sessionForkChildKeys(
+        state.directory.sessions().asSequence() +
+            sprint.archivedEntries.values
+                .flatten()
+                .asSequence(),
+        links,
+    )
+
+internal fun forkParentMapFor(
+    state: ChatState,
+    sprint: SprintWorkspaceController,
+    links: Collection<SessionForkLink> = state.knownForkLinks,
+): Map<String, Set<String>> =
+    sessionForkParentMap(
+        state.directory.sessions().asSequence() +
+            sprint.archivedEntries.values
+                .flatten()
+                .asSequence(),
+        links,
+    )
+
+internal fun invalidateRevokedHistory(
+    state: ChatState,
+    loader: SessionHistoryLoader,
+    allowed: Set<String>,
+) {
+    val revokedKeys =
+        state.sessions.values
+            .filter { it.botProfile?.let { p -> p !in allowed } == true }
+            .flatMap { it.knownSessionKeys() }
+            .toSet()
+    if (revokedKeys.isNotEmpty()) loader.invalidateSessionReads(revokedKeys)
+    loader.transcripts.evictWhere { it.sessionProfile()?.let { p -> p !in allowed } == true }
+}
+
+internal fun revokeUnauthorizedProfileState(
+    allowed: Set<String>,
+    state: ChatState,
+    localSearch: LocalSessionSearch,
+    profiles: BotProfileStore?,
+    inputHistories: ComposerHistoryBook,
+    groupPresets: GroupPresets,
+    templates: TaskTemplateStore,
+) {
+    state.holdUnauthorizedQueues(allowed)
+    localSearch.revokeProfilesSynchronously(state.appScope, allowed)
+    profiles?.revokeHistory(allowed)
+    inputHistories.retain(allowed)
+    groupPresets.retainProfiles(allowed)
+    templates.retainProfiles(allowed)
+}
+
+@Composable
+internal fun rememberRootBotProfileStore(
+    api: Api,
+    accountKey: String,
+    state: ChatState,
+    botPreferences: BotProfilePreferences,
+    inputHistories: ComposerHistoryBook,
+    groupPresets: GroupPresets,
+    templates: TaskTemplateStore,
+    localSearch: LocalSessionSearch,
+): BotProfileStore {
+    val ctx = LocalContext.current
+    return remember(
+        api,
+        state.logged,
+        state.authGeneration,
+        api.nativeGateway.authenticationGeneration,
+        inputHistories,
+        groupPresets,
+        templates,
+        localSearch,
+    ) {
+        val storeRef = AtomicReference<BotProfileStore?>(null)
+        BotProfileStore(ctx.applicationContext, accountKey, api.nativeGateway, botPreferences) { allowed ->
+            revokeUnauthorizedProfileState(
+                allowed = allowed,
+                state = state,
+                localSearch = localSearch,
+                profiles = storeRef.get(),
+                inputHistories = inputHistories,
+                groupPresets = groupPresets,
+                templates = templates,
+            )
+        }.also { store ->
+            storeRef.set(store)
+            store.onProfileDenied = templates::retireProfile
+            val phone = api.phone
+            if (phone?.identity != null && phone.binding.alive) {
+                store.adoptVerifiedDirectory(api.nativeGateway, api.nativeGateway.authenticationGeneration)
+            }
+        }
+    }
+}

@@ -28,6 +28,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicReference
 
 internal data class BotFieldDraft(
     val value: String,
@@ -123,9 +124,18 @@ internal class BotProfileStore(
     private var artifacts: ProfileArtifacts? = null
     private var onAuthorizedProfiles: (Set<String>) -> Unit = onRosterChanged
     var onProfileDenied: (String) -> Unit = {}
+    private val historyRevocation = AtomicReference<((Set<String>) -> Unit)?>(null)
     private var stopObserving: (() -> Unit)? = null
     private var currentRoster: (() -> NativeProfileDirectory?)? = null
     private var phoneCache: PhoneCapabilityCache? = null
+
+    internal fun bindHistoryRevocation(hook: ((Set<String>) -> Unit)?) {
+        historyRevocation.set(hook)
+    }
+
+    internal fun revokeHistory(allowed: Set<String>) {
+        historyRevocation.get()?.invoke(allowed)
+    }
 
     fun phoneCapabilities(
         context: Context,
@@ -937,6 +947,7 @@ internal class BotProfileStore(
     fun close() {
         stopObserving?.invoke()
         stopObserving = null
+        historyRevocation.set(null)
         phoneCache?.clear()
         phoneCache = null
         for ((name, field) in draftWrites.keys.toList()) {

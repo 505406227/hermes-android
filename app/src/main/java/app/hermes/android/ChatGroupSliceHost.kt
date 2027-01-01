@@ -5,17 +5,18 @@ import androidx.compose.ui.Modifier
 import kotlinx.coroutines.CancellationException
 
 internal fun buildGroupKeepAction(
+    target: ActiveChatSessionTarget,
+    groups: HostedGroups,
     mayRead: Boolean,
     canReadRoom: Boolean,
-    minimal: Boolean,
     state: ChatState,
-    session: SessionState,
     room: HostedGroupRoom,
     accountLibrary: AccountLibrary,
 ): ((HostedGroupEvent, HostedGroupFile?) -> Unit)? =
-    if (mayRead && canReadRoom && !minimal) {
+    if (mayRead && canReadRoom && !target.minimal) {
         { event, file ->
-            if (state.current === session &&
+            if (target.isCurrent() &&
+                target.canReadRoomNow(groups, room) &&
                 !accountLibrary.keepGroup(room, event, file)
             ) {
                 state.hint = "暂时无法保留，请回到原消息重试"
@@ -26,14 +27,15 @@ internal fun buildGroupKeepAction(
     }
 
 internal fun buildGroupOpenEventAction(
+    target: ActiveChatSessionTarget,
     groups: HostedGroups,
-    canDisplayProfile: (String?) -> Boolean,
     openGroup: (HostedGroupRoom) -> Unit,
     inboxState: RootResultAndInboxState,
     state: ChatState,
 ): (HostedGroupRoom, String) -> Unit =
-    { source, eventId ->
-        if (canDisplayProfile(source.profile) &&
+    openEvent@{ source, eventId ->
+        if (!target.isCurrent()) return@openEvent
+        if (target.canDisplayProfileNow(source.profile) &&
             groups.rooms.any { it.key == source.key }
         ) {
             openGroup(source)
@@ -93,12 +95,17 @@ internal fun buildGroupContinueDiscussionAction(
     canReadRoom: Boolean,
     groups: HostedGroups,
     room: HostedGroupRoom,
-    state: ChatState,
-    uiAuth: Int,
+    target: ActiveChatSessionTarget,
     handle401: (Int) -> Unit,
 ): (suspend (String) -> Result<Unit>)? =
     if (canReadRoom && groups.manageCapabilities(room).canContinue) {
-        { eventId ->
+        continueAction@{ eventId ->
+            if (!target.isAuthCurrent()) {
+                return@continueAction Result.failure(ApiException("登录状态已变化", 401))
+            }
+            if (!target.canReadRoomNow(groups, room)) {
+                return@continueAction Result.failure(ApiException("来源群已不可访问", 403))
+            }
             executeGroupContinueDiscussion(
                 eventId = eventId,
                 continueCall = { expectedId ->
@@ -107,8 +114,8 @@ internal fun buildGroupContinueDiscussionAction(
                         expectedDiscussionEventId = expectedId,
                     )
                 },
-                isAuthCurrent = { state.logged && state.authGeneration == uiAuth },
-                onUnauthorized = { handle401(uiAuth) },
+                isAuthCurrent = target::isAuthCurrent,
+                onUnauthorized = { handle401(target.capturedAuth) },
             )
         }
     } else {
@@ -148,58 +155,60 @@ internal fun resolvePrivateWorkgroupOrigin(
 }
 
 internal fun buildPrivateWorkgroupProposalAction(
-    currentRoom: HostedGroupRoom?,
-    session: SessionState,
+    target: ActiveChatSessionTarget,
     primaryBot: String?,
     workgroupStore: WorkgroupDraftStore,
     attachmentStore: ComposerAttachmentStore,
     showMeeting: (WorkgroupOrigin, WorkgroupProposal) -> Unit,
 ): ((ChatMsg, WorkgroupProposal) -> Unit)? =
-    if (currentRoom == null && (session.botProfile == null || session.botProfile == primaryBot)) {
+    if (target.room == null &&
+        (target.session.botProfile == null || target.session.botProfile == primaryBot)
+    ) {
         { message, plan ->
-            showMeeting(
-                resolvePrivateWorkgroupOrigin(
-                    workgroupStore = workgroupStore,
-                    attachmentStore = attachmentStore,
-                    session = session,
-                    primaryBot = primaryBot,
-                    message = message,
-                ),
-                plan,
-            )
+            if (target.isCurrentUnforked(requirePrivateRoom = true) &&
+                target.canDisplayProfileNow(target.session.botProfile) &&
+                (target.session.botProfile == null || target.session.botProfile == primaryBot)
+            ) {
+                showMeeting(
+                    resolvePrivateWorkgroupOrigin(
+                        workgroupStore = workgroupStore,
+                        attachmentStore = attachmentStore,
+                        session = target.session,
+                        primaryBot = primaryBot,
+                        message = message,
+                    ),
+                    plan,
+                )
+            }
         }
     } else {
         null
     }
 
 internal fun buildGroupTimelineSlot(
-    currentRoom: HostedGroupRoom?,
+    target: ActiveChatSessionTarget,
     p: Palette,
     groups: HostedGroups,
     workgroupStore: WorkgroupDraftStore,
     markers: MessageReadState,
     mayRead: Boolean,
-    minimal: Boolean,
     sharing: TranscriptSharing?,
     state: ChatState,
-    session: SessionState,
     accountLibrary: AccountLibrary,
     inboxState: RootResultAndInboxState,
     profiles: BotProfileStore,
-    uiAuth: Int,
-    canDisplayProfile: (String?) -> Boolean,
-    canEditTarget: (SessionState) -> Boolean,
     openGroup: (HostedGroupRoom) -> Unit,
     openMemberApproval: (HostedGroupMember) -> Unit,
-    sendGroup: (SessionState, String, List<ComposerAttachment>, Boolean) -> Boolean,
+    sendGroup: (SessionState, String, List<ComposerAttachment>, Boolean) -> Unit,
     showMeeting: (WorkgroupOrigin, WorkgroupProposal) -> Unit,
     handle401: (Int) -> Unit,
 ): (@Composable (Modifier) -> Unit)? =
-    currentRoom
-        ?.takeIf { canDisplayProfile(it.profile) && groups.canReadRoom(it) }
+    target.room
+        ?.takeIf { target.canReadRoomNow(groups, it) }
         ?.let { room ->
+            val session = target.session
             { area ->
-                val canReadRoom = canDisplayProfile(room.profile) && groups.canReadRoom(room)
+                val canReadRoom = target.canReadRoomNow(groups, room)
                 HostedGroupTimeline(
                     p,
                     groups,
@@ -210,11 +219,11 @@ internal fun buildGroupTimelineSlot(
                     onShare = sharing?.open,
                     onKeep =
                         buildGroupKeepAction(
+                            target = target,
+                            groups = groups,
                             mayRead = mayRead,
                             canReadRoom = canReadRoom,
-                            minimal = minimal,
                             state = state,
-                            session = session,
                             room = room,
                             accountLibrary = accountLibrary,
                         ),
@@ -230,43 +239,54 @@ internal fun buildGroupTimelineSlot(
                     onEventRevealed = { inboxState.clearGroupEvent() },
                     onOpenEvent =
                         buildGroupOpenEventAction(
+                            target = target,
                             groups = groups,
-                            canDisplayProfile = canDisplayProfile,
                             openGroup = openGroup,
                             inboxState = inboxState,
                             state = state,
                         ),
                     avatars = profiles.avatars,
                     onMemberApproval = openMemberApproval,
-                    onMention = {
-                        session.input = groupMentionText(session.input, it)
+                    onMention = { mention ->
+                        if (target.canReadRoomNow(groups, room) &&
+                            target.canWriteNow(requireChatPermission = false)
+                        ) {
+                            session.input = groupMentionText(session.input, mention)
+                        }
                     },
                     onPrepareAssignment = { text ->
-                        canEditTarget(session) &&
+                        target.canReadRoomNow(groups, room) &&
+                            target.canWriteNow(requireChatPermission = false) &&
                             session.appendToDraft(text)
                     },
                     input = session.input,
                     sending = session.groupSending,
                     sentRevision = session.groupSentRevision,
-                    canFollowUp = canReadRoom && canEditTarget(session),
+                    canFollowUp = canReadRoom && target.canEditTargetNow(session),
                     onWorkgroupProposal = { event, plan ->
-                        showMeeting(
-                            buildGroupWorkgroupProposalOrigin(
-                                workgroupStore = workgroupStore,
-                                room = room,
-                                event = event,
-                                plan = plan,
-                            ),
-                            plan,
-                        )
+                        if (target.isCurrent() && target.canReadRoomNow(groups, room)) {
+                            showMeeting(
+                                buildGroupWorkgroupProposalOrigin(
+                                    workgroupStore = workgroupStore,
+                                    room = room,
+                                    event = event,
+                                    plan = plan,
+                                ),
+                                plan,
+                            )
+                        }
                     },
                     onResumeSend = { intent ->
-                        sendGroup(
-                            session,
-                            intent.text,
-                            intent.files,
-                            intent.consumeDraft,
-                        )
+                        if (target.canReadRoomNow(groups, room) &&
+                            target.canWriteNow(requireChatPermission = false)
+                        ) {
+                            sendGroup(
+                                session,
+                                intent.text,
+                                intent.files,
+                                intent.consumeDraft,
+                            )
+                        }
                     },
                     boundedState = groupBoundedStateOrNull(canReadRoom, groups, room),
                     onContinueDiscussion =
@@ -274,10 +294,69 @@ internal fun buildGroupTimelineSlot(
                             canReadRoom = canReadRoom,
                             groups = groups,
                             room = room,
-                            state = state,
-                            uiAuth = uiAuth,
+                            target = target,
                             handle401 = handle401,
                         ),
                 )
             }
         }
+
+internal fun buildChatGroupSlice(
+    target: ActiveChatSessionTarget,
+    transcriptAvailable: Boolean,
+    p: Palette,
+    groups: HostedGroups,
+    workgroupStore: WorkgroupDraftStore,
+    attachmentStore: ComposerAttachmentStore,
+    markers: MessageReadState,
+    mayRead: Boolean,
+    sharing: TranscriptSharing?,
+    state: ChatState,
+    accountLibrary: AccountLibrary,
+    inboxState: RootResultAndInboxState,
+    profiles: BotProfileStore,
+    primaryBot: String?,
+    openGroup: (HostedGroupRoom) -> Unit,
+    openMemberApproval: (HostedGroupMember) -> Unit,
+    sendGroup: (SessionState, String, List<ComposerAttachment>, Boolean) -> Unit,
+    showMeeting: (WorkgroupOrigin, WorkgroupProposal) -> Unit,
+    handle401: (Int) -> Unit,
+): ChatGroupSlice =
+    ChatGroupSlice(
+        locationSharingRoom = target.room,
+        groupHistory = target.room?.takeIf { transcriptAvailable }?.let(groups::history),
+        groupTimeline =
+            buildGroupTimelineSlot(
+                target = target,
+                p = p,
+                groups = groups,
+                workgroupStore = workgroupStore,
+                markers = markers,
+                mayRead = mayRead,
+                sharing = sharing,
+                state = state,
+                accountLibrary = accountLibrary,
+                inboxState = inboxState,
+                profiles = profiles,
+                openGroup = openGroup,
+                openMemberApproval = openMemberApproval,
+                sendGroup = sendGroup,
+                showMeeting = showMeeting,
+                handle401 = handle401,
+            ),
+        onRevealGroupEvent = { eventId ->
+            target.room
+                ?.takeIf { target.isCurrent() && target.canReadRoomNow(groups, it) }
+                ?.let { room ->
+                    inboxState.requestGroupEvent(GroupEventLocation(room.key, eventId))
+                }
+        },
+        onWorkgroupProposal =
+            buildPrivateWorkgroupProposalAction(
+                target = target,
+                primaryBot = primaryBot,
+                workgroupStore = workgroupStore,
+                attachmentStore = attachmentStore,
+                showMeeting = showMeeting,
+            ),
+    )

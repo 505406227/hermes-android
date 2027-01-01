@@ -1,5 +1,8 @@
 package app.hermes.android
 
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -10,9 +13,12 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -20,7 +26,9 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class Wave5ChatSlicesAndParityBridgeTest {
@@ -53,6 +61,7 @@ class Wave5ChatSlicesAndParityBridgeTest {
     private lateinit var markers: MessageReadState
     private lateinit var navigation: MobileNavigation
     private lateinit var index: LibraryArtifactIndex
+    private lateinit var access: RootSessionAccessPolicy
 
     @Before
     fun setup() {
@@ -89,6 +98,21 @@ class Wave5ChatSlicesAndParityBridgeTest {
         markers = MessageReadState(prefs, account)
         navigation = MobileNavigation(HomePage.Chat, account, state.authGeneration)
         index = LibraryArtifactIndex(device, account)
+        access =
+            RootSessionAccessPolicy(
+                state = state,
+                profiles = profiles,
+                botPreferences = BotProfilePreferences(prefs, account),
+                groups = groups,
+                readingPositions = ChatReadingPositionStore(prefs, account),
+                inputHistories = ComposerHistoryBook(device, account, api),
+            ).apply {
+                bindDirectoryOwners(
+                    sprint,
+                    PersonalSessionAccess(prefs, recoverSources = { emptySet() }),
+                    taskAccess,
+                )
+            }
     }
 
     @After
@@ -104,6 +128,61 @@ class Wave5ChatSlicesAndParityBridgeTest {
         runBlocking { profiles.refreshDirectory() }
     }
 
+    private fun makeTarget(
+        session: SessionState = this.session,
+        capturedAuth: Int = state.authGeneration,
+        profile: String? = session.botProfile,
+        room: HostedGroupRoom? = null,
+        minimal: Boolean = false,
+        showVerifiedHistory: Boolean = true,
+        showSessionHistory: Boolean = true,
+        isPrivateAuthority: Boolean = true,
+        crossesForkBoundary: (SessionState) -> Boolean = { access.crossesForkBoundary(it) },
+    ): ActiveChatSessionTarget =
+        ActiveChatSessionTarget(
+            state = state,
+            session = session,
+            capturedAuth = capturedAuth,
+            profile = profile,
+            room = room,
+            minimal = minimal,
+            showVerifiedHistory = showVerifiedHistory,
+            showSessionHistory = showSessionHistory,
+            isPrivateAuthority = isPrivateAuthority,
+            access = access,
+            crossesForkBoundary = crossesForkBoundary,
+        )
+
+    private fun seedBoundDraftRoom(
+        roomId: String = "room-1",
+        roomProfile: String = profile,
+    ): Pair<HostedGroups, HostedGroupRoom> {
+        val roomKey = "group:${roomProfile.length}:$roomProfile:$roomId"
+        val member =
+            JSONObject()
+                .put("member_id", roomProfile)
+                .put("profile", roomProfile)
+                .put("handle", roomProfile)
+                .put("display_name", roomProfile)
+                .put("target", JSONObject().put("kind", "local").put("profile", roomProfile))
+        val roomJson =
+            JSONObject()
+                .put("profile", roomProfile)
+                .put("room_id", roomId)
+                .put("name", "Design")
+                .put("created", false)
+                .put("updated_at", 1.0)
+                .put("members", JSONArray().put(member))
+        device
+            .accountPreferences("groups", account)
+            .edit()
+            .putString("bind:$roomKey", roomJson.toString())
+            .commit()
+        val seededGroups = HostedGroups(device, account) { error("No gateway") }
+        val seededRoom = requireNotNull(seededGroups.roomForDraft(roomKey))
+        return seededGroups to seededRoom
+    }
+
     private fun liveTurnWithNative(checkpoint: NativeCheckpoint = NativeCheckpoint()): LiveTurn =
         LiveTurn().apply {
             native =
@@ -114,22 +193,21 @@ class Wave5ChatSlicesAndParityBridgeTest {
 
     @Test
     fun chatSessionAccessRetryAndReadStateEnforceForkAndAuthGuards() {
+        val blockedTarget =
+            makeTarget(
+                showVerifiedHistory = false,
+                showSessionHistory = true,
+            )
         val blocked =
             buildChatSessionAccess(
+                target = blockedTarget,
                 hint = "hint",
-                showVerifiedHistory = false,
                 mixedForkHistory = true,
-                showSessionHistory = true,
-                currentRoom = null,
                 directoryVerified = true,
                 defaultProfile = "fallback",
                 groups = groups,
-                session = session,
-                minimal = false,
                 onDeviceEngine = true,
                 availableHeight = 640.dp,
-                canDisplayProfile = { true },
-                canChat = { true },
             )
         assertFalse(blocked.allowHistory)
         assertEquals("这份草稿关联了两个会话。请从列表重新选择原会话。", blocked.historyBlockedMessage)
@@ -139,7 +217,7 @@ class Wave5ChatSlicesAndParityBridgeTest {
         assertTrue(blocked.onDeviceEngine)
 
         var retries = 0
-        val retryAction = buildRetryHistoryAction(taskAccess, session) { retries++ }
+        val retryAction = buildRetryHistoryAction(blockedTarget, taskAccess) { retries++ }
         retryAction()
         assertEquals(1, retries)
 
@@ -148,25 +226,28 @@ class Wave5ChatSlicesAndParityBridgeTest {
         assertEquals(1, retries)
 
         refreshRoster(listOf(profile, "other"))
-        assertSame(markers, readStateForActiveChat(markers, true, state, state.authGeneration, navigation, session))
-        assertNull(readStateForActiveChat(markers, false, state, state.authGeneration, navigation, session))
-        assertNull(readStateForActiveChat(markers, true, state, state.authGeneration + 1, navigation, session))
+        val currentTarget = makeTarget()
+        assertSame(markers, readStateForActiveChat(currentTarget, markers, true, navigation))
+        assertNull(readStateForActiveChat(currentTarget, markers, false, navigation))
+        val staleAuthTarget = makeTarget(capturedAuth = state.authGeneration + 1)
+        assertNull(readStateForActiveChat(staleAuthTarget, markers, true, navigation))
         navigation.page = HomePage.Messages
-        assertNull(readStateForActiveChat(markers, true, state, state.authGeneration, navigation, session))
+        assertNull(readStateForActiveChat(currentTarget, markers, true, navigation))
         navigation.page = HomePage.Chat
         state.logged = false
-        assertNull(readStateForActiveChat(markers, true, state, state.authGeneration, navigation, session))
+        assertNull(readStateForActiveChat(currentTarget, markers, true, navigation))
     }
 
     @Test
-    fun turnReviewTakeoverAndVerifiedLiveReplyGuardOwnershipAndRevocation() {
+    fun turnReviewTakeoverVerifiedLiveReplyAndAmbiguousCallIdGuardOwnershipAndRevocation() {
         val turn = liveTurnWithNative()
         session.live = turn
+        val target = makeTarget()
         var inspected = 0
         var retried = 0
         val review =
             buildChatTurnReviewAction(
-                session = session,
+                target = target,
                 taskAccess = taskAccess,
                 onInspectInterrupted = { _, _, manual ->
                     if (manual) inspected++
@@ -182,54 +263,148 @@ class Wave5ChatSlicesAndParityBridgeTest {
 
         val checkpoint = NativeCheckpoint(admissionId = "adm-1", maybeAccepted = true)
         session.nativePending = checkpoint
+        sprint.markPhysicalSessionDenied(profileSessionKey(profile, "sid-1"))
         performChatTurnTakeover(
             turn = turn,
-            session = session,
+            target = target,
             state = state,
             taskAccess = taskAccess,
             sprint = sprint,
-            canChat = { true },
-            isSessionDenied = { true },
             onObserveDirectorySession = { error("Should not observe denied session") },
             onConnectNative = { _, _, _ -> error("Should not connect denied session") },
         )
         assertEquals("当前无法接管。请先核对会话。", session.queueNotice)
 
+        val cleanSession = state.trackSession("sid-clean", profile, fromNativeCreate = true)
+        state.currentKey = cleanSession.key
+        cleanSession.live = turn
+        cleanSession.nativePending = checkpoint
+        val cleanTarget = makeTarget(session = cleanSession)
         var capturedAllow: (() -> Boolean)? = null
         performChatTurnTakeover(
             turn = turn,
-            session = session,
+            target = cleanTarget,
             state = state,
             taskAccess = taskAccess,
             sprint = sprint,
-            canChat = { true },
-            isSessionDenied = { false },
             onObserveDirectorySession = { error("Should not observe") },
             onConnectNative = { _, _, allow -> capturedAllow = allow },
         )
         val allowTakeover = requireNotNull(capturedAllow)
         assertTrue(allowTakeover())
 
-        session.nativePending = checkpoint.copy(admissionId = "adm-2")
+        cleanSession.nativePending = checkpoint.copy(admissionId = "adm-2")
         assertFalse(allowTakeover())
-        session.nativePending = checkpoint
+        cleanSession.nativePending = checkpoint
+        assertTrue(allowTakeover())
+
+        val other = state.trackSession("sid-other", profile, fromNativeCreate = true)
+        state.currentKey = other.key
+        assertFalse(allowTakeover())
+        state.currentKey = cleanSession.key
         assertTrue(allowTakeover())
 
         refreshRoster(listOf("other"))
         assertFalse(allowTakeover())
+        refreshRoster(listOf(profile, "other"))
 
         val verified =
             buildVerifiedLiveReplyAction(
-                session,
+                cleanTarget,
                 taskAccess,
                 index,
                 SessionArtifactReconciler(index, ConfirmedDeliveries(index::sourceOwner)),
             )
         assertNull(verified(turn, emptyList()))
+
+        cleanSession.storedSessionId = "h-1"
+        cleanSession.historyEpoch = 3L
+        assertTrue(
+            shouldRefreshAmbiguousCallId(
+                target = cleanTarget,
+                ambiguousRefreshed = AtomicBoolean(false),
+                expectedHistory = "h-1",
+                expectedEpoch = 3L,
+                expectedOwner = "owner-a",
+                currentOwner = "owner-a",
+            ),
+        )
+        val dedup = AtomicBoolean(false)
+        assertTrue(
+            shouldRefreshAmbiguousCallId(
+                target = cleanTarget,
+                ambiguousRefreshed = dedup,
+                expectedHistory = "h-1",
+                expectedEpoch = 3L,
+                expectedOwner = "owner-a",
+                currentOwner = "owner-a",
+            ),
+        )
+        assertFalse(
+            shouldRefreshAmbiguousCallId(
+                target = cleanTarget,
+                ambiguousRefreshed = dedup,
+                expectedHistory = "h-1",
+                expectedEpoch = 3L,
+                expectedOwner = "owner-a",
+                currentOwner = "owner-a",
+            ),
+        )
+        assertFalse(
+            shouldRefreshAmbiguousCallId(
+                target = cleanTarget,
+                ambiguousRefreshed = AtomicBoolean(false),
+                expectedHistory = "h-2",
+                expectedEpoch = 3L,
+                expectedOwner = "owner-a",
+                currentOwner = "owner-a",
+            ),
+        )
+        assertFalse(
+            shouldRefreshAmbiguousCallId(
+                target = cleanTarget,
+                ambiguousRefreshed = AtomicBoolean(false),
+                expectedHistory = "h-1",
+                expectedEpoch = 4L,
+                expectedOwner = "owner-a",
+                currentOwner = "owner-a",
+            ),
+        )
+        assertFalse(
+            shouldRefreshAmbiguousCallId(
+                target = cleanTarget,
+                ambiguousRefreshed = AtomicBoolean(false),
+                expectedHistory = "h-1",
+                expectedEpoch = 3L,
+                expectedOwner = "owner-a",
+                currentOwner = "owner-b",
+            ),
+        )
+        assertFalse(
+            shouldRefreshAmbiguousCallId(
+                target = makeTarget(session = cleanSession, crossesForkBoundary = { true }),
+                ambiguousRefreshed = AtomicBoolean(false),
+                expectedHistory = "h-1",
+                expectedEpoch = 3L,
+                expectedOwner = "owner-a",
+                currentOwner = "owner-a",
+            ),
+        )
+        state.authGeneration += 1
+        assertFalse(
+            shouldRefreshAmbiguousCallId(
+                target = cleanTarget,
+                ambiguousRefreshed = AtomicBoolean(false),
+                expectedHistory = "h-1",
+                expectedEpoch = 3L,
+                expectedOwner = "owner-a",
+                currentOwner = "owner-a",
+            ),
+        )
     }
 
     @Test
-    fun groupContinueAndKeepEnforceCancellationPostCallAuthAnd401() =
+    fun groupActionsAndContinueEnforceRevocationStaleTargetPostCallAuthAnd401() =
         runBlocking {
             assertEquals(
                 Result.success(Unit),
@@ -302,116 +477,206 @@ class Wave5ChatSlicesAndParityBridgeTest {
             }
             assertTrue(rethrown)
 
-            val room =
-                HostedGroupRoom(
-                    profile = profile,
-                    id = "room-1",
-                    name = "Design",
-                    members = emptyList(),
-                    created = true,
-                    updatedAt = 0L,
+            val (seededGroups, room) = seedBoundDraftRoom()
+            val roomSession =
+                state.trackSession("sid-room", profile, fromNativeCreate = true).apply {
+                    hostedRoomKey = room.key
+                }
+            state.currentKey = roomSession.key
+            val roomTarget =
+                makeTarget(
+                    session = roomSession,
+                    room = room,
+                    showVerifiedHistory = false,
+                    showSessionHistory = true,
                 )
             val inboxState = RootResultAndInboxState(state.authGeneration, { state.authGeneration }, { state.logged })
-            var opened = false
-            val openEvent = buildGroupOpenEventAction(groups, { false }, { opened = true }, inboxState, state)
+            var opened = 0
+            val openEvent = buildGroupOpenEventAction(roomTarget, seededGroups, { opened++ }, inboxState, state)
             openEvent(room, "evt-9")
-            assertFalse(opened)
+            assertEquals(1, opened)
+
+            val revokedRoom = room.copy(profile = "revoked-profile", id = "room-2")
+            openEvent(revokedRoom, "evt-10")
+            assertEquals(1, opened)
             assertEquals("来源群已不可访问", state.hint)
 
-            val privateProposal =
-                buildPrivateWorkgroupProposalAction(
-                    currentRoom = room,
-                    session = session,
-                    primaryBot = profile,
+            val other = state.trackSession("sid-other", profile, fromNativeCreate = true)
+            state.currentKey = other.key
+            openEvent(room, "evt-11")
+            assertEquals(1, opened)
+            state.currentKey = roomSession.key
+
+            var kept = 0
+            val cacheDir = temp.newFolder("wave2-cache")
+            val wave2Device =
+                object : ContextWrapper(device) {
+                    override fun getApplicationContext(): Context = this
+
+                    override fun getFilesDir(): File = device.filesDir
+
+                    override fun getCacheDir(): File = cacheDir
+
+                    override fun getSharedPreferences(
+                        name: String,
+                        mode: Int,
+                    ): SharedPreferences = device.getSharedPreferences(name, mode)
+                }
+            val library =
+                AccountLibrary(
+                    controller =
+                        Wave2WorkspaceController(
+                            context = wave2Device,
+                            api = api,
+                            sprint = sprint,
+                            accountKey = account,
+                            scope = state.appScope,
+                            currentAuthGeneration = { state.authGeneration },
+                            isLogged = { state.logged },
+                            isProfileAllowed = { true },
+                            directoryGrant = profiles::avatarGrant,
+                        ),
+                    groups = seededGroups,
+                    current = { true },
+                    canDisplay = { true },
+                    denied = { _, _ -> false },
+                    aliases = { _, _ -> emptySet() },
+                )
+            val keepAction =
+                requireNotNull(
+                    buildGroupKeepAction(
+                        target = roomTarget,
+                        groups = seededGroups,
+                        mayRead = true,
+                        canReadRoom = true,
+                        state = state,
+                        room = room,
+                        accountLibrary = library,
+                    ),
+                )
+            val event =
+                HostedGroupEvent(
+                    seq = 1L,
+                    id = "e-1",
+                    memberId = profile,
+                    author = profile,
+                    text = "hi",
+                    mine = false,
+                    threadId = "t-1",
+                    files = emptyList(),
+                )
+            state.hint = ""
+            seededGroups.retainProfiles(setOf("other"))
+            keepAction(event, null)
+            assertEquals(0, kept)
+            assertEquals("", state.hint)
+
+            val groupSlice =
+                buildChatGroupSlice(
+                    target = roomTarget,
+                    transcriptAvailable = false,
+                    p = LightPalette,
+                    groups = seededGroups,
                     workgroupStore = WorkgroupDraftStore(device, account),
                     attachmentStore = ComposerAttachmentStore(device),
-                    showMeeting = { _, _ -> },
+                    markers = markers,
+                    mayRead = true,
+                    sharing = null,
+                    state = state,
+                    accountLibrary = library,
+                    inboxState = inboxState,
+                    profiles = profiles,
+                    primaryBot = profile,
+                    openGroup = { kept++ },
+                    openMemberApproval = {},
+                    sendGroup = { _, _, _, _ -> },
+                    showMeeting = { _, _ -> error("Should not show meeting for group room") },
+                    handle401 = {},
                 )
-            assertNull(privateProposal)
+            inboxState.clearGroupEvent()
+            groupSlice.onRevealGroupEvent("evt-revoked")
+            assertNull(inboxState.requestedGroupEvent)
+            assertNull(groupSlice.onWorkgroupProposal)
+
+            var meetingShown = 0
+            val privateTarget = makeTarget(session = session, room = null)
+            state.currentKey = session.key
+            val privateProposal =
+                requireNotNull(
+                    buildPrivateWorkgroupProposalAction(
+                        target = privateTarget,
+                        primaryBot = profile,
+                        workgroupStore = WorkgroupDraftStore(device, account),
+                        attachmentStore = ComposerAttachmentStore(device),
+                        showMeeting = { _, _ -> meetingShown++ },
+                    ),
+                )
+            val msg = ChatMsg(role = "assistant", parts = listOf(Part.Text("plan")))
+            val proposal = WorkgroupProposal(project = "Demo", stage = WorkgroupStage.DESIGN, brief = "Prompt")
+            privateProposal(msg, proposal)
+            assertEquals(1, meetingShown)
+            session.forkQuarantined = true
+            privateProposal(msg, proposal)
+            assertEquals(1, meetingShown)
+            session.forkQuarantined = false
+            state.currentKey = other.key
+            privateProposal(msg, proposal)
+            assertEquals(1, meetingShown)
         }
 
     @Test
-    fun slashAllowWorkflowGuardAndComposerTargetCurrentEnforceInvariants() =
+    fun slashWorkflowRewriteUnavailableRouteRefreshAndRewindEnforceInvariants() =
         runBlocking {
             val location = requireNotNull(taskAccess.locate(session))
             val route = taskAccess.routeEpoch
             assertTrue(isNativeComposerTargetCurrent(state, session) { false })
             assertFalse(isNativeComposerTargetCurrent(state, session) { true })
 
+            val target = makeTarget()
             assertTrue(
                 isSlashCommandAllowed(
-                    minimal = false,
+                    target = target,
                     chatOwnsKeyboard = true,
-                    canEditTarget = true,
-                    currentRoom = null,
-                    showVerifiedHistory = true,
-                    showSessionHistory = true,
-                    canChat = true,
                     isImporting = false,
                     taskAccess = taskAccess,
                     commandRoute = route,
                     reviewedTask = location,
-                    session = session,
                 ),
             )
             assertFalse(
                 isSlashCommandAllowed(
-                    minimal = true,
+                    target = makeTarget(minimal = true),
                     chatOwnsKeyboard = true,
-                    canEditTarget = true,
-                    currentRoom = null,
-                    showVerifiedHistory = true,
-                    showSessionHistory = true,
-                    canChat = true,
                     isImporting = false,
                     taskAccess = taskAccess,
                     commandRoute = route,
                     reviewedTask = location,
-                    session = session,
                 ),
             )
             assertFalse(
                 isSlashCommandAllowed(
-                    minimal = false,
+                    target = makeTarget(showVerifiedHistory = false),
                     chatOwnsKeyboard = true,
-                    canEditTarget = true,
-                    currentRoom = null,
-                    showVerifiedHistory = false,
-                    showSessionHistory = true,
-                    canChat = true,
                     isImporting = false,
                     taskAccess = taskAccess,
                     commandRoute = route,
                     reviewedTask = location,
-                    session = session,
                 ),
             )
             assertFalse(
                 isSlashCommandAllowed(
-                    minimal = false,
+                    target = target,
                     chatOwnsKeyboard = true,
-                    canEditTarget = true,
-                    currentRoom = null,
-                    showVerifiedHistory = true,
-                    showSessionHistory = true,
-                    canChat = true,
                     isImporting = false,
                     taskAccess = taskAccess,
                     commandRoute = route + 1,
                     reviewedTask = location,
-                    session = session,
                 ),
             )
 
             assertNull(
                 buildConfirmWorkflowTurnAction(
-                    isPrivateAuthority = false,
-                    session = session,
-                    state = state,
-                    uiAuth = state.authGeneration,
-                    activeChatProfile = profile,
-                    isSessionDenied = { false },
-                    crossesForkBoundary = { false },
+                    target = makeTarget(isPrivateAuthority = false),
                     onStartNative = { _, _, _, _ -> true },
                 ),
             )
@@ -419,13 +684,7 @@ class Wave5ChatSlicesAndParityBridgeTest {
             val confirm =
                 requireNotNull(
                     buildConfirmWorkflowTurnAction(
-                        isPrivateAuthority = true,
-                        session = session,
-                        state = state,
-                        uiAuth = state.authGeneration,
-                        activeChatProfile = profile,
-                        isSessionDenied = { false },
-                        crossesForkBoundary = { false },
+                        target = target,
                         onStartNative = { _, _, _, display ->
                             startedDisplay = display
                             true
@@ -437,16 +696,23 @@ class Wave5ChatSlicesAndParityBridgeTest {
             assertEquals("shown", startedDisplay)
 
             startedDisplay = null
+            val mismatched =
+                requireNotNull(
+                    buildConfirmWorkflowTurnAction(
+                        target = makeTarget(profile = "other"),
+                        onStartNative = { _, _, _, _ ->
+                            startedDisplay = "bad"
+                            true
+                        },
+                    ),
+                )
+            assertFalse(mismatched(review))
+            assertNull(startedDisplay)
+
             val forked =
                 requireNotNull(
                     buildConfirmWorkflowTurnAction(
-                        isPrivateAuthority = true,
-                        session = session,
-                        state = state,
-                        uiAuth = state.authGeneration,
-                        activeChatProfile = profile,
-                        isSessionDenied = { false },
-                        crossesForkBoundary = { true },
+                        target = makeTarget(crossesForkBoundary = { true }),
                         onStartNative = { _, _, _, _ ->
                             startedDisplay = "bad"
                             true
@@ -455,6 +721,185 @@ class Wave5ChatSlicesAndParityBridgeTest {
                 )
             assertFalse(forked(review))
             assertNull(startedDisplay)
+
+            var rewriteStarts = 0
+            val rewritePrivate =
+                requireNotNull(
+                    buildChatRewriteAsNewAction(
+                        target = target,
+                        mayRead = true,
+                        toolsEditable = true,
+                        groups = groups,
+                        chatContracts = mapOf(profile to NativeChatContract.PlainDesktop),
+                        scope = state.appScope,
+                        onSendGroup = { _, _, _ -> error("Not a group") },
+                        onStartRewritten = { _, _, _, _ ->
+                            rewriteStarts++
+                            true
+                        },
+                    ),
+                )
+            val other = state.trackSession("sid-other", profile, fromNativeCreate = true)
+            state.currentKey = other.key
+            assertFalse(rewritePrivate("hi") {})
+            assertEquals(0, rewriteStarts)
+            state.currentKey = session.key
+            assertTrue(rewritePrivate("hi") {})
+            assertEquals(1, rewriteStarts)
+
+            val (seededGroups, room) = seedBoundDraftRoom(roomId = "room-rw")
+            val roomSession =
+                state.trackSession("sid-room-rw", profile, fromNativeCreate = true).apply {
+                    hostedRoomKey = room.key
+                }
+            state.currentKey = roomSession.key
+            var groupSends = 0
+            val rewriteGroup =
+                requireNotNull(
+                    buildChatRewriteAsNewAction(
+                        target = makeTarget(session = roomSession, room = room),
+                        mayRead = true,
+                        toolsEditable = true,
+                        groups = seededGroups,
+                        chatContracts = emptyMap(),
+                        scope = state.appScope,
+                        onSendGroup = { _, _, _ ->
+                            groupSends++
+                            true
+                        },
+                        onStartRewritten = { _, _, _, _ -> error("Not private") },
+                    ),
+                )
+            assertTrue(rewriteGroup("msg") {})
+            assertEquals(1, groupSends)
+            seededGroups.retainProfiles(setOf("other"))
+            assertFalse(rewriteGroup("msg") {})
+            assertEquals(1, groupSends)
+
+            state.currentKey = session.key
+            session.live = liveTurnWithNative()
+            profiles.reportChatRouteFailure(profile, ApiException("missing", 404))
+            val refreshTracked =
+                requireNotNull(
+                    buildUnavailableRouteRefreshForSession(
+                        target = target,
+                        api = api,
+                        profiles = profiles,
+                        sprint = sprint,
+                        taskAccess = taskAccess,
+                        inFlight = AtomicBoolean(false),
+                        scope = state.appScope,
+                        retryLast = { _, _ -> false },
+                        handle401 = {},
+                    ),
+                )
+            state.currentKey = other.key
+            assertFalse(target.isCurrent())
+            assertTrue(target.isTracked())
+            assertNotNull(refreshTracked)
+            state.sessions.remove(session.key)
+            assertFalse(target.isTracked())
+
+            val pendingCalls = mutableListOf<String>()
+            val noAuthRewind =
+                buildRootChatRewindActions(
+                    target = makeTarget(session = other, isPrivateAuthority = true),
+                    state = state,
+                    authoritativeHistoryCurrent = false,
+                    expectedHistoryFingerprint = null,
+                    commandRoute = route,
+                    stillPendingRewrite = {
+                        pendingCalls.add("checked")
+                        false
+                    },
+                    sprint = sprint,
+                    taskAccess = taskAccess,
+                    onReloadHistory = {},
+                    attachmentStore = ComposerAttachmentStore(device),
+                    supportsStructuredReply = { false },
+                    onApplyLocalRewind = { _, _ -> },
+                    onSubmitRewoundTurn = { _, _, _, _ -> },
+                    handle401 = {},
+                )
+            assertNull(noAuthRewind.onEditResend)
+            assertNull(noAuthRewind.onUndoLastTurn)
+            assertNull(noAuthRewind.onRegenerateLast)
+            assertNotNull(noAuthRewind.onRestorePendingRewind)
+            assertNotNull(noAuthRewind.onCheckPendingRewindProgress)
+            noAuthRewind.onRestorePendingRewind?.invoke()
+            noAuthRewind.onCheckPendingRewindProgress?.invoke()
+            assertEquals(2, pendingCalls.size)
+
+            val noPrivateRewind =
+                buildRootChatRewindActions(
+                    target = makeTarget(session = other, isPrivateAuthority = false),
+                    state = state,
+                    authoritativeHistoryCurrent = true,
+                    expectedHistoryFingerprint = null,
+                    commandRoute = route,
+                    stillPendingRewrite = { false },
+                    sprint = sprint,
+                    taskAccess = taskAccess,
+                    onReloadHistory = {},
+                    attachmentStore = ComposerAttachmentStore(device),
+                    supportsStructuredReply = { false },
+                    onApplyLocalRewind = { _, _ -> },
+                    onSubmitRewoundTurn = { _, _, _, _ -> },
+                    handle401 = {},
+                )
+            assertNotNull(noPrivateRewind.onEditResend)
+            assertNotNull(noPrivateRewind.onUndoLastTurn)
+            assertNotNull(noPrivateRewind.onRegenerateLast)
+            assertNull(noPrivateRewind.onRestorePendingRewind)
+            assertNull(noPrivateRewind.onCheckPendingRewindProgress)
+            assertNull(noPrivateRewind.onBringBackPendingRewindDraft)
+
+            val noSidRewind =
+                buildRootChatRewindActions(
+                    target =
+                        makeTarget(
+                            session = SessionState("draft-no-sid").apply { botProfile = profile },
+                            isPrivateAuthority = true,
+                        ),
+                    state = state,
+                    authoritativeHistoryCurrent = false,
+                    expectedHistoryFingerprint = null,
+                    commandRoute = route,
+                    stillPendingRewrite = { false },
+                    sprint = sprint,
+                    taskAccess = taskAccess,
+                    onReloadHistory = {},
+                    attachmentStore = ComposerAttachmentStore(device),
+                    supportsStructuredReply = { false },
+                    onApplyLocalRewind = { _, _ -> },
+                    onSubmitRewoundTurn = { _, _, _, _ -> },
+                    handle401 = {},
+                )
+            assertNull(noSidRewind.onRestorePendingRewind)
+            assertNull(noSidRewind.onCheckPendingRewindProgress)
+
+            val rewindSlice =
+                buildChatRewindSlice(
+                    target = makeTarget(session = other),
+                    authoritativeHistoryCurrent = true,
+                    pendingRewrite = null,
+                    rewindActions = noPrivateRewind,
+                    regeneratingSessionKey = other.key,
+                )
+            assertTrue(rewindSlice.canEditResend)
+            assertTrue(rewindSlice.regenerateBusy)
+            other.live = liveTurnWithNative()
+            val busySlice =
+                buildChatRewindSlice(
+                    target = makeTarget(session = other),
+                    authoritativeHistoryCurrent = true,
+                    pendingRewrite = null,
+                    rewindActions = noPrivateRewind,
+                    regeneratingSessionKey = null,
+                )
+            assertFalse(busySlice.canEditResend)
+            assertFalse(busySlice.canRegenerateLast)
+            assertFalse(busySlice.regenerateBusy)
         }
 
     @Test

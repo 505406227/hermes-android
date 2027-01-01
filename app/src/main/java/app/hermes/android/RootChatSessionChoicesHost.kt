@@ -306,6 +306,21 @@ internal class RootChatChoicesHandle(
 )
 
 @Composable
+internal fun RootContextUsageDialogHost(
+    sprint: SprintWorkspaceController,
+    session: SessionState,
+    activeContextSummary: SessionContextSummary?,
+    minimal: Boolean,
+) {
+    if (sprint.contextSessionKey == session.key && activeContextSummary != null && !minimal) {
+        ContextUsageDialog(
+            summary = activeContextSummary,
+            onDismiss = { sprint.contextSessionKey = null },
+        )
+    }
+}
+
+@Composable
 internal fun rememberRootChatSessionChoicesHost(
     choicesState: RootChatChoicesState,
     state: ChatState,
@@ -333,98 +348,17 @@ internal fun rememberRootChatSessionChoicesHost(
     recheckModelChoices: (String, Int) -> Unit,
     requestExplicitControlAttach: (String) -> Unit,
     handle401: (Int) -> Unit,
-): RootChatChoicesHandle =
-    rememberRootChatSessionChoicesHost(
-        choicesState = choicesState,
-        state = state,
-        session = session,
-        activeChatProfile = activeChatProfile,
-        uiAuth = uiAuth,
-        minimal = minimal,
-        isPrivateAuthority = authority.isPrivateAuthority,
-        isInGroupRoom = isInGroupRoom,
-        showVerifiedHistory = showVerifiedHistory,
-        modelGrant = authority.modelGrant,
-        modelRouteIssue = authority.modelRouteIssue,
-        activeRuntimeIssue = activeRuntimeIssue,
-        activeChatRuntimeSummary = authority.activeChatRuntimeSummary,
-        activeChoiceAvailability = authority.activeChoiceAvailability,
-        activeParamState = authority.activeParamState,
-        activeContextSummary = authority.activeContextSummary,
-        readableCatalog = authority.readableCatalog,
-        lastKnownModel = authority.lastKnownModel,
-        activeRouteLoading = authority.activeRouteLoading,
-        pendingChoice = pendingChoice,
-        networkRevision = networkRevision,
-        features = features,
-        sprint = sprint,
-        profiles = profiles,
-        parity = parity,
-        taskAccess = taskAccess,
-        botPreferences = botPreferences,
-        navigation = navigation,
-        historyLoader = historyLoader,
-        directoryPolling = directoryPolling,
-        canChat = canChat,
-        isSessionDenied = isSessionDenied,
-        recheckModelChoices = recheckModelChoices,
-        requestExplicitControlAttach = requestExplicitControlAttach,
-        handle401 = handle401,
-    )
-
-@Composable
-internal fun RootContextUsageDialogHost(
-    sprint: SprintWorkspaceController,
-    session: SessionState,
-    activeContextSummary: SessionContextSummary?,
-    minimal: Boolean,
-) {
-    if (sprint.contextSessionKey == session.key && activeContextSummary != null && !minimal) {
-        ContextUsageDialog(
-            summary = activeContextSummary,
-            onDismiss = { sprint.contextSessionKey = null },
-        )
-    }
-}
-
-@Composable
-internal fun rememberRootChatSessionChoicesHost(
-    choicesState: RootChatChoicesState,
-    state: ChatState,
-    session: SessionState,
-    activeChatProfile: String?,
-    uiAuth: Int,
-    minimal: Boolean,
-    isPrivateAuthority: Boolean,
-    isInGroupRoom: Boolean,
-    showVerifiedHistory: Boolean,
-    modelGrant: Long?,
-    modelRouteIssue: ControlIssue?,
-    activeRuntimeIssue: ControlIssue?,
-    activeChatRuntimeSummary: RuntimeSummary?,
-    activeChoiceAvailability: ChoiceAvailability,
-    activeParamState: SessionParameterState?,
-    activeContextSummary: SessionContextSummary?,
-    readableCatalog: ModelCatalogSnapshot?,
-    lastKnownModel: LastKnownModelSnapshot?,
-    activeRouteLoading: Boolean,
-    pendingChoice: DeferredChoice?,
-    networkRevision: Int,
-    features: HermesFeatures,
-    sprint: SprintWorkspaceController,
-    profiles: BotProfileStore,
-    parity: ParityRootState,
-    taskAccess: TaskAccess,
-    botPreferences: BotProfilePreferences,
-    navigation: MobileNavigation,
-    historyLoader: SessionHistoryLoader,
-    directoryPolling: DirectoryPolling,
-    canChat: (String?) -> Boolean,
-    isSessionDenied: (SessionState) -> Boolean,
-    recheckModelChoices: (String, Int) -> Unit,
-    requestExplicitControlAttach: (String) -> Unit,
-    handle401: (Int) -> Unit,
 ): RootChatChoicesHandle {
+    val isPrivateAuthority = authority.isPrivateAuthority
+    val modelGrant = authority.modelGrant
+    val modelRouteIssue = authority.modelRouteIssue
+    val activeChatRuntimeSummary = authority.activeChatRuntimeSummary
+    val activeChoiceAvailability = authority.activeChoiceAvailability
+    val activeParamState = authority.activeParamState
+    val activeContextSummary = authority.activeContextSummary
+    val readableCatalog = authority.readableCatalog
+    val lastKnownModel = authority.lastKnownModel
+    val activeRouteLoading = authority.activeRouteLoading
     var parameterMenu by remember(session.key, activeChatProfile, modelGrant, uiAuth, minimal) {
         mutableStateOf<SessionMenu?>(null)
     }

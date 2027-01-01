@@ -4,12 +4,13 @@ import androidx.compose.runtime.Composable
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal fun buildChatTurnReviewAction(
-    session: SessionState,
+    target: ActiveChatSessionTarget,
     taskAccess: TaskAccess,
     onInspectInterrupted: (SessionState, LiveTurn, Boolean) -> Unit,
     onRetryHistory: (SessionState) -> Unit,
 ): (LiveTurn) -> Unit =
     { turn ->
+        val session = target.session
         if (taskAccess.locate(session) != null &&
             session.live === turn &&
             !turn.finished
@@ -27,19 +28,18 @@ internal fun buildChatTurnReviewAction(
 
 internal fun performChatTurnTakeover(
     turn: LiveTurn,
-    session: SessionState,
+    target: ActiveChatSessionTarget,
     state: ChatState,
     taskAccess: TaskAccess,
     sprint: SprintWorkspaceController,
-    canChat: (String?) -> Boolean,
-    isSessionDenied: (SessionState) -> Boolean,
     onObserveDirectorySession: (SessionState) -> Unit,
     onConnectNative: (SessionState, LiveTurn, () -> Boolean) -> Unit,
 ) {
-    if (state.current === session &&
+    val session = target.session
+    if (target.isCurrent() &&
         session.live === turn &&
-        canChat(session.botProfile) &&
-        !isSessionDenied(session) &&
+        target.canChatNow(session.botProfile) &&
+        !target.isDeniedNow() &&
         session.hasVerifiedWritableSource(
             state.directory,
             sprint.routinesSnapshots,
@@ -52,15 +52,15 @@ internal fun performChatTurnTakeover(
             return
         }
         val route = taskAccess.routeEpoch
-        val target = taskAccess.locate(session)
+        val location = taskAccess.locate(session)
         val checkpoint = session.nativePending
         onConnectNative(session, turn) {
-            target != null &&
-                state.current === session &&
+            location != null &&
+                target.isCurrent() &&
                 session.nativePending === checkpoint &&
                 route == taskAccess.routeEpoch &&
-                taskAccess.maySubmit(target) &&
-                taskAccess.actionable(target) === session &&
+                taskAccess.maySubmit(location) &&
+                target.ownsTask(taskAccess, location, requireActionable = true) &&
                 session.hasVerifiedWritableSource(
                     state.directory,
                     sprint.routinesSnapshots,
@@ -75,36 +75,33 @@ internal fun performChatTurnTakeover(
 
 @Composable
 internal fun buildChatTurnTakeoverAction(
-    session: SessionState,
+    target: ActiveChatSessionTarget,
     state: ChatState,
     taskAccess: TaskAccess,
     sprint: SprintWorkspaceController,
-    canChat: (String?) -> Boolean,
-    isSessionDenied: (SessionState) -> Boolean,
     onObserveDirectorySession: (SessionState) -> Unit,
     onConnectNative: (SessionState, LiveTurn, () -> Boolean) -> Unit,
 ): ((LiveTurn) -> Unit)? =
-    reviewedPromptTakeover(session, taskAccess) { turn ->
+    reviewedPromptTakeover(target.session, taskAccess) { turn ->
         performChatTurnTakeover(
             turn = turn,
-            session = session,
+            target = target,
             state = state,
             taskAccess = taskAccess,
             sprint = sprint,
-            canChat = canChat,
-            isSessionDenied = isSessionDenied,
             onObserveDirectorySession = onObserveDirectorySession,
             onConnectNative = onConnectNative,
         )
     }
 
 internal fun buildVerifiedLiveReplyAction(
-    session: SessionState,
+    target: ActiveChatSessionTarget,
     taskAccess: TaskAccess,
     libraryIndex: LibraryArtifactIndex,
     artifactReconciler: SessionArtifactReconciler,
 ): (LiveTurn, List<Part>) -> VerifiedLiveReply? =
     { liveTurn, parts ->
+        val session = target.session
         val bot = session.botProfile
         val expectedOwner = bot?.let(libraryIndex::sourceOwner)
         if (expectedOwner == null) {
@@ -120,19 +117,33 @@ internal fun buildVerifiedLiveReplyAction(
         }
     }
 
+internal fun shouldRefreshAmbiguousCallId(
+    target: ActiveChatSessionTarget,
+    ambiguousRefreshed: AtomicBoolean,
+    expectedHistory: String?,
+    expectedEpoch: Long,
+    expectedOwner: String?,
+    currentOwner: String?,
+): Boolean =
+    ambiguousRefreshed.compareAndSet(false, true) &&
+        target.isCurrent() &&
+        !target.isDeniedNow() &&
+        !target.crossesForkNow() &&
+        target.session.historySessionId == expectedHistory &&
+        target.session.historyEpoch == expectedEpoch &&
+        currentOwner == expectedOwner
+
 internal fun buildOnVerifyLiveReplyAction(
-    session: SessionState,
-    state: ChatState,
+    target: ActiveChatSessionTarget,
     api: Api,
     taskAccess: TaskAccess,
     parity: ParityRootState,
     wave2: Wave2WorkspaceController,
     artifactReconciler: SessionArtifactReconciler,
-    isSessionDenied: (SessionState) -> Boolean,
-    crossesForkBoundary: (SessionState) -> Boolean,
     onRequestSessionHistory: (SessionState, Boolean) -> Unit,
 ): (LiveTurn, ChatMsg) -> Unit =
     { _, verifiedRow ->
+        val session = target.session
         val bot = session.botProfile
         val sid =
             artifactReconciler.canonicalHistorySessionId(
@@ -143,7 +154,6 @@ internal fun buildOnVerifyLiveReplyAction(
             !sid.isNullOrBlank() &&
             verifiedRow.serverId != null
         ) {
-            val expectedAuth = state.authGeneration
             val expectedHistory = session.historySessionId
             val expectedEpoch = session.historyEpoch
             val expectedOwner = wave2.libraryIndex.sourceOwner(bot)
@@ -161,15 +171,14 @@ internal fun buildOnVerifyLiveReplyAction(
                     live = true,
                 ),
                 onAmbiguousCallId = {
-                    if (ambiguousRefreshed.compareAndSet(false, true) &&
-                        state.logged &&
-                        state.authGeneration == expectedAuth &&
-                        state.current === session &&
-                        !isSessionDenied(session) &&
-                        !crossesForkBoundary(session) &&
-                        session.historySessionId == expectedHistory &&
-                        session.historyEpoch == expectedEpoch &&
-                        wave2.libraryIndex.sourceOwner(bot) == expectedOwner
+                    if (shouldRefreshAmbiguousCallId(
+                            target = target,
+                            ambiguousRefreshed = ambiguousRefreshed,
+                            expectedHistory = expectedHistory,
+                            expectedEpoch = expectedEpoch,
+                            expectedOwner = expectedOwner,
+                            currentOwner = wave2.libraryIndex.sourceOwner(bot),
+                        )
                     ) {
                         onRequestSessionHistory(session, true)
                     }
@@ -177,3 +186,88 @@ internal fun buildOnVerifyLiveReplyAction(
             )
         }
     }
+
+@Composable
+internal fun buildChatTurnActions(
+    target: ActiveChatSessionTarget,
+    state: ChatState,
+    api: Api,
+    taskAccess: TaskAccess,
+    sprint: SprintWorkspaceController,
+    parity: ParityRootState,
+    wave2: Wave2WorkspaceController,
+    artifactReconciler: SessionArtifactReconciler,
+    runningInput: RunningInput,
+    onRefreshUnavailableRoute: (() -> Unit)?,
+    recoveryActions: (@Composable (() -> Unit) -> Unit)?,
+    onSend: (String) -> Unit,
+    onStop: (LiveTurn) -> Unit,
+    onRetryLastIfActionable: (TaskLocation?, SessionState, RetryLastRequest) -> Unit,
+    onInspectInterrupted: (SessionState, LiveTurn, Boolean) -> Unit,
+    onRetryHistory: (SessionState) -> Unit,
+    onObserveDirectorySession: (SessionState) -> Unit,
+    onConnectNative: (SessionState, LiveTurn, () -> Boolean) -> Unit,
+    onSettled: (LiveTurn) -> Unit,
+    onTogglePart: (SubagentTimelineMessage, Int) -> Unit,
+    onApproval: (LiveTurn, Part.Approval, String) -> Unit,
+    onClarify: (LiveTurn, Part.Clarify, Boolean) -> Unit,
+    onRequestSessionHistory: (SessionState, Boolean) -> Unit,
+): ChatTurnActions {
+    val session = target.session
+    val location = taskAccess.locate(session)
+    return ChatTurnActions(
+        onSend = onSend,
+        onStop = onStop,
+        onRetry = {
+            onRetryLastIfActionable(
+                location,
+                session,
+                RetryLastRequest(RetryLastIntent.InspectOnly),
+            )
+        },
+        onRetryAction = { request ->
+            onRetryLastIfActionable(location, session, request)
+        },
+        onReviewRunning =
+            buildChatTurnReviewAction(
+                target = target,
+                taskAccess = taskAccess,
+                onInspectInterrupted = onInspectInterrupted,
+                onRetryHistory = onRetryHistory,
+            ),
+        onTakeOver =
+            buildChatTurnTakeoverAction(
+                target = target,
+                state = state,
+                taskAccess = taskAccess,
+                sprint = sprint,
+                onObserveDirectorySession = onObserveDirectorySession,
+                onConnectNative = onConnectNative,
+            ),
+        onRefreshUnavailableRoute = onRefreshUnavailableRoute,
+        onSettled = onSettled,
+        onTogglePart = onTogglePart,
+        onApproval = onApproval,
+        onClarify = onClarify,
+        runningInput = runningInput,
+        allowSessionApproval = target.isPrivateAuthority && session.hostedRoomKey == null,
+        verifiedLiveReply =
+            buildVerifiedLiveReplyAction(
+                target = target,
+                taskAccess = taskAccess,
+                libraryIndex = wave2.libraryIndex,
+                artifactReconciler = artifactReconciler,
+            ),
+        onVerifyLiveReply =
+            buildOnVerifyLiveReplyAction(
+                target = target,
+                api = api,
+                taskAccess = taskAccess,
+                parity = parity,
+                wave2 = wave2,
+                artifactReconciler = artifactReconciler,
+                onRequestSessionHistory = onRequestSessionHistory,
+            ),
+        recoveryActions = recoveryActions,
+    )
+}

@@ -243,6 +243,7 @@ internal class RootPaletteRecordRouter(
     private val sessionNavigation: SessionNavigationCoordinator,
     private val scheduleNavigation: ScheduleNavigation,
     private val taskAccess: TaskAccess,
+    private val access: RootSessionAccessPolicy,
     private val sprint: SprintWorkspaceController,
     private val wave2: Wave2WorkspaceController,
     private val groups: HostedGroups,
@@ -253,14 +254,9 @@ internal class RootPaletteRecordRouter(
     private val persistence: WorkspacePersistenceCoordinator,
     private val directoryRouter: DirectorySessionRouter,
     private val attachmentIntake: AttachmentIntake,
-    private val canListSessions: (String?) -> Boolean,
-    private val canEditTarget: (SessionState) -> Boolean,
-    private val isSessionDenied: (SessionState) -> Boolean,
     private val privateDraftRecipient: (String) -> PrivateDraftRecipient?,
     private val localSnapshot: (SessionState) -> UnreadSnapshot,
-    private val setNextProfile: (String?) -> Unit,
     private val revealDestinationChat: () -> Unit,
-    private val minimal: Boolean,
     private val searchState: RootSearchNavigationState,
 ) {
     fun placePrivateDraft(
@@ -279,12 +275,11 @@ internal class RootPaletteRecordRouter(
         }
         val saved =
             state.preparePrivateDraft(profile, recipient.binding.slot) { draft ->
-                canEditTarget(draft) &&
+                access.canEditTarget(draft) &&
                     draft.addPreparedDraft(text, files, attachmentIntake.remainingPhotoSlots(draft))
             } ?: return false
         if (state.composer !== saved) return false
         botPreferences.select(profile)
-        setNextProfile(profile)
         state.nextBot = profile
         state.openComposer()
         persistence.persist()
@@ -310,13 +305,14 @@ internal class RootPaletteRecordRouter(
         owner: TaskOwner,
     ): String? {
         val profile = owner.profile
+        val minimal = botPreferences.activeMode == UsageMode.Minimal
         if (proof is PaletteProof.Project) {
             return openPaletteProjectIfAllowed(
                 proof = proof,
                 owner = owner,
                 retainsOwner = taskAccess.retains(owner),
                 minimal = minimal,
-                canListSessions = canListSessions(profile),
+                canListSessions = access.canListSessions(profile),
                 scheduleNavigation = scheduleNavigation,
                 searchState = searchState,
                 navigation = navigation,
@@ -326,7 +322,7 @@ internal class RootPaletteRecordRouter(
             retainsOwner = taskAccess.retains(owner),
             permissionCheck = proof.permission,
             minimal = minimal,
-            canListSessions = canListSessions(profile),
+            canListSessions = access.canListSessions(profile),
             canLeaveWorkspace = scheduleNavigation.canLeaveWorkspace(),
             canLeavePane = scheduleNavigation.canLeavePane(),
         )?.let { return it }
@@ -399,7 +395,7 @@ internal class RootPaletteRecordRouter(
                                 expectedRow = row,
                                 targetBotProfile = target.botProfile,
                                 profile = profile,
-                                denied = isSessionDenied(target),
+                                denied = access.isSessionDenied(target),
                                 stale = target.stale,
                                 localMatchesTarget = local == null || local === target,
                                 retainsSession = { taskAccess.retains(owner, raw) },
@@ -471,6 +467,7 @@ internal fun RootTransferDestinationOverlay(
     sessionNavigation: SessionNavigationCoordinator,
     scheduleNavigation: ScheduleNavigation,
     taskAccess: TaskAccess,
+    access: RootSessionAccessPolicy,
     libraryActions: LibraryActions,
     botPreferences: BotProfilePreferences,
     persistence: WorkspacePersistenceCoordinator,
@@ -486,16 +483,10 @@ internal fun RootTransferDestinationOverlay(
     isSameDashboardAccount: () -> Boolean,
     canReadAssistPage: () -> Boolean,
     shareAccountLabel: () -> String,
-    canEditTarget: (SessionState) -> Boolean,
-    canListSessions: (String?) -> Boolean,
-    isSessionDenied: (SessionState) -> Boolean,
-    roomSlot: (SessionState) -> String?,
     privateDraftRecipient: (String) -> PrivateDraftRecipient?,
-    nextRoute: () -> String?,
-    setNextProfile: (String?) -> Unit,
     revealDestinationChat: () -> Unit,
-    minimal: Boolean,
 ) {
+    val minimal = botPreferences.activeMode == UsageMode.Minimal
     val scope = rememberCoroutineScope()
     val pageDraft = currentAssistDraft()
     val forwarded = accountLibrary.pendingDraft
@@ -537,8 +528,8 @@ internal fun RootTransferDestinationOverlay(
         if (!state.logged || state.authGeneration != shareAuth || !allowedRecipient(target.botProfile)) {
             return false
         }
-        if (!canEditTarget(target) ||
-            isSessionDenied(target) ||
+        if (!access.canEditTarget(target) ||
+            access.isSessionDenied(target) ||
             directory.index.crossesForkBoundary(target) ||
             target.stale ||
             target.placeholderSid ||
@@ -551,10 +542,10 @@ internal fun RootTransferDestinationOverlay(
         ) {
             return false
         }
-        val room = roomSlot(target)?.let(groups::roomForDraft)
+        val room = access.roomSlot(target)?.let(groups::roomForDraft)
         if (room != null) return page == null && !minimal && groups.canReadRoom(room)
         if (target.hostedRoomKey != null || isExternalChannelSource(target.sourceChannel)) return false
-        if (target.sessionId != null && !canListSessions(target.botProfile)) return false
+        if (target.sessionId != null && !access.canListSessions(target.botProfile)) return false
         return directory.isOpen(target)
     }
 
@@ -568,7 +559,7 @@ internal fun RootTransferDestinationOverlay(
         return state.logged &&
             state.authGeneration == shareAuth &&
             allowedRecipient(owner) &&
-            canListSessions(owner) &&
+            access.canListSessions(owner) &&
             current.isOpen(entry) &&
             !entry.isExternalChannel &&
             !entry.isUnknownSource &&
@@ -683,7 +674,6 @@ internal fun RootTransferDestinationOverlay(
 
         fun finish() {
             botPreferences.select(profile)
-            setNextProfile(profile)
             state.nextBot = profile
             state.openComposer()
             persistence.persist()
@@ -747,7 +737,7 @@ internal fun RootTransferDestinationOverlay(
         currentDirectory = ::shareDirectory,
         canDisplayProfile = ::allowedRecipient,
         newDrafts =
-            (listOfNotNull(nextRoute()) + profiles.directory?.profiles.orEmpty())
+            (listOfNotNull(access.nextRoute()) + profiles.directory?.profiles.orEmpty())
                 .distinct()
                 .filter(::allowedRecipient)
                 .mapNotNull(privateDraftRecipient),

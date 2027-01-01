@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import androidx.compose.runtime.mutableStateOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
@@ -577,6 +578,7 @@ class WorkspaceTaskPreviewTest {
                         )
                         assertEquals(1, reviewed.size)
                     } finally {
+                        profiles.close()
                         state.appScope.cancel()
                     }
                 }
@@ -584,4 +586,132 @@ class WorkspaceTaskPreviewTest {
                 Dispatchers.resetMain()
             }
         }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun rootActivityTaskPreviewOwnerCapturesUiAuthAndRejectsAuthIncrement() =
+        runBlocking {
+            Dispatchers.setMain(UnconfinedTestDispatcher())
+            try {
+                withDashboardTestApi { _, api ->
+                    val state =
+                        ChatState(
+                            ComposerDraftStore(ChatReadingPositionStoreTest.InMemoryReadingPrefs()),
+                        ).apply {
+                            logged = true
+                            authGeneration = 7
+                        }
+                    val profiles =
+                        BotProfileStore(
+                            BotProfileClient { _, _, _ -> error("No profile requests") },
+                            loadDirectory = { NativeProfileDirectory("rose", listOf("rose")) },
+                            dispatcher = Dispatchers.Unconfined,
+                        )
+                    profiles.refreshDirectory()
+                    val sprint =
+                        SprintWorkspaceController(
+                            OfflineComposerFixture(),
+                            api,
+                            requireNotNull(api.taskAccountKey()),
+                            state.appScope,
+                            { state.authGeneration },
+                            { state.logged },
+                        )
+                    val taskAccess = TaskAccess(api, state, profiles, sprint)
+                    val navigation =
+                        MobileNavigation(HomePage.Chat).apply {
+                            workspace = HermesWorkspace.Directory(HomeTab.Activity)
+                        }
+                    val inboxState =
+                        RootResultAndInboxState(
+                            ownerAuthGeneration = state.authGeneration,
+                            currentAuthGeneration = { state.authGeneration },
+                        )
+                    val usageStore =
+                        object : CommandPaletteUsageStore {
+                            override fun load(scopeKey: String): Map<String, CommandPaletteUsageRecord> = emptyMap()
+
+                            override fun save(
+                                scopeKey: String,
+                                records: Map<String, CommandPaletteUsageRecord>,
+                            ) = Unit
+
+                            override fun clear(scopeKey: String) = Unit
+                        }
+                    val palette =
+                        CommandPaletteController(
+                            usageTracker = CommandPaletteUsageTracker(usageStore),
+                            onDispatchTarget = { _, _ -> },
+                        )
+                    val parity =
+                        allocateStub(ParityRootState::class.java).apply {
+                            setDeclaredField("review\$delegate", mutableStateOf<TemporaryTaskReview?>(null))
+                            setDeclaredField("stopRequest\$delegate", mutableStateOf<TaskStopRequest?>(null))
+                            setDeclaredField("commandPaletteController", palette)
+                        }
+                    try {
+                        val owner =
+                            RootActivityTaskPreviewOwner(
+                                controller = WorkspaceTaskPreviewController(),
+                                state = state,
+                                profiles = profiles,
+                                taskAccess = taskAccess,
+                                navigation = navigation,
+                                scheduleNavigation = allocateStub(ScheduleNavigation::class.java),
+                                parity = parity,
+                                groups = allocateStub(HostedGroups::class.java),
+                                transcripts = allocateStub(SessionTranscriptCache::class.java),
+                                inboxState = inboxState,
+                                resultAccess = allocateStub(RootResultAndInboxAccess::class.java),
+                                resultCoordinator = allocateStub(RootResultAndInboxCoordinator::class.java),
+                                feedController = allocateStub(RootMessageFeedController::class.java),
+                                handoffCoordinator = allocateStub(RootForegroundHandoffCoordinator::class.java),
+                                currentInbox = { emptyList() },
+                                currentFeed = { emptyList() },
+                                canListSessions = { true },
+                                hasPendingReview = { false },
+                                entryMatchesCurrent = { false },
+                            )
+                        val ctorParams =
+                            RootActivityTaskPreviewOwner::class.java.declaredConstructors
+                                .single()
+                                .parameterTypes
+                        assertTrue(ctorParams.none { it == Int::class.javaPrimitiveType })
+                        val uiAuthField =
+                            RootActivityTaskPreviewOwner::class.java.getDeclaredField("uiAuth").apply {
+                                isAccessible = true
+                            }
+                        assertEquals(7, uiAuthField.getInt(owner))
+                        assertTrue(owner.activityAvailable())
+
+                        state.authGeneration++
+                        assertEquals(7, uiAuthField.getInt(owner))
+                        assertFalse(owner.activityAvailable())
+                    } finally {
+                        profiles.close()
+                        state.appScope.cancel()
+                    }
+                }
+            } finally {
+                Dispatchers.resetMain()
+            }
+        }
+
+    private fun <T> allocateStub(type: Class<T>): T {
+        val unsafeClass = Class.forName("sun.misc.Unsafe")
+        val theUnsafe = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
+        val allocate = unsafeClass.getMethod("allocateInstance", Class::class.java)
+        @Suppress("UNCHECKED_CAST")
+        return allocate.invoke(theUnsafe, type) as T
+    }
+
+    private fun Any.setDeclaredField(
+        name: String,
+        value: Any?,
+    ) {
+        javaClass.getDeclaredField(name).apply {
+            isAccessible = true
+            set(this@setDeclaredField, value)
+        }
+    }
 }

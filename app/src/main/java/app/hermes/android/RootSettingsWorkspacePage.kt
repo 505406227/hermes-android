@@ -16,11 +16,9 @@ import app.hermes.android.designsystem.HermesIcon
 @Composable
 internal fun RootSettingsWorkspacePage(
     page: HermesWorkspace.Settings,
-    pageAuth: Int,
+    state: ChatState,
     api: Api,
     accountKey: String,
-    isLogged: () -> Boolean,
-    authGeneration: () -> Int,
     navigation: MobileNavigation,
     sessionNavigation: SessionNavigationCoordinator,
     taskAccess: TaskAccess,
@@ -33,33 +31,24 @@ internal fun RootSettingsWorkspacePage(
     localSearch: LocalSessionSearch,
     workspaces: WorkspaceReadStores,
     directoryPolling: DirectoryPolling,
-    mobileGrantStore: MobileGrantStore,
-    mobileCoordinator: MobileExecutionCoordinator,
-    onOpenModule: (ParityRoute) -> Unit,
-    onSearch: () -> Unit,
+    parity: ParityRootState,
     dashboard: DashboardSessions,
     dashboardAccount: DashboardAccount?,
     loginTabs: LoginTabs,
     savedLogins: Set<String>?,
     accountSwitch: RootAccountSwitchCoordinator,
-    connectionStatus: ServerHealthState,
-    onLeaveWorkspace: (() -> Unit) -> Unit,
+    connectionState: RootConnectionStatusState,
+    lifecycle: RootWorkspaceLifecycleOwner,
     onSwitchServer: () -> Unit,
     onClaimLegacy: (() -> Unit)?,
-    onSignOut: (Int, String?) -> Unit,
     botCreator: DashboardBotCreator,
     chatConnections: Map<String, Long>,
     chatContracts: Map<String, NativeChatContract>,
     capabilitySnapshots: Map<String, ProfileCapabilitySnapshot>,
     networkRevision: Int,
-    creationModels: (String) -> BotCreationCatalog,
-    refreshCapabilities: (String?, Boolean, Boolean, Boolean) -> Unit,
-    onUnauthorized: (Int) -> Unit,
+    directoryOwner: SessionDirectoryObservationOwner,
     settingsHomeScroll: ScrollState,
-    primaryBot: String?,
-    accountInfo: AuthAccountInfo?,
     minimal: Boolean,
-    usageMode: UsageMode,
     onChangeMode: (UsageMode) -> Unit,
 ) {
     if (isSettingsOwnerMismatch(page, taskAccess::retains)) {
@@ -68,6 +57,9 @@ internal fun RootSettingsWorkspacePage(
         }
         return
     }
+    val pageAuth = state.authGeneration
+    val primaryBot = profiles.directory?.defaultProfile
+    val usageMode = botPreferences.activeMode
     var settingsSelectedProfile by rememberSaveable(
         page.profile,
         page.requestedOwner,
@@ -79,7 +71,9 @@ internal fun RootSettingsWorkspacePage(
         networkRevision,
         settingsProfile?.let(chatConnections::get),
     ) {
-        if (settingsProfile != null) refreshCapabilities(settingsProfile, false, false, false)
+        if (settingsProfile != null) {
+            directoryOwner.refreshCapabilities(settingsProfile, false, false, false)
+        }
     }
     val activeOriginKey = api.origin.toString()
     val localServerLabel = stringResource(R.string.parity_top_this_phone)
@@ -95,9 +89,8 @@ internal fun RootSettingsWorkspacePage(
         rememberSettingsStorageAccess(
             api = api,
             accountKey = accountKey,
+            state = state,
             pageAuth = pageAuth,
-            isLogged = isLogged,
-            authGeneration = authGeneration,
             botPreferences = botPreferences,
             displaySettings = displaySettings,
             themePreferences = themePreferences,
@@ -113,14 +106,14 @@ internal fun RootSettingsWorkspacePage(
             SettingsPhoneControlSlot(
                 settingsProfile = settingsProfile,
                 profiles = profiles,
-                mobileGrantStore = mobileGrantStore,
-                mobileCoordinator = mobileCoordinator,
+                mobileGrantStore = parity.mobileGrantStore,
+                mobileCoordinator = parity.mobileCoordinator,
                 index = index,
                 count = count,
             )
         },
         botCreator = botCreator,
-        creationModels = creationModels,
+        creationModels = lifecycle::creationModels,
         onMessageBot = { target, managed ->
             val section =
                 if (managed) {
@@ -142,15 +135,15 @@ internal fun RootSettingsWorkspacePage(
         initialBotField = page.requestedField,
         usageMode = usageMode,
         onUsageMode = onChangeMode,
-        onOpenModule = onOpenModule,
-        onSearch = onSearch,
+        onOpenModule = parity::openRoute,
+        onSearch = { parity.commandPaletteController.open() },
         managementPage = navigation.managementPage,
         analyticsOwner =
             settingsProfile
                 ?.takeUnless { minimal }
                 ?.let { wave2.analyticsOwner(it, pageAuth) },
         usage = wave2.usage,
-        onUnauthorized = onUnauthorized,
+        onUnauthorized = lifecycle::handle401,
         homeScroll = settingsHomeScroll,
         onOpenArchive =
             if (minimal) {
@@ -161,7 +154,7 @@ internal fun RootSettingsWorkspacePage(
                     navigation.workspace = null
                 }
             },
-        onSignOut = { onSignOut(pageAuth, null) },
+        onSignOut = { lifecycle.endSession(pageAuth, null) },
         serverAddress =
             if (api.phone != null) {
                 localServerLabel
@@ -170,20 +163,20 @@ internal fun RootSettingsWorkspacePage(
                     .toString()
                     .removeSuffix("/")
             },
-        connectionStatus = connectionStatus,
-        onSwitchServer = { onLeaveWorkspace(onSwitchServer) },
-        onClaimLegacy = onClaimLegacy?.let { claim -> { onLeaveWorkspace(claim) } },
+        connectionStatus = connectionState.connectionStatus,
+        onSwitchServer = { lifecycle.leaveWorkspace(onSwitchServer) },
+        onClaimLegacy = onClaimLegacy?.let { claim -> { lifecycle.leaveWorkspace(claim) } },
         themePreferences = themePreferences,
         storage = storageAccess,
         accountInfo =
-            accountInfo
+            connectionState.accountInfo
                 ?: api.userId?.let { AuthAccountInfo(authenticated = true, subject = it) },
         snapshotProfile = settingsProfile,
         capabilitySnapshot = settingsProfile?.let(capabilitySnapshots::get) ?: ProfileCapabilitySnapshot(),
         onRefreshCapabilities = { selected, manual ->
-            refreshCapabilities(selected, true, manual, false)
+            directoryOwner.refreshCapabilities(selected, true, manual, false)
         },
-        onSkillsChanged = { refreshCapabilities(it, true, false, true) },
+        onSkillsChanged = { directoryOwner.refreshCapabilities(it, true, false, true) },
         onSelectedProfileChange = { settingsSelectedProfile = it },
         modelCatalog = settingsProfile?.let { sprint.modelCatalogFor(it, pageAuth) },
         modelCatalogLoading = settingsProfile?.let { sprint.modelCatalogLoading[it] == true } == true,
@@ -194,7 +187,7 @@ internal fun RootSettingsWorkspacePage(
                     it,
                     pageAuth,
                     wave2.hermesFeatures(api),
-                    onUnauthorized,
+                    lifecycle::handle401,
                 )
             },
         onReloadModelCatalog = { target ->
@@ -202,7 +195,7 @@ internal fun RootSettingsWorkspacePage(
                 target,
                 pageAuth,
                 force = true,
-                onUnauthorized = onUnauthorized,
+                onUnauthorized = lifecycle::handle401,
             )
         },
         initialExpandedSection = page.initialSection,
@@ -264,7 +257,7 @@ internal fun RootSettingsWorkspacePage(
                     wave2.refreshCloudMachines(
                         refresh = false,
                         authGen = pageAuth,
-                        onUnauthorized = onUnauthorized,
+                        onUnauthorized = lifecycle::handle401,
                     )
                 }
             },
@@ -272,7 +265,7 @@ internal fun RootSettingsWorkspacePage(
             wave2.refreshCloudMachines(
                 refresh = true,
                 authGen = pageAuth,
-                onUnauthorized = onUnauthorized,
+                onUnauthorized = lifecycle::handle401,
             )
         },
         onAddCloudMachineServer = { cloudServer ->
@@ -288,10 +281,10 @@ internal fun RootSettingsWorkspacePage(
             navigation.workspace = null
         },
         cleanupTarget = wave2.cleanupTarget(settingsProfile ?: primaryBot, pageAuth),
-        onCountEmptySessions = { wave2.countEmptySessions(it, onUnauthorized) },
+        onCountEmptySessions = { wave2.countEmptySessions(it, lifecycle::handle401) },
         onDeleteEmptySessions = { target, confirmed ->
             wave2
-                .deleteEmptySessions(target, confirmed, onUnauthorized)
+                .deleteEmptySessions(target, confirmed, lifecycle::handle401)
                 .also {
                     if (it.isSuccess || (it.exceptionOrNull() as? ApiException)?.maybeAccepted == true) {
                         directoryPolling.changed()
@@ -354,13 +347,25 @@ private fun buildSettingsServerEntries(
             )
         }
 
+internal fun isSettingsStorageAccessValid(
+    state: ChatState,
+    pageAuth: Int,
+    gatewayAuth: Long,
+    currentGatewayAuth: Long,
+    dashboardAccount: DashboardAccount?,
+    currentDashboardAccount: DashboardAccount?,
+): Boolean =
+    state.logged &&
+        state.authGeneration == pageAuth &&
+        currentGatewayAuth == gatewayAuth &&
+        (dashboardAccount == null || currentDashboardAccount === dashboardAccount)
+
 @Composable
 private fun rememberSettingsStorageAccess(
     api: Api,
     accountKey: String,
+    state: ChatState,
     pageAuth: Int,
-    isLogged: () -> Boolean,
-    authGeneration: () -> Int,
     botPreferences: BotProfilePreferences,
     displaySettings: TranscriptDisplaySettings,
     themePreferences: HermesThemePreferences,
@@ -378,6 +383,7 @@ private fun rememberSettingsStorageAccess(
         workspaces,
         dashboardAccount,
         api,
+        state,
         pageAuth,
         api.nativeGateway.authenticationGeneration,
     ) {
@@ -409,10 +415,14 @@ private fun rememberSettingsStorageAccess(
                     )
                 },
         ) {
-            isLogged() &&
-                authGeneration() == pageAuth &&
-                api.nativeGateway.authenticationGeneration == gatewayAuth &&
-                (dashboardAccount == null || dashboard.account === dashboardAccount)
+            isSettingsStorageAccessValid(
+                state = state,
+                pageAuth = pageAuth,
+                gatewayAuth = gatewayAuth,
+                currentGatewayAuth = api.nativeGateway.authenticationGeneration,
+                dashboardAccount = dashboardAccount,
+                currentDashboardAccount = dashboard.account,
+            )
         }
     }
 }

@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.runBlocking
@@ -199,4 +200,245 @@ class RootStartupAndHandoffHostTest {
                 assertFalse(canHostHandoffPrivateChat(state, composer, navigation, null) { true })
             }
         }
+
+    @Test
+    fun startupHandoffColdStartStatesWaitRegardlessOfQueueRestore() {
+        val gate = StartupHandoffLifecycleGate(StartupHandoffLifecycleState())
+        for (phase in listOf(Lifecycle.State.INITIALIZED, Lifecycle.State.CREATED, Lifecycle.State.STARTED)) {
+            gate.state = gate.state.onState(phase)
+            assertFalse(gate.state.seenResumed)
+            assertFalse(gate.state.leftForeground)
+            for (queueReady in listOf(false, true)) {
+                assertEquals(
+                    StartupHandoffDecision.Wait,
+                    evaluateStartupHandoffGate(
+                        logged = true,
+                        sameAccount = true,
+                        sameHome = true,
+                        interacted = false,
+                        previewEpochMatches = true,
+                        unlocked = true,
+                        lifecycleState = gate.state,
+                        foreground = phase,
+                        queueRestoreReady = queueReady,
+                        currentMatchesSession = true,
+                        composerAwaitingBot = false,
+                    ),
+                )
+            }
+        }
+        assertTrue(gate.state.seenStarted)
+
+        val eventGate =
+            StartupHandoffLifecycleState()
+                .onEvent(Lifecycle.Event.ON_CREATE)
+                .onEvent(Lifecycle.Event.ON_ANY)
+                .onEvent(Lifecycle.Event.ON_START)
+        assertEquals(
+            StartupHandoffLifecycleState(seenStarted = true, seenResumed = false, leftForeground = false),
+            eventGate,
+        )
+        assertEquals(
+            StartupHandoffDecision.Wait,
+            evaluateStartupHandoffGate(
+                logged = true,
+                sameAccount = true,
+                sameHome = true,
+                interacted = false,
+                previewEpochMatches = true,
+                unlocked = true,
+                lifecycleState = eventGate,
+                foreground = Lifecycle.State.STARTED,
+                queueRestoreReady = true,
+                currentMatchesSession = true,
+                composerAwaitingBot = false,
+            ),
+        )
+    }
+
+    @Test
+    fun startupHandoffFirstResumedGatesAndReadyIncludingDirectoryDenied() {
+        val resumedState =
+            StartupHandoffLifecycleState()
+                .onState(Lifecycle.State.INITIALIZED)
+                .onState(Lifecycle.State.CREATED)
+                .onState(Lifecycle.State.STARTED)
+                .onState(Lifecycle.State.RESUMED)
+        assertEquals(
+            StartupHandoffLifecycleState(seenStarted = true, seenResumed = true, leftForeground = false),
+            resumedState,
+        )
+
+        fun eval(
+            queueRestoreReady: Boolean = true,
+            currentMatchesSession: Boolean = true,
+            composerAwaitingBot: Boolean = false,
+        ): StartupHandoffDecision =
+            evaluateStartupHandoffGate(
+                logged = true,
+                sameAccount = true,
+                sameHome = true,
+                interacted = false,
+                previewEpochMatches = true,
+                unlocked = true,
+                lifecycleState = resumedState,
+                foreground = Lifecycle.State.RESUMED,
+                queueRestoreReady = queueRestoreReady,
+                currentMatchesSession = currentMatchesSession,
+                composerAwaitingBot = composerAwaitingBot,
+            )
+
+        assertEquals(StartupHandoffDecision.Wait, eval(queueRestoreReady = false))
+        assertEquals(StartupHandoffDecision.Wait, eval(currentMatchesSession = false))
+        assertEquals(StartupHandoffDecision.Wait, eval(composerAwaitingBot = true))
+        assertEquals(StartupHandoffDecision.ApplyAndClear, eval())
+
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val state = ChatState(ComposerDraftStore(prefs))
+        val awaitingUnchecked = state.current === state.composer && state.current.botProfile == null && !false
+        val awaitingDenied = state.current === state.composer && state.current.botProfile == null && !true
+        assertEquals(StartupHandoffDecision.Wait, eval(composerAwaitingBot = awaitingUnchecked))
+        assertEquals(StartupHandoffDecision.ApplyAndClear, eval(composerAwaitingBot = awaitingDenied))
+    }
+
+    @Test
+    fun startupHandoffGenuineLeavesLatchAndReentryStaysCleared() {
+        val resumed =
+            StartupHandoffLifecycleState()
+                .onEvent(Lifecycle.Event.ON_CREATE)
+                .onEvent(Lifecycle.Event.ON_START)
+                .onEvent(Lifecycle.Event.ON_RESUME)
+
+        fun eval(
+            lifecycleState: StartupHandoffLifecycleState,
+            foreground: Lifecycle.State,
+        ): StartupHandoffDecision =
+            evaluateStartupHandoffGate(
+                logged = true,
+                sameAccount = true,
+                sameHome = true,
+                interacted = false,
+                previewEpochMatches = true,
+                unlocked = true,
+                lifecycleState = lifecycleState,
+                foreground = foreground,
+                queueRestoreReady = true,
+                currentMatchesSession = true,
+                composerAwaitingBot = false,
+            )
+
+        // RESUMED -> STARTED / ON_PAUSE (no STOPPED enum in AndroidX).
+        val pausedByState = resumed.onState(Lifecycle.State.STARTED)
+        assertTrue(pausedByState.leftForeground)
+        assertEquals(StartupHandoffDecision.Clear, eval(pausedByState, Lifecycle.State.STARTED))
+        assertEquals(StartupHandoffDecision.Clear, eval(resumed, Lifecycle.State.STARTED))
+        val pausedByEvent = resumed.onEvent(Lifecycle.Event.ON_PAUSE)
+        assertTrue(pausedByEvent.leftForeground)
+        assertEquals(StartupHandoffDecision.Clear, eval(pausedByEvent, Lifecycle.State.STARTED))
+
+        // RESUMED -> CREATED / ON_STOP.
+        val stoppedByState = resumed.onState(Lifecycle.State.CREATED)
+        assertTrue(stoppedByState.leftForeground)
+        assertEquals(StartupHandoffDecision.Clear, eval(stoppedByState, Lifecycle.State.CREATED))
+        val stoppedByEvent = resumed.onEvent(Lifecycle.Event.ON_STOP)
+        assertTrue(stoppedByEvent.leftForeground)
+        assertEquals(StartupHandoffDecision.Clear, eval(stoppedByEvent, Lifecycle.State.CREATED))
+
+        // STARTED -> CREATED / ON_STOP before first RESUMED.
+        val startedOnly = StartupHandoffLifecycleState().onState(Lifecycle.State.STARTED)
+        val stoppedBeforeResumeState = startedOnly.onState(Lifecycle.State.CREATED)
+        assertTrue(stoppedBeforeResumeState.leftForeground)
+        assertEquals(StartupHandoffDecision.Clear, eval(stoppedBeforeResumeState, Lifecycle.State.CREATED))
+        val stoppedBeforeResumeEvent = startedOnly.onEvent(Lifecycle.Event.ON_STOP)
+        assertTrue(stoppedBeforeResumeEvent.leftForeground)
+        assertEquals(StartupHandoffDecision.Clear, eval(stoppedBeforeResumeEvent, Lifecycle.State.CREATED))
+        assertTrue(startedOnly.onState(Lifecycle.State.INITIALIZED).leftForeground)
+        assertTrue(startedOnly.onEvent(Lifecycle.Event.ON_CREATE).leftForeground)
+
+        // DESTROYED / ON_DESTROY (both cold start and after RESUMED).
+        val destroyedByState = StartupHandoffLifecycleState().onState(Lifecycle.State.DESTROYED)
+        assertTrue(destroyedByState.leftForeground)
+        assertEquals(StartupHandoffDecision.Clear, eval(destroyedByState, Lifecycle.State.DESTROYED))
+        val destroyedByEvent = resumed.onEvent(Lifecycle.Event.ON_DESTROY)
+        assertTrue(destroyedByEvent.leftForeground)
+        assertEquals(StartupHandoffDecision.Clear, eval(destroyedByEvent, Lifecycle.State.DESTROYED))
+        assertTrue(StartupHandoffLifecycleState().onEvent(Lifecycle.Event.ON_PAUSE).leftForeground)
+        assertTrue(StartupHandoffLifecycleState().onEvent(Lifecycle.Event.ON_STOP).leftForeground)
+
+        // Re-entry RESUMED after every latched leave stays Clear.
+        for (latched in listOf(
+            pausedByState,
+            pausedByEvent,
+            stoppedByState,
+            stoppedByEvent,
+            stoppedBeforeResumeState,
+            stoppedBeforeResumeEvent,
+            destroyedByState,
+            destroyedByEvent,
+        )) {
+            val reenteredState = latched.onState(Lifecycle.State.RESUMED)
+            val reenteredEvent = latched.onEvent(Lifecycle.Event.ON_RESUME)
+            assertTrue(reenteredState.leftForeground)
+            assertTrue(reenteredEvent.leftForeground)
+            assertEquals(StartupHandoffDecision.Clear, eval(reenteredState, Lifecycle.State.RESUMED))
+            assertEquals(StartupHandoffDecision.Clear, eval(reenteredEvent, Lifecycle.State.RESUMED))
+        }
+    }
+
+    @Test
+    fun startupHandoffLockScreenAndHardInvalidationsClearAcrossStates() {
+        val phases =
+            listOf(
+                Lifecycle.State.INITIALIZED,
+                Lifecycle.State.CREATED,
+                Lifecycle.State.STARTED,
+                Lifecycle.State.RESUMED,
+            )
+
+        fun eval(
+            phase: Lifecycle.State,
+            logged: Boolean = true,
+            sameAccount: Boolean = true,
+            sameHome: Boolean = true,
+            interacted: Boolean = false,
+            previewEpochMatches: Boolean = true,
+            unlocked: Boolean = true,
+            lifecycleState: StartupHandoffLifecycleState = StartupHandoffLifecycleState(),
+        ): StartupHandoffDecision =
+            evaluateStartupHandoffGate(
+                logged = logged,
+                sameAccount = sameAccount,
+                sameHome = sameHome,
+                interacted = interacted,
+                previewEpochMatches = previewEpochMatches,
+                unlocked = unlocked,
+                lifecycleState = lifecycleState,
+                foreground = phase,
+                queueRestoreReady = true,
+                currentMatchesSession = true,
+                composerAwaitingBot = false,
+            )
+
+        // Locked during startup and locked at RESUMED.
+        for (phase in phases) {
+            assertEquals(StartupHandoffDecision.Clear, eval(phase = phase, unlocked = false))
+        }
+
+        // Unlocked after screen-off latch stays Clear.
+        val latchedAfterLock =
+            StartupHandoffLifecycleState(seenStarted = true, seenResumed = true, leftForeground = true)
+        assertEquals(
+            StartupHandoffDecision.Clear,
+            eval(phase = Lifecycle.State.RESUMED, unlocked = true, lifecycleState = latchedAfterLock),
+        )
+
+        // Every hard invalidation clears across INITIALIZED, CREATED, STARTED, and RESUMED.
+        for (phase in phases) {
+            assertEquals(StartupHandoffDecision.Clear, eval(phase = phase, sameAccount = false))
+            assertEquals(StartupHandoffDecision.Clear, eval(phase = phase, logged = false))
+            assertEquals(StartupHandoffDecision.Clear, eval(phase = phase, sameHome = false))
+            assertEquals(StartupHandoffDecision.Clear, eval(phase = phase, previewEpochMatches = false))
+            assertEquals(StartupHandoffDecision.Clear, eval(phase = phase, interacted = true))
+        }
+    }
 }

@@ -6,7 +6,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.ui.platform.LocalContext
@@ -15,9 +14,118 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.util.UUID
 
+internal fun shouldPullArchivedDirectory(directory: SessionDirectory): Boolean = directory.error != null || !directory.hasResult
+
+internal fun filterRunningFeedRows(feed: List<MessageFeedRow>): List<MessageFeedRow> =
+    feed.filter { it.activeTurn && it.summary.status != MessageStatus.Waiting }
+
+internal fun canOpenOrCreateGroup(
+    room: HostedGroupRoom,
+    profiles: BotProfileStore,
+    groups: HostedGroups,
+): Boolean =
+    profiles.directoryVerified &&
+        room.profile in profiles.directory?.profiles.orEmpty() &&
+        (
+            room.created &&
+                groups.canReadRoom(room) ||
+                !room.created &&
+                groups.canCreateAsHost(room.profile)
+        )
+
+internal fun buildDrawerUnreadRows(
+    feed: List<MessageFeedRow>,
+    markers: MessageReadState,
+): Map<String, UnreadSnapshot> =
+    feed.associate { row ->
+        row.key to row.unreadSnapshot(markers.marked(row.key))
+    }
+
+internal fun buildDrawerGroupItems(
+    groups: HostedGroups,
+    currentRoom: HostedGroupRoom?,
+    canDisplayProfile: (String?) -> Boolean,
+    openRoom: (HostedGroupRoom) -> Boolean,
+): List<SessionSidebarItem> =
+    groups.rooms
+        .filter { canDisplayProfile(it.profile) && groups.canReadRoom(it) }
+        .map { room ->
+            val groupStatus =
+                if (room.needsAction) {
+                    SessionDisplayStatus.NeedsConfirmation
+                } else {
+                    SessionDisplayStatus.Idle
+                }
+            SessionSidebarItem(
+                key = room.key,
+                title = room.name,
+                status =
+                    if (room.needsAction) {
+                        SessionDisplayStatus.NeedsConfirmation.label
+                    } else {
+                        "群聊"
+                    },
+                selected = currentRoom?.key == room.key,
+                lastActiveAt = room.updatedAt,
+                onSelect = { openRoom(room).let { } },
+                nonHistoryTarget =
+                    groups.captureRoomRead(room).let { read ->
+                        SidebarNonHistoryTarget.group(room) {
+                            read() && canDisplayProfile(room.profile)
+                        }
+                    },
+                profileName = room.profile,
+                displayStatus = groupStatus,
+            )
+        }
+
+internal fun buildDrawerProjectItems(
+    entries: List<ProjectListing>,
+    summaries: Map<String, BotProfileSummary>,
+    taskAccess: TaskAccess,
+    navigation: MobileNavigation,
+): List<SidebarProjectItem> =
+    entries.map { listing ->
+        val proj = listing.project
+        val botLabel =
+            summaries[proj.profile]?.label?.takeIf(String::isNotBlank)
+                ?: proj.profile
+        val qualifiedIds =
+            listing.previewIds.mapTo(mutableSetOf()) { raw ->
+                if (':' in raw) raw else profileSessionKey(proj.profile, raw)
+            }
+        SidebarProjectItem(
+            key = "${proj.profile}:${proj.id}",
+            id = proj.id,
+            name = proj.name,
+            profile = proj.profile,
+            botLabel = botLabel,
+            subtitle =
+                proj.directories.firstOrNull()
+                    ?: proj.description.takeIf(String::isNotBlank),
+            kind = proj.kind,
+            sessionCount = listing.count,
+            sessionIds = qualifiedIds,
+            onOpenProject = {
+                val owner = taskAccess.owner(proj.profile)
+                if (owner != null) {
+                    navigation.requestProject(DirectedProject(owner, listing))
+                }
+                navigation.openProjects()
+            },
+        )
+    }
+
+internal fun drawerPendingActivityCount(
+    inboxCount: Int,
+    unreadResultCount: Int,
+    mobileHandoffs: List<ForegroundHandoffItem>,
+): Int = inboxCount + unreadResultCount + mobileHandoffs.sumOf { it.count }
+
 /**
  * Cohesive owner for the computed message feed, unread snapshot, conversation mutations,
- * server switcher, and navigation callbacks shared across home, directory, drawer, and chat.
+ * server switcher, live directory/health projections, and shared commands across home,
+ * directory, drawer, and chat.
  */
 @Stable
 internal class RootMessageFeedController(
@@ -40,9 +148,36 @@ internal class RootMessageFeedController(
     val openDirect: (DirectorySession) -> Unit,
     val openRoom: (HostedGroupRoom) -> Boolean,
     val openMessage: (MessageFeedRow) -> Unit,
+    val uiAuth: Int = 0,
+    val directory: SessionDirectory = SessionDirectory(),
+    val currentRoom: HostedGroupRoom? = null,
+    val forkLinks: List<SessionForkLink> = emptyList(),
+    val supportsCloudArchive: Boolean = false,
+    val supportsExternalChannelsToggle: Boolean = false,
+    val isOffline: Boolean = false,
+    val cloudArchivedLoading: Boolean = false,
+    val checkingProfiles: Boolean = false,
+    val currentServerHealth: ServerHealthSnapshot? = null,
+    val currentServerHealthCheck: ServerCheck = ServerCheck(),
+    private val deliveriesCountProvider: () -> Int = { 0 },
+    val pullDirectory: () -> Unit = {},
+    val loadArchivedIfNeeded: () -> Unit = {},
+    val retryProfilesDirectory: () -> Unit = {},
+    val setDrawerDirectoryOpen: (Boolean) -> Unit = {},
+    val updateVisibleSessions: (List<DirectorySession>) -> Unit = {},
+    val refreshServerHealth: (Boolean) -> Unit = {},
+    val refreshDirectoryAndHealth: () -> Unit = {},
+    val localSnapshot: (SessionState) -> UnreadSnapshot = { UnreadSnapshot() },
+    val onUnauthorized: (Int) -> Unit = {},
 ) {
     val archivedForkChildKeys: Set<String>
         get() = archivedIndex.forkChildKeys
+
+    val runningRows: List<MessageFeedRow>
+        get() = filterRunningFeedRows(feed)
+
+    val deliveriesCount: Int
+        get() = deliveriesCountProvider()
 }
 
 @Composable
@@ -70,14 +205,11 @@ internal fun rememberRootMessageFeed(
     inboxItems: List<InboxItem>,
     inboxState: RootResultAndInboxState,
     currentRoom: HostedGroupRoom?,
-    verifiedRoutes: List<String>,
+    access: RootSessionAccessPolicy,
     forkLinks: List<SessionForkLink>,
     networkOnline: Boolean,
     networkRestricted: Boolean,
     needsFeed: Boolean,
-    canDisplayProfile: (String?) -> Boolean,
-    canListSessions: (String?) -> Boolean,
-    isSessionDenied: (SessionState) -> Boolean,
     localSnapshot: (SessionState) -> UnreadSnapshot,
     entryMatchesCurrent: (DirectorySession) -> Boolean,
     revealDestinationChat: () -> Unit,
@@ -85,8 +217,32 @@ internal fun rememberRootMessageFeed(
     onUnauthorized: (Int) -> Unit,
 ): RootMessageFeedController {
     val uiAuth = state.authGeneration
+    val verifiedRoutes = access.verifiedRoutes
     val directoryRouter = directoryOwner.directoryRouter
-    val directoryPolling = directoryOwner.directoryPolling
+    val pullDirectory: () -> Unit = {
+        directoryOwner.directoryPolling.pull()
+    }
+    val loadArchivedIfNeeded: () -> Unit = {
+        if (shouldPullArchivedDirectory(state.directory)) {
+            directoryOwner.directoryPolling.pull()
+        }
+    }
+    val retryProfilesDirectory: () -> Unit = {
+        directoryOwner.retryProfilesDirectory()
+    }
+    val setDrawerDirectoryOpen: (Boolean) -> Unit = { open ->
+        directoryOwner.directoryPolling.drawer(open)
+    }
+    val updateVisibleSessions: (List<DirectorySession>) -> Unit = { entries ->
+        directoryOwner.updateVisibleSessions(entries)
+    }
+    val refreshServerHealth: (Boolean) -> Unit = { force ->
+        wave2.refreshServerHealth(dashboard.servers, uiAuth, force = force)
+    }
+    val refreshDirectoryAndHealth: () -> Unit = {
+        pullDirectory()
+        refreshServerHealth(true)
+    }
     val botFilterOptions =
         verifiedRoutes.map { profile ->
             SidebarBotFilterOption(
@@ -98,7 +254,7 @@ internal fun rememberRootMessageFeed(
     val allCloudArchived =
         sprint.archivedEntries.values
             .flatten()
-            .filter { canListSessions(it.sessionId.sessionProfile()) }
+            .filter { access.canListSessions(it.sessionId.sessionProfile()) }
     val archivedIndex = SessionIdentityIndex.from(state.directory, allCloudArchived, forkLinks)
     val archivedForkChildKeys = archivedIndex.forkChildKeys
     val archiveReview = archivedIndex.archiveReviewKeys(state.directory, allCloudArchived)
@@ -128,7 +284,7 @@ internal fun rememberRootMessageFeed(
                     onSelect = {
                         val bot = routed.sessionId.sessionProfile()
                         if (state.authGeneration == uiAuth &&
-                            canListSessions(bot) &&
+                            access.canListSessions(bot) &&
                             accessIds.none {
                                 it.sessionProfile() != bot || taskAccess.sessionHidden(bot, it)
                             }
@@ -184,7 +340,7 @@ internal fun rememberRootMessageFeed(
             allowed = { target ->
                 state.logged &&
                     state.authGeneration == uiAuth &&
-                    canDisplayProfile(target.profile) &&
+                    access.canDisplayProfile(target.profile) &&
                     (
                         !target.group ||
                             groups.rooms.any {
@@ -194,7 +350,7 @@ internal fun rememberRootMessageFeed(
                             }
                     )
             },
-            changed = { profile -> directoryPolling.changed(profile) },
+            changed = { profile -> directoryOwner.directoryPolling.changed(profile) },
             onUnauthorized = onUnauthorized,
         )
     val titleServices = api.services
@@ -205,7 +361,7 @@ internal fun rememberRootMessageFeed(
                 state.authGeneration == uiAuth &&
                 !profiles.loginExpired &&
                 !profiles.directoryDenied &&
-                canListSessions(profile) &&
+                access.canListSessions(profile) &&
                 profiles.avatarGrant(profile) != null
         }
     val sidebarMutations =
@@ -236,7 +392,7 @@ internal fun rememberRootMessageFeed(
                             physicalId,
                             updatedTitle,
                         )
-                        directoryPolling.changed(profile)
+                        directoryOwner.directoryPolling.changed(profile)
                     },
                     onUnauthorized = onUnauthorized,
                 )
@@ -280,13 +436,15 @@ internal fun rememberRootMessageFeed(
                     healthCheck = wave2.serverChecksByOrigin[srv.originKey] ?: ServerCheck(),
                 )
             }
+    val currentServerHealth = wave2.serverHealthByOrigin[currentServerOriginKey]
+    val currentServerHealthCheck = wave2.serverChecksByOrigin[currentServerOriginKey] ?: ServerCheck()
     val currentInstanceName =
         savedSidebarServers.firstOrNull { it.isCurrent }?.name?.takeIf(String::isNotBlank)
             ?: if (api.phone != null) localPhoneName else api.origin.host
     val switcher =
         ServerSwitcher(
             savedSidebarServers,
-            refresh = { wave2.refreshStaleHealth(dashboard.servers, uiAuth) },
+            refresh = { refreshServerHealth(false) },
             select = accountSwitch::selectSavedServer,
             manage = onOpenServerSettings,
         )
@@ -322,7 +480,7 @@ internal fun rememberRootMessageFeed(
         val owner = routed.sessionId.sessionProfile()
         if (state.logged &&
             state.authGeneration == uiAuth &&
-            canListSessions(owner) &&
+            access.canListSessions(owner) &&
             entry
                 .branchAccessKeys(
                     routed,
@@ -346,7 +504,7 @@ internal fun rememberRootMessageFeed(
         }
     }
     val openRoom: (HostedGroupRoom) -> Boolean = { room ->
-        if (!canDisplayProfile(room.profile) || !groups.canReadRoom(room)) {
+        if (!access.canDisplayProfile(room.profile) || !groups.canReadRoom(room)) {
             false
         } else {
             val snapshot = resultAccess.reads.snapshot(room, groups.history(room))
@@ -367,8 +525,8 @@ internal fun rememberRootMessageFeed(
         val target = row.item
         if (!state.logged ||
             state.authGeneration != uiAuth ||
-            !canDisplayProfile(row.profile) ||
-            (row.room == null && !canListSessions(row.profile)) ||
+            !access.canDisplayProfile(row.profile) ||
+            (row.room == null && !access.canListSessions(row.profile)) ||
             !row.canOpenConversation(taskAccess::sessionHidden)
         ) {
             return@open
@@ -410,12 +568,12 @@ internal fun rememberRootMessageFeed(
                 markers,
                 resultAccess.resultEntries,
                 cloudArchivedItems,
-                canDisplayProfile,
-                canListSessions,
+                access::canDisplayProfile,
+                access::canListSessions,
                 taskAccess::sessionHidden,
                 openLocal,
                 openDirect,
-                { openRoom(it) },
+                { openRoom(it).let { } },
                 pendingApprovalSessionKeys,
                 runningQualifiedIds,
                 forkLinks = forkLinks,
@@ -438,7 +596,7 @@ internal fun rememberRootMessageFeed(
         GroupRoomActions(
             groups = groups,
             currentAuth = { state.authGeneration },
-            canDisplayProfile = canDisplayProfile,
+            canDisplayProfile = access::canDisplayProfile,
             openRoom = openRoom,
             requestGroupManage = groupWorkgroup::requestGroupManage,
             clearPendingGroupManage = groupWorkgroup::clearPendingGroupManage,
@@ -449,8 +607,8 @@ internal fun rememberRootMessageFeed(
             open = openMessage,
             stop = { target, turn ->
                 if (target.canRequestStop(turn) &&
-                    !isSessionDenied(target) &&
-                    canDisplayProfile(target.botProfile)
+                    !access.isSessionDenied(target) &&
+                    access.canDisplayProfile(target.botProfile)
                 ) {
                     turnCommands.stop(target, turn)
                 }
@@ -462,8 +620,11 @@ internal fun rememberRootMessageFeed(
                     state.hint = "选择一条回复，再点「创建分支」"
                 }
             },
-            onVisible = { directoryOwner.updateVisibleSessions(it) },
+            onVisible = updateVisibleSessions,
         )
+    val supportsCloudArchive = verifiedRoutes.isNotEmpty()
+    val supportsExternalChannelsToggle = verifiedRoutes.isNotEmpty()
+    val isOffline = !networkOnline || networkRestricted
     return RootMessageFeedController(
         botFilterOptions = botFilterOptions,
         archivedIndex = archivedIndex,
@@ -484,6 +645,29 @@ internal fun rememberRootMessageFeed(
         openDirect = openDirect,
         openRoom = openRoom,
         openMessage = openMessage,
+        uiAuth = uiAuth,
+        directory = state.directory,
+        currentRoom = currentRoom,
+        forkLinks = forkLinks,
+        supportsCloudArchive = supportsCloudArchive,
+        supportsExternalChannelsToggle = supportsExternalChannelsToggle,
+        isOffline = isOffline,
+        cloudArchivedLoading = state.directory.loading,
+        checkingProfiles = directoryOwner.refreshingDirectory,
+        currentServerHealth = currentServerHealth,
+        currentServerHealthCheck = currentServerHealthCheck,
+        deliveriesCountProvider = {
+            countRoutinesInboxUnread(sprint.routinesSnapshots, access.verifiedRoutes.toSet())
+        },
+        pullDirectory = pullDirectory,
+        loadArchivedIfNeeded = loadArchivedIfNeeded,
+        retryProfilesDirectory = retryProfilesDirectory,
+        setDrawerDirectoryOpen = setDrawerDirectoryOpen,
+        updateVisibleSessions = updateVisibleSessions,
+        refreshServerHealth = refreshServerHealth,
+        refreshDirectoryAndHealth = refreshDirectoryAndHealth,
+        localSnapshot = localSnapshot,
+        onUnauthorized = onUnauthorized,
     )
 }
 
@@ -491,69 +675,53 @@ internal fun rememberRootMessageFeed(
 internal fun RootDirectoryWorkspaceHost(
     tab: HomeTab,
     feedController: RootMessageFeedController,
-    api: Api,
+    homeNav: RootHomeNavigationOwner,
+    services: ServiceAvailability,
     profiles: BotProfileStore,
-    state: ChatState,
-    sprint: SprintWorkspaceController,
-    directoryOwner: SessionDirectoryObservationOwner,
-    accountLibrary: AccountLibrary,
+    artifacts: List<SafeLibraryArtifact>,
     inboxItems: List<InboxItem>,
     mobileHandoffs: List<ForegroundHandoffItem>,
     results: List<TaskResult>,
-    verifiedRoutes: List<String>,
-    onSearch: () -> Unit,
-    onOpenModule: (ParityRoute) -> Unit,
+    activityPreview: RootActivityTaskPreviewOwner,
     onOpenResult: (TaskResult) -> Unit,
-    onOpenMobileHandoff: (ForegroundHandoffItem) -> Unit,
-    onOpenPrompt: (InboxTarget) -> Unit,
-    onOpenRun: (MessageFeedRow) -> Unit,
-    onPreviewPrompt: (InboxItem) -> Unit,
-    onPreviewRun: (MessageFeedRow) -> Unit,
-    onOpenSchedule: (String) -> Unit,
-    onOpenLibrary: (SafeLibraryArtifact?) -> Unit,
-    onOpenProjects: () -> Unit,
-    onBack: () -> Unit,
 ) {
     WorkspaceDirectory(
         tab = tab,
         instance = feedController.currentInstanceName,
-        services = api.services,
+        services = services,
         profiles = profiles,
-        directory = state.directory,
+        directory = feedController.directory,
         inbox = inboxItems,
         mobileHandoffs = mobileHandoffs,
-        onOpenMobileHandoff = onOpenMobileHandoff,
-        running =
-            feedController.feed.filter {
-                it.activeTurn && it.summary.status != MessageStatus.Waiting
-            },
+        onOpenMobileHandoff = activityPreview::openMobileHandoff,
+        running = feedController.runningRows,
         results = results,
-        deliveries = countRoutinesInboxUnread(sprint.routinesSnapshots, verifiedRoutes.toSet()),
-        artifacts = accountLibrary.visible,
+        deliveries = feedController.deliveriesCount,
+        artifacts = artifacts,
         bots = feedController.botFilterOptions,
-        onSearch = onSearch,
-        onOpenModule = onOpenModule,
+        onSearch = homeNav::openSearch,
+        onOpenModule = homeNav::openModule,
         onOpenResult = onOpenResult,
-        onOpenPrompt = onOpenPrompt,
-        onOpenRun = onOpenRun,
-        onPreviewPrompt = onPreviewPrompt,
-        onPreviewRun = onPreviewRun,
-        onOpenSchedule = onOpenSchedule,
-        onOpenLibrary = onOpenLibrary,
-        onOpenProjects = onOpenProjects,
-        checkingProfiles = directoryOwner.refreshingDirectory,
-        onRetryDirectory = { directoryOwner.retryProfilesDirectory() },
-        onBack = onBack,
+        onOpenPrompt = { activityPreview.previewTask(it) },
+        onOpenRun = activityPreview::previewRun,
+        onPreviewPrompt = { activityPreview.previewTask(it.target) },
+        onPreviewRun = activityPreview::previewRun,
+        onOpenSchedule = { owner -> homeNav.openAuthorizedSchedule(owner, feedController.uiAuth) },
+        onOpenLibrary = { artifact -> homeNav.openAuthorizedLibrary(artifact, feedController.uiAuth) },
+        onOpenProjects = homeNav::openProjects,
+        checkingProfiles = feedController.checkingProfiles,
+        onRetryDirectory = feedController.retryProfilesDirectory,
+        onBack = homeNav::closeWorkspace,
     )
 }
 
 @Composable
-internal fun RootMobileHomeFeedHost(
+internal fun RootHomeAndDrawerHost(
+    palette: Palette,
     navigation: MobileNavigation,
     usageMode: UsageMode,
     state: ChatState,
     api: Api,
-    dashboard: DashboardSessions,
     accountKey: String,
     homeState: SaveableStateHolder,
     groups: HostedGroups,
@@ -565,645 +733,502 @@ internal fun RootMobileHomeFeedHost(
     organization: SessionOrganization,
     markers: MessageReadState,
     feedController: RootMessageFeedController,
+    homeNav: RootHomeNavigationOwner,
+    access: RootSessionAccessPolicy,
+    handoffHost: RootForegroundHandoffHost,
     groupRoomRefresh: RootGroupRoomRefreshCoordinator,
     directoryOwner: SessionDirectoryObservationOwner,
-    handoffCoordinator: RootForegroundHandoffCoordinator,
-    mobileHandoffs: List<ForegroundHandoffItem>,
-    handoffAccountReady: () -> Boolean,
-    canShowHandoff: (String) -> Boolean,
-    resultLock: AndroidPhoneLock,
-    wave2: Wave2WorkspaceController,
+    directoryFilters: SessionDirectoryFilterState,
+    drawer: DrawerState,
     sprint: SprintWorkspaceController,
     personalAccess: PersonalSessionAccess,
     persistence: WorkspacePersistenceCoordinator,
     taskAccess: TaskAccess,
+    batchAccess: SessionBatchAccess,
     accountLibrary: AccountLibrary,
     workspaces: WorkspaceReadStores,
     localSearch: LocalSessionSearch,
     searchHost: RootSearchNavigationHost,
     searchState: RootSearchNavigationState,
-    parity: ParityRootState,
-    catalog: InboxProjects,
-    projectAccess: ProjectSessionAccess,
-    scheduleNavigation: ScheduleNavigation,
-    workspace: HermesWorkspace?,
-    onOpenWorkspace: (HermesWorkspace?) -> Unit,
-    verifiedRoutes: List<String>,
-    nextRoute: () -> String?,
-    openBotDraft: (String, Int) -> Unit,
-    openGroup: (HostedGroupRoom) -> Boolean,
-    showMeeting: (WorkgroupOrigin, WorkgroupProposal?) -> Unit,
-    revealDestinationChat: () -> Unit,
-    navigateTab: (HomeTab) -> Unit,
-    creationModels: (String) -> BotCreationCatalog,
-    pendingGroupBanner: @Composable () -> Unit,
-    localSnapshot: (SessionState) -> UnreadSnapshot,
-    openLocalEntry: (ConversationReads.Entry) -> Boolean,
-    canDisplayProfile: (String?) -> Boolean,
-    canListSessions: (String?) -> Boolean,
-    canChat: (String?) -> Boolean,
-    onUnauthorized: (Int) -> Unit,
-) {
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val uiAuth = state.authGeneration
-    val directoryPolling = directoryOwner.directoryPolling
-    // Expiration must not replace a row under the user's finger with an unrelated Bot's conversation.
-    val historyScope = handoffCoordinator.history?.takeIf { navigation.page == HomePage.History }
-    val historyFilter =
-        historyScope?.let { target ->
-            mobileHandoffs.firstOrNull {
-                it.subject.matches(target.subject) && it.sessionEpoch == target.sessionEpoch
-            }
-        }
-    val filterVisible =
-        historyScope != null &&
-            (historyFilter != null || rememberHandoffVisibility(resultLock))
-    val filterAllowed =
-        historyScope != null &&
-            filterVisible &&
-            handoffAccountReady() &&
-            canShowHandoff(historyScope.subject.botProfile)
-    val visibleRows =
-        when {
-            historyScope == null -> feedController.feed
-            filterAllowed -> historyScope.privateRows(feedController.feed)
-            else -> emptyList()
-        }
-    val home =
-        MessageHomeActions(
-            fetchingRooms = groupRoomRefresh.fetchingRooms,
-            newPrivate = { openBotDraft(it, uiAuth) },
-            newGroup = { room ->
-                if (profiles.directoryVerified &&
-                    room.profile in profiles.directory?.profiles.orEmpty() &&
-                    (
-                        room.created &&
-                            groups.canReadRoom(room) ||
-                            !room.created &&
-                            groups.canCreateAsHost(room.profile)
-                    )
-                ) {
-                    groups.bind(room.key, room)
-                    if (openGroup(room)) {
-                        revealDestinationChat()
-                    }
-                }
-            },
-            newStage = { host, proposal ->
-                showMeeting(WorkgroupOrigin("inbox:" + UUID.randomUUID(), host), proposal)
-            },
-            refresh = {
-                wave2.refreshServerHealth(dashboard.servers, uiAuth, force = true)
-                directoryPolling.pull()
-                groupRoomRefresh.refreshAll(
-                    verifiedRoutes = verifiedRoutes,
-                    isLogged = { state.logged },
-                    currentAuth = { state.authGeneration },
-                    canDisplayProfile = canDisplayProfile,
-                    onUnauthorized = onUnauthorized,
-                )
-                if (!profiles.directoryVerified || profiles.directoryError.isNotBlank()) {
-                    scope.launch {
-                        try {
-                            profiles.refresh(nextRoute())
-                            if (state.authGeneration == uiAuth) directoryPolling.pull()
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (failure: Exception) {
-                            if (failure is ApiException && failure.httpCode == 401) {
-                                onUnauthorized(uiAuth)
-                            }
-                        }
-                    }
-                }
-            },
-            loadArchived = {
-                if (state.directory.error != null || !state.directory.hasResult) {
-                    directoryPolling.pull()
-                }
-            },
-            settings = { onOpenWorkspace(HermesWorkspace.Settings(nextRoute())) },
-            partners = {
-                navigateTab(HomeTab.Management)
-                if (navigation.workspace is HermesWorkspace.Settings) {
-                    navigation.managementPage.value = "bots"
-                }
-            },
-            directory = parity::openDirectory,
-            sites = feedController.switcher,
-            pending = pendingGroupBanner,
-            recheck = {
-                RootConversationRecheckHost(
-                    state = state,
-                    api = api,
-                    profiles = profiles,
-                    accountKey = accountKey,
-                    sprint = sprint,
-                    personalAccess = personalAccess,
-                    persistence = persistence,
-                    directoryOwner = directoryOwner,
-                    canListSessions = canListSessions,
-                    onUnauthorized = onUnauthorized,
-                    onOpenTarget = { target ->
-                        openLocalEntry(ConversationReads.Entry(target, localSnapshot(target)))
-                    },
-                )
-                if (workspace == null && historyScope != null && historyFilter == null) {
-                    if (filterVisible) {
-                        val label =
-                            if (filterAllowed) {
-                                historyScope.botLabel(feedController.botFilterOptions)
-                            } else {
-                                null
-                            }
-                        HandoffHistoryFilter(label) {
-                            handoffCoordinator.clearHistory()
-                        }
-                    }
-                } else if (workspace == null) {
-                    for (item in listOfNotNull(historyFilter).ifEmpty { mobileHandoffs }) {
-                        ForegroundHandoffBanner(
-                            item,
-                            item.botLabel(feedController.botFilterOptions),
-                            historyFilter = historyFilter != null,
-                            openDraft =
-                                if (historyFilter != null && visibleRows.isEmpty()) {
-                                    {
-                                        handoffCoordinator.navigate(
-                                            item.subject,
-                                            item.sessionEpoch,
-                                            item,
-                                            openDraft = true,
-                                        )
-                                    }
-                                } else {
-                                    null
-                                },
-                        ) {
-                            if (historyFilter != null) {
-                                handoffCoordinator.clearHistory()
-                            } else {
-                                handoffCoordinator.navigate(
-                                    item.subject,
-                                    item.sessionEpoch,
-                                    item,
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-        )
-    val route = navigation.page
-    val pageKey =
-        if (historyScope != null) {
-            "handoff:${historyScope.subject.storageKey()}"
-        } else {
-            "home:$accountKey:${route.name}"
-        }
-    if (historyScope != null ||
-        route == HomePage.CreateBot ||
-        route == HomePage.CreateGroup ||
-        route == HomePage.Templates
-    ) {
-        DisposableEffect(pageKey) { onDispose { homeState.removeState(pageKey) } }
-    }
-    homeState.SaveableStateProvider(pageKey) {
-        MobileHome(
-            navigation,
-            usageMode,
-            state,
-            groups,
-            profiles,
-            botPreferences,
-            botCreator,
-            groupPresets,
-            organization,
-            markers,
-            visibleRows,
-            feedController.sidebarMutations,
-            feedController.conversations,
-            home,
-            covered = workspace != null,
-            peerCoordinator = groupPeers,
-            onBackFromArchive = {
-                val destination = navigation.returnToSettings()
-                if (destination == null) {
-                    navigation.page = HomePage.Messages
-                } else {
-                    onOpenWorkspace(destination)
-                }
-            },
-            catalog = catalog,
-            gateway = api.nativeGateway,
-            onUnauthorized = { onUnauthorized(uiAuth) },
-            onSearch = { searchState.openOrdinarySearch(navigation) },
-            creationModels = creationModels,
-            search = {
-                MessageSearchScreen(
-                    profiles,
-                    feedController.feed,
-                    localSearch,
-                    accountLibrary.visible,
-                    workspaces,
-                    MessageSearchActions(
-                        conversation = feedController.openMessage,
-                        bot = { profile ->
-                            if (canDisplayProfile(profile)) {
-                                onOpenWorkspace(HermesWorkspace.Settings(profile, openBot = true))
-                            }
-                        },
-                        attachment = { item ->
-                            val detail = accountLibrary.detailFor(item, taskAccess)
-                            if (detail != null) {
-                                onOpenWorkspace(detail)
-                            } else {
-                                Toast
-                                    .makeText(
-                                        ctx,
-                                        "成果或访问权限已变化。请重新选择。",
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                            }
-                        },
-                        scheduled = { owner, id ->
-                            if (canDisplayProfile(owner) &&
-                                !workspaces.forProfile(owner).cannotReadJob(id)
-                            ) {
-                                onOpenWorkspace(
-                                    HermesWorkspace.Schedule(sourceProfile = owner, taskId = id),
-                                )
-                            }
-                        },
-                        local = searchHost::openSearchResult,
-                        remote = searchHost::openRemoteSearchResult,
-                        search = searchHost.sessionQuery,
-                        canListSessions = canListSessions,
-                        denied = taskAccess::sessionHidden,
-                    ),
-                    initialSearch = searchState.requestedHistorySearch,
-                    onInitialSearch = searchState::consumeHistorySearch,
-                    onBack = {
-                        val prior = searchState.takeHistorySearchOrigin(navigation)
-                        if (prior != null && taskAccess.active && prior.host === navigation) {
-                            navigation.page = prior.page
-                            onOpenWorkspace(prior.workspace)
-                            navigation.managementPage.value = prior.managementPage
-                            parity.commandPaletteController.resumeResults()
-                        } else {
-                            navigation.page = HomePage.Messages
-                        }
-                    },
-                    earlierMessageSearch = searchHost.earlierMessageSearchHost,
-                )
-            },
-            projects = {
-                MobileProjectsScreen(
-                    api.nativeGateway,
-                    profiles,
-                    catalog,
-                    feedController.feed,
-                    access = projectAccess,
-                    onStart = { opening ->
-                        val owner = opening.project.profile
-                        if (state.logged &&
-                            state.authGeneration == uiAuth &&
-                            canChat(owner) &&
-                            canListSessions(owner) &&
-                            !sprint.isDirectoryDenied(owner) &&
-                            opening.authentication == api.nativeGateway.authenticationGeneration &&
-                            opening.grant == runCatching { profiles.profileGrant(owner) }.getOrNull()
-                        ) {
-                            state.openProjectDraft(opening)
-                            revealDestinationChat()
-                        } else {
-                            state.hint = "此 Bot 暂时不可对话，请刷新名单"
-                        }
-                    },
-                    onOpen = { row, project ->
-                        feedController.openMessage(row)
-                        val opened = state.current
-                        val id = opened.historySessionId
-                        if (navigation.page == HomePage.Chat &&
-                            opened.botProfile == project.profile &&
-                            id != null &&
-                            profileSessionKey(project.profile, id) in row.item.sessionIds
-                        ) {
-                            opened.referenceTarget =
-                                if (project.kind == ProjectKind.Saved && !project.archived) {
-                                    ReferenceTarget(project.profile, project.id, id)
-                                } else {
-                                    null
-                                }
-                        }
-                    },
-                    onUnauthorized = { onUnauthorized(uiAuth) },
-                    scheduleNavigation = scheduleNavigation,
-                    directed = navigation.requestedProject,
-                    onDirected = { request, outcome ->
-                        if (navigation.consumeRequestedProject(request)) {
-                            when (outcome) {
-                                DirectedProjectOutcome.Stale ->
-                                    state.hint = "项目已变化。请重新搜索。"
-                                DirectedProjectOutcome.BlockedInFlight ->
-                                    state.hint = "正在保存项目资料，请稍后切换。"
-                                DirectedProjectOutcome.BlockedPending ->
-                                    state.hint = "请先重新核对或返回项目列表确认保存结果。"
-                                DirectedProjectOutcome.Accepted,
-                                DirectedProjectOutcome.Dismissed,
-                                -> Unit
-                            }
-                        }
-                    },
-                    onBack = navigation::closeProjects,
-                )
-            },
-        )
-    }
-}
-
-@Composable
-internal fun RootSessionDrawerHost(
-    palette: Palette,
-    state: ChatState,
-    accountKey: String,
-    homeState: SaveableStateHolder,
-    dashboard: DashboardSessions,
-    profiles: BotProfileStore,
-    botPreferences: BotProfilePreferences,
-    groups: HostedGroups,
-    organization: SessionOrganization,
-    markers: MessageReadState,
-    directoryOwner: SessionDirectoryObservationOwner,
-    directoryFilters: SessionDirectoryFilterState,
-    feedController: RootMessageFeedController,
-    catalog: InboxProjects,
-    navigation: MobileNavigation,
-    scheduleNavigation: ScheduleNavigation,
-    drawer: DrawerState,
-    wave2: Wave2WorkspaceController,
-    parity: ParityRootState,
-    taskAccess: TaskAccess,
-    batchAccess: SessionBatchAccess,
-    localSearch: LocalSessionSearch,
-    searchHost: RootSearchNavigationHost,
     resultAccess: RootResultAndInboxAccess,
     resultCoordinator: RootResultAndInboxCoordinator,
     inboxItems: List<InboxItem>,
-    inboxState: RootResultAndInboxState,
-    mobileHandoffs: List<ForegroundHandoffItem>,
-    currentRoom: HostedGroupRoom?,
-    workspace: HermesWorkspace?,
-    onOpenWorkspace: (HermesWorkspace?) -> Unit,
-    verifiedRoutes: List<String>,
-    primaryBot: String?,
-    libraryRoute: String?,
-    forkLinks: List<SessionForkLink>,
-    minimal: Boolean,
+    catalog: InboxProjects,
+    projectAccess: ProjectSessionAccess,
+    scheduleNavigation: ScheduleNavigation,
+    minimalBlocked: Boolean,
     wideRecents: Boolean,
-    multiSelectDeleteMode: Boolean,
-    networkOnline: Boolean,
-    networkRestricted: Boolean,
-    nextRoute: () -> String?,
-    onNewChat: () -> Unit,
-    onNavigateTab: (HomeTab) -> Unit,
-    onLeaveFork: () -> Unit,
-    onLeaveSelection: () -> Unit,
-    canDisplayProfile: (String?) -> Boolean,
-    canListSessions: (String?) -> Boolean,
+    showMeeting: (WorkgroupOrigin, WorkgroupProposal?) -> Unit,
+    creationModels: (String) -> BotCreationCatalog,
+    pendingGroupBanner: @Composable () -> Unit,
     content: @Composable (openSidebar: () -> Unit) -> Unit,
 ) {
-    val uiAuth = state.authGeneration
-    val directoryPolling = directoryOwner.directoryPolling
-    val sidebarProjectItems =
-        remember(catalog.entries, profiles.summaries) {
-            catalog.entries.map { listing ->
-                val proj = listing.project
-                val botLabel =
-                    profiles.summaries[proj.profile]?.label?.takeIf(String::isNotBlank)
-                        ?: proj.profile
-                val qualifiedIds =
-                    listing.previewIds.mapTo(mutableSetOf()) { raw ->
-                        if (':' in raw) raw else profileSessionKey(proj.profile, raw)
-                    }
-                SidebarProjectItem(
-                    key = "${proj.profile}:${proj.id}",
-                    id = proj.id,
-                    name = proj.name,
-                    profile = proj.profile,
-                    botLabel = botLabel,
-                    subtitle =
-                        proj.directories.firstOrNull()
-                            ?: proj.description.takeIf(String::isNotBlank),
-                    kind = proj.kind,
-                    sessionCount = listing.count,
-                    sessionIds = qualifiedIds,
-                    onOpenProject = {
-                        val owner = taskAccess.owner(proj.profile)
-                        if (owner != null) {
-                            navigation.requestProject(DirectedProject(owner, listing))
-                        }
-                        navigation.openProjects()
-                    },
-                )
-            }
-        }
-    SessionDrawer(
-        scheduleNavigation = scheduleNavigation,
-        projectItems = sidebarProjectItems,
-        projectsLoading = catalog.loading,
-        projectsError = catalog.failures.takeIf { it > 0 }?.let { "部分项目暂时无法加载" },
-        onRefreshProjects = catalog::refresh,
-        onManageProjects = navigation::openProjects,
-        recentList =
-            if (wideRecents) {
-                {
-                    homeState.SaveableStateProvider("recents:$accountKey") {
-                        ConversationPane(
-                            profiles = profiles,
-                            organization = organization,
-                            markers = markers,
-                            mutations = feedController.sidebarMutations,
-                            actions = feedController.conversations,
-                            rows = feedController.feed,
-                            active = drawer.isClosed && navigation.overlay == null,
-                            onNew = onNewChat,
-                            showAll = { onNavigateTab(HomeTab.Conversations) },
-                        )
-                    }
+    val uiAuth = feedController.uiAuth
+    val mobileHandoffs = handoffHost.mobileHandoffs
+    if (navigation.page != HomePage.Chat) {
+        val ctx = LocalContext.current
+        val scope = rememberCoroutineScope()
+        val handoffCoordinator = handoffHost.coordinator
+        val workspace = navigation.workspace
+        // Expiration must not replace a row under the user's finger with an unrelated Bot's conversation.
+        val historyScope = handoffCoordinator.history?.takeIf { navigation.page == HomePage.History }
+        val historyFilter =
+            historyScope?.let { target ->
+                mobileHandoffs.firstOrNull {
+                    it.subject.matches(target.subject) && it.sessionEpoch == target.sessionEpoch
                 }
-            } else {
-                null
-            },
-        destinations =
-            DrawerDestinations(
-                total = feedController.totals,
-                rows =
-                    feedController.feed.associate { row ->
-                        row.key to row.unreadSnapshot(markers.marked(row.key))
-                    },
-                prepareMark = resultAccess.reads::prepareMark,
-                select = onNavigateTab,
-                minimal = minimal,
-                onOpenProjects = navigation::openProjects,
-                onOpenSchedule = {
-                    val scheduleOwner = primaryBot ?: verifiedRoutes.firstOrNull()
-                    if (scheduleOwner != null) {
-                        navigation.showDetail(
-                            HermesWorkspace.Schedule(sourceProfile = scheduleOwner),
-                        )
-                    } else {
-                        onNavigateTab(HomeTab.Activity)
-                    }
-                },
-                onOpenKanban = {
-                    val kanbanOwner = primaryBot?.let(taskAccess::owner)
-                    if (kanbanOwner != null) {
-                        parity.openForBot(ParityRoute.Kanban, kanbanOwner)
-                    } else {
-                        onNavigateTab(HomeTab.Activity)
-                    }
-                },
-                pendingActivityCount =
-                    inboxItems.size +
-                        resultCoordinator.drawerCounts.unreadResultCount +
-                        mobileHandoffs.sumOf { it.count },
-            ),
-        minimalHistory =
-            if (minimal) {
-                { navigation.page = HomePage.History }
-            } else {
-                null
-            },
-        palette = palette,
-        state = state,
-        onLocal = feedController.openLocal,
-        onRemote = feedController.openDirect,
-        onNewChat = onNewChat,
-        onRefresh = {
-            directoryPolling.pull()
-            wave2.refreshServerHealth(dashboard.servers, uiAuth, force = true)
-        },
-        onOpenChanged = { open ->
-            if (open) {
-                onLeaveFork()
-                wave2.refreshServerHealth(dashboard.servers, uiAuth)
-            } else {
-                onLeaveSelection()
             }
-            directoryPolling.drawer(open)
-        },
-        onVisibleSessionsChanged = { directoryOwner.updateVisibleSessions(it) },
-        coveredByWorkspace = workspace is HermesWorkspace.SidebarPage,
-        drawer = drawer,
-        localSearch = localSearch,
-        onSearchHit = searchHost::openSearchResult,
-        organization = organization,
-        shelfVisible = resultCoordinator::shelfVisible,
-        canDisplayProfile = canListSessions,
-        drawerCounts = resultCoordinator.drawerCounts,
-        onOpenResults = { inboxState.openResultsHistory() },
-        onOpenBranchesLibrary =
-            if (canDisplayProfile(libraryRoute)) {
-                { onOpenWorkspace(HermesWorkspace.Plans(ParallelRoute.Library, libraryRoute)) }
-            } else {
-                null
-            },
-        serverName = feedController.currentInstanceName,
-        serverHealth = wave2.serverHealthByOrigin[feedController.currentServerOriginKey],
-        currentServerOriginKey = feedController.currentServerOriginKey,
-        serverHealthCheck =
-            wave2.serverChecksByOrigin[feedController.currentServerOriginKey] ?: ServerCheck(),
-        savedServers = feedController.savedSidebarServers,
-        onQuickSwitchServer = feedController.switcher.select,
-        onOpenServerSettings = feedController.switcher.manage,
-        multiSelectDeleteMode = multiSelectDeleteMode,
-        onExitMultiSelectDelete = onLeaveSelection,
-        onBulkDeleteSessions = { selectedItems, closed ->
-            SessionBatchScreen(batchAccess, fromDrawer = selectedItems, onClose = closed)
-        },
-        pendingApprovalSessionKeys = feedController.pendingApprovalSessionKeys,
-        botFilterOptions = feedController.botFilterOptions,
-        selectedBotFilter = directoryFilters.selectedBotFilter,
-        onSelectBotFilter = directoryFilters::selectBotFilter,
-        supportsExternalChannelsToggle = verifiedRoutes.isNotEmpty(),
-        includeExternalChannels = directoryFilters.includeExternalChannels,
-        onToggleExternalChannels = directoryFilters::updateIncludeExternalChannels,
-        remoteSearch = searchHost.sessionQuery,
-        earlierMessageSearch = searchHost.earlierMessageSearchHost,
-        isOffline = !networkOnline || networkRestricted,
-        onRemoteSearchHit = searchHost::openRemoteSearchResult,
-        supportsCloudArchive = verifiedRoutes.isNotEmpty(),
-        cloudArchivedItems = feedController.cloudArchivedItems,
-        identityIndex = feedController.archivedIndex,
-        denied = taskAccess::sessionHidden,
-        cloudArchivedLoading = state.directory.loading,
-        onLoadArchivedSessions = {
-            if (state.directory.error != null || !state.directory.hasResult) {
-                directoryPolling.pull()
+        val filterVisible =
+            historyScope != null &&
+                (historyFilter != null || rememberHandoffVisibility(resultCoordinator.resultLock))
+        val filterAllowed =
+            historyScope != null &&
+                filterVisible &&
+                handoffHost.accountReady() &&
+                handoffHost.canShow(historyScope.subject.botProfile)
+        val visibleRows =
+            when {
+                historyScope == null -> feedController.feed
+                filterAllowed -> historyScope.privateRows(feedController.feed)
+                else -> emptyList()
             }
-        },
-        mutations = feedController.sidebarMutations,
-        forkLinks = forkLinks,
-        extraItems =
-            groups.rooms
-                .filter { canDisplayProfile(it.profile) && groups.canReadRoom(it) }
-                .map { room ->
-                    val groupStatus =
-                        if (room.needsAction) {
-                            SessionDisplayStatus.NeedsConfirmation
-                        } else {
-                            SessionDisplayStatus.Idle
+        val home =
+            MessageHomeActions(
+                fetchingRooms = groupRoomRefresh.fetchingRooms,
+                newPrivate = { homeNav.openBotDraft(it, uiAuth) },
+                newGroup = { room ->
+                    if (canOpenOrCreateGroup(room, profiles, groups)) {
+                        groups.bind(room.key, room)
+                        if (homeNav.openGroup(room)) {
+                            homeNav.revealDestination()
                         }
-                    SessionSidebarItem(
-                        key = room.key,
-                        title = room.name,
-                        status =
-                            if (room.needsAction) {
-                                SessionDisplayStatus.NeedsConfirmation.label
-                            } else {
-                                "群聊"
-                            },
-                        selected = currentRoom?.key == room.key,
-                        lastActiveAt = room.updatedAt,
-                        onSelect = { feedController.openRoom(room) },
-                        nonHistoryTarget =
-                            groups.captureRoomRead(room).let { read ->
-                                SidebarNonHistoryTarget.group(room) {
-                                    read() && canDisplayProfile(room.profile)
+                    }
+                },
+                newStage = { host, proposal ->
+                    showMeeting(WorkgroupOrigin("inbox:" + UUID.randomUUID(), host), proposal)
+                },
+                refresh = {
+                    feedController.refreshDirectoryAndHealth()
+                    groupRoomRefresh.refreshAll(
+                        verifiedRoutes = access.verifiedRoutes,
+                        isLogged = { state.logged },
+                        currentAuth = { state.authGeneration },
+                        canDisplayProfile = access::canDisplayProfile,
+                        onUnauthorized = feedController.onUnauthorized,
+                    )
+                    if (!profiles.directoryVerified || profiles.directoryError.isNotBlank()) {
+                        scope.launch {
+                            try {
+                                profiles.refresh(access.nextRoute())
+                                if (state.authGeneration == uiAuth) feedController.pullDirectory()
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (failure: Exception) {
+                                if (failure is ApiException && failure.httpCode == 401) {
+                                    feedController.onUnauthorized(uiAuth)
+                                }
+                            }
+                        }
+                    }
+                },
+                loadArchived = feedController.loadArchivedIfNeeded,
+                settings = { navigation.workspace = HermesWorkspace.Settings(access.nextRoute()) },
+                partners = homeNav::openBotsManagement,
+                directory = homeNav::openDirectory,
+                sites = feedController.switcher,
+                pending = pendingGroupBanner,
+                recheck = {
+                    RootConversationRecheckHost(
+                        state = state,
+                        api = api,
+                        profiles = profiles,
+                        accountKey = accountKey,
+                        sprint = sprint,
+                        personalAccess = personalAccess,
+                        persistence = persistence,
+                        directoryOwner = directoryOwner,
+                        canListSessions = access::canListSessions,
+                        onUnauthorized = feedController.onUnauthorized,
+                        onOpenTarget = { target ->
+                            homeNav.openLocalEntry(
+                                ConversationReads.Entry(target, feedController.localSnapshot(target)),
+                            )
+                        },
+                    )
+                    if (workspace == null && historyScope != null && historyFilter == null) {
+                        if (filterVisible) {
+                            val label =
+                                if (filterAllowed) {
+                                    historyScope.botLabel(feedController.botFilterOptions)
+                                } else {
+                                    null
+                                }
+                            HandoffHistoryFilter(label) {
+                                handoffCoordinator.clearHistory()
+                            }
+                        }
+                    } else if (workspace == null) {
+                        for (item in listOfNotNull(historyFilter).ifEmpty { mobileHandoffs }) {
+                            ForegroundHandoffBanner(
+                                item,
+                                item.botLabel(feedController.botFilterOptions),
+                                historyFilter = historyFilter != null,
+                                openDraft =
+                                    if (historyFilter != null && visibleRows.isEmpty()) {
+                                        {
+                                            handoffCoordinator.navigate(
+                                                item.subject,
+                                                item.sessionEpoch,
+                                                item,
+                                                openDraft = true,
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                            ) {
+                                if (historyFilter != null) {
+                                    handoffCoordinator.clearHistory()
+                                } else {
+                                    handoffCoordinator.navigate(
+                                        item.subject,
+                                        item.sessionEpoch,
+                                        item,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+            )
+        val route = navigation.page
+        val pageKey =
+            if (historyScope != null) {
+                "handoff:${historyScope.subject.storageKey()}"
+            } else {
+                "home:$accountKey:${route.name}"
+            }
+        if (historyScope != null ||
+            route == HomePage.CreateBot ||
+            route == HomePage.CreateGroup ||
+            route == HomePage.Templates
+        ) {
+            DisposableEffect(pageKey) { onDispose { homeState.removeState(pageKey) } }
+        }
+        homeState.SaveableStateProvider(pageKey) {
+            MobileHome(
+                navigation,
+                usageMode,
+                state,
+                groups,
+                profiles,
+                botPreferences,
+                botCreator,
+                groupPresets,
+                organization,
+                markers,
+                visibleRows,
+                feedController.sidebarMutations,
+                feedController.conversations,
+                home,
+                covered = workspace != null,
+                peerCoordinator = groupPeers,
+                onBackFromArchive = {
+                    val destination = navigation.returnToSettings()
+                    if (destination == null) {
+                        navigation.page = HomePage.Messages
+                    } else {
+                        navigation.workspace = destination
+                    }
+                },
+                catalog = catalog,
+                gateway = api.nativeGateway,
+                onUnauthorized = { feedController.onUnauthorized(uiAuth) },
+                onSearch = { searchState.openOrdinarySearch(navigation) },
+                creationModels = creationModels,
+                search = {
+                    MessageSearchScreen(
+                        profiles,
+                        feedController.feed,
+                        localSearch,
+                        accountLibrary.visible,
+                        workspaces,
+                        MessageSearchActions(
+                            conversation = feedController.openMessage,
+                            bot = { profile ->
+                                if (access.canDisplayProfile(profile)) {
+                                    navigation.workspace =
+                                        HermesWorkspace.Settings(profile, openBot = true)
                                 }
                             },
-                        profileName = room.profile,
-                        displayStatus = groupStatus,
+                            attachment = { item ->
+                                val detail = accountLibrary.detailFor(item, taskAccess)
+                                if (detail != null) {
+                                    navigation.workspace = detail
+                                } else {
+                                    Toast
+                                        .makeText(
+                                            ctx,
+                                            "成果或访问权限已变化。请重新选择。",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                }
+                            },
+                            scheduled = { owner, id ->
+                                if (access.canDisplayProfile(owner) &&
+                                    !workspaces.forProfile(owner).cannotReadJob(id)
+                                ) {
+                                    navigation.workspace =
+                                        HermesWorkspace.Schedule(sourceProfile = owner, taskId = id)
+                                }
+                            },
+                            local = searchHost::openSearchResult,
+                            remote = searchHost::openRemoteSearchResult,
+                            search = searchHost.sessionQuery,
+                            canListSessions = access::canListSessions,
+                            denied = taskAccess::sessionHidden,
+                        ),
+                        initialSearch = searchState.requestedHistorySearch,
+                        onInitialSearch = searchState::consumeHistorySearch,
+                        onBack = {
+                            val prior = searchState.takeHistorySearchOrigin(navigation)
+                            if (prior != null && taskAccess.active && prior.host === navigation) {
+                                navigation.page = prior.page
+                                navigation.workspace = prior.workspace
+                                navigation.managementPage.value = prior.managementPage
+                                homeNav.resumePaletteResults()
+                            } else {
+                                navigation.page = HomePage.Messages
+                            }
+                        },
+                        earlierMessageSearch = searchHost.earlierMessageSearchHost,
                     )
                 },
-        externalSelection = currentRoom?.created == true,
-        footer = { open, close ->
-            BotProfileFooter(
-                profiles,
-                botPreferences.activeProfile,
-                open,
-                onSelect = {
-                    botPreferences.select(it)
-                    val route = nextRoute()
-                    state.nextBot = route
-                    if (state.current === state.composer) {
-                        state.newChatFor(
-                            route,
-                            bindInitial = groups.roomForDraft(state.composer.composerSlot) == null,
-                        )
-                    }
-                    close()
-                },
-                onOpenSettings = {
-                    close()
-                    onOpenWorkspace(
-                        HermesWorkspace.Settings(botPreferences.activeProfile ?: primaryBot),
+                projects = {
+                    MobileProjectsScreen(
+                        api.nativeGateway,
+                        profiles,
+                        catalog,
+                        feedController.feed,
+                        access = projectAccess,
+                        onStart = { opening ->
+                            val owner = opening.project.profile
+                            if (state.logged &&
+                                state.authGeneration == uiAuth &&
+                                access.canChat(owner) &&
+                                access.canListSessions(owner) &&
+                                !sprint.isDirectoryDenied(owner) &&
+                                opening.authentication == api.nativeGateway.authenticationGeneration &&
+                                opening.grant == runCatching { profiles.profileGrant(owner) }.getOrNull()
+                            ) {
+                                state.openProjectDraft(opening)
+                                homeNav.revealDestination()
+                            } else {
+                                state.hint = "此 Bot 暂时不可对话，请刷新名单"
+                            }
+                        },
+                        onOpen = { row, project ->
+                            feedController.openMessage(row)
+                            val opened = state.current
+                            val id = opened.historySessionId
+                            if (navigation.page == HomePage.Chat &&
+                                opened.botProfile == project.profile &&
+                                id != null &&
+                                profileSessionKey(project.profile, id) in row.item.sessionIds
+                            ) {
+                                opened.referenceTarget =
+                                    if (project.kind == ProjectKind.Saved && !project.archived) {
+                                        ReferenceTarget(project.profile, project.id, id)
+                                    } else {
+                                        null
+                                    }
+                            }
+                        },
+                        onUnauthorized = { feedController.onUnauthorized(uiAuth) },
+                        scheduleNavigation = scheduleNavigation,
+                        directed = navigation.requestedProject,
+                        onDirected = { request, outcome ->
+                            if (navigation.consumeRequestedProject(request)) {
+                                when (outcome) {
+                                    DirectedProjectOutcome.Stale ->
+                                        state.hint = "项目已变化。请重新搜索。"
+                                    DirectedProjectOutcome.BlockedInFlight ->
+                                        state.hint = "正在保存项目资料，请稍后切换。"
+                                    DirectedProjectOutcome.BlockedPending ->
+                                        state.hint = "请先重新核对或返回项目列表确认保存结果。"
+                                    DirectedProjectOutcome.Accepted,
+                                    DirectedProjectOutcome.Dismissed,
+                                    -> Unit
+                                }
+                            }
+                        },
+                        onBack = navigation::closeProjects,
                     )
                 },
             )
-        },
-        content = content,
-    )
+        }
+    } else if (minimalBlocked) {
+        HiddenDestination(
+            back = { navigation.page = HomePage.History },
+            standard = { homeNav.changeMode(UsageMode.Standard, keepDestination = true) },
+        )
+    } else {
+        val primaryBot = profiles.directory?.defaultProfile
+        val libraryRoute = access.nextRoute().takeIf(access::canDisplayProfile)
+        val minimal = usageMode == UsageMode.Minimal
+        val multiSelectDeleteMode = navigation.settingsOrigin?.selecting == true
+        val sidebarProjectItems =
+            buildDrawerProjectItems(
+                entries = catalog.entries,
+                summaries = profiles.summaries,
+                taskAccess = taskAccess,
+                navigation = navigation,
+            )
+        SessionDrawer(
+            scheduleNavigation = scheduleNavigation,
+            projectItems = sidebarProjectItems,
+            projectsLoading = catalog.loading,
+            projectsError = catalog.failures.takeIf { it > 0 }?.let { "部分项目暂时无法加载" },
+            onRefreshProjects = catalog::refresh,
+            onManageProjects = homeNav::openProjects,
+            recentList =
+                if (wideRecents) {
+                    {
+                        homeState.SaveableStateProvider("recents:$accountKey") {
+                            ConversationPane(
+                                profiles = profiles,
+                                organization = organization,
+                                markers = markers,
+                                mutations = feedController.sidebarMutations,
+                                actions = feedController.conversations,
+                                rows = feedController.feed,
+                                active = drawer.isClosed && navigation.overlay == null,
+                                onNew = homeNav::newChat,
+                                showAll = { homeNav.navigateTab(HomeTab.Conversations) },
+                            )
+                        }
+                    }
+                } else {
+                    null
+                },
+            destinations =
+                DrawerDestinations(
+                    total = feedController.totals,
+                    rows = buildDrawerUnreadRows(feedController.feed, markers),
+                    prepareMark = resultAccess.reads::prepareMark,
+                    select = homeNav::navigateTab,
+                    minimal = minimal,
+                    onOpenProjects = homeNav::openProjects,
+                    onOpenSchedule = { homeNav.openScheduleOrActivity(primaryBot, uiAuth) },
+                    onOpenKanban = { homeNav.openKanbanOrActivity(primaryBot) },
+                    pendingActivityCount =
+                        drawerPendingActivityCount(
+                            inboxCount = inboxItems.size,
+                            unreadResultCount = resultCoordinator.drawerCounts.unreadResultCount,
+                            mobileHandoffs = mobileHandoffs,
+                        ),
+                ),
+            minimalHistory =
+                if (minimal) {
+                    { navigation.page = HomePage.History }
+                } else {
+                    null
+                },
+            palette = palette,
+            state = state,
+            onLocal = feedController.openLocal,
+            onRemote = feedController.openDirect,
+            onNewChat = homeNav::newChat,
+            onRefresh = feedController.refreshDirectoryAndHealth,
+            onOpenChanged = { open ->
+                if (open) {
+                    homeNav.leaveCurrentFork()
+                    feedController.refreshServerHealth(false)
+                } else {
+                    homeNav.leaveSelection()
+                }
+                feedController.setDrawerDirectoryOpen(open)
+            },
+            onVisibleSessionsChanged = feedController.updateVisibleSessions,
+            coveredByWorkspace = navigation.workspace is HermesWorkspace.SidebarPage,
+            drawer = drawer,
+            localSearch = localSearch,
+            onSearchHit = searchHost::openSearchResult,
+            organization = organization,
+            shelfVisible = resultCoordinator::shelfVisible,
+            canDisplayProfile = access::canListSessions,
+            drawerCounts = resultCoordinator.drawerCounts,
+            onOpenResults = { homeNav.openResultsHistory() },
+            onOpenBranchesLibrary =
+                if (access.canDisplayProfile(libraryRoute)) {
+                    { navigation.workspace = HermesWorkspace.Plans(ParallelRoute.Library, libraryRoute) }
+                } else {
+                    null
+                },
+            serverName = feedController.currentInstanceName,
+            serverHealth = feedController.currentServerHealth,
+            currentServerOriginKey = feedController.currentServerOriginKey,
+            serverHealthCheck = feedController.currentServerHealthCheck,
+            savedServers = feedController.savedSidebarServers,
+            onQuickSwitchServer = feedController.switcher.select,
+            onOpenServerSettings = feedController.switcher.manage,
+            multiSelectDeleteMode = multiSelectDeleteMode,
+            onExitMultiSelectDelete = homeNav::leaveSelection,
+            onBulkDeleteSessions = { selectedItems, closed ->
+                SessionBatchScreen(batchAccess, fromDrawer = selectedItems, onClose = closed)
+            },
+            pendingApprovalSessionKeys = feedController.pendingApprovalSessionKeys,
+            botFilterOptions = feedController.botFilterOptions,
+            selectedBotFilter = directoryFilters.selectedBotFilter,
+            onSelectBotFilter = directoryFilters::selectBotFilter,
+            supportsExternalChannelsToggle = feedController.supportsExternalChannelsToggle,
+            includeExternalChannels = directoryFilters.includeExternalChannels,
+            onToggleExternalChannels = directoryFilters::updateIncludeExternalChannels,
+            remoteSearch = searchHost.sessionQuery,
+            earlierMessageSearch = searchHost.earlierMessageSearchHost,
+            isOffline = feedController.isOffline,
+            onRemoteSearchHit = searchHost::openRemoteSearchResult,
+            supportsCloudArchive = feedController.supportsCloudArchive,
+            cloudArchivedItems = feedController.cloudArchivedItems,
+            identityIndex = feedController.archivedIndex,
+            denied = taskAccess::sessionHidden,
+            cloudArchivedLoading = feedController.cloudArchivedLoading,
+            onLoadArchivedSessions = feedController.loadArchivedIfNeeded,
+            mutations = feedController.sidebarMutations,
+            forkLinks = feedController.forkLinks,
+            extraItems =
+                buildDrawerGroupItems(
+                    groups = groups,
+                    currentRoom = feedController.currentRoom,
+                    canDisplayProfile = access::canDisplayProfile,
+                    openRoom = feedController.openRoom,
+                ),
+            externalSelection = feedController.currentRoom?.created == true,
+            footer = { open, close ->
+                BotProfileFooter(
+                    profiles,
+                    botPreferences.activeProfile,
+                    open,
+                    onSelect = {
+                        botPreferences.select(it)
+                        val route = access.nextRoute()
+                        state.nextBot = route
+                        if (state.current === state.composer) {
+                            state.newChatFor(
+                                route,
+                                bindInitial = groups.roomForDraft(state.composer.composerSlot) == null,
+                            )
+                        }
+                        close()
+                    },
+                    onOpenSettings = {
+                        close()
+                        navigation.workspace =
+                            HermesWorkspace.Settings(botPreferences.activeProfile ?: primaryBot)
+                    },
+                )
+            },
+            content = content,
+        )
+    }
 }

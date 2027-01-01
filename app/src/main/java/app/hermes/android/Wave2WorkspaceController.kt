@@ -2420,25 +2420,23 @@ internal fun Wave2WorkspaceController.hermesFeaturesForAuthority(
 ): HermesFeatures = if (isPrivateAuthority) hermesFeatures(api) else HermesFeatures()
 
 internal fun buildChatReactionsSlice(
+    target: ActiveChatSessionTarget,
     wave2: Wave2WorkspaceController,
-    session: SessionState,
-    activeChatProfile: String?,
-    isPrivateAuthority: Boolean,
-    state: ChatState,
     taskAccess: TaskAccess,
-    uiAuth: Int,
     handle401: (Int) -> Unit,
 ): ChatReactionsSlice {
+    val session = target.session
+    val activeChatProfile = target.profile
     val shown = wave2.visibleReactions(session)
     return ChatReactionsSlice(
         reactionsByRowId = shown,
         pendingReactionByRowId = wave2.pendingReactionBySession[session.key].orEmpty(),
         allowReactions =
-            isPrivateAuthority &&
+            target.isPrivateAuthority &&
                 session.sessionId != null &&
                 !session.directoryViewOnly,
         onToggleReaction =
-            if (isPrivateAuthority && session.sessionId != null && activeChatProfile != null) {
+            if (target.isPrivateAuthority && session.sessionId != null && activeChatProfile != null) {
                 val owner = TimelineLocation(session.key, null).boundTo(session)
                 val location = taskAccess.locate(session)
                 val react: (Long, String?) -> Unit = { rowId, emoji ->
@@ -2447,13 +2445,13 @@ internal fun buildChatReactionsSlice(
                         activeChatProfile,
                         rowId,
                         emoji,
-                        uiAuth,
+                        target.capturedAuth,
                         handle401,
                         shown[rowId].orEmpty(),
                     ) {
-                        state.current === session &&
+                        target.isCurrent() &&
                             owner.belongsTo(session) &&
-                            taskAccess.actionable(location) === session
+                            target.ownsTask(taskAccess, location, requireActionable = true)
                     }
                 }
                 react

@@ -429,6 +429,88 @@ internal class RootHomeNavigationOwner(
         }
     }
 
+    fun openScheduleOrActivity(
+        primaryBot: String?,
+        uiAuth: Int,
+    ) {
+        if (!state.logged || state.authGeneration != uiAuth) return
+        val scheduleOwner = primaryBot ?: access.verifiedRoutes.firstOrNull()
+        if (scheduleOwner != null &&
+            canOpenAuthorizedSchedule(
+                logged = state.logged,
+                authGeneration = state.authGeneration,
+                uiAuth = uiAuth,
+                owner = scheduleOwner,
+                verifiedRoutes = access.verifiedRoutes,
+                canDisplayProfile = access::canDisplayProfile,
+            )
+        ) {
+            navigation.showDetail(HermesWorkspace.Schedule(sourceProfile = scheduleOwner))
+        } else {
+            navigateTab(HomeTab.Activity)
+        }
+    }
+
+    fun openKanbanOrActivity(primaryBot: String?) {
+        if (!state.logged || state.authGeneration != navigation.generation) return
+        val kanbanOwner = primaryBot?.let(taskAccess::owner)
+        if (kanbanOwner == null || !parity.openForBot(ParityRoute.Kanban, kanbanOwner)) {
+            navigateTab(HomeTab.Activity)
+        }
+    }
+
+    fun openBotsManagement() {
+        navigateTab(HomeTab.Management)
+        if (navigation.workspace is HermesWorkspace.Settings) {
+            navigation.managementPage.value = "bots"
+        }
+    }
+
+    fun openModule(route: ParityRoute) {
+        parity.openRoute(route)
+    }
+
+    fun openResultsHistory(): Boolean = inboxState.openResultsHistory()
+
+    fun resumePaletteResults() {
+        parity.commandPaletteController.resumeResults()
+    }
+
+    fun openProjects() {
+        navigation.openProjects()
+    }
+
+    fun closeWorkspace() {
+        navigation.closeWorkspace()
+    }
+
+    fun leaveSelection() {
+        leaveWorkspaceSelection(navigation, drawer, scope)
+    }
+
+    fun leaveCurrentFork() {
+        leaveFork()
+    }
+
+    fun revealDestination() {
+        revealDestinationChat()
+    }
+
+    fun newChat() {
+        sessionNavigation.newChat()
+    }
+
+    fun openBotDraft(
+        target: String,
+        expectedAuth: Int,
+    ) {
+        sessionNavigation.openBotDraft(target, expectedAuth)
+    }
+
+    fun openGroup(room: HostedGroupRoom): Boolean = sessionNavigation.openGroup(room)
+
+    fun openLocalEntry(entry: ConversationReads.Entry): Boolean = sessionNavigation.openLocalEntry(entry)
+
     fun openAuthorizedLibrary(
         artifact: SafeLibraryArtifact?,
         uiAuth: Int,

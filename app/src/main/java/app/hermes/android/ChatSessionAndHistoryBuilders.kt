@@ -1,38 +1,33 @@
 package app.hermes.android
 
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.Dp
+import kotlinx.coroutines.CoroutineScope
 
 internal fun buildChatSessionAccess(
+    target: ActiveChatSessionTarget,
     hint: String?,
-    showVerifiedHistory: Boolean,
     mixedForkHistory: Boolean,
-    showSessionHistory: Boolean,
-    currentRoom: HostedGroupRoom?,
     directoryVerified: Boolean,
     defaultProfile: String?,
     groups: HostedGroups,
-    session: SessionState,
-    minimal: Boolean,
     onDeviceEngine: Boolean,
     availableHeight: Dp,
-    canDisplayProfile: (String?) -> Boolean,
-    canChat: (String?) -> Boolean,
 ): ChatSessionAccess =
     ChatSessionAccess(
         hint = hint,
-        allowHistory = showVerifiedHistory,
+        allowHistory = target.showVerifiedHistory,
         historyBlockedMessage =
             if (mixedForkHistory) {
                 "这份草稿关联了两个会话。请从列表重新选择原会话。"
             } else {
                 null
             },
-        allowDraft = showSessionHistory,
+        allowDraft = target.showSessionHistory,
         allowChat =
-            currentRoom?.let { room ->
+            target.room?.let { room ->
                 directoryVerified &&
-                    canDisplayProfile(room.profile) &&
-                    groups.canReadRoom(room) &&
+                    target.canReadRoomNow(groups, room) &&
                     groups.supports(room.profile, "groups.send") &&
                     (
                         if (room.created) {
@@ -41,43 +36,107 @@ internal fun buildChatSessionAccess(
                             groups.supports(room.profile, "groups.create")
                         }
                     )
-            } ?: canChat(session.botProfile),
+            } ?: target.canChatNow(target.session.botProfile),
         allowAttachments =
-            currentRoom == null ||
-                groups.supports(currentRoom.profile, "groups.attachment.upload"),
-        minimal = minimal,
-        assistantProfile = session.botProfile ?: defaultProfile,
-        externalChannelLabel = externalChannelDisplayLabel(session.sourceChannel),
+            target.room == null ||
+                groups.supports(target.room.profile, "groups.attachment.upload"),
+        minimal = target.minimal,
+        assistantProfile = target.session.botProfile ?: defaultProfile,
+        externalChannelLabel = externalChannelDisplayLabel(target.session.sourceChannel),
         onDeviceEngine = onDeviceEngine,
         availableHeight = availableHeight,
-        progressiveLongerApproval = minimal,
+        progressiveLongerApproval = target.minimal,
     )
 
 internal fun buildRetryHistoryAction(
+    target: ActiveChatSessionTarget,
     taskAccess: TaskAccess,
-    session: SessionState,
     onRetryHistory: (SessionState) -> Unit,
 ): () -> Unit {
-    val location = taskAccess.locate(session)
+    val location = taskAccess.locate(target.session)
     return {
-        if (taskAccess.resolve(location) === session) {
-            onRetryHistory(session)
+        if (target.ownsTask(taskAccess, location, requireActionable = false)) {
+            onRetryHistory(target.session)
         }
     }
 }
 
 internal fun readStateForActiveChat(
+    target: ActiveChatSessionTarget,
     markers: MessageReadState,
     mayRead: Boolean,
-    state: ChatState,
-    uiAuth: Int,
     navigation: MobileNavigation,
-    session: SessionState,
 ): MessageReadState? =
     markers.takeIf {
         mayRead &&
-            state.logged &&
-            state.authGeneration == uiAuth &&
             navigation.page == HomePage.Chat &&
-            state.current === session
+            target.isCurrent()
     }
+
+internal fun buildChatHistoryPaging(
+    target: ActiveChatSessionTarget,
+    loadScope: CoroutineScope,
+    historyLoader: SessionHistoryLoader,
+    taskAccess: TaskAccess,
+    searchState: RootSearchNavigationState,
+    inboxState: RootResultAndInboxState,
+    markers: MessageReadState,
+    mayRead: Boolean,
+    navigation: MobileNavigation,
+    sessionKeys: Set<String>,
+    resultEntries: List<TaskResult>,
+    resultInbox: ResultInboxStore,
+    displayChoice: TranscriptDisplayChoice?,
+    onRetryHistory: (SessionState) -> Unit,
+    onConversationDisplayed: @Composable (Boolean) -> Unit,
+    messageAttachments: (ChatMsg) -> List<UserBubbleAttachment>,
+): ChatHistoryPaging {
+    val session = target.session
+    return ChatHistoryPaging(
+        loadScope = loadScope,
+        loadPage = { sid, offset ->
+            historyLoader.loadHistoryPage(
+                profileSessionKey(session.botProfile, sid),
+                offset,
+                pagination = session,
+            )
+        },
+        onRetryHistory =
+            buildRetryHistoryAction(
+                target = target,
+                taskAccess = taskAccess,
+                onRetryHistory = onRetryHistory,
+            ),
+        cachedMatch =
+            searchState.resolveCachedMatchForSession(
+                session,
+                { target.canListSessionsNow(it) },
+            ),
+        sourceToReveal =
+            inboxState.requestedLocation?.takeIf {
+                it.sessionKey == session.key
+            },
+        onSourceRevealed = { inboxState.clearLocation(it) },
+        promptToReveal =
+            inboxState.requestedPrompt?.takeIf {
+                it.sessionKey == session.key
+            },
+        onPromptRevealed = { inboxState.clearPrompt() },
+        readState =
+            readStateForActiveChat(
+                target = target,
+                markers = markers,
+                mayRead = mayRead,
+                navigation = navigation,
+            ),
+        unreadResults =
+            unreadResultsForSession(
+                sessionKeys = sessionKeys,
+                entries = resultEntries,
+            ),
+        resultInbox = resultInbox.takeIf { mayRead && target.room == null },
+        onConversationDisplayed = onConversationDisplayed,
+        displayChoice = displayChoice,
+        messageAttachments = messageAttachments,
+    )
+}

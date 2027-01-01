@@ -23,29 +23,24 @@ internal fun rememberParitySessionContext(
     api: Api,
     accountKey: String,
     dashboardAccount: DashboardAccount?,
-    primaryBot: String?,
-    verifiedRoutes: List<String>,
+    access: RootSessionAccessPolicy,
     profiles: BotProfileStore,
     groups: HostedGroups,
     sprint: SprintWorkspaceController,
     taskAccess: TaskAccess,
-    canDisplayProfile: (String?) -> Boolean,
-    isSessionDenied: (SessionState) -> Boolean,
 ): ParitySessionContext {
-    val parityBot = state.current.botProfile?.takeIf(canDisplayProfile) ?: primaryBot ?: "default"
+    val primaryBot = profiles.directory?.defaultProfile
+    val verifiedRoutes = access.verifiedRoutes
+    val parityBot = state.current.botProfile?.takeIf(access::canDisplayProfile) ?: primaryBot ?: "default"
     val parityBotLabel = profiles.summaries[parityBot]?.label?.takeIf(String::isNotBlank) ?: parityBot
-    val parityAuthBots =
-        verifiedRoutes.map { prof ->
-            val label = profiles.summaries[prof]?.label?.takeIf(String::isNotBlank) ?: prof
-            prof to label
-        }
+    val parityAuthBots = authorizedBotPairs(verifiedRoutes, profiles.summaries)
     val parityWorkgroups =
-        groups.rooms.filter { canDisplayProfile(it.profile) && groups.canReadRoom(it) }
+        groups.rooms.filter { access.canDisplayProfile(it.profile) && groups.canReadRoom(it) }
     val parityCurrentModel =
         sprint.sessionParameters[state.current.key]?.model?.ifBlank { null }
             ?: sprint.modelCatalogFor(parityBot)?.currentModel?.ifBlank { null }
     val localAgentProgressRuns by
-        remember(state, taskAccess, sprint, profiles, verifiedRoutes, accountKey, api.origin) {
+        remember(state, taskAccess, sprint, profiles, verifiedRoutes, accountKey, api.origin, access) {
             derivedStateOf(structuralEqualityPolicy()) {
                 val botLabels =
                     verifiedRoutes.associateWith { prof ->
@@ -71,7 +66,7 @@ internal fun rememberParitySessionContext(
                     activeAccountId = accountKey,
                     botLabels = botLabels,
                     locateSession = taskAccess::locate,
-                    isSessionDenied = isSessionDenied,
+                    isSessionDenied = access::isSessionDenied,
                 )
             }
         }
@@ -174,8 +169,7 @@ internal fun useOnboardingExampleDraft(
     parity: ParityRootState,
     profiles: BotProfileStore,
     scheduleNavigation: ScheduleNavigation,
-    canEditTarget: (SessionState) -> Boolean,
-    crossesForkBoundary: (SessionState) -> Boolean,
+    access: RootSessionAccessPolicy,
     revealDestinationChat: () -> Unit,
 ): Int? {
     if (!state.logged || parity.activeRoute != ParityRoute.OnboardingReplay) {
@@ -184,7 +178,7 @@ internal fun useOnboardingExampleDraft(
     val current = state.current
     val profile = current.botProfile ?: profiles.directory?.defaultProfile
     val grant = profile?.takeIf(profiles::canStartChat)?.let(profiles::avatarGrant)
-    val editable = canEditTarget(current) && !crossesForkBoundary(current)
+    val editable = access.canEditTarget(current) && !access.crossesForkBoundary(current)
     destination.rejection(current, state.authGeneration, profile.orEmpty(), grant, editable)?.let { return it }
     if (!scheduleNavigation.canLeaveWorkspace() || !scheduleNavigation.canLeavePane()) {
         return R.string.parity_guide_pending_edit

@@ -696,30 +696,25 @@ internal fun LibrarySplitPaneOwner(
 }
 
 internal fun resolveCurrentChatSidebarItem(
+    target: ActiveChatSessionTarget,
     state: ChatState,
-    session: SessionState,
-    uiAuth: Int,
     menuRevision: Long,
-    currentRoom: HostedGroupRoom?,
-    showVerifiedHistory: Boolean,
     routes: List<String>,
     profiles: BotProfileStore,
     directoryRouter: DirectorySessionRouter,
     taskAccess: TaskAccess,
     editRows: SessionEditRows,
-    isSessionDenied: (SessionState) -> Boolean,
-    canListSessions: (String?) -> Boolean,
-): SessionSidebarItem? =
-    if (!state.logged ||
-        state.authGeneration != uiAuth ||
+): SessionSidebarItem? {
+    val session = target.session
+    return if (!target.isAuthCurrent() ||
         profiles.loginExpired ||
         profiles.directoryDenied ||
         !session.matchesChatMenu(state.current, menuRevision) ||
         session.botProfile?.let(profiles::avatarGrant) == null ||
-        isSessionDenied(session) ||
-        !canListSessions(session.botProfile) ||
-        currentRoom != null ||
-        !showVerifiedHistory ||
+        target.isDeniedNow() ||
+        !target.canListSessionsNow(session.botProfile) ||
+        target.room != null ||
+        !target.showVerifiedHistory ||
         session.botProfile !in routes
     ) {
         null
@@ -729,7 +724,7 @@ internal fun resolveCurrentChatSidebarItem(
             onLocal = {},
             onRemote = {},
             forkLinks = state.knownForkLinks,
-            canDisplayProfile = canListSessions,
+            canDisplayProfile = { target.canListSessionsNow(it) },
             index = directoryRouter.identityIndex(),
         ).singleOrNull { it.selected }
             ?.takeIf {
@@ -737,16 +732,12 @@ internal fun resolveCurrentChatSidebarItem(
                     it.allowsSessionAccess(session.botProfile, taskAccess::sessionHidden)
             }?.withCurrentChatStatus(editRows)
     }
+}
 
 internal fun resolveChatTopBarTitleState(
-    session: SessionState,
-    currentRoom: HostedGroupRoom?,
-    showVerifiedHistory: Boolean,
-    showSessionHistory: Boolean,
-    activeChatProfile: String?,
+    target: ActiveChatSessionTarget,
     currentInstanceName: String,
     currentGroupWorking: Boolean,
-    minimal: Boolean,
     compactHeight: Boolean,
     visibleChatTitle: String,
     profiles: BotProfileStore,
@@ -756,13 +747,15 @@ internal fun resolveChatTopBarTitleState(
     observationCoordinator: SessionObservationCoordinator,
     taskSnapshot: CommandCenterSnapshot,
     taskAccess: TaskAccess,
-    canDisplayProfile: (String?) -> Boolean,
     onOpenBotQuickPanel: ((String) -> Unit)?,
 ): ChatTitleState {
+    val session = target.session
+    val currentRoom = target.room
+    val activeChatProfile = target.profile
     val privateStatus =
-        if (currentRoom == null && showVerifiedHistory && !session.previewUnavailable) {
+        if (currentRoom == null && target.showVerifiedHistory && !session.previewUnavailable) {
             val activityStatus =
-                activeChatProfile?.takeIf(canDisplayProfile)?.let {
+                activeChatProfile?.takeIf { target.canDisplayProfileNow(it) }?.let {
                     directoryRouter
                         .identityIndex()
                         .sessionActivity(session, state.directory.activities)
@@ -772,27 +765,27 @@ internal fun resolveChatTopBarTitleState(
             SessionDisplayStatus.Idle
         }
     val otherSessionsAttention =
-        !minimal &&
+        !target.minimal &&
             taskSnapshot.items.any { item ->
                 item.needsAttention &&
                     taskAccess.resolve(item.source.location, sameTurn = true) !== session
             }
     val identityBot =
-        if (!minimal &&
+        if (!target.minimal &&
             currentRoom == null &&
-            showVerifiedHistory &&
+            target.showVerifiedHistory &&
             !session.previewUnavailable
         ) {
-            activeChatProfile?.takeIf(canDisplayProfile)
+            activeChatProfile?.takeIf { target.canDisplayProfileNow(it) }
         } else {
             null
         }
     val botLabel =
-        if (showSessionHistory &&
+        if (target.showSessionHistory &&
             (currentRoom == null || groups.canReadRoom(currentRoom))
         ) {
             (currentRoom?.profile ?: activeChatProfile)
-                ?.takeIf(canDisplayProfile)
+                ?.takeIf { target.canDisplayProfileNow(it) }
                 ?.let { bot ->
                     profiles.summaries[bot]?.label?.takeIf(String::isNotBlank) ?: bot
                 }
@@ -801,7 +794,7 @@ internal fun resolveChatTopBarTitleState(
         }
     val executionStatus =
         when {
-            !showSessionHistory -> null
+            !target.showSessionHistory -> null
             currentRoom == null -> privateStatus
             !groups.canReadRoom(currentRoom) -> null
             groups.history(currentRoom).actions.any { it.kind == "approval" } ->
@@ -812,7 +805,7 @@ internal fun resolveChatTopBarTitleState(
     return ChatTitleState(
         visibleTitle = visibleChatTitle,
         instanceName = currentInstanceName,
-        minimal = minimal,
+        minimal = target.minimal,
         showPrivateBotIdentity = identityBot != null,
         activeChatProfile = identityBot ?: activeChatProfile,
         avatarBitmap = identityBot?.let(profiles.avatars::get),
@@ -844,14 +837,10 @@ internal fun resolveChatBackToMessagesAction(
 
 @Composable
 internal fun ChatSessionToolsExtras(
+    target: ActiveChatSessionTarget,
     roomReview: RoomResultReview?,
     resultEntries: List<TaskResult>,
     onShowResult: (TaskResult, () -> Unit) -> Boolean,
-    activeChatProfile: String?,
-    currentRoom: HostedGroupRoom?,
-    showVerifiedHistory: Boolean,
-    showSessionHistory: Boolean,
-    canDisplayProfile: (String?) -> Boolean,
     privateChatReview: ChatReview?,
     editable: Boolean,
     allowOpen: () -> Boolean,
@@ -866,60 +855,52 @@ internal fun ChatSessionToolsExtras(
     }
     ConversationTools(
         profile =
-            activeChatProfile?.takeIf {
-                val verified = if (currentRoom == null) showVerifiedHistory else showSessionHistory
-                verified && canDisplayProfile(it)
+            target.profile?.takeIf {
+                target.historyReady && target.canDisplayProfileNow(it)
             },
         review = privateChatReview,
         editable = editable,
-        canUseQueue = currentRoom == null && editable,
-        openOverlay = { target ->
+        canUseQueue = target.room == null && editable,
+        openOverlay = { targetOverlay ->
             dismiss()
-            if (allowOpen()) onOpenOverlay(target)
+            if (allowOpen()) onOpenOverlay(targetOverlay)
         },
-        openPage = { target ->
+        openPage = { targetRoute ->
             dismiss()
-            if (allowOpen()) onOpenRoute(target)
+            if (allowOpen()) onOpenRoute(targetRoute)
         },
     )
 }
 
 internal fun buildPrivateChatBubbleActionProvider(
+    target: ActiveChatSessionTarget,
     activity: MainActivity,
     state: ChatState,
-    session: SessionState,
-    uiAuth: Int,
-    currentRoom: HostedGroupRoom?,
     dashboardAccount: DashboardAccount?,
     botPreferences: BotProfilePreferences,
     groups: HostedGroups,
     turnCommands: RootTurnCommands,
     resultAccess: RootResultAndInboxAccess,
-    canChat: (String?) -> Boolean,
-    canEditTarget: (SessionState) -> Boolean,
-    isSessionDenied: (SessionState) -> Boolean,
-    roomSlot: (SessionState) -> String?,
     localSnapshot: (SessionState) -> UnreadSnapshot,
     switchTo: (String) -> Unit,
     revealDestinationChat: () -> Unit,
 ): (@Composable () -> (() -> Unit)?)? {
-    if (currentRoom != null || dashboardAccount == null) return null
+    if (target.room != null || dashboardAccount == null) return null
     return {
         rememberBubbleAction(
             activity,
             state,
-            session,
+            target.session,
             preference = botPreferences::runningInput,
             allowed = { s ->
-                state.logged &&
-                    state.authGeneration == uiAuth &&
+                target.isAuthCurrent() &&
                     activity.dashboard.account === dashboardAccount &&
-                    canChat(s.botProfile) &&
-                    canEditTarget(s) &&
-                    !isSessionDenied(s) &&
+                    target.canChatNow(s.botProfile) &&
+                    target.canEditTargetNow(s) &&
+                    !target.isDeniedNow(s) &&
                     s.projectStart == null &&
                     s.pendingInquiry == null &&
-                    roomSlot(s)?.let(groups::roomForDraft) == null
+                    target.roomSlotOf(s)?.let(groups::roomForDraft) == null
             },
             send = { s, text ->
                 deliverBubbleText(
@@ -928,10 +909,9 @@ internal fun buildPrivateChatBubbleActionProvider(
                     botPreferences.runningInput(),
                     steer = { turn, card ->
                         steerPrompt(state, s, turn, text, card) {
-                            state.logged &&
-                                state.authGeneration == uiAuth &&
-                                canChat(s.botProfile) &&
-                                !isSessionDenied(s)
+                            target.isAuthCurrent() &&
+                                target.canChatNow(s.botProfile) &&
+                                !target.isDeniedNow(s)
                         }
                     },
                 ) { message ->
@@ -971,21 +951,13 @@ internal fun buildSplitToggleState(
     )
 
 internal fun handleChatReplyJump(
+    target: ActiveChatSessionTarget,
     location: TimelineLocation,
-    state: ChatState,
-    session: SessionState,
-    currentRoom: HostedGroupRoom?,
-    showVerifiedHistory: Boolean,
-    showSessionHistory: Boolean,
-    isSessionDenied: (SessionState) -> Boolean,
     timelineReading: TimelineReading,
     inboxState: RootResultAndInboxState,
 ) {
-    val historyReady = if (currentRoom == null) showVerifiedHistory else showSessionHistory
-    if (state.current === session &&
-        historyReady &&
-        !isSessionDenied(session) &&
-        location.belongsTo(session)
+    if (target.canReadHistoryNow() &&
+        location.belongsTo(target.session)
     ) {
         if (location.reply?.message?.author != "user") {
             timelineReading.navigator.questionsOnlyReadingMode = false
@@ -995,15 +967,7 @@ internal fun handleChatReplyJump(
 }
 
 internal fun buildChatSidePanelConfig(
-    uiAuth: Int,
-    state: ChatState,
-    session: SessionState,
-    currentRoom: HostedGroupRoom?,
-    minimal: Boolean,
-    showVerifiedHistory: Boolean,
-    showSessionHistory: Boolean,
-    isPrivateAuthority: Boolean,
-    activeChatProfile: String?,
+    target: ActiveChatSessionTarget,
     availableSplitPanes: Set<SplitSecondaryPane>,
     activeContextSummary: SessionContextSummary?,
     controlRoute: Long,
@@ -1017,18 +981,17 @@ internal fun buildChatSidePanelConfig(
     taskAccess: TaskAccess,
     botPreferences: BotProfilePreferences,
     navigation: MobileNavigation,
-    canChat: (String?) -> Boolean,
-    isSessionDenied: (SessionState) -> Boolean,
     onOpenUsageAnalytics: () -> Unit,
     onOpenCommandCenter: () -> Unit,
     handle401: (Int) -> Unit,
 ): ChatSidePanelConfig {
+    val session = target.session
+    val activeChatProfile = target.profile
     val canRefreshPanelContext =
-        isPrivateAuthority && activeChatProfile != null && session.sessionId != null && !session.placeholderSid
-    val historyReady = if (currentRoom == null) showVerifiedHistory else showSessionHistory
+        target.isPrivateAuthority && activeChatProfile != null && session.sessionId != null && !session.placeholderSid
     val onOpenPanel: (() -> Unit)? =
         if (canRefreshPanelContext && activeChatProfile != null) {
-            { sprint.refreshContextSummary(session, activeChatProfile, uiAuth, handle401) }
+            { sprint.refreshContextSummary(session, activeChatProfile, target.capturedAuth, handle401) }
         } else {
             null
         }
@@ -1037,28 +1000,26 @@ internal fun buildChatSidePanelConfig(
             {
                 val accepted =
                     activeChatProfile != null &&
-                        state.current === session &&
-                        state.logged &&
-                        state.authGeneration == uiAuth &&
+                        target.isCurrent() &&
                         taskAccess.routeEpoch == controlRoute &&
-                        taskAccess.actionable(controlTarget) === session &&
+                        target.ownsTask(taskAccess, controlTarget, requireActionable = true) &&
                         botPreferences.activeMode != UsageMode.Minimal &&
                         navigation.page == HomePage.Chat &&
-                        canChat(activeChatProfile) &&
+                        target.canChatNow(activeChatProfile) &&
                         session.controlsAvailable(activeChatProfile) &&
                         sprint.compactingSessionKey == null &&
-                        !isSessionDenied(session)
+                        !target.isDeniedNow()
                 if (accepted) compact()
                 accepted
             }
         }
     return ChatSidePanelConfig(
-        owner = "$uiAuth:${session.key}:${currentRoom?.key.orEmpty()}",
+        owner = "${target.capturedAuth}:${session.key}:${target.room?.key.orEmpty()}",
         sessionKey = session.key,
-        requestKey = Triple(session, uiAuth, session.accessRevision),
+        requestKey = Triple(session, target.capturedAuth, session.accessRevision),
         enabled =
-            !minimal &&
-                historyReady &&
+            !target.minimal &&
+                target.historyReady &&
                 wave2.splitState.activePane == null &&
                 !transcriptOpen &&
                 drawer.currentValue == DrawerValue.Closed &&
@@ -1071,9 +1032,14 @@ internal fun buildChatSidePanelConfig(
         onCompactContextAccepted = onCompactContextAccepted,
         compactingContext = sprint.compactingSessionKey == session.key,
         onOpenUsageAnalytics = onOpenUsageAnalytics,
-        btwExchanges = if (isPrivateAuthority) sprint.btwExchanges[session.key].orEmpty() else emptyList(),
+        btwExchanges = if (target.isPrivateAuthority) sprint.btwExchanges[session.key].orEmpty() else emptyList(),
         onDismissBtw = { taskId -> sprint.dismissBtw(session.key, taskId) },
-        backgroundTasks = if (isPrivateAuthority) wave2.backgroundTasksBySession[session.key].orEmpty() else emptyList(),
+        backgroundTasks =
+            if (target.isPrivateAuthority) {
+                wave2.backgroundTasksBySession[session.key].orEmpty()
+            } else {
+                emptyList()
+            },
         onDismissBackgroundTask = { taskId -> wave2.dismissBackgroundTask(session.key, taskId) },
         onSelectSubagentPane = { wave2.selectSplitPane(SplitSecondaryPane.SUBAGENT, availableSplitPanes) },
         onOpenCommandCenter = onOpenCommandCenter,
@@ -1082,6 +1048,7 @@ internal fun buildChatSidePanelConfig(
 
 @Composable
 internal fun SplitSecondaryPaneOwner(
+    target: ActiveChatSessionTarget,
     pane: SplitSecondaryPane,
     subagentRequest: SubagentReadingRequest?,
     consumeSubagentRequest: () -> Unit,
@@ -1089,20 +1056,11 @@ internal fun SplitSecondaryPaneOwner(
     api: Api,
     accountKey: String,
     state: ChatState,
-    session: SessionState,
-    uiAuth: Int,
-    isPrivateAuthority: Boolean,
-    currentRoom: HostedGroupRoom?,
-    showVerifiedHistory: Boolean,
-    activeChatProfile: String?,
     primaryBot: String?,
     scheduleProfile: String?,
     verifiedRoutes: List<String>,
     authorizedBotPairs: List<Pair<String, String>>,
-    hostedGroupCronTargets: List<CronRoomDeliveryOption>,
-    authorizedCronRoomWires: Set<String>,
-    splitSubagentRoster: List<SubagentRosterItem>,
-    splitWorktrees: List<SafeWorktreeItem>,
+    groups: HostedGroups,
     activeParamState: SessionParameterState?,
     activeContextSummary: SessionContextSummary?,
     controlTarget: TaskLocation?,
@@ -1120,9 +1078,7 @@ internal fun SplitSecondaryPaneOwner(
     sessionNavigation: SessionNavigationCoordinator,
     scheduleNavigation: ScheduleNavigation,
     subagentControlClient: SubagentControlClient,
-    canDisplayProfile: (String?) -> Boolean,
     canChangeTab: () -> Boolean,
-    isSessionDenied: (SessionState) -> Boolean,
     addKanbanQuote: (NavigationOverlay.Page?, SessionState, String, Boolean) -> Boolean,
     openScheduledInquiry: (ScheduledInquiry, Int, String?) -> Boolean,
     handle401: (Int) -> Unit,
@@ -1131,11 +1087,16 @@ internal fun SplitSecondaryPaneOwner(
         SplitSecondaryPane.KANBAN ->
             KanbanSplitPaneOwner(
                 wave2 = wave2,
-                uiAuth = uiAuth,
+                uiAuth = target.capturedAuth,
                 authorizedBots = authorizedBotPairs,
                 drawer = drawer,
                 onQuote = { quote ->
-                    addKanbanQuote(null, session, quote, taskAccess.resolve(controlTarget) === session)
+                    addKanbanQuote(
+                        null,
+                        target.session,
+                        quote,
+                        target.ownsTask(taskAccess, controlTarget, requireActionable = false),
+                    )
                 },
                 onUnauthorized = handle401,
                 onClose = closePane,
@@ -1143,9 +1104,9 @@ internal fun SplitSecondaryPaneOwner(
         SplitSecondaryPane.ANALYTICS ->
             AnalyticsSplitPaneOwner(
                 wave2 = wave2,
-                profile = activeChatProfile ?: primaryBot,
+                profile = target.profile ?: primaryBot,
                 accountKey = accountKey,
-                uiAuth = uiAuth,
+                uiAuth = target.capturedAuth,
                 online = profiles.directoryVerified,
                 authorizedBots = authorizedBotPairs,
                 paramState = activeParamState,
@@ -1158,27 +1119,44 @@ internal fun SplitSecondaryPaneOwner(
                 sprint = sprint,
                 authorizedBots = authorizedBotPairs,
                 avatars = profiles.avatars,
-                uiAuth = uiAuth,
+                uiAuth = target.capturedAuth,
                 online = profiles.directoryVerified,
                 onContinueInChat = sessionNavigation::continueRoutineInChat,
                 onUnauthorized = handle401,
                 onClose = closePane,
             )
         SplitSecondaryPane.SUBAGENT ->
-            if (currentRoom == null &&
-                showVerifiedHistory &&
-                !session.previewUnavailable &&
-                activeChatProfile != null &&
-                !isSessionDenied(session)
+            if (target.room == null &&
+                target.showVerifiedHistory &&
+                !target.session.previewUnavailable &&
+                target.profile != null &&
+                !target.isDeniedNow()
             ) {
+                val session = target.session
+                val profile = target.profile
+                val splitSubagentRoster =
+                    sprint.subagentRosters[profile]
+                        .orEmpty()
+                        .filter {
+                            it.sessionId in
+                                setOfNotNull(
+                                    session.sessionId,
+                                    session.historySessionId,
+                                    session.storedSessionId,
+                                )
+                        }.filterNot { item ->
+                            taskAccess.sessionHidden(profile, item.sessionId) ||
+                                taskAccess.sessionHidden(profile, item.subagentId)
+                        }
+                val splitWorktrees = sprint.worktrees[session.key].orEmpty()
                 SubagentSplitPaneOwner(
                     request = subagentRequest,
                     consumeRequest = consumeSubagentRequest,
                     state = state,
                     session = session,
-                    profile = activeChatProfile,
-                    uiAuth = uiAuth,
-                    isPrivateAuthority = isPrivateAuthority,
+                    profile = profile,
+                    uiAuth = target.capturedAuth,
+                    isPrivateAuthority = target.isPrivateAuthority,
                     roster = splitSubagentRoster,
                     worktrees = splitWorktrees,
                     sprint = sprint,
@@ -1186,18 +1164,18 @@ internal fun SplitSecondaryPaneOwner(
                     taskAccess = taskAccess,
                     historyLoader = historyLoader,
                     subagentControlClient = subagentControlClient,
-                    canDisplayProfile = canDisplayProfile,
-                    isSessionDenied = isSessionDenied,
+                    canDisplayProfile = { target.canDisplayProfileNow(it) },
+                    isSessionDenied = { target.isDeniedNow(it) },
                     onOpenTeammateTarget = { wait ->
                         openTeammateTarget(
                             wait = wait,
-                            expectedAuth = uiAuth,
-                            currentAuth = { state.authGeneration },
-                            isLogged = { state.logged },
+                            expectedAuth = target.capturedAuth,
+                            currentAuth = { target.capturedAuth },
+                            isLogged = target::isAuthCurrent,
                             canChangeTab = canChangeTab,
-                            canDisplayProfile = canDisplayProfile,
-                            openBotDraft = { target, auth ->
-                                sessionNavigation.openBotDraft(target, auth)
+                            canDisplayProfile = { target.canDisplayProfileNow(it) },
+                            openBotDraft = { bot, auth ->
+                                sessionNavigation.openBotDraft(bot, auth)
                             },
                         )
                     },
@@ -1206,6 +1184,10 @@ internal fun SplitSecondaryPaneOwner(
             }
         SplitSecondaryPane.CRON ->
             (scheduleProfile ?: primaryBot)?.let { splitCronProfile ->
+                val hostedGroupCronTargets =
+                    groups.authorizedCronTargets { target.canDisplayProfileNow(it) }
+                val authorizedCronRoomWires =
+                    hostedGroupCronTargets.mapTo(mutableSetOf()) { it.wireTarget }
                 CronSplitPaneOwner(
                     api = api,
                     cronProfile = splitCronProfile,
@@ -1213,7 +1195,7 @@ internal fun SplitSecondaryPaneOwner(
                     authorizedBotPairs = authorizedBotPairs,
                     authorizedCronRoomWires = authorizedCronRoomWires,
                     hostedGroupCronTargets = hostedGroupCronTargets,
-                    uiAuth = uiAuth,
+                    uiAuth = target.capturedAuth,
                     profiles = profiles,
                     sprint = sprint,
                     workspaces = workspaces,
@@ -1314,38 +1296,26 @@ internal fun resolveActiveChatLiveMetrics(
 }
 
 internal fun buildSubagentReader(
+    target: ActiveChatSessionTarget,
     availableSplitPanes: Set<SplitSecondaryPane>,
     sidePanel: ChatPanelMotion?,
     activeSplitPane: SplitSecondaryPane?,
-    currentRoom: HostedGroupRoom?,
-    showVerifiedHistory: Boolean,
-    minimal: Boolean,
-    state: ChatState,
-    session: SessionState,
-    uiAuth: Int,
-    activeChatProfile: String?,
-    historyLoader: SessionHistoryLoader,
     scheduleNavigation: ScheduleNavigation,
-    access: RootSessionAccessPolicy,
     onOpenSubagentRequest: (ChatPanelMotion?, SubagentReadingRequest) -> Unit,
 ): ((SubagentReadingRequest) -> Unit)? =
     if (SplitSecondaryPane.SUBAGENT !in availableSplitPanes ||
         sidePanel == null &&
         activeSplitPane == null ||
-        currentRoom != null ||
-        !showVerifiedHistory ||
-        minimal
+        target.room != null ||
+        !target.showVerifiedHistory ||
+        target.minimal
     ) {
         null
     } else {
         { request ->
-            if (state.logged &&
-                state.authGeneration == uiAuth &&
-                state.current === session &&
-                !access.isSessionDenied(session) &&
-                !historyLoader.crossesForkBoundary(session) &&
-                access.canDisplayProfile(activeChatProfile) &&
-                !session.previewUnavailable &&
+            if (target.isCurrentUnforked() &&
+                target.canDisplayProfileNow(target.profile) &&
+                !target.session.previewUnavailable &&
                 scheduleNavigation.canLeavePane()
             ) {
                 onOpenSubagentRequest(sidePanel, request)

@@ -25,19 +25,12 @@ internal fun buildRootTurnLivePolicy(
     profiles: BotProfileStore,
     sprint: SprintWorkspaceController,
     taskAccess: TaskAccess,
-    directoryRouter: DirectorySessionRouter,
     botPreferences: BotProfilePreferences,
     personalAccess: PersonalSessionAccess,
-    historyLoader: SessionHistoryLoader,
     wave2: Wave2WorkspaceController,
-    referenceAccess: ReferenceAccess,
     groups: HostedGroups,
-    canDisplayProfile: (String?) -> Boolean,
-    canChat: (String?) -> Boolean,
-    isSessionDenied: (SessionState) -> Boolean,
-    crossesForkBoundary: (SessionState) -> Boolean,
-    canEditTarget: (SessionState) -> Boolean,
-    roomSlot: (SessionState) -> String?,
+    access: RootSessionAccessPolicy,
+    directoryOwner: SessionDirectoryObservationOwner,
     allowsPhoneLocation: (PhonePrompts, PhoneLocationPrecision) -> Boolean,
 ): TurnLivePolicySnapshot {
     val hostAllowsPhoneLocation = allowsPhoneLocation
@@ -46,13 +39,13 @@ internal fun buildRootTurnLivePolicy(
         primaryBot = primaryBot,
         dashboardAccount = dashboardAccount,
         minimal = minimal,
-        canDisplayProfile = canDisplayProfile,
-        canChat = canChat,
-        isSessionDenied = isSessionDenied,
+        canDisplayProfile = access::canDisplayProfile,
+        canChat = access::canChat,
+        isSessionDenied = access::isSessionDenied,
         isSessionHidden = { profile, sid -> taskAccess.sessionHidden(profile, sid) },
         isAttachmentHidden = { profile, attached -> taskAccess.attachmentHidden(profile, attached) },
-        crossesForkBoundary = crossesForkBoundary,
-        crossesDirectoryForkBoundary = { s -> directoryRouter.identityIndex().crossesForkBoundary(s) },
+        crossesForkBoundary = access::crossesForkBoundary,
+        crossesDirectoryForkBoundary = { s -> directoryOwner.directoryRouter.identityIndex().crossesForkBoundary(s) },
         isDirectoryVerified = { profiles.directoryVerified },
         avatarGrant = { profile -> profiles.avatarGrant(profile) },
         canReceiveChat = { profile, grant -> profiles.canReceiveChat(profile, grant) },
@@ -68,8 +61,8 @@ internal fun buildRootTurnLivePolicy(
                 state.knownForkLinks,
             )
         },
-        canEditTarget = canEditTarget,
-        hasGroupRoom = { s -> roomSlot(s)?.let(groups::roomForDraft) != null },
+        canEditTarget = access::canEditTarget,
+        hasGroupRoom = { s -> access.roomSlot(s)?.let(groups::roomForDraft) != null },
         routeEpoch = { taskAccess.routeEpoch },
         isSingleEntryActive = { action, s ->
             action.active(
@@ -83,16 +76,16 @@ internal fun buildRootTurnLivePolicy(
         },
         mayDispatchRetryTicket = { ticket, attached -> ticket.mayDispatch(taskAccess, attached) },
         isDirectoryArchived = { s ->
-            val index = directoryRouter.identityIndex()
+            val index = directoryOwner.directoryRouter.identityIndex()
             index.isArchived(s) || index.findDirectoryEntry(s)?.archived == true
         },
         isDirectoryDenied = { profile -> sprint.isDirectoryDenied(profile) },
         isProfileChatUnavailable = { profile -> profile in profiles.chatUnavailable },
         isAwaitingDirectoryCheck = { profiles.awaitingDirectoryCheck },
         isAwaitingRecovery = { s -> personalAccess.awaitingRecovery(s) },
-        isHistoryProfileAllowed = { profile -> historyLoader.isProfileAllowed(profile) },
+        isHistoryProfileAllowed = { profile -> directoryOwner.historyLoader.isProfileAllowed(profile) },
         isStructuredReplyAllowed = { wave2.hermesFeatures(api).structuredReply },
-        isReferenceAllowed = { selection -> referenceAccess.allowed(selection) },
+        isReferenceAllowed = { selection -> directoryOwner.referenceAccess.allowed(selection) },
         allowsPhoneLocation = { profile, locationUse ->
             hostAllowsPhoneLocation(botPreferences.prompts(profile), locationUse)
         },
@@ -130,22 +123,15 @@ internal fun buildRootTurnSettlementPorts(
     sprint: SprintWorkspaceController,
     taskAccess: TaskAccess,
     botPreferences: BotProfilePreferences,
-    historyLoader: SessionHistoryLoader,
     persistence: WorkspacePersistenceCoordinator,
     localSearch: LocalSessionSearch,
     workgroupStore: WorkgroupDraftStore,
     resultInbox: ResultInboxStore,
     wave2: Wave2WorkspaceController,
     parity: ParityRootState,
-    foregroundReplies: ForegroundVoiceReplies,
-    captureSubagents: (SessionState, LiveTurn, NativeCompletion?) -> NativeSubagentCursor?,
-    watchSubagents: (SessionState, Boolean) -> Unit,
-    fetchTitle: (SessionState) -> Unit,
+    directoryOwner: SessionDirectoryObservationOwner,
     handle401: (Int) -> Unit,
 ): TurnSettlementPorts {
-    val hostCaptureSubagents = captureSubagents
-    val hostWatchSubagents = watchSubagents
-    val hostFetchTitle = fetchTitle
     val hostHandle401 = handle401
     return object : TurnSettlementPorts {
         override val state: ChatState = state
@@ -173,7 +159,7 @@ internal fun buildRootTurnSettlementPorts(
             expectedSearchEpoch: Long?,
             expectedLocalSupersedeEpoch: Long?,
         ) {
-            foregroundReplies.committed(s, turn, message)
+            directoryOwner.foregroundReplies.committed(s, turn, message)
             wave2.commitMoaProgressForRow(s.key, row)
             val indexedProfile = s.botProfile
             val indexedSid = s.historySessionId ?: s.sessionId
@@ -237,14 +223,14 @@ internal fun buildRootTurnSettlementPorts(
             s: SessionState,
             turn: LiveTurn,
             completion: NativeCompletion?,
-        ): NativeSubagentCursor? = hostCaptureSubagents(s, turn, completion)
+        ): NativeSubagentCursor? = directoryOwner.captureSubagents(s, turn, completion)
 
         override fun watchSubagents(
             s: SessionState,
             restart: Boolean,
-        ) = hostWatchSubagents(s, restart)
+        ) = directoryOwner.watchSubagents(s, restart)
 
-        override fun fetchTitle(s: SessionState) = hostFetchTitle(s)
+        override fun fetchTitle(s: SessionState) = directoryOwner.fetchTitle(s)
 
         override fun rememberSentPhotos(
             profile: String,
@@ -363,7 +349,7 @@ internal fun buildRootTurnSettlementPorts(
         override fun requestSessionHistory(
             s: SessionState,
             force: Boolean,
-        ) = historyLoader.requestSessionHistory(s, force = force)
+        ) = directoryOwner.historyLoader.requestSessionHistory(s, force = force)
 
         override fun stopPhoneWork(
             owner: String,
@@ -474,25 +460,18 @@ internal fun buildRootTurnConnectPorts(
     profiles: BotProfileStore,
     sprint: SprintWorkspaceController,
     taskAccess: TaskAccess,
-    directoryRouter: DirectorySessionRouter,
-    historyLoader: SessionHistoryLoader,
     persistence: WorkspacePersistenceCoordinator,
     localSearch: LocalSessionSearch,
-    artifactReconciler: SessionArtifactReconciler,
     attachmentStore: ComposerAttachmentStore,
     wave2: Wave2WorkspaceController,
     parity: ParityRootState,
-    referenceAccess: ReferenceAccess,
     chatContracts: MutableMap<String, NativeChatContract>,
-    canDisplayProfile: (String?) -> Boolean,
-    sessionAliases: (String, String?) -> Set<String>,
+    access: RootSessionAccessPolicy,
+    directoryOwner: SessionDirectoryObservationOwner,
     branchPrefs: (String?) -> SharedPreferences,
-    captureSubagents: (SessionState, LiveTurn, NativeCompletion?) -> NativeSubagentCursor?,
     handle401: (Int) -> Unit,
 ): TurnConnectPorts {
-    val hostSessionAliases = sessionAliases
     val hostBranchPrefs = branchPrefs
-    val hostCaptureSubagents = captureSubagents
     val hostHandle401 = handle401
     return object : TurnConnectPorts {
         override val state: ChatState = state
@@ -539,7 +518,7 @@ internal fun buildRootTurnConnectPorts(
         override fun sessionAliases(
             profile: String,
             id: String?,
-        ): Set<String> = hostSessionAliases(profile, id)
+        ): Set<String> = access.sessionAliases(profile, id)
 
         override fun reanchorArtifactSource(
             existing: ReplyArtifactSource?,
@@ -548,7 +527,7 @@ internal fun buildRootTurnConnectPorts(
             requestedId: String?,
             aliases: Set<String>,
         ): ReplyArtifactSource? =
-            artifactReconciler.reanchorAfterAttachment(
+            directoryOwner.artifactReconciler.reanchorAfterAttachment(
                 existing = existing,
                 session = s,
                 attached = attached,
@@ -635,13 +614,13 @@ internal fun buildRootTurnConnectPorts(
             selection: ReferenceSelection,
             destination: ReferenceTarget,
             connection: NativeGatewayConnection,
-        ) = referenceAccess.check(selection, destination, connection)
+        ) = directoryOwner.referenceAccess.check(selection, destination, connection)
 
         override fun captureSubagents(
             s: SessionState,
             turn: LiveTurn,
         ) {
-            hostCaptureSubagents(s, turn, null)
+            directoryOwner.captureSubagents(s, turn, null).let { }
         }
 
         override fun markRewindSubmissionAccepted(
@@ -653,7 +632,7 @@ internal fun buildRootTurnConnectPorts(
         override fun requestSessionHistory(
             s: SessionState,
             force: Boolean,
-        ) = historyLoader.requestSessionHistory(s, force = force)
+        ) = directoryOwner.historyLoader.requestSessionHistory(s, force = force)
 
         override fun handle401(genAtRequest: Int) = hostHandle401(genAtRequest)
 
@@ -702,7 +681,7 @@ internal fun buildRootTurnConnectPorts(
                 listOf(s),
                 profiles.awaitingDirectoryCheck,
                 state.turnExecution,
-                canDisplayProfile,
+                access::canDisplayProfile,
             )
         }
 
@@ -710,7 +689,10 @@ internal fun buildRootTurnConnectPorts(
             s: SessionState,
             same: SessionState,
             cancelDuplicate: (SessionState) -> Unit,
-        ): String? = directoryRouter.mergeResolvedAliasShell(s, same, cancelDuplicate).removedDuplicateKey
+        ): String? =
+            directoryOwner.directoryRouter
+                .mergeResolvedAliasShell(s, same, cancelDuplicate)
+                .removedDuplicateKey
 
         override fun branchPrefs(profile: String?): SharedPreferences = hostBranchPrefs(profile)
 
@@ -901,164 +883,6 @@ internal fun buildRootTurnDispatchPorts(
 }
 
 /**
- * Streamlined [buildRootTurnLivePolicy] overload reading router/history/reference owners from
- * [directoryOwner] and profile/session access callbacks from [access].
- */
-internal fun buildRootTurnLivePolicy(
-    isForegroundStarted: () -> Boolean,
-    primaryBot: String?,
-    dashboardAccount: DashboardAccount?,
-    minimal: Boolean,
-    state: ChatState,
-    api: Api,
-    navigation: MobileNavigation,
-    profiles: BotProfileStore,
-    sprint: SprintWorkspaceController,
-    taskAccess: TaskAccess,
-    botPreferences: BotProfilePreferences,
-    personalAccess: PersonalSessionAccess,
-    wave2: Wave2WorkspaceController,
-    groups: HostedGroups,
-    access: RootSessionAccessPolicy,
-    directoryOwner: SessionDirectoryObservationOwner,
-    allowsPhoneLocation: (PhonePrompts, PhoneLocationPrecision) -> Boolean,
-): TurnLivePolicySnapshot =
-    buildRootTurnLivePolicy(
-        isForegroundStarted = isForegroundStarted,
-        primaryBot = primaryBot,
-        dashboardAccount = dashboardAccount,
-        minimal = minimal,
-        state = state,
-        api = api,
-        navigation = navigation,
-        profiles = profiles,
-        sprint = sprint,
-        taskAccess = taskAccess,
-        directoryRouter = directoryOwner.directoryRouter,
-        botPreferences = botPreferences,
-        personalAccess = personalAccess,
-        historyLoader = directoryOwner.historyLoader,
-        wave2 = wave2,
-        referenceAccess = directoryOwner.referenceAccess,
-        groups = groups,
-        canDisplayProfile = access::canDisplayProfile,
-        canChat = access::canChat,
-        isSessionDenied = access::isSessionDenied,
-        crossesForkBoundary = access::crossesForkBoundary,
-        canEditTarget = access::canEditTarget,
-        roomSlot = access::roomSlot,
-        allowsPhoneLocation = allowsPhoneLocation,
-    )
-
-/**
- * Streamlined [buildRootTurnSettlementPorts] overload reading `historyLoader` and
- * `foregroundReplies` from [directoryOwner]. Keeps [directoryPollingRef] explicit so
- * `turnOwnerKey` stays strictly separate from [directoryOwner].
- */
-internal fun buildRootTurnSettlementPorts(
-    accessGuard: RetirableTurnAccessGuard,
-    ownerIdentity: () -> String,
-    state: ChatState,
-    api: Api,
-    scope: CoroutineScope,
-    prefs: SharedPreferences,
-    accountKey: String,
-    directoryPollingRef: AtomicReference<DirectoryPolling>,
-    sprint: SprintWorkspaceController,
-    taskAccess: TaskAccess,
-    botPreferences: BotProfilePreferences,
-    persistence: WorkspacePersistenceCoordinator,
-    localSearch: LocalSessionSearch,
-    workgroupStore: WorkgroupDraftStore,
-    resultInbox: ResultInboxStore,
-    wave2: Wave2WorkspaceController,
-    parity: ParityRootState,
-    directoryOwner: SessionDirectoryObservationOwner,
-    captureSubagents: (SessionState, LiveTurn, NativeCompletion?) -> NativeSubagentCursor?,
-    watchSubagents: (SessionState, Boolean) -> Unit,
-    fetchTitle: (SessionState) -> Unit,
-    handle401: (Int) -> Unit,
-): TurnSettlementPorts =
-    buildRootTurnSettlementPorts(
-        accessGuard = accessGuard,
-        ownerIdentity = ownerIdentity,
-        state = state,
-        api = api,
-        scope = scope,
-        prefs = prefs,
-        accountKey = accountKey,
-        directoryPollingRef = directoryPollingRef,
-        sprint = sprint,
-        taskAccess = taskAccess,
-        botPreferences = botPreferences,
-        historyLoader = directoryOwner.historyLoader,
-        persistence = persistence,
-        localSearch = localSearch,
-        workgroupStore = workgroupStore,
-        resultInbox = resultInbox,
-        wave2 = wave2,
-        parity = parity,
-        foregroundReplies = directoryOwner.foregroundReplies,
-        captureSubagents = captureSubagents,
-        watchSubagents = watchSubagents,
-        fetchTitle = fetchTitle,
-        handle401 = handle401,
-    )
-
-/**
- * Streamlined [buildRootTurnConnectPorts] overload reading router/history/reconciler/reference
- * owners from [directoryOwner] and profile/alias access callbacks from [access].
- */
-internal fun buildRootTurnConnectPorts(
-    ownerIdentity: () -> String,
-    state: ChatState,
-    api: Api,
-    scope: CoroutineScope,
-    prefs: SharedPreferences,
-    accountKey: String,
-    profiles: BotProfileStore,
-    sprint: SprintWorkspaceController,
-    taskAccess: TaskAccess,
-    persistence: WorkspacePersistenceCoordinator,
-    localSearch: LocalSessionSearch,
-    attachmentStore: ComposerAttachmentStore,
-    wave2: Wave2WorkspaceController,
-    parity: ParityRootState,
-    chatContracts: MutableMap<String, NativeChatContract>,
-    access: RootSessionAccessPolicy,
-    directoryOwner: SessionDirectoryObservationOwner,
-    branchPrefs: (String?) -> SharedPreferences,
-    captureSubagents: (SessionState, LiveTurn, NativeCompletion?) -> NativeSubagentCursor?,
-    handle401: (Int) -> Unit,
-): TurnConnectPorts =
-    buildRootTurnConnectPorts(
-        ownerIdentity = ownerIdentity,
-        state = state,
-        api = api,
-        scope = scope,
-        prefs = prefs,
-        accountKey = accountKey,
-        profiles = profiles,
-        sprint = sprint,
-        taskAccess = taskAccess,
-        directoryRouter = directoryOwner.directoryRouter,
-        historyLoader = directoryOwner.historyLoader,
-        persistence = persistence,
-        localSearch = localSearch,
-        artifactReconciler = directoryOwner.artifactReconciler,
-        attachmentStore = attachmentStore,
-        wave2 = wave2,
-        parity = parity,
-        referenceAccess = directoryOwner.referenceAccess,
-        chatContracts = chatContracts,
-        canDisplayProfile = access::canDisplayProfile,
-        sessionAliases = access::sessionAliases,
-        branchPrefs = branchPrefs,
-        captureSubagents = captureSubagents,
-        handle401 = handle401,
-    )
-
-/**
  * Syncs [directoryPollingRef] (guarded by `!accessGuard.retired` inside settlement ports) and
  * publishes the latest read-only [TurnLivePolicySnapshot] on every recomposition, retiring
  * [orchestrator] strictly when leaving composition or changing `turnOwnerKey`.
@@ -1246,14 +1070,6 @@ internal class RootTurnCommands(
         cardKey: String,
     ): ChoiceCardPhase = orchestrator.choicePhaseFor(s, cardKey)
 
-    fun chooseCardOption(
-        s: SessionState,
-        cardKey: String,
-        card: AssistantCard.Choices,
-        option: String,
-        onSettled: (ChoiceSelectionOutcome) -> Unit,
-    ): Boolean = orchestrator.chooseCardOption(s, cardKey, card, option, onSettled)
-
     fun chooseCardOptionIfCurrent(
         s: SessionState,
         cardKey: String,
@@ -1302,7 +1118,7 @@ internal class RootTurnCommands(
             false
         }
 
-    fun toggleHistoryPart(
+    private fun toggleHistoryPart(
         s: SessionState,
         msgIndex: Int,
         partIndex: Int,

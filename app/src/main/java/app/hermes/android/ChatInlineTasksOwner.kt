@@ -4,21 +4,18 @@ import androidx.compose.runtime.Composable
 
 @Composable
 internal fun rememberChatInlineTasksSlice(
-    session: SessionState,
-    currentRoom: HostedGroupRoom?,
-    activeChatProfile: String?,
-    isPrivateAuthority: Boolean,
-    state: ChatState,
+    target: ActiveChatSessionTarget,
     sprint: SprintWorkspaceController,
     wave2: Wave2WorkspaceController,
     taskAccess: TaskAccess,
-    uiAuth: Int,
     canChangeTab: () -> Boolean,
-    canDisplayProfile: (String?) -> Boolean,
     openBotDraft: (String, Int) -> Boolean,
     handle401: (Int) -> Unit,
-): ChatInlineTasksSlice =
-    ChatInlineTasksSlice(
+): ChatInlineTasksSlice {
+    val session = target.session
+    val activeChatProfile = target.profile
+    val isPrivateAuthority = target.isPrivateAuthority
+    return ChatInlineTasksSlice(
         toolFullOutputs =
             rememberToolFullOutputMap(
                 session.displayHistory,
@@ -26,19 +23,19 @@ internal fun rememberChatInlineTasksSlice(
                 sprint.visibleToolOutput(session),
             ),
         onLoadToolFullOutput =
-            activeChatProfile?.takeIf { currentRoom == null }?.let { profile ->
+            activeChatProfile?.takeIf { target.room == null }?.let { profile ->
                 val bound = TimelineLocation(session.key, null).boundTo(session)
                 val location = taskAccess.locate(session)
                 val read: (Part.Tool) -> Unit = { part ->
-                    if (state.current === session &&
+                    if (target.isCurrent() &&
                         bound.belongsTo(session) &&
-                        taskAccess.resolve(location) === session
+                        target.ownsTask(taskAccess, location, requireActionable = false)
                     ) {
                         sprint.loadToolFullOutput(
                             session,
                             profile,
                             part,
-                            uiAuth,
+                            target.capturedAuth,
                             handle401,
                         )
                     }
@@ -67,11 +64,11 @@ internal fun rememberChatInlineTasksSlice(
         onOpenTeammateTarget = { wait ->
             openTeammateTarget(
                 wait = wait,
-                expectedAuth = uiAuth,
-                currentAuth = { state.authGeneration },
-                isLogged = { state.logged },
+                expectedAuth = target.capturedAuth,
+                currentAuth = { target.capturedAuth },
+                isLogged = target::isAuthCurrent,
                 canChangeTab = canChangeTab,
-                canDisplayProfile = canDisplayProfile,
+                canDisplayProfile = { target.canDisplayProfileNow(it) },
                 openBotDraft = openBotDraft,
             )
         },
@@ -95,3 +92,4 @@ internal fun rememberChatInlineTasksSlice(
         moaReferencesByRowId = wave2.moaReferencesBySession[session.key].orEmpty(),
         moaAggregatorByRowId = wave2.moaAggregatorBySession[session.key].orEmpty(),
     )
+}

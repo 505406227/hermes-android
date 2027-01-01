@@ -5,15 +5,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-
-internal fun resolveHostedGroupTargets(
-    groups: HostedGroups,
-    canDisplayProfile: (String?) -> Boolean,
-): List<CronRoomDeliveryOption> =
-    groups.rooms
-        .filter { it.created && canDisplayProfile(it.profile) && groups.canReadRoom(it) }
-        .map { CronRoomDeliveryOption(roomId = it.id, hostProfile = it.profile, roomName = it.name) }
 
 @Composable
 internal fun RootScheduleWorkspacePage(
@@ -26,20 +17,14 @@ internal fun RootScheduleWorkspacePage(
     profiles: BotProfileStore,
     sprint: SprintWorkspaceController,
     workspaces: WorkspaceReadStores,
-    verifiedRoutes: List<String>,
-    hostedGroupTargets: List<CronRoomDeliveryOption> = emptyList(),
+    access: RootSessionAccessPolicy,
+    groups: HostedGroups,
     scheduledDrafts: ScheduledDraftStore,
     openScheduledInquiry: (ScheduledInquiry, Int, String?) -> Boolean,
     onUnauthorized: (Int) -> Unit,
-    groups: HostedGroups? = null,
-    canDisplayProfile: ((String?) -> Boolean)? = null,
 ) {
-    val resolvedHostedGroupTargets =
-        if (groups != null && canDisplayProfile != null) {
-            resolveHostedGroupTargets(groups, canDisplayProfile)
-        } else {
-            hostedGroupTargets
-        }
+    val verifiedRoutes = access.verifiedRoutes
+    val resolvedHostedGroupTargets = groups.authorizedCronTargets(access::canDisplayProfile)
     key(page.sourceProfile, page.blueprint, page.requestedOwner) {
         val profile = page.sourceProfile
         if (isScheduleOwnerMismatch(page, taskAccess::retains)) {
@@ -51,11 +36,7 @@ internal fun RootScheduleWorkspacePage(
                 SettingsNoticeCard(text = "请先选择可访问的 Bot，再打开定时任务。", tone = HermesBadgeTone.Neutral)
             }
         } else {
-            val authorizedBots =
-                verifiedRoutes.map { prof ->
-                    val label = profiles.summaries[prof]?.label?.takeIf(String::isNotBlank) ?: prof
-                    prof to label
-                }
+            val authorizedBots = authorizedBotPairs(verifiedRoutes, profiles.summaries)
             val authorizedRoomWires = resolvedHostedGroupTargets.mapTo(mutableSetOf()) { it.wireTarget }
             val client =
                 remember(api, verifiedRoutes, profile, authorizedRoomWires) {
@@ -135,10 +116,8 @@ internal fun RootScheduleWorkspacePage(
 @Composable
 internal fun RootPlansWorkspacePage(
     page: HermesWorkspace.Plans,
-    pageAuth: Int,
+    state: ChatState,
     api: Api,
-    authGeneration: () -> Int,
-    workScope: CoroutineScope,
     navigation: MobileNavigation,
     sessionNavigation: SessionNavigationCoordinator,
     workspaces: WorkspaceReadStores,
@@ -147,6 +126,7 @@ internal fun RootPlansWorkspacePage(
     branchPrefs: (String?) -> SharedPreferences,
     onUnauthorized: (Int) -> Unit,
 ) {
+    val pageAuth = state.authGeneration
     ParallelWorkspace(
         route = page.route,
         api = api,
@@ -164,14 +144,14 @@ internal fun RootPlansWorkspacePage(
             sessionNavigation.openWorkspaceSession(id, row, page.profile)
         },
         onReturnToSource = { id, draft ->
-            pageAuth == authGeneration() &&
+            pageAuth == state.authGeneration &&
                 sessionNavigation.openWorkspaceSession(
                     id,
                     profile = page.profile,
                     draft = draft,
                 )
         },
-        workScope = workScope,
+        workScope = state.appScope,
         cache = workspaces.forProfile(page.profile),
         localHistory = { id ->
             localSearch.historyPreview(profileSessionKey(page.profile, id))

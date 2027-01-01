@@ -78,40 +78,28 @@ internal fun evaluateChatReadingAllowed(
 
 @Composable
 internal fun rememberChatReadingGate(
+    target: ActiveChatSessionTarget,
     panelVisible: Boolean,
     navigation: MobileNavigation,
     parity: ParityRootState,
     multiSelectDeleteMode: Boolean,
     scheduleNavigation: ScheduleNavigation,
     inboxState: RootResultAndInboxState,
-    minimal: Boolean,
     hasPendingReview: () -> Boolean,
     referenceControls: ConversationReferences,
     drawer: DrawerState,
     wave2: Wave2WorkspaceController,
-    currentRoom: HostedGroupRoom?,
-    showVerifiedHistory: Boolean,
-    showSessionHistory: Boolean,
-    state: ChatState,
-    session: SessionState,
-    uiAuth: Int,
-    access: RootSessionAccessPolicy,
 ): ChatReadingGate {
     val currentDrawerLeaves by rememberUpdatedState(LocalDrawerLeavesChatVisible.current)
     val panelCoversChat by rememberUpdatedState(panelVisible)
     val currentMultiSelect by rememberUpdatedState(multiSelectDeleteMode)
-    val currentMinimal by rememberUpdatedState(minimal)
     val currentPendingReview by rememberUpdatedState(hasPendingReview)
     val currentReferenceControls by rememberUpdatedState(referenceControls)
-    val currentRoomSnapshot by rememberUpdatedState(currentRoom)
-    val currentVerifiedHistory by rememberUpdatedState(showVerifiedHistory)
-    val currentSessionHistory by rememberUpdatedState(showSessionHistory)
-    val currentSession by rememberUpdatedState(session)
-    val currentUiAuth by rememberUpdatedState(uiAuth)
-    val currentAccess by rememberUpdatedState(access)
+    val currentTarget by rememberUpdatedState(target)
 
-    fun mayReadNow(): Boolean =
-        evaluateChatMayReadNow(
+    fun mayReadNow(): Boolean {
+        val active = currentTarget
+        return evaluateChatMayReadNow(
             drawerLeavesChatVisible = currentDrawerLeaves(),
             workspaceOpen = navigation.workspace != null,
             page = navigation.page,
@@ -121,30 +109,33 @@ internal fun rememberChatReadingGate(
             hasParityStopRequest = parity.stopRequest != null,
             multiSelectDeleteMode = currentMultiSelect,
             sidePanelOpen = scheduleNavigation.sidePanelOpen,
-            hasRequestedRooms = inboxState.effectiveRequestedRooms(currentMinimal) != null,
+            hasRequestedRooms = inboxState.effectiveRequestedRooms(active.minimal) != null,
             hasPendingReview = currentPendingReview(),
             referenceControlsVisible = currentReferenceControls.visible,
             panelCoversChat = panelCoversChat,
             drawerCurrentValue = drawer.currentValue,
             drawerTargetValue = drawer.targetValue,
             splitActive = wave2.splitState.activePane != null,
-            inGroupRoom = currentRoomSnapshot != null,
-            showVerifiedHistory = currentVerifiedHistory,
-            showSessionHistory = currentSessionHistory,
-            sessionDenied = currentAccess.isSessionDenied(currentSession),
+            inGroupRoom = active.room != null,
+            showVerifiedHistory = active.showVerifiedHistory,
+            showSessionHistory = active.showSessionHistory,
+            sessionDenied = active.isDeniedNow(),
         )
+    }
 
-    fun readingAllowed(): Boolean =
-        evaluateChatReadingAllowed(
+    fun readingAllowed(): Boolean {
+        val active = currentTarget
+        return evaluateChatReadingAllowed(
             mayReadNow = mayReadNow(),
-            inGroupRoom = currentRoomSnapshot != null,
-            logged = state.logged,
-            authMatches = state.authGeneration == currentUiAuth,
-            canChatProfile = currentAccess.canChat(currentSession.botProfile),
-            canListProfile = currentAccess.canListSessions(currentSession.botProfile),
+            inGroupRoom = active.room != null,
+            logged = active.isAuthCurrent(),
+            authMatches = active.isAuthCurrent(),
+            canChatProfile = active.canChatNow(active.session.botProfile),
+            canListProfile = active.canListSessionsNow(active.session.botProfile),
             page = navigation.page,
-            isCurrentSession = state.current === currentSession,
+            isCurrentSession = active.isCurrent(),
         )
+    }
 
     val mayRead = mayReadNow()
     return ChatReadingGate(
@@ -156,6 +147,7 @@ internal fun rememberChatReadingGate(
 
 @Composable
 internal fun BindChatConversationDisplayed(
+    target: ActiveChatSessionTarget,
     visible: Boolean,
     readingGate: ChatReadingGate,
     activity: MainActivity,
@@ -164,24 +156,21 @@ internal fun BindChatConversationDisplayed(
     accountKey: String,
     resultInbox: ResultInboxStore,
     resultAccess: RootResultAndInboxAccess,
-    state: ChatState,
-    session: SessionState,
-    uiAuth: Int,
-    currentRoom: HostedGroupRoom?,
     groups: HostedGroups,
-    access: RootSessionAccessPolicy,
 ) {
+    val session = target.session
+    val room = target.room
     resultAccess.reads.AcknowledgeEntry(
         session,
         visible && readingGate.mayRead,
-        state.authGeneration == uiAuth &&
-            !access.isSessionDenied(session) &&
-            if (currentRoom == null) {
-                access.canListSessions(session.botProfile)
+        target.isAuthCurrent() &&
+            !target.isDeniedNow() &&
+            if (room == null) {
+                target.canListSessionsNow(session.botProfile)
             } else {
-                access.canDisplayProfile(currentRoom.profile) && groups.canReadRoom(currentRoom)
+                target.canReadRoomNow(groups, room)
             },
-        currentRoom?.let(groups::captureRoomRead),
+        room?.let(groups::captureRoomRead),
     )
     ReadingPresence(
         activity,
@@ -196,11 +185,9 @@ internal fun BindChatConversationDisplayed(
 
 @Composable
 internal fun ChatForegroundMobileBanners(
+    target: ActiveChatSessionTarget,
     api: Api,
     dashboardAccount: DashboardAccount?,
-    activeChatProfile: String?,
-    session: SessionState,
-    currentRoom: HostedGroupRoom?,
     readingGate: ChatReadingGate,
     mobileActions: MobileActionChat?,
     mobileHandoffs: List<ForegroundHandoffItem>,
@@ -213,9 +200,11 @@ internal fun ChatForegroundMobileBanners(
     handoffAccountReady: () -> Boolean,
     handoffPrivateChat: () -> Boolean,
     canShowHandoff: (String) -> Boolean,
-    canChat: (String?) -> Boolean,
     recoverHandoff: (ForegroundHandoffItem, ForegroundHandoffRetry, () -> Boolean) -> HandoffRecovery,
 ) {
+    val session = target.session
+    val activeChatProfile = target.profile
+    val currentRoom = target.room
     val ctx = LocalContext.current
     val liveBannerRegRevision by MobileRegistration.revision.collectAsState()
     val liveBannerSubject =
@@ -242,7 +231,7 @@ internal fun ChatForegroundMobileBanners(
                 state.queueRestoreReady &&
                 !inboxState.showResults &&
                 inboxState.openResult == null &&
-                canChat(activeChatProfile),
+                target.canChatNow(activeChatProfile),
         hasExplicitActionChatSession = mobileActions?.current != null,
         activeSessionId = session.sessionId,
         receiptNotice = { account, bot, reviewScope ->
@@ -287,6 +276,20 @@ internal fun ChatForegroundMobileBanners(
         },
     )
 }
+
+internal fun resolveActiveChatSessionKeys(
+    target: ActiveChatSessionTarget,
+    mayRead: Boolean,
+    directoryRouter: DirectorySessionRouter,
+): Set<String> =
+    resolveActiveChatSessionKeys(
+        mayRead = mayRead,
+        showVerifiedHistory = target.showVerifiedHistory,
+        currentRoom = target.room,
+        session = target.session,
+        directoryRouter = directoryRouter,
+        currentForkParentMap = target::currentForkParentMap,
+    )
 
 internal fun resolveActiveChatSessionKeys(
     mayRead: Boolean,

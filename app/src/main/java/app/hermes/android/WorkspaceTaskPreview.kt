@@ -369,7 +369,6 @@ internal fun dispatchActivityRunPreview(
 @Stable
 internal class RootActivityTaskPreviewOwner(
     private val controller: WorkspaceTaskPreviewController,
-    private val uiAuth: Int,
     private val state: ChatState,
     private val profiles: BotProfileStore,
     private val taskAccess: TaskAccess,
@@ -389,6 +388,8 @@ internal class RootActivityTaskPreviewOwner(
     private val hasPendingReview: () -> Boolean,
     private val entryMatchesCurrent: (DirectorySession) -> Boolean,
 ) {
+    private val uiAuth: Int = state.authGeneration
+
     fun activityAvailable(): Boolean =
         isActivityPreviewAvailable(
             taskAccessActive = taskAccess.active,
@@ -490,50 +491,6 @@ internal class WorkspaceTaskPreviewController {
         active?.close()
         active = null
     }
-
-    fun bindActivityPreview(
-        uiAuth: Int,
-        state: ChatState,
-        profiles: BotProfileStore,
-        taskAccess: TaskAccess,
-        navigation: MobileNavigation,
-        scheduleNavigation: ScheduleNavigation,
-        parity: ParityRootState,
-        groups: HostedGroups,
-        transcripts: SessionTranscriptCache,
-        inboxState: RootResultAndInboxState,
-        resultAccess: RootResultAndInboxAccess,
-        resultCoordinator: RootResultAndInboxCoordinator,
-        feedController: RootMessageFeedController,
-        handoffCoordinator: RootForegroundHandoffCoordinator,
-        currentInbox: () -> List<InboxItem>,
-        currentFeed: () -> List<MessageFeedRow>,
-        canListSessions: (String?) -> Boolean,
-        hasPendingReview: () -> Boolean,
-        entryMatchesCurrent: (DirectorySession) -> Boolean,
-    ): RootActivityTaskPreviewOwner =
-        RootActivityTaskPreviewOwner(
-            controller = this,
-            uiAuth = uiAuth,
-            state = state,
-            profiles = profiles,
-            taskAccess = taskAccess,
-            navigation = navigation,
-            scheduleNavigation = scheduleNavigation,
-            parity = parity,
-            groups = groups,
-            transcripts = transcripts,
-            inboxState = inboxState,
-            resultAccess = resultAccess,
-            resultCoordinator = resultCoordinator,
-            feedController = feedController,
-            handoffCoordinator = handoffCoordinator,
-            currentInbox = currentInbox,
-            currentFeed = currentFeed,
-            canListSessions = canListSessions,
-            hasPendingReview = hasPendingReview,
-            entryMatchesCurrent = entryMatchesCurrent,
-        )
 
     @Composable
     fun Sheet() {

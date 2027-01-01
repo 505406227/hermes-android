@@ -328,61 +328,6 @@ internal class RootSearchNavigationHost(
 }
 
 /**
- * Overload of [rememberRootSearchNavigationHost] that computes `searchNetwork` from
- * [instanceUsesRoute] and [networkEpoch] (`0L` when route tracking is disabled).
- */
-@Composable
-internal fun rememberRootSearchNavigationHost(
-    searchState: RootSearchNavigationState,
-    api: Api,
-    accountKey: String,
-    state: ChatState,
-    scope: CoroutineScope,
-    profiles: BotProfileStore,
-    sprint: SprintWorkspaceController,
-    taskAccess: TaskAccess,
-    historyLoader: SessionHistoryLoader,
-    localSearch: LocalSessionSearch,
-    directoryRouter: DirectorySessionRouter,
-    routes: List<String>,
-    verifiedRoutes: List<String>,
-    networkOnline: Boolean,
-    networkRestricted: Boolean,
-    instanceUsesRoute: Boolean,
-    networkEpoch: Long,
-    canListSessions: (String?) -> Boolean,
-    selectDirectorySession: (DirectorySession, Boolean) -> Unit,
-    sessionOpener: WorkspaceSessionOpener,
-    revealDestinationChat: () -> Unit,
-    requestLocation: (TimelineLocation?) -> Unit,
-    handle401: (Int) -> Unit,
-): RootSearchNavigationHost =
-    rememberRootSearchNavigationHost(
-        searchState = searchState,
-        api = api,
-        accountKey = accountKey,
-        state = state,
-        scope = scope,
-        profiles = profiles,
-        sprint = sprint,
-        taskAccess = taskAccess,
-        historyLoader = historyLoader,
-        localSearch = localSearch,
-        directoryRouter = directoryRouter,
-        routes = routes,
-        verifiedRoutes = verifiedRoutes,
-        networkOnline = networkOnline,
-        networkRestricted = networkRestricted,
-        searchNetwork = if (instanceUsesRoute) networkEpoch else 0L,
-        canListSessions = canListSessions,
-        selectDirectorySession = selectDirectorySession,
-        sessionOpener = sessionOpener,
-        revealDestinationChat = revealDestinationChat,
-        requestLocation = requestLocation,
-        handle401 = handle401,
-    )
-
-/**
  * Top search dropdown wiring merged timeline nodes, history search from chrome, scope copy,
  * and bookmark / question-only reading actions.
  */
@@ -455,7 +400,8 @@ internal fun rememberRootSearchNavigationHost(
     verifiedRoutes: List<String>,
     networkOnline: Boolean,
     networkRestricted: Boolean,
-    searchNetwork: Long,
+    instanceUsesRoute: Boolean,
+    networkEpoch: Long,
     canListSessions: (String?) -> Boolean,
     selectDirectorySession: (DirectorySession, Boolean) -> Unit,
     sessionOpener: WorkspaceSessionOpener,
@@ -463,6 +409,7 @@ internal fun rememberRootSearchNavigationHost(
     requestLocation: (TimelineLocation?) -> Unit,
     handle401: (Int) -> Unit,
 ): RootSearchNavigationHost {
+    val searchNetwork = if (instanceUsesRoute) networkEpoch else 0L
     val searchReaders = routes.mapNotNull { taskAccess.owner(it) }
     val searchTargets =
         if (!networkOnline || networkRestricted) emptyList() else verifiedRoutes.filter(canListSessions)
