@@ -76,6 +76,8 @@ internal suspend fun ResultInboxStore.checkReplyStorage(
         val receipt = controller.readStoredReceipt(profile, sid, item.source.task, ::allowed)
         val checked = item.verifiedStorageReceipt(receipt) ?: return false
         if (!allowed() || !applyStorageReceipt(item, checked, expected)) return false
+        var matchedRow = false
+        val matchedLocalIds = mutableSetOf<String>()
         session.messages =
             session.messages.map { message ->
                 if (message.role != "assistant" ||
@@ -86,6 +88,8 @@ internal suspend fun ResultInboxStore.checkReplyStorage(
                 ) {
                     message
                 } else {
+                    matchedRow = true
+                    message.localSubmissionId?.takeIf(String::isNotBlank)?.let(matchedLocalIds::add)
                     message.copy(
                         serverId = checked.rowId,
                         parts =
@@ -96,6 +100,12 @@ internal suspend fun ResultInboxStore.checkReplyStorage(
                     )
                 }
             }
+        if (matchedRow && item.source.task.isNotBlank()) {
+            val upgradedQueue = session.queue.upgradeChoiceOriginServerId(item.source.task, checked.rowId, matchedLocalIds)
+            if (upgradedQueue != session.queue) {
+                session.saveComposer(upgradedQueue)
+            }
+        }
         true
     } catch (cancelled: CancellationException) {
         throw cancelled

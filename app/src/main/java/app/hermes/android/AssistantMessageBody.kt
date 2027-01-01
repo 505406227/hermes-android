@@ -155,6 +155,7 @@ internal fun AssistantMessageBody(
                         allowTableExport = allowTableExport,
                         previewBundle = previewBundle,
                         calendarActions = calendarActions,
+                        documentPart = documentPart,
                     )
                 } else {
                     if (generating || doc.end > visibleCharacters) {
@@ -180,6 +181,7 @@ private fun AssistantMarkdownBody(
     allowTableExport: Boolean,
     previewBundle: ExternalPreviewBundle?,
     calendarActions: Boolean,
+    documentPart: Int,
 ) {
     val source = part.text
     val blocks = part.blocks
@@ -213,6 +215,7 @@ private fun AssistantMarkdownBody(
                             complete = complete,
                             raw = raw,
                             calendarActions = calendarActions,
+                            documentPart = documentPart,
                             readingStart = part.start + fence.start,
                         )
                     }
@@ -263,6 +266,12 @@ private fun RevealedBlock(
     }
 }
 
+internal fun assistantChoiceCardKey(
+    scopeKey: String?,
+    documentPart: Int,
+    readingStart: Int,
+): String = if (scopeKey != null) "$scopeKey:p$documentPart:$readingStart" else "card:p$documentPart:$readingStart"
+
 /** 带卡片标签、结束围栏已到齐的代码块显示成卡片；其余仍是代码块，包括流式中还没写完的。 */
 @Composable
 private fun FenceOrCard(
@@ -272,6 +281,7 @@ private fun FenceOrCard(
     complete: Boolean,
     raw: String,
     calendarActions: Boolean,
+    documentPart: Int,
     readingStart: Int,
 ) {
     if (complete) {
@@ -294,7 +304,7 @@ private fun FenceOrCard(
             null
         }
     val scopeKey = LocalAssistantCardScopeKey.current
-    val cardKey = if (scopeKey != null) "$scopeKey:$readingStart" else "card:$readingStart"
+    val cardKey = assistantChoiceCardKey(scopeKey, documentPart, readingStart)
     when {
         // Render validated files once below the turn, including those recovered
         // from successful tool results when a fence is broken or missing.

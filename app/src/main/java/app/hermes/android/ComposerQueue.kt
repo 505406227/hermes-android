@@ -3,6 +3,9 @@ package app.hermes.android
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal fun isPersistableChoiceCardKey(cardKey: String): Boolean =
+    cardKey.startsWith("srv:") || cardKey.startsWith("loc:") || cardKey.startsWith("adm:")
+
 internal data class QueuedChoiceCardOrigin(
     val profile: String,
     val sessionId: String,
@@ -16,11 +19,29 @@ internal data class QueuedChoiceCardOrigin(
     ): Boolean =
         profile.isNotBlank() &&
             sessionId.isNotBlank() &&
-            cardKey.isNotBlank() &&
+            isPersistableChoiceCardKey(cardKey) &&
             optionIndex >= 0 &&
             profile == currentProfile &&
             sessionId == currentSessionId &&
             cardKey == targetCardKey
+
+    fun withConfirmedServerId(
+        admissionId: String,
+        serverId: Long,
+        localSubmissionIds: Set<String> = emptySet(),
+    ): QueuedChoiceCardOrigin {
+        val admPrefix = "adm:$admissionId:"
+        if (admissionId.isNotBlank() && cardKey.startsWith(admPrefix)) {
+            return copy(cardKey = "srv:$serverId:" + cardKey.removePrefix(admPrefix))
+        }
+        for (locId in localSubmissionIds) {
+            val locPrefix = "loc:$locId:"
+            if (locId.isNotBlank() && cardKey.startsWith(locPrefix)) {
+                return copy(cardKey = "srv:$serverId:" + cardKey.removePrefix(locPrefix))
+            }
+        }
+        return this
+    }
 
     fun encode(): JSONObject =
         JSONObject()
@@ -36,7 +57,7 @@ internal data class QueuedChoiceCardOrigin(
             val sessionId = (json.opt("sessionId") as? String).orEmpty()
             val cardKey = (json.opt("cardKey") as? String).orEmpty()
             val optionIndex = (json.opt("optionIndex") as? Number)?.toInt() ?: -1
-            if (profile.isBlank() || sessionId.isBlank() || cardKey.isBlank() || optionIndex < 0) return null
+            if (profile.isBlank() || sessionId.isBlank() || !isPersistableChoiceCardKey(cardKey) || optionIndex < 0) return null
             return QueuedChoiceCardOrigin(profile, sessionId, cardKey, optionIndex)
         }
     }
@@ -88,7 +109,10 @@ internal data class QueueEdit(
     val draft: String,
 )
 
-internal fun ComposerQueue.afterCompletion(result: NativeCompletion, turnId: String?): ComposerQueue {
+internal fun ComposerQueue.afterCompletion(
+    result: NativeCompletion,
+    turnId: String?,
+): ComposerQueue {
     val next = afterTurn(result.status, turnId)
     return if (result.storageIssue != null && next.entries.isNotEmpty()) next.copy(paused = true) else next
 }
@@ -159,12 +183,44 @@ internal data class ComposerQueue(
                         !it.uncertain &&
                         (text.isNotBlank() || it.attachments.isNotEmpty())
                     ) {
-                        it.copy(text = text)
+                        if (text == it.text) it else it.copy(text = text, choiceOrigin = null)
                     } else {
                         it
                     }
                 },
         )
+
+    fun upgradeChoiceOriginServerId(
+        admissionId: String,
+        serverId: Long,
+        localSubmissionIds: Set<String> = emptySet(),
+    ): ComposerQueue {
+        if (admissionId.isBlank() && localSubmissionIds.isEmpty()) return this
+        var changed = false
+        val upgradedEntries =
+            entries.map { entry ->
+                val origin = entry.choiceOrigin ?: return@map entry
+                val nextOrigin = origin.withConfirmedServerId(admissionId, serverId, localSubmissionIds)
+                if (nextOrigin != origin) {
+                    changed = true
+                    entry.copy(choiceOrigin = nextOrigin)
+                } else {
+                    entry
+                }
+            }
+        val upgradedSteering =
+            steering?.let { staged ->
+                val origin = staged.prompt.choiceOrigin ?: return@let staged
+                val nextOrigin = origin.withConfirmedServerId(admissionId, serverId, localSubmissionIds)
+                if (nextOrigin != origin) {
+                    changed = true
+                    staged.copy(prompt = staged.prompt.copy(choiceOrigin = nextOrigin))
+                } else {
+                    staged
+                }
+            }
+        return if (changed) copy(entries = upgradedEntries, steering = upgradedSteering) else this
+    }
 
     fun settleSteer(
         delivery: SteerDelivery,

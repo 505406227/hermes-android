@@ -710,9 +710,18 @@ class SessionState(
                         ?.id
                         ?.let(::add)
                 }
-            val removedIds = previousEntries.mapNotNull { entry -> entry.id.takeIf { it !in retainedIds } }
-            if (removedIds.isNotEmpty()) {
-                onQueuedEntriesRemoved?.invoke(this, removedIds)
+            val nextById = next.entries.associateBy { it.id }
+            val detachedIds =
+                previousEntries.mapNotNull { entry ->
+                    val updated = nextById[entry.id]
+                    val removed = entry.id !in retainedIds
+                    val editedOrigin =
+                        updated != null &&
+                            (updated.text != entry.text || (entry.choiceOrigin != null && updated.choiceOrigin == null))
+                    entry.id.takeIf { removed || editedOrigin }
+                }
+            if (detachedIds.isNotEmpty()) {
+                onQueuedEntriesRemoved?.invoke(this, detachedIds)
             }
         }
         verifyAutomaticQueue()

@@ -10,7 +10,6 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -737,13 +736,15 @@ class ChoiceCardDraftIsolationDeviceTest {
                         runCatching { ui.onNodeWithText("选择出发城市").assertExists() }.isSuccess
                     }
                     ui.onNodeWithText("选择出发城市").performClick()
-                    ui.waitUntil(10_000L) {
+                    ui.waitUntil(15_000L) {
                         var attached = false
                         scenario.onActivity { activity ->
                             val state = activity.workspaceState() ?: return@onActivity
                             val session = state.sessions.values.firstOrNull { it.sessionId == sid } ?: return@onActivity
                             attached =
                                 session.attachmentState == AttachmentState.Attached &&
+                                session.queueIdleConfirmed &&
+                                session.runJob?.isActive != true &&
                                 state.directory.activities[qualifiedSid] != NativeSessionActivity.Working
                         }
                         attached
@@ -907,9 +908,9 @@ class ChoiceCardDraftIsolationDeviceTest {
             ) { scenario, _, _ ->
                 val choiceButton = hasRole(Role.Button) and hasText("北京")
                 ui.waitUntil(10_000L) {
-                    runCatching { ui.onAllNodesWithText("北京").fetchSemanticsNodes().size >= 2 }.isSuccess
+                    ui.onAllNodes(choiceButton).fetchSemanticsNodes().size >= 2
                 }
-                ui.onAllNodesWithText("北京")[0].performClick()
+                ui.onAllNodes(choiceButton)[0].performClick()
                 ui.waitUntil(5_000L) {
                     var enqueued = false
                     scenario.onActivity { activity ->
@@ -917,7 +918,11 @@ class ChoiceCardDraftIsolationDeviceTest {
                             checkNotNull(activity.workspaceState())
                                 .sessions.values
                                 .single { it.sessionId == sid }
-                        enqueued = session.queue.entries.size == 2 && session.queue.entries.last().choiceOrigin != null
+                        enqueued =
+                            session.queue.entries.size == 2 &&
+                            session.queue.entries
+                                .last()
+                                .choiceOrigin != null
                     }
                     enqueued
                 }
@@ -938,7 +943,11 @@ class ChoiceCardDraftIsolationDeviceTest {
                         val state = activity.workspaceState() ?: return@onActivity
                         if (!state.restored || !state.queueRestoreReady) return@onActivity
                         val reloaded = state.sessions.values.firstOrNull { it.sessionId == sid } ?: return@onActivity
-                        if (reloaded.queue.entries.size == 2 && reloaded.queue.entries.last().choiceOrigin != null) {
+                        if (reloaded.queue.entries.size == 2 &&
+                            reloaded.queue.entries
+                                .last()
+                                .choiceOrigin != null
+                        ) {
                             state.currentKey = reloaded.key
                             ready = true
                         }

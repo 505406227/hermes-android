@@ -739,36 +739,91 @@ internal class TurnDispatchController(
         cardKey: String,
     ): String = "$sessionKey\u0000$cardKey"
 
-    private fun verifiedChoiceSessionId(s: SessionState): String? =
-        s.historySessionId?.rawSessionId()?.takeIf(String::isNotBlank)
+    private fun verifiedChoiceSessionId(s: SessionState): String? = s.historySessionId?.rawSessionId()?.takeIf(String::isNotBlank)
 
-    private fun persistedEnqueuedChoicePhase(
+    private fun choiceCardKeysFor(
         s: SessionState,
         cardKey: String,
-    ): ChoiceCardPhase.Enqueued? {
+    ): List<String> {
+        val keys = linkedSetOf(cardKey)
+
+        fun addAliases(
+            message: ChatMsg?,
+            suffix: String,
+        ) {
+            if (message == null) return
+            message.serverId?.let { srvId -> keys += "srv:$srvId:$suffix" }
+            message.nativeAdmissionId?.takeIf(String::isNotBlank)?.let { adm -> keys += "adm:$adm:$suffix" }
+            message.localSubmissionId?.takeIf(String::isNotBlank)?.let { loc -> keys += "loc:$loc:$suffix" }
+        }
+        when {
+            cardKey.startsWith("srv:") -> {
+                val sep = cardKey.indexOf(':', 4)
+                val serverId = if (sep > 4) cardKey.substring(4, sep).toLongOrNull() else null
+                if (serverId != null) {
+                    addAliases(s.messages.firstOrNull { it.serverId == serverId }, cardKey.substring(sep + 1))
+                }
+            }
+            cardKey.startsWith("adm:") -> {
+                val sep = cardKey.indexOf(':', 4)
+                val admId = if (sep > 4) cardKey.substring(4, sep) else ""
+                if (admId.isNotBlank()) {
+                    addAliases(s.messages.firstOrNull { it.nativeAdmissionId == admId }, cardKey.substring(sep + 1))
+                }
+            }
+            cardKey.startsWith("loc:") -> {
+                val sep = cardKey.indexOf(':', 4)
+                val locId = if (sep > 4) cardKey.substring(4, sep) else ""
+                if (locId.isNotBlank()) {
+                    addAliases(s.messages.firstOrNull { it.localSubmissionId == locId }, cardKey.substring(sep + 1))
+                }
+            }
+        }
+        return keys.toList()
+    }
+
+    private fun persistedChoicePhase(
+        s: SessionState,
+        candidateKeys: List<String>,
+    ): ChoiceCardPhase? {
         val profile = s.botProfile?.takeIf(String::isNotBlank) ?: return null
         val sid = verifiedChoiceSessionId(s) ?: return null
         val match =
             (s.queue.entries.asSequence() + sequenceOf(s.queue.steering?.prompt).filterNotNull())
                 .firstOrNull { entry ->
-                    entry.separateDraft && entry.choiceOrigin?.matches(profile, sid, cardKey) == true
+                    entry.separateDraft &&
+                        candidateKeys.any { key -> entry.choiceOrigin?.matches(profile, sid, key) == true }
                 } ?: return null
         val origin = match.choiceOrigin ?: return null
-        return ChoiceCardPhase.Enqueued(origin.optionIndex, match.id)
+        return if (match.uncertain) {
+            ChoiceCardPhase.Uncertain(origin.optionIndex)
+        } else {
+            ChoiceCardPhase.Enqueued(origin.optionIndex, match.id)
+        }
     }
 
     fun choicePhaseFor(
         s: SessionState,
         cardKey: String,
     ): ChoiceCardPhase {
-        val trackerKey = choiceTrackerKey(s.key, cardKey)
-        val (inMemory, rejectedId) =
+        val candidateKeys = choiceCardKeysFor(s, cardKey)
+        val trackerKeys = candidateKeys.map { choiceTrackerKey(s.key, it) }
+        val (inMemory, rejectedIds) =
             synchronized(choiceTrackerLock) {
-                choicePhases[trackerKey] to rejectedChoiceEntries[trackerKey]
+                val active =
+                    trackerKeys
+                        .asSequence()
+                        .mapNotNull { choicePhases[it] }
+                        .firstOrNull { it !== ChoiceCardPhase.Idle }
+                active to trackerKeys.mapNotNullTo(mutableSetOf()) { rejectedChoiceEntries[it] }
             }
-        if (inMemory != null && inMemory !== ChoiceCardPhase.Idle) return inMemory
-        val persisted = persistedEnqueuedChoicePhase(s, cardKey) ?: return ChoiceCardPhase.Idle
-        return if (rejectedId == persisted.entryId) ChoiceCardPhase.Idle else persisted
+        if (inMemory != null) return inMemory
+        val persisted = persistedChoicePhase(s, candidateKeys) ?: return ChoiceCardPhase.Idle
+        return if (persisted is ChoiceCardPhase.Enqueued && persisted.entryId in rejectedIds) {
+            ChoiceCardPhase.Idle
+        } else {
+            persisted
+        }
     }
 
     /**
@@ -976,7 +1031,11 @@ internal class TurnDispatchController(
         }
         val onlyDrafts = s.onlySavedFirstDrafts
         if (!s.canSubmitInDirectory()) return false
-        val rejectedId = synchronized(choiceTrackerLock) { rejectedChoiceEntries[trackerKey] }
+        val candidateTrackerKeys = choiceCardKeysFor(s, cardKey).map { choiceTrackerKey(s.key, it) }
+        val rejectedId =
+            synchronized(choiceTrackerLock) {
+                candidateTrackerKeys.firstNotNullOfOrNull { rejectedChoiceEntries[it] }
+            }
         val returnedEntry =
             rejectedId?.let { id ->
                 s.queue.entries
@@ -998,11 +1057,17 @@ internal class TurnDispatchController(
                 val originProfile = s.botProfile?.takeIf(String::isNotBlank)
                 val originSid = verifiedChoiceSessionId(s)
                 val choiceOrigin =
-                    if (originProfile != null && originSid != null) {
+                    if (originProfile != null && originSid != null && isPersistableChoiceCardKey(cardKey)) {
                         QueuedChoiceCardOrigin(originProfile, originSid, cardKey, optionIndex)
                     } else {
                         null
                     }
+                if (synchronized(choiceTrackerLock) {
+                        candidateTrackerKeys.any { (choicePhases[it] ?: ChoiceCardPhase.Idle) !== ChoiceCardPhase.Idle }
+                    }
+                ) {
+                    return false
+                }
                 val enqueued =
                     s.enqueuePrompt(
                         trimmed,
@@ -1018,7 +1083,7 @@ internal class TurnDispatchController(
                             .orEmpty()
                     synchronized(choiceTrackerLock) {
                         choicePhases[trackerKey] = ChoiceCardPhase.Enqueued(optionIndex, entryId)
-                        rejectedChoiceEntries.remove(trackerKey)
+                        candidateTrackerKeys.forEach(rejectedChoiceEntries::remove)
                     }
                     onSettled(ChoiceSelectionOutcome.Enqueued)
                 }
@@ -1034,8 +1099,9 @@ internal class TurnDispatchController(
             }
         val submissionKey = returnedEntry?.id ?: Api.newIdempotencyKey()
         synchronized(choiceTrackerLock) {
-            val currentPhase = choicePhases[trackerKey] ?: ChoiceCardPhase.Idle
-            if (currentPhase !== ChoiceCardPhase.Idle) return false
+            if (candidateTrackerKeys.any { (choicePhases[it] ?: ChoiceCardPhase.Idle) !== ChoiceCardPhase.Idle }) {
+                return false
+            }
             choicePhases[trackerKey] = ChoiceCardPhase.Waiting(optionIndex)
         }
         val settled = AtomicBoolean(false)
@@ -1046,18 +1112,19 @@ internal class TurnDispatchController(
                     when (outcome) {
                         ChoiceSelectionOutcome.Enqueued -> {
                             choicePhases[trackerKey] = ChoiceCardPhase.Enqueued(optionIndex, submissionKey)
-                            rejectedChoiceEntries.remove(trackerKey)
+                            candidateTrackerKeys.forEach(rejectedChoiceEntries::remove)
                         }
                         ChoiceSelectionOutcome.Accepted -> {
                             choicePhases[trackerKey] = ChoiceCardPhase.Accepted(optionIndex)
-                            rejectedChoiceEntries.remove(trackerKey)
+                            candidateTrackerKeys.forEach(rejectedChoiceEntries::remove)
                         }
                         ChoiceSelectionOutcome.Uncertain -> {
                             choicePhases[trackerKey] = ChoiceCardPhase.Uncertain(optionIndex)
-                            rejectedChoiceEntries.remove(trackerKey)
+                            candidateTrackerKeys.forEach(rejectedChoiceEntries::remove)
                         }
                         ChoiceSelectionOutcome.Rejected -> {
                             choicePhases[trackerKey] = ChoiceCardPhase.Idle
+                            candidateTrackerKeys.forEach(rejectedChoiceEntries::remove)
                             rejectedChoiceEntries[trackerKey] = submissionKey
                         }
                     }
