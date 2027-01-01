@@ -98,12 +98,12 @@ internal fun PhoneStartupHandoffEffect(
     accountKey: String,
     session: SessionState,
     profiles: BotProfileStore,
-    startupProfiles: BotProfileStore?,
+    startupProfiles: BotProfileCache?,
     sprint: SprintWorkspaceController,
     personalAccess: PersonalSessionAccess,
     taskAccess: TaskAccess,
     groups: HostedGroups,
-    resultLock: ResultOpenLock,
+    resultLock: AndroidPhoneLock,
     foreground: Lifecycle.State,
     canDisplayProfile: (String?) -> Boolean,
     isSessionDenied: (SessionState) -> Boolean,
@@ -248,10 +248,10 @@ internal class RootForegroundHandoffCoordinator(
     private val navigation: MobileNavigation,
     private val scheduleNavigation: ScheduleNavigation,
     private val parity: ParityRootState,
-    private val wave2: Wave2WorkspaceController,
+    private val wave2State: () -> Wave2WorkspaceController,
     private val drawer: DrawerState,
-    private val inboxState: RootResultAndInboxState,
-    private val resultLock: ResultOpenLock,
+    private val inboxStateProvider: () -> RootResultAndInboxState,
+    private val resultLock: AndroidPhoneLock,
     private val sessionState: () -> SessionState,
     private val workspaceState: () -> HermesWorkspace?,
     private val minimalState: () -> Boolean,
@@ -300,6 +300,8 @@ internal class RootForegroundHandoffCoordinator(
         val workspace = workspaceState()
         val session = sessionState()
         val minimal = minimalState()
+        val wave2 = wave2State()
+        val inboxState = inboxStateProvider()
         val alreadyInChat = navigation.page == HomePage.Chat && workspace == null
         val destination =
             item?.destination(
@@ -395,7 +397,7 @@ internal fun rememberRootForegroundHandoffCoordinator(
     wave2: Wave2WorkspaceController,
     drawer: DrawerState,
     inboxState: RootResultAndInboxState,
-    resultLock: ResultOpenLock,
+    resultLock: AndroidPhoneLock,
     session: SessionState,
     workspace: HermesWorkspace?,
     minimal: Boolean,
@@ -414,6 +416,8 @@ internal fun rememberRootForegroundHandoffCoordinator(
 ): RootForegroundHandoffCoordinator {
     val latestLifecycleState by rememberUpdatedState(lifecycleState)
     val latestDashboardAccount by rememberUpdatedState(dashboardAccount)
+    val latestWave2 by rememberUpdatedState(wave2)
+    val latestInboxState by rememberUpdatedState(inboxState)
     val latestSession by rememberUpdatedState(session)
     val latestWorkspace by rememberUpdatedState(workspace)
     val latestMinimal by rememberUpdatedState(minimal)
@@ -440,9 +444,9 @@ internal fun rememberRootForegroundHandoffCoordinator(
                 navigation = navigation,
                 scheduleNavigation = scheduleNavigation,
                 parity = parity,
-                wave2 = wave2,
+                wave2State = { latestWave2 },
                 drawer = drawer,
-                inboxState = inboxState,
+                inboxStateProvider = { latestInboxState },
                 resultLock = resultLock,
                 sessionState = { latestSession },
                 workspaceState = { latestWorkspace },

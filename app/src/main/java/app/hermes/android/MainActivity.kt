@@ -2081,7 +2081,7 @@ internal fun Root(
     fun showMeeting(
         origin: WorkgroupOrigin,
         suggested: WorkgroupProposal?,
-    ) = meetingController.showMeeting(origin, suggested, currentRoomSlot)
+    ) = meetingController.showMeeting(origin, suggested, roomSlot(state.current))
 
     fun switchTo(key: String) {
         sessionNavigation.switchTo(key)

@@ -359,7 +359,7 @@ internal fun rememberSessionEvictionCoordinator(
     }
 }
 
-private class DirectoryObservationDeps(
+internal class DirectoryObservationDeps(
     val profiles: BotProfileStore,
     val sprint: SprintWorkspaceController,
     val taskAccess: TaskAccess,
@@ -370,7 +370,7 @@ private class DirectoryObservationDeps(
     val chatContracts: MutableMap<String, NativeChatContract>,
 )
 
-private class DirectoryObservationHandles(
+internal class DirectoryObservationHandles(
     val activeProfiles: SnapshotStateMap<String?, Boolean>,
     val directoryRouter: DirectorySessionRouter,
     val artifactReconciler: SessionArtifactReconciler,
@@ -1291,8 +1291,10 @@ internal fun rememberSessionDirectoryObservationOwner(
                 },
             )
         }
-    historyRef[0] = historyLoader
-    revokedHistoryRef[0] = historyLoader
+    SideEffect {
+        historyRef[0] = historyLoader
+        revokedHistoryRef[0] = historyLoader
+    }
     historyLoader.update(historySearch, ::canDisplayProfile) { gen -> onUnauthorizedState.value(gen) }
 
     val ownerRef =
@@ -1316,7 +1318,7 @@ internal fun rememberSessionDirectoryObservationOwner(
         remember(state, api, accountKey, state.authGeneration, eviction) {
             AtomicReference(directoryPolling)
         }
-    directoryPollingRef.set(directoryPolling)
+    SideEffect { directoryPollingRef.set(directoryPolling) }
 
     val referenceAuth = state.authGeneration
     val referenceAccess =
@@ -1379,7 +1381,7 @@ internal fun rememberSessionDirectoryObservationOwner(
         remember(state, api, accountKey, state.authGeneration, eviction) {
             AtomicReference(handles)
         }
-    handlesRef.set(handles)
+    SideEffect { handlesRef.set(handles) }
 
     val owner =
         remember(state, api, accountKey, state.authGeneration, eviction) {
