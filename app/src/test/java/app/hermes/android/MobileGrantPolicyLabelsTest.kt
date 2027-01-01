@@ -220,4 +220,20 @@ class MobileGrantPolicyLabelsTest {
             )
         assertTrue(detail.startsWith("日历 · 创建（calendar.create）"))
     }
+
+    @Test
+    fun notificationsCapabilityHasEmptyHintAndLocalizedUnavailableBadge() {
+        val expectedBadges =
+            listOf(
+                HermesLocale.ZH_CN to "未开放",
+                HermesLocale.EN to "Unavailable",
+                HermesLocale.AR to "غير متاح",
+            )
+        for ((locale, badge) in expectedBadges) {
+            val labels = locale.mobileGrantLabels
+            assertEquals("", labels.capabilityHint(MobileCapability.NOTIFICATIONS, localCalendarHandlerEnabled = true))
+            assertEquals("", labels.capabilityHint(MobileCapability.NOTIFICATIONS, localCalendarHandlerEnabled = false))
+            assertEquals(badge, labels.scopeSummary(MobileCapability.NOTIFICATIONS, MobileDataScope()))
+        }
+    }
 }

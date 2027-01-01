@@ -192,7 +192,7 @@ class MobileGrantPolicyDeviceTest {
         // Health Connect unavailable displays explicit status and practical alternative.
         ui.onNodeWithText(MobileCapability.HEALTH.label).performScrollTo().performClick()
         ui.onNodeWithText("系统不可用").performScrollTo().assertIsDisplayed()
-        ui.onNodeWithText("手动告知", substring = true).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("手动提供", substring = true).performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("取消").performClick()
     }
 
