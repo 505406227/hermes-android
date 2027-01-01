@@ -501,7 +501,12 @@ internal fun rememberParityRootState(
         val mobileGrantStore = MobileGrantStore.forContext(appCtx)
         val mobileCoordinator = MobileExecutionCoordinator(mobileGrantStore)
         val consentStore = RichEmbedConsentStore()
-        val metadataClient = RichEmbedMetadataClient(consentStore, services = api.services)
+        val metadataClient =
+            RichEmbedMetadataClient(
+                consentStore,
+                services = api.services,
+                resources = { appCtx.currentHermesResources() },
+            )
         val playbackMemory = TranscriptPlaybackMemory()
         val artifactTracker = ArtifactDiscoveryTracker(appCtx, accountKey)
         val capabilityClient =

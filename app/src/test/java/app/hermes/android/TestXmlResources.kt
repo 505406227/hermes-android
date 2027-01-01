@@ -100,10 +100,9 @@ internal object TestXmlResources {
         }
 
     /**
-     * Context for JVM tests invoking production helpers that iterate `Context.forHermesLocale(...)`
-     * over `HermesLocale.entries` or `HermesLocale.explicitLocales`. Plain JVM `android.jar` stubs
-     * with `isReturnDefaultValues = true` discard `Configuration.setLocales(...)`, so known
-     * fixed-order loops are dispatched by caller loop sequence and other calls use [defaultLocale].
+     * Context for JVM tests invoking production helpers that call `Context.forHermesLocale(...)`.
+     * Reads `overrideConfiguration.locale` populated by `forHermesLocale` on JVM `android.jar` stubs
+     * and falls back to [defaultLocale] when no override locale is set.
      */
     fun multiLocaleContext(defaultLocale: HermesLocale = HermesLocale.ZH_CN): Context = MultiLocaleContext { defaultLocale }
 

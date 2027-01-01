@@ -101,7 +101,8 @@ internal class SprintWorkspaceController(
     private val onContractObserved: (String, NativeChatContract) -> Unit = { _, _ -> },
 ) {
     val capabilityCache = GatewayCapabilityCache()
-    private val recoveryStore = SharedPreferencesRewindRecoveryStore(context.applicationContext)
+    private val appContext = context.applicationContext
+    private val recoveryStore = SharedPreferencesRewindRecoveryStore(appContext)
     private val routineDraftPrefs = context.applicationContext.accountPreferences("routineReplyDrafts", accountKey)
     val routineDraftTransfers = RoutineDraftTransfers()
     private val subagentAnchorPrefs = context.applicationContext.accountPreferences("subagentScrollAnchors", accountKey)
