@@ -2909,12 +2909,13 @@ internal class MobileBackgroundRequestDispatcher(
                             (0 until rows.length())
                                 .mapNotNull { rows.optJSONObject(it) }
                                 .firstOrNull { it.optString("id") == scopedAction.id }
+                                ?: return decision
                         existingWeekdays =
                             matched
-                                ?.optJSONArray("weekdays")
+                                .optJSONArray("weekdays")
                                 ?.let { arr -> List(arr.length()) { arr.optString(it) }.filter { it.isNotBlank() } }
                                 .orEmpty()
-                        matched?.let { formatAlarmReviewSummaryZh(it, zone) }
+                        formatAlarmReviewSummaryZh(matched, zone)
                     } else if (rows.length() == 0) {
                         "暂无活动提醒"
                     } else {

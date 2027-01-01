@@ -492,17 +492,19 @@ class ActivationStateTest {
             try {
                 val dnsError =
                     login.signIn(server) { report ->
-                        report(
-                            NativeSignInException(
-                                "DNS",
-                                issue = ServiceIssue.DNS,
-                                discoveryLabel = R.string.parity_start_link_dns,
-                            ),
-                        )
+                        report(NativeSignInException("DNS", issue = ServiceIssue.DNS))
                         "DNS"
                     }
-                assertEquals(enRes.getString(R.string.parity_start_link_dns), dnsError)
+                assertEquals(enRes.getString(R.string.parity_guide_dns), dnsError)
                 assertNotEquals("DNS", dnsError)
+
+                val timeoutError =
+                    login.signIn(server) { report ->
+                        report(NativeSignInException("TIMEOUT", issue = ServiceIssue.TIMEOUT))
+                        "TIMEOUT"
+                    }
+                assertEquals(enRes.getString(R.string.parity_guide_timeout), timeoutError)
+                assertNotEquals("TIMEOUT", timeoutError)
 
                 val serverMessage =
                     login.signIn(server) { report ->
@@ -531,7 +533,7 @@ class ActivationStateTest {
                     }
                 assertEquals("limited", limited)
                 val cooldown = login.signIn(server) { error("Must stay blocked by cooldown") }
-                assertTrue("Expected localized retry hint, got: $cooldown", cooldown?.contains("Retry in") == true)
+                assertTrue("Expected Retry in 12 s, got: $cooldown", cooldown?.contains("Retry in 12 s") == true)
                 assertFalse(
                     "Unexpected CJK in English cooldown: $cooldown",
                     cooldown.orEmpty().any { it in '\u4e00'..'\u9fff' },

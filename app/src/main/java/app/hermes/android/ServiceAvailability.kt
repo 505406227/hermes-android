@@ -110,7 +110,7 @@ internal class ServiceAvailability(
     internal val local: Boolean = false,
     loopback: Boolean = local,
     private val routes: StateFlow<NetworkEnvironment> = DeviceNetwork.state,
-    private val elapsed: () -> Long = { System.nanoTime() / 1_000_000L },
+    internal val elapsed: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     internal val instancePath = if (loopback) ServicePath.LOOPBACK else ServicePath.GATEWAY
     private val lock = Any()

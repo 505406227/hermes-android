@@ -584,4 +584,14 @@ class MobileActionFlowTest {
             assertEquals("unavailable", refused.getString("status"))
             assertEquals(REMINDER_CHECK_UNAVAILABLE, refused.getString("error"))
         }
+
+    @Test fun parseScopedActionTrimsAlarmCancelIdToMatchExecution() {
+        val id = UUID.randomUUID().toString()
+        val parsed =
+            requireNotNull(
+                task("alarms.cancel", """{"id":"  $id  "}""").parseScopedAction(now, zone),
+            )
+        val cancel = parsed.action as MobileScopedAction.AlarmCancel
+        assertEquals(id, cancel.id)
+    }
 }

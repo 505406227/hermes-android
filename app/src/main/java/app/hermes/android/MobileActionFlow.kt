@@ -889,7 +889,7 @@ internal fun MobileTask.parseScopedAction(
             }
             "alarms.create" -> parseScopedAlarm(args, now, zone)
             "alarms.cancel" -> {
-                val id = args.input("id", 128)
+                val id = args.input("id", 128).trim()
                 ParsedScopedAction(
                     action = MobileScopedAction.AlarmCancel(id),
                     scopeSummary = "取消提醒 #$id",

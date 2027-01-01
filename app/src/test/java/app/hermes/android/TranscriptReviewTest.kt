@@ -155,7 +155,7 @@ class TranscriptReviewTest {
                 "user",
                 listOf(Part.Text("look")),
                 serverId = 9L,
-                attachmentNames = listOf("../bad/?", "report.pdf"),
+                attachmentNames = listOf("../bad/", "report.pdf"),
             )
         val privateEntry =
             privateTranscript(

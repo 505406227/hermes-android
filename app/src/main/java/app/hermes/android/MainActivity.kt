@@ -2786,6 +2786,7 @@ internal fun Root(
                 override val state: ChatState = state
                 override val scope: CoroutineScope = scope
                 override val prefs: SharedPreferences = prefs
+                override val accountKey: String = accountKey
                 override val ownerIdentity: () -> String = ownerId
 
                 override fun gatewayAuthGeneration(profile: String): Long = api.nativeGateway.withProfile(profile).authenticationGeneration
