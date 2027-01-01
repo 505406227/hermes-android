@@ -1267,7 +1267,15 @@ internal fun ParityRouteHost(
                         val reading = rememberCoroutineScope()
                         val reader =
                             remember(owner) {
-                                ForeignSessionReader(api, sprint.sessionControl, taskAccess, owner, reading, onUnauthorized)
+                                ForeignSessionReader(
+                                    api,
+                                    sprint.sessionControl,
+                                    taskAccess,
+                                    owner,
+                                    reading,
+                                    onUnauthorized,
+                                    resources = { context.currentHermesResources() },
+                                )
                             }
                         ForeignSessionImportInlinePanel(reader, "$serverLabel · ${owner.profile}") { sid ->
                             if (reader.current && taskAccess.retains(owner, sid)) {

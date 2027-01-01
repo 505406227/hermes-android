@@ -70,7 +70,7 @@ internal class PhoneAssistOverlay(
                 }
             }
         val locale = resolveLocale()
-        val localized = context.forHermesLocale(locale)
+        val localized = context.forHermesLocale(locale).resources
         activeLocale = locale
         grip.contentDescription = localized.getString(R.string.parity_phone_assist_move_handle)
         column.addView(grip, LinearLayout.LayoutParams(dp(36), dp(48)))

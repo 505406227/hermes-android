@@ -818,7 +818,7 @@ internal class SessionBubbleHost(
                                     assistService.guidePaused &&
                                     guideToken != null
                                 ) {
-                                    val localized = app.forHermesLocale(bubbleLocale)
+                                    val localized = app.forHermesLocale(bubbleLocale).resources
                                     val guideSource = assistService.activeGuideSource
                                     val guideApi = guideSource?.account?.api
                                     val guideOriginLabel =

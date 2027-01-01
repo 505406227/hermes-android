@@ -779,7 +779,9 @@ internal class RichEmbedMetadataClient(
                 }
             }
         } catch (deferred: ServiceReadDeferred) {
-            RichEmbedFetchResult.Failed(deferred.message.orEmpty())
+            RichEmbedFetchResult.Failed(
+                resources?.invoke()?.let { deferred.localizedMessage(it) } ?: deferred.message.orEmpty(),
+            )
         } catch (error: IOException) {
             val issue = transportIssue(error)
             val message =
@@ -1301,7 +1303,7 @@ internal fun TranscriptMediaCard(
             } catch (deferred: ServiceReadDeferred) {
                 if (player === owned) {
                     stop()
-                    error = deferred.message
+                    error = deferred.localizedMessage(resources)
                 }
             } catch (_: Exception) {
                 if (player === owned) failed()

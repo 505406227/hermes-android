@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.res.Resources
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -39,6 +40,7 @@ internal class PickerQuotaSource(
     private val services: ServiceAvailability,
     private val permitted: () -> Boolean,
     private val onUnauthorized: () -> Unit,
+    private val resources: (() -> Resources)? = null,
 ) {
     private val authentication = gateway.authenticationGeneration
     private val route = gateway.withProfile(profile)
@@ -91,7 +93,8 @@ internal class PickerQuotaSource(
             if (error is ApiException && error.httpCode == 401 && current()) onUnauthorized()
             val issue =
                 when {
-                    error is ServiceReadDeferred -> error.message ?: "暂缓读取额度"
+                    error is ServiceReadDeferred ->
+                        resources?.invoke()?.let { error.localizedMessage(it) } ?: error.message ?: "暂缓读取额度"
                     error is ApiException && error.httpCode == 401 -> "登录已过期"
                     error is ApiException &&
                         error.httpCode == 403 ||

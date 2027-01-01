@@ -4656,7 +4656,12 @@ internal fun Root(
                 throw cancelled
             } catch (failure: Exception) {
                 if (sameSession() && owner.permission != ModelPermission.Revoked) {
-                    val problem = providerOperationProblem(failure, "暂时无法核对 Bot 权限。请重试。")
+                    val problem =
+                        providerOperationProblem(
+                            failure,
+                            "暂时无法核对 Bot 权限。请重试。",
+                            activity.currentHermesResources(),
+                        )
                     if (session.sessionId == null) {
                         session.feedback.report(SessionIssue.FirstTurn, problem)
                     } else {
@@ -4779,6 +4784,7 @@ internal fun Root(
                         !historyLoader.crossesForkBoundary(session)
                 },
                 unauthorized = ::handle401,
+                resources = { activity.currentHermesResources() },
             )
         }
     val linkTarget = if (showVerifiedHistory) taskAccess.locate(session) else null
@@ -6016,7 +6022,7 @@ internal fun Root(
             ::canChangeTab,
             ::revealDestinationChat,
         ) { reason ->
-            val message = activity.forHermesLocale(activity.localeManager.effectiveLocale.value).getString(reason)
+            val message = activity.forHermesLocale(activity.localeManager.effectiveLocale.value).resources.getString(reason)
             Toast.makeText(activity, message, Toast.LENGTH_SHORT).show()
         }
 
@@ -7683,7 +7689,7 @@ internal fun Root(
                                                 transcriptTarget?.canOpen(state.current, transcriptRequest) == true
                                             }
                                         if (issue == null) return true
-                                        state.hint = activity.forHermesLocale(shortcutLocale).getString(issue)
+                                        state.hint = activity.forHermesLocale(shortcutLocale).resources.getString(issue)
                                         return false
                                     }
                                     if (!ready()) return@hermesExternalKeyboardShortcuts true
@@ -7713,6 +7719,7 @@ internal fun Root(
                                                     state.hint =
                                                         activity
                                                             .forHermesLocale(shortcutLocale)
+                                                            .resources
                                                             .getString(R.string.parity_start_unavailable)
                                                 }
                                             },

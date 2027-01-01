@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -100,6 +101,7 @@ internal fun ModelAccessNotice(
 ) {
     if (access == null || state.remote) return
     val scope = rememberCoroutineScope()
+    val resources = LocalResources.current
     var reading by remember(access) { mutableStateOf(false) }
     var problem by remember(access, state) { mutableStateOf<String?>(null) }
     val waiting = state.permission == ModelPermission.Pending || state.permission == ModelPermission.Cached
@@ -123,7 +125,7 @@ internal fun ModelAccessNotice(
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (error: Exception) {
-                            problem = providerOperationProblem(error, "暂时无法核对 Bot 权限。请重试。")
+                            problem = providerOperationProblem(error, "暂时无法核对 Bot 权限。请重试。", resources)
                         } finally {
                             reading = false
                         }

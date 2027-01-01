@@ -333,7 +333,7 @@ private fun shortcutHeadings(context: Context): Set<String> =
         for (locale in HermesLocale.entries) {
             val heading =
                 CommandPaletteSearchEngine.normalizeText(
-                    context.forHermesLocale(locale).getString(R.string.parity_setup_shortcuts),
+                    context.forHermesLocale(locale).resources.getString(R.string.parity_setup_shortcuts),
                 )
             add(heading)
             // For example, "Atajos de teclado" is searchable by either noun, never by "de".

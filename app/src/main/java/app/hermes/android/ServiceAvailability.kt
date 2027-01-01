@@ -56,9 +56,10 @@ internal class ServiceReadDeferred(
     fun localizedMessage(
         resources: Resources,
         now: Long = System.nanoTime() / 1_000_000L,
-    ): String =
-        serverRetryHint(resources, retryAtMs, now)?.let { "暂缓读取。$it。" }
-            ?: connectionProblem(resources, issue)
+    ): String {
+        val problem = connectionProblem(resources, issue)
+        return serverRetryHint(resources, retryAtMs, now)?.let { "$problem $it" } ?: problem
+    }
 }
 
 internal data class ServiceDecision(

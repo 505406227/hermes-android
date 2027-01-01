@@ -373,7 +373,7 @@ internal fun phoneModelPickerHint(
     result: String?,
     locale: HermesLocale = HermesLocale.ZH_CN,
 ): String? {
-    val localized = context.forHermesLocale(locale)
+    val localized = context.forHermesLocale(locale).resources
     if (loading) return localized.getString(R.string.parity_phone_loading)
     val reason =
         when (issue) {
@@ -470,7 +470,7 @@ internal fun catalogProblem(
             ServiceIssue.REJECTED -> R.string.parity_phone_list_rejected
             else -> guidanceReadKey(issue) ?: R.string.parity_phone_failed
         }
-    return context.forHermesLocale(locale).getString(resId)
+    return context.forHermesLocale(locale).resources.getString(resId)
 }
 
 internal sealed interface PhoneCatalogResult {
@@ -488,7 +488,7 @@ internal sealed interface PhoneCatalogResult {
         context: Context,
         locale: HermesLocale,
     ): String {
-        val localized = context.forHermesLocale(locale)
+        val localized = context.forHermesLocale(locale).resources
         return when (this) {
             is Loaded ->
                 if (names.isEmpty()) {

@@ -73,7 +73,7 @@ internal enum class GuideNoticeStatus(
     fun localizedTitle(
         context: Context,
         locale: HermesLocale,
-    ): String = context.forHermesLocale(locale).getString(titleResId)
+    ): String = context.forHermesLocale(locale).resources.getString(titleResId)
 }
 
 internal enum class GuideNoticeCommand { Pause, Resume, Stop }
@@ -218,7 +218,7 @@ internal class GuideNotice(
         clearPrimary()
         try {
             if (!notificationAvailable(app, GUIDE_NOTICE_CHANNEL)) return hide()
-            val localized = app.forHermesLocale(locale)
+            val localized = app.forHermesLocale(locale).resources
             val channelName = localized.getString(R.string.parity_guide_notice_channel_name)
             if (!controlRegistered || lastChannelName != channelName) {
                 notifications.createNotificationChannel(

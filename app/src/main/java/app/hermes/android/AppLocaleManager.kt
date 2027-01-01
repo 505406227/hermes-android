@@ -375,7 +375,13 @@ internal fun HermesLocale.pinnedResourceLocale(): Locale =
 internal fun Context.forHermesLocale(locale: HermesLocale): Context {
     val target =
         if (locale == HermesLocale.SYSTEM) {
-            val primary = resources.configuration.locales.get(0) ?: Locale.ENGLISH
+            val locales = resources.configuration?.locales
+            val primary =
+                if (locales != null && !locales.isEmpty) {
+                    locales.get(0) ?: Locale.ENGLISH
+                } else {
+                    Locale.getDefault() ?: Locale.ENGLISH
+                }
             val mapped = resolveHermesLocale(primary.toLanguageTag())
             if (mapped == HermesLocale.SYSTEM) primary else mapped.pinnedResourceLocale()
         } else {
@@ -384,6 +390,10 @@ internal fun Context.forHermesLocale(locale: HermesLocale): Context {
     val config = Configuration(resources.configuration)
     config.setLocales(LocaleList(target))
     config.setLayoutDirection(target)
+    @Suppress("DEPRECATION")
+    if (config.locale == null) {
+        config.locale = target
+    }
     return createConfigurationContext(config)
 }
 

@@ -133,7 +133,7 @@ internal object InterfaceSearchTerms {
     ): List<String> =
         HermesLocale.explicitLocales
             .flatMap { locale ->
-                val localized = context.forHermesLocale(locale)
+                val localized = context.forHermesLocale(locale).resources
                 resIds.map(localized::getString)
             }.distinct()
 

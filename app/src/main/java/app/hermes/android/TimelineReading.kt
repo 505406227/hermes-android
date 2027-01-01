@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.content.Context
+import android.content.res.Resources
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -24,6 +25,7 @@ internal class TimelineReading(
     private val tasks: TaskAccess,
     private val canRead: () -> Boolean,
     private val unauthorized: (Int) -> Unit,
+    private val resources: (() -> Resources)? = null,
 ) {
     private val bound = TimelineLocation(session.key, null).boundTo(session)
     private val login = state.authGeneration
@@ -116,7 +118,12 @@ internal class TimelineReading(
                         403 -> "无权读取这条对话的提问目录。"
                         404, 405 -> "服务未提供提问目录。可在对话中上翻。"
                         429 -> "请求过多。请稍后重试。"
-                        else -> if (failure is ServiceReadDeferred) failure.message else "尚未读到完整目录。检查连接后重试。"
+                        else ->
+                            if (failure is ServiceReadDeferred) {
+                                resources?.invoke()?.let { failure.localizedMessage(it) } ?: failure.message
+                            } else {
+                                "尚未读到完整目录。检查连接后重试。"
+                            }
                     }
                 if (code == 401) unauthorized(login)
             } finally {

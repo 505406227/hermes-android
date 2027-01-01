@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.res.Resources
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,6 +20,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -61,6 +63,7 @@ internal class ModelHost(
     val client: LocalModelsClient,
     private val scope: CoroutineScope,
     val guard: () -> Unit,
+    private val resources: (() -> Resources)? = null,
 ) {
     val host = client.access?.hostLabel ?: "当前实例"
     val bot = client.access?.profile ?: "当前 Bot"
@@ -155,7 +158,7 @@ internal class ModelHost(
                 throw cancelled
             } catch (error: Exception) {
                 if (stopIfRevoked(error)) throw error
-                errors.add("$label · " + providerOperationProblem(error, "读取失败。请刷新。"))
+                errors.add("$label · " + providerOperationProblem(error, "读取失败。请刷新。", resources?.invoke()))
                 false
             }
         if (readModels) {
@@ -271,7 +274,7 @@ internal class ModelHost(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (!stopIfRevoked(error)) problem = providerOperationProblem(error, "请刷新实例状态。")
+                if (!stopIfRevoked(error)) problem = providerOperationProblem(error, "请刷新实例状态。", resources?.invoke())
             } finally {
                 loading = false
             }
@@ -353,7 +356,7 @@ internal class ModelHost(
             } catch (error: Exception) {
                 if (stopIfRevoked(error)) return
                 staleJobs = true
-                progressIssue = providerOperationProblem(error, "进度暂时无法更新。请稍后刷新。")
+                progressIssue = providerOperationProblem(error, "进度暂时无法更新。请稍后刷新。", resources?.invoke())
                 wait = (wait * 2).coerceAtMost(45_000L)
             }
         }
@@ -402,7 +405,7 @@ internal class ModelHost(
                 } catch (error: Exception) {
                     if (!stopIfRevoked(error)) {
                         staleJobs = true
-                        progressIssue = providerOperationProblem(error, "进度暂时无法更新。请刷新下载任务。")
+                        progressIssue = providerOperationProblem(error, "进度暂时无法更新。请刷新下载任务。", resources?.invoke())
                     }
                 }
             } catch (cancelled: CancellationException) {
@@ -411,7 +414,7 @@ internal class ModelHost(
                 if (!stopIfRevoked(error)) {
                     needsReview = (error as? ApiException)?.maybeAccepted == true
                     if (needsReview || (error as? ApiException)?.httpCode == 409) staleStatus = true
-                    problem = providerOperationProblem(error, "操作失败。请刷新后核对。")
+                    problem = providerOperationProblem(error, "操作失败。请刷新后核对。", resources?.invoke())
                 }
             } finally {
                 writing = false
@@ -475,7 +478,7 @@ internal class ModelHost(
                     throw cancelled
                 } catch (error: Exception) {
                     if (id == searchTicket && !stopIfRevoked(error)) {
-                        searchProblem = providerOperationProblem(error, "仓库查询失败。请检查实例的网络。")
+                        searchProblem = providerOperationProblem(error, "仓库查询失败。请检查实例的网络。", resources?.invoke())
                     }
                 } finally {
                     if (id == searchTicket) searching = false
@@ -527,8 +530,9 @@ internal fun LocalModelsScreen(
     val page = modelPageGate(client.access, "实例模型", onBack) ?: return
     key(client) {
         val scope = rememberCoroutineScope()
+        val appContext = LocalContext.current.applicationContext
         val scroll = rememberScrollState()
-        val host = remember { ModelHost(client, scope, beforeSend) }
+        val host = remember { ModelHost(client, scope, beforeSend) { appContext.currentHermesResources() } }
         var restoredTab by rememberSaveable { mutableStateOf(LocalModelsTab.STATUS) }
         val lifecycle = LocalLifecycleOwner.current.lifecycle
         val offline = !page.remote

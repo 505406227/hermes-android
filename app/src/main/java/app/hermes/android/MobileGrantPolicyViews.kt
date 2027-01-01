@@ -1190,7 +1190,7 @@ internal fun localizedCapabilityLabel(
     context: Context,
     capability: MobileCapability,
     locale: HermesLocale,
-): String = context.forHermesLocale(locale).getString(mobileCapabilityLabelRes(capability))
+): String = context.forHermesLocale(locale).resources.getString(mobileCapabilityLabelRes(capability))
 
 @StringRes
 internal fun mobileExecutionStatusLabelRes(status: MobileExecutionStatus): Int =
@@ -1210,7 +1210,7 @@ internal fun localizedExecutionStatusLabel(
     context: Context,
     status: MobileExecutionStatus,
     locale: HermesLocale,
-): String = context.forHermesLocale(locale).getString(mobileExecutionStatusLabelRes(status))
+): String = context.forHermesLocale(locale).resources.getString(mobileExecutionStatusLabelRes(status))
 
 @StringRes
 internal fun mobileOperationLabelRes(operation: String): Int? =
@@ -1246,7 +1246,7 @@ internal fun localizedMobileOperation(
         mobileOperationLabelRes(operation)
             ?: connectorOperationCapability(operation)?.let(::mobileCapabilityLabelRes)
             ?: R.string.parity_mobile_op_generic
-    return context.forHermesLocale(locale).getString(resId)
+    return context.forHermesLocale(locale).resources.getString(resId)
 }
 
 /** Compact 1-line in-chat live execution pill with immediate Stop control. */

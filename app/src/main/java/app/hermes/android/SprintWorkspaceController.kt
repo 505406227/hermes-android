@@ -2252,6 +2252,7 @@ internal class SprintWorkspaceController(
                         services = api.services,
                         permitted = ::permitted,
                         onUnauthorized = { onUnauthorized(authGen) },
+                        resources = { appContext.currentHermesResources() },
                     )
                 } else {
                     null

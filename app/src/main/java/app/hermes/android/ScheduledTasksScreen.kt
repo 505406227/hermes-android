@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.res.Resources
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
@@ -36,6 +37,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -210,12 +212,16 @@ internal fun isBlueprintInstantiateUnresolved(
 internal fun scheduledFailure(
     error: ApiException,
     operation: ScheduledOperation? = null,
+    resources: Resources? = null,
 ): String =
     when {
         error is CronActivationProblem -> error.message.orEmpty()
         error is ScheduledTargetChanged || error is ScheduledDraftConflict || error is ScheduledTaskPausedException ->
             error.message.orEmpty()
-        error is AuthRefreshBackoffApiException || error is ServiceReadDeferred ->
+        error is ServiceReadDeferred ->
+            resources?.let { error.localizedMessage(it) }
+                ?: error.message.orEmpty().ifBlank { "服务暂时冷却中，请稍后重试" }
+        error is AuthRefreshBackoffApiException ->
             error.message.orEmpty().ifBlank { "服务暂时冷却中，请稍后重试" }
         error is ScheduledCreateRetryForbidden && error.followUpFailed && error.savedId != null ->
             "计划已创建并启用，但部分高级选项未能保存，请进入详情核对"
@@ -355,6 +361,7 @@ internal fun ScheduledTasksScreen(
     scheduleNavigation: ScheduleNavigation = remember { ScheduleNavigation() },
 ) {
     val scope = rememberCoroutineScope()
+    val resources = LocalResources.current
     val owner = LocalActivity.current as? LifecycleOwner
     val reducedMotion = rememberReducedMotion()
     var selected by rememberSaveable(initialTaskId, client.profile) { mutableStateOf(initialTaskId) }
@@ -829,13 +836,14 @@ internal fun ScheduledTasksScreen(
                 }
                 readError =
                     when {
-                        error is AuthRefreshBackoffApiException || error is ServiceReadDeferred -> scheduledFailure(error)
+                        error is AuthRefreshBackoffApiException || error is ServiceReadDeferred ->
+                            scheduledFailure(error, resources = resources)
                         id != null && error.httpCode == 404 -> "服务器上已找不到此任务"
                         cache != null && id == null && !loaded && error.httpCode in listOf(0, 408, 429, 502, 503, 504) ->
                             "连接后下拉刷新"
                         id == null && error.httpCode == 403 -> "无法查看此 Bot 的定时任务"
                         id == null && error.httpCode == 404 -> "无法读取任务列表，请稍后刷新"
-                        else -> scheduledFailure(error)
+                        else -> scheduledFailure(error, resources = resources)
                     }
             }
         }
@@ -934,7 +942,8 @@ internal fun ScheduledTasksScreen(
             if (error.httpCode in setOf(401, 403, 404)) detailHistory = null
             detailHistoryError =
                 when {
-                    error is AuthRefreshBackoffApiException || error is ServiceReadDeferred -> scheduledFailure(error)
+                    error is AuthRefreshBackoffApiException || error is ServiceReadDeferred ->
+                        scheduledFailure(error, resources = resources)
                     error.httpCode == 401 -> "请重新登录"
                     error.httpCode == 403 -> "当前无法查看此任务的运行历史"
                     else -> "暂时无法读取运行历史，请刷新重试"
@@ -1047,7 +1056,7 @@ internal fun ScheduledTasksScreen(
                 editing = false
                 verified = false
                 confirmingWrite = true
-                notice = scheduledFailure(error, operation)
+                notice = scheduledFailure(error, operation, resources)
                 effectiveCache?.expireJob(null)
                 revision++
             } catch (error: ApiException) {
@@ -1124,7 +1133,7 @@ internal fun ScheduledTasksScreen(
                 notice =
                     when {
                         missing -> "服务器上已找不到此任务"
-                        else -> scheduledFailure(error, operation)
+                        else -> scheduledFailure(error, operation, resources)
                     }
             } finally {
                 writing = false
@@ -1208,7 +1217,7 @@ internal fun ScheduledTasksScreen(
                     scheduleNavigation.verified(cancelOwner, job.id)
                 }
                 pendingActionRevision++
-                notice = scheduledFailure(error, ScheduledOperation.CANCEL)
+                notice = scheduledFailure(error, ScheduledOperation.CANCEL, resources)
             } finally {
                 writing = false
             }
@@ -1295,7 +1304,7 @@ internal fun ScheduledTasksScreen(
                 }
                 if (!error.maybeAccepted) scheduleNavigation.verified(deleteOwner, job.id)
                 missing = !error.maybeAccepted && error.httpCode == 404
-                notice = scheduledFailure(error, ScheduledOperation.DELETE)
+                notice = scheduledFailure(error, ScheduledOperation.DELETE, resources)
             } finally {
                 writing = false
             }
@@ -1564,7 +1573,7 @@ internal fun ScheduledTasksScreen(
                                     editing = false
                                     verified = false
                                     confirmingWrite = true
-                                    notice = scheduledFailure(error, ScheduledOperation.CREATE)
+                                    notice = scheduledFailure(error, ScheduledOperation.CREATE, resources)
                                     effectiveCache?.expireJob(null)
                                     revision++
                                 } catch (error: ApiException) {
@@ -1587,7 +1596,7 @@ internal fun ScheduledTasksScreen(
                                         if (!postAttempted && error.httpCode == 409) {
                                             error.message.orEmpty().ifBlank { "模板或权限已变化。请刷新后重新选择。" }
                                         } else {
-                                            scheduledFailure(error, ScheduledOperation.CREATE)
+                                            scheduledFailure(error, ScheduledOperation.CREATE, resources)
                                         }
                                 } finally {
                                     writing = false

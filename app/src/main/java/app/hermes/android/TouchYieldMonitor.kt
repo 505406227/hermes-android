@@ -30,7 +30,7 @@ internal enum class GuidePauseReason(
     fun localizedLabel(
         context: Context,
         locale: HermesLocale,
-    ): String = context.forHermesLocale(locale).getString(labelResId)
+    ): String = context.forHermesLocale(locale).resources.getString(labelResId)
 }
 
 internal enum class ScreenActionKind(

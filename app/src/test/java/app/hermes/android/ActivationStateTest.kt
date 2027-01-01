@@ -519,6 +519,7 @@ class ActivationStateTest {
                     }
                 assertEquals("Invalid credentials", serverMessage)
 
+                login.forget(server)
                 val limited =
                     login.signIn(server) { report ->
                         report(
@@ -542,4 +543,14 @@ class ActivationStateTest {
                 login.close()
             }
         }
+
+    @Test
+    fun serviceReadDeferredLocalizedMessageFormatsRetryHintWithoutRawEnumOrCjk() {
+        val enRes = TestXmlResources.resourcesFor(HermesLocale.EN)
+        val deferred = ServiceReadDeferred(ServiceIssue.RATE_LIMITED, retryAtMs = 13_000L)
+        val message = deferred.localizedMessage(enRes, now = 1_000L)
+        assertTrue("Expected Retry in 12 s, got: $message", "Retry in 12 s" in message)
+        assertFalse("Unexpected raw enum in message: $message", "RATE_LIMITED" in message)
+        assertFalse("Unexpected CJK in English message: $message", message.any { it in '\u4e00'..'\u9fff' })
+    }
 }

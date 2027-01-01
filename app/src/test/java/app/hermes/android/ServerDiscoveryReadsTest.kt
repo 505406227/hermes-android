@@ -38,7 +38,17 @@ class ServerDiscoveryReadsTest {
         health: suspend (DashboardServer) -> ServerHealthSnapshot = { throw AssertionError("unexpected health request") },
         cloud: suspend (Boolean, () -> Unit) -> CloudMachinesSnapshot = { _, _ -> throw AssertionError("unexpected cloud request") },
         services: (() -> ServiceAvailability)? = null,
-    ) = ServerDiscoveryReads(this, server.originKey, { auth == it }, { generation }, health, cloud, { now }, services)
+    ) = ServerDiscoveryReads(
+        this,
+        server.originKey,
+        { auth == it },
+        { generation },
+        health,
+        cloud,
+        { now },
+        services,
+        { TestXmlResources.resourcesFor(HermesLocale.ZH_CN) },
+    )
 
     @Test fun aReopenedOriginRechecksItsVersionAndRejectsTheOlderReply() =
         runTest {
@@ -989,6 +999,7 @@ class ServerDiscoveryReadsTest {
                     },
                     { now },
                     { services },
+                    { TestXmlResources.resourcesFor(HermesLocale.ZH_CN) },
                 )
             var busy = false
             val page =
@@ -1554,6 +1565,7 @@ class ServerDiscoveryReadsTest {
                     { _, _ -> error("No cloud read") },
                     { now },
                     { services },
+                    { TestXmlResources.resourcesFor(HermesLocale.ZH_CN) },
                 )
 
             fun check() = cache.health(listOf(server), auth, true)

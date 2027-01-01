@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.res.Resources
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
@@ -18,6 +19,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -51,6 +53,7 @@ internal class AdvancedModelWorkspace(
     val profile: String?,
     private val scope: CoroutineScope,
     initialCatalog: ModelCatalogSnapshot? = null,
+    private val resources: (() -> Resources)? = null,
 ) {
     var modelCatalog by mutableStateOf(initialCatalog)
     var remembered by mutableStateOf(emptyList<ModelRememberedPrefs>())
@@ -140,7 +143,7 @@ internal class AdvancedModelWorkspace(
                 } catch (error: Exception) {
                     if (ticket == revision && !revokeIfNeeded(error)) {
                         needsReview = true
-                        issue = providerOperationProblem(error, "读取失败。请重试。")
+                        issue = providerOperationProblem(error, "读取失败。请重试。", resources?.invoke())
                     }
                 } finally {
                     if (ticket == revision) loading = false
@@ -170,7 +173,7 @@ internal class AdvancedModelWorkspace(
             } catch (error: Exception) {
                 if (!revokeIfNeeded(error)) {
                     needsReview = error is ApiException && (error.maybeAccepted || error.httpCode == 409)
-                    issue = providerOperationProblem(error, "保存失败。请检查设置。")
+                    issue = providerOperationProblem(error, "保存失败。请检查设置。", resources?.invoke())
                 }
             } finally {
                 writing = false
@@ -285,8 +288,18 @@ internal fun ModelAdvancedSettingsScreen(
     val page = modelPageGate(client.access, "模型与路由", onBack) ?: return
     key(client, preferencesStore, profile) {
         val scope = rememberCoroutineScope()
+        val appContext = LocalContext.current.applicationContext
         var active by rememberSaveable(profile, initialTab) { mutableStateOf(initialTab) }
-        val state = remember { AdvancedModelWorkspace(client, preferencesStore, profile, scope, modelCatalog) }
+        val state =
+            remember {
+                AdvancedModelWorkspace(
+                    client,
+                    preferencesStore,
+                    profile,
+                    scope,
+                    modelCatalog,
+                ) { appContext.currentHermesResources() }
+            }
         LaunchedEffect(modelCatalog) { state.modelCatalog = modelCatalog }
         val scroll = rememberScrollState()
         LaunchedEffect(active) { state.load(active) }

@@ -505,6 +505,7 @@ internal class Wave2WorkspaceController(
             readHealth = { api.services.checks.status(it, probeTransportFor(it.origin)) },
             readCloud = cloudDiscovery::fetchCloudMachines,
             services = { api.services },
+            resources = { appContext.currentHermesResources() },
         )
     val cloudSnapshot get() = serverReads.cloud
     val cloudDiscoveryChecked get() = serverReads.cloudChecked

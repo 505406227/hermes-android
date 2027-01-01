@@ -165,7 +165,7 @@ internal object AgentProgressCopy {
     fun stopLabel(
         context: Context,
         locale: HermesLocale,
-    ): String = context.forHermesLocale(locale).getString(R.string.parity_action_stop)
+    ): String = context.forHermesLocale(locale).resources.getString(R.string.parity_action_stop)
 
     fun toolCallsLabel(
         count: Int,

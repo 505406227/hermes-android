@@ -18,6 +18,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
@@ -50,6 +51,7 @@ internal fun PausedCronSwitch(
     var checking by remember(client, job, revision) { mutableStateOf(true) }
     var retry by remember(client, job, revision) { mutableStateOf(false) }
     var confirm by remember(review, enabled) { mutableStateOf(false) }
+    val resources = LocalResources.current
     LaunchedEffect(client, job, revision) {
         checking = true
         try {
@@ -65,7 +67,7 @@ internal fun PausedCronSwitch(
         } catch (error: ApiException) {
             currentCoroutineContext().ensureActive()
             if (error.httpCode == 401) onUnauthorized()
-            status = scheduledFailure(error)
+            status = scheduledFailure(error, resources = resources)
             retry =
                 when (error) {
                     is CronActivationProblem -> error.retryCheck

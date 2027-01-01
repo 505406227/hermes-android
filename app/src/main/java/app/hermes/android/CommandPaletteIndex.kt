@@ -627,9 +627,9 @@ internal object CommandPaletteIndexBuilder {
                 CommandPaletteItem(
                     id = "setting:section:" + section.page,
                     category = CommandPaletteCategory.SETTING,
-                    title = localized.getString(section.titleRes),
+                    title = localized.resources.getString(section.titleRes),
                     englishTitle = section.english,
-                    subtitle = localized.getString(section.summaryRes),
+                    subtitle = localized.resources.getString(section.summaryRes),
                     aliases = section.searchTitles(context),
                     icon = AppIconName.Settings,
                     target = CommandPaletteTarget.OpenSettingsSection(section),
@@ -640,8 +640,8 @@ internal object CommandPaletteIndexBuilder {
             settingItem(
                 id = "setting:interface_preset",
                 route = CommandPaletteSettingRoute.INTERFACE_PRESET,
-                title = localized.getString(R.string.parity_preset_layout),
-                subtitle = localized.getString(R.string.parity_preset_summary),
+                title = localized.resources.getString(R.string.parity_preset_layout),
+                subtitle = localized.resources.getString(R.string.parity_preset_summary),
                 aliases = InterfaceSearchTerms.preset(context),
                 keywords = InterfaceSearchTerms.presetKeywords(context),
                 icon = AppIconName.Menu,
@@ -651,8 +651,8 @@ internal object CommandPaletteIndexBuilder {
             settingItem(
                 id = "setting:usage_guide",
                 route = CommandPaletteSettingRoute.USAGE_GUIDE,
-                title = localized.getString(R.string.parity_start_guide),
-                subtitle = localized.getString(R.string.parity_setup_guide_hint),
+                title = localized.resources.getString(R.string.parity_start_guide),
+                subtitle = localized.resources.getString(R.string.parity_setup_guide_hint),
                 aliases = InterfaceSearchTerms.guide(context),
                 icon = AppIconName.Help,
                 scope = scope,

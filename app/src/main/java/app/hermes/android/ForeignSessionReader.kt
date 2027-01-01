@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.res.Resources
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -20,6 +21,7 @@ internal class ForeignSessionReader(
     val owner: TaskOwner,
     private val scope: CoroutineScope,
     private val unauthorized: (Int) -> Unit,
+    private val resources: (() -> Resources)? = null,
 ) {
     val current: Boolean get() = scope.isActive && authority.retains(owner)
     var page by mutableStateOf<ForeignSessionListPage?>(null)
@@ -116,7 +118,8 @@ internal class ForeignSessionReader(
                     code == 412 -> "来源或连接已变化。请刷新列表并重新预览。"
                     code == 404 -> "未找到对话。请刷新列表。"
                     kind == ForeignSessionAction.Import -> UNCONFIRMED
-                    failure is ServiceReadDeferred -> failure.message
+                    failure is ServiceReadDeferred ->
+                        resources?.invoke()?.let { failure.localizedMessage(it) } ?: failure.message
                     else -> "无法读取。请检查连接后重试。"
                 }
         } finally {

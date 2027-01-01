@@ -247,40 +247,32 @@ internal object TestXmlResources {
 
         override fun getResources(): Resources = resourcesFor(locale)
 
-        override fun createConfigurationContext(overrideConfiguration: Configuration): Context = this
+        override fun createConfigurationContext(overrideConfiguration: Configuration): Context {
+            @Suppress("DEPRECATION")
+            val requested = overrideConfiguration.locale
+            return if (requested != null) {
+                contextFor(resolveHermesLocale(requested.toLanguageTag()))
+            } else {
+                this
+            }
+        }
     }
 
     private class MultiLocaleContext(
         private val defaultLocaleProvider: () -> HermesLocale,
     ) : ContextWrapper(null) {
-        private val loopCursors = mutableMapOf<String, Int>()
-
         override fun getApplicationContext(): Context = this
 
         override fun getResources(): Resources = resourcesFor(defaultLocaleProvider())
 
         override fun createConfigurationContext(overrideConfiguration: Configuration): Context {
-            val frame =
-                Thread.currentThread().stackTrace.firstOrNull {
-                    it.className.startsWith("app.hermes.android.") &&
-                        it.methodName in LOOP_LOCALES_BY_METHOD
-                } ?: return contextFor(defaultLocaleProvider())
-            val locales = LOOP_LOCALES_BY_METHOD.getValue(frame.methodName)
-            val key = "${frame.className}#${frame.methodName}"
-            val index = synchronized(loopCursors) { loopCursors.getOrDefault(key, 0) }
-            synchronized(loopCursors) { loopCursors[key] = (index + 1) % locales.size }
-            return contextFor(locales[index])
-        }
-
-        private companion object {
-            val LOOP_LOCALES_BY_METHOD =
-                mapOf(
-                    "resourcesByHermesLocale" to HermesLocale.entries,
-                    "shortcutHeadings" to HermesLocale.entries,
-                    "shortcutCaptions" to HermesLocale.entries,
-                    "searchTitles" to HermesLocale.explicitLocales,
-                    "resolveLabels" to HermesLocale.explicitLocales,
-                )
+            @Suppress("DEPRECATION")
+            val requested = overrideConfiguration.locale
+            return if (requested != null) {
+                contextFor(resolveHermesLocale(requested.toLanguageTag()))
+            } else {
+                contextFor(defaultLocaleProvider())
+            }
         }
     }
 }

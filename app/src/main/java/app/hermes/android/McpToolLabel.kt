@@ -12,7 +12,7 @@ internal fun Part.Tool.mcpLabel(
     locale: HermesLocale,
 ): String? {
     if (!name.startsWith("mcp__")) return null
-    val localized = context.forHermesLocale(locale)
+    val localized = context.forHermesLocale(locale).resources
     val (source, tool) =
         mcpQualifiedName.matchEntire(name)?.destructured
             ?: return localized.getString(R.string.parity_tool_mcp)

@@ -18,6 +18,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.password
 import androidx.compose.ui.semantics.semantics
@@ -86,6 +87,7 @@ internal fun ProviderManagementScreen(
     SelfAppControlGuard.ProtectScreen()
     val page = modelPageGate(client.access, "模型服务商", onBack) ?: return
     val scope = rememberCoroutineScope()
+    val resources = LocalResources.current
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val requestedEndpoint = initialProvider?.takeIf { it.startsWith("custom:") }
     var filterEndpoint by remember(profile, initialProvider) { mutableStateOf(requestedEndpoint) }
@@ -156,7 +158,7 @@ internal fun ProviderManagementScreen(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                errorNotice = providerOperationProblem(failure, "未确认操作结果。请刷新后核对。")
+                errorNotice = providerOperationProblem(failure, "未确认操作结果。请刷新后核对。", resources)
                 scroll.scrollTo(0)
             } finally {
                 busy = false
@@ -188,7 +190,7 @@ internal fun ProviderManagementScreen(
                 inspectingAccountsFor = null
                 activeLogin = null
             }
-            errorNotice = providerOperationProblem(failure, "暂时无法读取${tab.label}。请刷新。")
+            errorNotice = providerOperationProblem(failure, "暂时无法读取${tab.label}。请刷新。", resources)
         } finally {
             loading = false
         }
@@ -237,7 +239,7 @@ internal fun ProviderManagementScreen(
                                 OAuthPollResult(
                                     session.sessionId,
                                     "interrupted",
-                                    providerOperationProblem(failure, "未取得授权状态。可重新核对。"),
+                                    providerOperationProblem(failure, "未取得授权状态。可重新核对。", resources),
                                 )
                         }
                         break
@@ -543,7 +545,7 @@ internal fun ProviderManagementScreen(
                                     OAuthPollResult(
                                         login.session.sessionId,
                                         "interrupted",
-                                        providerOperationProblem(failure, "请核对状态，不要重复提交。"),
+                                        providerOperationProblem(failure, "请核对状态，不要重复提交。", resources),
                                     )
                             }
                         }
@@ -586,7 +588,7 @@ internal fun ProviderManagementScreen(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                issue = providerOperationProblem(failure, "暂时无法读取账号。")
+                issue = providerOperationProblem(failure, "暂时无法读取账号。", resources)
             }
         }
 
@@ -940,6 +942,7 @@ private fun CatalogSetupDialog(
     onStartOAuth: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val resources = LocalResources.current
     var selectedRegion by remember(entry) { mutableStateOf(entry.initialRoute()) }
     val route = entry.setupRoute(selectedRegion)
     val vertex = entry.id == "vertex"
@@ -1008,7 +1011,7 @@ private fun CatalogSetupDialog(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                issue = providerOperationProblem(failure, "未能检查密钥。请检查实例网络。")
+                issue = providerOperationProblem(failure, "未能检查密钥。请检查实例网络。", resources)
             } finally {
                 busy = false
             }
@@ -1109,7 +1112,7 @@ private fun CatalogSetupDialog(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                val detail = providerOperationProblem(failure, "保存未完成。请核对当前配置。")
+                val detail = providerOperationProblem(failure, "保存未完成。请核对当前配置。", resources)
                 issue = if (completed == 0) detail else "已写入 $completed 项。$detail 请先刷新，避免重复提交。"
             } finally {
                 busy = false
@@ -1328,6 +1331,7 @@ private fun CustomEndpointEditorDialog(
     onSaved: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val resources = LocalResources.current
     var name by remember(initial, template) {
         mutableStateOf(initial?.name ?: template?.takeUnless { it.id == "custom" }?.displayName.orEmpty())
     }
@@ -1382,7 +1386,7 @@ private fun CustomEndpointEditorDialog(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                issue = endpointProbeProblem(failure)
+                issue = endpointProbeProblem(failure, resources)
             } finally {
                 busy = false
             }
@@ -1429,7 +1433,7 @@ private fun CustomEndpointEditorDialog(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                issue = providerOperationProblem(failure, "未能保存端点")
+                issue = providerOperationProblem(failure, "未能保存端点", resources)
             } finally {
                 busy = false
             }

@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.res.Resources
 import app.hermes.android.gateway.Provider
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.UUID
@@ -28,20 +29,25 @@ internal fun endpointProbeDisclosure(
         if (!origin.isHttps) append("\n该地址使用明文 HTTP。请确认所在网络可信。")
     }
 
-internal fun endpointProbeProblem(failure: Exception): String =
+internal fun endpointProbeProblem(
+    failure: Exception,
+    resources: Resources? = null,
+): String =
     when {
-        failure is ServiceReadDeferred -> failure.message ?: "请检查网络后再测试。"
+        failure is ServiceReadDeferred ->
+            resources?.let { failure.localizedMessage(it) } ?: failure.message ?: "请检查网络后再测试。"
         failure is ApiException && failure.httpCode in setOf(400, 401, 403, 409, 429) && !failure.maybeAccepted ->
-            providerOperationProblem(failure, "测试被拒绝")
+            providerOperationProblem(failure, "测试被拒绝", resources)
         else -> "没有收到完整的测试结果。服务商可能已计费。请先核对用量，再决定是否重试。"
     }
 
 internal fun providerOperationProblem(
     failure: Exception,
     fallback: String,
+    resources: Resources? = null,
 ): String =
     when {
-        failure is ServiceReadDeferred -> failure.message ?: fallback
+        failure is ServiceReadDeferred -> resources?.let { failure.localizedMessage(it) } ?: failure.message ?: fallback
         failure !is ApiException -> fallback
         failure.maybeAccepted -> "未确认操作结果。请刷新后核对，避免重复提交。"
         failure.httpCode == 401 -> "登录已过期。请重新登录。"

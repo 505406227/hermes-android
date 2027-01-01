@@ -97,7 +97,7 @@ internal val SettingsSectionLink.summaryRes: Int
         }
 
 internal fun SettingsSectionLink.searchTitles(context: Context): List<String> {
-    val labels = HermesLocale.explicitLocales.map { context.forHermesLocale(it).getString(titleRes) }
+    val labels = HermesLocale.explicitLocales.map { context.forHermesLocale(it).resources.getString(titleRes) }
     return (listOf(title, english) + labels).distinctBy { CommandPaletteSearchEngine.normalizeText(it) }
 }
 
