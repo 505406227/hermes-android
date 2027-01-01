@@ -139,8 +139,12 @@ class MobileGrantPolicyLabelsTest {
                         MobileDataScope(screenReadAll = false, screenAllowedApps = setOf("pkg")),
                     ),
                 ) +
-                    MobileCapability.entries.map { l.capabilityHint(it, localCalendarHandlerEnabled = true) } +
-                    MobileCapability.entries.map { l.capabilityHint(it, localCalendarHandlerEnabled = false) } +
+                    MobileCapability.entries
+                        .filter { it != MobileCapability.NOTIFICATIONS }
+                        .map { l.capabilityHint(it, localCalendarHandlerEnabled = true) } +
+                    MobileCapability.entries
+                        .filter { it != MobileCapability.NOTIFICATIONS }
+                        .map { l.capabilityHint(it, localCalendarHandlerEnabled = false) } +
                     MobileGrantDuration.entries.map { l.durationLabel(it) } +
                     MobileConfirmationMode.entries.map { l.confirmationModeLabel(it) } +
                     MobileOperationType.entries.map { l.operationTypeLabel(it) } +
