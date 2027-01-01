@@ -30,6 +30,7 @@ class RootGroupAndWorkgroupHostTest {
     fun tearDownMainDispatcher() {
         Dispatchers.resetMain()
     }
+
     private fun taskLocation(
         profile: String = "bot-a",
         submission: String = "sub-1",
