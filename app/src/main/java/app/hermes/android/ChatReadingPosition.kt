@@ -595,6 +595,7 @@ internal fun ReadingMessage(
     layout: ChatReadingLayout,
     row: ReadingRow,
     preview: PreviewMessage? = null,
+    cardScopeKey: String? = null,
     content: @Composable () -> Unit,
 ) {
     val trackText = row.role == "user"
@@ -608,12 +609,14 @@ internal fun ReadingMessage(
                 LocalReadingContext provides ctx,
                 LocalPreviewMessage provides preview,
                 LocalReadingText provides token,
+                LocalAssistantCardScopeKey provides cardScopeKey,
                 content = content,
             )
         } else {
             CompositionLocalProvider(
                 LocalReadingContext provides ctx,
                 LocalPreviewMessage provides preview,
+                LocalAssistantCardScopeKey provides cardScopeKey,
                 content = content,
             )
         }

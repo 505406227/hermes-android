@@ -293,11 +293,13 @@ private fun FenceOrCard(
         } else {
             null
         }
+    val scopeKey = LocalAssistantCardScopeKey.current
+    val cardKey = if (scopeKey != null) "$scopeKey:$readingStart" else "card:$readingStart"
     when {
         // Render validated files once below the turn, including those recovered
         // from successful tool results when a fence is broken or missing.
         language == "hermes-file" && LocalPhoneApi.current != null -> Unit
-        card != null -> AssistantCardView(p, card)
+        card != null -> AssistantCardView(p, card, cardKey)
         mermaid != null -> MermaidDiagramCard(p = p, diagram = mermaid.second, rawCode = mermaid.first)
         else -> {
             AssistantFencedCode(p, language, raw, streaming = !complete, readingStart = readingStart)

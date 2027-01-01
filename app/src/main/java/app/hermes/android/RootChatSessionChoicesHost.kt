@@ -347,3 +347,39 @@ internal fun rememberRootChatSessionChoicesHost(
         dismissParameterMenu = { parameterMenu = null },
     )
 }
+
+@Composable
+internal fun RootChatModelConfirmationHost(
+    activeChatProfile: String?,
+    choices: RootChatChoicesHandle,
+    session: SessionState,
+    sprint: SprintWorkspaceController,
+    uiAuth: Int,
+    handle401: (Int) -> Unit,
+) {
+    val confirmation = choices.sessionChoices?.confirmation
+    val choiceState = choices.sessionChoices?.state
+    if (activeChatProfile != null &&
+        choiceState != null &&
+        confirmation != null &&
+        choices.parameterMenu == SessionMenu.Models
+    ) {
+        SessionModelConfirmation(
+            state = choiceState,
+            pendingConfirmation = confirmation,
+            onConfirmModelSwitch = { pending ->
+                sprint.confirmSessionModel(
+                    session,
+                    activeChatProfile,
+                    pending,
+                    uiAuth,
+                    handle401,
+                )
+            },
+            onDismissConfirmation = {
+                sprint.clearPendingModelConfirm()
+                choices.dismissParameterMenu()
+            },
+        )
+    }
+}

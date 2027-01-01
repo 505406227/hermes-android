@@ -802,6 +802,11 @@ internal interface TurnDispatchPorts {
         restoring: Boolean,
     )
 
+    fun buildSingleQueueAction(
+        s: SessionState,
+        entry: QueuedPrompt,
+    ): LocalQueueAction? = null
+
     fun handle401(genAtRequest: Int)
 }
 
@@ -1003,12 +1008,18 @@ internal class TurnOrchestrator(
             consumeDraft = false,
         )
 
+    fun choicePhaseFor(
+        s: SessionState,
+        cardKey: String,
+    ): ChoiceCardPhase = dispatch.choicePhaseFor(s.key, cardKey)
+
     fun chooseCardOption(
         s: SessionState,
+        cardKey: String,
         card: AssistantCard.Choices,
         option: String,
         onSettled: (ChoiceSelectionOutcome) -> Unit,
-    ): Boolean = dispatch.chooseCardOption(s, card, option, onSettled)
+    ): Boolean = dispatch.chooseCardOption(s, cardKey, card, option, onSettled)
 
     fun send(
         s: SessionState,

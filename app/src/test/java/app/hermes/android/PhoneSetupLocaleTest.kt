@@ -109,7 +109,6 @@ class PhoneSetupLocaleTest {
             val accountLabels = phoneAccountLabels(locale)
             assertNoCjk("acct.menuTitle($locale)", accountLabels.menuTitle)
             assertNoCjk("acct.choose($locale)", accountLabels.chooseAccount)
-            assertNoCjk("acct.relogin($locale)", accountLabels.reloginSuffix)
             assertNoCjk("acct.signedIn($locale)", accountLabels.signedInBadge)
             assertNoCjk("acct.reauth($locale)", accountLabels.reauthorize)
             assertNoCjk("acct.authorized($locale)", accountLabels.authorizedBadge)

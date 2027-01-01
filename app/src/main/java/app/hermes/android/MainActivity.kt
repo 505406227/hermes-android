@@ -2104,6 +2104,7 @@ internal fun Root(
             nextProfile = nextProfile,
             selectedBotFilter = selectedBotFilter,
             directoryOwner = directoryOwner,
+            historyLoader = historyLoader,
             evictionCoordinator = evictionCoordinator,
             organization = organization,
             readingPositions = readingPositions,
@@ -2150,6 +2151,10 @@ internal fun Root(
             taskAccess = taskAccess,
             sprint = sprint,
             directoryOwner = directoryOwner,
+            activeProfiles = activeProfiles,
+            directoryRouter = directoryRouter,
+            transcripts = transcripts,
+            directoryPolling = directoryPolling,
             verifiedRoutes = verifiedRoutes,
             networkRevision = networkRevision,
             networkEpoch = network.epoch,
@@ -2176,6 +2181,12 @@ internal fun Root(
             wave2 = wave2,
             taskAccess = taskAccess,
             directoryOwner = directoryOwner,
+            activeProfiles = activeProfiles,
+            directoryRouter = directoryRouter,
+            observationCoordinator = observationCoordinator,
+            historyLoader = historyLoader,
+            directoryPolling = directoryPolling,
+            transcripts = transcripts,
             verifiedRoutes = verifiedRoutes,
             networkRevision = networkRevision,
             primaryBot = primaryBot,
@@ -2640,7 +2651,7 @@ internal fun Root(
             workspace = workspace,
             routes = routes,
             botDirectory = botDirectory,
-            onScheduleCacheChanged = { connectionState.bumpScheduleCacheRevision() },
+            onScheduleCacheChanged = { connectionState.scheduleCacheRevision++ },
             roomSlot = ::roomSlot,
             inputHistoryGrant = ::inputHistoryGrant,
             canDisplayProfile = ::canDisplayProfile,
@@ -3907,7 +3918,7 @@ internal fun Root(
                             !isSessionDenied(target) &&
                             canDisplayProfile(target.botProfile)
                         ) {
-                            stop(target, turn)
+                            turnCommands.stop(target, turn)
                         }
                     },
                     settings = { room ->
@@ -5005,7 +5016,7 @@ internal fun Root(
                             sharedContent = sharedContent,
                             shareLocale = shareLocale,
                             shareAccountLabel = ::shareAccountLabel,
-                            canPlaceQuestion = canPlaceQuestion,
+                            canPlaceQuestion = ::canPlaceQuestion,
                             onChooseQuestion = { chooseQuestion = true },
                             transcriptRequest = transcriptRequest,
                             workspaceOpen = workspace != null,
@@ -5664,16 +5675,7 @@ internal fun Root(
                                                                 currentRoom == null && showVerifiedHistory && toolsEditable
                                                             },
                                                         onInsertInquiry = { request ->
-                                                            if (state.current === session &&
-                                                                session === state.composer &&
-                                                                forkCoordinator.canPrepareInquiry(request, uiAuth) &&
-                                                                session.prepareInquiry(request, accountKey, prefs, confirmed = true) ==
-                                                                InquiryDestination.Inserted
-                                                            ) {
-                                                                persistence.persist()
-                                                            } else {
-                                                                session.feedback.report(SessionIssue.Sending, "无法插入问询，原有草稿已保留")
-                                                            }
+                                                            forkCoordinator.insertConfirmedInquiry(request, uiAuth)
                                                         },
                                                         minimal = minimal,
                                                         unreadResults =
@@ -5728,9 +5730,11 @@ internal fun Root(
                                                             )
                                                         },
                                                         onSend = sendFromComposer,
-                                                        onChooseOption = { card, option, onSettled ->
+                                                        cardPhaseFor = { cardKey -> turnCommands.choicePhaseFor(session, cardKey) },
+                                                        onChooseOption = { cardKey, card, option, onSettled ->
                                                             turnCommands.chooseCardOptionIfCurrent(
                                                                 s = session,
+                                                                cardKey = cardKey,
                                                                 card = card,
                                                                 option = option,
                                                                 isCurrent = {
@@ -6407,15 +6411,12 @@ internal fun Root(
                                                                             }
                                                                         }
                                                                     SlashCommandId.Title -> {
-                                                                        if (!topBarActions.openTitleRename(request) {
-                                                                                !minimal &&
-                                                                                    chatOwnsKeyboard() &&
-                                                                                    canEditTarget(session) &&
-                                                                                    !attachmentIntake.isImporting(session) &&
-                                                                                    taskAccess.actionable(reviewedTask) === session
-                                                                            }
-                                                                        ) {
-                                                                            session.queueNotice = "请先刷新对话列表，核对当前会话。"
+                                                                        topBarActions.openTitleRenameOrNotice(request) {
+                                                                            !minimal &&
+                                                                                chatOwnsKeyboard() &&
+                                                                                canEditTarget(session) &&
+                                                                                !attachmentIntake.isImporting(session) &&
+                                                                                taskAccess.actionable(reviewedTask) === session
                                                                         }
                                                                     }
                                                                     SlashCommandId.Save ->
@@ -6608,28 +6609,14 @@ internal fun Root(
                                                     )
                                                 }
                                             }
-                                            if (activeChatProfile != null &&
-                                                sessionChoices?.confirmation != null &&
-                                                choices.parameterMenu == SessionMenu.Models
-                                            ) {
-                                                SessionModelConfirmation(
-                                                    state = sessionChoices.state,
-                                                    pendingConfirmation = sessionChoices.confirmation,
-                                                    onConfirmModelSwitch = { confirmation ->
-                                                        sprint.confirmSessionModel(
-                                                            session,
-                                                            activeChatProfile,
-                                                            confirmation,
-                                                            uiAuth,
-                                                            ::handle401,
-                                                        )
-                                                    },
-                                                    onDismissConfirmation = {
-                                                        sprint.clearPendingModelConfirm()
-                                                        choices.dismissParameterMenu()
-                                                    },
-                                                )
-                                            }
+                                            RootChatModelConfirmationHost(
+                                                activeChatProfile = activeChatProfile,
+                                                choices = choices,
+                                                session = session,
+                                                sprint = sprint,
+                                                uiAuth = uiAuth,
+                                                handle401 = ::handle401,
+                                            )
                                             if (sprint.contextSessionKey == session.key && activeContextSummary != null && !minimal) {
                                                 ContextUsageDialog(
                                                     summary = activeContextSummary,
@@ -7251,7 +7238,7 @@ internal fun Root(
                     return@stopTask TaskReceipt.Refused("任务已变化。请重新核对。")
                 }
                 val localOnly = target.stillBeforeSubmission(turn)
-                stop(target, turn)
+                turnCommands.stop(target, turn)
                 val pending = target.feedback.pendingStop()
                 when {
                     pending?.stopDispatched == true -> TaskReceipt.Acknowledged(pending.text)

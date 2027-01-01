@@ -19,10 +19,7 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,51 +37,33 @@ private val cardShape = RoundedCornerShape(20.dp)
 internal fun AssistantCardView(
     p: Palette,
     card: AssistantCard,
+    cardKey: String = "card:0",
 ) {
     when (card) {
-        is AssistantCard.Choices -> ChoicesCard(p, card)
+        is AssistantCard.Choices -> ChoicesCard(p, card, cardKey)
         is AssistantCard.Callout -> CalloutCard(p, card)
     }
 }
 
-private sealed interface ChoiceCardPhase {
-    data object Idle : ChoiceCardPhase
-
-    data class Waiting(
-        val index: Int,
-    ) : ChoiceCardPhase
-
-    data class Enqueued(
-        val index: Int,
-    ) : ChoiceCardPhase
-
-    data class Accepted(
-        val index: Int,
-    ) : ChoiceCardPhase
-
-    data class Uncertain(
-        val index: Int,
-    ) : ChoiceCardPhase
-}
-
-/** 选项卡：五态生命周期（待选/发送中/已入队/已接收/待核对），发送中防连点，明确拒绝恢复可重试。 */
+/** 选项卡：五态生命周期（待选/发送中/已入队/已接收/待核对），状态按消息级 cardKey 持久化。 */
 @Composable
 private fun ChoicesCard(
     p: Palette,
     card: AssistantCard.Choices,
+    cardKey: String,
 ) {
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
     val actions = LocalCardActions.current
-    var phase by remember(card) { mutableStateOf<ChoiceCardPhase>(ChoiceCardPhase.Idle) }
+    val phase = actions?.phaseFor?.invoke(cardKey) ?: ChoiceCardPhase.Idle
     val enabled = actions != null && actions.canChoose && phase === ChoiceCardPhase.Idle
     val activeIndex =
-        when (val current = phase) {
+        when (phase) {
             ChoiceCardPhase.Idle -> null
-            is ChoiceCardPhase.Waiting -> current.index
-            is ChoiceCardPhase.Enqueued -> current.index
-            is ChoiceCardPhase.Accepted -> current.index
-            is ChoiceCardPhase.Uncertain -> current.index
+            is ChoiceCardPhase.Waiting -> phase.index
+            is ChoiceCardPhase.Enqueued -> phase.index
+            is ChoiceCardPhase.Accepted -> phase.index
+            is ChoiceCardPhase.Uncertain -> phase.index
         }
     Column(
         Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -110,23 +89,10 @@ private fun ChoicesCard(
                     .then(if (picked) Modifier.border(1.5.dp, p.accent, shape) else Modifier)
                     .clickable(enabled = enabled, role = Role.Button, onClickLabel = "选择：$option") {
                         val current = actions ?: return@clickable
-                        if (phase !== ChoiceCardPhase.Idle || !current.canChoose) return@clickable
-                        phase = ChoiceCardPhase.Waiting(index)
-                        val started =
-                            current.onChoose(card, option) { outcome ->
-                                if ((phase as? ChoiceCardPhase.Waiting)?.index == index) {
-                                    phase =
-                                        when (outcome) {
-                                            ChoiceSelectionOutcome.Enqueued -> ChoiceCardPhase.Enqueued(index)
-                                            ChoiceSelectionOutcome.Accepted -> ChoiceCardPhase.Accepted(index)
-                                            ChoiceSelectionOutcome.Uncertain -> ChoiceCardPhase.Uncertain(index)
-                                            ChoiceSelectionOutcome.Rejected -> ChoiceCardPhase.Idle
-                                        }
-                                }
-                            }
-                        if (!started && (phase as? ChoiceCardPhase.Waiting)?.index == index) {
-                            phase = ChoiceCardPhase.Idle
+                        if (current.phaseFor(cardKey) !== ChoiceCardPhase.Idle || !current.canChoose) {
+                            return@clickable
                         }
+                        current.onChoose(cardKey, card, option) {}
                     }.padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

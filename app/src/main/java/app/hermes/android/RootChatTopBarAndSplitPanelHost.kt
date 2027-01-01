@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.DrawerState
@@ -26,6 +27,7 @@ import kotlinx.coroutines.isActive
 internal class RootChatTopBarActions(
     val currentChatItem: () -> SessionSidebarItem?,
     val openTitleRename: (ComposerCommand, () -> Boolean) -> Boolean,
+    val openTitleRenameOrNotice: (ComposerCommand, () -> Boolean) -> Unit,
     val openSubagentRequest: (ChatPanelMotion?, SubagentReadingRequest) -> Unit,
 )
 
@@ -121,7 +123,7 @@ internal fun RootChatTopBarAndSplitPanelHost(
     revealDestinationChat: () -> Unit,
     startBubbleMessage: suspend (SessionState, String, String) -> Boolean,
     handle401: (Int) -> Unit,
-    content: @Composable (ChatPanelMotion?, Boolean, RootChatTopBarActions) -> Unit,
+    content: @Composable ColumnScope.(ChatPanelMotion?, Boolean, RootChatTopBarActions) -> Unit,
 ) {
     val controlRoute = taskAccess.routeEpoch
     val controlTarget = taskAccess.locate(session)
@@ -641,18 +643,27 @@ internal fun RootChatTopBarAndSplitPanelHost(
                     seenBgCount = chatBgCount
                     if (added) sidePanel?.showTasks()
                 }
+                fun openTitleRename(
+                    request: ComposerCommand,
+                    sameEditor: () -> Boolean,
+                ): Boolean {
+                    renaming =
+                        ChatTitleRequest.open(
+                            request,
+                            currentChatItem(),
+                            sidebarMutations,
+                            sameEditor,
+                        )
+                    return renaming != null
+                }
                 val actions =
                     RootChatTopBarActions(
                         currentChatItem = ::currentChatItem,
-                        openTitleRename = { request, sameEditor ->
-                            renaming =
-                                ChatTitleRequest.open(
-                                    request,
-                                    currentChatItem(),
-                                    sidebarMutations,
-                                    sameEditor,
-                                )
-                            renaming != null
+                        openTitleRename = ::openTitleRename,
+                        openTitleRenameOrNotice = { request, sameEditor ->
+                            if (!openTitleRename(request, sameEditor)) {
+                                session.queueNotice = "请先刷新对话列表，核对当前会话。"
+                            }
                         },
                         openSubagentRequest = { targetPanel, request ->
                             if (targetPanel != null) {

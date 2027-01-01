@@ -154,7 +154,15 @@ internal fun ChatScreen(
     loadScope: CoroutineScope,
     loadPage: suspend (String, Int) -> HistoryPage?,
     onSend: (String) -> Unit,
-    onChooseOption: ((AssistantCard.Choices, String, (ChoiceSelectionOutcome) -> Unit) -> Boolean)? = null,
+    cardPhaseFor: ((String) -> ChoiceCardPhase)? = null,
+    onChooseOption: (
+        (
+            cardKey: String,
+            card: AssistantCard.Choices,
+            option: String,
+            onSettled: (ChoiceSelectionOutcome) -> Unit,
+        ) -> Boolean
+    )? = null,
     onStop: (LiveTurn) -> Unit,
     queue: ComposerQueue,
     queueActions: ComposerQueueActions,
@@ -1392,6 +1400,7 @@ internal fun ChatScreen(
                 ) {
                     val cardActions =
                         remember(
+                            cardPhaseFor,
                             onChooseOption,
                             canSend,
                             allowChat,
@@ -1407,6 +1416,7 @@ internal fun ChatScreen(
                             } else {
                                 CardActions(
                                     canChoose = canSend && allowChat && !session.running,
+                                    phaseFor = cardPhaseFor ?: { ChoiceCardPhase.Idle },
                                     onChoose = onChooseOption,
                                 )
                             }
@@ -1568,7 +1578,17 @@ internal fun ChatScreen(
                                         } else {
                                             null
                                         }
-                                    ReadingMessage(reading, position, document) {
+                                    val messageCardScope =
+                                        remember(
+                                            m.serverId,
+                                            m.localSubmissionId,
+                                            m.nativeAdmissionId,
+                                            row.historyIndex,
+                                            idx,
+                                        ) {
+                                            "${m.serverId ?: m.localSubmissionId ?: m.nativeAdmissionId ?: row.historyIndex ?: idx}"
+                                        }
+                                    ReadingMessage(reading, position, document, cardScopeKey = messageCardScope) {
                                         Column(
                                             Modifier
                                                 .fillMaxWidth()
@@ -1841,7 +1861,11 @@ internal fun ChatScreen(
                                         live.native?.admissionId,
                                         live.startedAt,
                                     )
-                                ReadingMessage(reading, position) {
+                                val liveCardScope =
+                                    remember(live.native?.admissionId, live.createKey) {
+                                        "live:${live.native?.admissionId?.ifBlank { null } ?: live.createKey}"
+                                    }
+                                ReadingMessage(reading, position, cardScopeKey = liveCardScope) {
                                     Box(rowPad) {
                                         LiveItem(
                                             p = p,

@@ -112,6 +112,7 @@ internal fun RootProfileAndRestoreObserversEffect(
     nextProfile: String?,
     selectedBotFilter: String?,
     directoryOwner: SessionDirectoryObservationOwner,
+    historyLoader: SessionHistoryLoader,
     evictionCoordinator: SessionEvictionCoordinator,
     organization: SessionOrganization,
     readingPositions: ChatReadingPositionStore,
@@ -134,7 +135,6 @@ internal fun RootProfileAndRestoreObserversEffect(
     onUnauthorized: (Int) -> Unit,
 ) {
     val botDirectory = profiles.directory
-    val historyLoader = directoryOwner.historyLoader
     val currentNextProfile by rememberUpdatedState(nextProfile)
     val currentSelectedBotFilter by rememberUpdatedState(selectedBotFilter)
     val restoreDefaultBot by rememberUpdatedState(onRestoreDefaultBot)
@@ -484,6 +484,10 @@ internal fun RootQueueDispatchEffect(
     taskAccess: TaskAccess,
     sprint: SprintWorkspaceController,
     directoryOwner: SessionDirectoryObservationOwner,
+    activeProfiles: Map<String?, Boolean>,
+    directoryRouter: DirectorySessionRouter,
+    transcripts: SessionTranscriptCache,
+    directoryPolling: DirectoryPolling,
     verifiedRoutes: List<String>,
     networkRevision: Int,
     networkEpoch: Long,
@@ -498,10 +502,6 @@ internal fun RootQueueDispatchEffect(
         consumeDraft: Boolean,
     ) -> Boolean,
 ) {
-    val activeProfiles = directoryOwner.activeProfiles
-    val directoryRouter = directoryOwner.directoryRouter
-    val transcripts = directoryOwner.transcripts
-    val directoryPolling = directoryOwner.directoryPolling
     val queueRoute = remember(state, api, state.authGeneration) { QueueRouteGuard(taskAccess.routeEpoch) }
     val commitTurn by rememberUpdatedState(onCommitTurn)
     val startQueued by rememberUpdatedState(onStartQueued)
@@ -602,6 +602,12 @@ internal fun RootGatewayEventObserversEffect(
     wave2: Wave2WorkspaceController,
     taskAccess: TaskAccess,
     directoryOwner: SessionDirectoryObservationOwner,
+    activeProfiles: MutableMap<String?, Boolean>,
+    directoryRouter: DirectorySessionRouter,
+    observationCoordinator: SessionObservationCoordinator,
+    historyLoader: SessionHistoryLoader,
+    directoryPolling: DirectoryPolling,
+    transcripts: SessionTranscriptCache,
     verifiedRoutes: List<String>,
     networkRevision: Int,
     primaryBot: String?,
@@ -610,12 +616,6 @@ internal fun RootGatewayEventObserversEffect(
     onInspectInterrupted: (SessionState, LiveTurn, Boolean) -> Unit,
     onUnauthorized: (Int) -> Unit,
 ) {
-    val activeProfiles = directoryOwner.activeProfiles
-    val directoryRouter = directoryOwner.directoryRouter
-    val observationCoordinator = directoryOwner.observationCoordinator
-    val historyLoader = directoryOwner.historyLoader
-    val directoryPolling = directoryOwner.directoryPolling
-    val transcripts = directoryOwner.transcripts
     val readServices = api.services
     val currentPrimaryBot by rememberUpdatedState(primaryBot)
     val listAllowed by rememberUpdatedState(canListSessions)

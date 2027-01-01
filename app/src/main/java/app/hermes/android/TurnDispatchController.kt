@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.content.SharedPreferences
+import androidx.compose.runtime.mutableStateMapOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -709,31 +710,60 @@ internal class TurnDispatchController(
         }
     }
 
-    private data class RejectedChoiceRecord(
-        val card: AssistantCard.Choices,
-        val option: String,
-        val submissionId: String,
-    )
+    private val choiceTrackerLock = Any()
+    private val choicePhases = mutableStateMapOf<String, ChoiceCardPhase>()
+    private val rejectedChoiceEntries = mutableMapOf<String, String>()
 
-    private val rejectedChoices = mutableMapOf<String, RejectedChoiceRecord>()
+    private fun choiceTrackerKey(
+        sessionKey: String,
+        cardKey: String,
+    ): String = "$sessionKey\u0000$cardKey"
+
+    fun choicePhaseFor(
+        sessionKey: String,
+        cardKey: String,
+    ): ChoiceCardPhase =
+        synchronized(choiceTrackerLock) {
+            choicePhases[choiceTrackerKey(sessionKey, cardKey)] ?: ChoiceCardPhase.Idle
+        }
 
     /**
-     * Submits, retries an existing returned choice entry, or enqueues one `mo-choices` card option
-     * strictly isolated from the composer draft, attachments, references, reply target,
-     * `pendingInquiry`, and input history (#1836, #1842, #1843).
+     * Submits, retries an existing returned choice entry via `LocalQueueOperation.SendOne`, or
+     * enqueues one `mo-choices` card option strictly isolated from the composer draft,
+     * attachments, references, reply target, `pendingInquiry`, and input history
+     * (#1836, #1842, #1843, #1847).
      */
     fun chooseCardOption(
         s: SessionState,
+        cardKey: String,
         card: AssistantCard.Choices,
         option: String,
         onSettled: (ChoiceSelectionOutcome) -> Unit,
     ): Boolean {
         val trimmed = option.trim()
         if (access.retired || !access.isLogged) {
-            synchronized(rejectedChoices) { rejectedChoices.clear() }
+            synchronized(choiceTrackerLock) {
+                choicePhases.clear()
+                rejectedChoiceEntries.clear()
+            }
             return false
         }
-        if (trimmed.isEmpty()) return false
+        val optionIndex =
+            card.options
+                .indexOf(option)
+                .takeIf { it >= 0 }
+                ?: card.options
+                    .indexOfFirst { it.trim() == trimmed }
+                    .takeIf { it >= 0 }
+                ?: return false
+        if (trimmed.isEmpty() || cardKey.isBlank()) return false
+        val trackerKey = choiceTrackerKey(s.key, cardKey)
+        if (synchronized(choiceTrackerLock) {
+                (choicePhases[trackerKey] ?: ChoiceCardPhase.Idle) !== ChoiceCardPhase.Idle
+            }
+        ) {
+            return false
+        }
         if (access.hasGroupRoom(s) || s.hostedRoomKey != null) return false
         blockedCommandNotice(trimmed)?.let {
             s.queueNotice = it
@@ -753,60 +783,85 @@ internal class TurnDispatchController(
         }
         val onlyDrafts = s.onlySavedFirstDrafts
         if (!s.canSubmitInDirectory()) return false
-        val lastRejected = synchronized(rejectedChoices) { rejectedChoices[s.key] }
+        val rejectedId = synchronized(choiceTrackerLock) { rejectedChoiceEntries[trackerKey] }
         val returnedEntry =
-            lastRejected
-                ?.takeIf { it.card == card && it.option == trimmed }
-                ?.let { record ->
-                    s.queue.entries
-                        .firstOrNull()
-                        ?.takeIf { entry ->
-                            entry.id == record.submissionId &&
-                                entry.text == trimmed &&
-                                entry.separateDraft &&
-                                entry.attachments.isEmpty() &&
-                                entry.references == null &&
-                                entry.reply == null &&
-                                !entry.uncertain &&
-                                s.feedback.pendingStop() == null &&
-                                !s.queue.awaitingReview
-                        }
-                }
+            rejectedId?.let { id ->
+                s.queue.entries
+                    .firstOrNull { it.id == id }
+                    ?.takeIf { entry ->
+                        entry.text == trimmed &&
+                            entry.separateDraft &&
+                            entry.attachments.isEmpty() &&
+                            entry.references == null &&
+                            entry.reply == null &&
+                            !entry.uncertain &&
+                            s.feedback.pendingStop() == null &&
+                            !s.queue.awaitingReview
+                    }
+            }
         if (returnedEntry == null) {
             if (s.queue.paused && !onlyDrafts) return false
             if (s.queue.entries.isNotEmpty() && !onlyDrafts) {
                 val enqueued = s.enqueuePrompt(trimmed, attachments = emptyList(), consumeDraft = false)
                 if (enqueued) {
-                    synchronized(rejectedChoices) { rejectedChoices.remove(s.key) }
+                    val entryId =
+                        s.queue.entries
+                            .lastOrNull()
+                            ?.id
+                            .orEmpty()
+                    synchronized(choiceTrackerLock) {
+                        choicePhases[trackerKey] = ChoiceCardPhase.Enqueued(optionIndex, entryId)
+                        rejectedChoiceEntries.remove(trackerKey)
+                    }
                     onSettled(ChoiceSelectionOutcome.Enqueued)
                 }
                 return enqueued
             }
         }
         if (s.live != null || s.nativePending != null || s.preparingPhonePrompt) return false
-        val wasPaused = s.queue.paused
+        val singleAction =
+            if (returnedEntry != null) {
+                ports.buildSingleQueueAction(s, returnedEntry) ?: return false
+            } else {
+                null
+            }
         val submissionKey = returnedEntry?.id ?: Api.newIdempotencyKey()
-        if (returnedEntry != null && wasPaused) {
-            if (!s.saveComposer(s.queue.copy(paused = false))) return false
+        synchronized(choiceTrackerLock) {
+            val currentPhase = choicePhases[trackerKey] ?: ChoiceCardPhase.Idle
+            if (currentPhase !== ChoiceCardPhase.Idle) return false
+            choicePhases[trackerKey] = ChoiceCardPhase.Waiting(optionIndex)
         }
         val settled = AtomicBoolean(false)
 
         fun settle(outcome: ChoiceSelectionOutcome) {
             if (settled.compareAndSet(false, true)) {
-                synchronized(rejectedChoices) {
-                    if (outcome == ChoiceSelectionOutcome.Rejected) {
-                        rejectedChoices[s.key] = RejectedChoiceRecord(card, trimmed, submissionKey)
-                    } else if (rejectedChoices[s.key]?.submissionId == submissionKey) {
-                        rejectedChoices.remove(s.key)
+                synchronized(choiceTrackerLock) {
+                    when (outcome) {
+                        ChoiceSelectionOutcome.Enqueued -> {
+                            choicePhases[trackerKey] = ChoiceCardPhase.Enqueued(optionIndex, submissionKey)
+                            rejectedChoiceEntries.remove(trackerKey)
+                        }
+                        ChoiceSelectionOutcome.Accepted -> {
+                            choicePhases[trackerKey] = ChoiceCardPhase.Accepted(optionIndex)
+                            rejectedChoiceEntries.remove(trackerKey)
+                        }
+                        ChoiceSelectionOutcome.Uncertain -> {
+                            choicePhases[trackerKey] = ChoiceCardPhase.Uncertain(optionIndex)
+                            rejectedChoiceEntries.remove(trackerKey)
+                        }
+                        ChoiceSelectionOutcome.Rejected -> {
+                            choicePhases[trackerKey] = ChoiceCardPhase.Idle
+                            rejectedChoiceEntries[trackerKey] = submissionKey
+                        }
                     }
                 }
                 onSettled(outcome)
             }
         }
 
-        fun restorePausedIfStillHead() {
-            if (returnedEntry != null && wasPaused && s.queue.entries.firstOrNull()?.id == returnedEntry.id) {
-                s.saveComposer(s.queue.copy(paused = true))
+        fun resetSyncFailure() {
+            synchronized(choiceTrackerLock) {
+                choicePhases[trackerKey] = ChoiceCardPhase.Idle
             }
         }
         var syncReturned = false
@@ -821,6 +876,7 @@ internal class TurnDispatchController(
                         fromQueue = returnedEntry != null,
                         attachments = emptyList(),
                         consumeDraft = false,
+                        singleEntry = singleAction,
                         onAdmissionOutcome = { result ->
                             val outcome =
                                 if (result.isSuccess) {
@@ -840,15 +896,14 @@ internal class TurnDispatchController(
                         },
                     )
                 if (!started) {
-                    restorePausedIfStillHead()
                     if (syncReturned) {
                         settle(ChoiceSelectionOutcome.Rejected)
                     } else {
+                        resetSyncFailure()
                         syncFailed = true
                     }
                 }
             } catch (cancelled: CancellationException) {
-                restorePausedIfStillHead()
                 if (syncReturned) {
                     val outcome =
                         if (s.nativePending?.hasSubmissionRisk == true) {
@@ -858,11 +913,11 @@ internal class TurnDispatchController(
                         }
                     settle(outcome)
                 } else {
+                    resetSyncFailure()
                     syncFailed = true
                 }
                 throw cancelled
             } catch (_: Exception) {
-                restorePausedIfStillHead()
                 if (syncReturned) {
                     val outcome =
                         if (s.nativePending?.hasSubmissionRisk == true) {
@@ -872,6 +927,7 @@ internal class TurnDispatchController(
                         }
                     settle(outcome)
                 } else {
+                    resetSyncFailure()
                     syncFailed = true
                 }
             }

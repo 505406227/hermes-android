@@ -184,6 +184,7 @@ internal fun commitDirectoryRefreshResults(
     requestedAt: Long,
     isFreshProfile: (String) -> Boolean,
     isPageCurrent: (String) -> Boolean,
+    canDisplayProfile: (String) -> Boolean,
     isDirectoryDenied: (String) -> Boolean,
     setDirectoryDenied: (String, Boolean) -> Unit,
     markDirectoryDenied: (String) -> Unit,
@@ -202,6 +203,9 @@ internal fun commitDirectoryRefreshResults(
         if (!isFreshProfile(profile)) {
             staleProfiles += profile
             fullReads.remove(profile)
+            if (canDisplayProfile(profile) && !isDirectoryDenied(profile)) {
+                rows += directory.sessions().filter { it.sessionId.sessionProfile() == profile }
+            }
             continue
         }
         val page = pages[profile]?.takeIf { isPageCurrent(profile) }
@@ -986,6 +990,7 @@ internal class SessionDirectoryObservationOwner internal constructor(
                         profiles.directoryVerified &&
                         profiles.avatarGrant(profile) == grants[profile]
                 },
+                canDisplayProfile = ::canDisplayProfile,
                 isDirectoryDenied = sprint::isDirectoryDenied,
                 setDirectoryDenied = sprint::setDirectoryDenied,
                 markDirectoryDenied = ::markDirectoryDenied,

@@ -588,6 +588,21 @@ class TurnOrchestratorTest {
             startedForegroundCalls++
         }
 
+        override fun buildSingleQueueAction(
+            s: SessionState,
+            entry: QueuedPrompt,
+        ): LocalQueueAction? {
+            val owner = TaskOwner("https://test.invalid", "acct", 1, 1, s.botProfile ?: return null, 1, 1L to 1L)
+            return LocalQueueAction(
+                target = TaskLocation.capture(owner, s, 1L),
+                queue = s.queue,
+                operation = LocalQueueOperation.SendOne,
+                entry = entry,
+                route = 1L,
+                server = null,
+            )
+        }
+
         override fun handle401(genAtRequest: Int) {
             unauthorizedCalls++
         }
@@ -2590,12 +2605,13 @@ class TurnOrchestratorTest {
                     }
 
                     val settled = mutableListOf<ChoiceSelectionOutcome>()
-                    assertTrue(h.orchestrator.chooseCardOption(session, card, "北京") { settled += it })
+                    assertTrue(h.orchestrator.chooseCardOption(session, "11:0", card, "北京") { settled += it })
                     started.await()
 
                     assertEquals(0, h.dispatch.inputHistoryCalls)
                     assertEquals(1, h.connect.openCalls)
                     assertEquals("北京", session.pendingText)
+                    assertEquals(ChoiceCardPhase.Waiting(0), h.orchestrator.choicePhaseFor(session, "11:0"))
                     val checkpoint = requireNotNull(session.nativePending)
                     assertTrue(checkpoint.attachments.isEmpty())
                     assertNull(checkpoint.references)
@@ -2610,6 +2626,7 @@ class TurnOrchestratorTest {
                     gate.complete(Unit)
                     session.runJob?.join()
                     assertEquals(listOf(ChoiceSelectionOutcome.Rejected), settled)
+                    assertEquals(ChoiceCardPhase.Idle, h.orchestrator.choicePhaseFor(session, "11:0"))
                     assertEquals("北京", session.input)
                     assertEquals(listOf(attachment), session.draftAttachments)
                     assertEquals(reference, session.queue.draftReferences)
@@ -2671,12 +2688,13 @@ class TurnOrchestratorTest {
                     h.state.currentKey = session.key
 
                     val settled = mutableListOf<ChoiceSelectionOutcome>()
-                    assertTrue(h.orchestrator.chooseCardOption(session, card, "北京") { settled += it })
+                    assertTrue(h.orchestrator.chooseCardOption(session, "12:0", card, "北京") { settled += it })
                     assertEquals(listOf(ChoiceSelectionOutcome.Enqueued), settled)
                     assertEquals(0, h.connect.openCalls)
                     assertEquals(0, h.dispatch.inputHistoryCalls)
                     assertEquals(2, session.queue.entries.size)
                     val added = session.queue.entries.last()
+                    assertEquals(ChoiceCardPhase.Enqueued(0, added.id), h.orchestrator.choicePhaseFor(session, "12:0"))
                     assertEquals("北京", added.text)
                     assertTrue(added.attachments.isEmpty())
                     assertNull(added.references)
@@ -2688,6 +2706,10 @@ class TurnOrchestratorTest {
                     assertEquals(reference, session.queue.draftReferences)
                     assertEquals(reply, session.queue.draftReply)
                     assertEquals(inquiry, session.pendingInquiry)
+
+                    // Re-tapping the same cardKey after unmount/remount while Enqueued never enqueues a duplicate.
+                    assertFalse(h.orchestrator.chooseCardOption(session, "12:0", card, "北京") { settled += it })
+                    assertEquals(2, session.queue.entries.size)
 
                     // Even if a queue dispatcher forgets consumeDraft = !head.separateDraft,
                     // startNativeGuarded preserves separateDraft isolation from the queue entry.
@@ -2739,22 +2761,22 @@ class TurnOrchestratorTest {
             val settled = mutableListOf<ChoiceSelectionOutcome>()
 
             h.policy.chatAllowed = { false }
-            assertFalse(h.orchestrator.chooseCardOption(session, card, "北京") { settled += it })
+            assertFalse(h.orchestrator.chooseCardOption(session, "13:0", card, "北京") { settled += it })
 
             h.policy.chatAllowed = { true }
-            assertFalse(h.orchestrator.chooseCardOption(session, card, "/shell id") { settled += it })
-            assertFalse(h.orchestrator.chooseCardOption(session, card, "!ls") { settled += it })
+            assertFalse(h.orchestrator.chooseCardOption(session, "13:0", card, "/shell id") { settled += it })
+            assertFalse(h.orchestrator.chooseCardOption(session, "13:0", card, "!ls") { settled += it })
 
             session.queue = ComposerQueue(entries = listOf(QueuedPrompt("q-1", "wait")), paused = true)
-            assertFalse(h.orchestrator.chooseCardOption(session, card, "北京") { settled += it })
+            assertFalse(h.orchestrator.chooseCardOption(session, "13:0", card, "北京") { settled += it })
             assertEquals(1, session.queue.entries.size)
             session.queue = ComposerQueue()
 
             h.policy.groupRoom = { true }
-            assertFalse(h.orchestrator.chooseCardOption(session, card, "北京") { settled += it })
+            assertFalse(h.orchestrator.chooseCardOption(session, "13:0", card, "北京") { settled += it })
             h.policy.groupRoom = { false }
             session.hostedRoomKey = "room-1"
-            assertFalse(h.orchestrator.chooseCardOption(session, card, "北京") { settled += it })
+            assertFalse(h.orchestrator.chooseCardOption(session, "13:0", card, "北京") { settled += it })
 
             assertTrue(settled.isEmpty())
             assertEquals(0, h.connect.openCalls)
@@ -2785,8 +2807,9 @@ class TurnOrchestratorTest {
                     h.connect.openHook = { _, _, _ ->
                         throw ApiException("forbidden", httpCode = 403, maybeAccepted = false)
                     }
-                    assertTrue(h.orchestrator.chooseCardOption(session, card, "北京") { settled += it })
+                    assertTrue(h.orchestrator.chooseCardOption(session, "14:0", card, "北京") { settled += it })
                     session.runJob?.join()
+                    session.live?.takeIf { it.finished }?.let { h.orchestrator.commitTurn(session, it) }
                     assertEquals(listOf(ChoiceSelectionOutcome.Rejected), settled)
                     assertEquals(1, h.connect.openCalls)
                     assertEquals(1, session.queue.entries.size)
@@ -2795,15 +2818,95 @@ class TurnOrchestratorTest {
                     assertEquals("北京", session.queue.entries.single().text)
                     assertTrue(session.queue.entries.single().separateDraft)
 
-                    // Retrying the same card+option dispatches the existing returned entry instead
-                    // of blocking on paused or appending a duplicate queue item.
-                    assertTrue(h.orchestrator.chooseCardOption(session, card, "北京") { settled += it })
-                    session.runJob?.join()
-                    assertEquals(listOf(ChoiceSelectionOutcome.Rejected, ChoiceSelectionOutcome.Rejected), settled)
+                    // Append dropped photo B while A is paused in queue. Retrying A must use
+                    // LocalQueueOperation.SendOne so B stays paused and is NOT auto-dispatched.
+                    val droppedPhoto = ComposerAttachment("photo-b", "b.jpg", "image/jpeg", 256L)
+                    assertTrue(session.enqueuePrompt("", attachments = listOf(droppedPhoto), consumeDraft = false))
+                    assertEquals(2, session.queue.entries.size)
+                    assertTrue(session.queue.paused)
+
+                    val retryStarted = CompletableDeferred<Unit>()
+                    val retryGate = CompletableDeferred<Unit>()
+                    h.connect.openHook = { _, _, _ ->
+                        retryStarted.complete(Unit)
+                        retryGate.await()
+                        throw ApiException("forbidden", httpCode = 403, maybeAccepted = false)
+                    }
+                    assertTrue(h.orchestrator.chooseCardOption(session, "14:0", card, "北京") { settled += it })
+                    retryStarted.await()
                     assertEquals(2, h.connect.openCalls)
+                    assertEquals("北京", session.pendingText)
+                    assertTrue(session.queue.paused)
                     assertEquals(1, session.queue.entries.size)
-                    assertEquals(returnedId, session.queue.entries.single().id)
+                    assertEquals(listOf(droppedPhoto), session.queue.entries.single().attachments)
+                    retryGate.complete(Unit)
+                    session.runJob?.join()
+                    session.live?.takeIf { it.finished }?.let { h.orchestrator.commitTurn(session, it) }
+                    assertEquals(listOf(ChoiceSelectionOutcome.Rejected, ChoiceSelectionOutcome.Rejected), settled)
+                    assertTrue(session.queue.paused)
+                    assertEquals(2, session.queue.entries.size)
+                    assertEquals(returnedId, session.queue.entries.first().id)
+                    assertEquals(listOf(droppedPhoto), session.queue.entries.last().attachments)
                     assertEquals("keep draft", session.input)
+                } finally {
+                    scope.cancel()
+                }
+            }
+        }
+
+    @Test
+    fun chooseCardOptionDistinctCardKeysDoNotCollideAndSameCardKeyBlocksDuplicate(): Unit =
+        runBlocking {
+            withTimeout(10_000L) {
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                try {
+                    val h = Harness(scope)
+                    val card = AssistantCard.Choices("出发城市", listOf("北京", "上海"))
+                    val session =
+                        SessionState("s-card-keys").apply {
+                            botProfile = "alpha"
+                            sessionId = "sid-card-keys"
+                            input = "keep draft"
+                        }
+                    h.state.sessions[session.key] = session
+                    h.state.currentKey = session.key
+                    val settledOne = mutableListOf<ChoiceSelectionOutcome>()
+                    val settledTwo = mutableListOf<ChoiceSelectionOutcome>()
+
+                    // Card 1 rejected 403 -> paused returned entry scoped strictly to "msg-1:0".
+                    h.connect.openHook = { _, _, _ ->
+                        throw ApiException("forbidden", httpCode = 403, maybeAccepted = false)
+                    }
+                    assertTrue(h.orchestrator.chooseCardOption(session, "msg-1:0", card, "北京") { settledOne += it })
+                    session.runJob?.join()
+                    session.live?.takeIf { it.finished }?.let { h.orchestrator.commitTurn(session, it) }
+                    assertEquals(listOf(ChoiceSelectionOutcome.Rejected), settledOne)
+                    assertEquals(ChoiceCardPhase.Idle, h.orchestrator.choicePhaseFor(session, "msg-1:0"))
+                    assertEquals(ChoiceCardPhase.Idle, h.orchestrator.choicePhaseFor(session, "msg-2:0"))
+                    assertTrue(session.queue.paused)
+
+                    // Identical "北京" card at a different cardKey must NOT steal card 1's returned entry.
+                    assertFalse(h.orchestrator.chooseCardOption(session, "msg-2:0", card, "北京") { settledTwo += it })
+                    assertTrue(settledTwo.isEmpty())
+                    assertEquals(1, h.connect.openCalls)
+
+                    // Retrying card 1 while Waiting blocks any duplicate tap on the same cardKey.
+                    val started = CompletableDeferred<Unit>()
+                    val gate = CompletableDeferred<Unit>()
+                    h.connect.openHook = { _, _, _ ->
+                        started.complete(Unit)
+                        gate.await()
+                        throw ApiException("forbidden", httpCode = 403, maybeAccepted = false)
+                    }
+                    assertTrue(h.orchestrator.chooseCardOption(session, "msg-1:0", card, "北京") { settledOne += it })
+                    started.await()
+                    assertEquals(ChoiceCardPhase.Waiting(0), h.orchestrator.choicePhaseFor(session, "msg-1:0"))
+                    assertFalse(h.orchestrator.chooseCardOption(session, "msg-1:0", card, "北京") { settledOne += it })
+                    assertEquals(2, h.connect.openCalls)
+                    gate.complete(Unit)
+                    session.runJob?.join()
+                    session.live?.takeIf { it.finished }?.let { h.orchestrator.commitTurn(session, it) }
+                    assertEquals(listOf(ChoiceSelectionOutcome.Rejected, ChoiceSelectionOutcome.Rejected), settledOne)
                 } finally {
                     scope.cancel()
                 }
@@ -2831,7 +2934,7 @@ class TurnOrchestratorTest {
                     h.connect.openHook = { _, _, _ ->
                         throw NativeGatewayRpcException(code = 4003, reason = "permission_denied")
                     }
-                    assertTrue(h.orchestrator.chooseCardOption(session, card, "北京") { settled += it })
+                    assertTrue(h.orchestrator.chooseCardOption(session, "15:0", card, "北京") { settled += it })
                     session.runJob?.join()
                     assertEquals(listOf(ChoiceSelectionOutcome.Rejected), settled)
                     assertEquals(1, h.connect.openCalls)
@@ -2866,7 +2969,7 @@ class TurnOrchestratorTest {
                         gate.await()
                         throw ApiException("unreachable", maybeAccepted = true)
                     }
-                    assertTrue(h.orchestrator.chooseCardOption(session, card, "北京") { settled += it })
+                    assertTrue(h.orchestrator.chooseCardOption(session, "16:0", card, "北京") { settled += it })
                     started.await()
                     val activeTurn = requireNotNull(session.live)
                     assertTrue(session.stillBeforeSubmission(activeTurn))
@@ -2901,9 +3004,10 @@ class TurnOrchestratorTest {
                     h.connect.openHook = { _, _, _ ->
                         throw ApiException("timeout", maybeAccepted = true)
                     }
-                    assertTrue(h.orchestrator.chooseCardOption(timeoutSession, card, "北京") { timeoutSettled += it })
+                    assertTrue(h.orchestrator.chooseCardOption(timeoutSession, "17:0", card, "北京") { timeoutSettled += it })
                     timeoutSession.runJob?.join()
                     assertEquals(listOf(ChoiceSelectionOutcome.Uncertain), timeoutSettled)
+                    assertEquals(ChoiceCardPhase.Uncertain(0), h.orchestrator.choicePhaseFor(timeoutSession, "17:0"))
                     assertEquals("keep draft", timeoutSession.input)
 
                     val postStopSession =
@@ -2922,7 +3026,7 @@ class TurnOrchestratorTest {
                         gate.await()
                         throw ApiException("unreachable", maybeAccepted = false)
                     }
-                    assertTrue(h.orchestrator.chooseCardOption(postStopSession, card, "上海") { postStopSettled += it })
+                    assertTrue(h.orchestrator.chooseCardOption(postStopSession, "18:0", card, "上海") { postStopSettled += it })
                     started.await()
                     val activeTurn = requireNotNull(postStopSession.live)
                     postStopSession.nativePending = requireNotNull(postStopSession.nativePending).copy(maybeAccepted = true)
@@ -2930,6 +3034,7 @@ class TurnOrchestratorTest {
                     gate.complete(Unit)
                     while (postStopSettled.isEmpty()) kotlinx.coroutines.delay(5L)
                     assertEquals(listOf(ChoiceSelectionOutcome.Uncertain), postStopSettled)
+                    assertEquals(ChoiceCardPhase.Uncertain(1), h.orchestrator.choicePhaseFor(postStopSession, "18:0"))
                     assertEquals("keep draft 2", postStopSession.input)
                 } finally {
                     scope.cancel()
@@ -2961,12 +3066,14 @@ class TurnOrchestratorTest {
                         preflightGate.await()
                         null
                     }
-                    assertTrue(h.orchestrator.chooseCardOption(session, card, "北京") { settled += it })
+                    assertTrue(h.orchestrator.chooseCardOption(session, "19:0", card, "北京") { settled += it })
                     preflightStarted.await()
                     assertTrue(settled.isEmpty())
+                    assertEquals(ChoiceCardPhase.Waiting(0), h.orchestrator.choicePhaseFor(session, "19:0"))
                     preflightGate.complete(Unit)
                     while (settled.isEmpty()) kotlinx.coroutines.delay(5L)
                     assertEquals(listOf(ChoiceSelectionOutcome.Rejected), settled)
+                    assertEquals(ChoiceCardPhase.Idle, h.orchestrator.choicePhaseFor(session, "19:0"))
                     assertEquals(0, h.connect.openCalls)
                     assertEquals("keep draft", session.input)
                 } finally {

@@ -43,6 +43,29 @@ internal fun rememberRootBranchCount(
     return branchCount
 }
 
+internal fun insertConfirmedInquiryIfAllowed(
+    state: ChatState,
+    session: SessionState,
+    request: ScheduledInquiry,
+    uiAuth: Int,
+    accountKey: String,
+    prefs: SharedPreferences,
+    canPrepareInquiry: (ScheduledInquiry, Int) -> Boolean,
+    onPersist: () -> Unit,
+): Boolean {
+    if (state.current === session &&
+        session === state.composer &&
+        canPrepareInquiry(request, uiAuth) &&
+        session.prepareInquiry(request, accountKey, prefs, confirmed = true) ==
+        InquiryDestination.Inserted
+    ) {
+        onPersist()
+        return true
+    }
+    session.feedback.report(SessionIssue.Sending, "无法插入问询，原有草稿已保留")
+    return false
+}
+
 @Stable
 internal class RootForkAndInquiryCoordinator(
     private val createForkAction: (ChatMsg, String?, () -> Boolean) -> Unit,
@@ -50,6 +73,7 @@ internal class RootForkAndInquiryCoordinator(
     private val showForkComparisonAction: () -> Unit,
     private val canPrepareInquiryAction: (ScheduledInquiry, Int) -> Boolean,
     private val openScheduledInquiryAction: (ScheduledInquiry, Int, String?) -> Boolean,
+    private val insertConfirmedInquiryAction: (ScheduledInquiry, Int) -> Unit,
 ) {
     fun createFork(
         message: ChatMsg,
@@ -74,6 +98,11 @@ internal class RootForkAndInquiryCoordinator(
         auth: Int,
         returnTo: String?,
     ): Boolean = openScheduledInquiryAction(question, auth, returnTo)
+
+    fun insertConfirmedInquiry(
+        request: ScheduledInquiry,
+        uiAuth: Int,
+    ) = insertConfirmedInquiryAction(request, uiAuth)
 }
 
 @Composable
@@ -274,11 +303,30 @@ internal fun rememberRootForkAndInquiryCoordinator(
         return true
     }
 
+    fun insertConfirmedInquiry(
+        request: ScheduledInquiry,
+        uiAuth: Int,
+    ) {
+        insertConfirmedInquiryIfAllowed(
+            state = state,
+            session = session,
+            request = request,
+            uiAuth = uiAuth,
+            accountKey = accountKey,
+            prefs = prefs,
+            canPrepareInquiry = ::canPrepareInquiry,
+            onPersist = persistence::persist,
+        )
+    }
+
+    QuestionForkHost(forkState)
+
     return RootForkAndInquiryCoordinator(
         createForkAction = ::createFork,
         startForkAction = ::startFork,
         showForkComparisonAction = ::showForkComparison,
         canPrepareInquiryAction = ::canPrepareInquiry,
         openScheduledInquiryAction = ::openScheduledInquiry,
+        insertConfirmedInquiryAction = ::insertConfirmedInquiry,
     )
 }

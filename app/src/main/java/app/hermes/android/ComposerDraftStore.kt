@@ -100,13 +100,12 @@ internal class ComposerDraftStore(
 
     fun readMarker(slot: String): String? = prefs.getString(markerKey(slot), null)
 
-    fun ensureMarker(slot: String): String =
+    fun ensureMarker(slot: String): String? =
         prefs.writing {
             val existing = prefs.getString(markerKey(slot), null)
             if (!existing.isNullOrBlank()) return@writing existing
             val created = UUID.randomUUID().toString()
-            prefs.edit().putString(markerKey(slot), created).commit()
-            created
+            if (prefs.edit().putString(markerKey(slot), created).commit()) created else null
         }
 
     /** Transfer only text. A failed commit must not leave the appended value visible on reopen. */

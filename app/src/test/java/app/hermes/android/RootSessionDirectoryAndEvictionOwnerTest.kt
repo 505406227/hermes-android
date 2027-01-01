@@ -719,6 +719,7 @@ class RootSessionDirectoryAndEvictionOwnerTest {
                         requestedAt = 2_000L,
                         isFreshProfile = { profile -> staleGuards[profile]?.invoke() == true },
                         isPageCurrent = { true },
+                        canDisplayProfile = { true },
                         isDirectoryDenied = { profile -> denied[profile] == true },
                         setDirectoryDenied = ::setDirectoryDenied,
                         markDirectoryDenied = ::markDenied,
@@ -771,6 +772,7 @@ class RootSessionDirectoryAndEvictionOwnerTest {
                     requestedAt = 3_000L,
                     isFreshProfile = { profile -> freshGuards[profile]?.invoke() == true },
                     isPageCurrent = { true },
+                    canDisplayProfile = { true },
                     isDirectoryDenied = { profile -> denied[profile] == true },
                     setDirectoryDenied = ::setDirectoryDenied,
                     markDirectoryDenied = ::markDenied,
@@ -791,4 +793,119 @@ class RootSessionDirectoryAndEvictionOwnerTest {
             assertEquals(listOf("alpha", "beta"), reconciledObservedProfiles)
             assertEquals(listOf(true), recordedCompletes)
         }
+
+    @Test
+    fun commitDirectoryRefreshNonDenialRevocationKeepsPriorActiveAndArchivedRows() {
+        val alphaOld = directoryRow("alpha", "old-active")
+        val alphaArchived = directoryRow("alpha", "old-arch").copy(archived = true)
+        val alphaNew = directoryRow("alpha", "new-active")
+        val betaOld = directoryRow("beta", "old-beta")
+        val betaActive = directoryRow("beta", "active")
+        state.directory = SessionDirectory(stored = listOf(alphaOld, betaOld), checkedThrough = 1_000L)
+        val archivedEntries = mutableMapOf("alpha" to listOf(alphaArchived))
+        val revocations = DeliveryRevocations()
+        val guards = listOf("alpha", "beta").associateWith { revocations.capture(it, emptySet()) }
+        // Non-denial revocation (e.g. cache clear) invalidates alpha without marking directory denied.
+        revocations.revoke("alpha")
+        var recordedComplete: Boolean? = null
+        val complete =
+            commitDirectoryRefreshResults(
+                state = state,
+                rosterProfiles = listOf("alpha", "beta"),
+                pages =
+                    mapOf(
+                        "alpha" to DirectoryResponse(Result.success(listOf(alphaNew))),
+                        "beta" to DirectoryResponse(Result.success(listOf(betaActive))),
+                    ),
+                byProfile = emptyMap(),
+                fullReads = mutableMapOf(),
+                deleted = emptyMap(),
+                archivedEntries = archivedEntries,
+                requestedAt = 2_000L,
+                isFreshProfile = { profile -> guards[profile]?.invoke() == true },
+                isPageCurrent = { true },
+                canDisplayProfile = { true },
+                isDirectoryDenied = { false },
+                setDirectoryDenied = { _, _ -> },
+                markDirectoryDenied = {},
+                reconcileArchives = { _, _ -> },
+                evictUnavailable = {},
+                syncDirectoryWritePolicies = {},
+                reconcileObserved = {},
+                recordDirectory = { _, done -> recordedComplete = done },
+            )
+        assertFalse(complete)
+        assertEquals(1_000L, state.directory.checkedThrough)
+        assertEquals(setOf(alphaOld, betaActive), state.directory.sessions().toSet())
+        assertEquals(listOf(alphaArchived), archivedEntries["alpha"])
+        assertEquals(false, recordedComplete)
+
+        // When alpha loses display permission, stale active rows must NOT be backfilled.
+        state.directory = SessionDirectory(stored = listOf(alphaOld, betaOld), checkedThrough = 1_000L)
+        var displayRevokedComplete: Boolean? = null
+        val hiddenResult =
+            commitDirectoryRefreshResults(
+                state = state,
+                rosterProfiles = listOf("alpha", "beta"),
+                pages =
+                    mapOf(
+                        "alpha" to DirectoryResponse(Result.success(listOf(alphaNew))),
+                        "beta" to DirectoryResponse(Result.success(listOf(betaActive))),
+                    ),
+                byProfile = emptyMap(),
+                fullReads = mutableMapOf(),
+                deleted = emptyMap(),
+                archivedEntries = mutableMapOf(),
+                requestedAt = 2_500L,
+                isFreshProfile = { profile -> guards[profile]?.invoke() == true },
+                isPageCurrent = { true },
+                canDisplayProfile = { profile -> profile != "alpha" },
+                isDirectoryDenied = { false },
+                setDirectoryDenied = { _, _ -> },
+                markDirectoryDenied = {},
+                reconcileArchives = { _, _ -> },
+                evictUnavailable = {},
+                syncDirectoryWritePolicies = {},
+                reconcileObserved = {},
+                recordDirectory = { _, done -> displayRevokedComplete = done },
+            )
+        assertFalse(hiddenResult)
+        assertEquals(1_000L, state.directory.checkedThrough)
+        assertEquals(listOf(betaActive), state.directory.sessions())
+        assertEquals(false, displayRevokedComplete)
+
+        // When alpha is directory-denied, stale active rows must NOT be backfilled either.
+        state.directory = SessionDirectory(stored = listOf(alphaOld, betaOld), checkedThrough = 1_000L)
+        var deniedComplete: Boolean? = null
+        val deniedResult =
+            commitDirectoryRefreshResults(
+                state = state,
+                rosterProfiles = listOf("alpha", "beta"),
+                pages =
+                    mapOf(
+                        "alpha" to DirectoryResponse(Result.success(listOf(alphaNew))),
+                        "beta" to DirectoryResponse(Result.success(listOf(betaActive))),
+                    ),
+                byProfile = emptyMap(),
+                fullReads = mutableMapOf(),
+                deleted = emptyMap(),
+                archivedEntries = mutableMapOf(),
+                requestedAt = 2_800L,
+                isFreshProfile = { profile -> guards[profile]?.invoke() == true },
+                isPageCurrent = { true },
+                canDisplayProfile = { true },
+                isDirectoryDenied = { profile -> profile == "alpha" },
+                setDirectoryDenied = { _, _ -> },
+                markDirectoryDenied = {},
+                reconcileArchives = { _, _ -> },
+                evictUnavailable = {},
+                syncDirectoryWritePolicies = {},
+                reconcileObserved = {},
+                recordDirectory = { _, done -> deniedComplete = done },
+            )
+        assertFalse(deniedResult)
+        assertEquals(1_000L, state.directory.checkedThrough)
+        assertEquals(listOf(betaActive), state.directory.sessions())
+        assertEquals(false, deniedComplete)
+    }
 }

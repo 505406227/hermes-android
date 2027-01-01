@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.SharedPreferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -1758,7 +1759,7 @@ class RootGroupAndWorkgroupHostTest {
         assertNull(drafts.readMarker(privateSlot))
         assertFalse(prefs.contains("mo_draft_marker:$privateSlot"))
 
-        val createdMarker = drafts.ensureMarker(privateSlot)
+        val createdMarker = requireNotNull(drafts.ensureMarker(privateSlot))
         assertEquals(createdMarker, drafts.readMarker(privateSlot))
 
         // Ordinary edit lazily removes the marker instead of generating a new UUID.
@@ -1767,14 +1768,40 @@ class RootGroupAndWorkgroupHostTest {
         assertFalse(prefs.contains("mo_draft_marker:$privateSlot"))
 
         // Conflicting move clears destination marker and removes source marker.
-        val sourceMarker = drafts.ensureMarker(privateSlot)
+        val sourceMarker = requireNotNull(drafts.ensureMarker(privateSlot))
         assertTrue(drafts.save(targetSlot, ComposerQueue(), "existing target", emptyList()))
-        val targetMarker = drafts.ensureMarker(targetSlot)
+        val targetMarker = requireNotNull(drafts.ensureMarker(targetSlot))
         assertEquals(sourceMarker, drafts.readMarker(privateSlot))
         assertEquals(targetMarker, drafts.readMarker(targetSlot))
         assertTrue(drafts.move(privateSlot, targetSlot, boundProfile = "bot-a"))
         assertNull(drafts.readMarker(privateSlot))
         assertNull(drafts.readMarker(targetSlot))
+    }
+
+    @Test
+    fun ensureMarkerReturnsNullOnFailedCommitAndPersistsOnceStorageRecovers() {
+        val delegate = OfflineComposerFixture().getSharedPreferences("drafts-marker-fail", 0)
+        var failCommit = true
+        val failingPrefs =
+            object : SharedPreferences by delegate {
+                override fun edit(): SharedPreferences.Editor {
+                    val editor = delegate.edit()
+                    return object : SharedPreferences.Editor by editor {
+                        override fun commit(): Boolean = if (failCommit) false else editor.commit()
+                    }
+                }
+            }
+        val drafts = ComposerDraftStore(failingPrefs)
+        val slot = newComposerSlot("bot-a")
+
+        assertNull(drafts.ensureMarker(slot))
+        assertNull(drafts.readMarker(slot))
+        assertFalse(delegate.contains("mo_draft_marker:$slot"))
+
+        failCommit = false
+        val marker = requireNotNull(drafts.ensureMarker(slot))
+        assertEquals(marker, drafts.readMarker(slot))
+        assertEquals(marker, ComposerDraftStore(delegate).readMarker(slot))
     }
 
     @Test

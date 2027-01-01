@@ -42,7 +42,6 @@ import java.net.InetAddress
 import java.net.Proxy
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -65,6 +64,8 @@ class ChoiceCardDraftIsolationDeviceTest {
     private val context = instrumentation.targetContext
     private val epoch = "0123456789abcdef0123456789abcdef"
     private val choiceMarkdown = "请选择出发城市：\n```mo-choices\ntitle=出发城市\n- 北京\n- 上海\n```"
+    private val uploadRpcMethods =
+        setOf("file.attach", "pdf.attach", "image.attach_bytes", "media.attach_bytes")
 
     private fun hasRole(role: Role): SemanticsMatcher =
         SemanticsMatcher.expectValue(SemanticsProperties.Role, role)
@@ -90,7 +91,7 @@ class ChoiceCardDraftIsolationDeviceTest {
         val choiceMarkdown: String,
         val rejectFirstSubmit: Boolean,
         val emitCompleteOnAccept: Boolean,
-        val holdQueue: AtomicBoolean,
+        private val uploadRpcMethods: Set<String>,
     ) : AutoCloseable {
         val frames = CopyOnWriteArrayList<JSONObject>()
         val httpPaths = CopyOnWriteArrayList<String>()
@@ -119,7 +120,7 @@ class ChoiceCardDraftIsolationDeviceTest {
                         val url = request.requestUrl ?: return MockResponse().setResponseCode(404)
                         val path = url.encodedPath
                         httpPaths.add(path)
-                        if (path.contains("upload") || path.contains("attachment")) {
+                        if (path.contains("/upload") || path.contains("/attachment")) {
                             uploadCount.incrementAndGet()
                         }
                         return when {
@@ -236,7 +237,10 @@ class ChoiceCardDraftIsolationDeviceTest {
                             val req = JSONObject(text)
                             val method = req.getString("method")
                             frames.add(req)
-                            if (method.contains("upload") || method.contains("attachment")) {
+                            if (method in uploadRpcMethods ||
+                                method.contains("upload") ||
+                                method.contains("attachment")
+                            ) {
                                 uploadCount.incrementAndGet()
                             }
                             when (method) {
@@ -263,8 +267,7 @@ class ChoiceCardDraftIsolationDeviceTest {
                                                 .put("stored_session_id", sessionId)
                                                 .put("replay_epoch", epoch)
                                                 .put("last_sequence", 0L)
-                                                .put("subscription_id", "sub-$sessionId")
-                                                .put("queue_held", holdQueue.get()),
+                                                .put("subscription_id", "sub-$sessionId"),
                                         ),
                                     )
                                 "session.detach" ->
@@ -447,7 +450,8 @@ class ChoiceCardDraftIsolationDeviceTest {
                         ),
                     snapshot = true,
                 )
-                search.checkSeedPreview(previewKey)
+                val previews = search.directoryPreview()
+                assertTrue(previews.any { it.storedSessionId == previewKey })
                 val read = search.beginHistoryRead(previewKey, 0)
                 search.recordHistory(
                     storedSessionId = previewKey,
@@ -462,7 +466,7 @@ class ChoiceCardDraftIsolationDeviceTest {
                 var ready = false
                 scenario.onActivity { activity ->
                     val state = activity.workspaceState()
-                    if (state != null && state.logged) {
+                    if (state != null && state.logged && state.restored && state.queueRestoreReady) {
                         val existing =
                             state.sessions.values.firstOrNull { it.sessionId == sid }
                                 ?: state.trackSession(sid, "default", fromNativeCreate = true).also {
@@ -480,7 +484,6 @@ class ChoiceCardDraftIsolationDeviceTest {
                             state.trackSession("sid-other", "other", fromNativeCreate = true)
                         }
                         state.currentKey = existing.key
-                        state.restored = true
                         seedSession(state, existing)
                         ready = true
                     }
@@ -511,10 +514,29 @@ class ChoiceCardDraftIsolationDeviceTest {
         }
     }
 
+    private fun assertIsolatedChoiceSubmitFrame(
+        frame: JSONObject,
+        expectedSessionId: String,
+        expectedText: String,
+        forbiddenSnippets: List<String>,
+    ) {
+        val params = frame.getJSONObject("params")
+        assertEquals(expectedSessionId, params.getString("session_id"))
+        assertEquals(expectedText, params.getString("text"))
+        if (params.has("api_text")) {
+            val apiText = params.getString("api_text")
+            for (forbidden in forbiddenSnippets) {
+                assertFalse("api_text leaked $forbidden", apiText.contains(forbidden))
+            }
+        }
+        assertTrue(!params.has("attachments") || params.getJSONArray("attachments").length() == 0)
+        assertFalse(params.has("reply_to"))
+        assertFalse(params.has("references"))
+    }
+
     @Test
     fun directCardChoiceIsolatesDraftAcrossRefusalSubmitAndRecreate() {
         val sid = "sid-choice-direct"
-        val holdQueue = AtomicBoolean(false)
         var savedFile: ComposerAttachment? = null
         val savedReply =
             DraftReply(
@@ -522,13 +544,19 @@ class ChoiceCardDraftIsolationDeviceTest {
                 sessionId = sid,
                 message = MessageReply("assistant", "历史选项说明", 11L, "msg-11"),
             )
+        val savedRefs =
+            ReferenceSelection(
+                target = ReferenceTarget(profile = "default", project = "proj-choice", session = sid),
+                items = listOf(SessionReference(id = "sid-ref-direct", title = "直发引用标题")),
+            )
+        val forbidden = listOf("历史选项说明", "直发引用标题", "附件段落")
         SyntheticMainServer(
             sessionId = sid,
             epoch = epoch,
             choiceMarkdown = choiceMarkdown,
             rejectFirstSubmit = true,
             emitCompleteOnAccept = false,
-            holdQueue = holdQueue,
+            uploadRpcMethods = uploadRpcMethods,
         ).use { server ->
             withRegisteredMainActivity(server, sid) { scenario, _, _ ->
                 try {
@@ -551,7 +579,11 @@ class ChoiceCardDraftIsolationDeviceTest {
                                 SmartPastePolicy.classifyClipboardEntries(emptyList(), attachmentBody(sid))
                             },
                         )
-                        assertTrue(session.saveComposer(session.queue.copy(draftReply = savedReply)))
+                        assertTrue(
+                            session.saveComposer(
+                                session.queue.copy(draftReply = savedReply, draftReferences = savedRefs),
+                            ),
+                        )
                         importDone = true
                     }
                     assertTrue(importDone)
@@ -583,18 +615,19 @@ class ChoiceCardDraftIsolationDeviceTest {
                         }.isSuccess
                     }
 
-                    // 2. Retry tap sends 1 accepted prompt.submit with 0 uploads and 0 reply/attachments.
+                    // 2. Retry tap accepts once; inspect EVERY prompt.submit frame (including rejected #1).
                     ui.onNode(choiceButton).performClick()
                     ui.waitUntil(8_000L) { server.acceptedSubmitCount.get() == 1 }
                     val submits = server.promptSubmitFrames()
                     assertEquals(2, submits.size)
-                    val acceptedParams = submits.last().getJSONObject("params")
-                    assertEquals("北京", acceptedParams.getString("text"))
-                    assertFalse(acceptedParams.has("reply_to"))
-                    assertFalse(acceptedParams.has("attachments"))
+                    assertEquals(2, server.submitCount.get())
+                    assertEquals(1, server.acceptedSubmitCount.get())
+                    submits.forEach { frame ->
+                        assertIsolatedChoiceSubmitFrame(frame, sid, "北京", forbidden)
+                    }
                     assertEquals(0, server.uploadCount.get())
 
-                    // 3. Switch bot + real Activity recreate preserves draft, attachment bytes, and reply.
+                    // 3. Switch bot + real Activity recreate preserves draft, attachment bytes, reply, and refs.
                     scenario.onActivity { activity ->
                         val state = checkNotNull(activity.workspaceState())
                         val other = state.sessions.values.single { it.botProfile == "other" }
@@ -606,10 +639,12 @@ class ChoiceCardDraftIsolationDeviceTest {
                         var verified = false
                         scenario.onActivity { activity ->
                             val state = activity.workspaceState() ?: return@onActivity
+                            if (!state.restored || !state.queueRestoreReady) return@onActivity
                             val reloaded = state.sessions.values.firstOrNull { it.sessionId == sid } ?: return@onActivity
                             assertEquals("北京", reloaded.input)
                             assertEquals(listOf(savedFile), reloaded.draftAttachments)
                             assertEquals(savedReply, reloaded.queue.draftReply)
+                            assertEquals(savedRefs, reloaded.queue.draftReferences)
                             assertArrayEquals(
                                 attachmentBody(sid).encodeToByteArray(),
                                 ComposerAttachmentStore(context).read(reloaded.draftAttachments.single()),
@@ -618,6 +653,11 @@ class ChoiceCardDraftIsolationDeviceTest {
                         }
                         verified
                     }
+                    // Re-check frame and upload counts after bot switch and Activity recreate.
+                    assertEquals(2, server.submitCount.get())
+                    assertEquals(1, server.acceptedSubmitCount.get())
+                    assertEquals(2, server.promptSubmitFrames().size)
+                    assertEquals(0, server.uploadCount.get())
                 } finally {
                     savedFile?.let(ComposerAttachmentStore(context)::discard)
                 }
@@ -628,7 +668,6 @@ class ChoiceCardDraftIsolationDeviceTest {
     @Test
     fun queuedCardChoiceIsolatesPrefixCollisionAndDispatchesFifo() {
         val sid = "sid-choice-queue"
-        val holdQueue = AtomicBoolean(true)
         var savedFile: ComposerAttachment? = null
         val savedReply =
             DraftReply(
@@ -636,23 +675,31 @@ class ChoiceCardDraftIsolationDeviceTest {
                 sessionId = sid,
                 message = MessageReply("assistant", "队列引用说明", 11L, "msg-11"),
             )
+        val savedRefs =
+            ReferenceSelection(
+                target = ReferenceTarget(profile = "default", project = "proj-choice", session = sid),
+                items = listOf(SessionReference(id = "sid-ref-queue", title = "队列引用标题")),
+            )
+        val forbidden = listOf("北京下周出发", "队列引用说明", "队列引用标题", "附件段落")
         SyntheticMainServer(
             sessionId = sid,
             epoch = epoch,
             choiceMarkdown = choiceMarkdown,
             rejectFirstSubmit = false,
             emitCompleteOnAccept = true,
-            holdQueue = holdQueue,
+            uploadRpcMethods = uploadRpcMethods,
         ).use { server ->
             withRegisteredMainActivity(
                 server,
                 sid,
                 seedSession = { _, session ->
+                    session.holdQueue(true)
                     session.saveComposer(
                         ComposerQueue(
                             entries = listOf(QueuedPrompt(id = "q-first", text = "先发这条")),
                             paused = false,
                             draftReply = savedReply,
+                            draftReferences = savedRefs,
                         ),
                     )
                 },
@@ -692,7 +739,7 @@ class ChoiceCardDraftIsolationDeviceTest {
                         hasFile
                     }
 
-                    // Tap "北京" while queue is held and non-empty with prefix-colliding draft "北京下周出发".
+                    // Tap "北京" while session.holdQueue(true) holds both items and draft is "北京下周出发".
                     ui.onNode(choiceButton).performClick()
                     ui.waitUntil(5_000L) {
                         var queued = false
@@ -711,20 +758,21 @@ class ChoiceCardDraftIsolationDeviceTest {
                                 assertEquals("北京下周出发", session.input)
                                 assertEquals(listOf(savedFile), session.draftAttachments)
                                 assertEquals(savedReply, session.queue.draftReply)
+                                assertEquals(savedRefs, session.queue.draftReferences)
                                 queued = true
                             }
                         }
                         queued
                     }
+                    assertEquals(0, server.submitCount.get())
 
-                    // Release holdQueue so real MainActivity Root dispatches FIFO in exact order.
-                    holdQueue.set(false)
+                    // Release session.holdQueue(false) so real MainActivity Root dispatches FIFO naturally.
                     scenario.onActivity { activity ->
                         val session =
                             checkNotNull(activity.workspaceState())
                                 .sessions.values
                                 .single { it.sessionId == sid }
-                        session.queueIdleConfirmed = true
+                        session.holdQueue(false)
                     }
                     ui.waitUntil(10_000L) { server.acceptedSubmitCount.get() == 2 }
                     val submits = server.promptSubmitFrames()
@@ -732,9 +780,7 @@ class ChoiceCardDraftIsolationDeviceTest {
                         listOf("先发这条", "北京"),
                         submits.map { it.getJSONObject("params").getString("text") },
                     )
-                    val choiceParams = submits.last().getJSONObject("params")
-                    assertFalse(choiceParams.has("reply_to"))
-                    assertFalse(choiceParams.has("attachments"))
+                    assertIsolatedChoiceSubmitFrame(submits.last(), sid, "北京", forbidden)
                     assertEquals(0, server.uploadCount.get())
                     scenario.onActivity { activity ->
                         val session =
@@ -744,6 +790,7 @@ class ChoiceCardDraftIsolationDeviceTest {
                         assertEquals("北京下周出发", session.input)
                         assertEquals(listOf(savedFile), session.draftAttachments)
                         assertEquals(savedReply, session.queue.draftReply)
+                        assertEquals(savedRefs, session.queue.draftReferences)
                     }
                 } finally {
                     savedFile?.let(ComposerAttachmentStore(context)::discard)

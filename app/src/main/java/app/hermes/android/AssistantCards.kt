@@ -34,15 +34,42 @@ internal enum class ChoiceSelectionOutcome {
     Uncertain,
 }
 
+/** Lifecycle phase for one `mo-choices` card identified by `(session.key, cardKey)`. */
+internal sealed interface ChoiceCardPhase {
+    data object Idle : ChoiceCardPhase
+
+    data class Waiting(
+        val index: Int,
+    ) : ChoiceCardPhase
+
+    data class Enqueued(
+        val index: Int,
+        val entryId: String,
+    ) : ChoiceCardPhase
+
+    data class Accepted(
+        val index: Int,
+    ) : ChoiceCardPhase
+
+    data class Uncertain(
+        val index: Int,
+    ) : ChoiceCardPhase
+}
+
 /** 私聊可以点选回复，群聊和搜索结果里的卡片只读。 */
 internal class CardActions(
     val canChoose: Boolean,
+    val phaseFor: (cardKey: String) -> ChoiceCardPhase = { ChoiceCardPhase.Idle },
     val onChoose: (
+        cardKey: String,
         card: AssistantCard.Choices,
         option: String,
         onSettled: (ChoiceSelectionOutcome) -> Unit,
     ) -> Boolean,
 )
+
+/** Stable per-message scope key so identical choice cards in distinct messages never collide. */
+internal val LocalAssistantCardScopeKey = staticCompositionLocalOf<String?> { null }
 
 internal val LocalCardActions = staticCompositionLocalOf<CardActions?> { null }
 

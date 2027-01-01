@@ -59,7 +59,6 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 internal data class PhoneAccountLabels(
     val menuTitle: String,
     val chooseAccount: String,
-    val reloginSuffix: String,
     val signedInBadge: String,
     val reauthorize: String,
     val authorizedBadge: String,
@@ -79,7 +78,6 @@ internal fun phoneAccountLabels(locale: HermesLocale): PhoneAccountLabels =
             PhoneAccountLabels(
                 menuTitle = "订阅账号授权",
                 chooseAccount = "选择订阅账号",
-                reloginSuffix = "重新登录",
                 signedInBadge = "已登录",
                 reauthorize = "重新授权",
                 authorizedBadge = "已授权",
@@ -96,7 +94,6 @@ internal fun phoneAccountLabels(locale: HermesLocale): PhoneAccountLabels =
             PhoneAccountLabels(
                 menuTitle = "تسجيل دخول حساب الاشتراك",
                 chooseAccount = "اختر حسابًا",
-                reloginSuffix = "إعادة تسجيل الدخول",
                 signedInBadge = "تم تسجيل الدخول",
                 reauthorize = "إعادة التفويض",
                 authorizedBadge = "مفوّض",
@@ -113,7 +110,6 @@ internal fun phoneAccountLabels(locale: HermesLocale): PhoneAccountLabels =
             PhoneAccountLabels(
                 menuTitle = "Subscription account sign-in",
                 chooseAccount = "Choose account",
-                reloginSuffix = "Sign in again",
                 signedInBadge = "Signed in",
                 reauthorize = "Reauthorize",
                 authorizedBadge = "Authorized",

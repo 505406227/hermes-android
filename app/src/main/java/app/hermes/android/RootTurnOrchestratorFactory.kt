@@ -870,6 +870,21 @@ internal fun buildRootTurnDispatchPorts(
             restoring: Boolean,
         ) = foregroundReplies.started(s, turn, restoring)
 
+        override fun buildSingleQueueAction(
+            s: SessionState,
+            entry: QueuedPrompt,
+        ): LocalQueueAction? {
+            val location = taskAccess.locate(s) ?: return null
+            return LocalQueueAction(
+                target = location,
+                queue = s.queue,
+                operation = LocalQueueOperation.SendOne,
+                entry = entry,
+                route = taskAccess.routeEpoch,
+                server = null,
+            )
+        }
+
         override fun handle401(genAtRequest: Int) = hostHandle401(genAtRequest)
     }
 }
@@ -1036,22 +1051,29 @@ internal class RootTurnCommands(
         key: String,
     ): Boolean = orchestrator.sendPlainText(s, text, key)
 
+    fun choicePhaseFor(
+        s: SessionState,
+        cardKey: String,
+    ): ChoiceCardPhase = orchestrator.choicePhaseFor(s, cardKey)
+
     fun chooseCardOption(
         s: SessionState,
+        cardKey: String,
         card: AssistantCard.Choices,
         option: String,
         onSettled: (ChoiceSelectionOutcome) -> Unit,
-    ): Boolean = orchestrator.chooseCardOption(s, card, option, onSettled)
+    ): Boolean = orchestrator.chooseCardOption(s, cardKey, card, option, onSettled)
 
     fun chooseCardOptionIfCurrent(
         s: SessionState,
+        cardKey: String,
         card: AssistantCard.Choices,
         option: String,
         isCurrent: () -> Boolean,
         onSettled: (ChoiceSelectionOutcome) -> Unit,
     ): Boolean {
         if (!isCurrent() || option !in card.options || s.hostedRoomKey != null) return false
-        return orchestrator.chooseCardOption(s, card, option) { outcome ->
+        return orchestrator.chooseCardOption(s, cardKey, card, option) { outcome ->
             if (isCurrent()) onSettled(outcome)
         }
     }
