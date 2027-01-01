@@ -111,7 +111,9 @@ class SavedServerSwitchTest {
                     onFailureHint = hints::add,
                 )
             coordinator.switchDashboard(second)
-            val job = scope.coroutineContext.job.children.single()
+            val job =
+                scope.coroutineContext.job.children
+                    .single()
             job.join()
 
             assertFalse(coordinator.isSwitching)
@@ -169,13 +171,17 @@ class SavedServerSwitchTest {
                 )
 
             coordinator.switchDashboard(second)
-            val jobSecond = scope.coroutineContext.job.children.single()
+            val jobSecond =
+                scope.coroutineContext.job.children
+                    .single()
             assertTrue(enteredSecond.await(5, TimeUnit.SECONDS))
             val requestSecond = coordinator.pendingSwitch
             assertTrue(coordinator.isSwitching)
 
             coordinator.selectSavedServer(third.originKey)
-            val jobThird = scope.coroutineContext.job.children.single { it !== jobSecond }
+            val jobThird =
+                scope.coroutineContext.job.children
+                    .single { it !== jobSecond }
             assertTrue(enteredThird.await(5, TimeUnit.SECONDS))
             val requestThird = coordinator.pendingSwitch
             assertNotSame(requestSecond, requestThird)
@@ -231,7 +237,9 @@ class SavedServerSwitchTest {
                 )
 
             coordinator.switchDashboard(second)
-            val job = scope.coroutineContext.job.children.single()
+            val job =
+                scope.coroutineContext.job.children
+                    .single()
             assertTrue(enteredRead.await(5, TimeUnit.SECONDS))
             assertTrue(coordinator.isSwitching)
 
@@ -275,7 +283,9 @@ class SavedServerSwitchTest {
                 )
             coordinator.serverNotice = "stale error"
             coordinator.switchDashboard(second)
-            scope.coroutineContext.job.children.single().join()
+            scope.coroutineContext.job.children
+                .single()
+                .join()
 
             assertFalse(coordinator.isSwitching)
             assertNull(coordinator.pendingSwitch)
@@ -312,7 +322,9 @@ class SavedServerSwitchTest {
                 )
 
             coordinator.switchDashboard(second)
-            val firstJob = scope.coroutineContext.job.children.single()
+            val firstJob =
+                scope.coroutineContext.job.children
+                    .single()
             switchGate.complete("switch failed")
             firstJob.join()
 
@@ -346,7 +358,9 @@ class SavedServerSwitchTest {
                 )
 
             staleCoordinator.switchDashboard(second)
-            val secondJob = scope.coroutineContext.job.children.single { it !== firstJob }
+            val secondJob =
+                scope.coroutineContext.job.children
+                    .single { it !== firstJob }
             secondGate.complete("late failure")
             secondJob.join()
 

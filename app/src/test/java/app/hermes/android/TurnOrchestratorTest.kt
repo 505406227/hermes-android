@@ -2814,9 +2814,21 @@ class TurnOrchestratorTest {
                     assertEquals(1, h.connect.openCalls)
                     assertEquals(1, session.queue.entries.size)
                     assertTrue(session.queue.paused)
-                    val returnedId = session.queue.entries.single().id
-                    assertEquals("北京", session.queue.entries.single().text)
-                    assertTrue(session.queue.entries.single().separateDraft)
+                    val returnedId =
+                        session.queue.entries
+                            .single()
+                            .id
+                    assertEquals(
+                        "北京",
+                        session.queue.entries
+                            .single()
+                            .text,
+                    )
+                    assertTrue(
+                        session.queue.entries
+                            .single()
+                            .separateDraft,
+                    )
 
                     // Append dropped photo B while A is paused in queue. Retrying A must use
                     // LocalQueueOperation.SendOne so B stays paused and is NOT auto-dispatched.
@@ -2838,15 +2850,30 @@ class TurnOrchestratorTest {
                     assertEquals("北京", session.pendingText)
                     assertTrue(session.queue.paused)
                     assertEquals(1, session.queue.entries.size)
-                    assertEquals(listOf(droppedPhoto), session.queue.entries.single().attachments)
+                    assertEquals(
+                        listOf(droppedPhoto),
+                        session.queue.entries
+                            .single()
+                            .attachments,
+                    )
                     retryGate.complete(Unit)
                     session.runJob?.join()
                     session.live?.takeIf { it.finished }?.let { h.orchestrator.commitTurn(session, it) }
                     assertEquals(listOf(ChoiceSelectionOutcome.Rejected, ChoiceSelectionOutcome.Rejected), settled)
                     assertTrue(session.queue.paused)
                     assertEquals(2, session.queue.entries.size)
-                    assertEquals(returnedId, session.queue.entries.first().id)
-                    assertEquals(listOf(droppedPhoto), session.queue.entries.last().attachments)
+                    assertEquals(
+                        returnedId,
+                        session.queue.entries
+                            .first()
+                            .id,
+                    )
+                    assertEquals(
+                        listOf(droppedPhoto),
+                        session.queue.entries
+                            .last()
+                            .attachments,
+                    )
                     assertEquals("keep draft", session.input)
                 } finally {
                     scope.cancel()

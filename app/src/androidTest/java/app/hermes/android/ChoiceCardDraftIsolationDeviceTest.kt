@@ -67,8 +67,7 @@ class ChoiceCardDraftIsolationDeviceTest {
     private val uploadRpcMethods =
         setOf("file.attach", "pdf.attach", "image.attach_bytes", "media.attach_bytes")
 
-    private fun hasRole(role: Role): SemanticsMatcher =
-        SemanticsMatcher.expectValue(SemanticsProperties.Role, role)
+    private fun hasRole(role: Role): SemanticsMatcher = SemanticsMatcher.expectValue(SemanticsProperties.Role, role)
 
     private fun MainActivity.workspaceState(): ChatState? {
         val workspace =
@@ -82,8 +81,7 @@ class ChoiceCardDraftIsolationDeviceTest {
             .get(workspace) as ChatState
     }
 
-    private fun attachmentBody(sid: String): String =
-        (1..20).joinToString("\n") { "$sid 附件段落 $it" }
+    private fun attachmentBody(sid: String): String = (1..20).joinToString("\n") { "$sid 附件段落 $it" }
 
     private class SyntheticMainServer(
         val sessionId: String,
@@ -348,8 +346,7 @@ class ChoiceCardDraftIsolationDeviceTest {
                     },
                 )
 
-        fun promptSubmitFrames(): List<JSONObject> =
-            frames.filter { it.optString("method") == "prompt.submit" }
+        fun promptSubmitFrames(): List<JSONObject> = frames.filter { it.optString("method") == "prompt.submit" }
 
         private fun ackJson(
             req: JSONObject,

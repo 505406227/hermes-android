@@ -697,7 +697,9 @@ internal fun RootGatewayEventObserversEffect(
                                     val qualified = profileSessionKey(profile, id)
                                     val combined =
                                         state.directory.sessions().asSequence() +
-                                            sprint.archivedEntries.values.flatten().asSequence()
+                                            sprint.archivedEntries.values
+                                                .flatten()
+                                                .asSequence()
                                     val forkChildKeys = sessionForkChildKeys(combined, state.knownForkLinks)
                                     val forkParents = sessionForkParentMap(combined, state.knownForkLinks)
                                     state.directory.sessions().any {
@@ -817,7 +819,8 @@ internal fun RootGatewayEventObserversEffect(
                         val selected = state.current
                         val previewIndex = directoryRouter.identityIndex()
                         val forkChildKeys = previewIndex.forkChildKeys
-                        rows.firstOrNull { previewIndex.findLocalSession(it, listOf(selected)) === selected }
+                        rows
+                            .firstOrNull { previewIndex.findLocalSession(it, listOf(selected)) === selected }
                             ?.let { entry ->
                                 if (!directoryOwner.isSessionDenied(selected) &&
                                     (selected.live?.finished != false || selected.messages.isEmpty())

@@ -643,6 +643,7 @@ internal fun RootChatTopBarAndSplitPanelHost(
                     seenBgCount = chatBgCount
                     if (added) sidePanel?.showTasks()
                 }
+
                 fun openTitleRename(
                     request: ComposerCommand,
                     sameEditor: () -> Boolean,

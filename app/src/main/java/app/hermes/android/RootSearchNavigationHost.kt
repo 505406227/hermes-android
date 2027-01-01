@@ -92,11 +92,11 @@ internal class RootSearchNavigationState(
         cachedLocation = null
     }
 
-    fun setCachedLocation(location: CachedSearchLocation?) {
+    fun updateCachedLocation(location: CachedSearchLocation?) {
         cachedLocation = location
     }
 
-    fun setDetachedSearchMatch(match: DetachedSearchMatch?) {
+    fun updateDetachedSearchMatch(match: DetachedSearchMatch?) {
         detachedSearchMatch = match
     }
 
@@ -380,7 +380,7 @@ internal fun rememberRootSearchNavigationHost(
             }
             val msgId = hit.messageId
             if (msgId != null && target.historySessionId == hit.entry.storedSessionId.rawSessionId()) {
-                searchState.setCachedLocation(
+                searchState.updateCachedLocation(
                     match?.let {
                         CachedSearchLocation(
                             sessionKey = target.key,
@@ -406,7 +406,7 @@ internal fun rememberRootSearchNavigationHost(
                             null
                         }
                     } ?: match
-                searchState.setDetachedSearchMatch(
+                searchState.updateDetachedSearchMatch(
                     DetachedSearchMatch(
                         botProfile = hitProfile,
                         message = resolved,
