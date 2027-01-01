@@ -729,8 +729,9 @@ class PhoneControlPauseTicketDeviceTest {
         ui.onNodeWithText("继续操作").assertIsDisplayed()
         ui.onNodeWithText("停止操作").assertIsDisplayed()
 
-        // Back button stays independent of the active session ticket.
-        ui.onNodeWithContentDescription(targetCtx.getString(R.string.navigate_back)).performClick()
+        // Back button stays independent of the active session ticket; HermesTheme defaults LocalHermesLocale to ZH_CN.
+        val backLabel = targetCtx.forHermesLocale(HermesLocale.ZH_CN).getString(R.string.navigate_back)
+        ui.onNodeWithContentDescription(backLabel).performClick()
         ui.runOnIdle { assertEquals(1, backClicks) }
 
         // Capture epoch #1 Resume closure and invoke it after epoch #2 begins, before recomposition.

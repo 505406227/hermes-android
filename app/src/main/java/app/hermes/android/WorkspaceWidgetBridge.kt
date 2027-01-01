@@ -101,9 +101,13 @@ internal fun WorkspaceWidgetBridge(
             WorkspaceWidgetState()
         }
     val effectiveLocale = LocalHermesLocale.current
-    LaunchedEffect(activity, account, effectiveLocale) { WorkspaceWidgets.refresh(activity) }
+    LaunchedEffect(activity, account, effectiveLocale) {
+        WorkspaceWidgets.refresh(activity, locale = effectiveLocale)
+    }
     SideEffect {
-        if (activity.dashboard.account === account) WorkspaceWidgets.publish(activity, account, display)
+        if (activity.dashboard.account === account) {
+            WorkspaceWidgets.publish(activity, account, display, effectiveLocale)
+        }
     }
 
     var request by remember(activity, account) { mutableStateOf<WidgetLaunch?>(null) }

@@ -212,6 +212,7 @@ class WorkspaceNavigationDeviceTest {
                     androidx.test.platform.app.InstrumentationRegistry
                         .getInstrumentation()
                         .targetContext
+                        .forHermesLocale(HermesLocale.ZH_CN)
                         .getString(R.string.navigate_back),
                 ).performClick()
             ui.runOnIdle { assertTrue(SelfAppControlGuard.isProtected) }

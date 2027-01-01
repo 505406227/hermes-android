@@ -50,16 +50,17 @@ internal object WorkspaceWidgets {
     fun refresh(
         context: Context,
         redraw: Boolean = false,
+        locale: HermesLocale? = null,
     ) {
         val manager = AppWidgetManager.getInstance(context) ?: return
         val found = manager.getAppWidgetIds(ComponentName(context, WorkspaceWidgetProvider::class.java))
         initialized = true
         if (found.isEmpty()) return detach()
         val changed = !found.contentEquals(ids)
-        val locale = resolveTakeoverLocale(context)
+        val resolved = locale ?: resolveTakeoverLocale(context)
         ids = found
         enabled = true
-        if (redraw || changed || lastLocale != locale) render(context, locale)
+        if (redraw || changed || lastLocale != resolved) render(context, resolved)
     }
 
     fun detach() {
@@ -88,6 +89,7 @@ internal object WorkspaceWidgets {
         context: Context,
         account: DashboardAccount,
         state: WorkspaceWidgetState,
+        locale: HermesLocale? = null,
     ) {
         if (!enabled) return
         val app = context.applicationContext
@@ -98,10 +100,10 @@ internal object WorkspaceWidgets {
             lastLocale = null
             release = account.attachView { if (owner === account) clear(app) }
         }
-        val locale = resolveTakeoverLocale(app)
-        if (last == state && lastLocale == locale) return
+        val resolved = locale ?: resolveTakeoverLocale(app)
+        if (last == state && lastLocale == resolved) return
         last = state
-        render(app, locale)
+        render(app, resolved)
     }
 
     private fun render(

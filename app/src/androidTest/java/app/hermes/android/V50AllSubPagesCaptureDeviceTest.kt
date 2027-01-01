@@ -1127,7 +1127,8 @@ class V50AllSubPagesCaptureDeviceTest {
             for ((group, shotName) in subgroups) {
                 ui.onNodeWithTag("manage-${group.name}").performScrollTo().performClick()
                 saveShot(shotName)
-                ui.onNodeWithContentDescription(ctx.getString(R.string.navigate_back)).performClick()
+                val backLabel = ctx.forHermesLocale(HermesLocale.ZH_CN).getString(R.string.navigate_back)
+                ui.onNodeWithContentDescription(backLabel).performClick()
             }
 
             // 1.3x font scale Settings Home

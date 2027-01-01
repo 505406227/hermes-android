@@ -55,7 +55,12 @@ class UsageSettingsDeviceTest {
         ui.runOnIdle { dispatcher.onBackPressed() }
         ui.onNodeWithText("设置首页").assertIsDisplayed()
         ui.runOnIdle { shown = true }
-        val backLabel = InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.navigate_back)
+        val backLabel =
+            InstrumentationRegistry
+                .getInstrumentation()
+                .targetContext
+                .forHermesLocale(HermesLocale.ZH_CN)
+                .getString(R.string.navigate_back)
         ui.onNodeWithContentDescription(backLabel).performClick()
         ui.onNodeWithText("设置首页").assertIsDisplayed()
         assertEquals(0, exits)

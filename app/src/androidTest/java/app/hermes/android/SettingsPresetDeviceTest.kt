@@ -225,7 +225,7 @@ class SettingsPresetDeviceTest {
     }
 
     private fun back() {
-        ui.onNodeWithContentDescription(target.getString(R.string.navigate_back)).performClick()
+        ui.onNodeWithContentDescription(target.forHermesLocale(locale).getString(R.string.navigate_back)).performClick()
     }
 
     @Test

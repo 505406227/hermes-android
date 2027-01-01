@@ -100,7 +100,8 @@ class PersonalSettingsReviewDeviceTest {
         ui.onNodeWithText("充电中 · 是").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("示例正文").performScrollTo().assertIsDisplayed()
         ui.onNodeWithTag("settings-transfer-confirm").performScrollTo().assertIsEnabled()
-        ui.onNodeWithContentDescription(target.getString(R.string.navigate_back)).performClick()
+        val backLabel = target.forHermesLocale(HermesLocale.ZH_CN).getString(R.string.navigate_back)
+        ui.onNodeWithContentDescription(backLabel).performClick()
         ui.onNodeWithTag("settings-transfer-confirm").assertDoesNotExist()
         ui.runOnIdle {
             assertEquals(depth, SelfAppControlGuard.protectedScreenDepth)
@@ -125,7 +126,8 @@ class PersonalSettingsReviewDeviceTest {
             assertEquals(0, confirmations)
             busy = true
         }
-        ui.onNodeWithContentDescription(target.getString(R.string.navigate_back)).assertIsNotEnabled()
+        val backLabel = target.forHermesLocale(HermesLocale.ZH_CN).getString(R.string.navigate_back)
+        ui.onNodeWithContentDescription(backLabel).assertIsNotEnabled()
         ui.onNodeWithTag("settings-transfer-confirm").assertIsNotEnabled()
         ui.runOnIdle { busy = false }
         ui.onNodeWithTag("settings-transfer-confirm").performScrollTo().performClick()
