@@ -1066,7 +1066,7 @@ class GoalControlTest {
                     controller = OfflineComposerFixture().controller(),
                     session = session,
                     profile = "default",
-                    auth = 7,
+                    auth = 1,
                     prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs(),
                     onUnauthorized = { unauthorizedAuth = it },
                     current = { true },
@@ -1096,7 +1096,7 @@ class GoalControlTest {
                     attach = { _, block -> block(conn, att) },
                 )
             assertEquals(1, writes)
-            assertEquals(7, unauthorizedAuth)
+            assertEquals(1, unauthorizedAuth)
             assertTrue(outcome is InlineGoalActionOutcome.Unconfirmed)
             assertNull(outcome.updated)
             assertEquals("请重新登录", outcome.notice)
