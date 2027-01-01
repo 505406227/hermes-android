@@ -5802,7 +5802,7 @@ internal fun Root(
 
     val forkState = rememberQuestionForkState(forkAction, taskAccess, session.historySessionId)
     val planSubmitter =
-        remember(state, profiles, taskAccess, directoryRouter, persistence, api, accountKey) {
+        remember(state, profiles, taskAccess, directoryRouter, persistence, api, accountKey, turnOrchestrator) {
             createParallelPlanSubmitter(
                 state = state,
                 profiles = profiles,

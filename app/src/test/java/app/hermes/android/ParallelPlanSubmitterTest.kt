@@ -392,7 +392,12 @@ class ParallelPlanSubmitterTest {
             assertFalse(submitter.submit("alpha", 7, "root-1", "hello", "key-1"))
             assertEquals(false, ports.lastFromNativeCreate)
             assertEquals(1, ports.started.size)
-            assertEquals("tip-1", ports.started.single().target.storedSessionId)
+            assertEquals(
+                "tip-1",
+                ports.started
+                    .single()
+                    .target.storedSessionId,
+            )
             assertEquals(1, ports.discarded.size)
             assertEquals("tip-1", ports.discarded.single().expectedStoredId)
             assertTrue(state.sessions.isEmpty())
