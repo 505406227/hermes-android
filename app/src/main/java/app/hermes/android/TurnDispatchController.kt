@@ -1,0 +1,781 @@
+package app.hermes.android
+
+import android.content.SharedPreferences
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
+
+/**
+ * Pure-Kotlin prompt dispatch, preflight lease handoff, rewind submit, and dropped-photo orchestration
+ * extracted from `MainActivity.kt`. Uses only narrow [TurnAccessGuard] + [TurnDispatchPorts] (#1743).
+ */
+internal class TurnDispatchController(
+    private val access: TurnAccessGuard,
+    private val ports: TurnDispatchPorts,
+    private val settlement: TurnSettlementController,
+    private val connect: TurnConnectController,
+) {
+    suspend fun startNativeGuarded(
+        s: SessionState,
+        text: String,
+        key: String,
+        restoring: Boolean = false,
+        fromQueue: Boolean = false,
+        attachments: List<ComposerAttachment> = if (restoring) s.nativePending?.attachments.orEmpty() else s.draftAttachments,
+        consumeDraft: Boolean = true,
+        onAdmissionOutcome: ((Result<Unit>) -> Unit)? = null,
+        displayText: String? = null,
+        rewrittenReply: DraftReply? = null,
+        singleEntry: LocalQueueAction? = null,
+        reviewDelivery: ReviewDelivery? = null,
+        preflightLease: ExecutionLease,
+        markLeaseHandedOff: () -> Unit,
+    ): Boolean {
+        val state = ports.state
+        if (access.retired || !access.isLogged) return false
+        if (reviewDelivery != null &&
+            (
+                !reviewDelivery.canSend() ||
+                    reviewDelivery.lane.profile != s.botProfile ||
+                    reviewDelivery.lane.submission != key ||
+                    s.sessionId != null ||
+                    consumeDraft ||
+                    restoring ||
+                    fromQueue
+            )
+        ) {
+            return false
+        }
+        val queueRoute = if (fromQueue && !restoring) access.routeEpoch() else null
+
+        fun selectedEntry(): QueuedPrompt? {
+            if (singleEntry == null) return s.reviewedQueueHead()
+            if (!fromQueue || restoring || state.current !== s || !access.isSingleEntryActive(singleEntry, s)) {
+                return null
+            }
+            return singleEntry.single(s)?.takeIf { it.text == text && it.attachments == attachments }
+        }
+        if (singleEntry != null && selectedEntry()?.id != key) return false
+        if (restoring && s.nativePending?.hasSubmissionRisk != true) return false
+        if (s.awaitingDraftCommit && !ports.persistWorkspace(sync = true)) {
+            state.returnedDrafts.warn()
+            return false
+        }
+        if ((text.isBlank() && attachments.isEmpty() && s.nativePending?.uploads?.damaged != true) ||
+            key.isBlank() ||
+            s.live != null ||
+            s.preparingPhonePrompt
+        ) {
+            return false
+        }
+        if (!access.canChat(s.botProfile) && (!restoring || !access.canDisplayProfile(s.botProfile))) {
+            if (!restoring) s.feedback.report(SessionIssue.Access, "当前不可对话，草稿已保留")
+            return false
+        }
+        if (s.previewUnavailable ||
+            access.isSessionHidden(s.botProfile, s.sessionId) ||
+            access.isSessionHidden(s.botProfile, s.storedSessionId) ||
+            s.directoryViewOnly ||
+            s.placeholderSid ||
+            !restoring &&
+            !access.hasVerifiedWritableSource(s)
+        ) {
+            s.feedback.report(SessionIssue.Access, "此记录仅支持查看，请在绑定 Bot 的会话中发送")
+            return false
+        }
+        s.feedback.resolve(SessionIssue.Access)
+        if (!restoring &&
+            fromQueue &&
+            (
+                !s.verifyAutomaticQueue() ||
+                    selectedEntry()?.id != key ||
+                    access.isServerQueueHeld(s.key) ||
+                    access.isServerQueueResuming(s.key)
+            )
+        ) {
+            return false
+        }
+        if (!restoring && consumeDraft && s.queue.steering?.keptDraft == true) {
+            s.queueNotice = "图片插话还在核对中，请稍候"
+            return false
+        }
+        if (!restoring && !fromQueue && s.desktopUnconfirmed) {
+            s.desktopUnconfirmed = false
+            s.feedback.resolve(SessionIssue.Receipt, "desktop")
+        }
+        if (!restoring && s.nativePending != null) {
+            s.feedback.report(SessionIssue.Receipt, "上一条消息还在等待确认，核对前请勿重发", s.lastCreateKey)
+            return false
+        }
+        val opening = s.projectStart
+        val projectText = opening?.let { s.input }
+        val projectFiles = opening?.let { s.draftAttachments }
+        val projectPromptsCurrent = opening?.let(ports::captureProjectOpeningGuard)
+        val startSessionEpoch = access.captureSessionEpoch(s.key)
+        val startAccess = s.accessRevision
+        val startAuth = access.authGeneration
+        val startPhysicalSid = s.sessionId
+        val startStoredSid = s.storedSessionId
+        val artifactSource = if (restoring) null else ports.captureArtifactSource(s)
+        val newSession = startPhysicalSid.isNullOrBlank()
+        if (!restoring && s.firstPhoneInput?.belongsTo(ports.accountKey, s.botProfile, startPhysicalSid) != true) {
+            s.firstPhoneInput = null
+        }
+        val needsFirstPhoneInput = newSession || s.firstPhoneInput != null
+        val firstTurn = if (restoring) s.nativePending?.firstTurn else s.queue.firstTurn
+        var originalDraft = if (restoring) ports.findSubmissionDraft(s.botProfile, key, text, attachments, firstTurn) else null
+        if (!restoring &&
+            firstTurn != null &&
+            (!newSession || !firstTurn.valid || firstTurn.profile != s.botProfile || s.hostedRoomKey != null)
+        ) {
+            s.feedback.report(SessionIssue.FirstTurn, "请重新选择新会话模型，原稿已保留")
+            return false
+        }
+        val sources =
+            when {
+                restoring -> s.nativePending?.references
+                fromQueue ->
+                    s.queue.entries
+                        .firstOrNull { it.id == key }
+                        ?.references
+                consumeDraft -> s.queue.draftReferences
+                else -> null
+            }
+        val reply =
+            when {
+                restoring -> s.nativePending?.reply
+                fromQueue ->
+                    s.queue.entries
+                        .firstOrNull { it.id == key }
+                        ?.reply
+                consumeDraft -> s.queue.draftReply
+                else -> rewrittenReply
+            }
+        if (!restoring &&
+            reply != null &&
+            (
+                !reply.matches(s.botProfile, startPhysicalSid) ||
+                    !access.isStructuredReplyAllowed() ||
+                    ports.chatContract(s.botProfile) != NativeChatContract.SessionAuthority ||
+                    displayText != null
+            )
+        ) {
+            if (fromQueue) s.saveComposer(s.queue.copy(paused = true))
+            s.feedback.report(SessionIssue.Sources, "未能核实原消息引用，草稿已保留。可改用文字引用")
+            return false
+        }
+        if (!restoring &&
+            sources != null &&
+            (
+                newSession ||
+                    sources.target != s.referenceDestination(state.directory) ||
+                    !access.isReferenceAllowed(sources) ||
+                    ports.chatContract(s.botProfile) == NativeChatContract.PlainDesktop ||
+                    displayText != null
+            )
+        ) {
+            if (fromQueue) s.saveComposer(s.queue.copy(paused = true))
+            s.feedback.report(SessionIssue.Sources, "无法核实会话引用，请检查来源或移除引用后再发送")
+            return false
+        }
+        val resumingPausedComposer = fromQueue && singleEntry == null && newSession && state.composer === s
+        var locationUse = s.nativePending?.locationUse
+        var phonePromptFingerprint = s.nativePending?.phonePromptFingerprint
+        var phonePromptFirst = s.nativePending?.phonePromptFirst ?: false
+        var ordinaryPhonePreview: PhonePromptPreview? = null
+        var ordinaryPhonePromptFingerprint: String? = null
+        val clearDraft = consumeDraft && !fromQueue && !restoring
+        val initialEditorText = s.composerEditor.text
+        val activeMobileActions = ports.mobileActions
+        val boundMobileRequest = if (!restoring) activeMobileActions?.temporaryNewChatRequest(s) else null
+        val initialMobileDraft: ComposerCommandDraft? =
+            if (boundMobileRequest != null && clearDraft) {
+                ComposerCommandDraft(s) {
+                    access.isLogged &&
+                        state.current === s &&
+                        (state.composer === s || state.sessions[s.key] === s) &&
+                        access.canEditTarget(s) &&
+                        !access.isSessionDenied(s)
+                }
+            } else {
+                null
+            }
+        val startBotProfile = s.botProfile
+        val ownerAccount = access.dashboardAccount
+        val mobileSendOwnership: MobileTemporarySendOwnership? =
+            if (boundMobileRequest != null && activeMobileActions != null && ownerAccount != null && startBotProfile != null) {
+                MobileTemporarySendOwnership(
+                    controller = activeMobileActions,
+                    request = boundMobileRequest,
+                    session = s,
+                    submitKey = key,
+                    plan = boundMobileRequest.plan,
+                    owner = ownerAccount,
+                    profile = startBotProfile,
+                )
+            } else {
+                null
+            }
+        if (boundMobileRequest != null && activeMobileActions != null) {
+            val waitResult =
+                if (boundMobileRequest.isReceiverReady) {
+                    TemporaryFirstSendWaitResult.READY
+                } else {
+                    s.preparingPhonePrompt = true
+                    try {
+                        activeMobileActions.awaitTemporaryFirstSendReady(boundMobileRequest, s)
+                    } finally {
+                        s.preparingPhonePrompt = false
+                    }
+                }
+            if (waitResult != TemporaryFirstSendWaitResult.READY) {
+                if (access.isLogged && state.current === s) {
+                    state.hint = "手机接收未就绪或已停止，草稿已保留。"
+                }
+                return false
+            }
+            val targetValidAfterWait =
+                access.isLogged &&
+                    s.accessRevision == startAccess &&
+                    s.botProfile == mobileSendOwnership?.profile &&
+                    (state.composer === s || state.sessions[s.key] === s) &&
+                    s.sessionId == startPhysicalSid &&
+                    s.storedSessionId == startStoredSid &&
+                    access.isSessionEpochCurrent(s.key, startSessionEpoch) &&
+                    access.canChat(s.botProfile) &&
+                    !access.isSessionDenied(s) &&
+                    !s.directoryViewOnly &&
+                    !s.placeholderSid &&
+                    !s.previewUnavailable &&
+                    s.live == null &&
+                    s.nativePending == null &&
+                    !access.hasGroupRoom(s) &&
+                    access.hasVerifiedWritableSource(s) &&
+                    (initialMobileDraft == null || initialMobileDraft.current()) &&
+                    mobileSendOwnership?.verifyBeforeSlotMove(access.dashboardAccount) == true
+            if (!targetValidAfterWait) {
+                if (access.isLogged) {
+                    s.feedback.report(SessionIssue.Sending, "草稿或手机接收状态已变化，原稿已保留")
+                }
+                return false
+            }
+        }
+        val phonePrompt =
+            s.nativePending?.phonePrompt ?: run {
+                if (ports.chatContract(s.botProfile) == NativeChatContract.PlainDesktop) return@run ""
+                val originalSession = startPhysicalSid
+                s.preparingPhonePrompt = true
+                try {
+                    val profile = s.botProfile ?: return false
+                    val prepared =
+                        ports.preparePhonePrompt(s, profile, needsFirstPhoneInput) { preview, fingerprint ->
+                            ordinaryPhonePreview = preview
+                            ordinaryPhonePromptFingerprint = fingerprint
+                        }
+                    if (access.retired || !access.isLogged) return false
+                    if (prepared == null) {
+                        if (!restoring) s.feedback.report(SessionIssue.Sending, "目标或提示词设置已变更，请核对草稿")
+                        return false
+                    }
+                    val snapshot = prepared.snapshot
+                    locationUse = snapshot.locationUse
+                    phonePromptFingerprint = prepared.fingerprint
+                    phonePromptFirst = prepared.first
+                    if (!access.canDisplayProfile(s.botProfile) || !access.canChat(s.botProfile)) {
+                        if (!restoring) s.feedback.report(SessionIssue.Access, REVOKED_BOT_HISTORY_ERROR)
+                        return false
+                    }
+                    val currentHead = selectedEntry()
+                    val queueHeadValid =
+                        currentHead != null &&
+                            currentHead.id == key &&
+                            currentHead.text == text &&
+                            currentHead.attachments == attachments &&
+                            currentHead.references == sources &&
+                            currentHead.reply == reply
+                    val queueInvalid =
+                        fromQueue &&
+                            (
+                                !queueHeadValid ||
+                                    (
+                                        !resumingPausedComposer &&
+                                            singleEntry == null &&
+                                            (s.queue.paused || !s.verifyAutomaticQueue())
+                                    )
+                            )
+                    if (!access.isLogged ||
+                        s.accessRevision != startAccess ||
+                        (state.composer !== s && state.sessions[s.key] !== s) ||
+                        s.sessionId != originalSession ||
+                        s.storedSessionId != startStoredSid ||
+                        !access.isSessionEpochCurrent(s.key, startSessionEpoch) ||
+                        access.isSessionDenied(s) ||
+                        s.directoryViewOnly ||
+                        s.placeholderSid ||
+                        !access.hasVerifiedWritableSource(s) ||
+                        s.live != null ||
+                        s.nativePending != null ||
+                        access.hasGroupRoom(s) ||
+                        queueInvalid
+                    ) {
+                        return false
+                    }
+                    snapshot.forMessage(attachments.any { it.isImage })
+                } finally {
+                    s.preparingPhonePrompt = false
+                }
+            }
+        if (!access.isLogged ||
+            reviewDelivery?.canSend() == false ||
+            s.accessRevision != startAccess ||
+            (!access.canChat(s.botProfile) && (!restoring || !access.canDisplayProfile(s.botProfile))) ||
+            !access.isSessionEpochCurrent(s.key, startSessionEpoch) ||
+            s.sessionId != startPhysicalSid ||
+            s.storedSessionId != startStoredSid ||
+            access.isSessionDenied(s) ||
+            s.directoryViewOnly ||
+            s.placeholderSid ||
+            !restoring &&
+            !access.hasVerifiedWritableSource(s)
+        ) {
+            return false
+        }
+        if (!restoring && firstTurn != s.queue.firstTurn) {
+            s.feedback.report(SessionIssue.FirstTurn, "模型选择已变化，请重新发送")
+            return false
+        }
+        if (!restoring && consumeDraft && !fromQueue && (sources != s.queue.draftReferences || reply != s.queue.draftReply)) return false
+        val ready =
+            if (opening != null) {
+                val owner = opening.project.profile
+                if (!newSession ||
+                    restoring ||
+                    fromQueue ||
+                    sources != null ||
+                    s.queue != ComposerQueue(firstTurn = firstTurn) ||
+                    !access.isInChatDestination() ||
+                    state.current !== s
+                ) {
+                    return false
+                }
+                s.preparingPhonePrompt = true
+                s.projectIssue = null
+                try {
+                    ports.prepareProjectOpening(
+                        opening = opening,
+                        hasAttachments = attachments.isNotEmpty(),
+                        firstTurn = firstTurn,
+                        current = {
+                            access.isLogged &&
+                                state.sessions[s.key] === s &&
+                                state.current === s &&
+                                access.isInChatDestination() &&
+                                s.projectStart === opening &&
+                                s.botProfile == owner &&
+                                s.sessionId == null &&
+                                s.storedSessionId == null &&
+                                s.live == null &&
+                                s.nativePending == null &&
+                                access.canChat(owner) &&
+                                !access.isSessionDenied(s) &&
+                                !access.isDirectoryDenied(owner) &&
+                                access.isSessionEpochCurrent(s.key, startSessionEpoch) &&
+                                s.queue == ComposerQueue(firstTurn = firstTurn) &&
+                                s.input == projectText &&
+                                s.draftAttachments == projectFiles &&
+                                projectPromptsCurrent?.invoke() != false
+                        },
+                        allowed = { attached ->
+                            !access.isAttachmentHidden(owner, attached) &&
+                                state.sessions.values.none { other ->
+                                    other !== s &&
+                                        other.botProfile == owner &&
+                                        (other.sessionId == attached.resumeSessionId || other.historySessionId == attached.storedSessionId)
+                                }
+                        },
+                    )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    if (failure is ApiException && failure.httpCode == 401) {
+                        if (!access.retired) ports.handle401(startAuth)
+                    } else if (access.isLogged && s.projectStart === opening) {
+                        s.projectIssue =
+                            when {
+                                failure is ProjectOpeningError -> failure.message
+                                failure is FirstTurnMismatch -> failure.message
+                                failure is ApiException &&
+                                    failure.httpCode == 403 ||
+                                    failure is NativeGatewayRpcException &&
+                                    failure.code == 4003 -> "已无法访问项目或新会话，原稿已保留"
+                                failure is NativeGatewayRpcException -> "服务器未接受项目建聊请求，原稿已保留"
+                                else -> "未核实新会话，请重试，原稿已保留"
+                            }
+                    }
+                    return false
+                } finally {
+                    s.preparingPhonePrompt = false
+                }
+            } else {
+                null
+            }
+        if (queueRoute != null &&
+            (
+                access.routeEpoch() != queueRoute ||
+                    access.isServerQueueHeld(s.key) ||
+                    access.isServerQueueResuming(s.key) ||
+                    selectedEntry()?.id != key
+            )
+        ) {
+            return false
+        }
+        val remainingBase =
+            when {
+                singleEntry != null -> singleEntry.remainingAfterSingle()
+                fromQueue -> s.queue.remove(key).copy(firstTurn = null)
+                consumeDraft && !restoring -> s.queue.clearSources().copy(firstTurn = null)
+                newSession && !restoring && firstTurn != null -> s.queue.copy(firstTurn = null)
+                else -> s.queue
+            }
+        // 常驻新建槽位在 followSubmission 迁走前仍保持 paused=true（有剩余项时），避免两行间退进程留下未暂停的新建队列
+        val remaining =
+            if (resumingPausedComposer && remainingBase.entries.isNotEmpty()) {
+                remainingBase.copy(paused = true)
+            } else if (resumingPausedComposer) {
+                remainingBase.copy(paused = false)
+            } else {
+                remainingBase
+            }
+        if (clearDraft && initialMobileDraft != null && !initialMobileDraft.current()) {
+            s.feedback.report(SessionIssue.Sending, "草稿或会话已变化，原稿已保留")
+            return false
+        }
+        if (mobileSendOwnership != null && !mobileSendOwnership.verifyBeforeSlotMove(access.dashboardAccount)) {
+            if (access.isLogged) {
+                state.hint = "手机接收已停止或状态已变化，草稿已保留。"
+            }
+            return false
+        }
+        // Verify preflight ownership and non-retired guard ONCE before any irreversible mutation.
+        if (access.retired || !access.isLogged || !preflightLease.isCurrent()) return false
+        val nextText = if (clearDraft && s.composerEditor.text === initialEditorText && s.input.trim() == text.trim()) "" else s.input
+        val nextFiles = if (clearDraft) s.draftAttachments - attachments.toSet() else s.draftAttachments
+        val writeEditor: (SharedPreferences.Editor) -> Unit = { s.writeComposerCheckpoint(it, remaining, nextText, nextFiles) }
+        if (newSession && ready == null && !restoring) {
+            val saved =
+                s.commitDraftSessionSend(ports.prefs, fromQueue) { rememberWrite ->
+                    ports.persistNewSessionDraft(
+                        key = key,
+                        text = text,
+                        profile = s.botProfile,
+                        attachments = attachments,
+                        phonePrompt = phonePrompt,
+                        phonePromptFingerprint = phonePromptFingerprint,
+                        phonePromptFirst = phonePromptFirst,
+                        locationUse = locationUse,
+                        fromQueue = fromQueue,
+                        firstTurn = firstTurn,
+                        separateDraft = !consumeDraft,
+                        onPersisted = {
+                            originalDraft = it
+                            s.setSavedComposer(remaining, nextText, nextFiles)
+                        },
+                        editComposer = { editor ->
+                            rememberWrite(editor)
+                            writeEditor(editor)
+                        },
+                    )
+                }
+            if (!saved) {
+                val hint = if (ports.prefs.draftBackupBlocked()) DRAFT_BACKUP_FULL_HINT else "发送记录未能保存，请检查手机存储"
+                if (fromQueue) s.pausePendingQueue(hint)
+                s.feedback.report(SessionIssue.DraftStore, hint, "send")
+                return false
+            }
+        }
+        val now = System.currentTimeMillis()
+        val visibleUserText =
+            sources?.takeIf { it.valid }?.message(text, s.nativePending?.legacyInputFormat == true)
+                ?: displayText?.takeIf(String::isNotBlank) ?: text
+        val user =
+            ChatMsg(
+                "user",
+                listOf(Part.Text(visibleUserText)),
+                localSubmissionId = key,
+                replyTo = reply?.message,
+                sentAt =
+                    s.nativePending?.inputSentAt?.takeIf { it > 0L }
+                        ?: s.updatedAt.takeIf { restoring && it > 0L } ?: now,
+                attachmentNames = attachments.map { it.name },
+                attachmentIds = attachments.map { it.id },
+            )
+        s.lastCreateKey = key
+        state.followSubmission(s)
+        if (resumingPausedComposer && s.queue.entries.isNotEmpty() && s.queue.paused) {
+            s.saveComposer(s.queue.copy(paused = false))
+        }
+        s.pendingText = text
+        val checkpoint =
+            s.nativePending ?: NativeCheckpoint(
+                fromQueue = fromQueue,
+                separateDraft = !consumeDraft,
+                attachments = attachments,
+                phonePrompt = phonePrompt,
+                phonePromptFingerprint = phonePromptFingerprint,
+                phonePromptFirst = phonePromptFirst,
+                locationUse = locationUse,
+                references = sources,
+                reply = reply,
+                placement = ready?.start?.placement,
+                firstTurn = firstTurn,
+                inputSentAt = now,
+                inputAfterRow = if (newSession) 0L else s.messages.maxOfOrNull { it.serverId ?: 0L }?.takeIf { it > 0L },
+            )
+        s.nativePending = checkpoint
+        if (ready != null) {
+            if (ready.attached.contract == NativeChatContract.SessionAuthority) {
+                s.firstPhoneInput = FirstPhoneInput.created(ports.accountKey, ready.start.project.profile, ready.attached.sessionId, key)
+            }
+            if (
+                !state.admitProject(
+                    ports.prefs,
+                    s,
+                    ready,
+                    remaining,
+                    nextText,
+                    nextFiles,
+                ) {
+                    ports.persistWorkspace(sync = true, editComposer = it)
+                }
+            ) {
+                ready.connection.close()
+                s.firstPhoneInput = null
+                s.nativePending = null
+                s.lastCreateKey = ""
+                s.pendingText = ""
+                return false
+            }
+            ports.setChatContract(ready.start.project.profile, ready.connection.contract)
+        } else if (!newSession && !restoring) {
+            if (!ports.persistWorkspace(sync = true, editComposer = writeEditor)) {
+                rollbackExistingSessionSend(ports.prefs, s, fromQueue) { edit ->
+                    ports.persistWorkspace(sync = false, editComposer = edit)
+                }
+                s.feedback.report(SessionIssue.DraftStore, "发送记录未能保存，请检查手机存储", "send")
+                return false
+            }
+            s.setSavedComposer(remaining, nextText, nextFiles)
+        }
+        s.pendingInquiry = null
+        if (!restoring) {
+            s.feedback.resolve(SessionIssue.DraftStore, "send")
+            s.feedback.resolve(SessionIssue.FirstTurn)
+            if (consumeDraft) {
+                s.feedback.resolve(SessionIssue.Sources)
+                if (!fromQueue) s.feedback.draftSubmitted(s.queue.entries)
+                s.feedback.resolve(SessionIssue.Sending, key)
+            }
+        }
+        if (!restoring) s.localMessageActivityAt = now
+        if (attachments.isNotEmpty()) ports.rememberSentAttachments(s.key, attachments, s.botProfile)
+        if (!restoring) s.updatedAt = now
+        val turn = LiveTurn(createKey = key)
+        turn.artifactSource = artifactSource
+        turn.native =
+            NativeTurnStream(checkpoint, originalDraft).also { stream ->
+                stream.ordinaryPhonePreview = ordinaryPhonePreview
+                stream.ordinaryPhonePromptFingerprint = ordinaryPhonePromptFingerprint
+                stream.userMessage = user
+                stream.onInputEvidence = { if (s.live === turn) s.reconcileLiveInput() }
+            }
+        s.live = turn
+        s.invalidateStaleStop(turn)
+        s.reconcileLiveInput()
+        s.queueIdleConfirmed = false
+        if (restoring) {
+            // Release preflight lease so reviewDetachedPrompt can own s.runJob cleanly.
+            markLeaseHandedOff()
+            preflightLease.release()
+            // No call to session.resume, no new prompt, upload, sensor reading or queue dispatch.
+            settlement.inspectInterrupted(s, turn, manual = false)
+            return true
+        }
+        ports.startedForegroundReply(s, turn, restoring)
+        markLeaseHandedOff()
+        connect.connectNative(
+            s,
+            turn,
+            onAdmissionOutcome = onAdmissionOutcome,
+            expectedSessionEpoch = startSessionEpoch,
+            prepared = ready,
+            singleEntry = singleEntry,
+            queueRoute = queueRoute,
+            reviewDelivery = reviewDelivery,
+            mobileSendOwnership = mobileSendOwnership,
+            preflightLease = preflightLease,
+        )
+        return true
+    }
+
+    suspend fun startNative(
+        s: SessionState,
+        text: String,
+        key: String,
+        restoring: Boolean = false,
+        fromQueue: Boolean = false,
+        attachments: List<ComposerAttachment> = if (restoring) s.nativePending?.attachments.orEmpty() else s.draftAttachments,
+        consumeDraft: Boolean = true,
+        onAdmissionOutcome: ((Result<Unit>) -> Unit)? = null,
+        displayText: String? = null,
+        rewrittenReply: DraftReply? = null,
+        singleEntry: LocalQueueAction? = null,
+        reviewDelivery: ReviewDelivery? = null,
+    ): Boolean {
+        if (access.retired || !access.isLogged) return false
+        val preflightLease = ports.state.turnExecution.tryAcquirePreflight(s) ?: return false
+        var leaseHandedOff = false
+        try {
+            return startNativeGuarded(
+                s = s,
+                text = text,
+                key = key,
+                restoring = restoring,
+                fromQueue = fromQueue,
+                attachments = attachments,
+                consumeDraft = consumeDraft,
+                onAdmissionOutcome = onAdmissionOutcome,
+                displayText = displayText,
+                rewrittenReply = rewrittenReply,
+                singleEntry = singleEntry,
+                reviewDelivery = reviewDelivery,
+                preflightLease = preflightLease,
+                markLeaseHandedOff = { leaseHandedOff = true },
+            )
+        } finally {
+            if (!leaseHandedOff) preflightLease.release()
+        }
+    }
+
+    suspend fun submitRewoundTurn(
+        target: SessionState,
+        submissionId: String,
+        draft: String,
+        attachments: List<ComposerAttachment>,
+        reply: DraftReply?,
+    ) {
+        if (access.retired || !access.isLogged) {
+            ensureRewoundSubmitStarted(false)
+            return
+        }
+        target.live?.takeIf { it.finished }?.let { settlement.commitTurn(target, it) }
+        val admission = CompletableDeferred<Result<Unit>>()
+        val started =
+            startNative(
+                target,
+                draft,
+                submissionId,
+                attachments = attachments,
+                consumeDraft = false,
+                onAdmissionOutcome = admission::complete,
+                rewrittenReply = reply,
+            )
+        ensureRewoundSubmitStarted(started)
+        val outcome = admission.await()
+        if (outcome.isFailure) {
+            throw outcome.exceptionOrNull()
+                ?: ApiException("历史已回退，新消息提交结果待核对，原草稿已保留", maybeAccepted = true)
+        }
+    }
+
+    suspend fun sendDroppedPhoto(
+        s: SessionState,
+        file: ComposerAttachment,
+    ): Boolean {
+        val state = ports.state
+        if (!access.isLogged || (state.composer !== s && state.sessions[s.key] !== s)) return false
+        if (!access.canDisplayProfile(s.botProfile)) {
+            s.feedback.report(SessionIssue.Access, REVOKED_BOT_HISTORY_ERROR)
+            return false
+        }
+        if (access.hasGroupRoom(s)) return ports.sendGroup(s, "", listOf(file), false) {}
+        return when (s.photoDropDelivery()) {
+            PhotoDropDelivery.Send -> {
+                s.live?.takeIf { it.finished }?.let { settlement.commitTurn(s, it) }
+                startNative(s, "", Api.newIdempotencyKey(), attachments = listOf(file), consumeDraft = false)
+            }
+            PhotoDropDelivery.Queue -> s.enqueuePrompt("", attachments = listOf(file), consumeDraft = false)
+            PhotoDropDelivery.Unavailable -> {
+                s.queueNotice = "当前会话暂时无法发送图片，可先加入输入框"
+                false
+            }
+        }
+    }
+
+    fun send(
+        s: SessionState,
+        text: String,
+        fromEditor: Boolean = false,
+        rememberInput: Boolean = false,
+    ) {
+        if (access.retired || !access.isLogged) return
+        if (s.queue.hasSources && (!fromEditor || access.hasGroupRoom(s))) {
+            s.feedback.report(SessionIssue.Sources, "请先处理输入框中的会话引用")
+            return
+        }
+        if (access.hasGroupRoom(s)) {
+            ports.sendGroup(s, text.trim(), s.draftAttachments, true) {}
+            return
+        }
+        if (!access.canChat(s.botProfile)) {
+            s.feedback.report(SessionIssue.Access, "当前不可对话，草稿已保留")
+            return
+        }
+        val onlyDrafts = s.onlySavedFirstDrafts
+        if (!s.canSubmitInDirectory() || (s.queue.paused && !onlyDrafts)) return
+        if (s.queue.entries.isNotEmpty() && !onlyDrafts) {
+            s.enqueuePrompt(text)
+            return
+        }
+        val history =
+            if (rememberInput &&
+                fromEditor &&
+                !access.isMinimalMode &&
+                !s.queue.hasSources &&
+                s.draftAttachments.isEmpty() &&
+                s.input.trim() == text.trim() &&
+                s.projectStart == null &&
+                s.pendingInquiry == null
+            ) {
+                ports.inputHistoryFor(s)
+            } else {
+                null
+            }
+        val rememberAccepted = history?.afterAcceptance(text)
+        val skipped = history?.omission(text)
+        val historyRevision = history?.revision
+        val accessRevision = s.accessRevision
+        val profile = s.botProfile
+        ports.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            startNative(s, text.trim(), Api.newIdempotencyKey(), onAdmissionOutcome = { result ->
+                if (access.isLogged &&
+                    result.isSuccess &&
+                    s.accessRevision == accessRevision &&
+                    s.botProfile == profile &&
+                    !access.isSessionDenied(s)
+                ) {
+                    if (rememberAccepted != null) ports.scope.launch { rememberAccepted() }
+                    if (skipped != null &&
+                        history != null &&
+                        history.active() &&
+                        history.revision == historyRevision &&
+                        ports.state.current === s &&
+                        s.queueNotice == null
+                    ) {
+                        s.queueNotice = skipped
+                    }
+                }
+            })
+        }
+    }
+}

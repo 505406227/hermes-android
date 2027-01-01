@@ -1,11 +1,17 @@
 package app.hermes.android
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -359,12 +365,43 @@ class SessionContinuityFuzzTest {
             assertFalse(coord.hasActiveOwner(session))
         }
 
+    private data class DifferentialFailure(
+        val signature: String,
+        val detail: String,
+    )
+
+    private fun <T> shrinkToSameFailure(
+        ops: List<T>,
+        targetSignature: String,
+        run: (List<T>) -> DifferentialFailure?,
+    ): List<T> {
+        var best = ops
+        var idx = 0
+        while (idx < best.size && best.size > 1) {
+            val candidate = best.subList(0, idx) + best.subList(idx + 1, best.size)
+            if (run(candidate)?.signature == targetSignature) {
+                best = candidate
+            } else {
+                idx++
+            }
+        }
+        return best
+    }
+
     private sealed interface DiffOp {
         data class AcquirePreflight(
             val bot: String,
         ) : DiffOp
 
         data class AttachLazyJob(
+            val bot: String,
+        ) : DiffOp
+
+        data class StartDirectoryObserve(
+            val bot: String,
+        ) : DiffOp
+
+        data class CompleteStaleObserve(
             val bot: String,
         ) : DiffOp
 
@@ -413,11 +450,12 @@ class SessionContinuityFuzzTest {
         var isPreflight: Boolean = false,
         var leaseValid: Boolean = false,
         var hasLiveTurn: Boolean = false,
+        var directoryOpening: Boolean = false,
         var pendingKey: String = "",
         var accessRev: Long = 0L,
     )
 
-    private fun runDifferentialTrace(ops: List<DiffOp>): String? =
+    private fun runDifferentialTrace(ops: List<DiffOp>): DifferentialFailure? =
         runBlocking {
             val bots = listOf("alpha", "beta")
             val activeRoster = linkedSetOf("alpha", "beta")
@@ -433,6 +471,8 @@ class SessionContinuityFuzzTest {
                     dispatcher = Dispatchers.Unconfined,
                 )
             val jobs = mutableMapOf<String, Job?>()
+            val staleObserveCompletions = mutableMapOf<String, ArrayDeque<() -> Unit>>()
+            val traceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             try {
                 store.refreshDirectory()
                 val coord = TurnExecutionCoordinator()
@@ -457,8 +497,10 @@ class SessionContinuityFuzzTest {
                             val acquired = coord.tryAcquirePreflight(s)
                             val expectedAcquire = !o.hasOwner
                             if ((acquired != null) != expectedAcquire) {
-                                return@runBlocking "step $step AcquirePreflight(${op.bot}) " +
-                                    "expected=$expectedAcquire got=${acquired != null}"
+                                return@runBlocking DifferentialFailure(
+                                    "AcquirePreflight:${op.bot}",
+                                    "step $step AcquirePreflight(${op.bot}) expected=$expectedAcquire got=${acquired != null}",
+                                )
                             }
                             if (acquired != null) {
                                 leases[op.bot] = acquired
@@ -472,7 +514,7 @@ class SessionContinuityFuzzTest {
                             val o = oracle.getValue(op.bot)
                             val lease = leases[op.bot]
                             val turn = LiveTurn(createKey = "ck-$step")
-                            val job = launch(Dispatchers.Default, start = CoroutineStart.LAZY) {}
+                            val job = traceScope.launch(start = CoroutineStart.LAZY) {}
                             val handle =
                                 coord.attachJob(
                                     session = s,
@@ -484,7 +526,10 @@ class SessionContinuityFuzzTest {
                             val canAttach = if (lease != null) o.isPreflight && o.leaseValid else !o.hasOwner
                             if ((handle != null) != canAttach) {
                                 job.cancel()
-                                return@runBlocking "step $step AttachLazyJob(${op.bot}) expected=$canAttach got=${handle != null}"
+                                return@runBlocking DifferentialFailure(
+                                    "AttachLazyJob:${op.bot}",
+                                    "step $step AttachLazyJob(${op.bot}) expected=$canAttach got=${handle != null}",
+                                )
                             }
                             if (handle != null) {
                                 s.live = turn
@@ -500,6 +545,58 @@ class SessionContinuityFuzzTest {
                                 job.cancel()
                             }
                         }
+                        is DiffOp.StartDirectoryObserve -> {
+                            val s = sessions.getValue(op.bot)
+                            val o = oracle.getValue(op.bot)
+                            val job = traceScope.launch(start = CoroutineStart.LAZY) {}
+                            var callbackRan = false
+                            val handle =
+                                coord.attachJob(
+                                    session = s,
+                                    kind = ExecutionKind.DIRECTORY_OBSERVE,
+                                    job = job,
+                                    onCompleted = { _, wasCurrent ->
+                                        callbackRan = true
+                                        if (wasCurrent) s.directoryOpening = false
+                                    },
+                                )
+                            val expectedAttach = !o.hasOwner
+                            if ((handle != null) != expectedAttach) {
+                                job.cancel()
+                                return@runBlocking DifferentialFailure(
+                                    "StartDirectoryObserve:${op.bot}",
+                                    "step $step StartDirectoryObserve(${op.bot}) expected=$expectedAttach got=${handle != null}",
+                                )
+                            }
+                            if (handle != null) {
+                                s.directoryOpening = true
+                                jobs[op.bot] = job
+                                o.hasOwner = true
+                                o.isPreflight = false
+                                o.leaseValid = false
+                                o.directoryOpening = true
+                                staleObserveCompletions
+                                    .getOrPut(op.bot) { ArrayDeque() }
+                                    .addLast {
+                                        if (!callbackRan) {
+                                            val wasCurrent = coord.release(handle, s)
+                                            if (wasCurrent) {
+                                                s.directoryOpening = false
+                                                o.hasOwner = false
+                                                o.directoryOpening = false
+                                                job.cancel()
+                                            }
+                                        }
+                                    }
+                            } else {
+                                job.cancel()
+                            }
+                        }
+                        is DiffOp.CompleteStaleObserve -> {
+                            val queue = staleObserveCompletions[op.bot]
+                            val pending = if (queue != null && queue.isNotEmpty()) queue.removeFirst() else null
+                            pending?.invoke()
+                        }
                         is DiffOp.HoldAccessLoss -> {
                             val s = sessions.getValue(op.bot)
                             val o = oracle.getValue(op.bot)
@@ -511,17 +608,32 @@ class SessionContinuityFuzzTest {
                             o.isPreflight = false
                             o.leaseValid = false
                             o.hasLiveTurn = false
+                            o.directoryOpening = false
                             o.accessRev++
                         }
                         is DiffOp.RevokeBot -> {
                             val o = oracle.getValue(op.bot)
+                            val s = sessions.getValue(op.bot)
                             if (op.bot in activeRoster && activeRoster.size > 1) {
                                 staleGrants[op.bot] = o.grant
                                 activeRoster.remove(op.bot)
                                 store.refreshDirectory()
+                                clearRevokedProfileHistory(
+                                    listOf(s),
+                                    awaitingDirectoryCheck = false,
+                                    coordinator = coord,
+                                ) { canDisplayBotProfile(it, store.directory, store.directoryVerified, store.directoryDenied) }
+                                jobs[op.bot] = null
+                                turns[op.bot] = null
                                 o.inRoster = false
                                 o.grant++
                                 o.unavailable = false
+                                o.hasOwner = false
+                                o.isPreflight = false
+                                o.leaseValid = false
+                                o.hasLiveTurn = false
+                                o.directoryOpening = false
+                                o.accessRev++
                             }
                         }
                         is DiffOp.RegrantBot -> {
@@ -575,7 +687,10 @@ class SessionContinuityFuzzTest {
                             val wrongTurn = LiveTurn(createKey = "wrong-$step")
                             val outcome = coord.invalidateAndCancel(s, expectedTurn = wrongTurn)
                             if (outcome.cancelled) {
-                                return@runBlocking "step $step StopWithMismatch(${op.bot}) unexpectedly cancelled owner"
+                                return@runBlocking DifferentialFailure(
+                                    "StopWithMismatch:${op.bot}",
+                                    "step $step StopWithMismatch(${op.bot}) unexpectedly cancelled owner",
+                                )
                             }
                         }
                     }
@@ -586,30 +701,55 @@ class SessionContinuityFuzzTest {
                         val realGrant = store.avatarGrant(name)
                         val expectedGrant = if (o.inRoster) o.grant else null
                         if (realGrant != expectedGrant) {
-                            return@runBlocking "step $step bot=$name grant real=$realGrant expected=$expectedGrant"
+                            return@runBlocking DifferentialFailure(
+                                "invariant:$name:grant",
+                                "step $step bot=$name grant real=$realGrant expected=$expectedGrant",
+                            )
                         }
                         val realCanStart = store.canStartChat(name)
                         val expectedCanStart = o.inRoster && !o.unavailable
                         if (realCanStart != expectedCanStart) {
-                            return@runBlocking "step $step bot=$name canStartChat real=$realCanStart expected=$expectedCanStart"
+                            return@runBlocking DifferentialFailure(
+                                "invariant:$name:canStartChat",
+                                "step $step bot=$name canStartChat real=$realCanStart expected=$expectedCanStart",
+                            )
                         }
                         if (coord.hasActiveOwner(s) != o.hasOwner) {
-                            return@runBlocking "step $step bot=$name hasActiveOwner real=${coord.hasActiveOwner(s)} expected=${o.hasOwner}"
+                            return@runBlocking DifferentialFailure(
+                                "invariant:$name:hasActiveOwner",
+                                "step $step bot=$name hasActiveOwner real=${coord.hasActiveOwner(s)} expected=${o.hasOwner}",
+                            )
+                        }
+                        if (s.directoryOpening != o.directoryOpening) {
+                            return@runBlocking DifferentialFailure(
+                                "invariant:$name:directoryOpening",
+                                "step $step bot=$name directoryOpening real=${s.directoryOpening} expected=${o.directoryOpening}",
+                            )
                         }
                         if (s.accessRevision != o.accessRev) {
-                            return@runBlocking "step $step bot=$name accessRevision real=${s.accessRevision} expected=${o.accessRev}"
+                            return@runBlocking DifferentialFailure(
+                                "invariant:$name:accessRevision",
+                                "step $step bot=$name accessRevision real=${s.accessRevision} expected=${o.accessRev}",
+                            )
                         }
                         if (s.lastCreateKey != o.pendingKey) {
-                            return@runBlocking "step $step bot=$name pendingKey real='${s.lastCreateKey}' expected='${o.pendingKey}'"
+                            return@runBlocking DifferentialFailure(
+                                "invariant:$name:pendingKey",
+                                "step $step bot=$name pendingKey real='${s.lastCreateKey}' expected='${o.pendingKey}'",
+                            )
                         }
                         if ((s.live != null) != o.hasLiveTurn) {
-                            return@runBlocking "step $step bot=$name hasLiveTurn real=${s.live != null} expected=${o.hasLiveTurn}"
+                            return@runBlocking DifferentialFailure(
+                                "invariant:$name:hasLiveTurn",
+                                "step $step bot=$name hasLiveTurn real=${s.live != null} expected=${o.hasLiveTurn}",
+                            )
                         }
                     }
                 }
                 null
             } finally {
                 jobs.values.forEach { it?.cancel() }
+                traceScope.cancel()
                 store.close()
             }
         }
@@ -622,39 +762,188 @@ class SessionContinuityFuzzTest {
             val ops =
                 List(20) { step ->
                     val b = bots[rng.nextInt(bots.size)]
-                    when (rng.nextInt(10)) {
+                    when (rng.nextInt(12)) {
                         0 -> DiffOp.AcquirePreflight(b)
                         1 -> DiffOp.AttachLazyJob(b)
-                        2 -> DiffOp.HoldAccessLoss(b)
-                        3 -> DiffOp.RevokeBot(b)
-                        4 -> DiffOp.RegrantBot(b)
-                        5 ->
+                        2 -> DiffOp.StartDirectoryObserve(b)
+                        3 -> DiffOp.CompleteStaleObserve(b)
+                        4 -> DiffOp.HoldAccessLoss(b)
+                        5 -> DiffOp.RevokeBot(b)
+                        6 -> DiffOp.RegrantBot(b)
+                        7 ->
                             DiffOp.ReportRouteFailure(
                                 b,
                                 useStaleGrant = rng.nextBoolean(),
                                 statusCode = listOf(404, 405, 4064, 403, 500)[rng.nextInt(5)],
                             )
-                        6 -> DiffOp.RetryRoute(b)
-                        7 -> DiffOp.SetPending(b, "sub-$trace-$step")
-                        8 -> DiffOp.EndTurn(b, listOf("done", "cancelled", "failed")[rng.nextInt(3)])
+                        8 -> DiffOp.RetryRoute(b)
+                        9 -> DiffOp.SetPending(b, "sub-$trace-$step")
+                        10 -> DiffOp.EndTurn(b, listOf("done", "cancelled", "failed")[rng.nextInt(3)])
                         else -> DiffOp.StopWithMismatch(b)
                     }
                 }
             val failure = runDifferentialTrace(ops)
             if (failure != null) {
-                // Shrink failing trace deterministically.
-                var best = ops
-                var idx = 0
-                while (idx < best.size && best.size > 1) {
-                    val candidate = best.subList(0, idx) + best.subList(idx + 1, best.size)
-                    if (runDifferentialTrace(candidate) != null) {
-                        best = candidate
-                    } else {
-                        idx++
-                    }
-                }
-                throw AssertionError("Differential fuzz trace $trace failed: $failure minimal=$best")
+                val minimal = shrinkToSameFailure(ops, failure.signature, ::runDifferentialTrace)
+                throw AssertionError(
+                    "Differential fuzz trace $trace failed (${failure.signature}): ${failure.detail} minimal=$minimal",
+                )
             }
         }
+    }
+
+    @Test
+    fun scenario10_directoryObserveRevokeRegrantDelayedCompletionDoesNotBlockAOrTouchB() =
+        runBlocking {
+            withTimeout(15_000L) {
+                val activeRoster = linkedSetOf("alpha", "beta")
+                val store =
+                    BotProfileStore(
+                        client = BotProfileClient { _, _, _ -> error("Unexpected RPC") },
+                        loadDirectory = {
+                            NativeProfileDirectory(
+                                activeRoster.firstOrNull().orEmpty(),
+                                activeRoster.toList(),
+                            )
+                        },
+                        dispatcher = Dispatchers.Unconfined,
+                    )
+                try {
+                    store.refreshDirectory()
+                    val coord = TurnExecutionCoordinator()
+                    val sA =
+                        SessionState(key = "obs-a").apply {
+                            botProfile = "alpha"
+                            sessionId = sharedSid
+                        }
+                    val sB =
+                        SessionState(key = "turn-b").apply {
+                            botProfile = "beta"
+                            sessionId = sharedSid
+                        }
+                    val oldJobStarted = CompletableDeferred<Unit>()
+                    val oldCleanupReached = CompletableDeferred<Unit>()
+                    val releaseOldCallback = CompletableDeferred<Unit>()
+                    val newJobStarted = CompletableDeferred<Unit>()
+                    val allowNewFinish = CompletableDeferred<Unit>()
+                    val oldObserveFinished = CompletableDeferred<Boolean>()
+                    val newObserveFinished = CompletableDeferred<Boolean>()
+                    try {
+                        val oldJob =
+                            launch(Dispatchers.Default) {
+                                try {
+                                    oldJobStarted.complete(Unit)
+                                    CompletableDeferred<Unit>().await()
+                                } finally {
+                                    withContext(NonCancellable) {
+                                        oldCleanupReached.complete(Unit)
+                                        releaseOldCallback.await()
+                                    }
+                                }
+                            }
+                        oldJobStarted.await()
+                        sA.directoryOpening = true
+                        val oldHandle =
+                            requireNotNull(
+                                coord.attachJob(
+                                    session = sA,
+                                    kind = ExecutionKind.DIRECTORY_OBSERVE,
+                                    job = oldJob,
+                                    onCompleted = { _, wasCurrent ->
+                                        if (wasCurrent) sA.directoryOpening = false
+                                        oldObserveFinished.complete(wasCurrent)
+                                    },
+                                ),
+                            )
+                        val turnB = LiveTurn(createKey = "b-turn")
+                        val jobB = launch(Dispatchers.Default, start = CoroutineStart.LAZY) {}
+                        sB.live = turnB
+                        requireNotNull(coord.attachJob(sB, ExecutionKind.TURN, jobB, turn = turnB))
+                        assertTrue(sA.directoryOpening)
+                        assertTrue(coord.hasActiveOwner(sA))
+                        assertTrue(coord.hasActiveOwner(sB))
+
+                        // Revoke Bot A via production path: clears directoryOpening & owner synchronously; old job stays blocked in cleanup.
+                        activeRoster.remove("alpha")
+                        store.refreshDirectory()
+                        clearRevokedProfileHistory(
+                            listOf(sA, sB),
+                            awaitingDirectoryCheck = false,
+                            coordinator = coord,
+                        ) { canDisplayBotProfile(it, store.directory, store.directoryVerified, store.directoryDenied) }
+                        assertFalse(sA.directoryOpening)
+                        assertFalse(coord.hasActiveOwner(sA))
+                        assertTrue(oldHandle.invalidated)
+                        oldCleanupReached.await()
+                        assertFalse(oldObserveFinished.isCompleted)
+                        assertTrue(coord.hasActiveOwner(sB))
+                        assertSame(turnB, sB.live)
+
+                        // Re-grant Bot A and start a NEW directory observe BEFORE the delayed old cleanup/callback completes.
+                        activeRoster.add("alpha")
+                        store.refreshDirectory()
+                        val newJob =
+                            launch(Dispatchers.Default) {
+                                newJobStarted.complete(Unit)
+                                allowNewFinish.await()
+                            }
+                        newJobStarted.await()
+                        sA.directoryOpening = true
+                        val newHandle =
+                            requireNotNull(
+                                coord.attachJob(
+                                    session = sA,
+                                    kind = ExecutionKind.DIRECTORY_OBSERVE,
+                                    job = newJob,
+                                    onCompleted = { _, wasCurrent ->
+                                        if (wasCurrent) sA.directoryOpening = false
+                                        newObserveFinished.complete(wasCurrent)
+                                    },
+                                ),
+                            )
+
+                        // Old callback still has not fired while new observe is active.
+                        assertFalse(oldObserveFinished.isCompleted)
+                        // Release delayed completion of old invalidated observe: must NOT clear A's new directoryOpening/owner or touch B.
+                        releaseOldCallback.complete(Unit)
+                        assertFalse(oldObserveFinished.await())
+                        assertTrue(sA.directoryOpening)
+                        assertTrue(coord.hasActiveOwner(sA))
+                        assertTrue(coord.isCurrent(newHandle))
+                        assertTrue(coord.hasActiveOwner(sB))
+                        assertSame(turnB, sB.live)
+
+                        // Let the new observe finish and release A on its own without affecting B.
+                        allowNewFinish.complete(Unit)
+                        assertTrue(newObserveFinished.await())
+                        assertFalse(sA.directoryOpening)
+                        assertFalse(coord.hasActiveOwner(sA))
+                        assertTrue(coord.hasActiveOwner(sB))
+                        assertSame(turnB, sB.live)
+                        jobB.cancel()
+                    } finally {
+                        releaseOldCallback.complete(Unit)
+                        allowNewFinish.complete(Unit)
+                    }
+                } finally {
+                    store.close()
+                }
+            }
+        }
+
+    @Test
+    fun scenario11_shrinkerPreservesExactFailureSignature() {
+        val ops = listOf("setup", "triggerA", "noise", "triggerB")
+
+        fun run(candidate: List<String>): DifferentialFailure? =
+            when {
+                "setup" in candidate && "triggerB" in candidate -> DifferentialFailure("sig:B", "target failure")
+                "triggerA" in candidate -> DifferentialFailure("sig:A", "unrelated failure")
+                else -> null
+            }
+
+        val minimal = shrinkToSameFailure(ops, "sig:B", ::run)
+        assertEquals(listOf("setup", "triggerB"), minimal)
+        assertEquals("sig:B", run(minimal)?.signature)
     }
 }

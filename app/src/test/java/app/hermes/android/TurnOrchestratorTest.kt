@@ -1,0 +1,1615 @@
+package app.hermes.android
+
+import android.content.SharedPreferences
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+/**
+ * Pure-JVM behavioral tests driving the extracted `TurnOrchestrator` controllers directly
+ * through narrow role-separated ports (`RetirableTurnAccessGuard`, `TurnSettlementPorts`,
+ * `TurnConnectPorts`, `TurnDispatchPorts`). Zero `error(...)` stubs (#1743, #1744, #1745, #1746).
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class TurnOrchestratorTest {
+    @Before fun setMain() = Dispatchers.setMain(Dispatchers.Unconfined)
+
+    @After fun resetMain() = Dispatchers.resetMain()
+
+    private class FakePolicy {
+        var displayAllowed: (String?) -> Boolean = { true }
+        var chatAllowed: (String?) -> Boolean = { true }
+        var denied: (SessionState) -> Boolean = { false }
+        var hidden: (String?, String?) -> Boolean = { _, _ -> false }
+        var attachmentHidden: (String?, NativeAttachment) -> Boolean = { _, _ -> false }
+        var groupRoom: (SessionState) -> Boolean = { false }
+        var activityStarted = true
+        var directoryVerified = true
+        var grantFor: (String) -> Long? = { 1L }
+        var canReceiveChatHook: ((String, Long) -> Boolean)? = null
+        var minimal = false
+        var primaryBot: String? = "alpha"
+        var workspaceOpen = false
+        var inChatDestination = true
+
+        fun snapshot(): TurnLivePolicySnapshot =
+            TurnLivePolicySnapshot(
+                isActivityStarted = { activityStarted },
+                primaryBot = primaryBot,
+                dashboardAccount = null,
+                minimal = minimal,
+                canDisplayProfile = { displayAllowed(it) },
+                canChat = { chatAllowed(it) },
+                isSessionDenied = { denied(it) },
+                isSessionHidden = { profile, id -> hidden(profile, id) },
+                isAttachmentHidden = { profile, attached -> attachmentHidden(profile, attached) },
+                crossesForkBoundary = { false },
+                crossesDirectoryForkBoundary = { false },
+                isDirectoryVerified = { directoryVerified },
+                avatarGrant = { grantFor(it) },
+                canReceiveChat = { profile, grant ->
+                    canReceiveChatHook?.invoke(profile, grant) ?: (chatAllowed(profile) && grantFor(profile) == grant)
+                },
+                captureSessionEpoch = { 1L },
+                isSessionEpochCurrent = { _, epoch -> epoch == 1L },
+                isServerQueueHeld = { false },
+                isServerQueueResuming = { false },
+                hasVerifiedWritableSource = { true },
+                canEditTarget = { true },
+                hasGroupRoom = { groupRoom(it) },
+                routeEpoch = { 1L },
+                isSingleEntryActive = { _, _ -> true },
+                isSingleEntryStillSending = { _, _, _, _ -> true },
+                mayDispatchRetryTicket = { _, _ -> true },
+                isDirectoryArchived = { false },
+                isDirectoryDenied = { false },
+                isProfileChatUnavailable = { false },
+                isAwaitingDirectoryCheck = { false },
+                isAwaitingRecovery = { false },
+                isHistoryProfileAllowed = { true },
+                isStructuredReplyAllowed = { true },
+                isReferenceAllowed = { true },
+                allowsPhoneLocation = { _, _ -> false },
+                matchesPromptSnapshot = { _, _, _, _ -> true },
+                isInChatDestination = { inChatDestination },
+                isWorkspaceOpen = { workspaceOpen },
+            )
+    }
+
+    private class FakeSettlementPorts(
+        override val state: ChatState,
+        override val scope: CoroutineScope,
+        override val prefs: SharedPreferences,
+        override val accountKey: String = "acct-test",
+    ) : TurnSettlementPorts {
+        var recordCommitCalls = 0
+        var captureSubagentsHook: (SessionState, LiveTurn, NativeCompletion?) -> NativeSubagentCursor? = { _, _, _ -> null }
+        var lastSuggestionCanShow: (() -> Boolean)? = null
+        var unauthorizedCalls = 0
+        var persistCalls = 0
+        var notifyDirectoryHook: (String?) -> Unit = {}
+        override val ownerIdentity: () -> String = { accountKey }
+
+        override fun artifactSourceVerified(
+            source: ReplyArtifactSource?,
+            s: SessionState,
+        ): ((ChatMsg) -> ChatMsg)? = null
+
+        override fun searchInvalidationEpoch(storedSessionId: String): Long = 0L
+
+        override fun searchLocalSupersedeEpoch(storedSessionId: String): Long = 0L
+
+        override fun recordCommitArtifacts(
+            s: SessionState,
+            turn: LiveTurn,
+            message: ChatMsg,
+            row: Long?,
+            searchEntry: DirectorySession?,
+            acceptedUser: ChatMsg?,
+            notice: ChatMsg?,
+            expectedSearchEpoch: Long?,
+            expectedLocalSupersedeEpoch: Long?,
+        ) {
+            recordCommitCalls++
+        }
+
+        override fun recordCommitUserOrNoticeSearch(
+            searchEntry: DirectorySession,
+            acceptedUser: ChatMsg?,
+            notice: ChatMsg?,
+            expectedSearchEpoch: Long?,
+            expectedLocalSupersedeEpoch: Long?,
+        ) = Unit
+
+        override fun captureSubagents(
+            s: SessionState,
+            turn: LiveTurn,
+            completion: NativeCompletion?,
+        ): NativeSubagentCursor? = captureSubagentsHook(s, turn, completion)
+
+        override fun watchSubagents(
+            s: SessionState,
+            restart: Boolean,
+        ) = Unit
+
+        override fun fetchTitle(s: SessionState) = Unit
+
+        override fun rememberSentPhotos(
+            profile: String,
+            stored: String,
+            uploadSession: String,
+            referenceRow: Long,
+            checkpoint: NativeCheckpoint,
+            pendingText: String,
+        ) = Unit
+
+        override fun rememberWorkgroupOriginals(
+            s: SessionState,
+            reply: ChatMsg,
+            originalFiles: List<ComposerAttachment>,
+        ) = Unit
+
+        override fun notifyDirectoryChanged(profile: String?) = notifyDirectoryHook(profile)
+
+        override fun completeRewindSubmittedRecovery(
+            s: SessionState,
+            submissionId: String,
+        ) = Unit
+
+        override fun recordTerminalFailure(
+            s: SessionState,
+            turn: LiveTurn,
+            checkpoint: NativeCheckpoint?,
+            result: NativeCompletion,
+            refusal: Exception?,
+            submissionId: String,
+            recoveredNotice: String?,
+        ) = Unit
+
+        override fun captureTurnResult(
+            s: SessionState,
+            turn: LiveTurn,
+            result: NativeCompletion,
+        ) = Unit
+
+        override fun startPromptSuggestions(
+            s: SessionState,
+            turn: LiveTurn,
+            profile: String,
+            canShow: () -> Boolean,
+        ) {
+            lastSuggestionCanShow = canShow
+        }
+
+        override fun persistWorkspace(
+            sync: Boolean,
+            editComposer: ((SharedPreferences.Editor) -> Unit)?,
+        ): Boolean {
+            persistCalls++
+            return true
+        }
+
+        override fun clearDraft(
+            slot: String,
+            expected: PendingDraft,
+        ) = Unit
+
+        override fun findSubmissionDraft(
+            profile: String?,
+            key: String,
+            text: String,
+            files: List<ComposerAttachment>,
+            firstTurn: FirstTurnModel?,
+        ): PendingDraft? = null
+
+        override fun clearTransferredDraft(
+            original: PendingDraft?,
+            profile: String?,
+            key: String,
+            text: String,
+            files: List<ComposerAttachment>,
+            firstTurn: FirstTurnModel?,
+        ) = Unit
+
+        override fun requestSessionHistory(
+            s: SessionState,
+            force: Boolean,
+        ) = Unit
+
+        override fun stopPhoneWork(
+            owner: String,
+            stopped: StopRecord,
+        ): Boolean = true
+
+        override fun reviewObservedPrompt(
+            s: SessionState,
+            turn: LiveTurn,
+            finish: (NativeCompletion) -> Unit,
+            unauthorized: (Int) -> Unit,
+        ) = Unit
+
+        override fun reviewDetachedPrompt(
+            s: SessionState,
+            turn: LiveTurn,
+            manual: Boolean,
+            persist: () -> Boolean,
+            finish: (NativeCompletion) -> Unit,
+            unauthorized: (Int) -> Unit,
+        ) = Unit
+
+        override fun serverQueueSupportsHold(sessionKey: String): Boolean = false
+
+        override fun markServerQueueTemporarilyHeld(sessionKey: String) = Unit
+
+        override fun evaluateRetryLast(
+            s: SessionState,
+            turn: LiveTurn,
+            action: NativeRecoveryAction,
+            confirmReplay: Boolean,
+        ): RetryLastPlan = RetryLastPlan.Ignore
+
+        override fun handle401(genAtRequest: Int) {
+            unauthorizedCalls++
+        }
+    }
+
+    private class FakeConnectPorts(
+        override val state: ChatState,
+        override val scope: CoroutineScope,
+        override val prefs: SharedPreferences,
+        private val displayAllowed: (String?) -> Boolean,
+        override val accountKey: String = "acct-test",
+    ) : TurnConnectPorts {
+        var clearRevokedCalls = 0
+        var gatewayAuth: Long = 10L
+        var openCalls = 0
+        var persistCalls = 0
+        var contractObservedCalls = 0
+        var unauthorizedCalls = 0
+        var reportRouteFailureCalls = 0
+        var recordSubmissionFailureCalls = 0
+        var reportRouteFailureHook: ((String, Exception, Boolean, Long) -> Unit)? = null
+        var openHook: suspend (String, Long, NativeReplayCursor?) -> NativeGatewayConnection = { _, _, _ ->
+            throw ApiException("unexpected open")
+        }
+        override val ownerIdentity: () -> String = { accountKey }
+
+        override fun gatewayAuthGeneration(profile: String): Long = gatewayAuth
+
+        override suspend fun openGateway(
+            profile: String,
+            expectedAuthentication: Long,
+            reconnect: NativeReplayCursor?,
+        ): NativeGatewayConnection {
+            openCalls++
+            return openHook(profile, expectedAuthentication, reconnect)
+        }
+
+        override fun socketRouteEpoch(profile: String): Long = 1L
+
+        override fun checkUserOpening(
+            profile: String,
+            sessionId: String,
+        ) = Unit
+
+        override suspend fun requireAuthorized(profile: String) = Unit
+
+        override fun onContractObserved(
+            profile: String,
+            contract: NativeChatContract,
+        ) {
+            contractObservedCalls++
+        }
+
+        override fun quarantineForkSession(s: SessionState) = Unit
+
+        override fun sessionAliases(
+            profile: String,
+            id: String?,
+        ): Set<String> = emptySet()
+
+        override fun reanchorArtifactSource(
+            existing: ReplyArtifactSource?,
+            s: SessionState,
+            attached: NativeAttachment,
+            requestedId: String?,
+            aliases: Set<String>,
+        ): ReplyArtifactSource? = existing
+
+        override fun captureArtifactSource(s: SessionState): ReplyArtifactSource? = null
+
+        override fun recordAttachmentSnapshot(
+            sessionKey: String,
+            attached: NativeAttachment,
+            profile: String,
+        ) = Unit
+
+        override fun seedSessionParameters(
+            sessionKey: String,
+            profile: String,
+            attached: NativeAttachment,
+            firstTurn: FirstTurnModel?,
+            firstTurnVerified: Boolean,
+        ) = Unit
+
+        override fun searchInvalidationEpoch(storedSessionId: String): Long = 0L
+
+        override fun searchLocalSupersedeEpoch(storedSessionId: String): Long = 0L
+
+        override fun recordLocalSearchAccepted(
+            entry: DirectorySession,
+            accepted: ChatMsg,
+            expectedEpoch: Long?,
+            expectedSupersede: Long?,
+        ) = Unit
+
+        override fun persistWorkspace(sync: Boolean): Boolean {
+            persistCalls++
+            return true
+        }
+
+        override fun clearTransferredDraft(
+            original: PendingDraft?,
+            profile: String?,
+            key: String,
+            text: String,
+            files: List<ComposerAttachment>,
+            firstTurn: FirstTurnModel?,
+        ) = Unit
+
+        override fun observeRelay(
+            attached: NativeAttachment,
+            profile: String,
+        ): RelayWindow? = null
+
+        override fun readAttachment(attachment: ComposerAttachment): ByteArray = ByteArray(0)
+
+        override suspend fun verifyPlacement(
+            placement: ProjectPlacement,
+            profile: String,
+            attached: NativeAttachment,
+            check: () -> Unit,
+        ) = Unit
+
+        override suspend fun checkReferences(
+            selection: ReferenceSelection,
+            destination: ReferenceTarget,
+            connection: NativeGatewayConnection,
+        ) = Unit
+
+        override fun captureSubagents(
+            s: SessionState,
+            turn: LiveTurn,
+        ) = Unit
+
+        override fun markRewindSubmissionAccepted(
+            s: SessionState,
+            submissionId: String,
+            admissionId: String,
+        ) = Unit
+
+        override fun requestSessionHistory(
+            s: SessionState,
+            force: Boolean,
+        ) = Unit
+
+        override fun handle401(genAtRequest: Int) {
+            unauthorizedCalls++
+        }
+
+        override fun reportChatRouteFailure(
+            profile: String,
+            error: Exception,
+            creating: Boolean,
+            expectedGrant: Long,
+        ) {
+            reportRouteFailureCalls++
+            reportRouteFailureHook?.invoke(profile, error, creating, expectedGrant)
+        }
+
+        override fun recordSubmissionFailure(
+            s: SessionState,
+            turn: LiveTurn,
+            pending: NativeCheckpoint,
+            error: Exception,
+            safe: Boolean,
+            submissionId: String,
+        ) {
+            recordSubmissionFailureCalls++
+        }
+
+        override fun clearRevokedSession(s: SessionState) {
+            clearRevokedCalls++
+            clearRevokedProfileHistory(listOf(s), awaitingDirectoryCheck = false, coordinator = state.turnExecution) {
+                displayAllowed(it)
+            }
+        }
+
+        override fun mergeResolvedAliasShell(
+            s: SessionState,
+            same: SessionState,
+            cancelDuplicate: (SessionState) -> Unit,
+        ): String? = null
+
+        override fun branchPrefs(profile: String?): SharedPreferences = prefs
+
+        override fun launchForkConfirm(work: suspend () -> Unit): Job = scope.launch { work() }
+    }
+
+    private class FakeDispatchPorts(
+        override val state: ChatState,
+        override val scope: CoroutineScope,
+        override val prefs: SharedPreferences,
+        override val accountKey: String = "acct-test",
+    ) : TurnDispatchPorts {
+        override val mobileActions: MobileActionChat? = null
+        var sendGroupCalls = 0
+        var persistNewDraftCalls = 0
+        var persistWorkspaceCalls = 0
+        var startedForegroundCalls = 0
+        var unauthorizedCalls = 0
+        val contracts: MutableMap<String, NativeChatContract> = mutableMapOf()
+        var preparePhoneHook: suspend (SessionState, String, Boolean, (PhonePromptPreview, String?) -> Unit) -> PreparedPhonePrompt? =
+            { _, _, first, _ -> PreparedPhonePrompt(PhonePromptPreview(emptyList(), null), "fp-1", first) }
+        var prepareProjectHook: (
+            suspend (ProjectOpening, Boolean, FirstTurnModel?, () -> Boolean, (NativeAttachment) -> Boolean) -> PreparedProjectSession
+        )? = null
+
+        override fun captureProjectOpeningGuard(opening: ProjectOpening): () -> Boolean = { true }
+
+        override fun persistWorkspace(
+            sync: Boolean,
+            editComposer: ((SharedPreferences.Editor) -> Unit)?,
+        ): Boolean {
+            persistWorkspaceCalls++
+            return true
+        }
+
+        override fun sendGroup(
+            s: SessionState,
+            text: String,
+            files: List<ComposerAttachment>,
+            consumeDraft: Boolean,
+            finishEdit: (Boolean) -> Unit,
+        ): Boolean {
+            sendGroupCalls++
+            return true
+        }
+
+        override fun inputHistoryFor(target: SessionState): ComposerHistory? = null
+
+        override fun captureArtifactSource(s: SessionState): ReplyArtifactSource? = null
+
+        override fun findSubmissionDraft(
+            profile: String?,
+            key: String,
+            text: String,
+            files: List<ComposerAttachment>,
+            firstTurn: FirstTurnModel?,
+        ): PendingDraft? = null
+
+        override fun chatContract(profile: String?): NativeChatContract? = profile?.let(contracts::get)
+
+        override fun setChatContract(
+            profile: String,
+            contract: NativeChatContract,
+        ) {
+            contracts[profile] = contract
+        }
+
+        override suspend fun preparePhonePrompt(
+            session: SessionState,
+            profile: String,
+            first: Boolean,
+            onOrdinary: (PhonePromptPreview, String?) -> Unit,
+        ): PreparedPhonePrompt? = preparePhoneHook(session, profile, first, onOrdinary)
+
+        override suspend fun prepareProjectOpening(
+            opening: ProjectOpening,
+            hasAttachments: Boolean,
+            firstTurn: FirstTurnModel?,
+            current: () -> Boolean,
+            allowed: (NativeAttachment) -> Boolean,
+        ): PreparedProjectSession {
+            val hook =
+                prepareProjectHook
+                    ?: throw UnsupportedOperationException("prepareProjectHook not configured")
+            return hook(opening, hasAttachments, firstTurn, current, allowed)
+        }
+
+        override fun persistNewSessionDraft(
+            key: String,
+            text: String,
+            profile: String?,
+            attachments: List<ComposerAttachment>,
+            phonePrompt: String,
+            phonePromptFingerprint: String?,
+            phonePromptFirst: Boolean,
+            locationUse: PhoneLocationPrecision?,
+            fromQueue: Boolean,
+            firstTurn: FirstTurnModel?,
+            separateDraft: Boolean,
+            onPersisted: (PendingDraft) -> Unit,
+            editComposer: (SharedPreferences.Editor) -> Unit,
+        ): Boolean {
+            persistNewDraftCalls++
+            return true
+        }
+
+        override fun rememberSentAttachments(
+            sessionKey: String,
+            attachments: List<ComposerAttachment>,
+            profile: String?,
+        ) = Unit
+
+        override fun startedForegroundReply(
+            s: SessionState,
+            turn: LiveTurn,
+            restoring: Boolean,
+        ) {
+            startedForegroundCalls++
+        }
+
+        override fun handle401(genAtRequest: Int) {
+            unauthorizedCalls++
+        }
+    }
+
+    private class Harness(
+        scope: CoroutineScope,
+        accountKey: String = "acct-a",
+        authGeneration: Int = 1,
+    ) {
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val state =
+            ChatState(ComposerDraftStore(prefs)).apply {
+                logged = true
+                this.authGeneration = authGeneration
+            }
+        val policy = FakePolicy()
+        val guard = RetirableTurnAccessGuard(state, authGeneration, policy.snapshot())
+        val settlement = FakeSettlementPorts(state, scope, prefs, accountKey)
+        val connect = FakeConnectPorts(state, scope, prefs, displayAllowed = { guard.canDisplayProfile(it) }, accountKey)
+        val dispatch = FakeDispatchPorts(state, scope, prefs, accountKey)
+        val orchestrator = TurnOrchestrator(guard, settlement, connect, dispatch)
+    }
+
+    @Test
+    fun commitTurnUsesSingleCommitLatchAndDropsHiddenSession() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val h = Harness(scope)
+            val session =
+                SessionState("s-hidden").apply {
+                    botProfile = "alpha"
+                    sessionId = "sid-1"
+                }
+            val turn =
+                LiveTurn(createKey = "ck-1").apply {
+                    parts += Part.Text("secret")
+                    endedStatus = "completed"
+                }
+            session.live = turn
+            session.approvalBusy = "req-1"
+            h.policy.hidden = { _, sid -> sid == "sid-1" }
+
+            h.orchestrator.commitTurn(session, turn)
+            assertNull(session.live)
+            assertNull(session.approvalBusy)
+            assertEquals(0, h.settlement.recordCommitCalls)
+            assertTrue(h.state.turnExecution.isCommitted(turn))
+
+            // Second commit attempt with the same turn is ignored even if re-attached.
+            session.live = turn
+            h.policy.hidden = { _, _ -> false }
+            h.orchestrator.commitTurn(session, turn)
+            assertEquals(0, h.settlement.recordCommitCalls)
+            assertSame(turn, session.live)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun finishNativeReleasesClaimWhenGuardThrowsAndAllowsRetry() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val h = Harness(scope)
+            val session =
+                SessionState("s-fin").apply {
+                    botProfile = "alpha"
+                    sessionId = "sid-fin"
+                }
+            val turn =
+                LiveTurn(createKey = "ck-fin").apply {
+                    native = NativeTurnStream(NativeCheckpoint())
+                }
+            session.live = turn
+            var shouldThrow = true
+            h.settlement.captureSubagentsHook = { _, _, _ ->
+                if (shouldThrow) error("boom")
+                null
+            }
+
+            assertTrue(
+                runCatching {
+                    h.orchestrator.finishNative(session, turn, NativeCompletion("completed"))
+                }.isFailure,
+            )
+            assertFalse(h.state.turnExecution.isFinished(turn))
+
+            shouldThrow = false
+            h.policy.displayAllowed = { false }
+            h.orchestrator.finishNative(session, turn, NativeCompletion("completed"))
+            assertTrue(h.state.turnExecution.isFinished(turn))
+            assertNull(session.live)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun stopPreSubmissionCancelsOnlyMatchingTurnAndLeavesBotBIntact() =
+        runBlocking {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+            try {
+                val h = Harness(scope)
+                val sA =
+                    SessionState("a").apply {
+                        botProfile = "alpha"
+                        sessionId = "shared-sid"
+                        lastCreateKey = "sub-a"
+                        nativePending = NativeCheckpoint(maybeAccepted = false)
+                    }
+                val sB =
+                    SessionState("b").apply {
+                        botProfile = "beta"
+                        sessionId = "shared-sid"
+                        lastCreateKey = "sub-b"
+                        nativePending = NativeCheckpoint(maybeAccepted = false)
+                    }
+                h.state.sessions[sA.key] = sA
+                h.state.sessions[sB.key] = sB
+
+                val turnA = LiveTurn(createKey = "sub-a").apply { native = NativeTurnStream(sA.nativePending!!) }
+                val turnB = LiveTurn(createKey = "sub-b").apply { native = NativeTurnStream(sB.nativePending!!) }
+                val jobA = scope.launch(Dispatchers.Default, start = CoroutineStart.LAZY) {}
+                val jobB = scope.launch(Dispatchers.Default, start = CoroutineStart.LAZY) {}
+                sA.live = turnA
+                sB.live = turnB
+                requireNotNull(h.state.turnExecution.attachJob(sA, ExecutionKind.TURN, jobA, turn = turnA))
+                requireNotNull(h.state.turnExecution.attachJob(sB, ExecutionKind.TURN, jobB, turn = turnB))
+
+                // Mismatched turn leaves Bot A untouched.
+                h.orchestrator.stop(sA, LiveTurn(createKey = "wrong"))
+                assertTrue(h.state.turnExecution.hasActiveOwner(sA))
+                assertSame(turnA, sA.live)
+
+                // Matching pre-submission stop cancels Bot A without touching Bot B.
+                h.policy.displayAllowed = { it == "alpha" || it == "beta" }
+                h.policy.hidden = { _, _ -> false }
+                sA.pendingText = ""
+                sA.nativePending = NativeCheckpoint(maybeAccepted = false)
+                h.orchestrator.stop(sA, turnA)
+                assertTrue(jobA.isCancelled)
+                assertFalse(h.state.turnExecution.hasActiveOwner(sA))
+                assertTrue(turnA.finished)
+                assertEquals("cancelled", turnA.endedStatus)
+                assertTrue(h.state.turnExecution.hasActiveOwner(sB))
+                assertFalse(jobB.isCancelled)
+                assertSame(turnB, sB.live)
+                jobB.cancel()
+            } finally {
+                scope.cancel()
+            }
+        }
+
+    @Test
+    fun sendChecksSourcesAccessQueueAndGroupDelegation() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val h = Harness(scope)
+            val session =
+                SessionState("s-send").apply {
+                    botProfile = "alpha"
+                    sessionId = "sid-send"
+                }
+
+            val ref =
+                ReferenceSelection(
+                    target = ReferenceTarget("alpha", "proj", "sid-send"),
+                    items = listOf(SessionReference("sid-other", "title")),
+                )
+            session.saveComposer(ComposerQueue(draftReferences = ref))
+            h.orchestrator.send(session, "hi", fromEditor = false)
+            assertTrue(session.feedback.hasIssue(SessionIssue.Sources))
+
+            session.saveComposer(ComposerQueue())
+            h.policy.chatAllowed = { false }
+            h.orchestrator.send(session, "hi", fromEditor = true)
+            assertTrue(session.feedback.hasIssue(SessionIssue.Access))
+
+            h.policy.chatAllowed = { true }
+            h.policy.groupRoom = { true }
+            h.orchestrator.send(session, "hello group", fromEditor = true)
+            assertEquals(1, h.dispatch.sendGroupCalls)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun startNativeAndConnectNativeReleasePreflightLeaseOnEarlyReject() =
+        runBlocking {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+            try {
+                val h = Harness(scope)
+                val session =
+                    SessionState("s-start").apply {
+                        botProfile = "alpha"
+                        sessionId = "sid-start"
+                    }
+
+                // Early guard failure (blank text) releases preflight lease automatically.
+                assertFalse(h.orchestrator.startNative(session, "   ", "k-blank"))
+                assertFalse(h.state.turnExecution.hasActiveOwner(session))
+
+                // Concurrent startNative is rejected while preflight lease is held.
+                val held = requireNotNull(h.state.turnExecution.tryAcquirePreflight(session))
+                assertFalse(h.orchestrator.startNative(session, "hello", "k-dup"))
+                held.release()
+                assertFalse(h.state.turnExecution.hasActiveOwner(session))
+
+                // connectNative rejects and releases preflight lease when bot cannot chat.
+                val lease = requireNotNull(h.state.turnExecution.tryAcquirePreflight(session))
+                val turn = LiveTurn(createKey = "k-conn").apply { native = NativeTurnStream(NativeCheckpoint()) }
+                h.policy.chatAllowed = { false }
+                var outcome: Result<Unit>? = null
+                h.orchestrator.connectNative(session, turn, onAdmissionOutcome = { outcome = it }, preflightLease = lease)
+                assertNotNull(outcome)
+                assertTrue(outcome!!.isFailure)
+                assertFalse(lease.isCurrent())
+                assertFalse(h.state.turnExecution.hasActiveOwner(session))
+
+                // Invalidated lease is also rejected without altering ownership.
+                val stale = requireNotNull(h.state.turnExecution.tryAcquirePreflight(session))
+                stale.release()
+                h.policy.chatAllowed = { true }
+                var staleOutcome: Result<Unit>? = null
+                h.orchestrator.connectNative(session, turn, onAdmissionOutcome = { staleOutcome = it }, preflightLease = stale)
+                assertTrue(staleOutcome!!.isFailure)
+                assertFalse(h.state.turnExecution.hasActiveOwner(session))
+            } finally {
+                scope.cancel()
+            }
+        }
+
+    @Test
+    fun observeDirectorySessionRevokesWhenDisallowedAndNeverLeaksOpeningFlag() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val h = Harness(scope)
+            val session =
+                SessionState("s-obs").apply {
+                    botProfile = "alpha"
+                    sessionId = "sid-obs"
+                    directoryOpening = true
+                }
+
+            h.policy.displayAllowed = { false }
+            h.orchestrator.observeDirectorySession(session)
+            assertEquals(1, h.connect.clearRevokedCalls)
+            assertFalse(session.directoryOpening)
+
+            // Null grant aborts early without leaking directoryOpening = true.
+            h.policy.displayAllowed = { true }
+            h.policy.grantFor = { null }
+            h.orchestrator.observeDirectorySession(session)
+            assertFalse(session.directoryOpening)
+            assertFalse(h.state.turnExecution.hasActiveOwner(session))
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun oldOrchestratorAfterRetireOrAccountSwitchVetoesSuspendedWorkWithoutWritingToNewHost(): Unit =
+        runBlocking {
+            val scopeA = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val scopeB = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val hostA = Harness(scopeA, accountKey = "acct-a", authGeneration = 1)
+                val hostB = Harness(scopeB, accountKey = "acct-b", authGeneration = 2)
+                val sessionA =
+                    SessionState("s-acct-a").apply {
+                        botProfile = "alpha"
+                        sessionId = "sid-a"
+                    }
+                hostA.state.sessions[sessionA.key] = sessionA
+                hostA.state.currentKey = sessionA.key
+
+                val enteredPrepare = CompletableDeferred<Unit>()
+                val resumePrepare = CompletableDeferred<Unit>()
+                hostA.dispatch.preparePhoneHook = { _, _, first, _ ->
+                    enteredPrepare.complete(Unit)
+                    resumePrepare.await()
+                    PreparedPhonePrompt(
+                        PhonePromptPreview(listOf(PromptPreviewRow(PromptPhase.Every, "stale", "stale")), null),
+                        "fp-stale",
+                        first,
+                    )
+                }
+
+                val pendingSend =
+                    launch(Dispatchers.Default) {
+                        val started = hostA.orchestrator.startNative(sessionA, "stale draft", "k-stale")
+                        assertFalse(started)
+                    }
+                enteredPrepare.await()
+
+                // Account switch / composition disposal retires A and advances auth generation before A resumes.
+                hostA.orchestrator.retire()
+                hostA.state.authGeneration = 2
+
+                resumePrepare.complete(Unit)
+                pendingSend.join()
+
+                assertTrue(hostA.guard.retired)
+                assertFalse(hostA.guard.isLogged)
+                assertFalse(hostA.guard.canChat("alpha"))
+                assertEquals(0, hostA.dispatch.persistNewDraftCalls)
+                assertEquals(0, hostA.dispatch.persistWorkspaceCalls)
+                assertEquals(0, hostA.dispatch.startedForegroundCalls)
+                assertEquals(0, hostA.connect.openCalls)
+                assertEquals(0, hostA.dispatch.unauthorizedCalls)
+                assertEquals(0, hostB.dispatch.persistNewDraftCalls)
+                assertEquals(0, hostB.dispatch.persistWorkspaceCalls)
+                assertEquals(0, hostB.dispatch.startedForegroundCalls)
+                assertEquals(0, hostB.connect.openCalls)
+                assertNull(sessionA.live)
+                assertNull(sessionA.nativePending)
+                assertFalse(hostA.state.turnExecution.hasActiveOwner(sessionA))
+
+                // Host B remains completely healthy and unaffected.
+                assertTrue(hostB.guard.isLogged)
+                assertTrue(hostB.guard.canChat("alpha"))
+                val sessionB =
+                    SessionState("s-acct-b").apply {
+                        botProfile = "alpha"
+                        sessionId = "sid-b"
+                    }
+                hostB.state.sessions[sessionB.key] = sessionB
+                hostB.state.currentKey = sessionB.key
+                assertTrue(hostB.orchestrator.startNative(sessionB, "fresh draft", "k-fresh"))
+                assertEquals(1, hostB.dispatch.startedForegroundCalls)
+                assertEquals(1, hostB.dispatch.persistWorkspaceCalls)
+                hostB.state.turnExecution.invalidateAndCancel(sessionB)
+            } finally {
+                scopeA.cancel()
+                scopeB.cancel()
+            }
+        }
+
+    @Test
+    fun preparePhonePromptNullReportsChangedSettingsAndAbortsSend() =
+        runBlocking {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+            try {
+                val h = Harness(scope)
+                val session =
+                    SessionState("s-prompt-changed").apply {
+                        botProfile = "alpha"
+                        sessionId = "sid-pc"
+                    }
+                h.state.sessions[session.key] = session
+                h.state.currentKey = session.key
+                h.dispatch.preparePhoneHook = { _, _, _, _ -> null }
+
+                assertFalse(h.orchestrator.startNative(session, "hello", "k-pc"))
+                assertTrue(session.feedback.hasIssue(SessionIssue.Sending))
+                assertEquals(0, h.dispatch.persistWorkspaceCalls)
+                assertEquals(0, h.dispatch.startedForegroundCalls)
+                assertNull(session.live)
+            } finally {
+                scope.cancel()
+            }
+        }
+
+    @Test
+    fun promptSuggestionsTracksLiveWorkspaceOpenState() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val h = Harness(scope)
+            val session =
+                SessionState("s-sugg").apply {
+                    botProfile = "alpha"
+                    sessionId = "sid-sugg"
+                }
+            h.state.sessions[session.key] = session
+            h.state.currentKey = session.key
+            val turn =
+                LiveTurn(createKey = "ck-sugg").apply {
+                    native = NativeTurnStream(NativeCheckpoint())
+                }
+            session.live = turn
+
+            h.orchestrator.finishNative(session, turn, NativeCompletion("completed"))
+            val canShow = requireNotNull(h.settlement.lastSuggestionCanShow)
+            assertTrue(canShow())
+
+            // Opening a branch/workspace must immediately flip canShow() to false without recreating the orchestrator (#1745).
+            h.policy.workspaceOpen = true
+            assertFalse(canShow())
+
+            h.policy.workspaceOpen = false
+            assertTrue(canShow())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun ordinaryDirectoryRefreshAndExternalChannelTogglePreserveInFlightTurn() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val h = Harness(scope, accountKey = "acct-live", authGeneration = 1)
+            val pollingV1 = mutableListOf<String?>()
+            val pollingV2 = mutableListOf<String?>()
+            var activePolling = pollingV1
+            h.settlement.notifyDirectoryHook = { profile -> activePolling += profile }
+
+            val session =
+                SessionState("s-inflight").apply {
+                    botProfile = "alpha"
+                    sessionId = "sid-inflight"
+                    lastCreateKey = "sub-1"
+                    pendingText = "hello"
+                    nativePending = NativeCheckpoint(admissionId = "adm-1", maybeAccepted = true)
+                }
+            h.state.sessions[session.key] = session
+            h.state.currentKey = session.key
+            val turn =
+                LiveTurn(createKey = "sub-1").apply {
+                    parts += Part.Text("reply")
+                    native = NativeTurnStream(session.nativePending!!).apply { bind("adm-1", 1) }
+                }
+            session.live = turn
+
+            // Simulate flipping includeExternalChannels / rebuilding directoryPolling and publishing updated read-only policy.
+            activePolling = pollingV2
+            h.orchestrator.publishPolicy(h.policy.snapshot())
+            assertFalse(h.guard.retired)
+            assertTrue(h.guard.isLogged)
+
+            // Delayed normal receipt settles cleanly exactly once through the current polling ref.
+            h.orchestrator.finishNative(session, turn, NativeCompletion("completed"))
+            h.orchestrator.commitTurn(session, turn)
+            h.orchestrator.commitTurn(session, turn)
+            assertEquals(1, h.settlement.recordCommitCalls)
+            assertEquals(0, pollingV1.size)
+            assertEquals(listOf("alpha"), pollingV2)
+            assertNull(session.live)
+            assertNull(session.nativePending)
+            assertFalse(h.state.turnExecution.hasActiveOwner(session))
+            assertTrue(h.state.turnExecution.isCommitted(turn))
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun retireAloneVetoesDelayedReceiptAndCommitWithoutAuthChange() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val hRetire = Harness(scope, accountKey = "acct-old", authGeneration = 1)
+            val retiredPolling = mutableListOf<String?>()
+            hRetire.settlement.notifyDirectoryHook = { profile -> retiredPolling += profile }
+            val sOld =
+                SessionState("s-old").apply {
+                    botProfile = "alpha"
+                    sessionId = "sid-old"
+                    lastCreateKey = "sub-old"
+                    pendingText = "hi"
+                    nativePending = NativeCheckpoint(admissionId = "adm-old", maybeAccepted = true)
+                }
+            hRetire.state.sessions[sOld.key] = sOld
+            hRetire.state.currentKey = sOld.key
+            val turnOld =
+                LiveTurn(createKey = "sub-old").apply {
+                    parts += Part.Text("stale")
+                    native = NativeTurnStream(sOld.nativePending!!).apply { bind("adm-old", 1) }
+                }
+            sOld.live = turnOld
+
+            // Retire ONLY — authGeneration remains unchanged.
+            hRetire.orchestrator.retire()
+            hRetire.orchestrator.finishNative(sOld, turnOld, NativeCompletion("completed"))
+            hRetire.orchestrator.commitTurn(sOld, turnOld)
+            assertEquals(1, hRetire.state.authGeneration)
+            assertEquals(0, hRetire.settlement.recordCommitCalls)
+            assertEquals(0, hRetire.settlement.persistCalls)
+            assertTrue(retiredPolling.isEmpty())
+            assertFalse(hRetire.state.turnExecution.isCommitted(turnOld))
+            assertTrue(hRetire.guard.isMinimalMode)
+            assertTrue(hRetire.guard.isWorkspaceOpen())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun authGenerationAdvanceAloneVetoesDelayedReceiptAndCommitWithoutRetire() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val hAuth = Harness(scope, accountKey = "acct-auth", authGeneration = 1)
+            val authPolling = mutableListOf<String?>()
+            hAuth.settlement.notifyDirectoryHook = { profile -> authPolling += profile }
+            val sOld =
+                SessionState("s-auth-old").apply {
+                    botProfile = "alpha"
+                    sessionId = "sid-auth-old"
+                    lastCreateKey = "sub-auth-old"
+                    pendingText = "hi"
+                    nativePending = NativeCheckpoint(admissionId = "adm-auth", maybeAccepted = true)
+                }
+            hAuth.state.sessions[sOld.key] = sOld
+            hAuth.state.currentKey = sOld.key
+            val turnOld =
+                LiveTurn(createKey = "sub-auth-old").apply {
+                    parts += Part.Text("stale")
+                    native = NativeTurnStream(sOld.nativePending!!).apply { bind("adm-auth", 1) }
+                }
+            sOld.live = turnOld
+
+            // Advance authGeneration ONLY — retire() has NOT been called yet.
+            hAuth.state.authGeneration = 2
+            assertFalse(hAuth.guard.retired)
+            assertFalse(hAuth.guard.isLogged)
+            hAuth.orchestrator.finishNative(sOld, turnOld, NativeCompletion("completed"))
+            hAuth.orchestrator.commitTurn(sOld, turnOld)
+            assertEquals(0, hAuth.settlement.recordCommitCalls)
+            assertEquals(0, hAuth.settlement.persistCalls)
+            assertTrue(authPolling.isEmpty())
+            assertFalse(hAuth.state.turnExecution.isCommitted(turnOld))
+            assertTrue(hAuth.guard.isMinimalMode)
+            assertTrue(hAuth.guard.isWorkspaceOpen())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun submitRewoundTurnThrowsWhenRetiredInsteadOfReturningSilently() =
+        runBlocking {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+            try {
+                val h = Harness(scope)
+                val session =
+                    SessionState("s-rewind-retired").apply {
+                        botProfile = "alpha"
+                        sessionId = "sid-rw"
+                    }
+                h.orchestrator.retire()
+                val outcome =
+                    runCatching {
+                        h.orchestrator.submitRewoundTurn(session, "sub-rw", "draft", emptyList(), null)
+                    }
+                assertTrue(outcome.isFailure)
+                assertTrue(outcome.exceptionOrNull() is IllegalStateException)
+            } finally {
+                scope.cancel()
+            }
+        }
+
+    @Test
+    fun routeFailure404MarkingBotUnavailableStillShowsBeforeAdmissionNoticeAndKeepsDraft(): Unit =
+        runBlocking {
+            withTimeout(10_000L) {
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                val store =
+                    BotProfileStore(
+                        client = BotProfileClient { _, _, _ -> error("Unexpected RPC") },
+                        loadDirectory = { NativeProfileDirectory("alpha", listOf("alpha")) },
+                        dispatcher = Dispatchers.Unconfined,
+                    )
+                try {
+                    store.refreshDirectory()
+                    val grant0 = requireNotNull(store.avatarGrant("alpha"))
+                    val h = Harness(scope)
+                    h.policy.grantFor = { store.avatarGrant(it) }
+                    h.policy.chatAllowed = { store.canStartChat(it) }
+                    h.policy.canReceiveChatHook = { p, g -> store.canReceiveChat(p, g) }
+                    h.policy.displayAllowed = {
+                        canDisplayBotProfile(it, store.directory, store.directoryVerified, store.directoryDenied)
+                    }
+                    h.connect.reportRouteFailureHook = { p, e, c, g ->
+                        store.reportChatRouteFailure(p, e, creating = c, expectedGrant = g)
+                    }
+                    h.connect.openHook = { _, _, _ -> throw ApiException("not found", httpCode = 404) }
+
+                    val pending = NativeCheckpoint(maybeAccepted = false)
+                    val session =
+                        SessionState("s-404-before").apply {
+                            botProfile = "alpha"
+                            sessionId = "sid-404-before"
+                            pendingText = "important draft"
+                            lastCreateKey = "sub-404-before"
+                            nativePending = pending
+                        }
+                    val native = NativeTurnStream(pending)
+                    val turn = LiveTurn(createKey = "sub-404-before").apply { this.native = native }
+                    session.live = turn
+                    h.state.sessions[session.key] = session
+
+                    val outcome = CompletableDeferred<Result<Unit>>()
+                    h.orchestrator.connectNative(session, turn, onAdmissionOutcome = { outcome.complete(it) })
+                    val result = outcome.await()
+                    session.runJob?.join()
+
+                    assertTrue(result.isFailure)
+                    assertTrue("alpha" in store.chatUnavailable)
+                    assertFalse(store.canReceiveChat("alpha", grant0))
+                    assertEquals(1, h.connect.openCalls)
+                    assertEquals(1, h.connect.reportRouteFailureCalls)
+                    assertEquals(1, h.connect.recordSubmissionFailureCalls)
+                    assertEquals("发送中断。原稿已保留。", native.notice)
+                    assertEquals(NativeRecoveryAction.BeforeAdmission, native.recoveryAction)
+                    assertEquals("important draft", session.pendingText)
+                } finally {
+                    scope.cancel()
+                    store.close()
+                }
+            }
+        }
+
+    @Test
+    fun routeFailure404AfterMaybeAcceptedShowsReconnectOnlyWithoutAutoResend(): Unit =
+        runBlocking {
+            withTimeout(10_000L) {
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                val store =
+                    BotProfileStore(
+                        client = BotProfileClient { _, _, _ -> error("Unexpected RPC") },
+                        loadDirectory = { NativeProfileDirectory("alpha", listOf("alpha")) },
+                        dispatcher = Dispatchers.Unconfined,
+                    )
+                try {
+                    store.refreshDirectory()
+                    val grant0 = requireNotNull(store.avatarGrant("alpha"))
+                    val h = Harness(scope)
+                    h.policy.grantFor = { store.avatarGrant(it) }
+                    h.policy.chatAllowed = { store.canStartChat(it) }
+                    h.policy.canReceiveChatHook = { p, g -> store.canReceiveChat(p, g) }
+                    h.policy.displayAllowed = {
+                        canDisplayBotProfile(it, store.directory, store.directoryVerified, store.directoryDenied)
+                    }
+                    h.connect.reportRouteFailureHook = { p, e, c, g ->
+                        store.reportChatRouteFailure(p, e, creating = c, expectedGrant = g)
+                    }
+                    h.connect.openHook = { _, _, _ -> throw ApiException("not found", httpCode = 404) }
+
+                    val pending = NativeCheckpoint("0123456789abcdef0123456789abcdef", 1L, "", maybeAccepted = true)
+                    val session =
+                        SessionState("s-404-maybe").apply {
+                            botProfile = "alpha"
+                            sessionId = "sid-404-maybe"
+                            pendingText = "maybe sent draft"
+                            lastCreateKey = "sub-404-maybe"
+                            nativePending = pending
+                        }
+                    val native = NativeTurnStream(pending)
+                    val turn = LiveTurn(createKey = "sub-404-maybe").apply { this.native = native }
+                    session.live = turn
+                    h.state.sessions[session.key] = session
+
+                    val outcome = CompletableDeferred<Result<Unit>>()
+                    h.orchestrator.connectNative(session, turn, onAdmissionOutcome = { outcome.complete(it) })
+                    val result = outcome.await()
+                    session.runJob?.join()
+
+                    assertTrue(result.isFailure)
+                    assertTrue((result.exceptionOrNull() as? ApiException)?.maybeAccepted == true)
+                    assertTrue("alpha" in store.chatUnavailable)
+                    assertFalse(store.canReceiveChat("alpha", grant0))
+                    assertEquals(1, h.connect.openCalls)
+                    assertEquals(1, h.connect.reportRouteFailureCalls)
+                    assertEquals(0, h.connect.recordSubmissionFailureCalls)
+                    assertEquals("还不确定消息是否送达", native.notice)
+                    assertEquals(NativeRecoveryAction.Reconnect, native.recoveryAction)
+                    assertEquals("maybe sent draft", session.pendingText)
+                    assertTrue(session.nativePending?.maybeAccepted == true)
+                } finally {
+                    scope.cancel()
+                    store.close()
+                }
+            }
+        }
+
+    @Test
+    fun accountSwitchOrRevokeDuringConnectFailureVetoesAllLocalNoticeAndFailureWrites(): Unit =
+        runBlocking {
+            withTimeout(10_000L) {
+                suspend fun assertVetoed(
+                    maybeAccepted: Boolean,
+                    mutate: suspend (Harness, BotProfileStore, MutableSet<String>) -> Unit,
+                ) {
+                    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                    val roster = linkedSetOf("alpha", "beta")
+                    val store =
+                        BotProfileStore(
+                            client = BotProfileClient { _, _, _ -> error("Unexpected RPC") },
+                            loadDirectory = { NativeProfileDirectory(roster.first(), roster.toList()) },
+                            dispatcher = Dispatchers.Unconfined,
+                        )
+                    try {
+                        store.refreshDirectory()
+                        val h = Harness(scope)
+                        h.policy.grantFor = { store.avatarGrant(it) }
+                        h.policy.chatAllowed = { store.canStartChat(it) }
+                        h.policy.canReceiveChatHook = { p, g -> store.canReceiveChat(p, g) }
+                        h.policy.displayAllowed = {
+                            canDisplayBotProfile(it, store.directory, store.directoryVerified, store.directoryDenied)
+                        }
+                        h.connect.reportRouteFailureHook = { p, e, c, g ->
+                            store.reportChatRouteFailure(p, e, creating = c, expectedGrant = g)
+                        }
+                        var mutationApplied = false
+                        h.connect.openHook = { _, _, _ ->
+                            mutate(h, store, roster)
+                            mutationApplied = true
+                            throw ApiException("not found", httpCode = 404)
+                        }
+
+                        val pending =
+                            if (maybeAccepted) {
+                                NativeCheckpoint("0123456789abcdef0123456789abcdef", 1L, "", maybeAccepted = true)
+                            } else {
+                                NativeCheckpoint(maybeAccepted = false)
+                            }
+                        val session =
+                            SessionState("s-veto-$maybeAccepted").apply {
+                                botProfile = "alpha"
+                                sessionId = "sid-veto-$maybeAccepted"
+                                pendingText = "draft-veto"
+                                lastCreateKey = "sub-veto"
+                                nativePending = pending
+                            }
+                        val native = NativeTurnStream(pending)
+                        val turn = LiveTurn(createKey = "sub-veto").apply { this.native = native }
+                        session.live = turn
+                        h.state.sessions[session.key] = session
+
+                        val outcome = CompletableDeferred<Result<Unit>>()
+                        h.orchestrator.connectNative(session, turn, onAdmissionOutcome = { outcome.complete(it) })
+                        outcome.await()
+                        session.runJob?.join()
+
+                        assertEquals(1, h.connect.openCalls)
+                        assertTrue(mutationApplied)
+                        assertFalse("alpha" in store.chatUnavailable)
+                        assertEquals(0, h.connect.reportRouteFailureCalls)
+                        assertEquals(0, h.connect.recordSubmissionFailureCalls)
+                        assertNull(native.notice)
+                        assertNull(native.recoveryAction)
+                        assertEquals("draft-veto", session.pendingText)
+                    } finally {
+                        scope.cancel()
+                        store.close()
+                    }
+                }
+
+                // All 6 (retire+authAdvance, revoke, revoke+regrant) x (BeforeAdmission, maybeAccepted) combinations.
+                assertVetoed(maybeAccepted = false) { h, _, _ ->
+                    h.orchestrator.retire()
+                    h.state.authGeneration = 2
+                }
+                assertVetoed(maybeAccepted = true) { h, _, _ ->
+                    h.orchestrator.retire()
+                    h.state.authGeneration = 2
+                }
+                assertVetoed(maybeAccepted = false) { _, store, roster ->
+                    roster.remove("alpha")
+                    store.refreshDirectory()
+                }
+                assertVetoed(maybeAccepted = true) { _, store, roster ->
+                    roster.remove("alpha")
+                    store.refreshDirectory()
+                }
+                assertVetoed(maybeAccepted = false) { _, store, roster ->
+                    roster.remove("alpha")
+                    store.refreshDirectory()
+                    roster.add("alpha")
+                    store.refreshDirectory()
+                }
+                assertVetoed(maybeAccepted = true) { _, store, roster ->
+                    roster.remove("alpha")
+                    store.refreshDirectory()
+                    roster.add("alpha")
+                    store.refreshDirectory()
+                }
+            }
+        }
+
+    @Test
+    fun refreshUnavailableRouteBeforeAdmissionClearsRouteWithFeedbackWithoutAutoResend(): Unit =
+        runBlocking {
+            withTimeout(10_000L) {
+                val store =
+                    BotProfileStore(
+                        client = BotProfileClient { _, _, _ -> error("Unexpected RPC") },
+                        loadDirectory = { NativeProfileDirectory("alpha", listOf("alpha")) },
+                        dispatcher = Dispatchers.Unconfined,
+                    )
+                try {
+                    store.refreshDirectory()
+                    val grant0 = requireNotNull(store.avatarGrant("alpha"))
+                    store.reportChatRouteFailure("alpha", ApiException("not found", httpCode = 404), expectedGrant = grant0)
+                    assertTrue("alpha" in store.chatUnavailable)
+
+                    val native = NativeTurnStream(NativeCheckpoint(maybeAccepted = false))
+                    native.notice = "发送中断。原稿已保留。"
+                    native.recoveryAction = NativeRecoveryAction.BeforeAdmission
+                    var refreshed = 0
+                    var inspected = 0
+                    var unauthorized = 0
+
+                    refreshUnavailableRouteForTurn(
+                        profile = "alpha",
+                        native = native,
+                        recoveryAction = NativeRecoveryAction.BeforeAdmission,
+                        stillOwns = { store.avatarGrant("alpha") == grant0 },
+                        refreshProfile = {
+                            refreshed++
+                            store.refreshDirectory()
+                        },
+                        clearUnavailable = { store.retryChat(it) },
+                        onInspect = {
+                            inspected++
+                            true
+                        },
+                        onUnauthorized = { unauthorized++ },
+                        formatError = { it.message ?: "error" },
+                    )
+
+                    assertEquals(1, refreshed)
+                    assertEquals(0, inspected)
+                    assertEquals(0, unauthorized)
+                    assertFalse("alpha" in store.chatUnavailable)
+                    assertTrue(store.canReceiveChat("alpha", grant0))
+                    assertEquals("已刷新连接状态，未自动重发。请确认后手动重试。", native.notice)
+                } finally {
+                    store.close()
+                }
+            }
+        }
+
+    @Test
+    fun refreshUnavailableRouteReconnectClearsRouteAndInspectsOnly(): Unit =
+        runBlocking {
+            withTimeout(10_000L) {
+                val store =
+                    BotProfileStore(
+                        client = BotProfileClient { _, _, _ -> error("Unexpected RPC") },
+                        loadDirectory = { NativeProfileDirectory("alpha", listOf("alpha")) },
+                        dispatcher = Dispatchers.Unconfined,
+                    )
+                try {
+                    store.refreshDirectory()
+                    val grant0 = requireNotNull(store.avatarGrant("alpha"))
+                    store.reportChatRouteFailure("alpha", ApiException("not found", httpCode = 404), expectedGrant = grant0)
+
+                    val nativeOk =
+                        NativeTurnStream(NativeCheckpoint("0123456789abcdef0123456789abcdef", 1L, "", maybeAccepted = true))
+                    var inspected = 0
+                    refreshUnavailableRouteForTurn(
+                        profile = "alpha",
+                        native = nativeOk,
+                        recoveryAction = NativeRecoveryAction.Reconnect,
+                        stillOwns = { store.avatarGrant("alpha") == grant0 },
+                        refreshProfile = { store.refreshDirectory() },
+                        clearUnavailable = { store.retryChat(it) },
+                        onInspect = {
+                            inspected++
+                            true
+                        },
+                        onUnauthorized = {},
+                        formatError = { it.message ?: "error" },
+                    )
+                    assertEquals(1, inspected)
+                    assertFalse("alpha" in store.chatUnavailable)
+                    assertEquals("已刷新连接状态，正在核对原消息…", nativeOk.notice)
+
+                    // Fallback message when onInspect returns false.
+                    store.reportChatRouteFailure("alpha", ApiException("not found", httpCode = 405), expectedGrant = grant0)
+                    val nativeFallback =
+                        NativeTurnStream(NativeCheckpoint("0123456789abcdef0123456789abcdef", 1L, "", maybeAccepted = true))
+                    refreshUnavailableRouteForTurn(
+                        profile = "alpha",
+                        native = nativeFallback,
+                        recoveryAction = NativeRecoveryAction.Reconnect,
+                        stillOwns = { store.avatarGrant("alpha") == grant0 },
+                        refreshProfile = { store.refreshDirectory() },
+                        clearUnavailable = { store.retryChat(it) },
+                        onInspect = { false },
+                        onUnauthorized = {},
+                        formatError = { it.message ?: "error" },
+                    )
+                    assertFalse("alpha" in store.chatUnavailable)
+                    assertEquals("已刷新连接状态，暂无法核对原消息。请点击「核对结果」或查看原会话。", nativeFallback.notice)
+                } finally {
+                    store.close()
+                }
+            }
+        }
+
+    @Test
+    fun refreshUnavailableRouteFailureKeepsUnavailableAndShowsExplicitError(): Unit =
+        runBlocking {
+            withTimeout(10_000L) {
+                val store =
+                    BotProfileStore(
+                        client = BotProfileClient { _, _, _ -> error("Unexpected RPC") },
+                        loadDirectory = { NativeProfileDirectory("alpha", listOf("alpha")) },
+                        dispatcher = Dispatchers.Unconfined,
+                    )
+                try {
+                    store.refreshDirectory()
+                    val grant0 = requireNotNull(store.avatarGrant("alpha"))
+                    store.reportChatRouteFailure("alpha", ApiException("not found", httpCode = 404), expectedGrant = grant0)
+
+                    val nativeNet = NativeTurnStream(NativeCheckpoint(maybeAccepted = false))
+                    var inspected = 0
+                    var unauthorized = 0
+                    refreshUnavailableRouteForTurn(
+                        profile = "alpha",
+                        native = nativeNet,
+                        recoveryAction = NativeRecoveryAction.Reconnect,
+                        stillOwns = { store.avatarGrant("alpha") == grant0 },
+                        refreshProfile = { throw ApiException("服务器暂时不可用", httpCode = 503) },
+                        clearUnavailable = { store.retryChat(it) },
+                        onInspect = {
+                            inspected++
+                            true
+                        },
+                        onUnauthorized = { unauthorized++ },
+                        formatError = { it.message ?: "error" },
+                    )
+                    assertTrue("alpha" in store.chatUnavailable)
+                    assertEquals(0, inspected)
+                    assertEquals(0, unauthorized)
+                    assertEquals("刷新失败：服务器暂时不可用。原稿已保留。", nativeNet.notice)
+
+                    // HTTP 401 delegates to onUnauthorized without clearing unavailable.
+                    val native401 = NativeTurnStream(NativeCheckpoint(maybeAccepted = false))
+                    native401.notice = "原提示"
+                    refreshUnavailableRouteForTurn(
+                        profile = "alpha",
+                        native = native401,
+                        recoveryAction = NativeRecoveryAction.BeforeAdmission,
+                        stillOwns = { store.avatarGrant("alpha") == grant0 },
+                        refreshProfile = { throw ApiException("登录已失效", httpCode = 401) },
+                        clearUnavailable = { store.retryChat(it) },
+                        onInspect = {
+                            inspected++
+                            true
+                        },
+                        onUnauthorized = { unauthorized++ },
+                        formatError = { it.message ?: "error" },
+                    )
+                    assertTrue("alpha" in store.chatUnavailable)
+                    assertEquals(0, inspected)
+                    assertEquals(1, unauthorized)
+                } finally {
+                    store.close()
+                }
+            }
+        }
+
+    @Test
+    fun refreshUnavailableRouteAfterAccountSwitchOrRevokeVetoesClearAndNotice(): Unit =
+        runBlocking {
+            withTimeout(10_000L) {
+                val roster = linkedSetOf("alpha", "beta")
+                val store =
+                    BotProfileStore(
+                        client = BotProfileClient { _, _, _ -> error("Unexpected RPC") },
+                        loadDirectory = { NativeProfileDirectory(roster.first(), roster.toList()) },
+                        dispatcher = Dispatchers.Unconfined,
+                    )
+                try {
+                    store.refreshDirectory()
+                    val grant0 = requireNotNull(store.avatarGrant("alpha"))
+                    store.reportChatRouteFailure("alpha", ApiException("not found", httpCode = 404), expectedGrant = grant0)
+
+                    // Case 1: Stale button clicked after account switch.
+                    val nativeStale = NativeTurnStream(NativeCheckpoint(maybeAccepted = false))
+                    nativeStale.notice = "keep"
+                    var refreshCalls = 0
+                    var clearCalls = 0
+                    var inspectCalls = 0
+                    refreshUnavailableRouteForTurn(
+                        profile = "alpha",
+                        native = nativeStale,
+                        recoveryAction = NativeRecoveryAction.Reconnect,
+                        stillOwns = { false },
+                        refreshProfile = { refreshCalls++ },
+                        clearUnavailable = { clearCalls++ },
+                        onInspect = {
+                            inspectCalls++
+                            true
+                        },
+                        onUnauthorized = {},
+                        formatError = { it.message ?: "error" },
+                    )
+                    assertEquals(0, refreshCalls)
+                    assertEquals(0, clearCalls)
+                    assertEquals(0, inspectCalls)
+                    assertTrue("alpha" in store.chatUnavailable)
+                    assertEquals("keep", nativeStale.notice)
+
+                    // Case 2: Revoke and re-grant while refreshProfile is suspended -> vetoes clear & inspect.
+                    val entered = CompletableDeferred<Unit>()
+                    val release = CompletableDeferred<Unit>()
+                    val nativeMid = NativeTurnStream(NativeCheckpoint(maybeAccepted = false))
+                    val job =
+                        launch(Dispatchers.Default) {
+                            refreshUnavailableRouteForTurn(
+                                profile = "alpha",
+                                native = nativeMid,
+                                recoveryAction = NativeRecoveryAction.Reconnect,
+                                stillOwns = { store.avatarGrant("alpha") == grant0 },
+                                refreshProfile = {
+                                    refreshCalls++
+                                    entered.complete(Unit)
+                                    release.await()
+                                },
+                                clearUnavailable = {
+                                    clearCalls++
+                                    store.retryChat(it)
+                                },
+                                onInspect = {
+                                    inspectCalls++
+                                    true
+                                },
+                                onUnauthorized = {},
+                                formatError = { it.message ?: "error" },
+                            )
+                        }
+                    entered.await()
+                    roster.remove("alpha")
+                    store.refreshDirectory()
+                    roster.add("alpha")
+                    store.refreshDirectory()
+                    assertTrue(requireNotNull(store.avatarGrant("alpha")) > grant0)
+                    release.complete(Unit)
+                    job.join()
+
+                    assertEquals(1, refreshCalls)
+                    assertEquals(0, clearCalls)
+                    assertEquals(0, inspectCalls)
+                    assertEquals("正在刷新 Bot 状态…", nativeMid.notice)
+                } finally {
+                    store.close()
+                }
+            }
+        }
+}

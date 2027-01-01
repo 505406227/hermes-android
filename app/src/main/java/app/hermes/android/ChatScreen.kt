@@ -176,6 +176,7 @@ internal fun ChatScreen(
     onRetryHistory: () -> Unit,
     onReviewRunning: ((LiveTurn) -> Unit)? = null,
     onTakeOver: ((LiveTurn) -> Unit)? = null,
+    onRefreshUnavailableRoute: (() -> Unit)? = null,
     verifiedLiveReply: ((LiveTurn, List<Part>) -> VerifiedLiveReply?)? = null,
     onVerifyLiveReply: ((LiveTurn, ChatMsg) -> Unit)? = null,
     onDeviceEngine: Boolean = false,
@@ -1759,6 +1760,7 @@ internal fun ChatScreen(
                                             liveSnapshot = folds.live,
                                             moaProgress = moaProgress,
                                             onRetry = onRetry,
+                                            onRefreshUnavailableRoute = onRefreshUnavailableRoute,
                                             onReviewRunning = onReviewRunning,
                                             onTakeOver = onTakeOver,
                                             onStop = onStop.takeIf { allowChat && session.canRequestStop(live) },
@@ -2978,6 +2980,7 @@ private fun LiveItem(
     pendingStop: String?,
     hasRecoveryActions: Boolean,
     onRetry: () -> Unit,
+    onRefreshUnavailableRoute: (() -> Unit)? = null,
     toolFullOutputs: Map<ToolOutputKey, ToolFullOutputUiState> = emptyMap(),
     onLoadToolFullOutput: ((Part.Tool) -> Unit)? = null,
     externalPreviews: Map<String, LinkPreviewState> = emptyMap(),
@@ -3057,7 +3060,12 @@ private fun LiveItem(
                 is Part.Approval -> ApprovalCard(p, part, busy = false, available = false, onSubmit = {})
                 is Part.Error ->
                     if (part.retryable && live.native?.recoveryAction == NativeRecoveryAction.Reconnect) {
-                        ErrorRetryRow(p, part.text, onRetry, actionLabel = "核对结果")
+                        ErrorRetryRow(
+                            p,
+                            part.text,
+                            onRefreshUnavailableRoute ?: onRetry,
+                            actionLabel = if (onRefreshUnavailableRoute != null) "刷新状态" else "核对结果",
+                        )
                     } else {
                         ErrorLine(part.text)
                     }
@@ -3073,30 +3081,44 @@ private fun LiveItem(
                 when (native.recoveryAction) {
                     NativeRecoveryAction.RetryMessage ->
                         if (!hasRecoveryActions) {
-                            var confirm by remember(live, native, native.admissionId) { mutableStateOf(false) }
-                            ErrorRetryRow(p, notice, { confirm = true }, actionLabel = "核对后重试")
-                            if (confirm) {
-                                HermesConfirmDialog(
-                                    title = "再次提交原消息？",
-                                    impact = "Hermes 可能已经收到消息。请先检查原记录和工具结果，避免重复执行或扣费。",
-                                    confirmLabel = "重试原消息",
-                                    cancelLabel = "返回查看",
-                                    destructive = true,
-                                    onConfirm = {
-                                        confirm = false
-                                        onRetry()
-                                    },
-                                    onDismiss = { confirm = false },
-                                )
+                            if (onRefreshUnavailableRoute != null) {
+                                ErrorRetryRow(p, notice, onRefreshUnavailableRoute, actionLabel = "刷新状态")
+                            } else {
+                                var confirm by remember(live, native, native.admissionId) { mutableStateOf(false) }
+                                ErrorRetryRow(p, notice, { confirm = true }, actionLabel = "核对后重试")
+                                if (confirm) {
+                                    HermesConfirmDialog(
+                                        title = "再次提交原消息？",
+                                        impact = "Hermes 可能已经收到消息。请先检查原记录和工具结果，避免重复执行或扣费。",
+                                        confirmLabel = "重试原消息",
+                                        cancelLabel = "返回查看",
+                                        destructive = true,
+                                        onConfirm = {
+                                            confirm = false
+                                            onRetry()
+                                        },
+                                        onDismiss = { confirm = false },
+                                    )
+                                }
                             }
                         }
                     NativeRecoveryAction.BeforeAdmission ->
                         if (!hasRecoveryActions) {
-                            ErrorRetryRow(p, notice, onRetry, actionLabel = "重试原消息")
+                            ErrorRetryRow(
+                                p,
+                                notice,
+                                onRefreshUnavailableRoute ?: onRetry,
+                                actionLabel = if (onRefreshUnavailableRoute != null) "刷新状态" else "重试原消息",
+                            )
                         }
                     NativeRecoveryAction.Reconnect ->
                         if (!hasRecoveryActions) {
-                            ErrorRetryRow(p, notice, onRetry, actionLabel = "核对结果")
+                            ErrorRetryRow(
+                                p,
+                                notice,
+                                onRefreshUnavailableRoute ?: onRetry,
+                                actionLabel = if (onRefreshUnavailableRoute != null) "刷新状态" else "核对结果",
+                            )
                         }
                     null ->
                         if (!hasRecoveryActions) {
