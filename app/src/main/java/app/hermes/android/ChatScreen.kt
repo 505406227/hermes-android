@@ -154,6 +154,7 @@ internal fun ChatScreen(
     loadScope: CoroutineScope,
     loadPage: suspend (String, Int) -> HistoryPage?,
     onSend: (String) -> Unit,
+    onChooseOption: ((AssistantCard.Choices, String, (ChoiceSelectionOutcome) -> Unit) -> Boolean)? = null,
     onStop: (LiveTurn) -> Unit,
     queue: ComposerQueue,
     queueActions: ComposerQueueActions,
@@ -1390,8 +1391,25 @@ internal fun ChatScreen(
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     val cardActions =
-                        remember(canSend, session.running, onSend) {
-                            CardActions(canSend && !session.running) { onSend(it) }
+                        remember(
+                            onChooseOption,
+                            canSend,
+                            allowChat,
+                            session.running,
+                            locationSharingRoom,
+                            session.hostedRoomKey,
+                        ) {
+                            if (onChooseOption == null ||
+                                locationSharingRoom != null ||
+                                session.hostedRoomKey != null
+                            ) {
+                                null
+                            } else {
+                                CardActions(
+                                    canChoose = canSend && allowChat && !session.running,
+                                    onChoose = onChooseOption,
+                                )
+                            }
                         }
                     val transcriptBody: @Composable () -> Unit = {
                         val completedLive = live?.takeIf { it.finished }

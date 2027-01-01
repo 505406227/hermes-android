@@ -1,0 +1,429 @@
+package app.hermes.android
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+
+/**
+ * Owns the 4 search navigation state vars (`cachedLocation`, `detachedSearchMatch`,
+ * `requestedHistorySearch`, `historySearchOrigin`) and invalidation epochs for one Root owner.
+ */
+@Stable
+internal class RootSearchNavigationState(
+    private val state: ChatState,
+    private val localSearch: LocalSessionSearch,
+) {
+    var requestedHistorySearch by mutableStateOf<HistorySearchRequest?>(null)
+        private set
+
+    var historySearchOrigin by mutableStateOf<NavigationOrigin?>(null)
+        private set
+
+    var cachedLocation by mutableStateOf<CachedSearchLocation?>(null)
+        private set
+
+    var detachedSearchMatch by mutableStateOf<DetachedSearchMatch?>(null)
+        private set
+
+    private val sessionSearchInvalidationEpochs = mutableStateMapOf<String, Long>()
+    private var latestSearchRevision: Long = 0L
+
+    fun syncSearchRevision(revision: Long) {
+        latestSearchRevision = revision
+        cachedLocation?.let { loc ->
+            if (loc.qualifiedSessionKey.isNotBlank() &&
+                loc.invalidationEpoch != currentSearchInvalidationEpoch(loc.qualifiedSessionKey)
+            ) {
+                cachedLocation = null
+            }
+        }
+        detachedSearchMatch?.let { detached ->
+            if (detached.qualifiedSessionKey.isNotBlank() &&
+                detached.invalidationEpoch != currentSearchInvalidationEpoch(detached.qualifiedSessionKey)
+            ) {
+                detachedSearchMatch = null
+            }
+        }
+    }
+
+    fun currentSearchInvalidationEpoch(qualifiedKey: String): Long {
+        if (latestSearchRevision < 0L) return 0L
+        return (sessionSearchInvalidationEpochs[qualifiedKey] ?: 0L) +
+            localSearch.sessionInvalidationEpoch(qualifiedKey)
+    }
+
+    fun bumpSearchInvalidationEpochs(keys: Collection<String>) {
+        for (k in keys) {
+            if (k.isBlank()) continue
+            sessionSearchInvalidationEpochs[k] = (sessionSearchInvalidationEpochs[k] ?: 0L) + 1L
+        }
+    }
+
+    fun clearSearchMatchesForKeys(
+        qualifiedKeys: Set<String>,
+        localSessionKeys: Set<String> = emptySet(),
+    ) {
+        if (qualifiedKeys.isNotEmpty()) bumpSearchInvalidationEpochs(qualifiedKeys)
+        cachedLocation?.let { loc ->
+            val locQualified =
+                loc.qualifiedSessionKey.ifBlank {
+                    state.sessions[loc.sessionKey]?.let { profileSessionKey(it.botProfile, loc.storedId) }.orEmpty()
+                }
+            if ((locQualified.isNotEmpty() && locQualified in qualifiedKeys) || loc.sessionKey in localSessionKeys) {
+                cachedLocation = null
+            }
+        }
+        detachedSearchMatch?.let { detached ->
+            if (detached.qualifiedSessionKey.isNotEmpty() && detached.qualifiedSessionKey in qualifiedKeys) {
+                detachedSearchMatch = null
+            }
+        }
+    }
+
+    fun clearCachedLocation() {
+        cachedLocation = null
+    }
+
+    fun setCachedLocation(location: CachedSearchLocation?) {
+        cachedLocation = location
+    }
+
+    fun setDetachedSearchMatch(match: DetachedSearchMatch?) {
+        detachedSearchMatch = match
+    }
+
+    fun clearCachedLocationIfOtherSession(sessionKey: String) {
+        if (cachedLocation?.sessionKey != sessionKey) cachedLocation = null
+    }
+
+    fun clearRevokedSearchMatches(canDisplayProfile: (String?) -> Boolean) {
+        if (detachedSearchMatch?.let { !canDisplayProfile(it.botProfile) } == true) {
+            detachedSearchMatch = null
+        }
+        if (cachedLocation != null && !canDisplayProfile(state.current.botProfile)) {
+            cachedLocation = null
+        }
+    }
+
+    fun resolveCachedMatchForSession(session: SessionState): ChatMsg? {
+        if (session.previewUnavailable) return null
+        return cachedLocation
+            ?.takeIf { loc ->
+                val expectedQualified =
+                    session.historySessionId?.let {
+                        profileSessionKey(session.botProfile, it)
+                    }
+                loc.sessionKey == session.key &&
+                    loc.storedId == session.historySessionId &&
+                    (
+                        loc.qualifiedSessionKey.isBlank() ||
+                            loc.qualifiedSessionKey == expectedQualified
+                    ) &&
+                    (
+                        loc.qualifiedSessionKey.isBlank() ||
+                            loc.invalidationEpoch ==
+                            currentSearchInvalidationEpoch(loc.qualifiedSessionKey)
+                    )
+            }?.message
+    }
+
+    fun dismissDetachedIfCurrent(target: DetachedSearchMatch) {
+        dismissDetachedSearchMatchIfCurrent(detachedSearchMatch, target) {
+            detachedSearchMatch = null
+        }
+    }
+
+    fun requestHistorySearch(
+        request: HistorySearchRequest,
+        origin: NavigationOrigin? = null,
+    ) {
+        if (origin != null) historySearchOrigin = origin
+        requestedHistorySearch = request
+    }
+
+    fun consumeHistorySearch(expected: HistorySearchRequest) {
+        if (requestedHistorySearch === expected) requestedHistorySearch = null
+    }
+
+    fun takeHistorySearchOrigin(): NavigationOrigin? {
+        val prior = historySearchOrigin
+        historySearchOrigin = null
+        return prior
+    }
+}
+
+@Composable
+internal fun rememberRootSearchNavigationState(
+    state: ChatState,
+    navigation: MobileNavigation,
+    localSearch: LocalSessionSearch,
+): RootSearchNavigationState {
+    val searchState =
+        remember(state, state.authGeneration, navigation, localSearch) {
+            RootSearchNavigationState(state = state, localSearch = localSearch)
+        }
+    val searchRevision by localSearch.revision.collectAsState()
+    LaunchedEffect(searchState, localSearch, searchRevision) {
+        searchState.syncSearchRevision(searchRevision)
+    }
+    LaunchedEffect(searchState, state.currentKey) {
+        searchState.clearCachedLocationIfOtherSession(state.currentKey)
+    }
+    return searchState
+}
+
+@Stable
+internal class RootSearchNavigationHost(
+    val sessionQuery: SessionQueryScope,
+    val earlierSearchController: EarlierMessageSearchController,
+    val earlierFetcher: EarlierHistoryPageFetcher,
+    val earlierMessageSearchHost: EarlierMessageSearchHost,
+    private val openRemoteAction: (RemoteSessionSearchHit) -> Unit,
+    private val openLocalAction: (LocalSessionSearchHit) -> Unit,
+) {
+    fun openRemoteSearchResult(hit: RemoteSessionSearchHit) = openRemoteAction(hit)
+
+    fun openSearchResult(hit: LocalSessionSearchHit) = openLocalAction(hit)
+}
+
+@Composable
+internal fun rememberRootSearchNavigationHost(
+    searchState: RootSearchNavigationState,
+    api: Api,
+    accountKey: String,
+    state: ChatState,
+    scope: CoroutineScope,
+    profiles: BotProfileStore,
+    sprint: SprintWorkspaceController,
+    taskAccess: TaskAccess,
+    historyLoader: SessionHistoryLoader,
+    localSearch: LocalSessionSearch,
+    directoryRouter: DirectorySessionRouter,
+    routes: List<String>,
+    verifiedRoutes: List<String>,
+    networkOnline: Boolean,
+    networkRestricted: Boolean,
+    searchNetwork: Long,
+    canListSessions: (String?) -> Boolean,
+    selectDirectorySession: (DirectorySession, Boolean) -> Unit,
+    openWorkspaceSession: (
+        id: String,
+        profile: String?,
+        sourceHint: String?,
+        archived: Boolean,
+        beforeOpen: (SessionState, DirectorySession?) -> Boolean,
+    ) -> Boolean,
+    revealDestinationChat: () -> Unit,
+    requestLocation: (TimelineLocation?) -> Unit,
+    handle401: (Int) -> Unit,
+): RootSearchNavigationHost {
+    val searchReaders = routes.mapNotNull { taskAccess.owner(it) }
+    val searchTargets =
+        if (!networkOnline || networkRestricted) emptyList() else verifiedRoutes.filter(canListSessions)
+    val sessionQuery =
+        remember(taskAccess, sprint, searchReaders, searchTargets, searchNetwork, directoryRouter) {
+            SessionQueryScope(
+                taskAccess,
+                sprint,
+                searchReaders,
+                searchTargets,
+                handle401,
+                directoryRouter::identityIndex,
+            )
+        }
+    val earlierSearchController =
+        remember(accountKey, state.authGeneration) {
+            EarlierMessageSearchController()
+        }
+    val earlierDirectoryEntries = state.directory.sessions() + sprint.archivedEntries.values.flatten()
+    val earlierBotLabels =
+        routes.associateWith { profile ->
+            profiles.summaries[profile]?.label?.ifBlank { profile } ?: profile
+        }
+    val earlierOwnerSnapshot =
+        routes.associateWith { "${profiles.avatarGrant(it)}:${historyLoader.sourceAt(it)}" }
+    val earlierScopeKey =
+        remember(
+            accountKey,
+            state.authGeneration,
+            api.nativeGateway.authenticationGeneration,
+            searchNetwork,
+            profiles.directoryDenied,
+            profiles.directoryVerified,
+            verifiedRoutes,
+            earlierOwnerSnapshot,
+        ) {
+            listOf(
+                accountKey,
+                state.authGeneration,
+                api.nativeGateway.authenticationGeneration,
+                searchNetwork,
+                profiles.directoryDenied,
+                profiles.directoryVerified,
+                verifiedRoutes.sorted(),
+                earlierOwnerSnapshot.toSortedMap().entries.joinToString("|") { "${it.key}=${it.value}" },
+            )
+        }
+    val earlierFetcher =
+        remember(historyLoader, localSearch, state, profiles, sprint) {
+            val uiAuth = state.authGeneration
+            object : EarlierHistoryPageFetcher {
+                override suspend fun resolveInitialOffset(target: EarlierMessageTarget): Int {
+                    val localSession =
+                        state.sessions.values.firstOrNull {
+                            !it.placeholderSid &&
+                                it.botProfile == target.profile &&
+                                it.historySessionId == target.storedSessionId.rawSessionId() &&
+                                !it.previewUnavailable
+                        }
+                    if (localSession != null && localSession.serverLoaded > 0 && !localSession.noMore) {
+                        return localSession.serverLoaded
+                    }
+                    val preview = localSearch.historyPreview(target.storedSessionId)
+                    if (preview != null && preview.messages.isNotEmpty() && preview.hasMore) {
+                        return preview.messages.size
+                    }
+                    return 0
+                }
+
+                override suspend fun loadPage(
+                    target: EarlierMessageTarget,
+                    offset: Int,
+                    stillCurrent: () -> Boolean,
+                ): SessionMessagesOutcome {
+                    val grant =
+                        profiles.avatarGrant(target.profile)
+                            ?: return SessionMessagesOutcome.Failure("请先确认此 Bot 的访问权限。", false)
+                    val owner = historyLoader.sourceAt(target.profile)
+                    return historyLoader.fetchExactHistoryPage(
+                        storedId = target.storedSessionId,
+                        offset = offset,
+                        expectedGrant = grant,
+                        expectedOwner = owner,
+                        manual = true,
+                        stillCurrent = {
+                            stillCurrent() &&
+                                state.logged &&
+                                state.authGeneration == uiAuth &&
+                                canListSessions(target.profile) &&
+                                !taskAccess.sessionHidden(
+                                    target.profile,
+                                    target.storedSessionId.rawSessionId(),
+                                )
+                        },
+                    )
+                }
+            }
+        }
+    val earlierMessageSearchHost =
+        EarlierMessageSearchHost(
+            controller = earlierSearchController,
+            scopeKey = earlierScopeKey,
+            directoryEntries = earlierDirectoryEntries,
+            botLabels = earlierBotLabels,
+            online = networkOnline,
+            restricted = networkRestricted,
+            directoryDenied = profiles.directoryDenied,
+            directoryVerified = profiles.directoryVerified,
+            canListSessions = canListSessions,
+            isDenied = taskAccess::sessionHidden,
+            fetcher = earlierFetcher,
+        )
+
+    fun openRemoteSearchResult(hit: RemoteSessionSearchHit) {
+        if (!sessionQuery.canRead(hit) || !canListSessions(hit.profile)) return
+        openWorkspaceSession(
+            hit.sessionId,
+            hit.profile,
+            hit.source,
+            hit.archived,
+        ) { target, entry ->
+            sessionQuery.canRead(hit) &&
+                target.botProfile == hit.profile &&
+                (entry == null || entry.allKnownKeys().all { !taskAccess.sessionHidden(hit.profile, it) })
+        }
+    }
+
+    fun openSearchResult(hit: LocalSessionSearchHit) {
+        val hitProfile = hit.entry.sessionId.sessionProfile()
+        if (!canListSessions(hitProfile) || !sessionQuery.canRead(hit)) return
+        searchState.clearCachedLocation()
+        val destination = directoryRouter.identityIndex().normalizedForRouting(hit.entry)
+        selectDirectorySession(destination, destination.archived)
+        val target = state.current
+        if (target.botProfile != hitProfile || !sessionQuery.canRead(hit)) return
+        val request = TimelineLocation(target.key, hit.messageId).boundTo(target)
+        revealDestinationChat()
+        val generation = state.authGeneration
+        val qualifiedStoredKey = hit.entry.storedSessionId
+        val startEpoch = searchState.currentSearchInvalidationEpoch(qualifiedStoredKey)
+        scope.launch {
+            val match = localSearch.cachedMessage(hit)
+            if (!state.logged ||
+                state.authGeneration != generation ||
+                state.current !== target ||
+                !canListSessions(hitProfile) ||
+                !sessionQuery.canRead(hit) ||
+                !request.belongsTo(target) ||
+                target.previewUnavailable ||
+                searchState.currentSearchInvalidationEpoch(qualifiedStoredKey) != startEpoch
+            ) {
+                return@launch
+            }
+            val msgId = hit.messageId
+            if (msgId != null && target.historySessionId == hit.entry.storedSessionId.rawSessionId()) {
+                searchState.setCachedLocation(
+                    match?.let {
+                        CachedSearchLocation(
+                            sessionKey = target.key,
+                            storedId = hit.entry.storedSessionId.rawSessionId(),
+                            message = it,
+                            qualifiedSessionKey = qualifiedStoredKey,
+                            invalidationEpoch = startEpoch,
+                        )
+                    },
+                )
+                requestLocation(target.locateHistoryRow(msgId))
+            } else if (match != null) {
+                val resolved =
+                    state.sessions.values.firstNotNullOfOrNull { candidate ->
+                        if (candidate.botProfile == hitProfile &&
+                            candidate.historySessionId == hit.entry.storedSessionId.rawSessionId() &&
+                            msgId != null
+                        ) {
+                            candidate.messages.firstOrNull {
+                                it.serverId == msgId && it.role == DELEGATION_NOTICE_ROLE
+                            }
+                        } else {
+                            null
+                        }
+                    } ?: match
+                searchState.setDetachedSearchMatch(
+                    DetachedSearchMatch(
+                        botProfile = hitProfile,
+                        message = resolved,
+                        qualifiedSessionKey = qualifiedStoredKey,
+                        invalidationEpoch = startEpoch,
+                    ),
+                )
+            }
+        }
+    }
+
+    return RootSearchNavigationHost(
+        sessionQuery = sessionQuery,
+        earlierSearchController = earlierSearchController,
+        earlierFetcher = earlierFetcher,
+        earlierMessageSearchHost = earlierMessageSearchHost,
+        openRemoteAction = ::openRemoteSearchResult,
+        openLocalAction = ::openSearchResult,
+    )
+}

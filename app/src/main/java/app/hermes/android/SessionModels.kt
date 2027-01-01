@@ -127,13 +127,17 @@ class SessionState(
         val clamped = TextRange(targetSelection.start.coerceIn(0, length), targetSelection.end.coerceIn(0, length))
         if (composerEditor.selection != clamped) {
             keyboardEdits.invalidate()
+            val unchangedBeforeSelection =
+                composerEditor.text.toString() == stagedInput && stagedEditorText === composerEditor.text
             composerEditor.edit { selection = clamped }
+            if (unchangedBeforeSelection) stagedEditorText = composerEditor.text
         }
         return true
     }
 
     // Last editor change offered to local storage. A queued apply() is not a disk receipt.
     private var stagedInput = ""
+    private var stagedEditorText: CharSequence? = composerEditor.text
     internal var draftEditVersion by mutableLongStateOf(0L)
         private set
     internal var awaitingDraftCommit = false
@@ -352,8 +356,9 @@ class SessionState(
         }
 
     internal fun flushEditorDraft(): Boolean {
-        val value = inputText
-        if (value == stagedInput) return false
+        val currentText = composerEditor.text
+        val value = currentText.toString()
+        if (value == stagedInput && stagedEditorText === currentText) return false
         // A partial text-only write cannot replace a pending return with attachments or references.
         if (!awaitingDraftCommit) {
             confirmedComposer = null
@@ -361,6 +366,7 @@ class SessionState(
             inputSlot?.let { inputDraftStore?.write(it, value) }
         }
         stagedInput = value
+        stagedEditorText = currentText
         draftEditVersion++
         return true
     }
@@ -451,6 +457,7 @@ class SessionState(
             if (draft != inputText) draftEditVersion++
             inputText = draft
             stagedInput = draft
+            stagedEditorText = composerEditor.text
             uncommittedEditorApply = false
             confirmedComposer =
                 if (otherFieldsConfirmed) ConfirmedComposerSnapshot(store, slot, draft, draftAttachments, queue) else null
@@ -508,6 +515,7 @@ class SessionState(
             inputSlot = safeSlot
             inputText = ""
             stagedInput = ""
+            stagedEditorText = composerEditor.text
             draftAttachments = emptyList()
             queue = ComposerQueue()
             rewriteText = null
@@ -525,6 +533,7 @@ class SessionState(
             rewriteReply = store.readRewriteReply(activeSlot)
             inputText = store.read(activeSlot)
             stagedInput = inputText
+            stagedEditorText = composerEditor.text
             draftAttachments = store.readAttachments(activeSlot)
             queue = store.readQueue(activeSlot, ::unverifiedQueue)
             confirmedComposer =
@@ -573,6 +582,7 @@ class SessionState(
         rewriteReply = store.readRewriteReply(slot)
         inputText = store.read(slot)
         stagedInput = inputText
+        stagedEditorText = composerEditor.text
         draftAttachments = store.readAttachments(slot)
         queue = store.readQueue(slot, ::unverifiedQueue)
         confirmedComposer =
@@ -621,6 +631,7 @@ class SessionState(
         if (absorbed.absorbedCount > 0) {
             if (absorbed.draft != inputText) inputText = absorbed.draft
             stagedInput = absorbed.draft
+            stagedEditorText = composerEditor.text
             draftAttachments = absorbed.attachments
             queue = absorbed.queue
             uncommittedEditorApply = false
@@ -722,6 +733,7 @@ class SessionState(
         awaitingDraftCommit = false
         draftCommitPending = false
         stagedInput = inputText
+        stagedEditorText = composerEditor.text
         feedback.resolve(SessionIssue.DraftStore, "returned")
         val store = inputDraftStore
         val slot = inputSlot
@@ -745,6 +757,7 @@ class SessionState(
         }
         inputText = draft
         stagedInput = draft
+        stagedEditorText = composerEditor.text
         draftAttachments = attachments
         queue = next
         for (id in feedback.pendingReviewIds()) {

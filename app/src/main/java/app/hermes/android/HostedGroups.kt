@@ -1360,6 +1360,8 @@ internal class HostedGroups(
 
     fun originDraftMarker(roomKey: String): String? = intents[roomKey]?.originDraftMarker
 
+    fun originDraftSlot(roomKey: String): String? = intents[roomKey]?.originDraftSlot
+
     suspend fun send(
         draftKey: String,
         text: String,
@@ -1367,6 +1369,7 @@ internal class HostedGroups(
         attempt: GroupSendAttempt,
         consumeDraft: Boolean = true,
         originDraftMarker: String? = null,
+        originDraftSlot: String? = null,
     ): HostedGroupRoom {
         val room = requireNotNull(roomForDraft(draftKey)) { "请选择群成员" }
         val source = if (consumeDraft) followUp(room) else null
@@ -1407,6 +1410,7 @@ internal class HostedGroups(
                             source?.threadId.orEmpty(),
                             consumeDraft,
                             originDraftMarker = originDraftMarker,
+                            originDraftSlot = originDraftSlot,
                         ) to true
                     }
                     resuming -> previous to false

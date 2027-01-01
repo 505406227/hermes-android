@@ -263,9 +263,9 @@ internal class SprintWorkspaceController(
         profile: String,
         denied: Boolean,
     ) {
+        if (denied) deliveryRevocations.revoke(profile)
         if (isDirectoryDenied(profile) == denied) return
         if (denied) {
-            deliveryRevocations.revoke(profile)
             deniedDirectories[profile] = true
             directoryAccess.edit { putBoolean(profile, true) }
             api.sentPhotos()?.forget(profile)

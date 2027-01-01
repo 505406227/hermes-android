@@ -30,6 +30,13 @@ internal class NoticeOpenings(
         return { latest === token && grant() }
     }
 
+    /** Invalidates any pending delayed opening without replacing it with a new grant. */
+    fun supersede() {
+        latest = Any()
+        permission = { true }
+        dismiss()
+    }
+
     fun permitted() = permission()
 }
 

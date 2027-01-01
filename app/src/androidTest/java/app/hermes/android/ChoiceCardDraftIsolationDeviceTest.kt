@@ -1,0 +1,754 @@
+package app.hermes.android
+
+import android.content.Context
+import androidx.compose.runtime.MutableState
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
+import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import java.net.InetAddress
+import java.net.Proxy
+import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Real [MainActivity] API 34+ device test covering `mo-choices` card isolation (#1837, #1838):
+ * - Registers a synthetic in-memory [DashboardAccount] into [DashboardSessions] backed by a TLS
+ *   loopback [MockWebServer] that records every HTTP request and WebSocket JSON-RPC frame.
+ * - Scenario 1: direct `"北京"` click with identical composer draft `"北京"`, imported attachment,
+ *   and same-session [DraftReply]; verifies `-32602` refusal clears back to retryable (no `"✓"`
+ *   or `"?"`), retry sends 1 accepted `prompt.submit` with 0 upload/reply/attachment metadata, and
+ *   bot switch + real `ActivityScenario.recreate()` preserves draft, attachment bytes, and reply.
+ * - Scenario 2: held non-empty unpaused queue with prefix-colliding draft `"北京下周出发"`,
+ *   imported attachment, and [DraftReply]; tapping `"北京"` enqueues an isolated `separateDraft`
+ *   item without swallowing the prefix, and releasing `holdQueue` lets real `Root` dispatch FIFO
+ *   in exact order with 0 upload/reply/attachment metadata and intact draft.
+ */
+class ChoiceCardDraftIsolationDeviceTest {
+    @get:Rule val ui = createEmptyComposeRule()
+
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context = instrumentation.targetContext
+    private val epoch = "0123456789abcdef0123456789abcdef"
+    private val choiceMarkdown = "请选择出发城市：\n```mo-choices\ntitle=出发城市\n- 北京\n- 上海\n```"
+
+    private fun hasRole(role: Role): SemanticsMatcher =
+        SemanticsMatcher.expectValue(SemanticsProperties.Role, role)
+
+    private fun MainActivity.workspaceState(): ChatState? {
+        val workspace =
+            MainActivity::class.java
+                .getDeclaredField("workspace")
+                .apply { isAccessible = true }
+                .get(this) ?: return null
+        return workspace.javaClass
+            .getDeclaredField("state")
+            .apply { isAccessible = true }
+            .get(workspace) as ChatState
+    }
+
+    private fun attachmentBody(sid: String): String =
+        (1..20).joinToString("\n") { "$sid 附件段落 $it" }
+
+    private class SyntheticMainServer(
+        val sessionId: String,
+        val epoch: String,
+        val choiceMarkdown: String,
+        val rejectFirstSubmit: Boolean,
+        val emitCompleteOnAccept: Boolean,
+        val holdQueue: AtomicBoolean,
+    ) : AutoCloseable {
+        val frames = CopyOnWriteArrayList<JSONObject>()
+        val httpPaths = CopyOnWriteArrayList<String>()
+        val submitCount = AtomicInteger(0)
+        val acceptedSubmitCount = AtomicInteger(0)
+        val uploadCount = AtomicInteger(0)
+        private val nowSec = System.currentTimeMillis() / 1000.0
+        private val cert = HeldCertificate.Builder().addSubjectAlternativeName("127.0.0.1").build()
+        private val serverKeys = HandshakeCertificates.Builder().heldCertificate(cert).build()
+        private val clientTrust = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+        val client: OkHttpClient =
+            OkHttpClient
+                .Builder()
+                .sslSocketFactory(clientTrust.sslSocketFactory(), clientTrust.trustManager)
+                .protocols(listOf(Protocol.HTTP_1_1))
+                .proxy(Proxy.NO_PROXY)
+                .build()
+        val server = MockWebServer()
+        val origin: HttpUrl
+
+        init {
+            server.useHttps(serverKeys.sslSocketFactory(), false)
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val url = request.requestUrl ?: return MockResponse().setResponseCode(404)
+                        val path = url.encodedPath
+                        httpPaths.add(path)
+                        if (path.contains("upload") || path.contains("attachment")) {
+                            uploadCount.incrementAndGet()
+                        }
+                        return when {
+                            path.endsWith("/api/profiles/active") ->
+                                MockResponse()
+                                    .setResponseCode(200)
+                                    .addHeader("Content-Type", "application/json")
+                                    .setBody("""{"current":"default","active":"default"}""")
+                            path.endsWith("/api/profiles") ->
+                                MockResponse()
+                                    .setResponseCode(200)
+                                    .addHeader("Content-Type", "application/json")
+                                    .setBody("""{"profiles":[{"name":"default"},{"name":"other"}]}""")
+                            path.endsWith("/api/auth/ws-ticket") ->
+                                MockResponse()
+                                    .setResponseCode(200)
+                                    .addHeader("Content-Type", "application/json")
+                                    .setBody("""{"ticket":"synth_ticket_1","ttl_seconds":60}""")
+                            path.endsWith("/messages") && path.contains(sessionId) -> {
+                                val profile = url.queryParameter("profile").orEmpty().ifBlank { "default" }
+                                val limit = url.queryParameter("limit")?.toIntOrNull() ?: 50
+                                val offset = url.queryParameter("offset")?.toIntOrNull() ?: 0
+                                val messages =
+                                    JSONArray().put(
+                                        JSONObject()
+                                            .put("id", 11L)
+                                            .put("role", "assistant")
+                                            .put("content", choiceMarkdown)
+                                            .put("timestamp", nowSec - 30.0),
+                                    )
+                                MockResponse()
+                                    .setResponseCode(200)
+                                    .addHeader("Content-Type", "application/json")
+                                    .setBody(
+                                        JSONObject()
+                                            .put("profile", profile)
+                                            .put("session_id", sessionId)
+                                            .put(
+                                                "pagination",
+                                                JSONObject()
+                                                    .put("order", "latest")
+                                                    .put("limit", limit)
+                                                    .put("offset", offset)
+                                                    .put("returned", messages.length())
+                                                    .put("has_more", false),
+                                            ).put("messages", messages)
+                                            .toString(),
+                                    )
+                            }
+                            path.endsWith("/api/sessions") || path.endsWith("/api/profiles/sessions") -> {
+                                val profile = url.queryParameter("profile").orEmpty()
+                                val rows = JSONArray()
+                                if (profile.isBlank() || profile == "default") {
+                                    rows.put(
+                                        JSONObject()
+                                            .put("id", sessionId)
+                                            .put("session_id", sessionId)
+                                            .put("stored_session_id", sessionId)
+                                            .put("title", "选择出发城市")
+                                            .put("profile", "default")
+                                            .put("source", "gateway")
+                                            .put("message_count", 1)
+                                            .put("started_at", nowSec - 60.0)
+                                            .put("last_active", nowSec)
+                                            .put("last_active_at", nowSec)
+                                            .put("running", false)
+                                            .put("archived", false),
+                                    )
+                                }
+                                MockResponse()
+                                    .setResponseCode(200)
+                                    .addHeader("Content-Type", "application/json")
+                                    .setBody(JSONObject().put("sessions", rows).toString())
+                            }
+                            path.endsWith("/api/ws") -> wsMockResponse()
+                            else ->
+                                MockResponse()
+                                    .setResponseCode(200)
+                                    .addHeader("Content-Type", "application/json")
+                                    .setBody("""{"sessions":[],"profiles":[{"name":"default"},{"name":"other"}]}""")
+                        }
+                    }
+                }
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            origin = "https://127.0.0.1:${server.port}/".toHttpUrl()
+        }
+
+        private fun wsMockResponse(): MockResponse =
+            MockResponse()
+                .addHeader("Sec-WebSocket-Protocol", "hermes-gateway-v1")
+                .withWebSocketUpgrade(
+                    object : WebSocketListener() {
+                        override fun onOpen(
+                            webSocket: WebSocket,
+                            response: Response,
+                        ) {
+                            webSocket.send(
+                                JSONObject()
+                                    .put("jsonrpc", "2.0")
+                                    .put("method", "event")
+                                    .put(
+                                        "params",
+                                        JSONObject()
+                                            .put("type", "gateway.ready")
+                                            .put("payload", JSONObject().put("session_authority", true)),
+                                    ).toString(),
+                            )
+                        }
+
+                        override fun onMessage(
+                            webSocket: WebSocket,
+                            text: String,
+                        ) {
+                            val req = JSONObject(text)
+                            val method = req.getString("method")
+                            frames.add(req)
+                            if (method.contains("upload") || method.contains("attachment")) {
+                                uploadCount.incrementAndGet()
+                            }
+                            when (method) {
+                                "profiles.list" ->
+                                    webSocket.send(
+                                        ackJson(
+                                            req,
+                                            JSONObject().put(
+                                                "profiles",
+                                                JSONArray()
+                                                    .put(JSONObject().put("name", "default"))
+                                                    .put(JSONObject().put("name", "other")),
+                                            ),
+                                        ),
+                                    )
+                                "session.active_list", "session.list" ->
+                                    webSocket.send(ackJson(req, JSONObject().put("sessions", JSONArray())))
+                                "session.resume" ->
+                                    webSocket.send(
+                                        ackJson(
+                                            req,
+                                            JSONObject()
+                                                .put("session_id", sessionId)
+                                                .put("stored_session_id", sessionId)
+                                                .put("replay_epoch", epoch)
+                                                .put("last_sequence", 0L)
+                                                .put("subscription_id", "sub-$sessionId")
+                                                .put("queue_held", holdQueue.get()),
+                                        ),
+                                    )
+                                "session.detach" ->
+                                    webSocket.send(ackJson(req, JSONObject().put("detached", true)))
+                                "config.set" -> webSocket.send(ackJson(req, JSONObject()))
+                                "prompt.submit" -> {
+                                    val attempt = submitCount.incrementAndGet()
+                                    if (rejectFirstSubmit && attempt == 1) {
+                                        webSocket.send(errorJson(req, -32602, "invalid_params"))
+                                    } else {
+                                        val adm = "adm-choice-$attempt"
+                                        acceptedSubmitCount.incrementAndGet()
+                                        webSocket.send(
+                                            ackJson(
+                                                req,
+                                                JSONObject()
+                                                    .put("status", "accepted")
+                                                    .put("admission_id", adm)
+                                                    .put("execution_generation", attempt.toLong())
+                                                    .put("replay_epoch", epoch)
+                                                    .put("ref", JSONObject().put("session_id", sessionId)),
+                                            ),
+                                        )
+                                        if (emitCompleteOnAccept) {
+                                            webSocket.send(
+                                                JSONObject()
+                                                    .put("jsonrpc", "2.0")
+                                                    .put("method", "event")
+                                                    .put(
+                                                        "params",
+                                                        JSONObject()
+                                                            .put("type", "message.complete")
+                                                            .put("session_id", sessionId)
+                                                            .put("seq", attempt.toLong())
+                                                            .put("replay_epoch", epoch)
+                                                            .put("admission_id", adm)
+                                                            .put("execution_generation", attempt.toLong())
+                                                            .put(
+                                                                "payload",
+                                                                JSONObject()
+                                                                    .put("status", "complete")
+                                                                    .put("text", "ok-$attempt")
+                                                                    .put(
+                                                                        "persisted_turn",
+                                                                        JSONObject().put(
+                                                                            "final_assistant_row_id",
+                                                                            100L + attempt,
+                                                                        ),
+                                                                    ),
+                                                            ),
+                                                    ).toString(),
+                                            )
+                                        }
+                                    }
+                                }
+                                "prompt.receipt" ->
+                                    webSocket.send(
+                                        ackJson(
+                                            req,
+                                            JSONObject()
+                                                .put("status", "unknown")
+                                                .put("replay_epoch", epoch)
+                                                .put("ref", JSONObject().put("session_id", sessionId)),
+                                        ),
+                                    )
+                                "session.events.since" ->
+                                    webSocket.send(
+                                        ackJson(
+                                            req,
+                                            JSONObject()
+                                                .put("events", JSONArray())
+                                                .put("replay_epoch", epoch),
+                                        ),
+                                    )
+                                else -> webSocket.send(ackJson(req, JSONObject()))
+                            }
+                        }
+                    },
+                )
+
+        fun promptSubmitFrames(): List<JSONObject> =
+            frames.filter { it.optString("method") == "prompt.submit" }
+
+        private fun ackJson(
+            req: JSONObject,
+            result: JSONObject,
+        ): String =
+            JSONObject()
+                .put("jsonrpc", "2.0")
+                .put("id", req.get("id"))
+                .put("result", result)
+                .toString()
+
+        private fun errorJson(
+            req: JSONObject,
+            code: Int,
+            message: String,
+        ): String =
+            JSONObject()
+                .put("jsonrpc", "2.0")
+                .put("id", req.get("id"))
+                .put("error", JSONObject().put("code", code).put("message", message))
+                .toString()
+
+        override fun close() {
+            runCatching { server.shutdown() }
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun withRegisteredMainActivity(
+        server: SyntheticMainServer,
+        sid: String,
+        seedSession: (ChatState, SessionState) -> Unit = { _, _ -> },
+        block: (ActivityScenario<MainActivity>, AccountStorageScope, DashboardAccount) -> Unit,
+    ) {
+        val sessions = DashboardSessions.get(context)
+        val stateField =
+            DashboardSessions::class.java
+                .getDeclaredField("account\$delegate")
+                .apply { isAccessible = true }
+        val accountState = stateField.get(sessions) as MutableState<DashboardAccount?>
+        val prevAccount = accountState.value
+        val introPrefs = context.getSharedPreferences(ProjectIntroduction.PREFS_NAME, Context.MODE_PRIVATE)
+        val hasPrevContinued = introPrefs.contains(ProjectIntroduction.KEY_CONTINUED)
+        val prevContinued = introPrefs.getBoolean(ProjectIntroduction.KEY_CONTINUED, false)
+        val identity = NativeAccountIdentity(UUID.randomUUID().toString(), "test")
+        val creds =
+            object : NativeCredentialStore {
+                private var value: NativeCredentials? =
+                    NativeCredentials(
+                        accessToken = UUID.randomUUID().toString(),
+                        refreshToken = UUID.randomUUID().toString(),
+                        expiresAtSeconds = System.currentTimeMillis() / 1000L + 3600L,
+                        userId = identity.userId,
+                        provider = identity.provider,
+                    )
+
+                override fun read(): NativeCredentials? = value
+
+                override fun write(credentials: NativeCredentials?) {
+                    value = credentials
+                }
+            }
+        val api = Api(server.origin, server.client, HermesNativeAuth(server.origin, server.client, creds))
+        val storage = AccountStorageScope.forAccount(server.origin, identity)
+        val account = DashboardAccount(api, storage, identity.userId)
+        val cache = BotProfileCache(context, storage.key)
+        val search = LocalSessionSearch(context, storage.searchDatabaseName)
+        val nowMs = System.currentTimeMillis()
+        val previewKey = profileSessionKey("default", sid)
+        var scenario: ActivityScenario<MainActivity>? = null
+        try {
+            check(introPrefs.edit().putBoolean(ProjectIntroduction.KEY_CONTINUED, true).commit())
+            check(
+                storage
+                    .chatPreferences(context)
+                    .edit()
+                    .putBoolean("dashboard_defer_legacy_claim", true)
+                    .commit(),
+            )
+            cache.saveDirectory(NativeProfileDirectory("default", listOf("default", "other")))
+            runBlocking {
+                search.recordDirectory(
+                    entries =
+                        listOf(
+                            DirectorySession(
+                                sessionId = previewKey,
+                                aliases = setOf(previewKey),
+                                title = "选择出发城市",
+                                startedAt = nowMs - 60_000L,
+                                running = false,
+                                lastActiveAt = nowMs,
+                                storedSessionId = previewKey,
+                                lineageRootId = previewKey,
+                                messageCount = 1,
+                            ),
+                        ),
+                    snapshot = true,
+                )
+                search.checkSeedPreview(previewKey)
+                val read = search.beginHistoryRead(previewKey, 0)
+                search.recordHistory(
+                    storedSessionId = previewKey,
+                    messages = listOf(SessionMessage("assistant", choiceMarkdown, serverId = 11L)),
+                    latestPageHasMore = false,
+                    read = read,
+                )
+            }
+            instrumentation.runOnMainSync { accountState.value = account }
+            scenario = ActivityScenario.launch(MainActivity::class.java)
+            ui.waitUntil(10_000L) {
+                var ready = false
+                scenario.onActivity { activity ->
+                    val state = activity.workspaceState()
+                    if (state != null && state.logged) {
+                        val existing =
+                            state.sessions.values.firstOrNull { it.sessionId == sid }
+                                ?: state.trackSession(sid, "default", fromNativeCreate = true).also {
+                                    it.messages =
+                                        listOf(
+                                            ChatMsg(
+                                                "assistant",
+                                                listOf(Part.Text(choiceMarkdown)),
+                                                serverId = 11L,
+                                            ),
+                                        )
+                                    it.noMore = true
+                                }
+                        if (state.sessions.values.none { it.botProfile == "other" }) {
+                            state.trackSession("sid-other", "other", fromNativeCreate = true)
+                        }
+                        state.currentKey = existing.key
+                        state.restored = true
+                        seedSession(state, existing)
+                        ready = true
+                    }
+                }
+                ready
+            }
+            block(scenario, storage, account)
+        } finally {
+            runCatching { scenario?.close() }
+            instrumentation.runOnMainSync { accountState.value = prevAccount }
+            api.deactivate()
+            runCatching { context.deleteDatabase(storage.searchDatabaseName) }
+            runCatching {
+                context.deleteSharedPreferences(
+                    accountPreferenceName("bot_profile_cache", UUID.nameUUIDFromBytes(storage.identity.encodeToByteArray())),
+                )
+                context.deleteSharedPreferences("mo.chat.${storage.key}")
+            }
+            introPrefs
+                .edit()
+                .apply {
+                    if (hasPrevContinued) {
+                        putBoolean(ProjectIntroduction.KEY_CONTINUED, prevContinued)
+                    } else {
+                        remove(ProjectIntroduction.KEY_CONTINUED)
+                    }
+                }.commit()
+        }
+    }
+
+    @Test
+    fun directCardChoiceIsolatesDraftAcrossRefusalSubmitAndRecreate() {
+        val sid = "sid-choice-direct"
+        val holdQueue = AtomicBoolean(false)
+        var savedFile: ComposerAttachment? = null
+        val savedReply =
+            DraftReply(
+                profile = "default",
+                sessionId = sid,
+                message = MessageReply("assistant", "历史选项说明", 11L, "msg-11"),
+            )
+        SyntheticMainServer(
+            sessionId = sid,
+            epoch = epoch,
+            choiceMarkdown = choiceMarkdown,
+            rejectFirstSubmit = true,
+            emitCompleteOnAccept = false,
+            holdQueue = holdQueue,
+        ).use { server ->
+            withRegisteredMainActivity(server, sid) { scenario, _, _ ->
+                try {
+                    val choiceButton = hasRole(Role.Button) and hasText("北京")
+                    ui.waitUntil(10_000L) {
+                        runCatching { ui.onNode(choiceButton).assertExists() }.isSuccess
+                    }
+                    ui.onNodeWithTag("composer-text").performTextReplacement("北京")
+                    var importDone = false
+                    scenario.onActivity { activity ->
+                        val state = checkNotNull(activity.workspaceState())
+                        val session = state.sessions.values.single { it.sessionId == sid }
+                        val store = ComposerAttachmentStore(context)
+                        val intake =
+                            AttachmentIntake(state, store) { target, items ->
+                                target.addDraftAttachments(items)
+                            }
+                        assertTrue(
+                            intake.paste(session) {
+                                SmartPastePolicy.classifyClipboardEntries(emptyList(), attachmentBody(sid))
+                            },
+                        )
+                        assertTrue(session.saveComposer(session.queue.copy(draftReply = savedReply)))
+                        importDone = true
+                    }
+                    assertTrue(importDone)
+                    ui.waitUntil(8_000L) {
+                        var hasFile = false
+                        scenario.onActivity { activity ->
+                            val session =
+                                checkNotNull(activity.workspaceState())
+                                    .sessions.values
+                                    .single { it.sessionId == sid }
+                            if (session.draftAttachments.size == 1) {
+                                savedFile = session.draftAttachments.single()
+                                hasFile = true
+                            }
+                        }
+                        hasFile
+                    }
+                    assertNotNull(savedFile)
+
+                    // 1. First tap hits explicit pre-admission RPC refusal (-32602):
+                    //    neither "✓" nor "?" remains, and option stays retryable.
+                    ui.onNode(choiceButton).performClick()
+                    ui.waitUntil(8_000L) { server.submitCount.get() == 1 }
+                    ui.waitUntil(5_000L) {
+                        runCatching {
+                            ui.onNodeWithText("✓").assertDoesNotExist()
+                            ui.onNodeWithText("?").assertDoesNotExist()
+                            ui.onNode(choiceButton).assertIsEnabled()
+                        }.isSuccess
+                    }
+
+                    // 2. Retry tap sends 1 accepted prompt.submit with 0 uploads and 0 reply/attachments.
+                    ui.onNode(choiceButton).performClick()
+                    ui.waitUntil(8_000L) { server.acceptedSubmitCount.get() == 1 }
+                    val submits = server.promptSubmitFrames()
+                    assertEquals(2, submits.size)
+                    val acceptedParams = submits.last().getJSONObject("params")
+                    assertEquals("北京", acceptedParams.getString("text"))
+                    assertFalse(acceptedParams.has("reply_to"))
+                    assertFalse(acceptedParams.has("attachments"))
+                    assertEquals(0, server.uploadCount.get())
+
+                    // 3. Switch bot + real Activity recreate preserves draft, attachment bytes, and reply.
+                    scenario.onActivity { activity ->
+                        val state = checkNotNull(activity.workspaceState())
+                        val other = state.sessions.values.single { it.botProfile == "other" }
+                        state.currentKey = other.key
+                    }
+                    ui.waitForIdle()
+                    scenario.recreate()
+                    ui.waitUntil(10_000L) {
+                        var verified = false
+                        scenario.onActivity { activity ->
+                            val state = activity.workspaceState() ?: return@onActivity
+                            val reloaded = state.sessions.values.firstOrNull { it.sessionId == sid } ?: return@onActivity
+                            assertEquals("北京", reloaded.input)
+                            assertEquals(listOf(savedFile), reloaded.draftAttachments)
+                            assertEquals(savedReply, reloaded.queue.draftReply)
+                            assertArrayEquals(
+                                attachmentBody(sid).encodeToByteArray(),
+                                ComposerAttachmentStore(context).read(reloaded.draftAttachments.single()),
+                            )
+                            verified = true
+                        }
+                        verified
+                    }
+                } finally {
+                    savedFile?.let(ComposerAttachmentStore(context)::discard)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun queuedCardChoiceIsolatesPrefixCollisionAndDispatchesFifo() {
+        val sid = "sid-choice-queue"
+        val holdQueue = AtomicBoolean(true)
+        var savedFile: ComposerAttachment? = null
+        val savedReply =
+            DraftReply(
+                profile = "default",
+                sessionId = sid,
+                message = MessageReply("assistant", "队列引用说明", 11L, "msg-11"),
+            )
+        SyntheticMainServer(
+            sessionId = sid,
+            epoch = epoch,
+            choiceMarkdown = choiceMarkdown,
+            rejectFirstSubmit = false,
+            emitCompleteOnAccept = true,
+            holdQueue = holdQueue,
+        ).use { server ->
+            withRegisteredMainActivity(
+                server,
+                sid,
+                seedSession = { _, session ->
+                    session.saveComposer(
+                        ComposerQueue(
+                            entries = listOf(QueuedPrompt(id = "q-first", text = "先发这条")),
+                            paused = false,
+                            draftReply = savedReply,
+                        ),
+                    )
+                },
+            ) { scenario, _, _ ->
+                try {
+                    val choiceButton = hasRole(Role.Button) and hasText("北京")
+                    ui.waitUntil(10_000L) {
+                        runCatching { ui.onNode(choiceButton).assertExists() }.isSuccess
+                    }
+                    ui.onNodeWithTag("composer-text").performTextReplacement("北京下周出发")
+                    scenario.onActivity { activity ->
+                        val state = checkNotNull(activity.workspaceState())
+                        val session = state.sessions.values.single { it.sessionId == sid }
+                        val store = ComposerAttachmentStore(context)
+                        val intake =
+                            AttachmentIntake(state, store) { target, items ->
+                                target.addDraftAttachments(items)
+                            }
+                        assertTrue(
+                            intake.paste(session) {
+                                SmartPastePolicy.classifyClipboardEntries(emptyList(), attachmentBody(sid))
+                            },
+                        )
+                    }
+                    ui.waitUntil(8_000L) {
+                        var hasFile = false
+                        scenario.onActivity { activity ->
+                            val session =
+                                checkNotNull(activity.workspaceState())
+                                    .sessions.values
+                                    .single { it.sessionId == sid }
+                            if (session.draftAttachments.size == 1) {
+                                savedFile = session.draftAttachments.single()
+                                hasFile = true
+                            }
+                        }
+                        hasFile
+                    }
+
+                    // Tap "北京" while queue is held and non-empty with prefix-colliding draft "北京下周出发".
+                    ui.onNode(choiceButton).performClick()
+                    ui.waitUntil(5_000L) {
+                        var queued = false
+                        scenario.onActivity { activity ->
+                            val session =
+                                checkNotNull(activity.workspaceState())
+                                    .sessions.values
+                                    .single { it.sessionId == sid }
+                            if (session.queue.entries.size == 2) {
+                                val added = session.queue.entries.last()
+                                assertEquals("北京", added.text)
+                                assertTrue(added.attachments.isEmpty())
+                                assertNull(added.references)
+                                assertNull(added.reply)
+                                assertTrue(added.separateDraft)
+                                assertEquals("北京下周出发", session.input)
+                                assertEquals(listOf(savedFile), session.draftAttachments)
+                                assertEquals(savedReply, session.queue.draftReply)
+                                queued = true
+                            }
+                        }
+                        queued
+                    }
+
+                    // Release holdQueue so real MainActivity Root dispatches FIFO in exact order.
+                    holdQueue.set(false)
+                    scenario.onActivity { activity ->
+                        val session =
+                            checkNotNull(activity.workspaceState())
+                                .sessions.values
+                                .single { it.sessionId == sid }
+                        session.queueIdleConfirmed = true
+                    }
+                    ui.waitUntil(10_000L) { server.acceptedSubmitCount.get() == 2 }
+                    val submits = server.promptSubmitFrames()
+                    assertEquals(
+                        listOf("先发这条", "北京"),
+                        submits.map { it.getJSONObject("params").getString("text") },
+                    )
+                    val choiceParams = submits.last().getJSONObject("params")
+                    assertFalse(choiceParams.has("reply_to"))
+                    assertFalse(choiceParams.has("attachments"))
+                    assertEquals(0, server.uploadCount.get())
+                    scenario.onActivity { activity ->
+                        val session =
+                            checkNotNull(activity.workspaceState())
+                                .sessions.values
+                                .single { it.sessionId == sid }
+                        assertEquals("北京下周出发", session.input)
+                        assertEquals(listOf(savedFile), session.draftAttachments)
+                        assertEquals(savedReply, session.queue.draftReply)
+                    }
+                } finally {
+                    savedFile?.let(ComposerAttachmentStore(context)::discard)
+                }
+            }
+        }
+    }
+}

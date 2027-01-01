@@ -482,6 +482,7 @@ class TurnOrchestratorTest {
         var persistWorkspaceCalls = 0
         var startedForegroundCalls = 0
         var unauthorizedCalls = 0
+        var inputHistoryCalls = 0
         val contracts: MutableMap<String, NativeChatContract> = mutableMapOf()
         var preparePhoneHook: suspend (SessionState, String, Boolean, (PhonePromptPreview, String?) -> Unit) -> PreparedPhonePrompt? =
             { _, _, first, _ -> PreparedPhonePrompt(PhonePromptPreview(emptyList(), null), "fp-1", first) }
@@ -510,7 +511,10 @@ class TurnOrchestratorTest {
             return true
         }
 
-        override fun inputHistoryFor(target: SessionState): ComposerHistory? = null
+        override fun inputHistoryFor(target: SessionState): ComposerHistory? {
+            inputHistoryCalls++
+            return null
+        }
 
         override fun captureArtifactSource(s: SessionState): ReplyArtifactSource? = null
 
@@ -2529,6 +2533,442 @@ class TurnOrchestratorTest {
                         ),
                     )
                     assertEquals(1, actionCalls)
+                } finally {
+                    scope.cancel()
+                }
+            }
+        }
+
+    @Test
+    fun chooseCardOptionDirectIsolatesFromIdenticalDraftAttachmentReferencesReplyAndHistory(): Unit =
+        runBlocking {
+            withTimeout(10_000L) {
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                try {
+                    val h = Harness(scope)
+                    val card = AssistantCard.Choices("出发城市", listOf("北京", "上海"))
+                    val attachment = ComposerAttachment("att-card-1", "brief.pdf", "application/pdf", 512L)
+                    val reference =
+                        ReferenceSelection(
+                            target = ReferenceTarget(profile = "alpha", project = "proj-1", session = "sid-card"),
+                            items = listOf(SessionReference(id = "sid-card-ref", title = "Prior context")),
+                        )
+                    val reply =
+                        DraftReply(
+                            profile = "alpha",
+                            sessionId = "sid-card",
+                            message = MessageReply("assistant", "prior excerpt", 42L, "msg-42"),
+                        )
+                    val inquiry =
+                        ScheduledInquiry(
+                            profile = "alpha",
+                            jobId = "job-1",
+                            session = "sid-card",
+                            execution = "exec-1",
+                            started = java.time.Instant.ofEpochSecond(1_700_000_000L),
+                            ended = java.time.Instant.ofEpochSecond(1_700_000_060L),
+                            message = "follow up?",
+                        )
+                    val session =
+                        SessionState("s-card-direct").apply {
+                            botProfile = "alpha"
+                            sessionId = "sid-card"
+                            input = "北京"
+                            draftAttachments = listOf(attachment)
+                            queue = ComposerQueue(draftReferences = reference, draftReply = reply)
+                            pendingInquiry = inquiry
+                        }
+                    h.state.sessions[session.key] = session
+                    h.state.currentKey = session.key
+
+                    val started = CompletableDeferred<Unit>()
+                    val gate = CompletableDeferred<Unit>()
+                    h.connect.openHook = { _, _, _ ->
+                        started.complete(Unit)
+                        gate.await()
+                        throw ApiException("rejected", httpCode = 400, maybeAccepted = false)
+                    }
+
+                    val settled = mutableListOf<ChoiceSelectionOutcome>()
+                    assertTrue(h.orchestrator.chooseCardOption(session, card, "北京") { settled += it })
+                    started.await()
+
+                    assertEquals(0, h.dispatch.inputHistoryCalls)
+                    assertEquals(1, h.connect.openCalls)
+                    assertEquals("北京", session.pendingText)
+                    val checkpoint = requireNotNull(session.nativePending)
+                    assertTrue(checkpoint.attachments.isEmpty())
+                    assertNull(checkpoint.references)
+                    assertNull(checkpoint.reply)
+                    assertTrue(checkpoint.separateDraft)
+                    assertEquals("北京", session.input)
+                    assertEquals(listOf(attachment), session.draftAttachments)
+                    assertEquals(reference, session.queue.draftReferences)
+                    assertEquals(reply, session.queue.draftReply)
+                    assertEquals(inquiry, session.pendingInquiry)
+
+                    gate.complete(Unit)
+                    session.runJob?.join()
+                    assertEquals(listOf(ChoiceSelectionOutcome.Rejected), settled)
+                    assertEquals("北京", session.input)
+                    assertEquals(listOf(attachment), session.draftAttachments)
+                    assertEquals(reference, session.queue.draftReferences)
+                    assertEquals(reply, session.queue.draftReply)
+                    assertEquals(inquiry, session.pendingInquiry)
+                } finally {
+                    scope.cancel()
+                }
+            }
+        }
+
+    @Test
+    fun chooseCardOptionQueuedIsolatesPrefixCollisionFromComposerDraft(): Unit =
+        runBlocking {
+            withTimeout(10_000L) {
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                try {
+                    val h = Harness(scope)
+                    val card = AssistantCard.Choices("出发城市", listOf("北京", "上海"))
+                    val attachment = ComposerAttachment("att-card-q", "plan.txt", "text/plain", 64L)
+                    val reference =
+                        ReferenceSelection(
+                            target = ReferenceTarget(profile = "alpha", project = "proj-1", session = "sid-card-q"),
+                            items = listOf(SessionReference(id = "sid-card-q-ref", title = "Queue ref")),
+                        )
+                    val reply =
+                        DraftReply(
+                            profile = "alpha",
+                            sessionId = "sid-card-q",
+                            message = MessageReply("assistant", "queue excerpt", 9L, "msg-9"),
+                        )
+                    val inquiry =
+                        ScheduledInquiry(
+                            profile = "alpha",
+                            jobId = "job-q",
+                            session = "sid-card-q",
+                            execution = null,
+                            started = java.time.Instant.ofEpochSecond(1_700_000_100L),
+                            ended = java.time.Instant.ofEpochSecond(1_700_000_120L),
+                            message = "still waiting",
+                        )
+                    val existing = QueuedPrompt(id = "q-existing", text = "先发这条")
+                    val session =
+                        SessionState("s-card-queue").apply {
+                            botProfile = "alpha"
+                            sessionId = "sid-card-q"
+                            input = "北京下周出发"
+                            draftAttachments = listOf(attachment)
+                            queue =
+                                ComposerQueue(
+                                    entries = listOf(existing),
+                                    paused = false,
+                                    draftReferences = reference,
+                                    draftReply = reply,
+                                )
+                            pendingInquiry = inquiry
+                        }
+                    h.state.sessions[session.key] = session
+                    h.state.currentKey = session.key
+
+                    val settled = mutableListOf<ChoiceSelectionOutcome>()
+                    assertTrue(h.orchestrator.chooseCardOption(session, card, "北京") { settled += it })
+                    assertEquals(listOf(ChoiceSelectionOutcome.Enqueued), settled)
+                    assertEquals(0, h.connect.openCalls)
+                    assertEquals(0, h.dispatch.inputHistoryCalls)
+                    assertEquals(2, session.queue.entries.size)
+                    val added = session.queue.entries.last()
+                    assertEquals("北京", added.text)
+                    assertTrue(added.attachments.isEmpty())
+                    assertNull(added.references)
+                    assertNull(added.reply)
+                    assertTrue(added.separateDraft)
+                    assertFalse(added.fromBubble)
+                    assertEquals("北京下周出发", session.input)
+                    assertEquals(listOf(attachment), session.draftAttachments)
+                    assertEquals(reference, session.queue.draftReferences)
+                    assertEquals(reply, session.queue.draftReply)
+                    assertEquals(inquiry, session.pendingInquiry)
+
+                    // Even if a queue dispatcher forgets consumeDraft = !head.separateDraft,
+                    // startNativeGuarded preserves separateDraft isolation from the queue entry.
+                    session.saveComposer(session.queue.remove(existing.id))
+                    h.connect.openHook = { _, _, _ ->
+                        throw ApiException("stop after checkpoint", httpCode = 400, maybeAccepted = false)
+                    }
+                    assertTrue(
+                        h.orchestrator.startNative(
+                            s = session,
+                            text = added.text,
+                            key = added.id,
+                            fromQueue = true,
+                            attachments = added.attachments,
+                            consumeDraft = true,
+                        ),
+                    )
+                    session.runJob?.join()
+                    val dispatchedCheckpoint = requireNotNull(session.nativePending)
+                    assertTrue(dispatchedCheckpoint.separateDraft)
+                    assertTrue(dispatchedCheckpoint.attachments.isEmpty())
+                    assertNull(dispatchedCheckpoint.references)
+                    assertNull(dispatchedCheckpoint.reply)
+                    assertEquals("北京下周出发", session.input)
+                    assertEquals(listOf(attachment), session.draftAttachments)
+                    assertEquals(reference, session.queue.draftReferences)
+                    assertEquals(reply, session.queue.draftReply)
+                    assertEquals(inquiry, session.pendingInquiry)
+                } finally {
+                    scope.cancel()
+                }
+            }
+        }
+
+    @Test
+    fun chooseCardOptionRefusesBlockedAndGroupSynchronously() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val h = Harness(scope)
+            val card = AssistantCard.Choices("出发城市", listOf("北京", "上海"))
+            val session =
+                SessionState("s-card-blocked").apply {
+                    botProfile = "alpha"
+                    sessionId = "sid-card-blocked"
+                    input = "keep draft"
+                }
+            h.state.sessions[session.key] = session
+            h.state.currentKey = session.key
+            val settled = mutableListOf<ChoiceSelectionOutcome>()
+
+            h.policy.chatAllowed = { false }
+            assertFalse(h.orchestrator.chooseCardOption(session, card, "北京") { settled += it })
+
+            h.policy.chatAllowed = { true }
+            assertFalse(h.orchestrator.chooseCardOption(session, card, "/shell id") { settled += it })
+            assertFalse(h.orchestrator.chooseCardOption(session, card, "!ls") { settled += it })
+
+            session.queue = ComposerQueue(entries = listOf(QueuedPrompt("q-1", "wait")), paused = true)
+            assertFalse(h.orchestrator.chooseCardOption(session, card, "北京") { settled += it })
+            assertEquals(1, session.queue.entries.size)
+            session.queue = ComposerQueue()
+
+            h.policy.groupRoom = { true }
+            assertFalse(h.orchestrator.chooseCardOption(session, card, "北京") { settled += it })
+            h.policy.groupRoom = { false }
+            session.hostedRoomKey = "room-1"
+            assertFalse(h.orchestrator.chooseCardOption(session, card, "北京") { settled += it })
+
+            assertTrue(settled.isEmpty())
+            assertEquals(0, h.connect.openCalls)
+            assertEquals("keep draft", session.input)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun chooseCardOptionHttp403SettlesRejectedAndRetryDispatchesExistingReturnedEntry(): Unit =
+        runBlocking {
+            withTimeout(10_000L) {
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                try {
+                    val h = Harness(scope)
+                    val card = AssistantCard.Choices("出发城市", listOf("北京", "上海"))
+                    val session =
+                        SessionState("s-card-403").apply {
+                            botProfile = "alpha"
+                            sessionId = "sid-card-403"
+                            input = "keep draft"
+                        }
+                    h.state.sessions[session.key] = session
+                    h.state.currentKey = session.key
+                    val settled = mutableListOf<ChoiceSelectionOutcome>()
+
+                    h.connect.openHook = { _, _, _ ->
+                        throw ApiException("forbidden", httpCode = 403, maybeAccepted = false)
+                    }
+                    assertTrue(h.orchestrator.chooseCardOption(session, card, "北京") { settled += it })
+                    session.runJob?.join()
+                    assertEquals(listOf(ChoiceSelectionOutcome.Rejected), settled)
+                    assertEquals(1, h.connect.openCalls)
+                    assertEquals(1, session.queue.entries.size)
+                    assertTrue(session.queue.paused)
+                    val returnedId = session.queue.entries.single().id
+                    assertEquals("北京", session.queue.entries.single().text)
+                    assertTrue(session.queue.entries.single().separateDraft)
+
+                    // Retrying the same card+option dispatches the existing returned entry instead
+                    // of blocking on paused or appending a duplicate queue item.
+                    assertTrue(h.orchestrator.chooseCardOption(session, card, "北京") { settled += it })
+                    session.runJob?.join()
+                    assertEquals(listOf(ChoiceSelectionOutcome.Rejected, ChoiceSelectionOutcome.Rejected), settled)
+                    assertEquals(2, h.connect.openCalls)
+                    assertEquals(1, session.queue.entries.size)
+                    assertEquals(returnedId, session.queue.entries.single().id)
+                    assertEquals("keep draft", session.input)
+                } finally {
+                    scope.cancel()
+                }
+            }
+        }
+
+    @Test
+    fun chooseCardOptionRpc4003SettlesRejected(): Unit =
+        runBlocking {
+            withTimeout(10_000L) {
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                try {
+                    val h = Harness(scope)
+                    val card = AssistantCard.Choices("出发城市", listOf("北京", "上海"))
+                    val session =
+                        SessionState("s-card-4003").apply {
+                            botProfile = "alpha"
+                            sessionId = "sid-card-4003"
+                            input = "keep draft"
+                        }
+                    h.state.sessions[session.key] = session
+                    h.state.currentKey = session.key
+                    val settled = mutableListOf<ChoiceSelectionOutcome>()
+
+                    h.connect.openHook = { _, _, _ ->
+                        throw NativeGatewayRpcException(code = 4003, reason = "permission_denied")
+                    }
+                    assertTrue(h.orchestrator.chooseCardOption(session, card, "北京") { settled += it })
+                    session.runJob?.join()
+                    assertEquals(listOf(ChoiceSelectionOutcome.Rejected), settled)
+                    assertEquals(1, h.connect.openCalls)
+                    assertEquals("keep draft", session.input)
+                } finally {
+                    scope.cancel()
+                }
+            }
+        }
+
+    @Test
+    fun chooseCardOptionStopBeforeSubmissionSettlesRejected(): Unit =
+        runBlocking {
+            withTimeout(10_000L) {
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                try {
+                    val h = Harness(scope)
+                    val card = AssistantCard.Choices("出发城市", listOf("北京", "上海"))
+                    val session =
+                        SessionState("s-card-stop-before").apply {
+                            botProfile = "alpha"
+                            sessionId = "sid-card-stop-before"
+                            input = "keep draft"
+                        }
+                    h.state.sessions[session.key] = session
+                    h.state.currentKey = session.key
+                    val settled = mutableListOf<ChoiceSelectionOutcome>()
+                    val started = CompletableDeferred<Unit>()
+                    val gate = CompletableDeferred<Unit>()
+                    h.connect.openHook = { _, _, _ ->
+                        started.complete(Unit)
+                        gate.await()
+                        throw ApiException("unreachable", maybeAccepted = true)
+                    }
+                    assertTrue(h.orchestrator.chooseCardOption(session, card, "北京") { settled += it })
+                    started.await()
+                    val activeTurn = requireNotNull(session.live)
+                    assertTrue(session.stillBeforeSubmission(activeTurn))
+                    h.orchestrator.stop(session, activeTurn)
+                    gate.complete(Unit)
+                    while (settled.isEmpty()) kotlinx.coroutines.delay(5L)
+                    assertEquals(listOf(ChoiceSelectionOutcome.Rejected), settled)
+                    assertEquals("keep draft", session.input)
+                } finally {
+                    scope.cancel()
+                }
+            }
+        }
+
+    @Test
+    fun chooseCardOptionTimeoutAndStopAfterSubmissionSettleUncertain(): Unit =
+        runBlocking {
+            withTimeout(10_000L) {
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                try {
+                    val h = Harness(scope)
+                    val card = AssistantCard.Choices("出发城市", listOf("北京", "上海"))
+                    val timeoutSession =
+                        SessionState("s-card-timeout").apply {
+                            botProfile = "alpha"
+                            sessionId = "sid-card-timeout"
+                            input = "keep draft"
+                        }
+                    h.state.sessions[timeoutSession.key] = timeoutSession
+                    h.state.currentKey = timeoutSession.key
+                    val timeoutSettled = mutableListOf<ChoiceSelectionOutcome>()
+                    h.connect.openHook = { _, _, _ ->
+                        throw ApiException("timeout", maybeAccepted = true)
+                    }
+                    assertTrue(h.orchestrator.chooseCardOption(timeoutSession, card, "北京") { timeoutSettled += it })
+                    timeoutSession.runJob?.join()
+                    assertEquals(listOf(ChoiceSelectionOutcome.Uncertain), timeoutSettled)
+                    assertEquals("keep draft", timeoutSession.input)
+
+                    val postStopSession =
+                        SessionState("s-card-stop-after").apply {
+                            botProfile = "alpha"
+                            sessionId = "sid-card-stop-after"
+                            input = "keep draft 2"
+                        }
+                    h.state.sessions[postStopSession.key] = postStopSession
+                    h.state.currentKey = postStopSession.key
+                    val postStopSettled = mutableListOf<ChoiceSelectionOutcome>()
+                    val started = CompletableDeferred<Unit>()
+                    val gate = CompletableDeferred<Unit>()
+                    h.connect.openHook = { _, _, _ ->
+                        started.complete(Unit)
+                        gate.await()
+                        throw ApiException("unreachable", maybeAccepted = false)
+                    }
+                    assertTrue(h.orchestrator.chooseCardOption(postStopSession, card, "上海") { postStopSettled += it })
+                    started.await()
+                    val activeTurn = requireNotNull(postStopSession.live)
+                    postStopSession.nativePending = requireNotNull(postStopSession.nativePending).copy(maybeAccepted = true)
+                    h.state.turnExecution.invalidateAndCancel(postStopSession, expectedTurn = activeTurn)
+                    gate.complete(Unit)
+                    while (postStopSettled.isEmpty()) kotlinx.coroutines.delay(5L)
+                    assertEquals(listOf(ChoiceSelectionOutcome.Uncertain), postStopSettled)
+                    assertEquals("keep draft 2", postStopSession.input)
+                } finally {
+                    scope.cancel()
+                }
+            }
+        }
+
+    @Test
+    fun chooseCardOptionAsyncPreflightNullLocksThenSettlesRejected(): Unit =
+        runBlocking {
+            withTimeout(10_000L) {
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                try {
+                    val h = Harness(scope)
+                    val card = AssistantCard.Choices("出发城市", listOf("北京", "上海"))
+                    val session =
+                        SessionState("s-card-preflight").apply {
+                            botProfile = "alpha"
+                            sessionId = "sid-card-preflight"
+                            input = "keep draft"
+                        }
+                    h.state.sessions[session.key] = session
+                    h.state.currentKey = session.key
+                    val settled = mutableListOf<ChoiceSelectionOutcome>()
+                    val preflightGate = CompletableDeferred<Unit>()
+                    val preflightStarted = CompletableDeferred<Unit>()
+                    h.dispatch.preparePhoneHook = { _, _, _, _ ->
+                        preflightStarted.complete(Unit)
+                        preflightGate.await()
+                        null
+                    }
+                    assertTrue(h.orchestrator.chooseCardOption(session, card, "北京") { settled += it })
+                    preflightStarted.await()
+                    assertTrue(settled.isEmpty())
+                    preflightGate.complete(Unit)
+                    while (settled.isEmpty()) kotlinx.coroutines.delay(5L)
+                    assertEquals(listOf(ChoiceSelectionOutcome.Rejected), settled)
+                    assertEquals(0, h.connect.openCalls)
+                    assertEquals("keep draft", session.input)
                 } finally {
                     scope.cancel()
                 }

@@ -40,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -3163,7 +3164,7 @@ internal fun AccountPlanScreen(
                 .imePadding(),
     ) {
         HermesPageTopBar(
-            title = "账号与套餐",
+            title = stringResource(R.string.parity_account_title),
             onBack = onBack,
         )
 
@@ -3708,10 +3709,10 @@ private fun UsageBarsAndWindowsCard(
             )
         } else {
             usage.planBar?.let { bar ->
-                DollarUsageBarRow(title = "订阅套餐额度", bar = bar)
+                DollarUsageBarRow(title = stringResource(R.string.parity_account_plan_credits), bar = bar)
             }
             usage.topupBar?.let { bar ->
-                DollarUsageBarRow(title = "一次性充值余额", bar = bar)
+                DollarUsageBarRow(title = stringResource(R.string.parity_account_topup_credits), bar = bar)
             }
 
             if (usage.usageWindows.isNotEmpty()) {
@@ -3968,7 +3969,7 @@ private fun BillingControlsCard(
                 style = HermesButtonStyle.Primary,
             )
             HermesButton(
-                text = "自动充值设置",
+                text = stringResource(R.string.parity_account_auto_reload),
                 onClick = onEditAutoReload,
                 enabled = capability.canChargeInApp && !busy,
                 style = HermesButtonStyle.Tonal,
@@ -4442,7 +4443,7 @@ private fun BillingRefusalRecoveryCard(
                 HermesButton(text = "重新登录 Nous", onClick = onLogin, style = HermesButtonStyle.Primary)
             BillingRecovery.PORTAL ->
                 HermesButton(
-                    text = "前往 Nous Portal 处理",
+                    text = stringResource(R.string.parity_account_open_portal),
                     onClick = onOpenPortal,
                     style = HermesButtonStyle.Primary,
                     leadingIcon = AppIconName.Browser,
@@ -4460,7 +4461,7 @@ private fun BillingRefusalRecoveryCard(
                 }
             BillingRecovery.STEP_UP ->
                 HermesButton(
-                    text = "完成账单权限验证",
+                    text = stringResource(R.string.parity_account_step_up),
                     onClick = onStepUp,
                     style = HermesButtonStyle.Primary,
                     leadingIcon = AppIconName.Shield,
@@ -4741,7 +4742,7 @@ private fun AutoReloadConfigDialog(
     var error by remember { mutableStateOf<String?>(null) }
 
     HermesConfirmDialog(
-        title = "自动充值设置",
+        title = stringResource(R.string.parity_account_auto_reload),
         confirmLabel = if (submitting) "保存中…" else "保存",
         confirmEnabled = !submitting && !confirmBlocked,
         onConfirm = {

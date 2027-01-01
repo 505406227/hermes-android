@@ -26,10 +26,22 @@ internal sealed interface AssistantCard {
     ) : AssistantCard
 }
 
+/** Outcome of submitting or enqueueing a `mo-choices` card option. */
+internal enum class ChoiceSelectionOutcome {
+    Enqueued,
+    Accepted,
+    Rejected,
+    Uncertain,
+}
+
 /** 私聊可以点选回复，群聊和搜索结果里的卡片只读。 */
 internal class CardActions(
     val canChoose: Boolean,
-    val onChoose: (String) -> Unit,
+    val onChoose: (
+        card: AssistantCard.Choices,
+        option: String,
+        onSettled: (ChoiceSelectionOutcome) -> Unit,
+    ) -> Boolean,
 )
 
 internal val LocalCardActions = staticCompositionLocalOf<CardActions?> { null }

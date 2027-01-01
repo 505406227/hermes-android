@@ -612,7 +612,19 @@ internal class TurnConnectController(
                 if (wasCurrent && lostConnection && cause == null && ownsTurn()) {
                     settlement.inspectInterrupted(s, turn, manual = false)
                 }
-                reportOutcome(Result.failure(cause as? Exception ?: ApiException("发送未完成，草稿已保留")))
+                val hasRisk =
+                    s.nativePending?.hasSubmissionRisk == true ||
+                        !turn.native?.admissionId.isNullOrBlank()
+                val outcomeError =
+                    when {
+                        cause is CancellationException && !hasRisk ->
+                            ApiException("已停止发送，原稿已保留", maybeAccepted = false)
+                        cause is CancellationException ->
+                            ApiException("已停止发送，送达状态待核对，原稿已保留", maybeAccepted = true)
+                        cause is Exception -> cause
+                        else -> ApiException("发送未完成，草稿已保留", maybeAccepted = hasRisk)
+                    }
+                reportOutcome(Result.failure(outcomeError))
             }
         if (attached == null) {
             job.cancel()

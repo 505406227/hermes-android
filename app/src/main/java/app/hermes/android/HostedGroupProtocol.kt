@@ -738,6 +738,7 @@ internal data class HostedGroupIntent(
     val accepted: Boolean = false,
     val consumeDraft: Boolean = true,
     val originDraftMarker: String? = null,
+    val originDraftSlot: String? = null,
 ) {
     fun sameDraft(
         body: String,
@@ -754,8 +755,10 @@ internal data class HostedGroupIntent(
             .put("payload", payload)
             .put("accepted", accepted)
             .put("consume_draft", consumeDraft)
-            .apply { if (originDraftMarker != null) put("origin_draft_marker", originDraftMarker) }
-            .toString()
+            .apply {
+                if (originDraftMarker != null) put("origin_draft_marker", originDraftMarker)
+                if (originDraftSlot != null) put("origin_draft_slot", originDraftSlot)
+            }.toString()
 
     companion object {
         fun read(data: JSONObject) =
@@ -769,6 +772,7 @@ internal data class HostedGroupIntent(
                 data.optBoolean("accepted"),
                 data.optBoolean("consume_draft", true),
                 data.opt("origin_draft_marker") as? String,
+                data.opt("origin_draft_slot") as? String,
             )
 
         fun prepare(
@@ -778,6 +782,7 @@ internal data class HostedGroupIntent(
             threadId: String = "",
             consumeDraft: Boolean = true,
             originDraftMarker: String? = null,
+            originDraftSlot: String? = null,
         ): HostedGroupIntent {
             require(text.isNotBlank() || files.isNotEmpty()) { "请输入消息或选择附件" }
             require(text.toByteArray().size <= 65536) { "群消息过长，请分段发送" }
@@ -791,6 +796,7 @@ internal data class HostedGroupIntent(
                 threadId.ifBlank { id },
                 consumeDraft = consumeDraft,
                 originDraftMarker = originDraftMarker,
+                originDraftSlot = originDraftSlot,
             )
         }
     }

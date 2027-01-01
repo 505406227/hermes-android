@@ -182,7 +182,16 @@ internal fun SessionState.enqueuePrompt(
     if ((text.isBlank() && attachments.isEmpty()) || directoryViewOnly || (consumeDraft && queue.steering?.keptDraft == true)) return false
     val entries = queue.entries.toMutableList()
     val sources = if (consumeDraft) queue.draftReferences else null
-    entries += QueuedPrompt(Api.newIdempotencyKey(), text, attachments, sources, fromBubble, queue.draftReply.takeIf { consumeDraft })
+    entries +=
+        QueuedPrompt(
+            id = Api.newIdempotencyKey(),
+            text = text,
+            attachments = attachments,
+            references = sources,
+            fromBubble = fromBubble,
+            reply = queue.draftReply.takeIf { consumeDraft },
+            separateDraft = fromBubble || !consumeDraft,
+        )
     val next =
         queue.copy(
             entries = entries,

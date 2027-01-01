@@ -41,10 +41,8 @@ internal fun RootSettingsWorkspacePage(
     dashboardAccount: DashboardAccount?,
     loginTabs: LoginTabs,
     savedLogins: Set<String>?,
-    serverNotice: String?,
-    onServerNotice: (String?) -> Unit,
+    accountSwitch: RootAccountSwitchCoordinator,
     connectionStatus: ServerHealthState,
-    onSelectSavedServer: (String) -> Unit,
     onLeaveWorkspace: (() -> Unit) -> Unit,
     onSwitchServer: () -> Unit,
     onClaimLegacy: (() -> Unit)?,
@@ -64,7 +62,6 @@ internal fun RootSettingsWorkspacePage(
     usageMode: UsageMode,
     onChangeMode: (UsageMode) -> Unit,
 ) {
-    val ctx = LocalContext.current
     if (isSettingsOwnerMismatch(page, taskAccess::retains)) {
         ProfileSettingsLayout("无法继续", onBack = navigation::closeWorkspace) {
             SettingsNoticeCard(CHANGED_ROUTE_OWNER)
@@ -84,93 +81,42 @@ internal fun RootSettingsWorkspacePage(
     ) {
         if (settingsProfile != null) refreshCapabilities(settingsProfile, false, false, false)
     }
-    val capabilitySnap = settingsProfile?.let(capabilitySnapshots::get) ?: ProfileCapabilitySnapshot()
     val activeOriginKey = api.origin.toString()
     val localServerLabel = stringResource(R.string.parity_top_this_phone)
     val settingsServerEntries =
-        dashboard.phoneSettingsEntry(localServerLabel) +
-            dashboard.servers.map { srv ->
-                val isCurrent = srv.originKey == activeOriginKey
-                SettingsServerEntry(
-                    originKey = srv.originKey,
-                    name = dashboard.label(srv) ?: srv.display.removePrefix("https://"),
-                    address = srv.display,
-                    health = wave2.serverHealthByOrigin[srv.originKey],
-                    isCurrent = isCurrent,
-                    signedIn = isCurrent || savedLogins?.contains(srv.originKey) == true,
-                    checkingLogin = !isCurrent && savedLogins == null,
-                    authProviders = wave2.authProvidersByOrigin[srv.originKey].orEmpty(),
-                    healthCheck = wave2.serverChecksByOrigin[srv.originKey] ?: ServerCheck(),
-                    discoveryPending = !isCurrent && wave2.loginChecksByOrigin[srv.originKey]?.checking == true,
-                    discoveryChecked = !isCurrent && srv.originKey in wave2.authProvidersByOrigin,
-                    loginCheck = wave2.loginChecksByOrigin[srv.originKey] ?: ServerCheck(),
-                    discoveryError = wave2.authDiscoveryErrors[srv.originKey],
-                    lastProvider = dashboard.lastProvider(srv),
-                )
-            }
+        buildSettingsServerEntries(
+            dashboard = dashboard,
+            wave2 = wave2,
+            activeOriginKey = activeOriginKey,
+            localServerLabel = localServerLabel,
+            savedLogins = savedLogins,
+        )
     val storageAccess =
-        remember(
-            accountKey,
-            botPreferences,
-            displaySettings,
-            localSearch,
-            workspaces,
-            dashboardAccount,
-            api,
-            pageAuth,
-            api.nativeGateway.authenticationGeneration,
-        ) {
-            val gatewayAuth = api.nativeGateway.authenticationGeneration
-            StorageAccess(
-                accountKey,
-                PersonalSettingsStore(
-                    botPreferences,
-                    displaySettings,
-                    themePreferences,
-                    voices = ctx.voicePreferences(accountKey),
-                ),
-                localSearch,
-                workspaces,
-                TemporaryFiles(ctx.cacheDir, ctx.filesDir),
-                api.sentPhotos(),
-                SettingsFileGrant(
-                    accountKey,
-                    dashboardAccount ?: api,
-                    pageAuth,
-                    gatewayAuth,
-                ),
-                legacyRecords =
-                    dashboardAccount?.let {
-                        LegacyRecordsCleaner(
-                            ctx.applicationContext,
-                            it.storage,
-                            dashboard.migration,
-                        )
-                    },
-            ) {
-                isLogged() &&
-                    authGeneration() == pageAuth &&
-                    api.nativeGateway.authenticationGeneration == gatewayAuth &&
-                    (dashboardAccount == null || dashboard.account === dashboardAccount)
-            }
-        }
+        rememberSettingsStorageAccess(
+            api = api,
+            accountKey = accountKey,
+            pageAuth = pageAuth,
+            isLogged = isLogged,
+            authGeneration = authGeneration,
+            botPreferences = botPreferences,
+            displaySettings = displaySettings,
+            themePreferences = themePreferences,
+            localSearch = localSearch,
+            workspaces = workspaces,
+            dashboard = dashboard,
+            dashboardAccount = dashboardAccount,
+        )
     ProfileSettingsScreen(
         store = profiles,
         phoneControlProfile = settingsProfile,
         phoneControlSlot = { index, count ->
-            InlinePhoneControlSwitchRow(
-                profile = settingsProfile,
-                profileLabel =
-                    settingsProfile?.let { id ->
-                        profiles.summaries[id]?.label?.takeIf(String::isNotBlank) ?: id
-                    },
-                store = mobileGrantStore,
-                coordinator = mobileCoordinator,
+            SettingsPhoneControlSlot(
+                settingsProfile = settingsProfile,
+                profiles = profiles,
+                mobileGrantStore = mobileGrantStore,
+                mobileCoordinator = mobileCoordinator,
                 index = index,
                 count = count,
-                wrappedInCard = true,
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                leadingIcon = HermesIcon.Pointer,
             )
         },
         botCreator = botCreator,
@@ -233,7 +179,7 @@ internal fun RootSettingsWorkspacePage(
             accountInfo
                 ?: api.userId?.let { AuthAccountInfo(authenticated = true, subject = it) },
         snapshotProfile = settingsProfile,
-        capabilitySnapshot = capabilitySnap,
+        capabilitySnapshot = settingsProfile?.let(capabilitySnapshots::get) ?: ProfileCapabilitySnapshot(),
         onRefreshCapabilities = { selected, manual ->
             refreshCapabilities(selected, true, manual, false)
         },
@@ -261,9 +207,9 @@ internal fun RootSettingsWorkspacePage(
         },
         initialExpandedSection = page.initialSection,
         savedServers = settingsServerEntries,
-        serverNotice = serverNotice,
+        serverNotice = accountSwitch.serverNotice,
         serverToLogin = page.serverToLogin,
-        onSelectSavedServer = onSelectSavedServer,
+        onSelectSavedServer = accountSwitch::selectSavedServer,
         onRenameServer = { key, name ->
             val server = dashboard.servers.firstOrNull { it.originKey == key }
             server != null && dashboard.rename(server, name)
@@ -285,7 +231,7 @@ internal fun RootSettingsWorkspacePage(
                 ?.let {
                     dashboard.signOutSaved(it)
                     wave2.forgetServer(it.originKey)
-                    onServerNotice(dashboard.error)
+                    accountSwitch.serverNotice = dashboard.error
                 }
         },
         onRetryDiscovery = { originKey ->
@@ -293,55 +239,20 @@ internal fun RootSettingsWorkspacePage(
                 wave2.probeAuthProviders(it, dashboard, pageAuth, force = true)
             }
         },
-        onAddServer = { newServer ->
-            runCatching {
-                if (newServer.isCleartextHttp) {
-                    dashboard.confirmPrivateServer(newServer)
-                } else {
-                    dashboard.addServer(newServer)
-                }
-            }.fold(
-                { Result.success(Unit) },
-                { Result.failure(ApiException("无法保存服务器。请重试。")) },
-            )
-        },
+        onAddServer = { newServer -> saveDashboardServer(dashboard, newServer) },
         onRemoveServer = { originKey ->
             val target = dashboard.servers.firstOrNull { it.originKey == originKey }
             if (target != null) {
                 dashboard.remove(target)
                 wave2.forgetServer(target.originKey)
-                onServerNotice(dashboard.error)
+                accountSwitch.serverNotice = dashboard.error
             }
         },
         onStartNousLogin = { originKey ->
-            val target =
-                dashboard.servers.firstOrNull { it.originKey == originKey }
-                    ?: return@ProfileSettingsScreen Result.failure(ApiException("未找到该服务器"))
-            val err = dashboard.signInSecondaryWithNous(target, loginTabs)
-            if (err == null) {
-                wave2.forgetServer(target.originKey)
-                wave2.refreshServerHealth(listOf(target), pageAuth, force = true)
-                Result.success(Unit)
-            } else {
-                Result.failure(ApiException(err))
-            }
+            startNousServerLogin(dashboard, wave2, loginTabs, originKey, pageAuth)
         },
         onPasswordLogin = { originKey, provider, username, password ->
-            val target = dashboard.servers.firstOrNull { it.originKey == originKey }
-            if (target == null) {
-                password.fill('\u0000')
-                Result.failure(ApiException("未找到该服务器"))
-            } else {
-                val err =
-                    dashboard.signInSecondaryWithPassword(target, provider, username, password)
-                if (err == null) {
-                    wave2.forgetServer(target.originKey)
-                    wave2.refreshServerHealth(listOf(target), pageAuth, force = true)
-                    Result.success(Unit)
-                } else {
-                    Result.failure(ApiException(err))
-                }
-            }
+            startPasswordServerLogin(dashboard, wave2, originKey, provider, username, password, pageAuth)
         },
         cloudMachines = wave2.cloudSnapshot,
         cloudDiscoveryChecked = wave2.cloudDiscoveryChecked,
@@ -388,4 +299,179 @@ internal fun RootSettingsWorkspacePage(
                 }
         },
     )
+}
+
+@Composable
+private fun SettingsPhoneControlSlot(
+    settingsProfile: String?,
+    profiles: BotProfileStore,
+    mobileGrantStore: MobileGrantStore,
+    mobileCoordinator: MobileExecutionCoordinator,
+    index: Int,
+    count: Int,
+) {
+    InlinePhoneControlSwitchRow(
+        profile = settingsProfile,
+        profileLabel =
+            settingsProfile?.let { id ->
+                profiles.summaries[id]?.label?.takeIf(String::isNotBlank) ?: id
+            },
+        store = mobileGrantStore,
+        coordinator = mobileCoordinator,
+        index = index,
+        count = count,
+        wrappedInCard = true,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        leadingIcon = HermesIcon.Pointer,
+    )
+}
+
+private fun buildSettingsServerEntries(
+    dashboard: DashboardSessions,
+    wave2: Wave2WorkspaceController,
+    activeOriginKey: String,
+    localServerLabel: String,
+    savedLogins: Set<String>?,
+): List<SettingsServerEntry> =
+    dashboard.phoneSettingsEntry(localServerLabel) +
+        dashboard.servers.map { srv ->
+            val isCurrent = srv.originKey == activeOriginKey
+            SettingsServerEntry(
+                originKey = srv.originKey,
+                name = dashboard.label(srv) ?: srv.display.removePrefix("https://"),
+                address = srv.display,
+                health = wave2.serverHealthByOrigin[srv.originKey],
+                isCurrent = isCurrent,
+                signedIn = isCurrent || savedLogins?.contains(srv.originKey) == true,
+                checkingLogin = !isCurrent && savedLogins == null,
+                authProviders = wave2.authProvidersByOrigin[srv.originKey].orEmpty(),
+                healthCheck = wave2.serverChecksByOrigin[srv.originKey] ?: ServerCheck(),
+                discoveryPending = !isCurrent && wave2.loginChecksByOrigin[srv.originKey]?.checking == true,
+                discoveryChecked = !isCurrent && srv.originKey in wave2.authProvidersByOrigin,
+                loginCheck = wave2.loginChecksByOrigin[srv.originKey] ?: ServerCheck(),
+                discoveryError = wave2.authDiscoveryErrors[srv.originKey],
+                lastProvider = dashboard.lastProvider(srv),
+            )
+        }
+
+@Composable
+private fun rememberSettingsStorageAccess(
+    api: Api,
+    accountKey: String,
+    pageAuth: Int,
+    isLogged: () -> Boolean,
+    authGeneration: () -> Int,
+    botPreferences: BotProfilePreferences,
+    displaySettings: TranscriptDisplaySettings,
+    themePreferences: HermesThemePreferences,
+    localSearch: LocalSessionSearch,
+    workspaces: WorkspaceReadStores,
+    dashboard: DashboardSessions,
+    dashboardAccount: DashboardAccount?,
+): StorageAccess {
+    val ctx = LocalContext.current
+    return remember(
+        accountKey,
+        botPreferences,
+        displaySettings,
+        localSearch,
+        workspaces,
+        dashboardAccount,
+        api,
+        pageAuth,
+        api.nativeGateway.authenticationGeneration,
+    ) {
+        val gatewayAuth = api.nativeGateway.authenticationGeneration
+        StorageAccess(
+            accountKey,
+            PersonalSettingsStore(
+                botPreferences,
+                displaySettings,
+                themePreferences,
+                voices = ctx.voicePreferences(accountKey),
+            ),
+            localSearch,
+            workspaces,
+            TemporaryFiles(ctx.cacheDir, ctx.filesDir),
+            api.sentPhotos(),
+            SettingsFileGrant(
+                accountKey,
+                dashboardAccount ?: api,
+                pageAuth,
+                gatewayAuth,
+            ),
+            legacyRecords =
+                dashboardAccount?.let {
+                    LegacyRecordsCleaner(
+                        ctx.applicationContext,
+                        it.storage,
+                        dashboard.migration,
+                    )
+                },
+        ) {
+            isLogged() &&
+                authGeneration() == pageAuth &&
+                api.nativeGateway.authenticationGeneration == gatewayAuth &&
+                (dashboardAccount == null || dashboard.account === dashboardAccount)
+        }
+    }
+}
+
+private fun saveDashboardServer(
+    dashboard: DashboardSessions,
+    newServer: DashboardServer,
+): Result<Unit> =
+    runCatching {
+        if (newServer.isCleartextHttp) {
+            dashboard.confirmPrivateServer(newServer)
+        } else {
+            dashboard.addServer(newServer)
+        }
+    }.fold(
+        { Result.success(Unit) },
+        { Result.failure(ApiException("无法保存服务器。请重试。")) },
+    )
+
+private suspend fun startNousServerLogin(
+    dashboard: DashboardSessions,
+    wave2: Wave2WorkspaceController,
+    loginTabs: LoginTabs,
+    originKey: String,
+    pageAuth: Int,
+): Result<Unit> {
+    val target =
+        dashboard.servers.firstOrNull { it.originKey == originKey }
+            ?: return Result.failure(ApiException("未找到该服务器"))
+    val err = dashboard.signInSecondaryWithNous(target, loginTabs)
+    return if (err == null) {
+        wave2.forgetServer(target.originKey)
+        wave2.refreshServerHealth(listOf(target), pageAuth, force = true)
+        Result.success(Unit)
+    } else {
+        Result.failure(ApiException(err))
+    }
+}
+
+private suspend fun startPasswordServerLogin(
+    dashboard: DashboardSessions,
+    wave2: Wave2WorkspaceController,
+    originKey: String,
+    provider: String,
+    username: String,
+    password: CharArray,
+    pageAuth: Int,
+): Result<Unit> {
+    val target = dashboard.servers.firstOrNull { it.originKey == originKey }
+    if (target == null) {
+        password.fill('\u0000')
+        return Result.failure(ApiException("未找到该服务器"))
+    }
+    val err = dashboard.signInSecondaryWithPassword(target, provider, username, password)
+    return if (err == null) {
+        wave2.forgetServer(target.originKey)
+        wave2.refreshServerHealth(listOf(target), pageAuth, force = true)
+        Result.success(Unit)
+    } else {
+        Result.failure(ApiException(err))
+    }
 }

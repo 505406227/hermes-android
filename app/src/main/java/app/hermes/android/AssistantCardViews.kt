@@ -47,7 +47,27 @@ internal fun AssistantCardView(
     }
 }
 
-/** 选项卡：点一项等于把它作为回复发出去。发出后其余项变灰，防止连点。 */
+private sealed interface ChoiceCardPhase {
+    data object Idle : ChoiceCardPhase
+
+    data class Waiting(
+        val index: Int,
+    ) : ChoiceCardPhase
+
+    data class Enqueued(
+        val index: Int,
+    ) : ChoiceCardPhase
+
+    data class Accepted(
+        val index: Int,
+    ) : ChoiceCardPhase
+
+    data class Uncertain(
+        val index: Int,
+    ) : ChoiceCardPhase
+}
+
+/** 选项卡：五态生命周期（待选/发送中/已入队/已接收/待核对），发送中防连点，明确拒绝恢复可重试。 */
 @Composable
 private fun ChoicesCard(
     p: Palette,
@@ -56,15 +76,30 @@ private fun ChoicesCard(
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
     val actions = LocalCardActions.current
-    var chosen by remember(card) { mutableStateOf<Int?>(null) }
-    val enabled = actions != null && actions.canChoose && chosen == null
+    var phase by remember(card) { mutableStateOf<ChoiceCardPhase>(ChoiceCardPhase.Idle) }
+    val enabled = actions != null && actions.canChoose && phase === ChoiceCardPhase.Idle
+    val activeIndex =
+        when (val current = phase) {
+            ChoiceCardPhase.Idle -> null
+            is ChoiceCardPhase.Waiting -> current.index
+            is ChoiceCardPhase.Enqueued -> current.index
+            is ChoiceCardPhase.Accepted -> current.index
+            is ChoiceCardPhase.Uncertain -> current.index
+        }
     Column(
         Modifier.fillMaxWidth().padding(vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         card.title?.let { Text(it, color = p.ink2, style = typography.labelMedium) }
         card.options.forEachIndexed { index, option ->
-            val picked = chosen == index
+            val picked = activeIndex == index
+            val badge =
+                when (phase) {
+                    is ChoiceCardPhase.Waiting -> if (picked) "…" else null
+                    is ChoiceCardPhase.Enqueued, is ChoiceCardPhase.Accepted -> if (picked) "✓" else null
+                    is ChoiceCardPhase.Uncertain -> if (picked) "?" else null
+                    ChoiceCardPhase.Idle -> null
+                }
             val shape = RoundedCornerShape(16.dp)
             Row(
                 Modifier
@@ -74,8 +109,24 @@ private fun ChoicesCard(
                     .background(if (picked) scheme.primaryContainer else p.surface, shape)
                     .then(if (picked) Modifier.border(1.5.dp, p.accent, shape) else Modifier)
                     .clickable(enabled = enabled, role = Role.Button, onClickLabel = "选择：$option") {
-                        chosen = index
-                        actions?.onChoose?.invoke(option)
+                        val current = actions ?: return@clickable
+                        if (phase !== ChoiceCardPhase.Idle || !current.canChoose) return@clickable
+                        phase = ChoiceCardPhase.Waiting(index)
+                        val started =
+                            current.onChoose(card, option) { outcome ->
+                                if ((phase as? ChoiceCardPhase.Waiting)?.index == index) {
+                                    phase =
+                                        when (outcome) {
+                                            ChoiceSelectionOutcome.Enqueued -> ChoiceCardPhase.Enqueued(index)
+                                            ChoiceSelectionOutcome.Accepted -> ChoiceCardPhase.Accepted(index)
+                                            ChoiceSelectionOutcome.Uncertain -> ChoiceCardPhase.Uncertain(index)
+                                            ChoiceSelectionOutcome.Rejected -> ChoiceCardPhase.Idle
+                                        }
+                                }
+                            }
+                        if (!started && (phase as? ChoiceCardPhase.Waiting)?.index == index) {
+                            phase = ChoiceCardPhase.Idle
+                        }
                     }.padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -90,8 +141,8 @@ private fun ChoicesCard(
                         },
                     style = typography.bodyMedium,
                 )
-                if (picked) {
-                    Text("✓", color = scheme.onPrimaryContainer, style = typography.titleSmall, fontWeight = FontWeight.Bold)
+                if (badge != null) {
+                    Text(badge, color = scheme.onPrimaryContainer, style = typography.titleSmall, fontWeight = FontWeight.Bold)
                 }
             }
         }

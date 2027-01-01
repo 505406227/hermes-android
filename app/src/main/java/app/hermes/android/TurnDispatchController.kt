@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Pure-Kotlin prompt dispatch, preflight lease handoff, rewind submit, and dropped-photo orchestration
@@ -132,23 +133,19 @@ internal class TurnDispatchController(
             s.feedback.report(SessionIssue.FirstTurn, "请重新选择新会话模型，原稿已保留")
             return false
         }
+        val queueEntry = if (fromQueue) s.queue.entries.firstOrNull { it.id == key } else null
+        val isolateDraft = !consumeDraft || queueEntry?.separateDraft == true
         val sources =
             when {
                 restoring -> s.nativePending?.references
-                fromQueue ->
-                    s.queue.entries
-                        .firstOrNull { it.id == key }
-                        ?.references
+                fromQueue -> queueEntry?.references
                 consumeDraft -> s.queue.draftReferences
                 else -> null
             }
         val reply =
             when {
                 restoring -> s.nativePending?.reply
-                fromQueue ->
-                    s.queue.entries
-                        .firstOrNull { it.id == key }
-                        ?.reply
+                fromQueue -> queueEntry?.reply
                 consumeDraft -> s.queue.draftReply
                 else -> rewrittenReply
             }
@@ -185,7 +182,7 @@ internal class TurnDispatchController(
         var phonePromptFirst = s.nativePending?.phonePromptFirst ?: false
         var ordinaryPhonePreview: PhonePromptPreview? = null
         var ordinaryPhonePromptFingerprint: String? = null
-        val clearDraft = consumeDraft && !fromQueue && !restoring
+        val clearDraft = !isolateDraft && !fromQueue && !restoring
         val initialEditorText = s.composerEditor.text
         val activeMobileActions = ports.mobileActions
         val boundMobileRequest = if (!restoring) activeMobileActions?.temporaryNewChatRequest(s) else null
@@ -345,7 +342,7 @@ internal class TurnDispatchController(
             s.feedback.report(SessionIssue.FirstTurn, "模型选择已变化，请重新发送")
             return false
         }
-        if (!restoring && consumeDraft && !fromQueue && (sources != s.queue.draftReferences || reply != s.queue.draftReply)) return false
+        if (!restoring && !isolateDraft && !fromQueue && (sources != s.queue.draftReferences || reply != s.queue.draftReply)) return false
         val ready =
             if (opening != null) {
                 val owner = opening.project.profile
@@ -434,7 +431,7 @@ internal class TurnDispatchController(
             when {
                 singleEntry != null -> singleEntry.remainingAfterSingle()
                 fromQueue -> s.queue.remove(key).copy(firstTurn = null)
-                consumeDraft && !restoring -> s.queue.clearSources().copy(firstTurn = null)
+                !isolateDraft && !restoring -> s.queue.clearSources().copy(firstTurn = null)
                 newSession && !restoring && firstTurn != null -> s.queue.copy(firstTurn = null)
                 else -> s.queue
             }
@@ -476,7 +473,7 @@ internal class TurnDispatchController(
                         locationUse = locationUse,
                         fromQueue = fromQueue,
                         firstTurn = firstTurn,
-                        separateDraft = !consumeDraft,
+                        separateDraft = isolateDraft,
                         onPersisted = {
                             originalDraft = it
                             s.setSavedComposer(remaining, nextText, nextFiles)
@@ -519,7 +516,7 @@ internal class TurnDispatchController(
         val checkpoint =
             s.nativePending ?: NativeCheckpoint(
                 fromQueue = fromQueue,
-                separateDraft = !consumeDraft,
+                separateDraft = isolateDraft,
                 attachments = attachments,
                 phonePrompt = phonePrompt,
                 phonePromptFingerprint = phonePromptFingerprint,
@@ -567,11 +564,11 @@ internal class TurnDispatchController(
             }
             s.setSavedComposer(remaining, nextText, nextFiles)
         }
-        s.pendingInquiry = null
+        if (!isolateDraft) s.pendingInquiry = null
         if (!restoring) {
             s.feedback.resolve(SessionIssue.DraftStore, "send")
             s.feedback.resolve(SessionIssue.FirstTurn)
-            if (consumeDraft) {
+            if (!isolateDraft) {
                 s.feedback.resolve(SessionIssue.Sources)
                 if (!fromQueue) s.feedback.draftSubmitted(s.queue.entries)
                 s.feedback.resolve(SessionIssue.Sending, key)
@@ -710,6 +707,177 @@ internal class TurnDispatchController(
                 false
             }
         }
+    }
+
+    private data class RejectedChoiceRecord(
+        val card: AssistantCard.Choices,
+        val option: String,
+        val submissionId: String,
+    )
+
+    private val rejectedChoices = mutableMapOf<String, RejectedChoiceRecord>()
+
+    /**
+     * Submits, retries an existing returned choice entry, or enqueues one `mo-choices` card option
+     * strictly isolated from the composer draft, attachments, references, reply target,
+     * `pendingInquiry`, and input history (#1836, #1842, #1843).
+     */
+    fun chooseCardOption(
+        s: SessionState,
+        card: AssistantCard.Choices,
+        option: String,
+        onSettled: (ChoiceSelectionOutcome) -> Unit,
+    ): Boolean {
+        val trimmed = option.trim()
+        if (access.retired || !access.isLogged) {
+            synchronized(rejectedChoices) { rejectedChoices.clear() }
+            return false
+        }
+        if (trimmed.isEmpty()) return false
+        if (access.hasGroupRoom(s) || s.hostedRoomKey != null) return false
+        blockedCommandNotice(trimmed)?.let {
+            s.queueNotice = it
+            return false
+        }
+        if (!access.canChat(s.botProfile)) {
+            s.feedback.report(SessionIssue.Access, "当前不可对话，草稿已保留")
+            return false
+        }
+        if (access.isSessionDenied(s) ||
+            s.directoryViewOnly ||
+            s.placeholderSid ||
+            !access.hasVerifiedWritableSource(s)
+        ) {
+            s.feedback.report(SessionIssue.Access, "此记录仅支持查看，请在绑定 Bot 的会话中发送")
+            return false
+        }
+        val onlyDrafts = s.onlySavedFirstDrafts
+        if (!s.canSubmitInDirectory()) return false
+        val lastRejected = synchronized(rejectedChoices) { rejectedChoices[s.key] }
+        val returnedEntry =
+            lastRejected
+                ?.takeIf { it.card == card && it.option == trimmed }
+                ?.let { record ->
+                    s.queue.entries
+                        .firstOrNull()
+                        ?.takeIf { entry ->
+                            entry.id == record.submissionId &&
+                                entry.text == trimmed &&
+                                entry.separateDraft &&
+                                entry.attachments.isEmpty() &&
+                                entry.references == null &&
+                                entry.reply == null &&
+                                !entry.uncertain &&
+                                s.feedback.pendingStop() == null &&
+                                !s.queue.awaitingReview
+                        }
+                }
+        if (returnedEntry == null) {
+            if (s.queue.paused && !onlyDrafts) return false
+            if (s.queue.entries.isNotEmpty() && !onlyDrafts) {
+                val enqueued = s.enqueuePrompt(trimmed, attachments = emptyList(), consumeDraft = false)
+                if (enqueued) {
+                    synchronized(rejectedChoices) { rejectedChoices.remove(s.key) }
+                    onSettled(ChoiceSelectionOutcome.Enqueued)
+                }
+                return enqueued
+            }
+        }
+        if (s.live != null || s.nativePending != null || s.preparingPhonePrompt) return false
+        val wasPaused = s.queue.paused
+        val submissionKey = returnedEntry?.id ?: Api.newIdempotencyKey()
+        if (returnedEntry != null && wasPaused) {
+            if (!s.saveComposer(s.queue.copy(paused = false))) return false
+        }
+        val settled = AtomicBoolean(false)
+
+        fun settle(outcome: ChoiceSelectionOutcome) {
+            if (settled.compareAndSet(false, true)) {
+                synchronized(rejectedChoices) {
+                    if (outcome == ChoiceSelectionOutcome.Rejected) {
+                        rejectedChoices[s.key] = RejectedChoiceRecord(card, trimmed, submissionKey)
+                    } else if (rejectedChoices[s.key]?.submissionId == submissionKey) {
+                        rejectedChoices.remove(s.key)
+                    }
+                }
+                onSettled(outcome)
+            }
+        }
+
+        fun restorePausedIfStillHead() {
+            if (returnedEntry != null && wasPaused && s.queue.entries.firstOrNull()?.id == returnedEntry.id) {
+                s.saveComposer(s.queue.copy(paused = true))
+            }
+        }
+        var syncReturned = false
+        var syncFailed = false
+        ports.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                val started =
+                    startNative(
+                        s = s,
+                        text = trimmed,
+                        key = submissionKey,
+                        fromQueue = returnedEntry != null,
+                        attachments = emptyList(),
+                        consumeDraft = false,
+                        onAdmissionOutcome = { result ->
+                            val outcome =
+                                if (result.isSuccess) {
+                                    ChoiceSelectionOutcome.Accepted
+                                } else {
+                                    val error = result.exceptionOrNull()
+                                    val explicitRefusal =
+                                        (error is ApiException && !error.maybeAccepted) ||
+                                            (error is NativeGatewayRpcException && error.isDefinitePreAdmissionRejection())
+                                    if (explicitRefusal) {
+                                        ChoiceSelectionOutcome.Rejected
+                                    } else {
+                                        ChoiceSelectionOutcome.Uncertain
+                                    }
+                                }
+                            settle(outcome)
+                        },
+                    )
+                if (!started) {
+                    restorePausedIfStillHead()
+                    if (syncReturned) {
+                        settle(ChoiceSelectionOutcome.Rejected)
+                    } else {
+                        syncFailed = true
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                restorePausedIfStillHead()
+                if (syncReturned) {
+                    val outcome =
+                        if (s.nativePending?.hasSubmissionRisk == true) {
+                            ChoiceSelectionOutcome.Uncertain
+                        } else {
+                            ChoiceSelectionOutcome.Rejected
+                        }
+                    settle(outcome)
+                } else {
+                    syncFailed = true
+                }
+                throw cancelled
+            } catch (_: Exception) {
+                restorePausedIfStillHead()
+                if (syncReturned) {
+                    val outcome =
+                        if (s.nativePending?.hasSubmissionRisk == true) {
+                            ChoiceSelectionOutcome.Uncertain
+                        } else {
+                            ChoiceSelectionOutcome.Rejected
+                        }
+                    settle(outcome)
+                } else {
+                    syncFailed = true
+                }
+            }
+        }
+        syncReturned = true
+        return !syncFailed
     }
 
     fun send(

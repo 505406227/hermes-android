@@ -1,16 +1,22 @@
 package app.hermes.android
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -519,4 +525,270 @@ class RootSessionDirectoryAndEvictionOwnerTest {
             ),
         )
     }
+
+    @Test
+    fun markDirectoryDeniedResetsOnlyDeniedBotWithoutRevokingOthersOrPhysicalReads() {
+        val observation =
+            SessionObservationCoordinator(
+                readStoredReceipt = { _, _, _, _ -> JSONObject() },
+                onClearedStaleObserved = { _, _ -> },
+                onTerminalObserved = { _, _, _ -> },
+                onUnauthorized = {},
+            )
+        val alphaBefore = observation.activity("alpha", grant = 1L, gateway = 10L)
+        val betaBefore = observation.activity("beta", grant = 2L, gateway = 10L)
+        val deniedCalls = mutableListOf<Pair<String, Boolean>>()
+        val forgottenArchives = mutableListOf<String>()
+        var invalidatedNotifications = 0
+        val archivedEntries =
+            mutableMapOf(
+                "alpha" to listOf(directoryRow("alpha", "a-1")),
+                "beta" to listOf(directoryRow("beta", "b-1")),
+            )
+
+        markDirectoryDeniedCore(
+            profile = "alpha",
+            setDirectoryDenied = { bot, denied -> deniedCalls += bot to denied },
+            resetActivity = observation::resetActivity,
+            forgetArchives = { forgottenArchives += it },
+            invalidateDeniedNotifications = { invalidatedNotifications++ },
+            removeArchivedEntries = { archivedEntries.remove(it) },
+        )
+
+        assertEquals(listOf("alpha" to true), deniedCalls)
+        assertEquals(listOf("alpha"), forgottenArchives)
+        assertEquals(1, invalidatedNotifications)
+        assertFalse("alpha" in archivedEntries)
+        assertTrue("beta" in archivedEntries)
+        assertSame(betaBefore, observation.activity("beta", grant = 2L, gateway = 10L))
+
+        val alphaRegranted = observation.activity("alpha", grant = 1L, gateway = 10L)
+        assertNotSame(alphaBefore, alphaRegranted)
+
+        // Separately authorized physical history read stays reconcilable even with no directory activity.
+        val physicalSession =
+            SessionState("local-phys").apply {
+                botProfile = "alpha"
+                sessionId = "phys-1"
+                observedNative =
+                    NativeCheckpoint(
+                        epoch = "ep-1",
+                        firstSequence = 1L,
+                        admissionId = "adm-1",
+                    )
+                messages.add(
+                    ChatMsg(
+                        role = "assistant",
+                        parts = listOf(Part.Text("done")),
+                        nativeAdmissionId = "adm-1",
+                        completedReply = true,
+                    ),
+                )
+            }
+        val reconciled =
+            observation.reconcileAfterHistorySync(
+                session = physicalSession,
+                activity = null,
+                identityIndex = { SessionIdentityIndex.from(SessionDirectory(), emptyList(), emptyList()) },
+                canObserve = { true },
+            )
+        assertTrue(reconciled)
+        assertNull(physicalSession.observedNative)
+    }
+
+    @Test
+    fun isRootSessionDeniedMatchesPreviewDirectoryRecoveryAndAllPhysicalIds() {
+        val base =
+            SessionState("s-1").apply {
+                botProfile = "alpha"
+                sessionId = "sid-1"
+                storedSessionId = "stored-1"
+                confirmedRealSid = "real-1"
+            }
+
+        assertFalse(
+            isRootSessionDenied(
+                session = base,
+                awaitingDirectoryCheck = false,
+                awaitingRecovery = { false },
+                isPhysicalHidden = { _, _ -> false },
+            ),
+        )
+        assertTrue(
+            isRootSessionDenied(
+                session = SessionState("s-prev").apply { previewUnavailable = true },
+                awaitingDirectoryCheck = false,
+                awaitingRecovery = { false },
+                isPhysicalHidden = { _, _ -> false },
+            ),
+        )
+        assertTrue(
+            isRootSessionDenied(
+                session = base,
+                awaitingDirectoryCheck = true,
+                awaitingRecovery = { false },
+                isPhysicalHidden = { _, _ -> false },
+            ),
+        )
+        assertTrue(
+            isRootSessionDenied(
+                session = base,
+                awaitingDirectoryCheck = false,
+                awaitingRecovery = { it === base },
+                isPhysicalHidden = { _, _ -> false },
+            ),
+        )
+        for (hiddenId in listOf("sid-1", "stored-1", "real-1")) {
+            assertTrue(
+                isRootSessionDenied(
+                    session = base,
+                    awaitingDirectoryCheck = false,
+                    awaitingRecovery = { false },
+                    isPhysicalHidden = { profile, id -> profile == "alpha" && id == hiddenId },
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun commitDirectoryRefreshSkipsProfileRevokedDuringInFlightReadAndRecoversOnFreshRead() =
+        runTest(dispatcher) {
+            val revocations = DeliveryRevocations()
+            val observation =
+                SessionObservationCoordinator(
+                    readStoredReceipt = { _, _, _, _ -> JSONObject() },
+                    onClearedStaleObserved = { _, _ -> },
+                    onTerminalObserved = { _, _, _ -> },
+                    onUnauthorized = {},
+                )
+            val denied = mutableMapOf("alpha" to false, "beta" to false)
+            val archivedEntries = mutableMapOf<String, List<DirectorySession>>()
+            val reconciledProfiles = mutableListOf<String>()
+            val evictedKeys = mutableListOf<String>()
+            val recordedCompletes = mutableListOf<Boolean>()
+            val reconciledObservedProfiles = mutableListOf<String>()
+            state.directory = SessionDirectory(stored = emptyList(), checkedThrough = 1_000L)
+
+            fun setDirectoryDenied(
+                profile: String,
+                value: Boolean,
+            ) {
+                if (denied[profile] == value) return
+                if (value) revocations.revoke(profile)
+                denied[profile] = value
+            }
+
+            fun markDenied(profile: String) {
+                markDirectoryDeniedCore(
+                    profile = profile,
+                    setDirectoryDenied = ::setDirectoryDenied,
+                    resetActivity = observation::resetActivity,
+                    forgetArchives = {},
+                    invalidateDeniedNotifications = {},
+                    removeArchivedEntries = { archivedEntries.remove(it) },
+                )
+            }
+
+            val alphaActive = directoryRow("alpha", "a-active")
+            val alphaArchived = directoryRow("alpha", "a-arch").copy(archived = true)
+            val betaActive = directoryRow("beta", "b-active")
+            val betaArchived = directoryRow("beta", "b-arch").copy(archived = true)
+
+            val roster = listOf("alpha", "beta")
+            val staleGuards = roster.associateWith { revocations.capture(it, emptySet()) }
+            val fullReads =
+                mutableMapOf(
+                    "alpha" to observation.activity("alpha", 1L, 10L).beginDirectoryRead(),
+                    "beta" to observation.activity("beta", 2L, 10L).beginDirectoryRead(),
+                )
+            val betaGate = CompletableDeferred<DirectoryResponse>()
+            val pages = mutableMapOf<String, DirectoryResponse>()
+
+            val fetchJob =
+                async {
+                    pages["alpha"] = DirectoryResponse(Result.success(listOf(alphaActive, alphaArchived)))
+                    pages["beta"] = betaGate.await()
+                    commitDirectoryRefreshResults(
+                        state = state,
+                        rosterProfiles = roster,
+                        pages = pages,
+                        byProfile = emptyMap(),
+                        fullReads = fullReads,
+                        deleted = mapOf("alpha" to setOf(profileSessionKey("alpha", "a-del"))),
+                        archivedEntries = archivedEntries,
+                        requestedAt = 2_000L,
+                        isFreshProfile = { profile -> staleGuards[profile]?.invoke() == true },
+                        isPageCurrent = { true },
+                        isDirectoryDenied = { profile -> denied[profile] == true },
+                        setDirectoryDenied = ::setDirectoryDenied,
+                        markDirectoryDenied = ::markDenied,
+                        reconcileArchives = { profile, _ -> reconciledProfiles += profile },
+                        evictUnavailable = { evictedKeys += it },
+                        syncDirectoryWritePolicies = {},
+                        reconcileObserved = { checks -> reconciledObservedProfiles += checks.keys },
+                        recordDirectory = { _, complete -> recordedCompletes += complete },
+                    )
+                }
+
+            // While beta is suspended, manual recheck hits 403 and denies alpha.
+            markDenied("alpha")
+            betaGate.complete(DirectoryResponse(Result.success(listOf(betaActive, betaArchived))))
+
+            val firstComplete = fetchJob.await()
+            assertFalse(firstComplete)
+            assertEquals(1_000L, state.directory.checkedThrough)
+            assertEquals(true, denied["alpha"])
+            assertEquals(false, denied["beta"])
+            assertEquals(listOf(betaActive), state.directory.sessions())
+            assertNull(archivedEntries["alpha"])
+            assertEquals(listOf(betaArchived), archivedEntries["beta"])
+            assertEquals(listOf("beta"), reconciledProfiles)
+            assertTrue(evictedKeys.isEmpty())
+            assertEquals(listOf("beta"), reconciledObservedProfiles)
+            assertEquals(listOf(false), recordedCompletes)
+
+            // Re-grant alpha and run a fresh auto-read: both bots commit and checkedThrough advances.
+            setDirectoryDenied("alpha", false)
+            val freshGuards = roster.associateWith { revocations.capture(it, emptySet()) }
+            val freshFullReads =
+                mutableMapOf(
+                    "alpha" to observation.activity("alpha", 1L, 10L).beginDirectoryRead(),
+                    "beta" to observation.activity("beta", 2L, 10L).beginDirectoryRead(),
+                )
+            reconciledProfiles.clear()
+            reconciledObservedProfiles.clear()
+            recordedCompletes.clear()
+
+            val secondComplete =
+                commitDirectoryRefreshResults(
+                    state = state,
+                    rosterProfiles = roster,
+                    pages = pages,
+                    byProfile = emptyMap(),
+                    fullReads = freshFullReads,
+                    deleted = emptyMap(),
+                    archivedEntries = archivedEntries,
+                    requestedAt = 3_000L,
+                    isFreshProfile = { profile -> freshGuards[profile]?.invoke() == true },
+                    isPageCurrent = { true },
+                    isDirectoryDenied = { profile -> denied[profile] == true },
+                    setDirectoryDenied = ::setDirectoryDenied,
+                    markDirectoryDenied = ::markDenied,
+                    reconcileArchives = { profile, _ -> reconciledProfiles += profile },
+                    evictUnavailable = { evictedKeys += it },
+                    syncDirectoryWritePolicies = {},
+                    reconcileObserved = { checks -> reconciledObservedProfiles += checks.keys },
+                    recordDirectory = { _, complete -> recordedCompletes += complete },
+                )
+
+            assertTrue(secondComplete)
+            assertEquals(3_000L, state.directory.checkedThrough)
+            assertEquals(false, denied["alpha"])
+            assertEquals(setOf(alphaActive, betaActive), state.directory.sessions().toSet())
+            assertEquals(listOf(alphaArchived), archivedEntries["alpha"])
+            assertEquals(listOf(betaArchived), archivedEntries["beta"])
+            assertEquals(listOf("alpha", "beta"), reconciledProfiles)
+            assertEquals(listOf("alpha", "beta"), reconciledObservedProfiles)
+            assertEquals(listOf(true), recordedCompletes)
+        }
 }

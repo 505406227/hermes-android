@@ -504,10 +504,7 @@ internal class ComposerDraftStore(
         }
         when {
             preserveMarker != null -> editor.putString(markerKey(slot), preserveMarker)
-            draft.isEmpty() && attachments.isEmpty() && queue == ComposerQueue() -> {
-                editor.remove(markerKey(slot))
-            }
-            else -> editor.putString(markerKey(slot), UUID.randomUUID().toString())
+            prefs.contains(markerKey(slot)) -> editor.remove(markerKey(slot))
         }
     }
 
@@ -522,10 +519,8 @@ internal class ComposerDraftStore(
             } else {
                 editor.putString(key(slot), text)
             }
-            if (text.isEmpty() && readAttachments(slot).isEmpty() && readQueue(slot) == ComposerQueue()) {
+            if (prefs.contains(markerKey(slot))) {
                 editor.remove(markerKey(slot))
-            } else {
-                editor.putString(markerKey(slot), UUID.randomUUID().toString())
             }
             editor.apply()
         }
@@ -630,15 +625,15 @@ internal class ComposerDraftStore(
                 editor.remove(rewriteKey(from)).remove(rewriteReplyKey(from))
             }
             val sourceMarker = readMarker(from)
-            val targetMarker = readMarker(to)
             val useSource = incoming && !occupied
+            val preserveOnTarget = if (useSource && !separate) sourceMarker else null
             writeTo(
                 editor,
                 to,
                 combined,
                 if (useSource) text else target,
                 if (useSource) files else targetFiles,
-                preserveMarker = if (useSource) sourceMarker else targetMarker,
+                preserveMarker = preserveOnTarget,
             )
             val left = ComposerQueue(entries = retained, paused = retained.isNotEmpty())
             writeTo(editor, from, left, "", emptyList())

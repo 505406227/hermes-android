@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -148,9 +149,10 @@ internal fun PhoneAccountMenu(
                 AppIcon(AppIconName.ChevronDown, size = 16.dp)
             }
             DropdownMenu(expanded = show, onDismissRequest = { show = false }, shape = MaterialTheme.shapes.large) {
+                val reloginLabel = stringResource(R.string.parity_error_relogin)
                 AccountProvider.entries.forEach { provider ->
                     DropdownMenuItem(
-                        text = { Text(if (provider == selected) "${provider.label} · ${labels.reloginSuffix}" else provider.label) },
+                        text = { Text(if (provider == selected) "${provider.label} · $reloginLabel" else provider.label) },
                         modifier = Modifier.testTag("account-${provider.slug}"),
                         onClick = {
                             show = false

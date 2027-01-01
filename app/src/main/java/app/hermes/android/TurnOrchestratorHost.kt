@@ -960,6 +960,56 @@ internal class TurnOrchestrator(
         file: ComposerAttachment,
     ): Boolean = dispatch.sendDroppedPhoto(s, file)
 
+    suspend fun dispatchQueued(
+        s: SessionState,
+        item: QueuedPrompt,
+        singleEntry: LocalQueueAction? = null,
+        onAdmissionOutcome: ((Result<Unit>) -> Unit)? = null,
+    ): Boolean =
+        dispatch.startNative(
+            s = s,
+            text = item.text,
+            key = item.id,
+            fromQueue = true,
+            attachments = item.attachments,
+            consumeDraft = !item.separateDraft,
+            onAdmissionOutcome = onAdmissionOutcome,
+            singleEntry = singleEntry,
+        )
+
+    suspend fun restorePending(
+        s: SessionState,
+        text: String,
+        key: String,
+    ): Boolean =
+        dispatch.startNative(
+            s = s,
+            text = text,
+            key = key,
+            restoring = true,
+            attachments = s.nativePending?.attachments.orEmpty(),
+        )
+
+    suspend fun sendPlainText(
+        s: SessionState,
+        text: String,
+        key: String,
+    ): Boolean =
+        dispatch.startNative(
+            s = s,
+            text = text,
+            key = key,
+            attachments = emptyList(),
+            consumeDraft = false,
+        )
+
+    fun chooseCardOption(
+        s: SessionState,
+        card: AssistantCard.Choices,
+        option: String,
+        onSettled: (ChoiceSelectionOutcome) -> Unit,
+    ): Boolean = dispatch.chooseCardOption(s, card, option, onSettled)
+
     fun send(
         s: SessionState,
         text: String,

@@ -8,6 +8,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -137,6 +138,118 @@ internal fun resolveEvictionOwnerIds(
             }
     }
 
+/** Single shared denial predicate used across directory observation, routing, and recheck UI. */
+internal fun isRootSessionDenied(
+    session: SessionState,
+    awaitingDirectoryCheck: Boolean,
+    awaitingRecovery: (SessionState) -> Boolean,
+    isPhysicalHidden: (profile: String?, sessionId: String?) -> Boolean,
+): Boolean =
+    session.previewUnavailable ||
+        awaitingDirectoryCheck ||
+        awaitingRecovery(session) ||
+        isPhysicalHidden(session.botProfile, session.sessionId) ||
+        isPhysicalHidden(session.botProfile, session.storedSessionId) ||
+        isPhysicalHidden(session.botProfile, session.confirmedRealSid)
+
+/** Canonical directory-level 403/denied handling shared by automatic polling and manual recheck. */
+internal fun markDirectoryDeniedCore(
+    profile: String,
+    setDirectoryDenied: (String, Boolean) -> Unit,
+    resetActivity: (String) -> Unit,
+    forgetArchives: (String) -> Unit,
+    invalidateDeniedNotifications: () -> Unit,
+    removeArchivedEntries: (String) -> Unit,
+) {
+    setDirectoryDenied(profile, true)
+    resetActivity(profile)
+    forgetArchives(profile)
+    invalidateDeniedNotifications()
+    removeArchivedEntries(profile)
+}
+
+/**
+ * Commits fetched directory pages while skipping any profile whose revocation token changed after
+ * the read began. Skipped stale profiles leave denial state, archives, and rows untouched and
+ * keep `complete == false` so `checkedThrough` is not bumped.
+ */
+internal fun commitDirectoryRefreshResults(
+    state: ChatState,
+    rosterProfiles: List<String>,
+    pages: Map<String, DirectoryResponse>,
+    byProfile: Map<String?, List<DirectorySession>>,
+    fullReads: MutableMap<String, SessionObservationCoordinator.DirectoryCheck>,
+    deleted: Map<String, Set<String>>,
+    archivedEntries: MutableMap<String, List<DirectorySession>>,
+    requestedAt: Long,
+    isFreshProfile: (String) -> Boolean,
+    isPageCurrent: (String) -> Boolean,
+    isDirectoryDenied: (String) -> Boolean,
+    setDirectoryDenied: (String, Boolean) -> Unit,
+    markDirectoryDenied: (String) -> Unit,
+    reconcileArchives: (profile: String, entries: List<DirectorySession>) -> Unit,
+    evictUnavailable: (String) -> Unit,
+    syncDirectoryWritePolicies: (List<DirectorySession>) -> Unit,
+    reconcileObserved: (Map<String, SessionObservationCoordinator.DirectoryCheck>) -> Unit,
+    recordDirectory: (snapshot: List<DirectorySession>, complete: Boolean) -> Unit,
+): Boolean {
+    val directory = state.directory
+    val rows = mutableListOf<DirectorySession>()
+    val failures = directory.failedProfiles.intersect(rosterProfiles.toSet()).toMutableSet()
+    val staleProfiles = mutableSetOf<String>()
+    var applied = false
+    for (profile in rosterProfiles) {
+        if (!isFreshProfile(profile)) {
+            staleProfiles += profile
+            fullReads.remove(profile)
+            continue
+        }
+        val page = pages[profile]?.takeIf { isPageCurrent(profile) }
+        val error = page?.error()
+        val absent =
+            page?.missingStore == true &&
+                (!byProfile[profile].isNullOrEmpty() || isDirectoryDenied(profile))
+        if (page == null || error != null || absent) {
+            fullReads.remove(profile)
+            if (error != null || absent) failures += profile
+            if (error is ApiException && error.httpCode == 403) {
+                markDirectoryDenied(profile)
+                applied = true
+            } else {
+                rows += directory.sessions().filter { it.sessionId.sessionProfile() == profile }
+            }
+            continue
+        }
+        applied = true
+        failures -= profile
+        setDirectoryDenied(profile, false)
+        val (archived, active) = page.page.getOrThrow().partition { it.archived }
+        reconcileArchives(profile, page.page.getOrThrow())
+        archivedEntries[profile] = archived
+        rows += active
+        deleted[profile]?.forEach(evictUnavailable)
+    }
+    val complete = failures.isEmpty() && staleProfiles.isEmpty()
+    if (!applied && staleProfiles.isNotEmpty()) return false
+    if (!applied && complete) return true
+    val entries = rows.sortedByDescending { it.lastActiveAt }
+    val problem = if (!complete && entries.isEmpty()) "暂时无法读取历史会话" else null
+    state.directory =
+        directory.copy(
+            stored = entries,
+            error = problem,
+            failedProfiles = failures,
+            checkedThrough = if (complete) requestedAt else directory.checkedThrough,
+        )
+    val snapshot = entries + rosterProfiles.flatMap { archivedEntries[it].orEmpty() }
+    syncDirectoryWritePolicies(snapshot)
+    reconcileObserved(fullReads)
+    if (applied) {
+        recordDirectory(snapshot, complete)
+    }
+    return complete
+}
+
 /** Validates whether a fetched server title may still replace the current session title. */
 internal fun shouldAcceptFetchedTitle(
     logged: Boolean,
@@ -166,7 +279,8 @@ internal fun shouldAcceptFetchedTitle(
         !fetchedTitle.isNullOrBlank() &&
         fetchedTitle != currentTitle
 
-private fun archivedEntriesOf(sprint: SprintWorkspaceController): Collection<DirectorySession> = sprint.archivedEntries.values.flatten()
+private fun archivedEntriesOf(sprint: SprintWorkspaceController): Collection<DirectorySession> =
+    sprint.archivedEntries.values.flatten()
 
 private fun forkChildKeysFor(
     state: ChatState,
@@ -447,18 +561,32 @@ internal class SessionDirectoryObservationOwner internal constructor(
         return canDisplayBotProfile(name, profiles.directory, profiles.directoryVerified, profiles.directoryDenied)
     }
 
-    private fun canListSessions(name: String?): Boolean = canDisplayProfile(name) && !depsState.value.sprint.isDirectoryDenied(name)
+    private fun canListSessions(name: String?): Boolean =
+        canDisplayProfile(name) && !depsState.value.sprint.isDirectoryDenied(name)
 
     private fun canChat(profile: String?): Boolean = depsState.value.profiles.canStartChat(profile)
 
-    private fun isSessionDenied(s: SessionState): Boolean {
+    fun isSessionDenied(s: SessionState): Boolean {
         val deps = depsState.value
-        return s.previewUnavailable ||
-            deps.profiles.awaitingDirectoryCheck ||
-            eviction.currentStores.personalAccess.awaitingRecovery(s) ||
-            deps.taskAccess.sessionHidden(s.botProfile, s.sessionId) ||
-            deps.taskAccess.sessionHidden(s.botProfile, s.storedSessionId) ||
-            deps.taskAccess.sessionHidden(s.botProfile, s.confirmedRealSid)
+        return isRootSessionDenied(
+            session = s,
+            awaitingDirectoryCheck = deps.profiles.awaitingDirectoryCheck,
+            awaitingRecovery = eviction.currentStores.personalAccess::awaitingRecovery,
+            isPhysicalHidden = deps.taskAccess::sessionHidden,
+        )
+    }
+
+    fun markDirectoryDenied(profile: String) {
+        val deps = depsState.value
+        val stores = eviction.currentStores
+        markDirectoryDeniedCore(
+            profile = profile,
+            setDirectoryDenied = deps.sprint::setDirectoryDenied,
+            resetActivity = observationCoordinator::resetActivity,
+            forgetArchives = stores.archives::forget,
+            invalidateDeniedNotifications = stores.resultInbox::invalidateDeniedNotifications,
+            removeArchivedEntries = deps.sprint.archivedEntries::remove,
+        )
     }
 
     private fun handle401(genAtRequest: Int) {
@@ -713,6 +841,10 @@ internal class SessionDirectoryObservationOwner internal constructor(
                         put(profile, grant)
                     }
                 }
+            val recheckGuards =
+                roster.profiles.associateWith { sprint.captureSessionRecheck(it, emptySet()) }
+
+            fun isFreshProfile(profile: String): Boolean = recheckGuards[profile]?.invoke() == true
 
             fun beginFullRead(profile: String) {
                 fullReads[profile] =
@@ -736,6 +868,7 @@ internal class SessionDirectoryObservationOwner internal constructor(
             ) {
                 if (window.isEmpty() ||
                     !validRead() ||
+                    !isFreshProfile(owner) ||
                     !request.current(owner) ||
                     !profiles.directoryVerified ||
                     profiles.avatarGrant(owner) != grants[owner] ||
@@ -781,6 +914,10 @@ internal class SessionDirectoryObservationOwner internal constructor(
                 val needsHistory = sprint.isDirectoryDenied(profile) || profile in state.directory.failedProfiles
                 val read = if (needsHistory) change.copy(full = true) else change
                 if (!request.current(profile)) continue
+                if (!isFreshProfile(profile)) {
+                    fullReads.remove(profile)
+                    continue
+                }
                 if (profiles.avatarGrant(profile) != grants[profile] ||
                     gateway != api.nativeGateway.authenticationGeneration
                 ) {
@@ -802,6 +939,10 @@ internal class SessionDirectoryObservationOwner internal constructor(
                 if (!validRead() || !profiles.directoryVerified || profiles.avatarGrant(profile) != grants[profile]) {
                     return false
                 }
+                if (!isFreshProfile(profile)) {
+                    fullReads.remove(profile)
+                    continue
+                }
                 if (aggregate == null && page.error() == null) preview(profile, page.page.getOrThrow())
                 val error = page.error()
                 if (error is ApiException && error.httpCode == 401) throw error
@@ -818,10 +959,11 @@ internal class SessionDirectoryObservationOwner internal constructor(
                     ) {
                         continue
                     }
-                    if (!request.current(profile)) break
+                    if (!request.current(profile) || !isFreshProfile(profile)) break
                     val verification = api.getSession(id, profile)
                     val denied = verification.exceptionOrNull()
                     if (denied is ApiException && denied.httpCode == 401) throw denied
+                    if (!isFreshProfile(profile)) break
                     if (verification.isSuccess && verification.getOrNull() == null) {
                         deleted.getOrPut(profile) { mutableSetOf() } += key
                     }
@@ -829,75 +971,50 @@ internal class SessionDirectoryObservationOwner internal constructor(
             }
             currentCoroutineContext().ensureActive()
             if (!validRead()) return false
-            val directory = state.directory
-            val rows = mutableListOf<DirectorySession>()
-            val failures = directory.failedProfiles.intersect(roster.profiles.toSet()).toMutableSet()
-            var applied = false
-            for (profile in roster.profiles) {
-                val page =
-                    pages[profile]?.takeIf {
-                        request.current(profile) &&
-                            profiles.directoryVerified &&
-                            profiles.avatarGrant(profile) == grants[profile]
+            return commitDirectoryRefreshResults(
+                state = state,
+                rosterProfiles = roster.profiles,
+                pages = pages,
+                byProfile = byProfile,
+                fullReads = fullReads,
+                deleted = deleted,
+                archivedEntries = sprint.archivedEntries,
+                requestedAt = requestedAt,
+                isFreshProfile = ::isFreshProfile,
+                isPageCurrent = { profile ->
+                    request.current(profile) &&
+                        profiles.directoryVerified &&
+                        profiles.avatarGrant(profile) == grants[profile]
+                },
+                isDirectoryDenied = sprint::isDirectoryDenied,
+                setDirectoryDenied = sprint::setDirectoryDenied,
+                markDirectoryDenied = ::markDirectoryDenied,
+                reconcileArchives = { profile, pageEntries ->
+                    request.forProfile(profile)?.let { read ->
+                        stores.archives.reconcile(
+                            profile,
+                            archiveSnapshot,
+                            pageEntries.filter {
+                                read.full || it.storedSessionId.rawSessionId() in read.changed
+                            },
+                        )
                     }
-                val error = page?.error()
-                val absent =
-                    page?.missingStore == true &&
-                        (!byProfile[profile].isNullOrEmpty() || sprint.isDirectoryDenied(profile))
-                if (page == null || error != null || absent) {
-                    fullReads.remove(profile)
-                    if (error != null || absent) failures += profile
-                    if (error is ApiException && error.httpCode == 403) {
-                        sprint.setDirectoryDenied(profile, true)
-                        observationCoordinator.resetActivity(profile)
-                        stores.archives.forget(profile)
-                        stores.resultInbox.invalidateDeniedNotifications()
-                        sprint.archivedEntries.remove(profile)
-                        applied = true
-                    } else {
-                        rows += directory.sessions().filter { it.sessionId.sessionProfile() == profile }
+                },
+                evictUnavailable = ::evictUnavailablePhysicalSession,
+                syncDirectoryWritePolicies = directoryRouter::syncDirectoryWritePolicies,
+                reconcileObserved = { checks ->
+                    if (gateway == api.nativeGateway.authenticationGeneration) {
+                        for ((profile, check) in checks) {
+                            observedActivity(profile)?.let { reconcileObservedActivity(it, check) }
+                        }
                     }
-                    continue
-                }
-                applied = true
-                failures -= profile
-                sprint.setDirectoryDenied(profile, false)
-                val (archived, active) = page.page.getOrThrow().partition { it.archived }
-                request.forProfile(profile)?.let { read ->
-                    stores.archives.reconcile(
-                        profile,
-                        archiveSnapshot,
-                        page.page.getOrThrow().filter {
-                            read.full || it.storedSessionId.rawSessionId() in read.changed
-                        },
-                    )
-                }
-                sprint.archivedEntries[profile] = archived
-                rows += active
-                deleted[profile]?.forEach(::evictUnavailablePhysicalSession)
-            }
-            val complete = failures.isEmpty()
-            if (!applied && complete) return true
-            val entries = rows.sortedByDescending { it.lastActiveAt }
-            val problem = if (!complete && entries.isEmpty()) "暂时无法读取历史会话" else null
-            state.directory =
-                directory.copy(
-                    stored = entries,
-                    error = problem,
-                    failedProfiles = failures,
-                    checkedThrough = if (complete) requestedAt else directory.checkedThrough,
-                )
-            val snapshot = entries + roster.profiles.flatMap { sprint.archivedEntries[it].orEmpty() }
-            directoryRouter.syncDirectoryWritePolicies(snapshot)
-            if (gateway == api.nativeGateway.authenticationGeneration) {
-                for ((profile, check) in fullReads) {
-                    observedActivity(profile)?.let { reconcileObservedActivity(it, check) }
-                }
-            }
-            if (applied) {
-                deps.localSearch.updateIndex(state.appScope) { recordDirectory(snapshot, snapshot = complete) }
-            }
-            return complete
+                },
+                recordDirectory = { snapshot, complete ->
+                    deps.localSearch.updateIndex(state.appScope) {
+                        recordDirectory(snapshot, snapshot = complete)
+                    }
+                },
+            )
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -1170,18 +1287,19 @@ internal fun rememberSessionDirectoryObservationOwner(
         )
     }
 
-    fun canListSessions(name: String?): Boolean = canDisplayProfile(name) && !depsState.value.sprint.isDirectoryDenied(name)
+    fun canListSessions(name: String?): Boolean =
+        canDisplayProfile(name) && !depsState.value.sprint.isDirectoryDenied(name)
 
     fun canChat(profile: String?): Boolean = depsState.value.profiles.canStartChat(profile)
 
     fun isSessionDenied(s: SessionState): Boolean {
         val deps = depsState.value
-        return s.previewUnavailable ||
-            deps.profiles.awaitingDirectoryCheck ||
-            eviction.currentStores.personalAccess.awaitingRecovery(s) ||
-            deps.taskAccess.sessionHidden(s.botProfile, s.sessionId) ||
-            deps.taskAccess.sessionHidden(s.botProfile, s.storedSessionId) ||
-            deps.taskAccess.sessionHidden(s.botProfile, s.confirmedRealSid)
+        return isRootSessionDenied(
+            session = s,
+            awaitingDirectoryCheck = deps.profiles.awaitingDirectoryCheck,
+            awaitingRecovery = eviction.currentStores.personalAccess::awaitingRecovery,
+            isPhysicalHidden = deps.taskAccess::sessionHidden,
+        )
     }
 
     val activeProfiles =
@@ -1412,4 +1530,75 @@ internal fun rememberSessionDirectoryObservationOwner(
         directoryPolling = directoryPolling,
         handles = handles,
     )
+}
+
+/**
+ * Shared manual conversation-recheck host (Astra #1835).
+ * Routes directory 403 denials through [SessionDirectoryObservationOwner.markDirectoryDenied] so
+ * manual rechecks reset observation activity identically to automatic directory polling.
+ */
+@Composable
+internal fun RootConversationRecheckHost(
+    current: SessionState? = null,
+    state: ChatState,
+    api: Api,
+    profiles: BotProfileStore,
+    accountKey: String,
+    sprint: SprintWorkspaceController,
+    personalAccess: PersonalSessionAccess,
+    persistence: WorkspacePersistenceCoordinator,
+    directoryOwner: SessionDirectoryObservationOwner,
+    canListSessions: (String?) -> Boolean,
+    onUnauthorized: (Int) -> Unit,
+    onOpenTarget: (SessionState) -> Unit,
+) {
+    val generation = state.authGeneration
+
+    fun canReview(bot: String) =
+        (!personalAccess.recovering || state.queueRestoreReady) &&
+            profiles.directoryVerified &&
+            !profiles.directoryDenied &&
+            canListSessions(bot)
+    val held =
+        if (current == null) {
+            heldConversations(state, ::canReview, sprint::isPhysicalSessionDenied)
+        } else {
+            listOfNotNull(current.botProfile?.takeIf(::canReview)?.let { HeldConversation(current, it) })
+        }
+    key(accountKey, generation, current) {
+        ConversationRecheckAction(
+            requests = held,
+            check = { requests ->
+                if (!state.logged || generation != state.authGeneration) {
+                    return@ConversationRecheckAction emptyList()
+                }
+                val found =
+                    recheckConversations(
+                        requests,
+                        state,
+                        api,
+                        profiles,
+                        sprint,
+                        directoryOwner.historyLoader,
+                        unavailable = directoryOwner::evictUnavailablePhysicalSession,
+                        deniedDirectory = directoryOwner::markDirectoryDenied,
+                        unauthorized = onUnauthorized,
+                    )
+                if (found.isNotEmpty() && state.logged && generation == state.authGeneration) {
+                    persistence.persist(sync = true)
+                    directoryOwner.directoryPolling.pull()
+                }
+                found
+            },
+            visible = { item ->
+                state.logged &&
+                    generation == state.authGeneration &&
+                    item.current(state) &&
+                    canReview(item.profile) &&
+                    !directoryOwner.isSessionDenied(item.target)
+            },
+            open = onOpenTarget,
+            currentOnly = current != null,
+        )
+    }
 }

@@ -1017,6 +1017,45 @@ internal class RootTurnCommands(
         file: ComposerAttachment,
     ): Boolean = orchestrator.sendDroppedPhoto(s, file)
 
+    suspend fun dispatchQueued(
+        s: SessionState,
+        item: QueuedPrompt,
+        singleEntry: LocalQueueAction? = null,
+        onAdmissionOutcome: ((Result<Unit>) -> Unit)? = null,
+    ): Boolean = orchestrator.dispatchQueued(s, item, singleEntry, onAdmissionOutcome)
+
+    suspend fun restorePending(
+        s: SessionState,
+        text: String,
+        key: String,
+    ): Boolean = orchestrator.restorePending(s, text, key)
+
+    suspend fun sendPlainText(
+        s: SessionState,
+        text: String,
+        key: String,
+    ): Boolean = orchestrator.sendPlainText(s, text, key)
+
+    fun chooseCardOption(
+        s: SessionState,
+        card: AssistantCard.Choices,
+        option: String,
+        onSettled: (ChoiceSelectionOutcome) -> Unit,
+    ): Boolean = orchestrator.chooseCardOption(s, card, option, onSettled)
+
+    fun chooseCardOptionIfCurrent(
+        s: SessionState,
+        card: AssistantCard.Choices,
+        option: String,
+        isCurrent: () -> Boolean,
+        onSettled: (ChoiceSelectionOutcome) -> Unit,
+    ): Boolean {
+        if (!isCurrent() || option !in card.options || s.hostedRoomKey != null) return false
+        return orchestrator.chooseCardOption(s, card, option) { outcome ->
+            if (isCurrent()) onSettled(outcome)
+        }
+    }
+
     fun send(
         s: SessionState,
         text: String,
