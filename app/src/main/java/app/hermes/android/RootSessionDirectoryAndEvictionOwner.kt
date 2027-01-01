@@ -166,8 +166,7 @@ internal fun shouldAcceptFetchedTitle(
         !fetchedTitle.isNullOrBlank() &&
         fetchedTitle != currentTitle
 
-private fun archivedEntriesOf(sprint: SprintWorkspaceController): Collection<DirectorySession> =
-    sprint.archivedEntries.values.flatten()
+private fun archivedEntriesOf(sprint: SprintWorkspaceController): Collection<DirectorySession> = sprint.archivedEntries.values.flatten()
 
 private fun forkChildKeysFor(
     state: ChatState,
@@ -448,8 +447,7 @@ internal class SessionDirectoryObservationOwner internal constructor(
         return canDisplayBotProfile(name, profiles.directory, profiles.directoryVerified, profiles.directoryDenied)
     }
 
-    private fun canListSessions(name: String?): Boolean =
-        canDisplayProfile(name) && !depsState.value.sprint.isDirectoryDenied(name)
+    private fun canListSessions(name: String?): Boolean = canDisplayProfile(name) && !depsState.value.sprint.isDirectoryDenied(name)
 
     private fun canChat(profile: String?): Boolean = depsState.value.profiles.canStartChat(profile)
 
@@ -1172,8 +1170,7 @@ internal fun rememberSessionDirectoryObservationOwner(
         )
     }
 
-    fun canListSessions(name: String?): Boolean =
-        canDisplayProfile(name) && !depsState.value.sprint.isDirectoryDenied(name)
+    fun canListSessions(name: String?): Boolean = canDisplayProfile(name) && !depsState.value.sprint.isDirectoryDenied(name)
 
     fun canChat(profile: String?): Boolean = depsState.value.profiles.canStartChat(profile)
 
@@ -1282,7 +1279,12 @@ internal fun rememberSessionDirectoryObservationOwner(
                     }
                 },
                 readGrant = { profile -> depsState.value.profiles.avatarGrant(profile) },
-                sourceOwner = { profile -> depsState.value.wave2.libraryIndex.sourceOwner(profile) },
+                sourceOwner = { profile ->
+                    depsState.value
+                        .wave2
+                        .libraryIndex
+                        .sourceOwner(profile)
+                },
                 archivedEntries = { archivedEntriesOf(depsState.value.sprint) },
                 onAuthoritativeEmptyHistory = { emptySession ->
                     val emptyKeys = emptySession.knownSessionKeys()

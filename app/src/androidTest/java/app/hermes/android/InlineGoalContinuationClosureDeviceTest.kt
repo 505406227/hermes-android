@@ -229,9 +229,7 @@ class InlineGoalContinuationClosureDeviceTest {
                 )
             val localSends = mutableListOf<String>()
 
-            fun newSessionAndHolder(
-                initialDraft: String? = null,
-            ): Triple<SessionState, SessionActionOwner, ChatInlineGoalQueueOwner> {
+            fun newSessionAndHolder(initialDraft: String? = null): Triple<SessionState, SessionActionOwner, ChatInlineGoalQueueOwner> {
                 val session =
                     SessionState("local").apply {
                         this.sessionId = sessionId
@@ -320,7 +318,11 @@ class InlineGoalContinuationClosureDeviceTest {
             val initialContinuation =
                 requireNotNull(GoalContinuation.decode(currentTriple.second.goalContinuationRaw()))
             assertFalse(initialContinuation.attempted)
-            assertEquals(draftText, currentTriple.first.composerEditor.text.toString())
+            assertEquals(
+                draftText,
+                currentTriple.first.composerEditor.text
+                    .toString(),
+            )
             assertEquals(draftText, ComposerDraftStore(draftPrefs).read(draftSlot))
 
             // 2. Close dialog, verify continuation/draft unchanged, unmount, and reopen from persisted draft store.
@@ -333,7 +335,11 @@ class InlineGoalContinuationClosureDeviceTest {
                 requireNotNull(GoalContinuation.decode(currentTriple.second.goalContinuationRaw()))
             assertEquals(initialContinuation.id, afterCloseContinuation.id)
             assertFalse(afterCloseContinuation.attempted)
-            assertEquals(draftText, currentTriple.first.composerEditor.text.toString())
+            assertEquals(
+                draftText,
+                currentTriple.first.composerEditor.text
+                    .toString(),
+            )
             ui.runOnIdle { mounted = false }
             ui.waitForIdle()
             ui.runOnIdle {
@@ -345,7 +351,11 @@ class InlineGoalContinuationClosureDeviceTest {
                 requireNotNull(GoalContinuation.decode(currentTriple.second.goalContinuationRaw()))
             assertEquals(initialContinuation.id, reopenedContinuation.id)
             assertFalse(reopenedContinuation.attempted)
-            assertEquals(draftText, currentTriple.first.composerEditor.text.toString())
+            assertEquals(
+                draftText,
+                currentTriple.first.composerEditor.text
+                    .toString(),
+            )
 
             // 3. Re-entry banner appears -> click goal-continuation-review -> prompt is still visible.
             ui.onNodeWithTag("goal-continuation-review").assertIsDisplayed().performClick()
@@ -364,7 +374,11 @@ class InlineGoalContinuationClosureDeviceTest {
             ui.onNodeWithTag("goal-continuation-review").assertDoesNotExist()
             assertNull(currentTriple.second.goalContinuationRaw())
             assertFalse(currentTriple.second.hasGoalContinuationRecord())
-            assertEquals(draftText, currentTriple.first.composerEditor.text.toString())
+            assertEquals(
+                draftText,
+                currentTriple.first.composerEditor.text
+                    .toString(),
+            )
             assertEquals(draftText, ComposerDraftStore(draftPrefs).read(draftSlot))
             ui.onNodeWithTag("composer-text").assert(hasText(draftText))
             assertTrue(localSends.isEmpty())

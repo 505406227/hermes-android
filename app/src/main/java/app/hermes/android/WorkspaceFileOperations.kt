@@ -177,11 +177,19 @@ internal class WorkspaceFileOperations(
     private val ledger: ReportLedger,
     private val library: LibraryEditProof? = null,
     private val routeEpoch: () -> Long = { 0L },
+    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val expand: suspend (String, String, Long, () -> Unit) -> ExpandedMessageResult,
 ) {
     private val profile get() = owner.profile
-    private var resolvedDefaultCwd: String? = null
-    private var resolvedDefaultCwdEpoch: Long? = null
+    private var deferredDefaultCwd: String? = null
+    private var deferredDefaultCwdEpoch: Long? = null
+    private var deferredDefaultCwdUntilMs: Long? = null
+
+    private fun clearDeferredDefaultCwd() {
+        deferredDefaultCwd = null
+        deferredDefaultCwdEpoch = null
+        deferredDefaultCwdUntilMs = null
+    }
 
     suspend fun directory(
         area: FileArea,
@@ -191,26 +199,39 @@ internal class WorkspaceFileOperations(
         when (area) {
             FileArea.Managed -> client.listFiles(profile, path, verify)
             FileArea.Workspace -> {
+                val currentEpoch = routeEpoch()
+                val now = nowMs()
                 val targetPath =
                     if (path != null) {
                         path
                     } else {
-                        val currentEpoch = routeEpoch()
-                        val cached = resolvedDefaultCwd?.takeIf { resolvedDefaultCwdEpoch == currentEpoch }
-                        cached ?: client.getDefaultCwd(profile, verify).also { resolved ->
-                            if (routeEpoch() == currentEpoch) {
-                                resolvedDefaultCwd = resolved
-                                resolvedDefaultCwdEpoch = currentEpoch
+                        val cached =
+                            deferredDefaultCwd?.takeIf {
+                                deferredDefaultCwdEpoch == currentEpoch &&
+                                    deferredDefaultCwdUntilMs?.let { until -> now < until } == true
                             }
+                        if (cached != null) {
+                            cached
+                        } else {
+                            clearDeferredDefaultCwd()
+                            client.getDefaultCwd(profile, verify)
                         }
                     }
                 try {
-                    client.listFs(profile, targetPath, beforeSend = verify)
-                } catch (error: ApiException) {
-                    if (path == null && error.httpCode in setOf(403, 404)) {
-                        resolvedDefaultCwd = null
-                        resolvedDefaultCwdEpoch = null
+                    client.listFs(profile, targetPath, beforeSend = verify).also {
+                        clearDeferredDefaultCwd()
                     }
+                } catch (deferred: ServiceReadDeferred) {
+                    if (path == null && routeEpoch() == currentEpoch && deferred.retryAtMs != null) {
+                        deferredDefaultCwd = targetPath
+                        deferredDefaultCwdEpoch = currentEpoch
+                        deferredDefaultCwdUntilMs = deferred.retryAtMs
+                    } else {
+                        clearDeferredDefaultCwd()
+                    }
+                    throw deferred
+                } catch (error: Exception) {
+                    clearDeferredDefaultCwd()
                     throw error
                 }
             }

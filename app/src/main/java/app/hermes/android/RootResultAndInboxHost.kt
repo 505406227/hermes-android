@@ -114,11 +114,9 @@ internal class RootResultAndInboxState(
 
     fun activeResult(): ResultNoticeTap? = requestedResult?.takeIf { it.current && noticeOpenings.permitted() }
 
-    fun effectiveRequestedRooms(minimal: Boolean): Set<String>? =
-        requestedRooms.takeIf { requestedRoomsMinimal == minimal }
+    fun effectiveRequestedRooms(minimal: Boolean): Set<String>? = requestedRooms.takeIf { requestedRoomsMinimal == minimal }
 
-    fun effectiveRetryNotice(active: ResultNoticeTap?): Boolean =
-        retryNotice && active != null && retryNoticeOwner === active
+    fun effectiveRetryNotice(active: ResultNoticeTap?): Boolean = retryNotice && active != null && retryNoticeOwner === active
 
     fun syncMode(minimal: Boolean) {
         if (requestedRoomsMinimal != minimal) {
@@ -893,8 +891,7 @@ internal fun rememberRootResultAndInboxCoordinator(
 
     val shelfParents = currentForkParentMap()
 
-    fun shelfVisible(row: ShelvedSession): Boolean =
-        personalAccess.shelfVisible(row, taskAccess::sessionHidden, shelfParents)
+    fun shelfVisible(row: ShelvedSession): Boolean = personalAccess.shelfVisible(row, taskAccess::sessionHidden, shelfParents)
 
     val archivedCount =
         organization.entries.count { row ->

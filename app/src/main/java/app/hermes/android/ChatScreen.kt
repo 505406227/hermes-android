@@ -2375,7 +2375,7 @@ internal fun ChatScreen(
             review,
             confirm = {
                 runIfPendingRetryCurrent(
-                    current = pendingRetry,
+                    current = { pendingRetry },
                     expected = review,
                     clear = { pendingRetry = null },
                 ) { active ->
@@ -2401,7 +2401,7 @@ internal fun ChatScreen(
             },
             dismiss = {
                 runIfPendingRetryCurrent(
-                    current = pendingRetry,
+                    current = { pendingRetry },
                     expected = review,
                     clear = { pendingRetry = null },
                 )
@@ -3256,7 +3256,7 @@ private fun LiveItem(
                                         destructive = true,
                                         onConfirm = {
                                             runIfPendingRetryCurrent(
-                                                current = pendingConfirm,
+                                                current = { pendingConfirm },
                                                 expected = confirmRequest,
                                                 clear = { pendingConfirm = null },
                                             ) { active ->
@@ -3269,7 +3269,7 @@ private fun LiveItem(
                                         },
                                         onDismiss = {
                                             runIfPendingRetryCurrent(
-                                                current = pendingConfirm,
+                                                current = { pendingConfirm },
                                                 expected = confirmRequest,
                                                 clear = { pendingConfirm = null },
                                             )
@@ -3344,12 +3344,12 @@ private fun LiveItem(
  * dialog instance [expected], preventing stale callbacks from affecting a newer dialog.
  */
 internal fun <T : Any> runIfPendingRetryCurrent(
-    current: T?,
+    current: () -> T?,
     expected: T,
     clear: () -> Unit,
     action: (T) -> Unit = {},
 ): Boolean {
-    if (current !== expected) return false
+    if (current() !== expected) return false
     clear()
     action(expected)
     return true

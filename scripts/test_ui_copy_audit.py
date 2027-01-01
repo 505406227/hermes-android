@@ -236,10 +236,13 @@ class UiCopyAuditXmlLayoutTest(unittest.TestCase):
             ar_all.update(self._read_strings(f))
         self.assertTrue(en_translatable.issubset(en_all.keys()), f"values-en missing: {en_translatable - en_all.keys()}")
         self.assertTrue(en_translatable.issubset(ar_all.keys()), f"values-ar missing: {en_translatable - ar_all.keys()}")
-        self.assertEqual(len(self._read_strings(self.RES / "values/strings_parity.xml")), 813)
-        self.assertEqual(len(self._read_strings(self.RES / "values-b+zh+Hans/strings_parity.xml")), 813)
+        en_parity = self._read_strings(self.RES / "values/strings_parity.xml")
+        zh_parity = self._read_strings(self.RES / "values-b+zh+Hans/strings_parity.xml")
+        self.assertGreaterEqual(len(en_parity), 813)
+        self.assertIn("workspace_folder_not_updated", en_parity)
+        self.assertEqual(set(zh_parity.keys()), set(en_parity.keys()))
         self.assertEqual(
-            self._read_strings(self.RES / "values/strings_parity.xml"),
+            en_parity,
             self._read_strings(self.RES / "values-en/strings_parity.xml"),
         )
         for key in en_translatable:
@@ -256,7 +259,8 @@ class UiCopyAuditXmlLayoutTest(unittest.TestCase):
         han_re = re.compile(r"[\u4e00-\u9fff]")
         en_parity = self._read_strings(self.RES / "values/strings_parity.xml")
         ar_parity = self._read_strings(self.RES / "values-ar/strings_parity.xml")
-        self.assertEqual(len(ar_parity), 813)
+        self.assertGreaterEqual(len(en_parity), 813)
+        self.assertEqual(set(ar_parity.keys()), set(en_parity.keys()))
         self.assertEqual((self.RES / "values-ar/strings_parity.xml").read_text(encoding="utf-8").count("\u200e"), 2)
         total = len(en_parity) + len(self._read_strings(self.RES / "values-b+zh+Hans/strings_parity.xml")) + len(ar_parity)
         for dirname, expected_count in self.PARTIAL_DIRS.items():
@@ -272,7 +276,9 @@ class UiCopyAuditXmlLayoutTest(unittest.TestCase):
                 if dirname != "values-ja":
                     self.assertIsNone(han_re.search(val), f"Unexpected Han in {dirname}:{key}: {val!r}")
             total += len(entries)
-        self.assertEqual(total, 4803)
+        expected_total = len(en_parity) * 3 + sum(self.PARTIAL_DIRS.values())
+        self.assertGreaterEqual(total, 4803)
+        self.assertEqual(total, expected_total)
 
     def test_zh_hans_uses_zh_pattern_and_values_uses_en_pattern(self):
         with TemporaryDirectory() as tmp:

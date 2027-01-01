@@ -147,11 +147,9 @@ internal fun buildRootTurnSettlementPorts(
             s: SessionState,
         ): ((ChatMsg) -> ChatMsg)? = source?.verified(s, taskAccess, wave2.libraryIndex)
 
-        override fun searchInvalidationEpoch(storedSessionId: String): Long =
-            localSearch.sessionInvalidationEpoch(storedSessionId)
+        override fun searchInvalidationEpoch(storedSessionId: String): Long = localSearch.sessionInvalidationEpoch(storedSessionId)
 
-        override fun searchLocalSupersedeEpoch(storedSessionId: String): Long =
-            localSearch.sessionLocalSupersedeEpoch(storedSessionId)
+        override fun searchLocalSupersedeEpoch(storedSessionId: String): Long = localSearch.sessionLocalSupersedeEpoch(storedSessionId)
 
         override fun recordCommitArtifacts(
             s: SessionState,
@@ -397,8 +395,7 @@ internal fun buildRootTurnSettlementPorts(
                 coordinator = state.turnExecution,
             )
 
-        override fun serverQueueSupportsHold(sessionKey: String): Boolean =
-            sprint.serverQueueSupportsHold[sessionKey] == true
+        override fun serverQueueSupportsHold(sessionKey: String): Boolean = sprint.serverQueueSupportsHold[sessionKey] == true
 
         override fun markServerQueueTemporarilyHeld(sessionKey: String) {
             sprint.serverQueueHeld[sessionKey] = true
@@ -493,8 +490,7 @@ internal fun buildRootTurnConnectPorts(
         override val accountKey: String = accountKey
         override val ownerIdentity: () -> String = ownerIdentity
 
-        override fun gatewayAuthGeneration(profile: String): Long =
-            api.nativeGateway.withProfile(profile).authenticationGeneration
+        override fun gatewayAuthGeneration(profile: String): Long = api.nativeGateway.withProfile(profile).authenticationGeneration
 
         override suspend fun openGateway(
             profile: String,
@@ -506,8 +502,7 @@ internal fun buildRootTurnConnectPorts(
                 reconnect = reconnect,
             )
 
-        override fun socketRouteEpoch(profile: String): Long =
-            api.services.epochFor(api.services.socket(profile))
+        override fun socketRouteEpoch(profile: String): Long = api.services.epochFor(api.services.socket(profile))
 
         override fun checkUserOpening(
             profile: String,
@@ -575,11 +570,9 @@ internal fun buildRootTurnConnectPorts(
             firstTurnVerified,
         )
 
-        override fun searchInvalidationEpoch(storedSessionId: String): Long =
-            localSearch.sessionInvalidationEpoch(storedSessionId)
+        override fun searchInvalidationEpoch(storedSessionId: String): Long = localSearch.sessionInvalidationEpoch(storedSessionId)
 
-        override fun searchLocalSupersedeEpoch(storedSessionId: String): Long =
-            localSearch.sessionLocalSupersedeEpoch(storedSessionId)
+        override fun searchLocalSupersedeEpoch(storedSessionId: String): Long = localSearch.sessionLocalSupersedeEpoch(storedSessionId)
 
         override fun recordLocalSearchAccepted(
             entry: DirectorySession,
@@ -618,8 +611,7 @@ internal fun buildRootTurnConnectPorts(
                 null
             }
 
-        override fun readAttachment(attachment: ComposerAttachment): ByteArray =
-            attachmentStore.read(attachment)
+        override fun readAttachment(attachment: ComposerAttachment): ByteArray = attachmentStore.read(attachment)
 
         override suspend fun verifyPlacement(
             placement: ProjectPlacement,

@@ -4,14 +4,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CopyOnWriteArrayList
 
 class WorkspaceFileRateLimitTest {
     private suspend fun WorkspaceFileController.awaitIdle() {
@@ -71,8 +74,8 @@ class WorkspaceFileRateLimitTest {
                         WorkspaceFileOperations(
                             client = client,
                             owner = owner,
-                            serverLabel = "synthetic",
-                            reports = ledger,
+                            label = "synthetic",
+                            ledger = ledger,
                         ) { _, _, _, _ -> ExpandedMessageResult.NotFound }
                     var allowed = true
                     val controller =
@@ -233,8 +236,8 @@ class WorkspaceFileRateLimitTest {
                         WorkspaceFileOperations(
                             client = client,
                             owner = owner,
-                            serverLabel = "synthetic",
-                            reports = ledger,
+                            label = "synthetic",
+                            ledger = ledger,
                         ) { _, _, _, _ -> ExpandedMessageResult.NotFound }
                     val controller =
                         WorkspaceFileController(
@@ -255,7 +258,10 @@ class WorkspaceFileRateLimitTest {
                     server.enqueue(MockResponse().setBody(sampleManaged("/work", sampleEntry(SAMPLE_FILE, 3))))
                     controller.choose(FileArea.Managed)
                     controller.awaitIdle()
-                    val entry = controller.folder.listing!!.entries.single()
+                    val entry =
+                        controller.folder.listing!!
+                            .entries
+                            .single()
                     controller.startSelection(entry)
                     server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "60"))
                     controller.verifySelection()
@@ -287,11 +293,52 @@ class WorkspaceFileRateLimitTest {
     @Test
     fun coldOpenDefaultCwdCachesAcross429CooldownWithoutAffectingOtherRoute() =
         runBlocking {
-            val baseNow = System.nanoTime() / 1_000_000L
-            val services = ServiceAvailability(elapsed = { baseNow })
+            var clockNow = System.nanoTime() / 1_000_000L
+            val services = ServiceAvailability(elapsed = { clockNow })
             val enRes = TestXmlResources.resourcesFor(HermesLocale.EN)
             var currentEpoch = 1L
+            var roseDefaultCwd = "/workspace/a"
+            var roseListAResponse = MockResponse().setResponseCode(429).setHeader("Retry-After", "120")
+            val roseRequests = CopyOnWriteArrayList<String>()
+            val bobRequests = CopyOnWriteArrayList<String>()
+            val unexpected = CopyOnWriteArrayList<String>()
             MockWebServer().use { server ->
+                server.dispatcher =
+                    object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse {
+                            val url = request.requestUrl
+                            val profile = url?.queryParameter("profile")
+                            val path = url?.encodedPath
+                            val fsPath = url?.queryParameter("path")
+                            val summary = "${request.method} ${request.path}"
+                            return when {
+                                profile == "rose" && path == "/api/fs/default-cwd" -> {
+                                    roseRequests.add(summary)
+                                    MockResponse().setBody("""{"cwd":"$roseDefaultCwd"}""")
+                                }
+                                profile == "rose" && path == "/api/fs/list" && fsPath == "/workspace/a" -> {
+                                    roseRequests.add(summary)
+                                    roseListAResponse.clone()
+                                }
+                                profile == "rose" && path == "/api/fs/list" && fsPath == "/workspace/b" -> {
+                                    roseRequests.add(summary)
+                                    MockResponse().setBody(sampleDirectory("/workspace/b"))
+                                }
+                                profile == "bob" && path == "/api/fs/default-cwd" -> {
+                                    bobRequests.add(summary)
+                                    MockResponse().setBody("""{"cwd":"/workspace/bob"}""")
+                                }
+                                profile == "bob" && path == "/api/fs/list" && fsPath == "/workspace/bob" -> {
+                                    bobRequests.add(summary)
+                                    MockResponse().setBody(sampleDirectory("/workspace/bob"))
+                                }
+                                else -> {
+                                    unexpected.add(summary)
+                                    MockResponse().setResponseCode(599).setBody("Unexpected request: $summary")
+                                }
+                            }
+                        }
+                    }
                 server.start()
                 val origin = server.url("/")
                 val http =
@@ -324,6 +371,7 @@ class WorkspaceFileRateLimitTest {
                             label = "synthetic",
                             ledger = ledger,
                             routeEpoch = { currentEpoch },
+                            nowMs = { clockNow },
                         ) { _, _, _, _ -> ExpandedMessageResult.NotFound }
                     val controllerA =
                         WorkspaceFileController(
@@ -348,6 +396,7 @@ class WorkspaceFileRateLimitTest {
                             label = "synthetic",
                             ledger = ledger,
                             routeEpoch = { currentEpoch },
+                            nowMs = { clockNow },
                         ) { _, _, _, _ -> ExpandedMessageResult.NotFound }
                     val controllerB =
                         WorkspaceFileController(
@@ -366,46 +415,39 @@ class WorkspaceFileRateLimitTest {
                             resources = { enRes },
                         )
 
-                    // Cold open: default-cwd (#1) succeeds, list(/workspace/a) (#2) returns 429.
-                    server.enqueue(MockResponse().setBody("""{"cwd":"/workspace/a"}"""))
-                    server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "120"))
+                    // 1. Cold open: default-cwd (#1) succeeds, list(/workspace/a) (#2) returns 429.
                     controllerA.start(null)
                     controllerA.awaitIdle()
-                    assertEquals(2, server.requestCount)
+                    assertEquals(2, roseRequests.size)
                     val first = requireNotNull(controllerA.deferredProblem)
                     assertEquals(ServiceIssue.RATE_LIMITED, first.issue)
                     assertFalse(controllerA.problem.orEmpty().contains("RATE_LIMITED"))
 
-                    // Refresh during cooldown reuses cached defaultCwd -> 0 extra requests (2 -> 2).
+                    // 2. Refresh during cooldown reuses cached defaultCwd -> 0 extra requests (2 -> 2).
                     controllerA.refresh()
                     controllerA.awaitIdle()
-                    assertEquals(2, server.requestCount)
+                    assertEquals(2, roseRequests.size)
                     assertEquals(first.retryAtMs, controllerA.deferredProblem?.retryAtMs)
 
-                    // Separate route/owner is NOT blocked by rose's /workspace/a cooldown.
-                    server.enqueue(MockResponse().setBody("""{"cwd":"/workspace/b"}"""))
-                    server.enqueue(MockResponse().setBody(sampleDirectory("/workspace/b")))
+                    // 3. Separate route/owner is NOT blocked during rose's active cooldown.
                     controllerB.start(null)
                     controllerB.awaitIdle()
-                    assertEquals(4, server.requestCount)
-                    assertEquals("/workspace/b", controllerB.folder.listing?.path)
+                    assertEquals(2, bobRequests.size)
+                    assertEquals(2, roseRequests.size)
+                    assertEquals("/workspace/bob", controllerB.folder.listing?.path)
                     assertNull(controllerB.deferredProblem)
 
-                    // Route epoch change invalidates cached defaultCwd.
-                    currentEpoch = 2L
-                    server.enqueue(MockResponse().setBody("""{"cwd":"/workspace/a2"}"""))
-                    server.enqueue(MockResponse().setResponseCode(404))
+                    // 4. After cooldown expires (retryAt + 1), same account/auth re-queries default-cwd (2 -> 4)
+                    //    and switches to /workspace/b even while /workspace/a remains readable.
+                    clockNow = requireNotNull(first.retryAtMs) + 1L
+                    roseDefaultCwd = "/workspace/b"
+                    roseListAResponse = MockResponse().setBody(sampleDirectory("/workspace/a"))
                     controllerA.refresh()
                     controllerA.awaitIdle()
-                    assertEquals(6, server.requestCount)
-
-                    // 404 clears cached defaultCwd so next open re-queries default-cwd.
-                    server.enqueue(MockResponse().setBody("""{"cwd":"/workspace/a3"}"""))
-                    server.enqueue(MockResponse().setBody(sampleDirectory("/workspace/a3")))
-                    controllerA.refresh()
-                    controllerA.awaitIdle()
-                    assertEquals(8, server.requestCount)
-                    assertEquals("/workspace/a3", controllerA.folder.listing?.path)
+                    assertEquals(4, roseRequests.size)
+                    assertEquals("/workspace/b", controllerA.folder.listing?.path)
+                    assertNull(controllerA.deferredProblem)
+                    assertTrue("Unexpected extra HTTP requests: $unexpected", unexpected.isEmpty())
 
                     controllerA.dispose()
                     controllerB.dispose()

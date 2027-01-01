@@ -1958,7 +1958,12 @@ class TurnOrchestratorTest {
             assertEquals(listOf(attachment), session.draftAttachments)
             assertEquals(listOf(queued), session.queue.entries)
             assertEquals(reference, session.queue.draftReferences)
-            assertEquals(reference, session.queue.entries.single().references)
+            assertEquals(
+                reference,
+                session.queue.entries
+                    .single()
+                    .references,
+            )
             assertSame(pending, session.nativePending)
             assertEquals(reference, session.nativePending?.references)
             assertEquals(listOf(attachment), session.nativePending?.attachments)
@@ -2420,7 +2425,7 @@ class TurnOrchestratorTest {
                     val callback1: () -> Boolean = {
                         var dispatched = false
                         runIfPendingRetryCurrent(
-                            current = pendingConfirm,
+                            current = { pendingConfirm },
                             expected = request1,
                             clear = { pendingConfirm = null },
                         ) { active ->
@@ -2453,7 +2458,7 @@ class TurnOrchestratorTest {
                     val callback2: () -> Boolean = {
                         var dispatched = false
                         runIfPendingRetryCurrent(
-                            current = pendingConfirm,
+                            current = { pendingConfirm },
                             expected = request2,
                             clear = { pendingConfirm = null },
                         ) { active ->
@@ -2484,7 +2489,7 @@ class TurnOrchestratorTest {
                     var actionCalls = 0
                     assertFalse(
                         runIfPendingRetryCurrent(
-                            current = activeDialog,
+                            current = { activeDialog },
                             expected = dialogA,
                             clear = { activeDialog = null },
                             action = { actionCalls++ },
@@ -2494,7 +2499,7 @@ class TurnOrchestratorTest {
                     assertEquals(0, actionCalls)
                     assertFalse(
                         runIfPendingRetryCurrent(
-                            current = activeDialog,
+                            current = { activeDialog },
                             expected = dialogA,
                             clear = { activeDialog = null },
                         ),
@@ -2505,7 +2510,7 @@ class TurnOrchestratorTest {
                     // Current dialog B confirms once; repeated callback is ignored.
                     assertTrue(
                         runIfPendingRetryCurrent(
-                            current = activeDialog,
+                            current = { activeDialog },
                             expected = dialogB,
                             clear = { activeDialog = null },
                             action = { actionCalls++ },
@@ -2515,7 +2520,7 @@ class TurnOrchestratorTest {
                     assertEquals(1, actionCalls)
                     assertFalse(
                         runIfPendingRetryCurrent(
-                            current = activeDialog,
+                            current = { activeDialog },
                             expected = dialogB,
                             clear = { activeDialog = null },
                             action = { actionCalls++ },

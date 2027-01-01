@@ -489,46 +489,135 @@ internal fun shouldClearGroupReadingAnchor(
     initialReading: Pair<Long, Int>?,
 ): Boolean = wasCurrent && newSend && !hasPendingGroupEvent && currentReading == initialReading
 
-internal fun isGroupDraftSlotTakenOver(
-    slot: String,
-    confirmedKey: String,
-    sourceRoom: HostedGroupRoom,
+internal data class GroupSendDraftSnapshot(
+    val initialInput: String,
+    val initialAttachments: List<ComposerAttachment>,
+    val initialQueue: ComposerQueue,
+    val initialDraftEditVersion: Long,
+)
+
+internal data class GroupSendSettlementPlan(
+    val consumeOriginalDraft: Boolean,
+    val promoteSession: Boolean,
+    val unbindOriginalSlot: Boolean,
+    val followToConfirmedRoom: Boolean,
+)
+
+internal fun isSameGroupSendBinding(
     currentRoomForSlot: HostedGroupRoom?,
+    sourceRoom: HostedGroupRoom,
+    confirmed: HostedGroupRoom,
+): Boolean =
+    currentRoomForSlot != null &&
+        (
+            currentRoomForSlot === sourceRoom ||
+                currentRoomForSlot === confirmed ||
+                (
+                    currentRoomForSlot.profile == confirmed.profile &&
+                        currentRoomForSlot.id == confirmed.id &&
+                        (
+                            currentRoomForSlot.key == confirmed.key ||
+                                currentRoomForSlot.key == sourceRoom.key
+                        )
+                )
+        )
+
+internal fun evaluateGroupSendSettlement(
+    slot: String,
+    sourceRoom: HostedGroupRoom,
+    confirmed: HostedGroupRoom,
+    origin: GroupSendDraftSnapshot,
+    consumeDraft: Boolean,
     session: SessionState,
     composer: SessionState,
     sessions: Collection<SessionState>,
+    currentSession: SessionState,
+    currentRoomForSlot: HostedGroupRoom?,
     drafts: ComposerDraftStore?,
-): Boolean {
-    val slotOwnedByOtherEditor =
-        (composer !== session && composer.composerSlot == slot) ||
-            sessions.any { it !== session && it.composerSlot == slot }
-    val slotRebound = slot != confirmedKey && currentRoomForSlot !== sourceRoom
-    val persistedReplaced =
-        if (slot != confirmedKey && drafts != null) {
+): GroupSendSettlementPlan {
+    val alreadyPromotedOrExisting =
+        session.hostedRoomKey == confirmed.key &&
+            session.composerSlot == "group:${confirmed.key}"
+    val otherEditorsOnOriginalSlot =
+        if (slot != confirmed.key) {
+            (
+                listOfNotNull(composer.takeIf { it !== session && it.composerSlot == slot }) +
+                    sessions.filter { it !== session && it.composerSlot == slot }
+            ).distinct()
+        } else {
+            emptyList()
+        }
+    val slotReboundToOtherRoom =
+        slot != confirmed.key && !isSameGroupSendBinding(currentRoomForSlot, sourceRoom, confirmed)
+    val persistedReplacedOnOriginalSlot =
+        if (slot != confirmed.key && drafts != null) {
             val persistedText = drafts.read(slot)
             val persistedAttachments = drafts.readAttachments(slot)
             val persistedQueue = drafts.readQueue(slot)
-            val hasPersistedDraft =
+            val persistedHasContent =
                 persistedText.isNotEmpty() ||
                     persistedAttachments.isNotEmpty() ||
                     persistedQueue != ComposerQueue()
-            val matchesSession =
-                persistedText == session.input &&
-                    persistedAttachments == session.draftAttachments &&
-                    persistedQueue == session.queue
-            hasPersistedDraft && !matchesSession
+            if (alreadyPromotedOrExisting) {
+                persistedHasContent
+            } else {
+                persistedHasContent &&
+                    (
+                        persistedText != origin.initialInput ||
+                            persistedAttachments != origin.initialAttachments ||
+                            persistedQueue != origin.initialQueue
+                    )
+            }
         } else {
             false
         }
-    return slotOwnedByOtherEditor || slotRebound || persistedReplaced
+    val otherEditorHasContent =
+        otherEditorsOnOriginalSlot.any {
+            it.input.isNotEmpty() ||
+                it.draftAttachments.isNotEmpty() ||
+                it.queue != ComposerQueue()
+        }
+    val originalSlotHasNewEditor = otherEditorsOnOriginalSlot.isNotEmpty()
+    val sessionOwnsSend =
+        alreadyPromotedOrExisting ||
+            (
+                slot != confirmed.key &&
+                    !originalSlotHasNewEditor &&
+                    !persistedReplacedOnOriginalSlot &&
+                    !slotReboundToOtherRoom &&
+                    session.composerSlot == slot
+            )
+    val draftUnmodified =
+        session.draftEditVersion == origin.initialDraftEditVersion &&
+            session.input == origin.initialInput &&
+            session.draftAttachments == origin.initialAttachments
+    return GroupSendSettlementPlan(
+        consumeOriginalDraft = consumeDraft && sessionOwnsSend && draftUnmodified,
+        promoteSession = sessionOwnsSend,
+        unbindOriginalSlot =
+            slot != confirmed.key &&
+                !slotReboundToOtherRoom &&
+                !otherEditorHasContent &&
+                !persistedReplacedOnOriginalSlot,
+        followToConfirmedRoom =
+            currentSession === session &&
+                (
+                    alreadyPromotedOrExisting ||
+                        (
+                            !originalSlotHasNewEditor &&
+                                !persistedReplacedOnOriginalSlot &&
+                                !slotReboundToOtherRoom
+                        )
+                ),
+    )
 }
 
 internal fun settleConfirmedGroupSend(
     slot: String,
     sourceRoom: HostedGroupRoom,
     confirmed: HostedGroupRoom,
+    origin: GroupSendDraftSnapshot,
     session: SessionState,
-    text: String,
     files: List<ComposerAttachment>,
     consumeDraft: Boolean,
     newSend: Boolean,
@@ -541,25 +630,27 @@ internal fun settleConfirmedGroupSend(
     saveReading: (HostedGroupRoom, Long?, Int) -> Unit,
     hasPendingGroupEvent: () -> Boolean,
     persist: () -> Unit,
-): Boolean {
-    val slotTakenOver =
-        isGroupDraftSlotTakenOver(
+): GroupSendSettlementPlan {
+    session.flushEditorDraft()
+    val plan =
+        evaluateGroupSendSettlement(
             slot = slot,
-            confirmedKey = confirmed.key,
             sourceRoom = sourceRoom,
-            currentRoomForSlot = roomForDraft(slot),
+            confirmed = confirmed,
+            origin = origin,
+            consumeDraft = consumeDraft,
             session = session,
             composer = appState.composer,
             sessions = appState.sessions.values,
+            currentSession = appState.current,
+            currentRoomForSlot = roomForDraft(slot),
             drafts = appState.drafts,
         )
-    val wasCurrent = appState.current === session && !slotTakenOver
-    if (consumeDraft && !slotTakenOver) {
-        val remainingText = if (session.input.trim() == text.trim()) "" else session.input
+    if (plan.consumeOriginalDraft) {
         check(
             session.saveComposer(
                 session.queue,
-                remainingText,
+                "",
                 session.draftAttachments - files.toSet(),
             ),
         ) { GROUP_DRAFT_UPDATE_ERROR }
@@ -569,15 +660,15 @@ internal fun settleConfirmedGroupSend(
         appState.groupSession(
             roomKey = confirmed.key,
             profile = confirmed.profile,
-            promoted = if (slotTakenOver) null else session,
+            promoted = if (plan.promoteSession) session else null,
         )
-    if (wasCurrent) appState.currentKey = target.key
+    if (plan.followToConfirmedRoom) appState.currentKey = target.key
     finishSend(confirmed.key)
     session.feedback.resolve(SessionIssue.Group)
     target.feedback.resolve(SessionIssue.Group)
     val shouldClearAnchor =
         shouldClearGroupReadingAnchor(
-            wasCurrent = wasCurrent,
+            wasCurrent = plan.followToConfirmedRoom,
             newSend = newSend,
             hasPendingGroupEvent = hasPendingGroupEvent(),
             currentReading = reading(confirmed),
@@ -589,9 +680,9 @@ internal fun settleConfirmedGroupSend(
         saveReading(confirmed, null, 0)
         target.groupSentRevision++
     }
-    if (!slotTakenOver && slot != confirmed.key) bindRoom(slot, null)
+    if (plan.unbindOriginalSlot) bindRoom(slot, null)
     persist()
-    return slotTakenOver
+    return plan
 }
 
 internal fun sendHostedGroupMessage(
@@ -620,6 +711,14 @@ internal fun sendHostedGroupMessage(
             },
         )
     if (session.groupSending || (text.isBlank() && files.isEmpty())) return false
+    session.flushEditorDraft()
+    val origin =
+        GroupSendDraftSnapshot(
+            initialInput = session.input,
+            initialAttachments = session.draftAttachments,
+            initialQueue = session.queue,
+            initialDraftEditVersion = session.draftEditVersion,
+        )
     val auth = appState.authGeneration
     session.groupSending = true
     scope.launch {
@@ -632,8 +731,8 @@ internal fun sendHostedGroupMessage(
                 slot = slot,
                 sourceRoom = sourceRoom,
                 confirmed = confirmed,
+                origin = origin,
                 session = session,
-                text = text,
                 files = files,
                 consumeDraft = consumeDraft,
                 newSend = newSend,

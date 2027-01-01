@@ -55,7 +55,6 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.core.util.Consumer
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -66,20 +65,16 @@ import app.hermes.android.designsystem.HermesThemePackSpec
 import app.hermes.android.designsystem.HermesWindowAppearance
 import app.hermes.android.designsystem.resolveHermesWindowAppearance
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.coroutines.coroutineContext
 
 /** 插话气泡的无障碍与样式标记（Part.Note 只作 UI 标记，不进 plainText） */
 internal const val INTERJECT_LABEL = "插话"
@@ -4664,7 +4659,12 @@ internal fun Root(
                         it.sessionProfile() != owner || taskAccess.sessionHidden(owner, it)
                     }
                 ) {
-                    val snapshot = resultAccess.reads.snapshot(directIndex.findLocalSession(routed, state.sessions.values), routed, resultAccess::canPresentResult)
+                    val snapshot =
+                        resultAccess.reads.snapshot(
+                            directIndex.findLocalSession(routed, state.sessions.values),
+                            routed,
+                            resultAccess::canPresentResult,
+                        )
                     selectDirectorySession(routed, archived = routed.archived)
                     revealDestinationChat()
                     if (entryMatchesCurrent(routed)) {
@@ -4783,7 +4783,12 @@ internal fun Root(
                 } else {
                     emptyList()
                 }
-            val totals = if (widget || showFeed || needsDrawerCounts) inboxUnread(feed, markers, resultAccess.resultEntries) else UnreadSnapshot()
+            val totals =
+                if (widget || showFeed || needsDrawerCounts) {
+                    inboxUnread(feed, markers, resultAccess.resultEntries)
+                } else {
+                    UnreadSnapshot()
+                }
             SideEffect {
                 resultAccess.unreadAccess.update(feed, totals)
                 resultAccess.reads.total = totals
@@ -5113,7 +5118,9 @@ internal fun Root(
                     historyScope?.let { target ->
                         mobileHandoffs.firstOrNull { it.subject.matches(target.subject) && it.sessionEpoch == target.sessionEpoch }
                     }
-                val filterVisible = historyScope != null && (historyFilter != null || rememberHandoffVisibility(resultCoordinator.resultLock))
+                val filterVisible =
+                    historyScope != null &&
+                        (historyFilter != null || rememberHandoffVisibility(resultCoordinator.resultLock))
                 val filterAllowed =
                     historyScope != null && filterVisible && handoffAccountReady() && canShowHandoff(historyScope.subject.botProfile)
                 val visibleRows =
@@ -5439,7 +5446,10 @@ internal fun Root(
                                     navigateTab(HomeTab.Activity)
                                 }
                             },
-                            pendingActivityCount = inboxItems.size + resultCoordinator.drawerCounts.unreadResultCount + mobileHandoffs.sumOf { it.count },
+                            pendingActivityCount =
+                                inboxItems.size +
+                                    resultCoordinator.drawerCounts.unreadResultCount +
+                                    mobileHandoffs.sumOf { it.count },
                         ),
                     minimalHistory =
                         if (minimal) {
@@ -6909,7 +6919,9 @@ internal fun Root(
                                                                             val snapshot = localSnapshot(s)
                                                                             switchTo(s.key)
                                                                             revealDestinationChat()
-                                                                            if (state.current === s) resultAccess.reads.entering(s, snapshot)
+                                                                            if (state.current === s) {
+                                                                                resultAccess.reads.entering(s, snapshot)
+                                                                            }
                                                                         },
                                                                     )
                                                                 },
@@ -7298,7 +7310,8 @@ internal fun Root(
                                                     onRequestStop = { item -> parity.chooseStop(session, item.source.location, item) },
                                                     minimal = minimal,
                                                     onJumpToCommandCenterItem = { item ->
-                                                        item.source.result?.let(resultCoordinator::showResultDetails) ?: resultCoordinator.reviewTask(item)
+                                                        item.source.result?.let(resultCoordinator::showResultDetails)
+                                                            ?: resultCoordinator.reviewTask(item)
                                                     },
                                                 )
                                                 val currentSessionHistoryError = session.historyError
@@ -8019,11 +8032,21 @@ internal fun Root(
                                                                             )
                                                                     }?.message
                                                             },
-                                                        sourceToReveal = inboxState.requestedLocation?.takeIf { it.sessionKey == session.key },
-                                                        promptToReveal = inboxState.requestedPrompt?.takeIf { it.sessionKey == session.key },
+                                                        sourceToReveal =
+                                                            inboxState.requestedLocation?.takeIf {
+                                                                it.sessionKey == session.key
+                                                            },
+                                                        promptToReveal =
+                                                            inboxState.requestedPrompt?.takeIf {
+                                                                it.sessionKey == session.key
+                                                            },
                                                         onPromptRevealed = { inboxState.clearPrompt() },
                                                         onRevealGroupEvent = { eventId ->
-                                                            currentRoom?.let { inboxState.requestGroupEvent(GroupEventLocation(it.key, eventId)) }
+                                                            currentRoom?.let {
+                                                                inboxState.requestGroupEvent(
+                                                                    GroupEventLocation(it.key, eventId),
+                                                                )
+                                                            }
                                                         },
                                                         onSourceRevealed = { inboxState.clearLocation(it) },
                                                         allowSessionApproval = isPrivateAuthority && session.hostedRoomKey == null,
@@ -8247,7 +8270,8 @@ internal fun Root(
                                                                                 ) {
                                                                                     openGroup(source)
                                                                                     inboxState.requestGroupEvent(
-                                                                                        GroupEventLocation(source.key, eventId))
+                                                                                        GroupEventLocation(source.key, eventId),
+                                                                                    )
                                                                                 } else {
                                                                                     state.hint = "来源群已不可访问"
                                                                                 }

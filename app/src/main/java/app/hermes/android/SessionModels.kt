@@ -134,6 +134,8 @@ class SessionState(
 
     // Last editor change offered to local storage. A queued apply() is not a disk receipt.
     private var stagedInput = ""
+    internal var draftEditVersion by mutableLongStateOf(0L)
+        private set
     internal var awaitingDraftCommit = false
         private set
     private var draftCommitPending by mutableStateOf(false)
@@ -359,6 +361,7 @@ class SessionState(
             inputSlot?.let { inputDraftStore?.write(it, value) }
         }
         stagedInput = value
+        draftEditVersion++
         return true
     }
 
@@ -434,6 +437,7 @@ class SessionState(
         val draft = if (original.isEmpty()) text else "$original\n\n$text"
         val otherFieldsConfirmed = hasConfirmedPersistedDraft || (draftAttachments.isEmpty() && queue == ComposerQueue())
         return store.publishRoutineDraft(slot, original, draft, transferId) {
+            if (draft != inputText) draftEditVersion++
             inputText = draft
             stagedInput = draft
             uncommittedEditorApply = false
@@ -725,6 +729,9 @@ class SessionState(
         attachments: List<ComposerAttachment>,
     ) {
         confirmedComposer = null
+        if (draft != inputText || attachments != draftAttachments || next != queue) {
+            draftEditVersion++
+        }
         inputText = draft
         stagedInput = draft
         draftAttachments = attachments

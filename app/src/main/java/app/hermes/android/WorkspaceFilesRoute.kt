@@ -103,6 +103,7 @@ internal fun WorkspaceFilesRoute(
                     reports,
                     focus?.library,
                     routeEpoch = routeEpoch,
+                    nowMs = services.elapsed,
                 ) { profile, sid, row, guard ->
                     sprint.sessionControl.expandMessage(profile, sid, row, inlineImages = false, beforeSend = guard)
                 },
