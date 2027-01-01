@@ -2,6 +2,7 @@ package app.hermes.android
 
 import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1070,8 +1071,17 @@ internal class TurnConnectController(
     }
 }
 
+internal enum class UnavailableRouteRefreshResult {
+    Ignored,
+    RefreshedBeforeAdmission,
+    InspectStarted,
+    InspectUnavailable,
+    Failed,
+    Unauthorized,
+}
+
 /**
- * Refreshes profile availability after a route failure marked a Bot chat-unavailable (#1754).
+ * Refreshes profile availability after a route failure marked a Bot chat-unavailable (#1754, #1755, #1756).
  * Never resends a prompt: clears unavailable state only after verifying the same authorized owner,
  * inspects only for uncertain (`Reconnect`) turns, and surfaces explicit feedback on failure.
  */
@@ -1085,38 +1095,86 @@ internal suspend fun refreshUnavailableRouteForTurn(
     onInspect: () -> Boolean,
     onUnauthorized: () -> Unit,
     formatError: (Exception) -> String,
-) {
-    if (!stillOwns()) return
+): UnavailableRouteRefreshResult {
+    if (!stillOwns()) return UnavailableRouteRefreshResult.Ignored
     val previousNotice = native.notice
     native.notice = "正在刷新 Bot 状态…"
     try {
         refreshProfile(profile)
     } catch (cancelled: CancellationException) {
-        if (stillOwns() && native.notice == "正在刷新 Bot 状态…") native.notice = previousNotice
+        if (stillOwns()) native.notice = previousNotice
         throw cancelled
     } catch (error: ApiException) {
         if (error.httpCode == 401) {
             onUnauthorized()
-            return
+            return UnavailableRouteRefreshResult.Unauthorized
         }
-        if (stillOwns()) {
+        return if (stillOwns()) {
             native.notice = "刷新失败：${formatError(error)}。原稿已保留。"
+            UnavailableRouteRefreshResult.Failed
+        } else {
+            UnavailableRouteRefreshResult.Ignored
         }
-        return
     } catch (error: Exception) {
-        if (stillOwns()) {
+        return if (stillOwns()) {
             native.notice = "刷新失败：${formatError(error)}。原稿已保留。"
+            UnavailableRouteRefreshResult.Failed
+        } else {
+            UnavailableRouteRefreshResult.Ignored
         }
-        return
     }
-    if (!stillOwns()) return
+    if (!stillOwns()) return UnavailableRouteRefreshResult.Ignored
     clearUnavailable(profile)
-    if (recoveryAction == NativeRecoveryAction.Reconnect) {
+    return if (recoveryAction == NativeRecoveryAction.Reconnect) {
         native.notice = "已刷新连接状态，正在核对原消息…"
-        if (!onInspect() && stillOwns()) {
-            native.notice = "已刷新连接状态，暂无法核对原消息。请点击「核对结果」或查看原会话。"
+        if (!onInspect()) {
+            if (stillOwns()) {
+                native.notice = "已刷新连接状态，暂无法核对原消息。请点击「核对结果」或查看原会话。"
+            }
+            UnavailableRouteRefreshResult.InspectUnavailable
+        } else {
+            UnavailableRouteRefreshResult.InspectStarted
         }
     } else {
         native.notice = "已刷新连接状态，未自动重发。请确认后手动重试。"
+        UnavailableRouteRefreshResult.RefreshedBeforeAdmission
     }
 }
+
+/**
+ * Builds an owner-pinned, double-tap-guarded refresh action outside `Root` bytecode (#1755, #1759).
+ */
+internal fun buildUnavailableRouteRefreshAction(
+    profile: String,
+    native: NativeTurnStream,
+    recoveryAction: NativeRecoveryAction,
+    inFlight: AtomicBoolean,
+    scope: CoroutineScope,
+    stillOwns: () -> Boolean,
+    refreshProfile: suspend (String) -> Unit,
+    clearUnavailable: (String) -> Unit,
+    onInspect: () -> Boolean,
+    onUnauthorized: () -> Unit,
+    formatError: (Exception) -> String,
+): () -> Unit =
+    {
+        if (inFlight.compareAndSet(false, true)) {
+            scope.launch {
+                try {
+                    refreshUnavailableRouteForTurn(
+                        profile = profile,
+                        native = native,
+                        recoveryAction = recoveryAction,
+                        stillOwns = stillOwns,
+                        refreshProfile = refreshProfile,
+                        clearUnavailable = clearUnavailable,
+                        onInspect = onInspect,
+                        onUnauthorized = onUnauthorized,
+                        formatError = formatError,
+                    )
+                } finally {
+                    inFlight.set(false)
+                }
+            }
+        }
+    }

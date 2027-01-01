@@ -890,5 +890,5 @@ internal class TurnOrchestrator(
     fun retryLast(
         s: SessionState,
         confirmReplay: Boolean = false,
-    ) = settlement.retryLast(s, confirmReplay)
+    ): Boolean = settlement.retryLast(s, confirmReplay)
 }

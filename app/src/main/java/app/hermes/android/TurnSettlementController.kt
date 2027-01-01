@@ -588,15 +588,24 @@ internal class TurnSettlementController(
     fun retryLast(
         s: SessionState,
         confirmReplay: Boolean = false,
-    ) {
-        if (access.retired || !access.isLogged) return
-        val turn = s.live ?: return
-        val action = turn.native?.recoveryAction ?: return
+    ): Boolean {
+        if (access.retired || !access.isLogged) return false
+        val turn = s.live ?: return false
+        val action = turn.native?.recoveryAction ?: return false
         when (val plan = ports.evaluateRetryLast(s, turn, action, confirmReplay)) {
-            RetryLastPlan.Ignore -> return
-            is RetryLastPlan.Notice -> s.queueNotice = plan.message
-            RetryLastPlan.Inspect -> inspectInterrupted(s, turn, manual = true)
-            is RetryLastPlan.Connect -> connectNative(s, turn, plan.retrySubmission)
+            RetryLastPlan.Ignore -> return false
+            is RetryLastPlan.Notice -> {
+                s.queueNotice = plan.message
+                return false
+            }
+            RetryLastPlan.Inspect -> {
+                inspectInterrupted(s, turn, manual = true)
+                return true
+            }
+            is RetryLastPlan.Connect -> {
+                connectNative(s, turn, plan.retrySubmission)
+                return true
+            }
         }
     }
 }

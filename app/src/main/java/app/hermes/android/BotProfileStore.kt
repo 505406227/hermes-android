@@ -179,6 +179,7 @@ internal class BotProfileStore(
     private val directoryReads = mutableMapOf<String, Read<NativeProfileDirectory>>()
     private val refreshes = mutableMapOf<String, Read<Unit>>()
     private val profileReads = mutableMapOf<String, Read<Unit>>()
+    private val autoProfileReads = mutableMapOf<String, Read<Unit>>()
     private val approvalReads = mutableMapOf<String, Read<BotApprovalMode>>()
 
     private data class Approval(
@@ -263,6 +264,7 @@ internal class BotProfileStore(
         }
         accountPreferences?.setApprovalFollow(name, false)
         profileReads.remove(name)
+        autoProfileReads.remove(name)
         profileReadAt.remove(name)
         approvals.remove(name)
         approvalReads.remove(name)
@@ -656,6 +658,7 @@ internal class BotProfileStore(
             forget(name)
             artifacts?.deny(name)
             onProfileDenied(name)
+            return
         }
         val errors = if (avatar) avatarErrorsByName else errorsByName
         errors[name] = botProfileFeedback(e)
@@ -672,7 +675,9 @@ internal class BotProfileStore(
     ) {
         if (automatic && !mayRefresh(name, "profiles.list")) return
         val grant = grants[name]
-        shared(profileReads, name) {
+        // Keep manual reloads isolated from in-flight automatic reads that may skip describe().
+        val reads = if (automatic) autoProfileReads else profileReads
+        shared(reads, name) {
             locks.getOrPut(name) { Mutex() }.withLock {
                 try {
                     checkAccess(name, grant)

@@ -3249,7 +3249,7 @@ internal fun Root(
     fun retryLast(
         s: SessionState,
         confirmReplay: Boolean = false,
-    ) = turnOrchestrator.retryLast(s, confirmReplay)
+    ): Boolean = turnOrchestrator.retryLast(s, confirmReplay)
 
     fun toggleHistoryPart(
         s: SessionState,
@@ -9742,108 +9742,57 @@ internal fun Root(
                                                                     capturedNative != null &&
                                                                     capturedAction != null
                                                                 ) {
-                                                                    {
-                                                                        if (routeRefreshInFlight.compareAndSet(
-                                                                                false,
-                                                                                true,
-                                                                            )
-                                                                        ) {
-                                                                            scope.launch {
-                                                                                try {
-                                                                                    refreshUnavailableRouteForTurn(
-                                                                                        profile = profile,
-                                                                                        native = capturedNative,
-                                                                                        recoveryAction = capturedAction,
-                                                                                        stillOwns = {
-                                                                                            val idx =
-                                                                                                directoryRouter
-                                                                                                    .identityIndex()
-                                                                                            val curAuth =
-                                                                                                api.nativeGateway
-                                                                                                    .withProfile(
-                                                                                                        profile,
-                                                                                                    ).authenticationGeneration
-                                                                                            state.logged &&
-                                                                                                state.authGeneration ==
-                                                                                                auth &&
-                                                                                                curAuth == gatewayAuth &&
-                                                                                                api.taskAccountKey() ==
-                                                                                                ownerAccount &&
-                                                                                                state.sessions[
-                                                                                                    session.key,
-                                                                                                ] === session &&
-                                                                                                session.live ===
-                                                                                                capturedTurn &&
-                                                                                                !capturedTurn.finished &&
-                                                                                                session.botProfile ==
-                                                                                                profile &&
-                                                                                                profiles.avatarGrant(
-                                                                                                    profile,
-                                                                                                ) == grant &&
-                                                                                                canDisplayProfile(
-                                                                                                    profile,
-                                                                                                ) &&
-                                                                                                !isSessionDenied(
-                                                                                                    session,
-                                                                                                ) &&
-                                                                                                !idx.crossesForkBoundary(
-                                                                                                    session,
-                                                                                                ) &&
-                                                                                                sprint
-                                                                                                    .isSessionEpochCurrent(
-                                                                                                        session.key,
-                                                                                                        epoch,
-                                                                                                    ) &&
-                                                                                                !session.directoryViewOnly
-                                                                                        },
-                                                                                        refreshProfile = {
-                                                                                            profiles.refresh(it)
-                                                                                        },
-                                                                                        clearUnavailable = {
-                                                                                            profiles.retryChat(it)
-                                                                                        },
-                                                                                        onInspect = {
-                                                                                            val loc =
-                                                                                                taskAccess.locate(
-                                                                                                    session,
-                                                                                                )
-                                                                                            val pendingRisk =
-                                                                                                session.observedNative !=
-                                                                                                    null ||
-                                                                                                    session.nativePending
-                                                                                                        ?.hasSubmissionRisk ==
-                                                                                                    true
-                                                                                            if (taskAccess.actionable(
-                                                                                                    loc,
-                                                                                                ) === session &&
-                                                                                                pendingRisk
-                                                                                            ) {
-                                                                                                retryLast(
-                                                                                                    session,
-                                                                                                    confirmReplay = false,
-                                                                                                )
-                                                                                                session.runJob?.isActive ==
-                                                                                                    true ||
-                                                                                                    capturedNative
-                                                                                                        .notice !=
-                                                                                                    "已刷新连接状态，正在核对原消息…"
-                                                                                            } else {
-                                                                                                false
-                                                                                            }
-                                                                                        },
-                                                                                        onUnauthorized = {
-                                                                                            handle401(auth)
-                                                                                        },
-                                                                                        formatError = {
-                                                                                            botProfileFeedback(it)
-                                                                                        },
-                                                                                    )
-                                                                                } finally {
-                                                                                    routeRefreshInFlight.set(false)
-                                                                                }
-                                                                            }
-                                                                        }
-                                                                    }
+                                                                    buildUnavailableRouteRefreshAction(
+                                                                        profile = profile,
+                                                                        native = capturedNative,
+                                                                        recoveryAction = capturedAction,
+                                                                        inFlight = routeRefreshInFlight,
+                                                                        scope = scope,
+                                                                        stillOwns = {
+                                                                            val idx =
+                                                                                directoryRouter.identityIndex()
+                                                                            val curAuth =
+                                                                                api.nativeGateway
+                                                                                    .withProfile(profile)
+                                                                                    .authenticationGeneration
+                                                                            state.logged &&
+                                                                                state.authGeneration == auth &&
+                                                                                curAuth == gatewayAuth &&
+                                                                                api.taskAccountKey() == ownerAccount &&
+                                                                                state.sessions[session.key] ===
+                                                                                session &&
+                                                                                session.live === capturedTurn &&
+                                                                                !capturedTurn.finished &&
+                                                                                session.botProfile == profile &&
+                                                                                profiles.avatarGrant(profile) ==
+                                                                                grant &&
+                                                                                canDisplayProfile(profile) &&
+                                                                                !isSessionDenied(session) &&
+                                                                                !idx.crossesForkBoundary(session) &&
+                                                                                sprint.isSessionEpochCurrent(
+                                                                                    session.key,
+                                                                                    epoch,
+                                                                                ) &&
+                                                                                !session.directoryViewOnly
+                                                                        },
+                                                                        refreshProfile = { profiles.reload(it) },
+                                                                        clearUnavailable = { profiles.retryChat(it) },
+                                                                        onInspect = {
+                                                                            val loc = taskAccess.locate(session)
+                                                                            val pendingRisk =
+                                                                                session.observedNative != null ||
+                                                                                    session.nativePending
+                                                                                        ?.hasSubmissionRisk == true
+                                                                            taskAccess.actionable(loc) === session &&
+                                                                                pendingRisk &&
+                                                                                retryLast(
+                                                                                    session,
+                                                                                    confirmReplay = false,
+                                                                                )
+                                                                        },
+                                                                        onUnauthorized = { handle401(auth) },
+                                                                        formatError = { botProfileFeedback(it) },
+                                                                    )
                                                                 } else {
                                                                     null
                                                                 }

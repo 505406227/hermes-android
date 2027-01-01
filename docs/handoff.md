@@ -36,7 +36,7 @@
 
 ## 下一步
 
-1. 完成真实端到端复合场景（图片先受理再丢回执、`upload/submit/accepted` 分开计数、仅上传未受理对照、同会话 ID 双 Bot、真实服务端撤权、强停重开与显式停止隔离）。
-2. 推进构建宿主 `.python-version` = `3.14.11` 隔离锁版、`MainActivity.kt` 回合编排首片拆分（`TurnExecutionCoordinator`）与复合 `SessionContinuityFuzzTest`。
-3. 推进 Android XML 翻译唯一源迁移（`values/` 改 EN、`values-b+zh+Hans/` 存 ZH、构建期 `values-en/`、`Context.forHermesLocale` 单语言钉死与 `GuideNotice` 换语刷新）。
-4. 持续追踪 W9 `Click → Scroll 4096` 暂停仲裁、`SessionBubbleHost` 暂停态与 `DISC-08` 协议缺口。
+1. 恢复手动填入回复（`PH10`）至合适的回复更多操作并补自有模拟编辑器与撤权/锁屏/旧回调验证；完成前不在系统无障碍说明中宣称可用。
+2. 持续收敛 `MainActivity.kt` 根函数字节码余量（优先抽出审批、分支与内联面板，并将单控制器端口方法收回所属所有者），避免新增回调继续写入根函数。
+3. 继续推进 Android XML 翻译唯一源迁移与后台文案解耦（迁出剩余分散 Kotlin 文案表、完成英文默认单源派生），并在独立模拟机补验系统无障碍跨语显示、后台切语言后桌面小组件更新与阿语数量变化。
+4. 持续追踪真实端到端复合场景（图片先受理再丢回执与撤权隔离）、W9 暂停仲裁、`SessionBubbleHost` 暂停态与官方连接器协议缺口。

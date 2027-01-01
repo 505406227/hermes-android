@@ -19,6 +19,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.random.Random
 
 /**
@@ -437,6 +438,10 @@ class SessionContinuityFuzzTest {
             val status: String,
         ) : DiffOp
 
+        data class CommitTurn(
+            val bot: String,
+        ) : DiffOp
+
         data class StopWithMismatch(
             val bot: String,
         ) : DiffOp
@@ -450,7 +455,9 @@ class SessionContinuityFuzzTest {
         var isPreflight: Boolean = false,
         var leaseValid: Boolean = false,
         var hasLiveTurn: Boolean = false,
+        var turnFinished: Boolean = false,
         var directoryOpening: Boolean = false,
+        var activeObserveSeq: Long? = null,
         var pendingKey: String = "",
         var accessRev: Long = 0L,
     )
@@ -487,6 +494,7 @@ class SessionContinuityFuzzTest {
                 val leases = mutableMapOf<String, ExecutionLease?>()
                 val turns = mutableMapOf<String, LiveTurn?>()
                 val staleGrants = mutableMapOf("alpha" to 0L, "beta" to 0L)
+                var nextObserveSeq = 0L
                 var step = 0
                 for (op in ops) {
                     step++
@@ -549,14 +557,14 @@ class SessionContinuityFuzzTest {
                             val s = sessions.getValue(op.bot)
                             val o = oracle.getValue(op.bot)
                             val job = traceScope.launch(start = CoroutineStart.LAZY) {}
-                            var callbackRan = false
+                            val callbackRan = AtomicBoolean(false)
                             val handle =
                                 coord.attachJob(
                                     session = s,
                                     kind = ExecutionKind.DIRECTORY_OBSERVE,
                                     job = job,
                                     onCompleted = { _, wasCurrent ->
-                                        callbackRan = true
+                                        callbackRan.set(true)
                                         if (wasCurrent) s.directoryOpening = false
                                     },
                                 )
@@ -571,19 +579,29 @@ class SessionContinuityFuzzTest {
                             if (handle != null) {
                                 s.directoryOpening = true
                                 jobs[op.bot] = job
+                                val mySeq = ++nextObserveSeq
                                 o.hasOwner = true
                                 o.isPreflight = false
                                 o.leaseValid = false
                                 o.directoryOpening = true
+                                o.activeObserveSeq = mySeq
                                 staleObserveCompletions
                                     .getOrPut(op.bot) { ArrayDeque() }
                                     .addLast {
-                                        if (!callbackRan) {
-                                            val wasCurrent = coord.release(handle, s)
-                                            if (wasCurrent) {
+                                        if (!callbackRan.get()) {
+                                            val expectedWasCurrent = o.activeObserveSeq == mySeq
+                                            val realWasCurrent = coord.release(handle, s)
+                                            if (realWasCurrent != expectedWasCurrent) {
+                                                throw AssertionError(
+                                                    "CompleteStaleObserve:${op.bot} seq=$mySeq " +
+                                                        "expected=$expectedWasCurrent got=$realWasCurrent",
+                                                )
+                                            }
+                                            if (expectedWasCurrent) {
                                                 s.directoryOpening = false
                                                 o.hasOwner = false
                                                 o.directoryOpening = false
+                                                o.activeObserveSeq = null
                                                 job.cancel()
                                             }
                                         }
@@ -595,7 +613,14 @@ class SessionContinuityFuzzTest {
                         is DiffOp.CompleteStaleObserve -> {
                             val queue = staleObserveCompletions[op.bot]
                             val pending = if (queue != null && queue.isNotEmpty()) queue.removeFirst() else null
-                            pending?.invoke()
+                            try {
+                                pending?.invoke()
+                            } catch (mismatch: AssertionError) {
+                                return@runBlocking DifferentialFailure(
+                                    "CompleteStaleObserve:${op.bot}",
+                                    "step $step ${mismatch.message}",
+                                )
+                            }
                         }
                         is DiffOp.HoldAccessLoss -> {
                             val s = sessions.getValue(op.bot)
@@ -608,7 +633,9 @@ class SessionContinuityFuzzTest {
                             o.isPreflight = false
                             o.leaseValid = false
                             o.hasLiveTurn = false
+                            o.turnFinished = false
                             o.directoryOpening = false
+                            o.activeObserveSeq = null
                             o.accessRev++
                         }
                         is DiffOp.RevokeBot -> {
@@ -632,7 +659,9 @@ class SessionContinuityFuzzTest {
                                 o.isPreflight = false
                                 o.leaseValid = false
                                 o.hasLiveTurn = false
+                                o.turnFinished = false
                                 o.directoryOpening = false
+                                o.activeObserveSeq = null
                                 o.accessRev++
                             }
                         }
@@ -678,8 +707,24 @@ class SessionContinuityFuzzTest {
                             if (turn != null && !turn.finished) {
                                 applyRunEnded(s, turn, op.status, "err", step.toLong())
                                 o.pendingKey = ""
-                                o.hasLiveTurn = false
+                                o.turnFinished = true
+                            }
+                        }
+                        is DiffOp.CommitTurn -> {
+                            val s = sessions.getValue(op.bot)
+                            val o = oracle.getValue(op.bot)
+                            val turn = turns[op.bot]
+                            if (turn != null && turn.finished && coord.claimCommit(turn)) {
+                                if (coord.claimCommit(turn)) {
+                                    return@runBlocking DifferentialFailure(
+                                        "CommitTurn:${op.bot}:double",
+                                        "step $step CommitTurn(${op.bot}) allowed duplicate commit",
+                                    )
+                                }
                                 s.live = null
+                                turns[op.bot] = null
+                                o.hasLiveTurn = false
+                                o.turnFinished = false
                             }
                         }
                         is DiffOp.StopWithMismatch -> {
@@ -744,6 +789,13 @@ class SessionContinuityFuzzTest {
                                 "step $step bot=$name hasLiveTurn real=${s.live != null} expected=${o.hasLiveTurn}",
                             )
                         }
+                        if ((s.live?.finished == true) != o.turnFinished) {
+                            val actualFinished = s.live?.finished == true
+                            return@runBlocking DifferentialFailure(
+                                "invariant:$name:turnFinished",
+                                "step $step bot=$name turnFinished real=$actualFinished expected=${o.turnFinished}",
+                            )
+                        }
                     }
                 }
                 null
@@ -762,7 +814,7 @@ class SessionContinuityFuzzTest {
             val ops =
                 List(20) { step ->
                     val b = bots[rng.nextInt(bots.size)]
-                    when (rng.nextInt(12)) {
+                    when (rng.nextInt(13)) {
                         0 -> DiffOp.AcquirePreflight(b)
                         1 -> DiffOp.AttachLazyJob(b)
                         2 -> DiffOp.StartDirectoryObserve(b)
@@ -779,6 +831,7 @@ class SessionContinuityFuzzTest {
                         8 -> DiffOp.RetryRoute(b)
                         9 -> DiffOp.SetPending(b, "sub-$trace-$step")
                         10 -> DiffOp.EndTurn(b, listOf("done", "cancelled", "failed")[rng.nextInt(3)])
+                        11 -> DiffOp.CommitTurn(b)
                         else -> DiffOp.StopWithMismatch(b)
                     }
                 }

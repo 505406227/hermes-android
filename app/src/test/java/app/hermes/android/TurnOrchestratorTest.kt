@@ -834,78 +834,86 @@ class TurnOrchestratorTest {
     @Test
     fun oldOrchestratorAfterRetireOrAccountSwitchVetoesSuspendedWorkWithoutWritingToNewHost(): Unit =
         runBlocking {
-            val scopeA = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            val scopeB = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            try {
-                val hostA = Harness(scopeA, accountKey = "acct-a", authGeneration = 1)
-                val hostB = Harness(scopeB, accountKey = "acct-b", authGeneration = 2)
-                val sessionA =
-                    SessionState("s-acct-a").apply {
-                        botProfile = "alpha"
-                        sessionId = "sid-a"
-                    }
-                hostA.state.sessions[sessionA.key] = sessionA
-                hostA.state.currentKey = sessionA.key
-
+            withTimeout(10_000L) {
+                val scopeA = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                val scopeB = CoroutineScope(SupervisorJob() + Dispatchers.Default)
                 val enteredPrepare = CompletableDeferred<Unit>()
                 val resumePrepare = CompletableDeferred<Unit>()
-                hostA.dispatch.preparePhoneHook = { _, _, first, _ ->
-                    enteredPrepare.complete(Unit)
-                    resumePrepare.await()
-                    PreparedPhonePrompt(
-                        PhonePromptPreview(listOf(PromptPreviewRow(PromptPhase.Every, "stale", "stale")), null),
-                        "fp-stale",
-                        first,
-                    )
+                try {
+                    val hostA = Harness(scopeA, accountKey = "acct-a", authGeneration = 1)
+                    val hostB = Harness(scopeB, accountKey = "acct-b", authGeneration = 2)
+                    val sessionA =
+                        SessionState("s-acct-a").apply {
+                            botProfile = "alpha"
+                            sessionId = "sid-a"
+                        }
+                    hostA.state.sessions[sessionA.key] = sessionA
+                    hostA.state.currentKey = sessionA.key
+
+                    hostA.dispatch.preparePhoneHook = { _, _, first, _ ->
+                        enteredPrepare.complete(Unit)
+                        resumePrepare.await()
+                        PreparedPhonePrompt(
+                            PhonePromptPreview(listOf(PromptPreviewRow(PromptPhase.Every, "stale", "stale")), null),
+                            "fp-stale",
+                            first,
+                        )
+                    }
+
+                    val pendingSend =
+                        launch(Dispatchers.Default) {
+                            try {
+                                val started = hostA.orchestrator.startNative(sessionA, "stale draft", "k-stale")
+                                assertFalse(started)
+                            } catch (error: Throwable) {
+                                enteredPrepare.completeExceptionally(error)
+                                throw error
+                            }
+                        }
+                    enteredPrepare.await()
+
+                    // Account switch / composition disposal retires A and advances auth generation before A resumes.
+                    hostA.orchestrator.retire()
+                    hostA.state.authGeneration = 2
+
+                    resumePrepare.complete(Unit)
+                    pendingSend.join()
+
+                    assertTrue(hostA.guard.retired)
+                    assertFalse(hostA.guard.isLogged)
+                    assertFalse(hostA.guard.canChat("alpha"))
+                    assertEquals(0, hostA.dispatch.persistNewDraftCalls)
+                    assertEquals(0, hostA.dispatch.persistWorkspaceCalls)
+                    assertEquals(0, hostA.dispatch.startedForegroundCalls)
+                    assertEquals(0, hostA.connect.openCalls)
+                    assertEquals(0, hostA.dispatch.unauthorizedCalls)
+                    assertEquals(0, hostB.dispatch.persistNewDraftCalls)
+                    assertEquals(0, hostB.dispatch.persistWorkspaceCalls)
+                    assertEquals(0, hostB.dispatch.startedForegroundCalls)
+                    assertEquals(0, hostB.connect.openCalls)
+                    assertNull(sessionA.live)
+                    assertNull(sessionA.nativePending)
+                    assertFalse(hostA.state.turnExecution.hasActiveOwner(sessionA))
+
+                    // Host B remains completely healthy and unaffected.
+                    assertTrue(hostB.guard.isLogged)
+                    assertTrue(hostB.guard.canChat("alpha"))
+                    val sessionB =
+                        SessionState("s-acct-b").apply {
+                            botProfile = "alpha"
+                            sessionId = "sid-b"
+                        }
+                    hostB.state.sessions[sessionB.key] = sessionB
+                    hostB.state.currentKey = sessionB.key
+                    assertTrue(hostB.orchestrator.startNative(sessionB, "fresh draft", "k-fresh"))
+                    assertEquals(1, hostB.dispatch.startedForegroundCalls)
+                    assertEquals(1, hostB.dispatch.persistWorkspaceCalls)
+                    hostB.state.turnExecution.invalidateAndCancel(sessionB)
+                } finally {
+                    resumePrepare.complete(Unit)
+                    scopeA.cancel()
+                    scopeB.cancel()
                 }
-
-                val pendingSend =
-                    launch(Dispatchers.Default) {
-                        val started = hostA.orchestrator.startNative(sessionA, "stale draft", "k-stale")
-                        assertFalse(started)
-                    }
-                enteredPrepare.await()
-
-                // Account switch / composition disposal retires A and advances auth generation before A resumes.
-                hostA.orchestrator.retire()
-                hostA.state.authGeneration = 2
-
-                resumePrepare.complete(Unit)
-                pendingSend.join()
-
-                assertTrue(hostA.guard.retired)
-                assertFalse(hostA.guard.isLogged)
-                assertFalse(hostA.guard.canChat("alpha"))
-                assertEquals(0, hostA.dispatch.persistNewDraftCalls)
-                assertEquals(0, hostA.dispatch.persistWorkspaceCalls)
-                assertEquals(0, hostA.dispatch.startedForegroundCalls)
-                assertEquals(0, hostA.connect.openCalls)
-                assertEquals(0, hostA.dispatch.unauthorizedCalls)
-                assertEquals(0, hostB.dispatch.persistNewDraftCalls)
-                assertEquals(0, hostB.dispatch.persistWorkspaceCalls)
-                assertEquals(0, hostB.dispatch.startedForegroundCalls)
-                assertEquals(0, hostB.connect.openCalls)
-                assertNull(sessionA.live)
-                assertNull(sessionA.nativePending)
-                assertFalse(hostA.state.turnExecution.hasActiveOwner(sessionA))
-
-                // Host B remains completely healthy and unaffected.
-                assertTrue(hostB.guard.isLogged)
-                assertTrue(hostB.guard.canChat("alpha"))
-                val sessionB =
-                    SessionState("s-acct-b").apply {
-                        botProfile = "alpha"
-                        sessionId = "sid-b"
-                    }
-                hostB.state.sessions[sessionB.key] = sessionB
-                hostB.state.currentKey = sessionB.key
-                assertTrue(hostB.orchestrator.startNative(sessionB, "fresh draft", "k-fresh"))
-                assertEquals(1, hostB.dispatch.startedForegroundCalls)
-                assertEquals(1, hostB.dispatch.persistWorkspaceCalls)
-                hostB.state.turnExecution.invalidateAndCancel(sessionB)
-            } finally {
-                scopeA.cancel()
-                scopeB.cancel()
             }
         }
 
@@ -1372,24 +1380,26 @@ class TurnOrchestratorTest {
                     var inspected = 0
                     var unauthorized = 0
 
-                    refreshUnavailableRouteForTurn(
-                        profile = "alpha",
-                        native = native,
-                        recoveryAction = NativeRecoveryAction.BeforeAdmission,
-                        stillOwns = { store.avatarGrant("alpha") == grant0 },
-                        refreshProfile = {
-                            refreshed++
-                            store.refreshDirectory()
-                        },
-                        clearUnavailable = { store.retryChat(it) },
-                        onInspect = {
-                            inspected++
-                            true
-                        },
-                        onUnauthorized = { unauthorized++ },
-                        formatError = { it.message ?: "error" },
-                    )
+                    val outcome =
+                        refreshUnavailableRouteForTurn(
+                            profile = "alpha",
+                            native = native,
+                            recoveryAction = NativeRecoveryAction.BeforeAdmission,
+                            stillOwns = { store.avatarGrant("alpha") == grant0 },
+                            refreshProfile = {
+                                refreshed++
+                                store.refreshDirectory()
+                            },
+                            clearUnavailable = { store.retryChat(it) },
+                            onInspect = {
+                                inspected++
+                                true
+                            },
+                            onUnauthorized = { unauthorized++ },
+                            formatError = { it.message ?: "error" },
+                        )
 
+                    assertEquals(UnavailableRouteRefreshResult.RefreshedBeforeAdmission, outcome)
                     assertEquals(1, refreshed)
                     assertEquals(0, inspected)
                     assertEquals(0, unauthorized)
@@ -1420,20 +1430,22 @@ class TurnOrchestratorTest {
                     val nativeOk =
                         NativeTurnStream(NativeCheckpoint("0123456789abcdef0123456789abcdef", 1L, "", maybeAccepted = true))
                     var inspected = 0
-                    refreshUnavailableRouteForTurn(
-                        profile = "alpha",
-                        native = nativeOk,
-                        recoveryAction = NativeRecoveryAction.Reconnect,
-                        stillOwns = { store.avatarGrant("alpha") == grant0 },
-                        refreshProfile = { store.refreshDirectory() },
-                        clearUnavailable = { store.retryChat(it) },
-                        onInspect = {
-                            inspected++
-                            true
-                        },
-                        onUnauthorized = {},
-                        formatError = { it.message ?: "error" },
-                    )
+                    val resultOk =
+                        refreshUnavailableRouteForTurn(
+                            profile = "alpha",
+                            native = nativeOk,
+                            recoveryAction = NativeRecoveryAction.Reconnect,
+                            stillOwns = { store.avatarGrant("alpha") == grant0 },
+                            refreshProfile = { store.refreshDirectory() },
+                            clearUnavailable = { store.retryChat(it) },
+                            onInspect = {
+                                inspected++
+                                true
+                            },
+                            onUnauthorized = {},
+                            formatError = { it.message ?: "error" },
+                        )
+                    assertEquals(UnavailableRouteRefreshResult.InspectStarted, resultOk)
                     assertEquals(1, inspected)
                     assertFalse("alpha" in store.chatUnavailable)
                     assertEquals("已刷新连接状态，正在核对原消息…", nativeOk.notice)
@@ -1442,17 +1454,19 @@ class TurnOrchestratorTest {
                     store.reportChatRouteFailure("alpha", ApiException("not found", httpCode = 405), expectedGrant = grant0)
                     val nativeFallback =
                         NativeTurnStream(NativeCheckpoint("0123456789abcdef0123456789abcdef", 1L, "", maybeAccepted = true))
-                    refreshUnavailableRouteForTurn(
-                        profile = "alpha",
-                        native = nativeFallback,
-                        recoveryAction = NativeRecoveryAction.Reconnect,
-                        stillOwns = { store.avatarGrant("alpha") == grant0 },
-                        refreshProfile = { store.refreshDirectory() },
-                        clearUnavailable = { store.retryChat(it) },
-                        onInspect = { false },
-                        onUnauthorized = {},
-                        formatError = { it.message ?: "error" },
-                    )
+                    val resultFallback =
+                        refreshUnavailableRouteForTurn(
+                            profile = "alpha",
+                            native = nativeFallback,
+                            recoveryAction = NativeRecoveryAction.Reconnect,
+                            stillOwns = { store.avatarGrant("alpha") == grant0 },
+                            refreshProfile = { store.refreshDirectory() },
+                            clearUnavailable = { store.retryChat(it) },
+                            onInspect = { false },
+                            onUnauthorized = {},
+                            formatError = { it.message ?: "error" },
+                        )
+                    assertEquals(UnavailableRouteRefreshResult.InspectUnavailable, resultFallback)
                     assertFalse("alpha" in store.chatUnavailable)
                     assertEquals("已刷新连接状态，暂无法核对原消息。请点击「核对结果」或查看原会话。", nativeFallback.notice)
                 } finally {
@@ -1479,20 +1493,22 @@ class TurnOrchestratorTest {
                     val nativeNet = NativeTurnStream(NativeCheckpoint(maybeAccepted = false))
                     var inspected = 0
                     var unauthorized = 0
-                    refreshUnavailableRouteForTurn(
-                        profile = "alpha",
-                        native = nativeNet,
-                        recoveryAction = NativeRecoveryAction.Reconnect,
-                        stillOwns = { store.avatarGrant("alpha") == grant0 },
-                        refreshProfile = { throw ApiException("服务器暂时不可用", httpCode = 503) },
-                        clearUnavailable = { store.retryChat(it) },
-                        onInspect = {
-                            inspected++
-                            true
-                        },
-                        onUnauthorized = { unauthorized++ },
-                        formatError = { it.message ?: "error" },
-                    )
+                    val netResult =
+                        refreshUnavailableRouteForTurn(
+                            profile = "alpha",
+                            native = nativeNet,
+                            recoveryAction = NativeRecoveryAction.Reconnect,
+                            stillOwns = { store.avatarGrant("alpha") == grant0 },
+                            refreshProfile = { throw ApiException("服务器暂时不可用", httpCode = 503) },
+                            clearUnavailable = { store.retryChat(it) },
+                            onInspect = {
+                                inspected++
+                                true
+                            },
+                            onUnauthorized = { unauthorized++ },
+                            formatError = { it.message ?: "error" },
+                        )
+                    assertEquals(UnavailableRouteRefreshResult.Failed, netResult)
                     assertTrue("alpha" in store.chatUnavailable)
                     assertEquals(0, inspected)
                     assertEquals(0, unauthorized)
@@ -1501,20 +1517,22 @@ class TurnOrchestratorTest {
                     // HTTP 401 delegates to onUnauthorized without clearing unavailable.
                     val native401 = NativeTurnStream(NativeCheckpoint(maybeAccepted = false))
                     native401.notice = "原提示"
-                    refreshUnavailableRouteForTurn(
-                        profile = "alpha",
-                        native = native401,
-                        recoveryAction = NativeRecoveryAction.BeforeAdmission,
-                        stillOwns = { store.avatarGrant("alpha") == grant0 },
-                        refreshProfile = { throw ApiException("登录已失效", httpCode = 401) },
-                        clearUnavailable = { store.retryChat(it) },
-                        onInspect = {
-                            inspected++
-                            true
-                        },
-                        onUnauthorized = { unauthorized++ },
-                        formatError = { it.message ?: "error" },
-                    )
+                    val unauthResult =
+                        refreshUnavailableRouteForTurn(
+                            profile = "alpha",
+                            native = native401,
+                            recoveryAction = NativeRecoveryAction.BeforeAdmission,
+                            stillOwns = { store.avatarGrant("alpha") == grant0 },
+                            refreshProfile = { throw ApiException("登录已失效", httpCode = 401) },
+                            clearUnavailable = { store.retryChat(it) },
+                            onInspect = {
+                                inspected++
+                                true
+                            },
+                            onUnauthorized = { unauthorized++ },
+                            formatError = { it.message ?: "error" },
+                        )
+                    assertEquals(UnavailableRouteRefreshResult.Unauthorized, unauthResult)
                     assertTrue("alpha" in store.chatUnavailable)
                     assertEquals(0, inspected)
                     assertEquals(1, unauthorized)
@@ -1546,20 +1564,22 @@ class TurnOrchestratorTest {
                     var refreshCalls = 0
                     var clearCalls = 0
                     var inspectCalls = 0
-                    refreshUnavailableRouteForTurn(
-                        profile = "alpha",
-                        native = nativeStale,
-                        recoveryAction = NativeRecoveryAction.Reconnect,
-                        stillOwns = { false },
-                        refreshProfile = { refreshCalls++ },
-                        clearUnavailable = { clearCalls++ },
-                        onInspect = {
-                            inspectCalls++
-                            true
-                        },
-                        onUnauthorized = {},
-                        formatError = { it.message ?: "error" },
-                    )
+                    val staleResult =
+                        refreshUnavailableRouteForTurn(
+                            profile = "alpha",
+                            native = nativeStale,
+                            recoveryAction = NativeRecoveryAction.Reconnect,
+                            stillOwns = { false },
+                            refreshProfile = { refreshCalls++ },
+                            clearUnavailable = { clearCalls++ },
+                            onInspect = {
+                                inspectCalls++
+                                true
+                            },
+                            onUnauthorized = {},
+                            formatError = { it.message ?: "error" },
+                        )
+                    assertEquals(UnavailableRouteRefreshResult.Ignored, staleResult)
                     assertEquals(0, refreshCalls)
                     assertEquals(0, clearCalls)
                     assertEquals(0, inspectCalls)
@@ -1569,40 +1589,52 @@ class TurnOrchestratorTest {
                     // Case 2: Revoke and re-grant while refreshProfile is suspended -> vetoes clear & inspect.
                     val entered = CompletableDeferred<Unit>()
                     val release = CompletableDeferred<Unit>()
+                    val midResult = CompletableDeferred<UnavailableRouteRefreshResult>()
                     val nativeMid = NativeTurnStream(NativeCheckpoint(maybeAccepted = false))
                     val job =
                         launch(Dispatchers.Default) {
-                            refreshUnavailableRouteForTurn(
-                                profile = "alpha",
-                                native = nativeMid,
-                                recoveryAction = NativeRecoveryAction.Reconnect,
-                                stillOwns = { store.avatarGrant("alpha") == grant0 },
-                                refreshProfile = {
-                                    refreshCalls++
-                                    entered.complete(Unit)
-                                    release.await()
-                                },
-                                clearUnavailable = {
-                                    clearCalls++
-                                    store.retryChat(it)
-                                },
-                                onInspect = {
-                                    inspectCalls++
-                                    true
-                                },
-                                onUnauthorized = {},
-                                formatError = { it.message ?: "error" },
-                            )
+                            try {
+                                midResult.complete(
+                                    refreshUnavailableRouteForTurn(
+                                        profile = "alpha",
+                                        native = nativeMid,
+                                        recoveryAction = NativeRecoveryAction.Reconnect,
+                                        stillOwns = { store.avatarGrant("alpha") == grant0 },
+                                        refreshProfile = {
+                                            refreshCalls++
+                                            entered.complete(Unit)
+                                            release.await()
+                                        },
+                                        clearUnavailable = {
+                                            clearCalls++
+                                            store.retryChat(it)
+                                        },
+                                        onInspect = {
+                                            inspectCalls++
+                                            true
+                                        },
+                                        onUnauthorized = {},
+                                        formatError = { it.message ?: "error" },
+                                    ),
+                                )
+                            } catch (error: Throwable) {
+                                entered.completeExceptionally(error)
+                                throw error
+                            }
                         }
-                    entered.await()
-                    roster.remove("alpha")
-                    store.refreshDirectory()
-                    roster.add("alpha")
-                    store.refreshDirectory()
-                    assertTrue(requireNotNull(store.avatarGrant("alpha")) > grant0)
-                    release.complete(Unit)
+                    try {
+                        entered.await()
+                        roster.remove("alpha")
+                        store.refreshDirectory()
+                        roster.add("alpha")
+                        store.refreshDirectory()
+                        assertTrue(requireNotNull(store.avatarGrant("alpha")) > grant0)
+                    } finally {
+                        release.complete(Unit)
+                    }
                     job.join()
 
+                    assertEquals(UnavailableRouteRefreshResult.Ignored, midResult.await())
                     assertEquals(1, refreshCalls)
                     assertEquals(0, clearCalls)
                     assertEquals(0, inspectCalls)
@@ -1610,6 +1642,44 @@ class TurnOrchestratorTest {
                 } finally {
                     store.close()
                 }
+            }
+        }
+
+    @Test
+    fun refreshUnavailableRouteCancellationRestoresPreviousNoticeWithoutTextComparison(): Unit =
+        runBlocking {
+            withTimeout(10_000L) {
+                val native = NativeTurnStream(NativeCheckpoint(maybeAccepted = false))
+                native.notice = "custom-original-notice"
+                val entered = CompletableDeferred<Unit>()
+                val job =
+                    launch(Dispatchers.Default) {
+                        try {
+                            refreshUnavailableRouteForTurn(
+                                profile = "alpha",
+                                native = native,
+                                recoveryAction = NativeRecoveryAction.BeforeAdmission,
+                                stillOwns = { true },
+                                refreshProfile = {
+                                    // Simulate external localized notice update before cancellation happens.
+                                    native.notice = "localized-progress"
+                                    entered.complete(Unit)
+                                    CompletableDeferred<Unit>().await()
+                                },
+                                clearUnavailable = { error("must not clear on cancel") },
+                                onInspect = { error("must not inspect on cancel") },
+                                onUnauthorized = { error("must not sign out on cancel") },
+                                formatError = { it.message ?: "error" },
+                            )
+                        } catch (error: Throwable) {
+                            entered.completeExceptionally(error)
+                            throw error
+                        }
+                    }
+                entered.await()
+                job.cancel()
+                job.join()
+                assertEquals("custom-original-notice", native.notice)
             }
         }
 }
