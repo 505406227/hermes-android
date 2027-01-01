@@ -1568,7 +1568,7 @@ private fun FirstLaunchCapabilitiesSection(
                         permissionHarness == null &&
                         remember(context, refreshTick) { context.microphonePermission() } == RuntimePermissionState.PERMANENTLY_DENIED
                     ) {
-                        val settingsUnavailable = stringResource(R.string.dictation_settings_unavailable)
+                        val settingsUnavailable = hermesResource(R.string.dictation_settings_unavailable)
                         TextButton(
                             enabled = !queue.isActive && !startingQueue,
                             onClick = {
@@ -1580,7 +1580,7 @@ private fun FirstLaunchCapabilitiesSection(
                                 }
                             },
                         ) {
-                            Text(stringResource(R.string.dictation_open_settings))
+                            Text(hermesResource(R.string.dictation_open_settings))
                         }
                     }
                 }

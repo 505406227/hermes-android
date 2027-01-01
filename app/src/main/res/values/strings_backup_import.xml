@@ -1,18 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="backup_import_title">确认恢复备份</string>
-    <string name="backup_import_action">导入恢复</string>
-    <string name="backup_import_confirm">选择 ZIP 并恢复</string>
-    <string name="backup_import_status">查询恢复进度</string>
-    <string name="backup_import_scope">将恢复到 %1$s 上 %2$s 的数据目录。\n\n备份中的同名文件会覆盖现有配置、技能、记忆和会话。备份若含其他 Bot 或独立的记忆目录，也会影响这些数据。不会单独保留部署配置，也不会自动暂停消息通道和定时任务。建议先备份。</string>
-    <string name="backup_import_expired">恢复目标或访问权限已变化，请重新打开备份与恢复。</string>
-    <string name="backup_import_picker_unavailable">当前设备无法打开系统文件选择器。</string>
-    <string name="backup_import_memory">文件过大或可用内存不足。请释放内存或使用较小的备份。文件未上传。</string>
-    <string name="backup_import_unreadable">无法读取所选文件，请检查文件权限后重新选择。文件未上传。</string>
-    <string name="backup_import_refused">恢复请求未获接受。请核对 ZIP 文件、目标和访问权限。</string>
-    <string name="backup_import_unconfirmed">无法确认本次恢复的结果。再次上传前请先核对原任务。</string>
-    <string name="backup_import_done">备份已导入恢复</string>
-    <string name="backup_import_running">备份仍在后台恢复，请稍后查询进度。</string>
-    <string name="backup_import_failed">备份恢复未成功（退出码 %1$d）</string>
-    <string name="backup_import_incomplete">备份恢复未完成或被中断，请核对原任务。</string>
+    <string name="backup_import_title">Restore a backup?</string>
+    <string name="backup_import_action">Restore backup</string>
+    <string name="backup_import_confirm">Choose ZIP and restore</string>
+    <string name="backup_import_status">Check restore status</string>
+    <string name="backup_import_scope">Restore to the data folder for %2$s on %1$s.\n\nMatching files overwrite settings, skills, memories and chats. Other Bots and separate memory folders in the backup are affected too. Host settings are not preserved separately. Message channels and scheduled tasks are not paused automatically. Back up your data first.</string>
+    <string name="backup_import_expired">The destination or access changed. Reopen Backup and restore.</string>
+    <string name="backup_import_picker_unavailable">This device could not open the file picker.</string>
+    <string name="backup_import_memory">The file is too large or there is not enough memory. Free up memory or choose a smaller backup. Nothing was uploaded.</string>
+    <string name="backup_import_unreadable">Could not read the selected file. Check access and choose the file again. Nothing was uploaded.</string>
+    <string name="backup_import_refused">Restore request rejected. Check the ZIP file, destination and access.</string>
+    <string name="backup_import_unconfirmed">The restore result is unknown. Check the original task before uploading again.</string>
+    <string name="backup_import_done">Backup restored.</string>
+    <string name="backup_import_running">Restoring in the background. Check progress again later.</string>
+    <string name="backup_import_failed">Restore failed with exit code %1$d.</string>
+    <string name="backup_import_incomplete">Restore incomplete or interrupted. Check the original task.</string>
 </resources>

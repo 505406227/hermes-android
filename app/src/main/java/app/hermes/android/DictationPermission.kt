@@ -14,7 +14,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -72,6 +71,10 @@ private class DictationPrompt(
 @Composable
 internal fun rememberDictationPermission(onExternalChange: (Boolean) -> Unit = {}): (DictationAttempt) -> Unit {
     val context = LocalContext.current
+    val effectiveLocale = LocalHermesLocale.current
+    val localizedContext by rememberUpdatedState(
+        LocalLocalizedContext.current ?: context.forHermesLocale(effectiveLocale),
+    )
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val external by rememberUpdatedState(onExternalChange)
     var prompt by remember { mutableStateOf<DictationPrompt?>(null) }
@@ -82,7 +85,7 @@ internal fun rememberDictationPermission(onExternalChange: (Boolean) -> Unit = {
 
     fun report(step: DictationPermissionStep) {
         val message = if (step == DictationPermissionStep.Ready) R.string.dictation_ready else R.string.dictation_denied
-        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+        Toast.makeText(context, localizedContext.getString(message), Toast.LENGTH_LONG).show()
     }
 
     DisposableEffect(lifecycle, context) {
@@ -154,24 +157,24 @@ internal fun rememberDictationPermission(onExternalChange: (Boolean) -> Unit = {
         if (AndroidSystemPermissionLauncher(context).launch(plan) !is SystemPermissionLaunchResult.Launched) {
             visitingSettings = false
             external(false)
-            Toast.makeText(context, R.string.dictation_settings_unavailable, Toast.LENGTH_LONG).show()
+            Toast.makeText(context, localizedContext.getString(R.string.dictation_settings_unavailable), Toast.LENGTH_LONG).show()
         }
     }
 
     prompt?.let { shown ->
         val attempt = shown.attempt
         if (attempt.current()) {
-            val explanation = attempt.disclosure ?: stringResource(R.string.dictation_explanation)
+            val explanation = attempt.disclosure ?: hermesResource(R.string.dictation_explanation)
             SettingsConfirmDialog(
-                title = stringResource(R.string.dictation_access),
+                title = hermesResource(R.string.dictation_access),
                 impact =
                     if (shown.settings) {
-                        explanation + "\n\n" + stringResource(R.string.dictation_settings_help)
+                        explanation + "\n\n" + hermesResource(R.string.dictation_settings_help)
                     } else {
                         explanation
                     },
-                confirmLabel = stringResource(if (shown.settings) R.string.dictation_open_settings else R.string.dictation_allow),
-                cancelLabel = stringResource(R.string.dictation_later),
+                confirmLabel = hermesResource(if (shown.settings) R.string.dictation_open_settings else R.string.dictation_allow),
+                cancelLabel = hermesResource(R.string.dictation_later),
                 onDismiss = {
                     if (prompt === shown) {
                         prompt = null

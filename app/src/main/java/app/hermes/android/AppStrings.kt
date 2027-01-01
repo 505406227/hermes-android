@@ -3,15 +3,16 @@ package app.hermes.android
 import android.content.Context
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import java.util.IllegalFormatException
 import java.util.Locale
 
 /**
- * Typed string catalog mirroring `res/values/strings_parity.xml` and localized variants
- * (`values-en`, `values-ar`) for core navigation, chat, settings, approvals, error recovery,
- * onboarding, and parity feature surfaces.
+ * Typed string catalog backed by Android XML resources (`values/` English default,
+ * `values-b+zh+Hans/` Simplified Chinese, `values-en/`, `values-ar/`, and partial
+ * `values-{ja,ko,de,fr,es,pt-rBR}/strings_parity.xml`).
  */
 internal enum class AppStringKey(
     val resourceName: String,
@@ -5940,22 +5941,27 @@ internal object AppStrings {
 }
 
 /**
- * Returns `true` ONLY when Android's active [android.content.res.Configuration] primary locale
- * actually maps to an XML bucket (`values/`, `values-en/`, `values-ar/`) matching [effective].
- * Prevents unsupported OS locales (e.g. `th-TH`, `vi-VN`, `pl-PL`) or pre-recreate configurations
- * from falling back to default Chinese XML when [effective] is English or Arabic.
+ * Resolves a string resource ID through the single-locale pinned [LocalLocalizedContext] so partial
+ * translations and direct XML keys never fall back to trailing OS locales such as `zh-CN` or `ar`.
  */
-internal fun shouldUseAndroidResourcesForLocale(
-    effective: HermesLocale,
-    configPrimaryLocale: Locale?,
-): Boolean {
-    val lang = configPrimaryLocale?.language?.lowercase(Locale.ROOT) ?: return false
-    return when (effective) {
-        HermesLocale.ZH_CN -> lang == "zh"
-        HermesLocale.EN -> lang == "en"
-        HermesLocale.AR -> lang == "ar"
-        else -> false
-    }
+@Composable
+internal fun hermesResource(
+    @StringRes resId: Int,
+    vararg args: Any,
+): String {
+    val effective = LocalHermesLocale.current
+    val baseContext = LocalContext.current
+    val existing = LocalLocalizedContext.current
+    val localizedContext =
+        remember(baseContext, effective, existing) {
+            existing ?: baseContext.forHermesLocale(effective)
+        }
+    val fromPinned =
+        runCatching {
+            if (args.isEmpty()) localizedContext.getString(resId) else localizedContext.getString(resId, *args)
+        }.getOrNull()
+    if (!fromPinned.isNullOrEmpty()) return fromPinned
+    return if (args.isEmpty()) stringResource(resId) else stringResource(resId, *args)
 }
 
 @Composable
@@ -5963,15 +5969,12 @@ internal fun hermesString(
     key: AppStringKey,
     vararg args: Any,
 ): String {
-    val context = LocalContext.current
     val effective = LocalHermesLocale.current
-    val configLocales = LocalConfiguration.current.locales
-    val configPrimary = if (!configLocales.isEmpty) configLocales[0] else null
-    if (!shouldUseAndroidResourcesForLocale(effective, configPrimary)) {
-        return AppStrings.resolve(effective, key, *args)
-    }
+    val localizedContext = LocalLocalizedContext.current ?: LocalContext.current.forHermesLocale(effective)
     return runCatching {
-        AppStrings.get(context, key, *args)
+        val fromResources =
+            if (args.isEmpty()) localizedContext.getString(key.resId) else localizedContext.getString(key.resId, *args)
+        if (fromResources.isNotEmpty()) fromResources else AppStrings.resolve(effective, key, *args)
     }.getOrElse {
         AppStrings.resolve(effective, key, *args)
     }

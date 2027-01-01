@@ -44,7 +44,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -369,7 +368,7 @@ internal fun FirstLaunchSetupDialog(
                                     primaryActionLabel =
                                         when {
                                             groupSummary.grantedCount == groupSummary.totalCount -> null
-                                            openMicSettings -> stringResource(R.string.dictation_open_settings)
+                                            openMicSettings -> hermesResource(R.string.dictation_open_settings)
                                             groupPending.isNotEmpty() -> "允许"
                                             else -> null
                                         },

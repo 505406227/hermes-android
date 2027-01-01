@@ -3,11 +3,15 @@ package app.hermes.android
 import android.app.LocaleManager
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.res.Configuration
 import android.os.LocaleList
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -291,12 +295,16 @@ internal class AppLocaleManager(
             _effectiveLocale.value = effective
             _layoutDirection.value = direction
             _isRtl.value = direction == LayoutDirection.Rtl
-            LocaleApplyResult(
-                selected = locale,
-                effective = effective,
-                layoutDirection = direction,
-                appliedToSystem = applied,
-            )
+            val result =
+                LocaleApplyResult(
+                    selected = locale,
+                    effective = effective,
+                    layoutDirection = direction,
+                    appliedToSystem = applied,
+                )
+            result
+        }.also {
+            GuideNotice.refreshActiveLocale()
         }
 
     /**
@@ -340,9 +348,35 @@ internal class AppLocaleManager(
 
 internal val LocalHermesLocale = compositionLocalOf { HermesLocale.ZH_CN }
 
+/** Single-locale pinned [Context] for XML resource lookup (keeps [LocalContext] intact for Activities/launchers). */
+internal val LocalLocalizedContext = compositionLocalOf<Context?> { null }
+
 /**
- * Provides both [LocalHermesLocale] and native Compose [LocalLayoutDirection] so Arabic (`ar`)
- * and RTL system locales automatically mirror rows, start/end insets, sheets, and navigation controls.
+ * Returns the exact single-element [Locale] used to pin XML resource lookup so partial translations
+ * (`ja`, `ko`, `de`, `fr`, `es`, `pt-BR`) fall back strictly to default English `values/` rather
+ * than trailing OS locales such as `zh-CN` or `ar`.
+ */
+internal fun HermesLocale.pinnedResourceLocale(): Locale =
+    when (this) {
+        HermesLocale.ZH_CN -> Locale.forLanguageTag("zh-Hans-CN")
+        else -> toJavaLocale() ?: Locale.ENGLISH
+    }
+
+/**
+ * Returns a configuration [Context] pinned to a single-element [LocaleList] via [pinnedResourceLocale].
+ */
+internal fun Context.forHermesLocale(locale: HermesLocale): Context {
+    if (locale == HermesLocale.SYSTEM) return this
+    val target = locale.pinnedResourceLocale()
+    val config = Configuration(resources.configuration)
+    config.setLocales(LocaleList(target))
+    config.setLayoutDirection(target)
+    return createConfigurationContext(config)
+}
+
+/**
+ * Provides [LocalHermesLocale], single-locale pinned [LocalLocalizedContext], and native Compose
+ * [LocalLayoutDirection] so Arabic (`ar`) mirrors layouts while Activities keep raw [LocalContext].
  */
 @Composable
 internal fun ProvideHermesLocaleLayoutDirection(
@@ -350,8 +384,15 @@ internal fun ProvideHermesLocaleLayoutDirection(
     layoutDirection: LayoutDirection = if (effectiveLocale.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
     content: @Composable () -> Unit,
 ) {
+    val baseContext = LocalContext.current
+    val currentConfig = LocalConfiguration.current
+    val localizedContext =
+        remember(baseContext, effectiveLocale, currentConfig) {
+            baseContext.forHermesLocale(effectiveLocale)
+        }
     CompositionLocalProvider(
         LocalHermesLocale provides effectiveLocale,
+        LocalLocalizedContext provides localizedContext,
         LocalLayoutDirection provides layoutDirection,
         content = content,
     )

@@ -35,7 +35,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -295,9 +294,9 @@ internal fun SystemDiagnosticsScreen(
     // High-impact Import Backup confirmation
     if (showImportConfirm) {
         SettingsConfirmDialog(
-            title = stringResource(R.string.backup_import_title),
-            confirmLabel = stringResource(R.string.backup_import_confirm),
-            cancelLabel = stringResource(R.string.parity_action_cancel),
+            title = hermesResource(R.string.backup_import_title),
+            confirmLabel = hermesResource(R.string.backup_import_confirm),
+            cancelLabel = hermesResource(R.string.parity_action_cancel),
             confirmEnabled = importTarget?.selection == null && state.importStatus?.running != true,
             destructive = true,
             onDismiss = { showImportConfirm = false },
@@ -307,7 +306,7 @@ internal fun SystemDiagnosticsScreen(
             },
             body = {
                 Text(
-                    stringResource(
+                    hermesResource(
                         R.string.backup_import_scope,
                         "\u2068${importTarget?.instance ?: state.serverLabel}\u2069",
                         "\u2068${importTarget?.profile ?: state.profileLabel}\u2069",
@@ -708,7 +707,7 @@ private fun BackupRestoreCard(
                     modifier = Modifier.weight(1f),
                 )
                 HermesButton(
-                    text = stringResource(R.string.backup_import_action),
+                    text = hermesResource(R.string.backup_import_action),
                     style = HermesButtonStyle.Tonal,
                     enabled = !importing && state.importStatus?.running != true,
                     onClick = onRequestImport,
@@ -746,7 +745,7 @@ private fun BackupRestoreCard(
             }
             if (state.lastImportReceipt != null && !importReady && onPollImportTask != null) {
                 HermesButton(
-                    text = stringResource(R.string.backup_import_status),
+                    text = hermesResource(R.string.backup_import_status),
                     enabled = !importing,
                     style = HermesButtonStyle.Text,
                     onClick = onPollImportTask,

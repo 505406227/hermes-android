@@ -294,23 +294,17 @@ class AppLocaleTest {
     }
 
     @Test
-    fun resourceBucketCheckPreventsChineseFallbackOnUnsupportedOsLocalesOrStaleConfig() {
-        // Exact XML bucket matches use Android Resources.
-        assertTrue(shouldUseAndroidResourcesForLocale(HermesLocale.ZH_CN, Locale.SIMPLIFIED_CHINESE))
-        assertTrue(shouldUseAndroidResourcesForLocale(HermesLocale.EN, Locale.US))
-        assertTrue(shouldUseAndroidResourcesForLocale(HermesLocale.EN, Locale.UK))
-        assertTrue(shouldUseAndroidResourcesForLocale(HermesLocale.AR, Locale.forLanguageTag("ar-SA")))
-
-        // Unsupported OS locales (th-TH, vi-VN, pl-PL) resolve effective=EN -> must NOT read default zh XML!
-        assertFalse(shouldUseAndroidResourcesForLocale(HermesLocale.EN, Locale.forLanguageTag("th-TH")))
-        assertFalse(shouldUseAndroidResourcesForLocale(HermesLocale.EN, Locale.forLanguageTag("vi-VN")))
-        assertFalse(shouldUseAndroidResourcesForLocale(HermesLocale.EN, Locale.forLanguageTag("pl-PL")))
-
-        // Pre-recreation mismatch (effective switched to AR/EN while Configuration is still zh-CN) -> use in-memory catalog!
-        assertFalse(shouldUseAndroidResourcesForLocale(HermesLocale.EN, Locale.SIMPLIFIED_CHINESE))
-        assertFalse(shouldUseAndroidResourcesForLocale(HermesLocale.AR, Locale.SIMPLIFIED_CHINESE))
-        assertFalse(shouldUseAndroidResourcesForLocale(HermesLocale.JA, Locale.JAPAN))
-        assertFalse(shouldUseAndroidResourcesForLocale(HermesLocale.EN, null))
+    fun pinnedResourceLocaleMapsEverySupportedLocaleToSingleFallbackTag() {
+        assertEquals("zh-Hans-CN", HermesLocale.ZH_CN.pinnedResourceLocale().toLanguageTag())
+        assertEquals("en", HermesLocale.EN.pinnedResourceLocale().toLanguageTag())
+        assertEquals("ja", HermesLocale.JA.pinnedResourceLocale().toLanguageTag())
+        assertEquals("ko", HermesLocale.KO.pinnedResourceLocale().toLanguageTag())
+        assertEquals("de", HermesLocale.DE.pinnedResourceLocale().toLanguageTag())
+        assertEquals("fr", HermesLocale.FR.pinnedResourceLocale().toLanguageTag())
+        assertEquals("es", HermesLocale.ES.pinnedResourceLocale().toLanguageTag())
+        assertEquals("pt-BR", HermesLocale.PT_BR.pinnedResourceLocale().toLanguageTag())
+        assertEquals("ar", HermesLocale.AR.pinnedResourceLocale().toLanguageTag())
+        assertEquals("en", HermesLocale.SYSTEM.pinnedResourceLocale().toLanguageTag())
 
         // Localized system-settings CTA exists across EN/AR/JA/etc.
         assertEquals("Android App Language Settings", AppStrings.resolve(HermesLocale.EN, AppStringKey.LANGUAGE_OPEN_SYSTEM_SETTINGS))
@@ -399,26 +393,43 @@ class AppLocaleTest {
             }
         assertEquals(HermesLocale.explicitLocales.map { it.bcp47Tag }, declaredTags)
 
-        val zhStrings = parseStringResources(File(resDir, "values/strings_parity.xml"))
+        val enDefaultStrings = parseStringResources(File(resDir, "values/strings_parity.xml"))
+        val zhStrings = parseStringResources(File(resDir, "values-b+zh+Hans/strings_parity.xml"))
         val enStrings = parseStringResources(File(resDir, "values-en/strings_parity.xml"))
         val arStrings = parseStringResources(File(resDir, "values-ar/strings_parity.xml"))
 
         val enumNames = AppStringKey.entries.map { it.resourceName }.toSet()
-        assertEquals("zh-CN XML keys must match AppStringKey enum", enumNames, zhStrings.keys)
-        assertEquals("en XML keys must match zh-CN keys", zhStrings.keys, enStrings.keys)
-        assertEquals("ar XML keys must match zh-CN keys", zhStrings.keys, arStrings.keys)
+        assertEquals("default EN XML keys must match AppStringKey enum", enumNames, enDefaultStrings.keys)
+        assertEquals("zh-Hans XML keys must match AppStringKey enum", enumNames, zhStrings.keys)
+        assertEquals("en XML keys must match default EN keys", enDefaultStrings.keys, enStrings.keys)
+        assertEquals("default EN XML must equal values-en XML", enDefaultStrings, enStrings)
+        assertEquals("ar XML keys must match default EN keys", enDefaultStrings.keys, arStrings.keys)
 
-        val placeholderRegex = Regex("""%\d+\$[sd]""")
-        for (name in zhStrings.keys) {
-            val zhPlaceholders = placeholderRegex.findAll(zhStrings.getValue(name)).map { it.value }.toList()
-            val enPlaceholders = placeholderRegex.findAll(enStrings.getValue(name)).map { it.value }.toList()
-            val arPlaceholders = placeholderRegex.findAll(arStrings.getValue(name)).map { it.value }.toList()
-            assertEquals("EN placeholders mismatch for $name", zhPlaceholders, enPlaceholders)
-            assertEquals("AR placeholders mismatch for $name", zhPlaceholders, arPlaceholders)
+        val generalPlaceholder = Regex("""%(?:(\d+)\$)?[-#+ 0,(]*\d*(?:\.\d+)?(?:[tT][a-zA-Z]|[a-zA-Z])""")
+
+        fun placeholderSet(value: String): List<String> =
+            generalPlaceholder
+                .findAll(value.replace("%%", ""))
+                .map { it.value }
+                .sorted()
+                .toList()
+
+        for (name in enDefaultStrings.keys) {
+            val expectedSet = placeholderSet(enDefaultStrings.getValue(name))
+            assertEquals("zh-Hans placeholders mismatch for $name", expectedSet, placeholderSet(zhStrings.getValue(name)))
+            assertEquals("EN placeholders mismatch for $name", expectedSet, placeholderSet(enStrings.getValue(name)))
+            assertEquals("AR placeholders mismatch for $name", expectedSet, placeholderSet(arStrings.getValue(name)))
         }
 
-        // Verify all existing translatable base strings are translated in values-en and values-ar (zero MissingTranslation).
-        val baseFiles = listOf("strings.xml", "phone_assist_strings.xml", "workspace_widget.xml")
+        // Verify all base XML files have EN defaults in values/, ZH in values-b+zh+Hans/, and zero MissingTranslation in EN/AR.
+        val baseFiles =
+            listOf(
+                "strings.xml",
+                "phone_assist_strings.xml",
+                "workspace_widget.xml",
+                "strings_backup_import.xml",
+                "strings_dictation.xml",
+            )
         val baseValues =
             baseFiles
                 .flatMap { path -> parseStringResources(File(resDir, "values/$path")).entries }
@@ -427,6 +438,19 @@ class AppLocaleTest {
             baseFiles
                 .flatMap { path -> parseTranslatableKeys(File(resDir, "values/$path")) }
                 .toSet()
+        val zhBaseAll =
+            baseFiles
+                .flatMap { path -> parseStringResources(File(resDir, "values-b+zh+Hans/$path")).entries }
+                .associate { it.key to it.value }
+        assertEquals("values-b+zh+Hans base keys mismatch", baseTranslatable, zhBaseAll.keys)
+        for ((name, value) in baseValues) {
+            assertFalse(
+                "default values/$name leaked Han characters: $value",
+                value.codePoints().anyMatch { Character.UnicodeScript.of(it) == Character.UnicodeScript.HAN },
+            )
+            val zhVal = zhBaseAll[name] ?: continue
+            assertEquals("zh-Hans/$name placeholder mismatch", placeholderSet(value), placeholderSet(zhVal))
+        }
         val enAll =
             File(resDir, "values-en")
                 .listFiles { f -> f.extension == "xml" }
@@ -441,9 +465,26 @@ class AppLocaleTest {
                 .associate { it.key to it.value }
         val enBase = parseStringResources(File(resDir, "values-en/strings.xml")).keys
         val arBase = parseStringResources(File(resDir, "values-ar/strings.xml")).keys
-        assertTrue("values-en/strings.xml missing base keys: ${baseTranslatable - enBase}", enBase.containsAll(baseTranslatable))
-        assertTrue("values-ar/strings.xml missing base keys: ${baseTranslatable - arBase}", arBase.containsAll(baseTranslatable))
-        val generalPlaceholder = Regex("""%(?:(\d+)\$)?[-#+ 0,(]*\d*(?:\.\d+)?(?:[tT][a-zA-Z]|[a-zA-Z])""")
+        val legacyBaseTranslatable =
+            listOf("strings.xml", "phone_assist_strings.xml", "workspace_widget.xml")
+                .flatMap { path -> parseTranslatableKeys(File(resDir, "values/$path")) }
+                .toSet()
+        assertTrue(
+            "values-en/strings.xml missing base keys: ${legacyBaseTranslatable - enBase}",
+            enBase.containsAll(legacyBaseTranslatable),
+        )
+        assertTrue(
+            "values-ar/strings.xml missing base keys: ${legacyBaseTranslatable - arBase}",
+            arBase.containsAll(legacyBaseTranslatable),
+        )
+        assertTrue(
+            "values-en missing translatable base keys: ${baseTranslatable - enAll.keys}",
+            enAll.keys.containsAll(baseTranslatable),
+        )
+        assertTrue(
+            "values-ar missing translatable base keys: ${baseTranslatable - arAll.keys}",
+            arAll.keys.containsAll(baseTranslatable),
+        )
         for ((localeDir, map) in listOf("values-en" to enAll, "values-ar" to arAll)) {
             for ((name, value) in map) {
                 assertFalse(
@@ -451,21 +492,77 @@ class AppLocaleTest {
                     value.codePoints().anyMatch { Character.UnicodeScript.of(it) == Character.UnicodeScript.HAN },
                 )
                 val baseVal = baseValues[name] ?: continue
-                val expectedArgs =
-                    generalPlaceholder
-                        .findAll(baseVal.replace("%%", ""))
-                        .map { it.value }
-                        .sorted()
-                        .toList()
-                val actualArgs =
-                    generalPlaceholder
-                        .findAll(value.replace("%%", ""))
-                        .map { it.value }
-                        .sorted()
-                        .toList()
-                assertEquals("$localeDir/$name placeholder mismatch", expectedArgs, actualArgs)
+                assertEquals("$localeDir/$name placeholder mismatch", placeholderSet(baseVal), placeholderSet(value))
             }
         }
+
+        // Verify all 6 partial extra-locale XML catalogs match exact #1697 counts, placeholder sets, and AppStrings.kt parity.
+        val keyByResource = AppStringKey.entries.associateBy { it.resourceName }
+        val partialSpecs =
+            listOf(
+                Triple(HermesLocale.JA, "values-ja", 444),
+                Triple(HermesLocale.KO, "values-ko", 384),
+                Triple(HermesLocale.DE, "values-de", 384),
+                Triple(HermesLocale.FR, "values-fr", 384),
+                Triple(HermesLocale.ES, "values-es", 384),
+                Triple(HermesLocale.PT_BR, "values-pt-rBR", 384),
+            )
+        var totalTranslatedPairs = enDefaultStrings.size + zhStrings.size + arStrings.size
+        for ((locale, dirName, expectedCount) in partialSpecs) {
+            val file = File(resDir, "$dirName/strings_parity.xml")
+            assertTrue("Missing $dirName/strings_parity.xml", file.isFile)
+            val entries = parseStringResources(file)
+            assertEquals("$dirName key count mismatch", expectedCount, entries.size)
+            for ((name, rawXml) in entries) {
+                val enumKey = checkNotNull(keyByResource[name]) { "Unknown key $name in $dirName" }
+                val unescaped = unescapeAndroidXml(rawXml)
+                assertEquals(
+                    "$dirName/$name drifted from AppStrings.resolve",
+                    AppStrings.resolve(locale, enumKey),
+                    unescaped,
+                )
+                assertEquals(
+                    "$dirName/$name placeholder mismatch",
+                    placeholderSet(enDefaultStrings.getValue(name)),
+                    placeholderSet(unescaped),
+                )
+                if (locale != HermesLocale.JA) {
+                    assertFalse(
+                        "$dirName/$name leaked Han characters: $unescaped",
+                        unescaped.codePoints().anyMatch { Character.UnicodeScript.of(it) == Character.UnicodeScript.HAN },
+                    )
+                }
+            }
+            totalTranslatedPairs += entries.size
+        }
+        assertEquals("Total translated key*locale pairs must match #1697", 4803, totalTranslatedPairs)
+        val arRaw = File(resDir, "values-ar/strings_parity.xml").readText(Charsets.UTF_8)
+        assertEquals("values-ar/strings_parity.xml must preserve both LRM marks", 2, arRaw.count { it == '\u200e' })
+    }
+
+    private fun unescapeAndroidXml(value: String): String {
+        val out = StringBuilder(value.length)
+        var i = 0
+        while (i < value.length) {
+            val ch = value[i]
+            if (ch == '\\' && i + 1 < value.length) {
+                val nxt = value[i + 1]
+                when (nxt) {
+                    'n' -> out.append('\n')
+                    't' -> out.append('\t')
+                    '\'', '"', '@', '?', '\\' -> out.append(nxt)
+                    else -> {
+                        out.append('\\')
+                        out.append(nxt)
+                    }
+                }
+                i += 2
+            } else {
+                out.append(ch)
+                i++
+            }
+        }
+        return out.toString()
     }
 
     private fun locateResDir(): File {
@@ -514,7 +611,7 @@ class AppLocaleTest {
         val base = locateResDir()
         val catalog =
             mapOf(
-                HermesLocale.ZH_CN to "values",
+                HermesLocale.ZH_CN to "values-b+zh+Hans",
                 HermesLocale.EN to "values-en",
                 HermesLocale.AR to "values-ar",
             )

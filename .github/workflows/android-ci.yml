@@ -59,12 +59,12 @@ jobs:
           --phase "Relay unit tests"
           -- python -B -m unittest discover -s relay -p 'test_*.py' -v
 
-      - name: Run Python guard & handoff baseline tests
+      - name: Run Python guard, handoff baseline & UI copy audit tests
         run: >-
           python -B scripts/ci_step_summary.py run
           --timings build/ci-reports/timings-python.jsonl
-          --phase "Python guard & handoff tests"
-          -- python -B -m unittest scripts/test_python_version_guard.py scripts/feature_audit/test_handoff_baseline.py
+          --phase "Python guard, handoff & UI copy tests"
+          -- python -B -m unittest scripts/test_python_version_guard.py scripts/feature_audit/test_handoff_baseline.py scripts/test_ui_copy_audit.py
 
       - name: Run UI copy audit gate
         run: >-

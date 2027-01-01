@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!--
+      The 6 partial locale overlays (ja=444, ko/de/fr/es/pt-rBR=384) intentionally omit
+      untranslated keys and fall back strictly to default English values/ (#1697).
+      Ignore MissingTranslation ONLY when every missing language in the diagnostic is in
+      this 6-locale set; omissions in zh, en, or ar remain fatal Lint errors.
+    -->
+    <issue id="MissingTranslation">
+        <ignore regexp="is not translated in ((&quot;(de|es|fr|ja|ko|pt|pt-rBR)&quot; \([^)]+\))(, )?)+$" />
+    </issue>
+</lint>

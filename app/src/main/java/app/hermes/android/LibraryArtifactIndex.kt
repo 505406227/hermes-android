@@ -90,13 +90,13 @@ internal fun isWorkspaceApiFileUrl(rawUrl: String): Boolean {
 
 internal fun sanitizeLibraryTextPayload(raw: String): String {
     if (raw.isBlank()) return ""
-    val publicText = plainHttpsUrlRegex.replace(raw) { isSafeLibraryHttpsUrl(it.value) ?: "[链接已隐藏]" }
+    val publicText = plainHttpsUrlRegex.replace(raw) { isSafeLibraryHttpsUrl(it.value) ?: REDACTED_LINK_SENTINEL }
     return sanitizeFreeTextHostPaths(publicText).take(MAX_LIBRARY_PAYLOAD_CHARS)
 }
 
 // A namespace is an identifier. Sanitizing it as an external link makes AndroidSVG ignore the drawing.
 private val librarySvgRoot = Regex("""<svg\b[^>]*>""", RegexOption.IGNORE_CASE)
-private val hiddenNamespace = Regex("""(\sxmlns(?::xlink)?\s*=\s*)(["'])\[链接已隐藏]\2""")
+private val hiddenNamespace = Regex("""(\sxmlns(?::xlink)?\s*=\s*)(["'])${Regex.escape(REDACTED_LINK_SENTINEL)}\2""")
 
 internal fun sanitizeLibrarySvgPayload(raw: String): String {
     var cleaned = raw.trim()
@@ -425,7 +425,7 @@ private fun keptText(
     if (text.isBlank()) return null
     val url = safeLibraryHttpsUrl(text)
     val safe = sanitizeLibraryTextPayload(text)
-    if (safe.isBlank() || safe == "[链接已隐藏]" || safe == "[路径已隐藏]" || containsForbiddenHostPath(safe)) return null
+    if (safe.isBlank() || safe == REDACTED_LINK_SENTINEL || safe == REDACTED_PATH_SENTINEL || containsForbiddenHostPath(safe)) return null
     val title = url?.let { URI(it).host } ?: safe.lineSequence().first().take(80)
     return SafeLibraryArtifact(
         id = url?.let { artifactHashId(sessionId, LibraryArtifactKind.LINK, it) } ?: "text:" + phoneTextDigest(safe),

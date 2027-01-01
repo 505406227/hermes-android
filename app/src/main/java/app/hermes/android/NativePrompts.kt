@@ -67,8 +67,8 @@ private fun String?.isConcreteApprovalValue(): Boolean {
     if (normalized.isEmpty()) return false
     val stripped =
         stripRedactedTokensLinear(normalized)
-            .replace("[路径已隐藏]", "")
-            .replace("[凭据已隐藏]", "")
+            .replace(REDACTED_PATH_SENTINEL, "")
+            .replace(REDACTED_CREDENTIAL_SENTINEL, "")
             .replace(APPROVAL_OVERSIZED_PLACEHOLDER, "")
             .trimApprovalSpaces()
     if (stripped.isEmpty()) return false
@@ -377,6 +377,9 @@ internal fun nativeApproval(payload: JSONObject): ApprovalInfo? {
 }
 
 private const val APPROVAL_SANITIZE_INPUT_LIMIT = 4096
+internal const val REDACTED_PATH_SENTINEL = "[路径已隐藏]"
+internal const val REDACTED_CREDENTIAL_SENTINEL = "[凭据已隐藏]"
+internal const val REDACTED_LINK_SENTINEL = "[链接已隐藏]"
 internal const val APPROVAL_OVERSIZED_PLACEHOLDER = "[内容过长已隐藏]"
 
 internal fun boundedSanitize(
@@ -1172,7 +1175,7 @@ private fun redactUrlUserInfoLinear(text: String): String {
                     trimmedPathEnd--
                 }
             }
-            out.append("/[路径已隐藏]")
+            out.append("/$REDACTED_PATH_SENTINEL")
             if (trimmedPathEnd < pathEnd) {
                 out.append(text, trimmedPathEnd, pathEnd)
             }

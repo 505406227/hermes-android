@@ -93,6 +93,7 @@ internal class GuideNoticeTickets {
         watching: Boolean,
         active: Boolean,
         pauseReason: GuidePauseReason? = null,
+        forceRefresh: Boolean = false,
     ): Ticket? {
         if (closed) return null
         val status =
@@ -103,7 +104,7 @@ internal class GuideNoticeTickets {
                 else -> GuideNoticeStatus.Watching
             }
         val resolvedReason = if (status == GuideNoticeStatus.Paused) pauseReason else null
-        if (status == current?.status && resolvedReason == current?.pauseReason) return null
+        if (!forceRefresh && status == current?.status && resolvedReason == current?.pauseReason) return null
         return Ticket(status, resolvedReason).also { current = it }
     }
 
@@ -143,15 +144,37 @@ internal class GuideNotice(
     private val tickets = GuideNoticeTickets()
     private var primaryButton: PendingIntent? = null
     private var stopButton: PendingIntent? = null
-    private var registered = false
+
+    private data class NoticeState(
+        val paused: Boolean,
+        val watching: Boolean,
+        val active: Boolean,
+        val pauseReason: GuidePauseReason?,
+    )
+
+    private var controlRegistered = false
+    private var localeRegistered = false
     private var lastChannelName: String? = null
+    private var lastRenderedLocale: HermesLocale? = null
+    private var lastState: NoticeState? = null
+    private val localeReceiver =
+        object : BroadcastReceiver() {
+            override fun onReceive(
+                context: Context,
+                intent: Intent,
+            ) {
+                if (owner === this@GuideNotice && localeRegistered && intent.action == Intent.ACTION_LOCALE_CHANGED) {
+                    refreshLocale()
+                }
+            }
+        }
     private val receiver =
         object : BroadcastReceiver() {
             override fun onReceive(
                 context: Context,
                 intent: Intent,
             ) {
-                if (owner !== this@GuideNotice || intent.action != action || !registered) return
+                if (owner !== this@GuideNotice || intent.action != action || !controlRegistered) return
                 val command =
                     tickets.consume(intent.getStringExtra("ticket"), intent.getStringExtra("command")) {
                         notificationAvailable(app, GUIDE_NOTICE_CHANNEL)
@@ -165,6 +188,12 @@ internal class GuideNotice(
             }
         }
 
+    fun refreshLocale() {
+        if (owner !== this || (!controlRegistered && !localeRegistered)) return
+        val snapshot = lastState ?: return
+        update(snapshot.paused, snapshot.watching, snapshot.active, snapshot.pauseReason)
+    }
+
     @SuppressLint("MissingPermission")
     fun update(
         paused: Boolean,
@@ -172,7 +201,10 @@ internal class GuideNotice(
         active: Boolean,
         pauseReason: GuidePauseReason? = null,
     ) {
-        val ticket = tickets.change(paused, watching, active, pauseReason) ?: return
+        lastState = NoticeState(paused, watching, active, pauseReason)
+        val locale = resolveLocale()
+        val localeChanged = lastRenderedLocale != null && lastRenderedLocale != locale
+        val ticket = tickets.change(paused, watching, active, pauseReason, forceRefresh = localeChanged) ?: return
         if (owner !== this) {
             owner?.close()
             owner = this
@@ -181,9 +213,8 @@ internal class GuideNotice(
         clearPrimary()
         try {
             if (!notificationAvailable(app, GUIDE_NOTICE_CHANNEL)) return hide()
-            val locale = resolveLocale()
             val channelName = AppStrings.resolve(locale, AppStringKey.GUIDE_NOTICE_CHANNEL_NAME)
-            if (!registered || lastChannelName != channelName) {
+            if (!controlRegistered || lastChannelName != channelName) {
                 notifications.createNotificationChannel(
                     NotificationChannel(GUIDE_NOTICE_CHANNEL, channelName, NotificationManager.IMPORTANCE_LOW).apply {
                         lockscreenVisibility = Notification.VISIBILITY_SECRET
@@ -195,9 +226,13 @@ internal class GuideNotice(
                 )
                 lastChannelName = channelName
             }
-            if (!registered) {
+            if (!controlRegistered) {
                 app.registerReceiver(receiver, IntentFilter(action), Context.RECEIVER_NOT_EXPORTED)
-                registered = true
+                controlRegistered = true
+            }
+            if (!localeRegistered) {
+                app.registerReceiver(localeReceiver, IntentFilter(Intent.ACTION_LOCALE_CHANGED), Context.RECEIVER_NOT_EXPORTED)
+                localeRegistered = true
             }
             val continuing = ticket.primary == GuideNoticeCommand.Resume
             val primary = control(ticket.id, ticket.primary).also { primaryButton = it }
@@ -232,6 +267,7 @@ internal class GuideNotice(
                     ).addAction(R.drawable.ic_stop, AppStrings.resolve(locale, AppStringKey.GUIDE_NOTICE_END), end)
                     .build()
             notifications.notify(GUIDE_NOTICE_CHANNEL, GUIDE_NOTICE_ID, notification)
+            lastRenderedLocale = locale
         } catch (_: RuntimeException) {
             // System permission can change between checking and posting. The bubble remains in control.
             hide()
@@ -268,15 +304,26 @@ internal class GuideNotice(
         runCatching { stopButton?.cancel() }
         stopButton = null
         lastChannelName = null
-        if (registered) {
-            registered = false
+        lastRenderedLocale = null
+        lastState = null
+        if (controlRegistered) {
+            controlRegistered = false
             runCatching { app.unregisterReceiver(receiver) }
+        }
+        if (localeRegistered) {
+            localeRegistered = false
+            runCatching { app.unregisterReceiver(localeReceiver) }
         }
         if (owner === this) owner = null
     }
 
-    private companion object {
-        var owner: GuideNotice? = null
+    companion object {
+        @Volatile
+        private var owner: GuideNotice? = null
+
+        fun refreshActiveLocale() {
+            owner?.refreshLocale()
+        }
     }
 }
 

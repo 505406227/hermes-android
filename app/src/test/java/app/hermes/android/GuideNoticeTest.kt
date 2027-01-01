@@ -132,4 +132,34 @@ class GuideNoticeTest {
         assertNull(ready.pauseReason)
         assertEquals(GuideNoticeCommand.Stop, state.consume(end, GuideNoticeCommand.Stop.name))
     }
+
+    @Test
+    fun localeRefreshWhilePausedPreservesReasonAndInvalidatesOldTicket() {
+        val state = GuideNoticeTickets()
+        val end = state.stopId
+        val initial =
+            requireNotNull(
+                state.change(paused = true, watching = false, active = false, pauseReason = GuidePauseReason.UserTouch),
+            )
+        assertNull(
+            state.change(paused = true, watching = false, active = false, pauseReason = GuidePauseReason.UserTouch),
+        )
+        val refreshed =
+            requireNotNull(
+                state.change(
+                    paused = true,
+                    watching = false,
+                    active = false,
+                    pauseReason = GuidePauseReason.UserTouch,
+                    forceRefresh = true,
+                ),
+            )
+        assertNotEquals(initial.id, refreshed.id)
+        assertEquals(GuideNoticeStatus.Paused, refreshed.status)
+        assertEquals(GuidePauseReason.UserTouch, refreshed.pauseReason)
+        assertEquals(GuideNoticeCommand.Resume, refreshed.primary)
+        assertNull(state.consume(initial.id, GuideNoticeCommand.Resume.name))
+        assertEquals(GuideNoticeCommand.Resume, state.consume(refreshed.id, GuideNoticeCommand.Resume.name))
+        assertEquals(GuideNoticeCommand.Stop, state.consume(end, GuideNoticeCommand.Stop.name))
+    }
 }

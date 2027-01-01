@@ -23,7 +23,7 @@
 
 ## 拆分原则
 
-以能独立修改和验证的职责为界。用最小读取接口、不可变参数和动作回调，禁止把 `Activity`、整个 `SessionState` 或大量 `MutableState` 打包透传。结构迁移和行为修复分开提交。`AppStrings.kt` 保持集中，便于跨语言审校。改文案时用 `AppLocaleTest` 核对语言和 XML 资源。
+以能独立修改和验证的职责为界。用最小读取接口、不可变参数和动作回调，禁止把 `Activity`、整个 `SessionState` 或大量 `MutableState` 打包透传。结构迁移和行为修复分开提交。Android XML 资源（`values/` 英文默认、`values-b+zh+Hans/` 简体中文、`values-en/`、`values-ar/`、`values-{ja,ko,de,fr,es,pt-rBR}/`）是应用翻译的唯一来源；业务只传文案 ID 和参数，后台通知等非界面场景通过 `forHermesLocale` 按指定语言解析资源。改文案时用 `AppLocaleTest` 和 `scripts/ui_copy_audit.py --check` 核对 XML 资源与跨语言回退。
 
 ### 共享状态
 

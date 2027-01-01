@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="workspace_widget_name">Hermes 消息</string>
+    <string name="workspace_widget_description">常用 Bot、未读消息和待处理事项</string>
+    <string name="workspace_widget_messages">消息</string>
+    <string name="workspace_widget_new">新对话</string>
+</resources>

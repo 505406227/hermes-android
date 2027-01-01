@@ -65,7 +65,7 @@ private val homeRelativePathPattern = Regex("""(?<![\p{L}\p{N}_])~[\\/][^\s'"`<>
 private val uncPathPattern = Regex("""\\\\[^\s'"`<>，。！？；：（）【】、]+""")
 private val fileUriPattern = Regex("""file://[^\s'"`<>，。！？；：（）【】、]+""", RegexOption.IGNORE_CASE)
 private val bearerTokenPattern = Regex("""(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}""")
-private const val REDACTED_CREDENTIAL = "[凭据已隐藏]"
+private const val REDACTED_CREDENTIAL = REDACTED_CREDENTIAL_SENTINEL
 private const val AUTH_OR_COOKIE_HEADER_KEY = """(?:proxy[_-]?authorization|authorization|set[_-]cookie|cookie)"""
 private val authOrCookieHeaderKeyPattern = Regex("""(?i)\b$AUTH_OR_COOKIE_HEADER_KEY\b""")
 private val fullAuthOrCookieHeaderKeyPattern = Regex("""(?i)^$AUTH_OR_COOKIE_HEADER_KEY$""")
@@ -441,14 +441,14 @@ internal fun sanitizeFreeTextHostPaths(raw: String): String {
     cleaned = credentialKvPattern.replace(cleaned, REDACTED_CREDENTIAL)
     cleaned = bearerTokenPattern.replace(cleaned, REDACTED_CREDENTIAL)
     cleaned = knownSecretTokenPattern.replace(cleaned, REDACTED_CREDENTIAL)
-    cleaned = mediaDirectivePattern.replace(cleaned, "[路径已隐藏]")
-    cleaned = hostPathAssignmentPattern.replace(cleaned, "[路径已隐藏]")
-    cleaned = fileUriPattern.replace(cleaned, "[路径已隐藏]")
-    cleaned = windowsHostPathPattern.replace(cleaned, "[路径已隐藏]")
-    cleaned = uncPathPattern.replace(cleaned, "[路径已隐藏]")
-    cleaned = homeRelativePathPattern.replace(cleaned, "[路径已隐藏]")
-    cleaned = unixHostPathPattern.replace(cleaned, "[路径已隐藏]")
-    cleaned = singleSegmentUnixRootPattern.replace(cleaned, "[路径已隐藏]")
+    cleaned = mediaDirectivePattern.replace(cleaned, REDACTED_PATH_SENTINEL)
+    cleaned = hostPathAssignmentPattern.replace(cleaned, REDACTED_PATH_SENTINEL)
+    cleaned = fileUriPattern.replace(cleaned, REDACTED_PATH_SENTINEL)
+    cleaned = windowsHostPathPattern.replace(cleaned, REDACTED_PATH_SENTINEL)
+    cleaned = uncPathPattern.replace(cleaned, REDACTED_PATH_SENTINEL)
+    cleaned = homeRelativePathPattern.replace(cleaned, REDACTED_PATH_SENTINEL)
+    cleaned = unixHostPathPattern.replace(cleaned, REDACTED_PATH_SENTINEL)
+    cleaned = singleSegmentUnixRootPattern.replace(cleaned, REDACTED_PATH_SENTINEL)
     return cleaned
 }
 

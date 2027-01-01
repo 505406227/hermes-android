@@ -2,7 +2,7 @@
 """Full-app UI copy scanner and declutter gate for Hermes Android.
 
 Scans:
-1. app/src/main/res/values{,-en,-ar}/*.xml (direct <string> resources)
+1. app/src/main/res/values{,-b+zh+Hans,-en,-ar,-ja,-ko,-de,-fr,-es,-pt-rBR}/*.xml (direct <string> resources)
 2. app/src/main/java/app/hermes/android/**/*.kt (Han text inventory and flagged Chinese, English and Arabic literals)
 3. Verifies retired meta-info XML keys stay unreferenced in app/src/main Kotlin code.
 
@@ -22,7 +22,18 @@ from collections import defaultdict
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 RES_DIR = ROOT / "app/src/main/res"
-XML_DIRS = [RES_DIR / "values", RES_DIR / "values-en", RES_DIR / "values-ar"]
+XML_DIRS = [
+    RES_DIR / "values",
+    RES_DIR / "values-b+zh+Hans",
+    RES_DIR / "values-en",
+    RES_DIR / "values-ar",
+    RES_DIR / "values-ja",
+    RES_DIR / "values-ko",
+    RES_DIR / "values-de",
+    RES_DIR / "values-fr",
+    RES_DIR / "values-es",
+    RES_DIR / "values-pt-rBR",
+]
 KT_DIR = ROOT / "app/src/main/java/app/hermes/android"
 
 # Files intentionally excluded from literal scans:
@@ -322,7 +333,7 @@ def collect_xml_entries() -> list[dict]:
     for xml_dir in XML_DIRS:
         if not xml_dir.is_dir():
             continue
-        is_zh = xml_dir.name == "values"
+        is_zh = xml_dir.name == "values-b+zh+Hans"
         pattern = ZH_DECLUTTER_RE if is_zh else EN_AR_DECLUTTER_RE
         for path in sorted(xml_dir.glob("*.xml")):
             root = ET.parse(path).getroot()
@@ -384,7 +395,7 @@ def write_dump(entries: list[dict], out_path: pathlib.Path) -> None:
     lines = [
         "# Hermes Android UI 文案全量巡检清单",
         "",
-        f"- 扫描总条目（三语 XML 字符串 + Kotlin 中含汉字且 ≥18 字的字符串或三语命中项 + 已退役键复查）：`{len(entries)}`",
+        f"- 扫描总条目（9 语 XML 字符串 + Kotlin 中含汉字且 ≥18 字的字符串或三语命中项 + 已退役键复查）：`{len(entries)}`",
         f"- **拦截项（命中废话/免责声明/技术炫耀或已退役键复活）**：`{len(flagged)}`",
         f"- 较长提示项（仅供人工抽查，非阻断）：`{len(long_items)}`",
         "",

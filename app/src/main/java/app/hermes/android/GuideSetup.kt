@@ -34,7 +34,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -266,7 +265,7 @@ internal fun GuideSetup(
         if (!serviceEnabled) {
             ProfileSettingsRow(
                 "开启无障碍服务",
-                stringResource(R.string.phone_assist_label),
+                hermesResource(R.string.phone_assist_label),
                 iconRes = R.drawable.ic_settings,
                 onClick = openSettings,
             )

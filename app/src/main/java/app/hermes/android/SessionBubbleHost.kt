@@ -124,8 +124,8 @@ internal fun isConcreteApprovalTarget(value: String): Boolean {
     val withoutScheme = normalized.replaceFirst(targetSchemePrefixRegex, "")
     val stripped =
         stripRedactedTokensLinear(withoutScheme)
-            .replace("[路径已隐藏]", "")
-            .replace("[凭据已隐藏]", "")
+            .replace(REDACTED_PATH_SENTINEL, "")
+            .replace(REDACTED_CREDENTIAL_SENTINEL, "")
             .replace(APPROVAL_OVERSIZED_PLACEHOLDER, "")
     return stripped.any { !isAnyApprovalSpaceChar(it) && it !in redactedPunctuationChars }
 }
