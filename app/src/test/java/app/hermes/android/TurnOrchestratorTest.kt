@@ -3700,8 +3700,9 @@ class TurnOrchestratorTest {
                         val devicePrefs = device.getSharedPreferences("drafts", 0)
                         val deviceStore = ComposerDraftStore(devicePrefs)
                         val editSlot = localSessionSlot("alpha", "sid-edge", localArchive = false)
+                        val queueBeforeRebind = session.queue
                         session.bindDraft(deviceStore, editSlot)
-                        assertTrue(session.saveComposer(session.queue))
+                        assertTrue(session.saveComposer(queueBeforeRebind))
 
                         device.failures = 1
                         composerQueueActions(h.state, session).edit(entryB.id, "深圳")
