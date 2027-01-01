@@ -3664,7 +3664,6 @@ class TurnOrchestratorTest {
                     assertEquals("srv:11:p2:0", partB)
 
                     val h = Harness(scope)
-                    val prefs = h.prefs
                     val card = AssistantCard.Choices("出发城市", listOf("北京", "上海"))
                     val session =
                         h.state.trackSession("sid-edge", "alpha", fromNativeCreate = true).apply {
@@ -3700,16 +3699,21 @@ class TurnOrchestratorTest {
                         val devicePrefs = device.getSharedPreferences("drafts", 0)
                         val deviceStore = ComposerDraftStore(devicePrefs)
                         val editSlot = localSessionSlot("alpha", "sid-edge", localArchive = false)
-                        val queueBeforeRebind = session.queue
+                        assertTrue(deviceStore.save(editSlot, session.queue, session.input, session.draftAttachments))
                         session.bindDraft(deviceStore, editSlot)
-                        assertTrue(session.saveComposer(queueBeforeRebind))
+                        assertFalse(session.queue.paused)
+                        val boundB = session.queue.entries.first { it.id == entryB.id }
+                        assertEquals("上海", boundB.text)
+                        assertEquals(partB, boundB.choiceOrigin?.cardKey)
 
                         device.failures = 1
                         composerQueueActions(h.state, session).edit(entryB.id, "深圳")
+                        assertTrue(session.feedback.hasIssue(SessionIssue.DraftStore))
                         // Notice/secondary write triggers apply() after failed commit().
                         devicePrefs.edit().putString("other_key", "other_value").apply()
                         assertEquals(ChoiceCardPhase.Enqueued(1, entryB.id), h.orchestrator.choicePhaseFor(session, partB))
-                        assertEquals("上海", session.queue.entries.first { it.id == entryB.id }.text)
+                        val currentB = session.queue.entries.first { it.id == entryB.id }
+                        assertEquals("上海", currentB.text)
 
                         val rebootedPrefs = device.reboot().getSharedPreferences("drafts", 0)
                         val rebootedEntry =
@@ -3722,9 +3726,11 @@ class TurnOrchestratorTest {
 
                         // Retry succeeds and detaches choiceOrigin cleanly.
                         composerQueueActions(h.state, session).edit(entryB.id, "深圳")
+                        assertFalse(session.feedback.hasIssue(SessionIssue.DraftStore))
                         assertEquals(ChoiceCardPhase.Idle, h.orchestrator.choicePhaseFor(session, partB))
-                        assertEquals("深圳", session.queue.entries.first { it.id == entryB.id }.text)
-                        assertNull(session.queue.entries.first { it.id == entryB.id }.choiceOrigin)
+                        val retriedB = session.queue.entries.first { it.id == entryB.id }
+                        assertEquals("深圳", retriedB.text)
+                        assertNull(retriedB.choiceOrigin)
                     } finally {
                         tempRoot.deleteRecursively()
                     }
