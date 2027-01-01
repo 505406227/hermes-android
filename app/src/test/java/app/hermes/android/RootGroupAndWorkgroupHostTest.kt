@@ -515,16 +515,10 @@ class RootGroupAndWorkgroupHostTest {
             val prefs = OfflineComposerFixture().getSharedPreferences("drafts-ok-$index", 0)
             val drafts = ComposerDraftStore(prefs)
             val appState = ChatState(drafts)
-            val sessionA =
-                SessionState("editor-a-$index").apply {
-                    botProfile = "bot-a"
-                    bindDraft(drafts, slot)
-                    saveComposer(ComposerQueue(), "A", listOf(fileA))
-                }
+            val sessionA = appState.newChatFor("bot-a")
+            assertEquals(slot, sessionA.composerSlot)
+            sessionA.saveComposer(ComposerQueue(), "A", listOf(fileA))
             val origin = snapshot(sessionA)
-            appState.sessions[sessionA.key] = sessionA
-            appState.composer = sessionA
-            appState.currentKey = sessionA.key
 
             val bindings = mutableMapOf<String, HostedGroupRoom?>(slot to boundRoom)
             val finished = mutableListOf<String>()
@@ -587,27 +581,23 @@ class RootGroupAndWorkgroupHostTest {
         val prefs1 = OfflineComposerFixture().getSharedPreferences("drafts-ram", 0)
         val drafts1 = ComposerDraftStore(prefs1)
         val appState1 = ChatState(drafts1)
-        val sessionA1 =
-            SessionState("editor-a1").apply {
-                botProfile = "bot-a"
-                bindDraft(drafts1, slot)
-                saveComposer(ComposerQueue(), "A", listOf(fileA))
-            }
+        val sessionA1 = appState1.newChatFor("bot-a")
+        assertEquals(slot, sessionA1.composerSlot)
+        sessionA1.saveComposer(ComposerQueue(), "A", listOf(fileA))
         val origin1 = snapshot(sessionA1)
+        val composerB = appState1.newChatFor("bot-b")
+        assertNotSame(sessionA1, composerB)
+        val sessionA2 = appState1.newChatFor("bot-a")
+        assertNotSame(sessionA1, sessionA2)
+        assertEquals(slot, sessionA2.composerSlot)
+        sessionA2.saveComposer(queueA2, "A2", listOf(fileA2))
+        val reboundRoom = room(profile = "bot-a", id = "draft-2", created = false)
         val sidebarB =
             SessionState("sidebar-b").apply {
                 botProfile = "bot-a"
                 bindDraft(drafts1, "mo-bot/bot-a/sid-b")
             }
-        val sessionA2 =
-            SessionState("editor-a2").apply {
-                botProfile = "bot-a"
-                bindDraft(drafts1, slot)
-                saveComposer(queueA2, "A2", listOf(fileA2))
-            }
-        val reboundRoom = room(profile = "bot-a", id = "draft-2", created = false)
         appState1.sessions[sidebarB.key] = sidebarB
-        appState1.composer = sessionA2
         appState1.currentKey = sidebarB.key
 
         val bindings1 = mutableMapOf<String, HostedGroupRoom?>(slot to reboundRoom)
@@ -659,22 +649,18 @@ class RootGroupAndWorkgroupHostTest {
         val prefs2 = OfflineComposerFixture().getSharedPreferences("drafts-disk", 0)
         val drafts2 = ComposerDraftStore(prefs2)
         val appState2 = ChatState(drafts2)
-        val sessionDiskA =
-            SessionState("editor-disk-a").apply {
-                botProfile = "bot-a"
-                bindDraft(drafts2, slot)
-                saveComposer(ComposerQueue(), "A", listOf(fileA))
-            }
+        val sessionDiskA = appState2.newChatFor("bot-a")
+        assertEquals(slot, sessionDiskA.composerSlot)
+        sessionDiskA.saveComposer(ComposerQueue(), "A", listOf(fileA))
         val origin2 = snapshot(sessionDiskA)
-        val sessionC =
-            SessionState("sidebar-c").apply {
-                botProfile = "bot-a"
-                bindDraft(drafts2, "mo-bot/bot-a/sid-c")
-            }
-        assertTrue(drafts2.save(slot, queueA2, "A2", listOf(fileA2)))
-        appState2.sessions[sessionC.key] = sessionC
-        appState2.composer = sessionC
-        appState2.currentKey = sessionC.key
+        appState2.newChatFor("bot-b")
+        val evictedA2 = appState2.newChatFor("bot-a")
+        assertNotSame(sessionDiskA, evictedA2)
+        assertEquals(slot, evictedA2.composerSlot)
+        evictedA2.saveComposer(queueA2, "A2", listOf(fileA2))
+        val sessionC = appState2.newChatFor("bot-c")
+        assertNotSame(evictedA2, sessionC)
+        assertEquals("mo-bot/bot-c/new", sessionC.composerSlot)
 
         val bindings2 = mutableMapOf<String, HostedGroupRoom?>(slot to confirmed)
         val finished2 = mutableListOf<String>()
@@ -728,26 +714,13 @@ class RootGroupAndWorkgroupHostTest {
         val prefs = OfflineComposerFixture().getSharedPreferences("drafts-normal", 0)
         val drafts = ComposerDraftStore(prefs)
         val appState = ChatState(drafts)
-        val sessionA =
-            SessionState("editor-a").apply {
-                botProfile = "bot-a"
-                bindDraft(drafts, slot)
-                saveComposer(ComposerQueue(), "A", listOf(fileA))
-            }
+        val sessionA = appState.newChatFor("bot-a")
+        assertEquals(slot, sessionA.composerSlot)
+        sessionA.saveComposer(ComposerQueue(), "A", listOf(fileA))
         val origin = snapshot(sessionA)
-        val sidebarB =
-            SessionState("sidebar-b").apply {
-                botProfile = "bot-a"
-                bindDraft(drafts, "mo-bot/bot-a/sid-b")
-            }
-        val otherComposer =
-            SessionState("editor-other").apply {
-                botProfile = "bot-a"
-                bindDraft(drafts, "mo-bot/bot-a/new-other")
-            }
-        appState.sessions[sidebarB.key] = sidebarB
-        appState.composer = otherComposer
-        appState.currentKey = sidebarB.key
+        val sidebarB = appState.newChatFor("bot-b")
+        assertNotSame(sessionA, sidebarB)
+        assertEquals("mo-bot/bot-b/new", sidebarB.composerSlot)
 
         val bindings = mutableMapOf<String, HostedGroupRoom?>(slot to confirmed)
         val finished = mutableListOf<String>()
@@ -807,22 +780,17 @@ class RootGroupAndWorkgroupHostTest {
         val prefsA = OfflineComposerFixture().getSharedPreferences("drafts-early-a", 0)
         val draftsA = ComposerDraftStore(prefsA)
         val appStateA = ChatState(draftsA)
-        val promotedA =
-            SessionState("editor-early-a").apply {
-                botProfile = "bot-a"
-                hostedRoomKey = confirmed.key
-                bindDraft(draftsA, "group:${confirmed.key}")
-                saveComposer(ComposerQueue(), "A", listOf(fileA))
-            }
-        val originA = snapshot(promotedA)
-        val s2Occupied =
-            SessionState("editor-s2-occupied").apply {
-                botProfile = "bot-a"
-                bindDraft(draftsA, slot)
-                saveComposer(queueA2, "A2", listOf(fileA2))
-            }
-        appStateA.sessions[promotedA.key] = promotedA
-        appStateA.composer = s2Occupied
+        val initialA = appStateA.newChatFor("bot-a")
+        assertEquals(slot, initialA.composerSlot)
+        initialA.saveComposer(ComposerQueue(), "A", listOf(fileA))
+        val originA = snapshot(initialA)
+        val promotedA = appStateA.groupSession(confirmed.key, "bot-a", promoted = initialA)
+        assertSame(initialA, promotedA)
+        assertEquals("group:${confirmed.key}", promotedA.composerSlot)
+        val s2Occupied = appStateA.composer
+        assertNotSame(promotedA, s2Occupied)
+        assertEquals(slot, s2Occupied.composerSlot)
+        s2Occupied.saveComposer(queueA2, "A2", listOf(fileA2))
         appStateA.currentKey = promotedA.key
 
         val bindingsA = mutableMapOf<String, HostedGroupRoom?>(slot to confirmed)
@@ -867,21 +835,15 @@ class RootGroupAndWorkgroupHostTest {
         val prefsB = OfflineComposerFixture().getSharedPreferences("drafts-early-b", 0)
         val draftsB = ComposerDraftStore(prefsB)
         val appStateB = ChatState(draftsB)
-        val promotedB =
-            SessionState("editor-early-b").apply {
-                botProfile = "bot-a"
-                hostedRoomKey = confirmed.key
-                bindDraft(draftsB, "group:${confirmed.key}")
-                saveComposer(ComposerQueue(), "A", listOf(fileA))
-            }
-        val originB = snapshot(promotedB)
-        val s2Empty =
-            SessionState("editor-s2-empty").apply {
-                botProfile = "bot-a"
-                bindDraft(draftsB, slot)
-            }
-        appStateB.sessions[promotedB.key] = promotedB
-        appStateB.composer = s2Empty
+        val initialB = appStateB.newChatFor("bot-a")
+        assertEquals(slot, initialB.composerSlot)
+        initialB.saveComposer(ComposerQueue(), "A", listOf(fileA))
+        val originB = snapshot(initialB)
+        val promotedB = appStateB.groupSession(confirmed.key, "bot-a", promoted = initialB)
+        assertSame(initialB, promotedB)
+        assertEquals("group:${confirmed.key}", promotedB.composerSlot)
+        assertNotSame(promotedB, appStateB.composer)
+        assertEquals(slot, appStateB.composer.composerSlot)
         appStateB.currentKey = promotedB.key
 
         val bindingsB = mutableMapOf<String, HostedGroupRoom?>(slot to confirmed)
