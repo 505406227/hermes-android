@@ -5,7 +5,6 @@ on:
     branches: [main]
     paths-ignore:
       - docs/handoff.md
-      - docs/feature-coverage.md
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -18,18 +17,45 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: >-
-    ${{ github.event_name == 'workflow_dispatch'
-    && format('android-ci-manual-{0}', github.run_id)
-    || format('android-ci-{0}', github.ref) }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
-
 jobs:
+  classify:
+    name: Classify Push Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run_android_full: ${{ steps.classify.outputs.run_android_full }}
+      run_notice_tests: ${{ steps.classify.outputs.run_notice_tests }}
+      reason: ${{ steps.classify.outputs.reason }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: ".python-version"
+
+      - id: classify
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_BEFORE: ${{ github.event.before }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_FORCED: ${{ github.event.forced }}
+        run: >-
+          python -B scripts/ci_change_classifier.py
+          --github-output "$GITHUB_OUTPUT"
+
   python-tests:
     name: Gateway, Relay & UI Copy Audit (Python 3.14)
+    needs: [classify]
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    concurrency:
+      group: >-
+        ${{ github.event_name == 'workflow_dispatch'
+        && format('android-ci-python-manual-{0}', github.run_id)
+        || format('android-ci-python-{0}-{1}', needs.classify.outputs.run_android_full, github.ref) }}
+      cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -59,12 +85,19 @@ jobs:
           --phase "Relay unit tests"
           -- python -B -m unittest discover -s relay -p 'test_*.py' -v
 
-      - name: Run Python guard, handoff baseline & UI copy audit tests
+      - name: Run Python guard, handoff baseline, CI classifier & UI copy audit tests
         run: >-
           python -B scripts/ci_step_summary.py run
           --timings build/ci-reports/timings-python.jsonl
-          --phase "Python guard, handoff & UI copy tests"
-          -- python -B -m unittest scripts/test_python_version_guard.py scripts/feature_audit/test_handoff_baseline.py scripts/test_ui_copy_audit.py
+          --phase "Python guard, handoff, CI classifier & UI copy tests"
+          -- python -B -m unittest scripts/test_python_version_guard.py scripts/feature_audit/test_handoff_baseline.py scripts/test_ci_change_classifier.py scripts/test_ui_copy_audit.py
+
+      - name: Run feature-audit matrix checks
+        run: |
+          python -B scripts/ci_step_summary.py run \
+            --timings build/ci-reports/timings-python.jsonl \
+            --phase "Feature-audit matrix facts & unit tests" \
+            -- bash -c "python -B scripts/feature_audit/matrix_facts.py && python -B -m unittest discover -s scripts/feature_audit -p matrix_test.py"
 
       - name: Run UI copy audit gate
         run: >-
@@ -80,10 +113,82 @@ jobs:
           --title "Python Tests & UI Copy Audit"
           --timings build/ci-reports/timings-python.jsonl
 
+  android-doc-tests:
+    name: Docs Notice & Checklist Unit Tests
+    needs: [classify]
+    if: needs.classify.outputs.run_android_full == 'false' && needs.classify.outputs.run_notice_tests == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: android-ci-doc-tests-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: ".python-version"
+
+      - uses: astral-sh/setup-uv@v5
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: >
+            platform-tools
+            build-tools;37.0.0
+            platforms;android-37.2
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+          build-scan-publish: false
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
+
+      - name: Cache embedded Hermes runtime & phone-shell downloads (arm64-v8a)
+        uses: actions/cache@v4
+        with:
+          path: build/hermes-cache
+          key: hermes-runtime-cache-arm64-v8a-${{ hashFiles('gateway/runtime/sources.json', 'gateway/runtime/component-sources.json', 'gateway/runtime/runtime_payload.py', 'gateway/phone-shell/prepare.py') }}
+          restore-keys: hermes-runtime-cache-arm64-v8a-
+
+      # --rerun ensures README/docs/compatibility changes never hit stale FROM-CACHE results.
+      - name: Run ThirdPartyNoticesTest & DashboardChecklistTest
+        run: >-
+          python -B scripts/ci_step_summary.py run
+          --timings build/ci-reports/timings-doc-tests.jsonl
+          --phase "ThirdPartyNoticesTest & DashboardChecklistTest"
+          --log build/ci-reports/gradle-doc-tests.log
+          -- ./gradlew :app:testDebugUnitTest --rerun
+          --tests app.hermes.android.ThirdPartyNoticesTest
+          --tests app.hermes.android.DashboardChecklistTest
+          -PgatewayAbi=arm64-v8a
+          --no-daemon --build-cache --console=plain
+
+      - name: Write step summary
+        if: always()
+        run: >-
+          python -B scripts/ci_step_summary.py summarize
+          --title "Docs Notice & Checklist Unit Tests"
+          --timings build/ci-reports/timings-doc-tests.jsonl
+          --gradle-log build/ci-reports/gradle-doc-tests.log
+
   android-style:
     name: Android Style (ktlint & Baseline)
+    needs: [classify]
+    if: needs.classify.outputs.run_android_full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    concurrency:
+      group: >-
+        ${{ github.event_name == 'workflow_dispatch'
+        && format('android-ci-style-manual-{0}', github.run_id)
+        || format('android-ci-style-{0}', github.ref) }}
+      cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -143,8 +248,16 @@ jobs:
 
   android-tests-and-apk:
     name: Android Unit Tests, AndroidTest Compile & ARM64 APK
+    needs: [classify]
+    if: needs.classify.outputs.run_android_full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    concurrency:
+      group: >-
+        ${{ github.event_name == 'workflow_dispatch'
+        && format('android-ci-tests-manual-{0}', github.run_id)
+        || format('android-ci-tests-{0}', github.ref) }}
+      cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -259,8 +372,16 @@ jobs:
 
   android-lint:
     name: Android Lint (Debug, ARM64)
+    needs: [classify]
+    if: needs.classify.outputs.run_android_full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    concurrency:
+      group: >-
+        ${{ github.event_name == 'workflow_dispatch'
+        && format('android-ci-lint-manual-{0}', github.run_id)
+        || format('android-ci-lint-{0}', github.ref) }}
+      cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -426,7 +547,7 @@ jobs:
 
   ci-summary:
     name: CI Summary Gate
-    needs: [python-tests, android-style, android-tests-and-apk, android-lint, emulator-api34]
+    needs: [classify, python-tests, android-doc-tests, android-style, android-tests-and-apk, android-lint, emulator-api34]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -434,7 +555,12 @@ jobs:
       COMMIT_SHA: ${{ github.sha }}
       EVENT_NAME: ${{ github.event_name }}
       RUN_EMULATOR_API34: ${{ inputs.run_emulator_api34 }}
+      RESULT_CLASSIFY: ${{ needs.classify.result }}
+      RUN_ANDROID_FULL: ${{ needs.classify.outputs.run_android_full }}
+      RUN_NOTICE_TESTS: ${{ needs.classify.outputs.run_notice_tests }}
+      CLASSIFY_REASON: ${{ needs.classify.outputs.reason }}
       RESULT_PYTHON_TESTS: ${{ needs.python-tests.result }}
+      RESULT_ANDROID_DOC_TESTS: ${{ needs.android-doc-tests.result }}
       RESULT_ANDROID_STYLE: ${{ needs.android-style.result }}
       RESULT_ANDROID_TESTS_APK: ${{ needs.android-tests-and-apk.result }}
       RESULT_ANDROID_LINT: ${{ needs.android-lint.result }}
@@ -446,9 +572,17 @@ jobs:
           {
             echo "### Android 14+ CI Summary"
             echo ""
+            echo "Classification: \`run_android_full=${RUN_ANDROID_FULL}\` \`run_notice_tests=${RUN_NOTICE_TESTS}\` (\`${CLASSIFY_REASON}\`)"
+            echo ""
+            if [[ "$RUN_ANDROID_FULL" == "false" ]]; then
+              echo "> **Note:** Narrowed docs/audit push — Android APK build, full Android unit tests, ktlint, and full Android Lint were **not** run on this commit. To reproduce an ARM64 build, select a full CI run containing the \`ARM64 Debug · 复现构建\` summary."
+              echo ""
+            fi
             echo "| Job | Result | SHA |"
             echo "| --- | --- | --- |"
+            echo "| \`classify\` | ${RESULT_CLASSIFY} | \`${COMMIT_SHA}\` |"
             echo "| \`python-tests\` | ${RESULT_PYTHON_TESTS} | \`${COMMIT_SHA}\` |"
+            echo "| \`android-doc-tests\` | ${RESULT_ANDROID_DOC_TESTS} | \`${COMMIT_SHA}\` |"
             echo "| \`android-style\` | ${RESULT_ANDROID_STYLE} | \`${COMMIT_SHA}\` |"
             echo "| \`android-tests-and-apk\` | ${RESULT_ANDROID_TESTS_APK} | \`${COMMIT_SHA}\` |"
             echo "| \`android-lint\` | ${RESULT_ANDROID_LINT} | \`${COMMIT_SHA}\` |"
@@ -456,18 +590,79 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
           failed=0
-          for pair in \
-            "python-tests:${RESULT_PYTHON_TESTS}" \
-            "android-style:${RESULT_ANDROID_STYLE}" \
-            "android-tests-and-apk:${RESULT_ANDROID_TESTS_APK}" \
-            "android-lint:${RESULT_ANDROID_LINT}"; do
-            job="${pair%%:*}"
-            res="${pair#*:}"
-            if [[ "$res" != "success" ]]; then
-              echo "::error::Required job ${job} finished with result '${res}' (expected 'success')."
+          if [[ "$RESULT_CLASSIFY" != "success" ]]; then
+            echo "::error::classify job finished with result '${RESULT_CLASSIFY}' (expected 'success')."
+            failed=1
+          fi
+          if [[ "$RESULT_PYTHON_TESTS" != "success" ]]; then
+            echo "::error::python-tests finished with result '${RESULT_PYTHON_TESTS}' (expected 'success')."
+            failed=1
+          fi
+          case "$RUN_ANDROID_FULL" in
+            false)
+              case "$RUN_NOTICE_TESTS" in
+                true)
+                  if [[ "$RESULT_ANDROID_DOC_TESTS" != "success" ]]; then
+                    echo "::error::android-doc-tests finished with result '${RESULT_ANDROID_DOC_TESTS}' (expected 'success')."
+                    failed=1
+                  fi
+                  ;;
+                false)
+                  if [[ "$RESULT_ANDROID_DOC_TESTS" != "skipped" ]]; then
+                    echo "::error::android-doc-tests finished with unexpected result '${RESULT_ANDROID_DOC_TESTS}' (expected 'skipped')."
+                    failed=1
+                  fi
+                  ;;
+                *)
+                  echo "::error::Unexpected run_notice_tests output '${RUN_NOTICE_TESTS}'."
+                  failed=1
+                  ;;
+              esac
+              for pair in \
+                "android-style:${RESULT_ANDROID_STYLE}" \
+                "android-tests-and-apk:${RESULT_ANDROID_TESTS_APK}" \
+                "android-lint:${RESULT_ANDROID_LINT}"; do
+                job="${pair%%:*}"
+                res="${pair#*:}"
+                if [[ "$res" != "skipped" ]]; then
+                  echo "::error::Narrowed job ${job} finished with unexpected result '${res}' (expected 'skipped')."
+                  failed=1
+                fi
+              done
+              ;;
+            true)
+              if [[ "$RESULT_ANDROID_DOC_TESTS" != "skipped" ]]; then
+                echo "::error::android-doc-tests finished with unexpected result '${RESULT_ANDROID_DOC_TESTS}' (expected 'skipped')."
+                failed=1
+              fi
+              for pair in \
+                "android-style:${RESULT_ANDROID_STYLE}" \
+                "android-tests-and-apk:${RESULT_ANDROID_TESTS_APK}" \
+                "android-lint:${RESULT_ANDROID_LINT}"; do
+                job="${pair%%:*}"
+                res="${pair#*:}"
+                if [[ "$res" != "success" ]]; then
+                  echo "::error::Required job ${job} finished with result '${res}' (expected 'success')."
+                  failed=1
+                fi
+              done
+              ;;
+            *)
+              echo "::error::Unexpected run_android_full output '${RUN_ANDROID_FULL}'."
               failed=1
-            fi
-          done
+              for pair in \
+                "android-style:${RESULT_ANDROID_STYLE}" \
+                "android-tests-and-apk:${RESULT_ANDROID_TESTS_APK}" \
+                "android-lint:${RESULT_ANDROID_LINT}"; do
+                job="${pair%%:*}"
+                res="${pair#*:}"
+                if [[ "$res" != "success" ]]; then
+                  echo "::error::Required job ${job} finished with result '${res}' (expected 'success')."
+                  failed=1
+                fi
+              done
+              ;;
+          esac
           if [[ "$EVENT_NAME" == "workflow_dispatch" && "$RUN_EMULATOR_API34" == "true" ]]; then
             if [[ "$RESULT_EMULATOR_API34" != "success" ]]; then
               echo "::error::Selected job emulator-api34 finished with result '${RESULT_EMULATOR_API34}' (expected 'success')."

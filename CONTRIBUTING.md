@@ -24,7 +24,7 @@
 
 ## 复现 GitHub Actions 的构建
 
-从 [Android CI](https://github.com/505406227/hermes-android/actions/workflows/android-ci.yml) 选一次成功的运行。在 ARM64 构建摘要里复制完整提交号。旧运行没有摘要时，在对应提交页复制。核对拉取请求时，以实际检出的提交为准。
+从 [Android CI](https://github.com/505406227/hermes-android/actions/workflows/android-ci.yml) 选一次成功的完整运行，在 `ARM64 Debug · 复现构建` 摘要里复制完整提交号。仅改文档或审计脚本的运行会跳过构建与全量 Lint，不会生成该摘要。旧运行没有摘要时，在对应提交页复制。核对拉取请求时，以实际检出的提交为准。
 
 按[构建说明](docs/android.md#从源码构建)准备环境。以下命令在 Linux 的仓库根目录执行。请使用干净的检出目录，先把 `REV` 的值换成刚才的提交号。
 
