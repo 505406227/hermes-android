@@ -137,6 +137,7 @@ internal fun AssistantMessageBody(
                 allowTableExport = allowTableExport,
                 previewBundle = previewBundle,
                 calendarActions = calendarActions,
+                documentPart = documentPart,
             )
         }
         return

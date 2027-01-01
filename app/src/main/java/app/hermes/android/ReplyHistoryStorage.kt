@@ -100,8 +100,9 @@ internal suspend fun ResultInboxStore.checkReplyStorage(
                     )
                 }
             }
-        if (matchedRow && item.source.task.isNotBlank()) {
-            val upgradedQueue = session.queue.upgradeChoiceOriginServerId(item.source.task, checked.rowId, matchedLocalIds)
+        val confirmedRowId = checked.rowId
+        if (matchedRow && confirmedRowId != null && item.source.task.isNotBlank()) {
+            val upgradedQueue = session.queue.upgradeChoiceOriginServerId(item.source.task, confirmedRowId, matchedLocalIds)
             if (upgradedQueue != session.queue) {
                 session.saveComposer(upgradedQueue)
             }
