@@ -2084,7 +2084,7 @@ internal fun Root(
         s: SessionState,
         turn: LiveTurn,
     ) {
-        if (s.live !== turn) return
+        if (s.live !== turn || !state.turnExecution.claimCommit(turn)) return
         s.live = null
         s.approvalBusy = null
         if (s.previewUnavailable ||
@@ -2373,7 +2373,23 @@ internal fun Root(
         inspectedOnly: Boolean = false,
     ) {
         val native = turn.native ?: return
-        if (s.live !== turn || turn.finished) return
+        if (s.live !== turn || turn.finished || !state.turnExecution.claimFinish(turn)) return
+        try {
+            finishNativeGuarded(s, turn, native, result, refusal, inspectedOnly)
+        } catch (t: Throwable) {
+            if (!turn.finished) state.turnExecution.releaseFinishClaim(turn)
+            throw t
+        }
+    }
+
+    fun finishNativeGuarded(
+        s: SessionState,
+        turn: LiveTurn,
+        native: NativeTurnStream,
+        result: NativeCompletion,
+        refusal: Exception? = null,
+        inspectedOnly: Boolean = false,
+    ) {
         if (s.previewUnavailable ||
             !canDisplayProfile(s.botProfile) ||
             taskAccess.sessionHidden(s.botProfile, s.sessionId) ||
@@ -2734,6 +2750,48 @@ internal fun Root(
         allowTakeover: (() -> Boolean)? = null,
         allowRetry: () -> Boolean = { true },
         mobileSendOwnership: MobileTemporarySendOwnership? = null,
+        preflightLease: ExecutionLease? = null,
+    ) {
+        var leasePromoted = false
+        try {
+            connectNativeGuarded(
+                s = s,
+                turn = turn,
+                retrySubmission = retrySubmission,
+                onAdmissionOutcome = onAdmissionOutcome,
+                expectedSessionEpoch = expectedSessionEpoch,
+                prepared = prepared,
+                reviewDelivery = reviewDelivery,
+                retryTicket = retryTicket,
+                singleEntry = singleEntry,
+                queueRoute = queueRoute,
+                allowTakeover = allowTakeover,
+                allowRetry = allowRetry,
+                mobileSendOwnership = mobileSendOwnership,
+                preflightLease = preflightLease,
+                markLeasePromoted = { leasePromoted = true },
+            )
+        } finally {
+            if (!leasePromoted) preflightLease?.release()
+        }
+    }
+
+    fun connectNativeGuarded(
+        s: SessionState,
+        turn: LiveTurn,
+        retrySubmission: Boolean = false,
+        onAdmissionOutcome: ((Result<Unit>) -> Unit)? = null,
+        expectedSessionEpoch: Long? = null,
+        prepared: PreparedProjectSession? = null,
+        reviewDelivery: ReviewDelivery? = null,
+        retryTicket: RecoveryTicket? = null,
+        singleEntry: LocalQueueAction? = null,
+        queueRoute: Long? = null,
+        allowTakeover: (() -> Boolean)? = null,
+        allowRetry: () -> Boolean = { true },
+        mobileSendOwnership: MobileTemporarySendOwnership? = null,
+        preflightLease: ExecutionLease? = null,
+        markLeasePromoted: () -> Unit,
     ) {
         val outcomeReported = AtomicBoolean(false)
         var offered = prepared
@@ -2750,7 +2808,7 @@ internal fun Root(
                 reportOutcome(Result.failure(ApiException("会话连接未就绪")))
                 return
             }
-        if (s.runJob?.isActive == true) {
+        if (s.runJob?.isActive == true || (preflightLease != null && !preflightLease.isCurrent())) {
             reportOutcome(Result.failure(ApiException("当前会话正在发送其他消息")))
             return
         }
@@ -3312,16 +3370,25 @@ internal fun Root(
                     NativeReconnectWake.pause(reconnect.nextDelayMs())
                 }
             }
-        s.runJob = job
-        job.invokeOnCompletion { cause ->
-            if (s.runJob === job) {
-                s.runJob = null
-                if (lostConnection && cause == null && ownsTurn()) {
+        val attached =
+            state.turnExecution.attachJob(
+                session = s,
+                kind = ExecutionKind.TURN,
+                job = job,
+                turn = turn,
+                lease = preflightLease,
+            ) { cause, wasCurrent ->
+                if (wasCurrent && lostConnection && cause == null && ownsTurn()) {
                     inspectInterrupted(s, turn, manual = false)
                 }
+                reportOutcome(Result.failure(cause as? Exception ?: ApiException("发送未完成，草稿已保留")))
             }
-            reportOutcome(Result.failure(cause as? Exception ?: ApiException("发送未完成，草稿已保留")))
+        if (attached == null) {
+            job.cancel()
+            reportOutcome(Result.failure(ApiException("当前会话正在发送其他消息")))
+            return
         }
+        markLeasePromoted()
         job.start()
     }
 
@@ -3491,7 +3558,14 @@ internal fun Root(
             clearRevokedProfileHistory(listOf(s), profiles.awaitingDirectoryCheck, ::canDisplayProfile)
             return
         }
-        if (s.sessionId.isNullOrBlank() || s.runJob?.isActive == true || s.nativePending != null || !canChat(s.botProfile)) return
+        if (s.sessionId.isNullOrBlank() ||
+            state.turnExecution.current(s.key) != null ||
+            s.runJob?.isActive == true ||
+            s.nativePending != null ||
+            !canChat(s.botProfile)
+        ) {
+            return
+        }
         if (s.lastCreateKey.isNotBlank() && s.pendingText.isNotBlank()) return
         if (s.live != null && s.observedNative == null) return
         val auth = state.authGeneration
@@ -3774,6 +3848,46 @@ internal fun Root(
         rewrittenReply: DraftReply? = null,
         singleEntry: LocalQueueAction? = null,
         reviewDelivery: ReviewDelivery? = null,
+    ): Boolean {
+        val preflightLease = state.turnExecution.tryAcquirePreflight(s) ?: return false
+        var leaseHandedOff = false
+        try {
+            return startNativeGuarded(
+                s = s,
+                text = text,
+                key = key,
+                restoring = restoring,
+                fromQueue = fromQueue,
+                attachments = attachments,
+                consumeDraft = consumeDraft,
+                onAdmissionOutcome = onAdmissionOutcome,
+                displayText = displayText,
+                rewrittenReply = rewrittenReply,
+                singleEntry = singleEntry,
+                reviewDelivery = reviewDelivery,
+                preflightLease = preflightLease,
+                markLeaseHandedOff = { leaseHandedOff = true },
+            )
+        } finally {
+            if (!leaseHandedOff) preflightLease.release()
+        }
+    }
+
+    suspend fun startNativeGuarded(
+        s: SessionState,
+        text: String,
+        key: String,
+        restoring: Boolean = false,
+        fromQueue: Boolean = false,
+        attachments: List<ComposerAttachment> = if (restoring) s.nativePending?.attachments.orEmpty() else s.draftAttachments,
+        consumeDraft: Boolean = true,
+        onAdmissionOutcome: ((Result<Unit>) -> Unit)? = null,
+        displayText: String? = null,
+        rewrittenReply: DraftReply? = null,
+        singleEntry: LocalQueueAction? = null,
+        reviewDelivery: ReviewDelivery? = null,
+        preflightLease: ExecutionLease,
+        markLeaseHandedOff: () -> Unit,
     ): Boolean {
         if (reviewDelivery != null &&
             (
@@ -4231,6 +4345,8 @@ internal fun Root(
             }
             return false
         }
+        // Verify preflight ownership once BEFORE any irreversible draft/session/checkpoint mutation.
+        if (!preflightLease.isCurrent()) return false
         val nextText = if (clearDraft && s.composerEditor.text === initialEditorText && s.input.trim() == text.trim()) "" else s.input
         val nextFiles = if (clearDraft) s.draftAttachments - attachments.toSet() else s.draftAttachments
         val writeEditor: (SharedPreferences.Editor) -> Unit = { s.writeComposerCheckpoint(it, remaining, nextText, nextFiles) }
@@ -4366,11 +4482,15 @@ internal fun Root(
         s.reconcileLiveInput()
         s.queueIdleConfirmed = false
         if (restoring) {
+            // Release preflight lease so reviewDetachedPrompt can own s.runJob cleanly.
+            markLeaseHandedOff()
+            preflightLease.release()
             // No call to session.resume, no new prompt, upload, sensor reading or queue dispatch.
             inspectInterrupted(s, turn, manual = false)
             return true
         }
         foregroundReplies.started(s, turn, restoring)
+        markLeaseHandedOff()
         connectNative(
             s,
             turn,
@@ -4381,6 +4501,7 @@ internal fun Root(
             queueRoute = queueRoute,
             reviewDelivery = reviewDelivery,
             mobileSendOwnership = mobileSendOwnership,
+            preflightLease = preflightLease,
         )
         return true
     }
@@ -4603,7 +4724,7 @@ internal fun Root(
         // keep its receipt reader alive and block any new submission until explicit review.
         if (s.stillBeforeSubmission(turn)) {
             val saved = s.nativePending ?: return
-            s.runJob?.cancel()
+            state.turnExecution.invalidateAndCancel(s, expectedTurn = turn)
             if (s.nativePending === saved && s.stillBeforeSubmission(turn)) {
                 finishNative(
                     s,

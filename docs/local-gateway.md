@@ -48,7 +48,7 @@
 
 ## 从源码构建
 
-按[安卓构建说明](android.md#从源码构建)准备 JDK 和 SDK，再安装 Git、CPython 3.14 和 uv。运行以下命令会生成一个包含运行环境和浏览器的 APK。
+按[安卓构建说明](android.md#从源码构建)准备 JDK 和 SDK，再安装 Git、uv 及根目录 [`.python-version`](../.python-version) 锁定的 CPython 3.14.11（可通过 `-Ppython=/path/to/python3.14.11` 指定解释器）。运行以下命令会生成一个包含运行环境和浏览器的 APK。
 
 ```shell
 ./gradlew :app:assembleDebug

@@ -935,11 +935,12 @@ class ChatState internal constructor(
      */
     var authGeneration: Int = 0
 
-    /**
-     * Activity 级作用域：加载更多这类需要善后的动作不能随组合销毁被取消
+    /** Activity 级作用域：加载更多这类需要善后的动作不能随组合销毁被取消
      * （切会话会把 ChatScreen 整棵子树销毁）。由 MainActivity.onDestroy 统一取消。
      */
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    internal val turnExecution = TurnExecutionCoordinator()
 
     fun dispose() {
         SessionBubbleHost.detach(this)
@@ -954,7 +955,7 @@ class ChatState internal constructor(
         for (session in sessions.values.toList() + composer) {
             session.flushEditorDraft()
             session.detachDraft()
-            session.runJob?.cancel()
+            turnExecution.invalidateAndCancel(session)
             session.subagentWatchJob?.cancel()
         }
         dispose()

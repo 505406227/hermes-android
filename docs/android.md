@@ -75,7 +75,7 @@
 
 ## 从源码构建
 
-本地验证环境使用 JDK 25、Android SDK Platform 37.2 和 Build Tools 37.0.0。工程使用 Gradle Wrapper 9.9.4，最低 Android 14（API 34）。通过 `ANDROID_HOME` 指定 SDK，或在本机的 `local.properties` 填写 `sdk.dir`。另需 Git、CPython 3.14 和 uv。首次构建会下载 Gradle、Maven 依赖和[内置运行环境](local-gateway.md#从源码构建)。全部缓存后可加 `--offline`。
+本地验证环境使用 JDK 25、Android SDK Platform 37.2 和 Build Tools 37.0.0。工程使用 Gradle Wrapper 9.9.4，最低 Android 14（API 34）。通过 `ANDROID_HOME` 指定 SDK，或在本机的 `local.properties` 填写 `sdk.dir`。另需 Git、uv 及根目录 [`.python-version`](../.python-version) 锁定的 CPython 3.14.11（非默认解释器可通过 `-Ppython=/path/to/python3.14.11` 指定）。首次构建会下载 Gradle、Maven 依赖和[内置运行环境](local-gateway.md#从源码构建)。全部缓存后可加 `--offline`。
 
 ```shell
 ./gradlew :app:assembleDebug
