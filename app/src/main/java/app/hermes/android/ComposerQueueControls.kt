@@ -177,6 +177,7 @@ internal fun SessionState.enqueuePrompt(
     consumeDraft: Boolean = true,
     fromBubble: Boolean = false,
     consumedInput: String? = null,
+    choiceOrigin: QueuedChoiceCardOrigin? = null,
 ): Boolean {
     if (consumedInput != null && (!consumeDraft || input != consumedInput)) return false
     if ((text.isBlank() && attachments.isEmpty()) || directoryViewOnly || (consumeDraft && queue.steering?.keptDraft == true)) return false
@@ -191,6 +192,7 @@ internal fun SessionState.enqueuePrompt(
             fromBubble = fromBubble,
             reply = queue.draftReply.takeIf { consumeDraft },
             separateDraft = fromBubble || !consumeDraft,
+            choiceOrigin = choiceOrigin,
         )
     val next =
         queue.copy(
@@ -530,7 +532,7 @@ internal fun steerPrompt(
             val delivery = if (activeTarget()) received else SteerDelivery.Unknown
             val result = session.queue.settleSteer(delivery, session.input, session.draftAttachments.isNotEmpty())
             if (!session.saveComposer(result.queue, result.draft)) return@launch
-            state.onQueuedEntrySteerSettled?.invoke(session, item.id, delivery)
+            state.onQueuedEntrySteerSettled?.invoke(session, item.id, item.choiceOrigin, delivery)
             when (delivery) {
                 SteerDelivery.Rejected -> session.queueNotice = "插话未发出，原文已保留"
                 SteerDelivery.Unknown -> session.feedback.report(SessionIssue.Interjection, "插话可能已送达，请点待核对卡片查看原文", item.id)

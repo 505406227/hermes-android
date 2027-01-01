@@ -505,6 +505,8 @@ class SavedServerSwitchTest {
                 try {
                     val revision = AtomicInteger(5)
                     val hints = mutableListOf<String>()
+                    val entered = CompletableDeferred<Unit>()
+                    val gate = CompletableDeferred<DashboardSwitchOutcome>()
                     val coordinator =
                         RootAccountSwitchCoordinator(
                             scope = scope,
@@ -520,29 +522,35 @@ class SavedServerSwitchTest {
                             savedServerCredentialUserId = { "user-2" },
                             openServerLogin = {},
                             switchTo = {
-                                if (case.ownClear) {
-                                    revision.addAndGet(case.externalBefore)
-                                    val before = revision.get()
-                                    val after = revision.incrementAndGet()
-                                    revision.addAndGet(case.externalAfter)
-                                    DashboardSwitchOutcome(
-                                        error = case.errorText,
-                                        credentialRevisionBeforeOwnClear = before,
-                                        credentialRevisionAfterOwnClear = after,
-                                    )
-                                } else {
-                                    revision.addAndGet(case.externalAfter)
-                                    DashboardSwitchOutcome(error = case.errorText)
-                                }
+                                entered.complete(Unit)
+                                gate.await()
                             },
                             showPhone = {},
                             onFailureHint = hints::add,
                         )
-                    coordinator.serverNotice = "existing notice"
                     coordinator.switchDashboard(second)
                     val job =
                         scope.coroutineContext.job.children
                             .single()
+                    withTimeout(5_000) { entered.await() }
+                    // Inject newer notice AFTER switchDashboard cleared serverNotice at launch.
+                    coordinator.serverNotice = "newer notice"
+                    val outcome =
+                        if (case.ownClear) {
+                            revision.addAndGet(case.externalBefore)
+                            val before = revision.get()
+                            val after = revision.incrementAndGet()
+                            revision.addAndGet(case.externalAfter)
+                            DashboardSwitchOutcome(
+                                error = case.errorText,
+                                credentialRevisionBeforeOwnClear = before,
+                                credentialRevisionAfterOwnClear = after,
+                            )
+                        } else {
+                            revision.addAndGet(case.externalAfter)
+                            DashboardSwitchOutcome(error = case.errorText)
+                        }
+                    gate.complete(outcome)
                     withTimeout(5_000) { job.join() }
 
                     assertFalse(case.name, coordinator.isSwitching)
@@ -550,7 +558,7 @@ class SavedServerSwitchTest {
                         assertEquals(case.name, case.errorText, coordinator.serverNotice)
                         assertEquals(case.name, listOf(case.errorText), hints)
                     } else {
-                        assertEquals(case.name, "existing notice", coordinator.serverNotice)
+                        assertEquals(case.name, "newer notice", coordinator.serverNotice)
                         assertTrue(case.name, hints.isEmpty())
                     }
                 } finally {

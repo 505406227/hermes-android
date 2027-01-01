@@ -605,7 +605,12 @@ internal class TurnDispatchController(
             return true
         }
         ports.startedForegroundReply(s, turn, restoring)
-        val claimedChoiceEntries = if (fromQueue && !restoring) claimQueuedChoiceForDispatch(s, key) else emptyList()
+        val claimedChoiceEntries =
+            if (fromQueue && !restoring) {
+                claimQueuedChoiceForDispatch(s, key, queueEntry?.choiceOrigin)
+            } else {
+                emptyList()
+            }
         val combinedAdmissionOutcome: ((Result<Unit>) -> Unit)? =
             if (claimedChoiceEntries.isEmpty()) {
                 onAdmissionOutcome
@@ -734,13 +739,37 @@ internal class TurnDispatchController(
         cardKey: String,
     ): String = "$sessionKey\u0000$cardKey"
 
-    fun choicePhaseFor(
-        sessionKey: String,
+    private fun verifiedChoiceSessionId(s: SessionState): String? =
+        s.historySessionId?.rawSessionId()?.takeIf(String::isNotBlank)
+
+    private fun persistedEnqueuedChoicePhase(
+        s: SessionState,
         cardKey: String,
-    ): ChoiceCardPhase =
-        synchronized(choiceTrackerLock) {
-            choicePhases[choiceTrackerKey(sessionKey, cardKey)] ?: ChoiceCardPhase.Idle
-        }
+    ): ChoiceCardPhase.Enqueued? {
+        val profile = s.botProfile?.takeIf(String::isNotBlank) ?: return null
+        val sid = verifiedChoiceSessionId(s) ?: return null
+        val match =
+            (s.queue.entries.asSequence() + sequenceOf(s.queue.steering?.prompt).filterNotNull())
+                .firstOrNull { entry ->
+                    entry.separateDraft && entry.choiceOrigin?.matches(profile, sid, cardKey) == true
+                } ?: return null
+        val origin = match.choiceOrigin ?: return null
+        return ChoiceCardPhase.Enqueued(origin.optionIndex, match.id)
+    }
+
+    fun choicePhaseFor(
+        s: SessionState,
+        cardKey: String,
+    ): ChoiceCardPhase {
+        val trackerKey = choiceTrackerKey(s.key, cardKey)
+        val (inMemory, rejectedId) =
+            synchronized(choiceTrackerLock) {
+                choicePhases[trackerKey] to rejectedChoiceEntries[trackerKey]
+            }
+        if (inMemory != null && inMemory !== ChoiceCardPhase.Idle) return inMemory
+        val persisted = persistedEnqueuedChoicePhase(s, cardKey) ?: return ChoiceCardPhase.Idle
+        return if (rejectedId == persisted.entryId) ChoiceCardPhase.Idle else persisted
+    }
 
     /**
      * Resets `Enqueued` choice cards back to `Idle` strictly when persisted composer state removes
@@ -773,28 +802,44 @@ internal class TurnDispatchController(
     private fun onQueuedPromptSteerSettled(
         s: SessionState,
         entryId: String,
+        persistedOrigin: QueuedChoiceCardOrigin?,
         delivery: SteerDelivery,
     ) {
         if (entryId.isBlank()) return
         val prefix = "${s.key}\u0000"
+        val profile = s.botProfile
+        val sid = verifiedChoiceSessionId(s)
         synchronized(choiceTrackerLock) {
-            choicePhases.entries
-                .filter { (key, phase) ->
-                    key.startsWith(prefix) && phase is ChoiceCardPhase.Enqueued && phase.entryId == entryId
-                }.map { (key, phase) -> key to (phase as ChoiceCardPhase.Enqueued).index }
-                .forEach { (key, optionIndex) ->
-                    when (delivery) {
-                        SteerDelivery.Accepted -> {
-                            choicePhases[key] = ChoiceCardPhase.Accepted(optionIndex)
-                            rejectedChoiceEntries.remove(key)
-                        }
-                        SteerDelivery.Unknown -> {
-                            choicePhases[key] = ChoiceCardPhase.Uncertain(optionIndex)
-                            rejectedChoiceEntries.remove(key)
-                        }
-                        SteerDelivery.Rejected -> Unit
-                    }
+            val matched =
+                choicePhases.entries
+                    .filter { (key, phase) ->
+                        key.startsWith(prefix) && phase is ChoiceCardPhase.Enqueued && phase.entryId == entryId
+                    }.map { (key, phase) -> key to (phase as ChoiceCardPhase.Enqueued).index }
+                    .toMutableList()
+            if (persistedOrigin != null &&
+                persistedOrigin.matches(profile, sid, persistedOrigin.cardKey)
+            ) {
+                val originKey = choiceTrackerKey(s.key, persistedOrigin.cardKey)
+                val existing = choicePhases[originKey]
+                if ((existing == null || existing === ChoiceCardPhase.Idle || existing is ChoiceCardPhase.Enqueued) &&
+                    matched.none { it.first == originKey }
+                ) {
+                    matched += originKey to persistedOrigin.optionIndex
                 }
+            }
+            matched.forEach { (key, optionIndex) ->
+                when (delivery) {
+                    SteerDelivery.Accepted -> {
+                        choicePhases[key] = ChoiceCardPhase.Accepted(optionIndex)
+                        rejectedChoiceEntries.remove(key)
+                    }
+                    SteerDelivery.Unknown -> {
+                        choicePhases[key] = ChoiceCardPhase.Uncertain(optionIndex)
+                        rejectedChoiceEntries.remove(key)
+                    }
+                    SteerDelivery.Rejected -> Unit
+                }
+            }
         }
     }
 
@@ -816,17 +861,33 @@ internal class TurnDispatchController(
     private fun claimQueuedChoiceForDispatch(
         s: SessionState,
         entryId: String,
+        persistedOrigin: QueuedChoiceCardOrigin? = null,
     ): List<Pair<String, Int>> {
         if (entryId.isBlank()) return emptyList()
         val prefix = "${s.key}\u0000"
+        val profile = s.botProfile
+        val sid = verifiedChoiceSessionId(s)
         return synchronized(choiceTrackerLock) {
-            choicePhases.entries
-                .filter { (key, phase) ->
-                    key.startsWith(prefix) && phase is ChoiceCardPhase.Enqueued && phase.entryId == entryId
-                }.map { (key, phase) -> key to (phase as ChoiceCardPhase.Enqueued).index }
-                .onEach { (key, optionIndex) ->
-                    choicePhases[key] = ChoiceCardPhase.Waiting(optionIndex)
+            val matched =
+                choicePhases.entries
+                    .filter { (key, phase) ->
+                        key.startsWith(prefix) && phase is ChoiceCardPhase.Enqueued && phase.entryId == entryId
+                    }.map { (key, phase) -> key to (phase as ChoiceCardPhase.Enqueued).index }
+                    .toMutableList()
+            if (persistedOrigin != null &&
+                persistedOrigin.matches(profile, sid, persistedOrigin.cardKey)
+            ) {
+                val originKey = choiceTrackerKey(s.key, persistedOrigin.cardKey)
+                val existing = choicePhases[originKey]
+                if ((existing == null || existing === ChoiceCardPhase.Idle || existing is ChoiceCardPhase.Enqueued) &&
+                    matched.none { it.first == originKey }
+                ) {
+                    matched += originKey to persistedOrigin.optionIndex
                 }
+            }
+            matched.onEach { (key, optionIndex) ->
+                choicePhases[key] = ChoiceCardPhase.Waiting(optionIndex)
+            }
         }
     }
 
@@ -890,10 +951,7 @@ internal class TurnDispatchController(
                 ?: return false
         if (trimmed.isEmpty() || cardKey.isBlank()) return false
         val trackerKey = choiceTrackerKey(s.key, cardKey)
-        if (synchronized(choiceTrackerLock) {
-                (choicePhases[trackerKey] ?: ChoiceCardPhase.Idle) !== ChoiceCardPhase.Idle
-            }
-        ) {
+        if (choicePhaseFor(s, cardKey) !== ChoiceCardPhase.Idle) {
             return false
         }
         if (access.hasGroupRoom(s) || s.hostedRoomKey != null) return false
@@ -937,7 +995,21 @@ internal class TurnDispatchController(
         if (returnedEntry == null) {
             if (s.queue.paused && !onlyDrafts) return false
             if (s.queue.entries.isNotEmpty() && !onlyDrafts) {
-                val enqueued = s.enqueuePrompt(trimmed, attachments = emptyList(), consumeDraft = false)
+                val originProfile = s.botProfile?.takeIf(String::isNotBlank)
+                val originSid = verifiedChoiceSessionId(s)
+                val choiceOrigin =
+                    if (originProfile != null && originSid != null) {
+                        QueuedChoiceCardOrigin(originProfile, originSid, cardKey, optionIndex)
+                    } else {
+                        null
+                    }
+                val enqueued =
+                    s.enqueuePrompt(
+                        trimmed,
+                        attachments = emptyList(),
+                        consumeDraft = false,
+                        choiceOrigin = choiceOrigin,
+                    )
                 if (enqueued) {
                     val entryId =
                         s.queue.entries

@@ -705,7 +705,10 @@ class SessionState(
             val retainedIds =
                 buildSet(next.entries.size + 1) {
                     next.entries.forEach { add(it.id) }
-                    next.steering?.prompt?.id?.let(::add)
+                    next.steering
+                        ?.prompt
+                        ?.id
+                        ?.let(::add)
                 }
             val removedIds = previousEntries.mapNotNull { entry -> entry.id.takeIf { it !in retainedIds } }
             if (removedIds.isNotEmpty()) {
@@ -1022,7 +1025,7 @@ class ChatState internal constructor(
     }
 
     internal var onQueuedEntriesRemoved: ((SessionState, List<String>) -> Unit)? = null
-    internal var onQueuedEntrySteerSettled: ((SessionState, String, SteerDelivery) -> Unit)? = null
+    internal var onQueuedEntrySteerSettled: ((SessionState, String, QueuedChoiceCardOrigin?, SteerDelivery) -> Unit)? = null
 
     private fun createSessionState(key: String): SessionState =
         SessionState(key).also { created ->

@@ -1011,7 +1011,7 @@ internal class TurnOrchestrator(
     fun choicePhaseFor(
         s: SessionState,
         cardKey: String,
-    ): ChoiceCardPhase = dispatch.choicePhaseFor(s.key, cardKey)
+    ): ChoiceCardPhase = dispatch.choicePhaseFor(s, cardKey)
 
     fun chooseCardOption(
         s: SessionState,

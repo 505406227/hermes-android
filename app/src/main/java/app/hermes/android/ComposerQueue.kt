@@ -3,6 +3,45 @@ package app.hermes.android
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal data class QueuedChoiceCardOrigin(
+    val profile: String,
+    val sessionId: String,
+    val cardKey: String,
+    val optionIndex: Int,
+) {
+    fun matches(
+        currentProfile: String?,
+        currentSessionId: String?,
+        targetCardKey: String,
+    ): Boolean =
+        profile.isNotBlank() &&
+            sessionId.isNotBlank() &&
+            cardKey.isNotBlank() &&
+            optionIndex >= 0 &&
+            profile == currentProfile &&
+            sessionId == currentSessionId &&
+            cardKey == targetCardKey
+
+    fun encode(): JSONObject =
+        JSONObject()
+            .put("profile", profile)
+            .put("sessionId", sessionId)
+            .put("cardKey", cardKey)
+            .put("optionIndex", optionIndex)
+
+    companion object {
+        fun decode(json: JSONObject?): QueuedChoiceCardOrigin? {
+            if (json == null) return null
+            val profile = (json.opt("profile") as? String).orEmpty()
+            val sessionId = (json.opt("sessionId") as? String).orEmpty()
+            val cardKey = (json.opt("cardKey") as? String).orEmpty()
+            val optionIndex = (json.opt("optionIndex") as? Number)?.toInt() ?: -1
+            if (profile.isBlank() || sessionId.isBlank() || cardKey.isBlank() || optionIndex < 0) return null
+            return QueuedChoiceCardOrigin(profile, sessionId, cardKey, optionIndex)
+        }
+    }
+}
+
 internal data class QueuedPrompt(
     val id: String,
     val text: String,
@@ -17,6 +56,8 @@ internal data class QueuedPrompt(
     val firstTurn: FirstTurnModel? = null,
     // Keep separation across process death without restoring background dispatch authority.
     val separateDraft: Boolean = fromBubble,
+    // Verified source identity for mo-choices cards so queued entries survive restart without text matching.
+    val choiceOrigin: QueuedChoiceCardOrigin? = null,
 ) {
     val canClearWithQueue: Boolean get() = !uncertain && !draftOnly
 
@@ -28,6 +69,7 @@ internal data class QueuedPrompt(
             if (uncertain) put("uncertain", true)
             if (draftOnly) put("draftOnly", true)
             if (separateDraft) put("separateDraft", true)
+            choiceOrigin?.let { put("choiceOrigin", it.encode()) }
             writeFirstTurn(firstTurn)
         }
 }
@@ -239,6 +281,7 @@ internal data class ComposerQueue(
                     draftOnly = json.optBoolean("draftOnly") || firstTurn != null,
                     firstTurn = firstTurn,
                     separateDraft = json.optBoolean("separateDraft"),
+                    choiceOrigin = QueuedChoiceCardOrigin.decode(json.optJSONObject("choiceOrigin")),
                 )
             }
         }

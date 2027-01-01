@@ -15,7 +15,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
-import java.nio.file.Files
 
 class SessionQueryScopeTest {
     @Test
@@ -59,70 +58,65 @@ class SessionQueryScopeTest {
         assertNull(hit.copy(entry = raw.copy(aliases = raw.aliases + foreign)).physicalBranchAccessKeys(index))
 
         // Confirmed fork tip excludes denied parent root while still enforcing unresolved aliases and permanent revocation.
-        val tempDir = Files.createTempDirectory("session-query-branch").toFile()
+        val origin = "https://example.invalid/".toHttpUrl()
+        val client = OkHttpClient.Builder().addInterceptor { error("No network") }.build()
+        val auth =
+            HermesNativeAuth(
+                origin,
+                client,
+                object : NativeCredentialStore {
+                    override fun read() = NativeCredentials("test", "fixture", 4_000_000_000L, "reader")
+
+                    override fun write(credentials: NativeCredentials?) = error("No write")
+                },
+            )
+        val api = Api(origin, client, auth)
+        val profiles =
+            BotProfileStore(
+                BotProfileClient { _, _, _ -> error("No profile requests") },
+                loadDirectory = { NativeProfileDirectory("alpha", listOf("alpha")) },
+                dispatcher = Dispatchers.Unconfined,
+            )
+        val state = ChatState(ComposerDraftStore(ChatReadingPositionStoreTest.InMemoryReadingPrefs())).apply { logged = true }
+        val sprint =
+            SprintWorkspaceController(
+                OfflineComposerFixture(),
+                api,
+                "acct",
+                state.appScope,
+                { state.authGeneration },
+                { state.logged },
+            )
         try {
-            val origin = "https://example.invalid/".toHttpUrl()
-            val client = OkHttpClient.Builder().addInterceptor { error("No network") }.build()
-            val auth =
-                HermesNativeAuth(
-                    origin,
-                    client,
-                    object : NativeCredentialStore {
-                        override fun read() = NativeCredentials("test", "fixture", 4_000_000_000L, "reader")
+            runBlocking { profiles.refreshDirectory() }
+            val access = TaskAccess(api, state, profiles, sprint)
+            val owner = requireNotNull(access.owner("alpha"))
+            val tipKeys = requireNotNull(hit.physicalBranchAccessKeys(index))
+            assertFalse(tipKeys.any { it.rawSessionId() == "root" })
+            assertTrue(tipKeys.any { it.rawSessionId() == "tip" })
+            assertTrue(tipKeys.any { it.rawSessionId() == "older" })
 
-                        override fun write(credentials: NativeCredentials?) = error("No write")
-                    },
-                )
-            val api = Api(origin, client, auth)
-            val profiles =
-                BotProfileStore(
-                    BotProfileClient { _, _, _ -> error("No profile requests") },
-                    loadDirectory = { NativeProfileDirectory("alpha", listOf("alpha")) },
-                    dispatcher = Dispatchers.Unconfined,
-                )
-            val state = ChatState(ComposerDraftStore(DeliveryPersistenceTest.Device(tempDir))).apply { logged = true }
-            val sprint =
-                SprintWorkspaceController(
-                    OfflineComposerFixture(),
-                    api,
-                    "acct",
-                    state.appScope,
-                    { state.authGeneration },
-                    { state.logged },
-                )
-            try {
-                runBlocking { profiles.refreshDirectory() }
-                val access = TaskAccess(api, state, profiles, sprint)
-                val owner = requireNotNull(access.owner("alpha"))
-                val tipKeys = requireNotNull(hit.physicalBranchAccessKeys(index))
-                assertFalse(tipKeys.any { it.rawSessionId() == "root" })
-                assertTrue(tipKeys.any { it.rawSessionId() == "tip" })
-                assertTrue(tipKeys.any { it.rawSessionId() == "older" })
+            // Denying confirmed fork parent keeps independent tip readable.
+            sprint.markPhysicalSessionDenied(root)
+            val canOpenAfterParentDeny = access.captureDirectoryPermission(owner, tipKeys)
+            assertTrue(hit.canReadPhysicalHit(index) { !sprint.isPhysicalSessionDenied("alpha", it) })
+            assertTrue(canOpenAfterParentDeny())
 
-                // Denying confirmed fork parent keeps independent tip readable.
-                sprint.markPhysicalSessionDenied(root)
-                val canOpenAfterParentDeny = access.captureDirectoryPermission(owner, tipKeys)
-                assertTrue(hit.canReadPhysicalHit(index) { !sprint.isPhysicalSessionDenied("alpha", it) })
-                assertTrue(canOpenAfterParentDeny())
+            // Denying an unresolved alias blocks both physical hit read and captured permission.
+            sprint.markPhysicalSessionDenied(older)
+            assertFalse(hit.canReadPhysicalHit(index) { !sprint.isPhysicalSessionDenied("alpha", it) })
+            assertFalse(canOpenAfterParentDeny())
 
-                // Denying an unresolved alias blocks both physical hit read and captured permission.
-                sprint.markPhysicalSessionDenied(older)
-                assertFalse(hit.canReadPhysicalHit(index) { !sprint.isPhysicalSessionDenied("alpha", it) })
-                assertFalse(canOpenAfterParentDeny())
-
-                // Denying tip itself permanently invalidates captured permission even after re-grant.
-                sprint.confirmPhysicalSessionAvailable(older)
-                val beforeTipDeny = access.captureDirectoryPermission(owner, tipKeys)
-                assertTrue(beforeTipDeny())
-                sprint.markPhysicalSessionDenied(tip)
-                assertFalse(beforeTipDeny())
-                sprint.confirmPhysicalSessionAvailable(tip)
-                assertFalse(beforeTipDeny())
-            } finally {
-                api.deactivate()
-            }
+            // Denying tip itself permanently invalidates captured permission even after re-grant.
+            sprint.confirmPhysicalSessionAvailable(older)
+            val beforeTipDeny = access.captureDirectoryPermission(owner, tipKeys)
+            assertTrue(beforeTipDeny())
+            sprint.markPhysicalSessionDenied(tip)
+            assertFalse(beforeTipDeny())
+            sprint.confirmPhysicalSessionAvailable(tip)
+            assertFalse(beforeTipDeny())
         } finally {
-            tempDir.deleteRecursively()
+            api.deactivate()
         }
     }
 

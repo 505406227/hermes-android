@@ -6,9 +6,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -43,6 +45,7 @@ import java.net.InetAddress
 import java.net.Proxy
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -91,12 +94,15 @@ class ChoiceCardDraftIsolationDeviceTest {
         val rejectFirstSubmit: Boolean,
         val emitCompleteOnAccept: Boolean,
         private val uploadRpcMethods: Set<String>,
+        initialWorkingActivity: Boolean = false,
+        private val historyRows: List<Pair<Long, String>> = listOf(11L to choiceMarkdown),
     ) : AutoCloseable {
         val frames = CopyOnWriteArrayList<JSONObject>()
         val httpPaths = CopyOnWriteArrayList<String>()
         val submitCount = AtomicInteger(0)
         val acceptedSubmitCount = AtomicInteger(0)
         val uploadCount = AtomicInteger(0)
+        private val reportWorkingUntilResume = AtomicBoolean(initialWorkingActivity)
         private val nowSec = System.currentTimeMillis() / 1000.0
         private val cert = HeldCertificate.Builder().addSubjectAlternativeName("127.0.0.1").build()
         private val serverKeys = HandshakeCertificates.Builder().heldCertificate(cert).build()
@@ -142,14 +148,16 @@ class ChoiceCardDraftIsolationDeviceTest {
                                 val profile = url.queryParameter("profile").orEmpty().ifBlank { "default" }
                                 val limit = url.queryParameter("limit")?.toIntOrNull() ?: 50
                                 val offset = url.queryParameter("offset")?.toIntOrNull() ?: 0
-                                val messages =
-                                    JSONArray().put(
+                                val messages = JSONArray()
+                                historyRows.forEachIndexed { idx, (msgId, body) ->
+                                    messages.put(
                                         JSONObject()
-                                            .put("id", 11L)
+                                            .put("id", msgId)
                                             .put("role", "assistant")
-                                            .put("content", choiceMarkdown)
-                                            .put("timestamp", nowSec - 30.0),
+                                            .put("content", body)
+                                            .put("timestamp", nowSec - 30.0 + idx),
                                     )
+                                }
                                 MockResponse()
                                     .setResponseCode(200)
                                     .addHeader("Content-Type", "application/json")
@@ -181,11 +189,11 @@ class ChoiceCardDraftIsolationDeviceTest {
                                             .put("title", "选择出发城市")
                                             .put("profile", "default")
                                             .put("source", "gateway")
-                                            .put("message_count", 1)
+                                            .put("message_count", historyRows.size)
                                             .put("started_at", nowSec - 60.0)
                                             .put("last_active", nowSec)
                                             .put("last_active_at", nowSec)
-                                            .put("running", false)
+                                            .put("running", reportWorkingUntilResume.get())
                                             .put("archived", false),
                                     )
                                 }
@@ -255,9 +263,21 @@ class ChoiceCardDraftIsolationDeviceTest {
                                             ),
                                         ),
                                     )
-                                "session.active_list", "session.list" ->
+                                "session.active_list" -> {
+                                    val activeRows = JSONArray()
+                                    if (reportWorkingUntilResume.get()) {
+                                        activeRows.put(
+                                            JSONObject()
+                                                .put("id", sessionId)
+                                                .put("status", "working"),
+                                        )
+                                    }
+                                    webSocket.send(ackJson(req, JSONObject().put("sessions", activeRows)))
+                                }
+                                "session.list" ->
                                     webSocket.send(ackJson(req, JSONObject().put("sessions", JSONArray())))
-                                "session.resume" ->
+                                "session.resume" -> {
+                                    reportWorkingUntilResume.set(false)
                                     webSocket.send(
                                         ackJson(
                                             req,
@@ -267,12 +287,14 @@ class ChoiceCardDraftIsolationDeviceTest {
                                                 .put("replay_epoch", epoch)
                                                 .put("last_sequence", 0L)
                                                 .put("subscription_id", "sub-$sessionId")
+                                                .put("running", false)
                                                 .put("pending", JSONArray())
                                                 .put("authority_epoch", 1L)
                                                 .put("execution_generation", 1L)
                                                 .put("queue_held", false),
                                         ),
                                     )
+                                }
                                 "session.detach" ->
                                     webSocket.send(ackJson(req, JSONObject().put("detached", true)))
                                 "config.set" -> webSocket.send(ackJson(req, JSONObject()))
@@ -385,6 +407,7 @@ class ChoiceCardDraftIsolationDeviceTest {
     private fun withRegisteredMainActivity(
         server: SyntheticMainServer,
         sid: String,
+        historyRows: List<Pair<Long, String>> = listOf(11L to choiceMarkdown),
         seedSession: (ChatState, SessionState) -> Unit = { _, _ -> },
         block: (ActivityScenario<MainActivity>, AccountStorageScope, DashboardAccount) -> Unit,
     ) {
@@ -447,7 +470,7 @@ class ChoiceCardDraftIsolationDeviceTest {
                                 lastActiveAt = nowMs,
                                 storedSessionId = previewKey,
                                 lineageRootId = previewKey,
-                                messageCount = 1,
+                                messageCount = historyRows.size,
                             ),
                         ),
                     snapshot = true,
@@ -457,7 +480,7 @@ class ChoiceCardDraftIsolationDeviceTest {
                 val read = search.beginHistoryRead(previewKey, 0)
                 search.recordHistory(
                     storedSessionId = previewKey,
-                    messages = listOf(SessionMessage("assistant", choiceMarkdown, serverId = 11L)),
+                    messages = historyRows.map { (msgId, body) -> SessionMessage("assistant", body, serverId = msgId) },
                     latestPageHasMore = false,
                     read = read,
                 )
@@ -473,13 +496,13 @@ class ChoiceCardDraftIsolationDeviceTest {
                             state.sessions.values.firstOrNull { it.sessionId == sid }
                                 ?: state.trackSession(sid, "default", fromNativeCreate = true).also {
                                     it.messages =
-                                        listOf(
+                                        historyRows.map { (msgId, body) ->
                                             ChatMsg(
                                                 "assistant",
-                                                listOf(Part.Text(choiceMarkdown)),
-                                                serverId = 11L,
-                                            ),
-                                        )
+                                                listOf(Part.Text(body)),
+                                                serverId = msgId,
+                                            )
+                                        }
                                     it.noMore = true
                                 }
                         if (state.sessions.values.none { it.botProfile == "other" }) {
@@ -691,21 +714,22 @@ class ChoiceCardDraftIsolationDeviceTest {
             rejectFirstSubmit = false,
             emitCompleteOnAccept = true,
             uploadRpcMethods = uploadRpcMethods,
+            initialWorkingActivity = true,
         ).use { server ->
             withRegisteredMainActivity(server, sid) { scenario, _, _ ->
                 try {
-                    // Attach the session through the real directory sidebar UI so real MainActivity
-                    // executes session.resume -> useDirectoryAttachment (no direct state poking).
+                    val qualifiedSid = profileSessionKey("default", sid)
+                    // Wait until client has genuinely observed working activity and listed the session
+                    // before opening via the real sidebar UI so DirectorySessionRouter takes AttachLiveStream.
                     ui.waitUntil(10_000L) {
-                        var listed = false
+                        var readyToAttach = false
                         scenario.onActivity { activity ->
                             val state = activity.workspaceState() ?: return@onActivity
-                            listed =
-                                state.directory
-                                    .sessions()
-                                    .any { it.storedSessionId == profileSessionKey("default", sid) }
+                            readyToAttach =
+                                state.directory.sessions().any { it.storedSessionId == qualifiedSid } &&
+                                state.directory.activities[qualifiedSid] == NativeSessionActivity.Working
                         }
-                        listed
+                        readyToAttach
                     }
                     val sidebarLabel = context.getString(R.string.parity_menu_recents)
                     ui.onNode(hasContentDescription(sidebarLabel, substring = true)).performClick()
@@ -716,14 +740,11 @@ class ChoiceCardDraftIsolationDeviceTest {
                     ui.waitUntil(10_000L) {
                         var attached = false
                         scenario.onActivity { activity ->
-                            val session =
-                                activity
-                                    .workspaceState()
-                                    ?.sessions
-                                    ?.values
-                                    ?.firstOrNull { it.sessionId == sid }
-                                    ?: return@onActivity
-                            attached = session.attachmentState == AttachmentState.Attached
+                            val state = activity.workspaceState() ?: return@onActivity
+                            val session = state.sessions.values.firstOrNull { it.sessionId == sid } ?: return@onActivity
+                            attached =
+                                session.attachmentState == AttachmentState.Attached &&
+                                state.directory.activities[qualifiedSid] != NativeSessionActivity.Working
                         }
                         attached
                     }
@@ -846,6 +867,114 @@ class ChoiceCardDraftIsolationDeviceTest {
                 } finally {
                     savedFile?.let(ComposerAttachmentStore(context)::discard)
                 }
+            }
+        }
+    }
+
+    /**
+     * Uses `ActivityScenario.recreate()` (distinct from OS process kill) to verify persisted
+     * `QueuedChoiceCardOrigin` prevents duplicate enqueue of card 1 after recreate without
+     * blocking an identical-text card 2 in the same session (#1856 item 4).
+     */
+    @Test
+    fun recreatedPausedChoiceQueuePreventsDuplicateEnqueueWithoutBlockingSameTextCard() {
+        val sid = "sid-choice-recreate"
+        val twoCards = listOf(11L to choiceMarkdown, 12L to choiceMarkdown)
+        SyntheticMainServer(
+            sessionId = sid,
+            epoch = epoch,
+            choiceMarkdown = choiceMarkdown,
+            rejectFirstSubmit = false,
+            emitCompleteOnAccept = false,
+            uploadRpcMethods = uploadRpcMethods,
+            historyRows = twoCards,
+        ).use { server ->
+            withRegisteredMainActivity(
+                server = server,
+                sid = sid,
+                historyRows = twoCards,
+                seedSession = { _, session ->
+                    session.holdQueue(true)
+                    assertTrue(
+                        session.saveComposer(
+                            ComposerQueue(
+                                entries = listOf(QueuedPrompt(id = "q-lead", text = "先保留这条")),
+                                paused = false,
+                            ),
+                        ),
+                    )
+                },
+            ) { scenario, _, _ ->
+                val choiceButton = hasRole(Role.Button) and hasText("北京")
+                ui.waitUntil(10_000L) {
+                    runCatching { ui.onAllNodesWithText("北京").fetchSemanticsNodes().size >= 2 }.isSuccess
+                }
+                ui.onAllNodesWithText("北京")[0].performClick()
+                ui.waitUntil(5_000L) {
+                    var enqueued = false
+                    scenario.onActivity { activity ->
+                        val session =
+                            checkNotNull(activity.workspaceState())
+                                .sessions.values
+                                .single { it.sessionId == sid }
+                        enqueued = session.queue.entries.size == 2 && session.queue.entries.last().choiceOrigin != null
+                    }
+                    enqueued
+                }
+                ui.onNodeWithText("⏳").assertExists()
+
+                // Pause queue and recreate Activity (not OS process kill).
+                scenario.onActivity { activity ->
+                    val session =
+                        checkNotNull(activity.workspaceState())
+                            .sessions.values
+                            .single { it.sessionId == sid }
+                    assertTrue(session.saveComposer(session.queue.copy(paused = true)))
+                }
+                scenario.recreate()
+                ui.waitUntil(10_000L) {
+                    var ready = false
+                    scenario.onActivity { activity ->
+                        val state = activity.workspaceState() ?: return@onActivity
+                        if (!state.restored || !state.queueRestoreReady) return@onActivity
+                        val reloaded = state.sessions.values.firstOrNull { it.sessionId == sid } ?: return@onActivity
+                        if (reloaded.queue.entries.size == 2 && reloaded.queue.entries.last().choiceOrigin != null) {
+                            state.currentKey = reloaded.key
+                            ready = true
+                        }
+                    }
+                    ready
+                }
+                ui.waitUntil(10_000L) {
+                    runCatching { ui.onNodeWithText("⏳").assertExists() }.isSuccess
+                }
+                // Card 1 remains locked after recreate; tapping it cannot duplicate-enqueue.
+                val buttonsAfterRecreate = ui.onAllNodes(choiceButton)
+                buttonsAfterRecreate[0].assertIsNotEnabled()
+                buttonsAfterRecreate[1].assertIsEnabled()
+                scenario.onActivity { activity ->
+                    val session =
+                        checkNotNull(activity.workspaceState())
+                            .sessions.values
+                            .single { it.sessionId == sid }
+                    assertEquals(2, session.queue.entries.size)
+                    // Resume from paused state so card 2 can independently enqueue a 3rd item (still held).
+                    session.holdQueue(true)
+                    assertTrue(session.saveComposer(session.queue.copy(paused = false)))
+                }
+                ui.onAllNodes(choiceButton)[1].performClick()
+                ui.waitUntil(5_000L) {
+                    var count = 0
+                    scenario.onActivity { activity ->
+                        val session =
+                            checkNotNull(activity.workspaceState())
+                                .sessions.values
+                                .single { it.sessionId == sid }
+                        count = session.queue.entries.size
+                    }
+                    count == 3
+                }
+                assertEquals(0, server.submitCount.get())
             }
         }
     }

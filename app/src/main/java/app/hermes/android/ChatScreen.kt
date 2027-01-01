@@ -1586,7 +1586,13 @@ internal fun ChatScreen(
                                             row.historyIndex,
                                             idx,
                                         ) {
-                                            "${m.serverId ?: m.localSubmissionId ?: m.nativeAdmissionId ?: row.historyIndex ?: idx}"
+                                            when {
+                                                m.serverId != null -> "srv:${m.serverId}"
+                                                m.localSubmissionId != null -> "loc:${m.localSubmissionId}"
+                                                m.nativeAdmissionId != null -> "adm:${m.nativeAdmissionId}"
+                                                row.historyIndex != null -> "hist:${row.historyIndex}"
+                                                else -> "idx:$idx"
+                                            }
                                         }
                                     ReadingMessage(reading, position, document, cardScopeKey = messageCardScope) {
                                         Column(
