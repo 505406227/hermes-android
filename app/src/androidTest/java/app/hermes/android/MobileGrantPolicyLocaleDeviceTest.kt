@@ -112,14 +112,26 @@ class MobileGrantPolicyLocaleDeviceTest {
                 setLocales(LocaleList(Locale.GERMAN, zhHansCn))
             }
         val multiLocaleContext = base.createConfigurationContext(multiConfig)
-        assertEquals(2, multiLocaleContext.resources.configuration.locales.size())
+        assertEquals(
+            2,
+            multiLocaleContext.resources.configuration.locales
+                .size(),
+        )
         assertEquals(
             "已归档 · 只读",
             multiLocaleContext.forHermesLocale(HermesLocale.ZH_CN).getString(R.string.composer_archived),
         )
         val pinnedContext = multiLocaleContext.forHermesLocale(HermesLocale.DE)
-        assertEquals(1, pinnedContext.resources.configuration.locales.size())
-        assertEquals("de", pinnedContext.resources.configuration.locales[0].language)
+        assertEquals(
+            1,
+            pinnedContext.resources.configuration.locales
+                .size(),
+        )
+        assertEquals(
+            "de",
+            pinnedContext.resources.configuration.locales[0]
+                .language,
+        )
         assertEquals("Transkribieren", pinnedContext.getString(R.string.composer_transcribe))
         assertEquals("Archived · Read-only", pinnedContext.getString(R.string.composer_archived))
 
