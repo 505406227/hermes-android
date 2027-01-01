@@ -367,8 +367,7 @@ internal fun workspaceOperationIssue(
     when (error) {
         is ServiceReadDeferred ->
             if (resources != null) {
-                serverRetryHint(resources, error.retryAtMs)?.let { "请$it。" }
-                    ?: connectionProblem(resources, error.issue)
+                error.localizedMessage(resources)
             } else {
                 error.message ?: error.issue.name
             }
@@ -1085,6 +1084,20 @@ internal class WorkspaceFileClient(
                 if (response.request.url != request.url || response.request.method != request.method) invalidResponse(writing)
                 if (code != 200) {
                     if (writing && (code in 200..399 || code == 408 || code >= 500 && code != 501)) invalidResponse(true)
+                    if (!writing && (code == 429 || code == 503)) {
+                        val now = services?.elapsed?.invoke() ?: (System.nanoTime() / 1_000_000L)
+                        val headerRetryAt =
+                            retryAfterMillis(response.header("Retry-After"), response.header("Date"))?.let { now + it }
+                        val serviceRetryAt = services?.state(services.requestTarget(request))?.retryAtMs
+                        val retryAtMs =
+                            when {
+                                headerRetryAt != null && serviceRetryAt != null -> maxOf(headerRetryAt, serviceRetryAt)
+                                else -> headerRetryAt ?: serviceRetryAt
+                            }
+                        if (code == 429 || retryAtMs != null) {
+                            throw ServiceReadDeferred(httpIssue(code), retryAtMs)
+                        }
+                    }
                     val reason =
                         when (code) {
                             400, 422 -> "请核对目录、名称和文件内容。"

@@ -3,6 +3,7 @@ package app.hermes.android
 import android.content.SharedPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Click intent captured at user action time so late turn mutations never upgrade an inspect into a resend. */
 internal enum class RetryLastIntent {
@@ -43,6 +44,12 @@ internal data class RetryLastRequest(
     val intent: RetryLastIntent,
     val identity: RetryLastIdentity? = null,
 ) {
+    private val consumed = AtomicBoolean(false)
+
+    internal val isConsumed: Boolean get() = consumed.get()
+
+    internal fun consumeForReplay(): Boolean = consumed.compareAndSet(false, true)
+
     fun matches(
         currentTurn: LiveTurn,
         currentNative: NativeTurnStream,

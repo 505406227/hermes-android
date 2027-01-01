@@ -11,34 +11,85 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 
 private const val LINKED_MEETING_UNAVAILABLE_HINT = "这次提议对应的工作群已不可访问"
 private const val PENDING_GROUP_CREATE_ERROR = "已有建群请求，请先确认上次发送结果"
 private const val OPENING_MESSAGE_SAVE_ERROR = "首条群消息未能保存"
 private const val MATERIALS_STILL_LOADING_ERROR = "材料仍在读取，完成后即可继续"
 private const val LOGIN_STATE_CHANGED_ERROR = "登录状态已变化"
+private const val GROUP_DRAFT_UPDATE_ERROR = "原草稿未能更新，可重新确认发送"
+
+/**
+ * Identity-scoped invite session binding the origin and the slot active when the invite opened.
+ * Uses reference equality so reopening with identical values still yields a distinct session.
+ */
+internal class WorkgroupInviteSession(
+    val origin: WorkgroupOrigin,
+    val boundSlot: String?,
+    val inviteKey: String,
+)
+
+internal fun resolveWorkgroupInviteKey(
+    origin: WorkgroupOrigin,
+    boundSlot: String?,
+): String {
+    val manualInvite = origin.key.startsWith("manual:")
+    return origin.editing?.key
+        ?: if (manualInvite && boundSlot != null) {
+            boundSlot
+        } else {
+            "meeting-source:${origin.key}"
+        }
+}
 
 @Stable
 internal class WorkgroupMeetingState {
-    var origin by mutableStateOf<WorkgroupOrigin?>(null)
+    var activeInvite by mutableStateOf<WorkgroupInviteSession?>(null)
         private set
     var plan by mutableStateOf<WorkgroupProposal?>(null)
         private set
 
+    val origin: WorkgroupOrigin?
+        get() = activeInvite?.origin
+
     fun open(
         origin: WorkgroupOrigin,
+        boundSlot: String?,
         plan: WorkgroupProposal?,
-    ) {
-        this.origin = origin
+    ): WorkgroupInviteSession {
+        val session =
+            WorkgroupInviteSession(
+                origin = origin,
+                boundSlot = boundSlot,
+                inviteKey = resolveWorkgroupInviteKey(origin, boundSlot),
+            )
+        activeInvite = session
         this.plan = plan
+        return session
     }
 
-    fun updatePlan(plan: WorkgroupProposal?) {
+    fun isCurrent(session: WorkgroupInviteSession): Boolean = activeInvite === session
+
+    fun updatePlan(
+        session: WorkgroupInviteSession,
+        plan: WorkgroupProposal?,
+    ): Boolean {
+        if (!isCurrent(session)) return false
         this.plan = plan
+        return true
+    }
+
+    fun clearIfCurrent(session: WorkgroupInviteSession): Boolean {
+        if (!isCurrent(session)) return false
+        activeInvite = null
+        plan = null
+        return true
     }
 
     fun clear() {
-        origin = null
+        activeInvite = null
         plan = null
     }
 }
@@ -167,6 +218,8 @@ internal class GroupAndWorkgroupState(
     val collaboration: CollaborationOverlayState = CollaborationOverlayState(),
     val sheets: GroupSheetVisibilityState = GroupSheetVisibilityState(),
 ) {
+    val activeInvite: WorkgroupInviteSession?
+        get() = meeting.activeInvite
     val meetingOrigin: WorkgroupOrigin?
         get() = meeting.origin
     val meetingPlan: WorkgroupProposal?
@@ -240,9 +293,10 @@ internal class GroupAndWorkgroupState(
         sheets.closeGroupContextSheet()
     }
 
-    fun dismissInvite() {
+    fun dismissInvite(inviteSession: WorkgroupInviteSession): Boolean {
+        if (!meeting.clearIfCurrent(inviteSession)) return false
         sheets.closeInvite()
-        meeting.clear()
+        return true
     }
 
     fun syncRoomChange(
@@ -354,6 +408,27 @@ internal fun buildPreparedMeetingRoom(
     )
 }
 
+internal fun updateMeetingPlanIfCurrent(
+    meeting: WorkgroupMeetingState,
+    inviteSession: WorkgroupInviteSession,
+    plan: WorkgroupProposal?,
+    savePlan: (String, WorkgroupProposal?) -> Unit,
+): Boolean {
+    if (!meeting.isCurrent(inviteSession)) return false
+    savePlan(inviteSession.origin.key, plan)
+    return meeting.updatePlan(inviteSession, plan)
+}
+
+internal fun runIfInviteCurrent(
+    meeting: WorkgroupMeetingState,
+    inviteSession: WorkgroupInviteSession,
+    block: (WorkgroupInviteSession) -> Unit,
+): Boolean {
+    if (!meeting.isCurrent(inviteSession)) return false
+    block(inviteSession)
+    return true
+}
+
 internal fun canUseCollaborationTarget(
     minimal: Boolean,
     isCurrentSession: Boolean,
@@ -384,26 +459,97 @@ internal fun canAppendCollaborationText(
         !hasSideImageDispatch &&
         !keptSteeringDraft
 
-internal fun isDetachedSearchMatchVisible(
-    match: DetachedSearchMatch,
-    canDisplayProfile: (String?) -> Boolean,
-    currentEpoch: (String) -> Long,
-): Boolean =
-    canDisplayProfile(match.botProfile) &&
-        (
-            match.qualifiedSessionKey.isBlank() ||
-                match.invalidationEpoch == currentEpoch(match.qualifiedSessionKey)
-        )
+internal fun shouldClearGroupReadingAnchor(
+    wasCurrent: Boolean,
+    newSend: Boolean,
+    hasPendingGroupEvent: Boolean,
+    currentReading: Pair<Long, Int>?,
+    initialReading: Pair<Long, Int>?,
+): Boolean = wasCurrent && newSend && !hasPendingGroupEvent && currentReading == initialReading
 
-internal fun isDetachedSearchMatchAllowed(
-    isSameMatch: Boolean,
-    match: DetachedSearchMatch,
-    currentEpoch: (String) -> Long,
+internal fun sendHostedGroupMessage(
+    scope: CoroutineScope,
+    appState: ChatState,
+    groups: HostedGroups,
+    session: SessionState,
+    text: String,
+    files: List<ComposerAttachment>,
+    consumeDraft: Boolean,
+    roomSlot: (SessionState) -> String?,
+    hasPendingGroupEvent: () -> Boolean,
+    onUnauthorized: (Int) -> Unit,
+    persist: () -> Unit,
+    finishEdit: (Boolean) -> Unit = {},
 ): Boolean {
-    val source = match.qualifiedSessionKey.takeIf { it.sessionProfile() == match.botProfile }
-    return isSameMatch &&
-        source != null &&
-        match.invalidationEpoch == currentEpoch(source)
+    val slot = roomSlot(session) ?: return false
+    val sourceRoom = groups.roomForDraft(slot) ?: return false
+    val position = groups.reading(sourceRoom)
+    val previous = groups.pending(sourceRoom)
+    val newSend = previous == null
+    val attempt =
+        GroupSendAttempt(
+            previous?.takeIf {
+                it.consumeDraft == consumeDraft && it.sameDraft(text, files)
+            },
+        )
+    if (session.groupSending || (text.isBlank() && files.isEmpty())) return false
+    val auth = appState.authGeneration
+    session.groupSending = true
+    scope.launch {
+        var accepted = false
+        try {
+            val confirmed = groups.send(slot, text, files, attempt, consumeDraft = consumeDraft)
+            if (auth != appState.authGeneration || !appState.logged) return@launch
+            accepted = true
+            if (consumeDraft) {
+                val remainingText = if (session.input.trim() == text.trim()) "" else session.input
+                check(
+                    session.saveComposer(
+                        session.queue,
+                        remainingText,
+                        session.draftAttachments - files.toSet(),
+                    ),
+                ) { GROUP_DRAFT_UPDATE_ERROR }
+            }
+            val wasCurrent = appState.current === session
+            groups.bind(confirmed.key, confirmed)
+            val target = appState.groupSession(confirmed.key, confirmed.profile, session)
+            if (wasCurrent) appState.currentKey = target.key
+            groups.finishSend(confirmed.key)
+            session.feedback.resolve(SessionIssue.Group)
+            target.feedback.resolve(SessionIssue.Group)
+            val shouldClearAnchor =
+                shouldClearGroupReadingAnchor(
+                    wasCurrent = wasCurrent,
+                    newSend = newSend,
+                    hasPendingGroupEvent = hasPendingGroupEvent(),
+                    currentReading = groups.reading(confirmed),
+                    initialReading = position,
+                )
+            if (shouldClearAnchor) {
+                // Recomposition can replace the list when the reply banner and keyboard close.
+                // Clear the previous anchor before that new list takes its initial position.
+                groups.saveReading(confirmed, null, 0)
+                target.groupSentRevision++
+            }
+            if (slot != confirmed.key) groups.bind(slot, null)
+            persist()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            if (auth == appState.authGeneration) {
+                if (error is ApiException && error.httpCode == 401) {
+                    onUnauthorized(auth)
+                } else {
+                    session.feedback.report(SessionIssue.Group, attempt.notice(error, files))
+                }
+            }
+        } finally {
+            session.groupSending = false
+            finishEdit(accepted)
+        }
+    }
+    return true
 }
 
 internal suspend fun runAuthorizedGroupMutation(
@@ -436,7 +582,7 @@ internal class WorkgroupMeetingController(
     private val groupState: GroupAndWorkgroupState,
     private val workgroupStore: WorkgroupDraftStore,
     private val groups: HostedGroups,
-    private val appState: AppState,
+    private val appState: ChatState,
     private val canDisplayProfile: (String?) -> Boolean,
     private val openGroup: (HostedGroupRoom) -> Unit,
     private val revealDestinationChat: () -> Unit,
@@ -445,7 +591,8 @@ internal class WorkgroupMeetingController(
     fun showMeeting(
         origin: WorkgroupOrigin,
         suggested: WorkgroupProposal?,
-    ) {
+        currentRoomSlot: String?,
+    ): WorkgroupInviteSession? {
         val linked = workgroupStore.destination(origin.key)
         if (linked != null && origin.editing == null) {
             val existing = groups.roomForDraft(linked)
@@ -454,49 +601,57 @@ internal class WorkgroupMeetingController(
             } else {
                 appState.hint = LINKED_MEETING_UNAVAILABLE_HINT
             }
-            return
+            return null
         }
         val resolvedPlan =
             workgroupStore.plan(origin.key)
                 ?: origin.editing?.let { workgroupStore.plan(it.key) }
                 ?: suggested
-        groupState.meeting.open(origin, resolvedPlan)
+        val inviteSession = groupState.meeting.open(origin, currentRoomSlot, resolvedPlan)
         resolvedPlan?.let { workgroupStore.save(origin.key, it) }
         if (origin.editing != null && !workgroupStore.hasMaterials(origin.key)) {
             workgroupStore.saveMaterials(origin.key, origin.localFiles)
         }
         groupState.sheets.openInvite()
+        return inviteSession
     }
 
-    fun updateMeeting(plan: WorkgroupProposal?) {
-        val origin = groupState.meetingOrigin ?: return
-        workgroupStore.save(origin.key, plan)
-        groupState.meeting.updatePlan(plan)
-    }
+    fun updateMeeting(
+        inviteSession: WorkgroupInviteSession,
+        plan: WorkgroupProposal?,
+    ): Boolean =
+        updateMeetingPlanIfCurrent(
+            meeting = groupState.meeting,
+            inviteSession = inviteSession,
+            plan = plan,
+            savePlan = workgroupStore::save,
+        )
 
     fun prepareMeeting(
+        inviteSession: WorkgroupInviteSession,
         candidate: HostedGroupRoom,
         plan: WorkgroupProposal,
-    ) {
-        val origin = requireNotNull(groupState.meetingOrigin)
-        val room = buildPreparedMeetingRoom(origin, candidate, plan, workgroupStore::draftId)
-        ensureMeetingRoomPreparable(
-            bound = groups.roomForDraft(room.key),
-            pending = groups.pending(room),
-        )
-        val target = appState.groupSession(room.key, room.profile)
-        val previous = workgroupStore.plan(room.key)
-        val opening = plan.openingForDraft(target.input, previous)
-        val files = workgroupStore.materials(origin.key)
-        groupAttachmentError(files)?.let { throw IllegalArgumentException(it) }
-        check(target.saveComposer(target.queue, opening, files)) { OPENING_MESSAGE_SAVE_ERROR }
-        groups.bind(room.key, room)
-        workgroupStore.link(origin.key, room, plan)
-        workgroupStore.releaseMaterials(origin.key)
-        appState.currentKey = target.key
-        if (origin.key.startsWith("inbox:")) revealDestinationChat()
-        persist()
-    }
+    ): Boolean =
+        runIfInviteCurrent(groupState.meeting, inviteSession) { active ->
+            val origin = active.origin
+            val room = buildPreparedMeetingRoom(origin, candidate, plan, workgroupStore::draftId)
+            ensureMeetingRoomPreparable(
+                bound = groups.roomForDraft(room.key),
+                pending = groups.pending(room),
+            )
+            val target = appState.groupSession(room.key, room.profile)
+            val previous = workgroupStore.plan(room.key)
+            val opening = plan.openingForDraft(target.input, previous)
+            val files = workgroupStore.materials(origin.key)
+            groupAttachmentError(files)?.let { throw IllegalArgumentException(it) }
+            check(target.saveComposer(target.queue, opening, files)) { OPENING_MESSAGE_SAVE_ERROR }
+            groups.bind(room.key, room)
+            workgroupStore.link(origin.key, room, plan)
+            workgroupStore.releaseMaterials(origin.key)
+            appState.currentKey = target.key
+            if (origin.key.startsWith("inbox:")) revealDestinationChat()
+            persist()
+        }
 }
 
 @Composable
@@ -504,7 +659,7 @@ internal fun rememberWorkgroupMeetingController(
     groupState: GroupAndWorkgroupState,
     workgroupStore: WorkgroupDraftStore,
     groups: HostedGroups,
-    appState: AppState,
+    appState: ChatState,
     canDisplayProfile: (String?) -> Boolean,
     openGroup: (HostedGroupRoom) -> Unit,
     revealDestinationChat: () -> Unit,
@@ -528,31 +683,6 @@ internal fun rememberWorkgroupMeetingController(
     }
 }
 
-internal class GroupOverlayStores(
-    val api: Api,
-    val appState: AppState,
-    val profiles: BotProfileStore,
-    val groups: HostedGroups,
-    val groupPeers: GroupPeerCoordinator,
-    val workgroupStore: WorkgroupDraftStore,
-    val workspaces: WorkspaceReadStores,
-    val taskAccess: TaskAccess,
-    val attachmentStore: ComposerAttachmentStore,
-    val chatContracts: Map<String, NativeChatContract>,
-)
-
-internal class GroupOverlayContext(
-    val palette: Palette,
-    val minimal: Boolean,
-    val session: SessionState,
-    val currentRoomSlot: String?,
-    val currentRoom: HostedGroupRoom?,
-    val primaryBot: String?,
-    val memberApprovalState: GroupMemberApprovalState,
-    val approvalActive: Boolean,
-    val detachedSearchMatch: DetachedSearchMatch?,
-)
-
 internal fun interface ReviewNativeStarter {
     suspend fun start(
         reviewer: SessionState,
@@ -564,43 +694,45 @@ internal fun interface ReviewNativeStarter {
     ): Boolean
 }
 
-internal class GroupOverlayActions(
-    val canDisplayProfile: (String?) -> Boolean,
-    val canEditTarget: (SessionState) -> Boolean,
-    val roomSlot: (SessionState) -> String?,
-    val isSessionDenied: (SessionState) -> Boolean,
-    val startReviewNative: ReviewNativeStarter,
-    val openWorkspaceSession: (String, String?) -> Boolean,
-    val openMemberApproval: (HostedGroupMember) -> Unit,
-    val revealDestinationChat: () -> Unit,
-    val onNewChat: () -> Unit,
-    val onUnauthorized: (Int) -> Unit,
-    val currentSearchInvalidationEpoch: (String) -> Long,
-    val onDismissDetachedSearchMatch: () -> Unit,
-)
-
 @Composable
-internal fun RootGroupAndWorkgroupOverlayHost(
+internal fun CollaborationOverlaysHost(
     groupState: GroupAndWorkgroupState,
-    stores: GroupOverlayStores,
-    meetingController: WorkgroupMeetingController,
-    context: GroupOverlayContext,
-    actions: GroupOverlayActions,
+    api: Api,
+    appState: ChatState,
+    profiles: BotProfileStore,
+    groups: HostedGroups,
+    workgroupStore: WorkgroupDraftStore,
+    workspaces: WorkspaceReadStores,
+    taskAccess: TaskAccess,
+    chatContracts: Map<String, NativeChatContract>,
+    minimal: Boolean,
+    session: SessionState,
+    canEditTarget: (SessionState) -> Boolean,
+    roomSlot: (SessionState) -> String?,
+    isSessionDenied: (SessionState) -> Boolean,
+    startReviewNative: ReviewNativeStarter,
+    openWorkspaceSession: (String, String?) -> Boolean,
+    revealDestinationChat: () -> Unit,
+    onUnauthorized: (Int) -> Unit,
 ) {
-    val latestContext by rememberUpdatedState(context)
-    val latestActions by rememberUpdatedState(actions)
-    val session = context.session
-    val appState = stores.appState
+    val latestMinimal by rememberUpdatedState(minimal)
+    val latestCanEditTarget by rememberUpdatedState(canEditTarget)
+    val latestRoomSlot by rememberUpdatedState(roomSlot)
+    val latestIsSessionDenied by rememberUpdatedState(isSessionDenied)
+    val latestStartReviewNative by rememberUpdatedState(startReviewNative)
+    val latestOpenWorkspaceSession by rememberUpdatedState(openWorkspaceSession)
+    val latestRevealDestinationChat by rememberUpdatedState(revealDestinationChat)
+    val latestOnUnauthorized by rememberUpdatedState(onUnauthorized)
 
     fun canUseCollaboration(target: TaskLocation): Boolean =
         canUseCollaborationTarget(
-            minimal = latestContext.minimal,
+            minimal = latestMinimal,
             isCurrentSession = appState.current === session,
-            matchesTaskAccess = stores.taskAccess.resolve(target) === session,
-            canEdit = latestActions.canEditTarget(session),
+            matchesTaskAccess = taskAccess.resolve(target) === session,
+            canEdit = latestCanEditTarget(session),
             stale = session.stale,
             hostedRoomKey = session.hostedRoomKey,
-            hasBoundRoom = latestActions.roomSlot(session)?.let(stores.groups::roomForDraft) != null,
+            hasBoundRoom = latestRoomSlot(session)?.let(groups::roomForDraft) != null,
         )
 
     fun appendCollaboration(
@@ -631,17 +763,17 @@ internal fun RootGroupAndWorkgroupOverlayHost(
             IndependentReviewDialog(
                 sourceKey = source,
                 initialMaterial = session.input.takeIf { canUseCollaboration(target) }.orEmpty(),
-                profiles = stores.profiles,
-                store = stores.workgroupStore,
-                api = stores.api,
-                caches = stores.workspaces,
-                access = stores.taskAccess,
+                profiles = profiles,
+                store = workgroupStore,
+                api = api,
+                caches = workspaces,
+                access = taskAccess,
                 sourceAllowed = { canUseCollaboration(target) },
                 sourceRetained = {
-                    stores.taskAccess.resolve(target) === session &&
-                        stores.workgroupStore.canReviewSource(source)
+                    taskAccess.resolve(target) === session &&
+                        workgroupStore.canReviewSource(source)
                 },
-                supportsFiles = { stores.chatContracts[it] != NativeChatContract.PlainDesktop },
+                supportsFiles = { chatContracts[it] != NativeChatContract.PlainDesktop },
                 onSubmit = { delivery, question, files ->
                     val lane = delivery.lane
                     val reviewer = appState.reserveReview(lane)
@@ -649,7 +781,7 @@ internal fun RootGroupAndWorkgroupOverlayHost(
                     try {
                         if (reviewer.fitsComposerAttachments(files)) {
                             started =
-                                latestActions.startReviewNative.start(
+                                latestStartReviewNative.start(
                                     reviewer = reviewer,
                                     question = question,
                                     submissionKey = lane.submission,
@@ -675,7 +807,7 @@ internal fun RootGroupAndWorkgroupOverlayHost(
                 },
                 onReturn = { appendCollaboration(target, it) },
                 onUnauthorized = {
-                    if (stores.taskAccess.active) latestActions.onUnauthorized(target.owner.login)
+                    if (taskAccess.active) latestOnUnauthorized(target.owner.login)
                 },
                 onDismiss = groupState::dismissIndependentReview,
                 onOpenReviewer = { lane ->
@@ -684,15 +816,15 @@ internal fun RootGroupAndWorkgroupOverlayHost(
                         appState.sessions.values.singleOrNull {
                             it.botProfile == lane.profile &&
                                 it.lastCreateKey == lane.submission &&
-                                !latestActions.isSessionDenied(it)
+                                !latestIsSessionDenied(it)
                         }
                     val opened =
                         when {
                             !canUseCollaboration(target) -> false
-                            id != null -> latestActions.openWorkspaceSession(id, lane.profile)
-                            pending != null && stores.taskAccess.locate(pending) != null -> {
+                            id != null -> latestOpenWorkspaceSession(id, lane.profile)
+                            pending != null && taskAccess.locate(pending) != null -> {
                                 appState.currentKey = pending.key
-                                latestActions.revealDestinationChat()
+                                latestRevealDestinationChat()
                                 true
                             }
                             else -> false
@@ -703,286 +835,287 @@ internal fun RootGroupAndWorkgroupOverlayHost(
             )
         }
     }
+}
 
-    val origin = groupState.meetingOrigin
-    val currentRoomSlot = context.currentRoomSlot
-    if (appState.logged && groupState.inviteGroup && origin != null) {
-        val manualInvite = origin.key.startsWith("manual:")
-        val inviteKey =
-            origin.editing?.key
-                ?: if (manualInvite && currentRoomSlot != null) {
-                    currentRoomSlot
-                } else {
-                    "meeting-source:${origin.key}"
-                }
-        val materialActions =
-            key(origin.key) {
-                rememberWorkgroupMaterialActions(origin, stores.workgroupStore, stores.attachmentStore)
-            }
-        HostedGroupInvite(
-            p = context.palette,
-            groups = stores.groups,
-            profile = origin.host,
-            draftKey = inviteKey,
-            profiles = stores.profiles,
-            preferredMember = session.botProfile ?: context.primaryBot,
-            workgroup = groupState.meetingPlan,
-            onWorkgroupChange = meetingController::updateMeeting,
-            onWorkgroupDone = { room, plan ->
-                check(!materialActions.busy) { MATERIALS_STILL_LOADING_ERROR }
-                meetingController.prepareMeeting(room, plan)
-            },
-            materials = {
-                groupState.meetingPlan?.let {
-                    WorkgroupMaterials(
-                        origin,
-                        stores.groups,
-                        stores.attachmentStore,
-                        it,
-                        meetingController::updateMeeting,
-                        materialActions,
-                        stores.workgroupStore,
-                    )
-                }
-            },
-            onDismiss = groupState::dismissInvite,
-        )
-    }
-
-    val currentRoom = context.currentRoom
-    if (appState.logged && currentRoom != null) {
-        val groupAuth = appState.authGeneration
-        val groupHist = stores.groups.history(currentRoom)
-        val groupCaps = stores.groups.manageCapabilities(currentRoom)
-        val canReadCurrentRoom =
-            actions.canDisplayProfile(currentRoom.profile) && stores.groups.canReadRoom(currentRoom)
-        val groupContextLoaded =
-            canReadCurrentRoom && (currentRoom.contextLoaded || groupHist.contextLoaded)
-        val groupContext =
-            when {
-                !groupContextLoaded -> HostedGroupRoomContext()
-                groupHist.contextLoaded -> groupHist.roomContext
-                else -> currentRoom.context
-            }
-        LaunchedEffect(currentRoom.key, canReadCurrentRoom, groupContextLoaded) {
-            groupState.sheets.syncRoomAccess(
-                canReadCurrentRoom = canReadCurrentRoom,
-                groupContextLoaded = groupContextLoaded,
-                onApprovalRevoked = { context.memberApprovalState.dismiss() },
-            )
-        }
-        val groupMemberEdit = stores.groups.memberEditState(currentRoom)
-        val groupProfileLabels =
-            stores.profiles.summaries.mapValues { (name, item) ->
-                item.label.takeIf { it.isNotBlank() } ?: name
-            }
-
-        suspend fun runGroupMutation(
-            capturedAuth: Int,
-            onSuccess: () -> Unit = {},
-            action: suspend () -> Unit,
-        ): Result<Unit> =
-            runAuthorizedGroupMutation(
-                capturedAuth = capturedAuth,
-                isLogged = { appState.logged },
-                currentAuth = { appState.authGeneration },
-                onUnauthorized = { latestActions.onUnauthorized(it) },
-                onSuccess = onSuccess,
-                action = action,
-            )
-
-        if (groupState.showMembers && canReadCurrentRoom) {
-            HostedGroupMembers(
-                p = context.palette,
-                room = currentRoom,
-                avatars = stores.profiles.avatars,
-                onMember = actions.openMemberApproval,
-                peerLinkStatus = stores.groups.peerLinkStatus(currentRoom),
-                leadMemberId = groupContext.leadMemberId,
-                canManageMembers = groupCaps.canUpdateMembers,
-                onManageMembers =
-                    if (groupCaps.canUpdateMembers) {
-                        groupState::openGroupMembersSheet
-                    } else {
-                        null
-                    },
-                hostCapabilitiesNote =
-                    if (stores.groups.cachedCapabilities(currentRoom.profile)?.supportsCreation == false) {
-                        SECONDARY_BOT_MEMBER_ONLY_NOTICE
-                    } else {
-                        null
-                    },
-                onDismiss = groupState::closeMembers,
-            )
-        }
-
-        if (groupState.showGroupManage &&
-            currentRoom.created &&
-            currentRoom.members.isNotEmpty() &&
-            canReadCurrentRoom
-        ) {
-            val manageAuth = groupAuth
-            val manageCaps = groupCaps
-            HostedGroupManageDialog(
-                roomName = currentRoom.name,
-                capabilities = manageCaps,
-                working = groupHist.working,
-                onRename =
-                    if (manageCaps.canRename) {
-                        { newName ->
-                            runGroupMutation(manageAuth) {
-                                stores.groups.renameRoom(currentRoom, newName)
-                            }
-                        }
-                    } else {
-                        null
-                    },
-                onStop =
-                    if (manageCaps.canStop) {
-                        {
-                            runGroupMutation(manageAuth) {
-                                stores.groups.stopRoom(currentRoom)
-                            }
-                        }
-                    } else {
-                        null
-                    },
-                onDisband =
-                    if (manageCaps.canDisband) {
-                        {
-                            runGroupMutation(
-                                capturedAuth = manageAuth,
-                                onSuccess = {
-                                    if (appState.current === session) latestActions.onNewChat()
-                                },
-                            ) {
-                                stores.groups.disbandRoom(currentRoom)
-                            }
-                        }
-                    } else {
-                        null
-                    },
-                bounded = groupHist.boundedState,
-                memberEditState = groupMemberEdit,
-                roomContext = groupContext,
-                onManageMembers =
-                    if (manageCaps.canUpdateMembers) {
-                        groupState::openGroupMembersSheet
-                    } else {
-                        null
-                    },
-                onEditContext =
-                    if (manageCaps.canEditContext) {
-                        groupState::openGroupContextSheet
-                    } else {
-                        null
-                    },
-                onContinueDiscussion =
-                    if (manageCaps.canContinue) {
-                        { eventId ->
-                            runGroupMutation(manageAuth) {
-                                stores.groups.continueDiscussion(
-                                    currentRoom,
-                                    expectedDiscussionEventId = eventId,
-                                )
-                            }
-                        }
-                    } else {
-                        null
-                    },
-                peerLinkStatus = stores.groups.peerLinkStatus(currentRoom),
-                peerRoom = currentRoom,
-                peerCoordinator = stores.groupPeers,
-                onDismiss = groupState::closeGroupManage,
-            )
-        }
-
-        if (groupState.showGroupMembersSheet && currentRoom.created && canReadCurrentRoom) {
-            HostedGroupMembersSheet(
-                roomName = currentRoom.name,
-                state = groupMemberEdit,
-                profileLabels = groupProfileLabels,
-                canChangeLead = groupCaps.canEditContext,
-                contextLoaded = groupContextLoaded,
-                onSave = { draft ->
-                    runGroupMutation(groupAuth) {
-                        applyGroupMemberAndLeadUpdate(
-                            room = currentRoom.copy(context = groupContext, contextLoaded = groupContextLoaded),
-                            draft = draft,
-                            labels = groupProfileLabels,
-                            canEditContext = groupCaps.canEditContext,
-                            updateMembers = { roomTarget, selected, labelsMap ->
-                                stores.groups.updateMembers(roomTarget, selected, labelsMap)
-                            },
-                            updateContext = { roomTarget, ctxDraft ->
-                                stores.groups.updateContext(roomTarget, ctxDraft, expected = roomTarget.context)
-                            },
+@Composable
+internal fun WorkgroupInviteHost(
+    groupState: GroupAndWorkgroupState,
+    meetingController: WorkgroupMeetingController,
+    appState: ChatState,
+    palette: Palette,
+    groups: HostedGroups,
+    profiles: BotProfileStore,
+    workgroupStore: WorkgroupDraftStore,
+    attachmentStore: ComposerAttachmentStore,
+    preferredMember: String?,
+) {
+    val inviteSession = groupState.activeInvite
+    if (appState.logged && groupState.inviteGroup && inviteSession != null) {
+        key(inviteSession) {
+            val origin = inviteSession.origin
+            val materialActions =
+                rememberWorkgroupMaterialActions(origin, workgroupStore, attachmentStore)
+            HostedGroupInvite(
+                p = palette,
+                groups = groups,
+                profile = origin.host,
+                draftKey = inviteSession.inviteKey,
+                profiles = profiles,
+                preferredMember = preferredMember,
+                workgroup = groupState.meetingPlan,
+                onWorkgroupChange = { plan ->
+                    meetingController.updateMeeting(inviteSession, plan)
+                },
+                onWorkgroupDone = { room, plan ->
+                    if (!groupState.meeting.isCurrent(inviteSession)) return@HostedGroupInvite
+                    check(!materialActions.busy) { MATERIALS_STILL_LOADING_ERROR }
+                    meetingController.prepareMeeting(inviteSession, room, plan)
+                },
+                materials = {
+                    groupState.meetingPlan?.let { plan ->
+                        WorkgroupMaterials(
+                            origin,
+                            groups,
+                            attachmentStore,
+                            plan,
+                            { next -> meetingController.updateMeeting(inviteSession, next) },
+                            materialActions,
+                            workgroupStore,
                         )
                     }
                 },
-                onDismiss = groupState::closeGroupMembersSheet,
-                peerLinkStatus = stores.groups.peerLinkStatus(currentRoom),
+                onDismiss = { groupState.dismissInvite(inviteSession) },
             )
         }
+    }
+}
 
-        if (groupState.showGroupContextSheet &&
-            currentRoom.created &&
-            canReadCurrentRoom &&
-            groupContextLoaded
-        ) {
-            HostedGroupContextSheet(
-                roomName = currentRoom.name,
-                roomKey = currentRoom.key,
-                initial = groupContext,
-                members = currentRoom.members,
-                contextLoaded = groupContextLoaded,
-                onSave = { draft ->
-                    runGroupMutation(groupAuth) {
-                        stores.groups.updateContext(currentRoom, draft, expected = groupContext)
-                    }
+@Composable
+internal fun CurrentGroupRoomSheetsHost(
+    groupState: GroupAndWorkgroupState,
+    appState: ChatState,
+    palette: Palette,
+    session: SessionState,
+    currentRoom: HostedGroupRoom?,
+    profiles: BotProfileStore,
+    groups: HostedGroups,
+    groupPeers: GroupPeerCoordinator,
+    memberApprovalState: GroupMemberApprovalState,
+    approvalActive: Boolean,
+    canDisplayProfile: (String?) -> Boolean,
+    openMemberApproval: (HostedGroupMember) -> Unit,
+    onNewChat: () -> Unit,
+    onUnauthorized: (Int) -> Unit,
+) {
+    val latestOnNewChat by rememberUpdatedState(onNewChat)
+    val latestOnUnauthorized by rememberUpdatedState(onUnauthorized)
+    if (!appState.logged || currentRoom == null) return
+
+    val groupAuth = appState.authGeneration
+    val groupHist = groups.history(currentRoom)
+    val groupCaps = groups.manageCapabilities(currentRoom)
+    val canReadCurrentRoom =
+        canDisplayProfile(currentRoom.profile) && groups.canReadRoom(currentRoom)
+    val groupContextLoaded =
+        canReadCurrentRoom && (currentRoom.contextLoaded || groupHist.contextLoaded)
+    val groupContext =
+        when {
+            !groupContextLoaded -> HostedGroupRoomContext()
+            groupHist.contextLoaded -> groupHist.roomContext
+            else -> currentRoom.context
+        }
+    LaunchedEffect(currentRoom.key, canReadCurrentRoom, groupContextLoaded) {
+        groupState.sheets.syncRoomAccess(
+            canReadCurrentRoom = canReadCurrentRoom,
+            groupContextLoaded = groupContextLoaded,
+            onApprovalRevoked = { memberApprovalState.dismiss() },
+        )
+    }
+    val groupMemberEdit = groups.memberEditState(currentRoom)
+    val groupProfileLabels =
+        profiles.summaries.mapValues { (name, item) ->
+            item.label.takeIf { it.isNotBlank() } ?: name
+        }
+
+    suspend fun runGroupMutation(
+        capturedAuth: Int,
+        onSuccess: () -> Unit = {},
+        action: suspend () -> Unit,
+    ): Result<Unit> =
+        runAuthorizedGroupMutation(
+            capturedAuth = capturedAuth,
+            isLogged = { appState.logged },
+            currentAuth = { appState.authGeneration },
+            onUnauthorized = { latestOnUnauthorized(it) },
+            onSuccess = onSuccess,
+            action = action,
+        )
+
+    if (groupState.showMembers && canReadCurrentRoom) {
+        HostedGroupMembers(
+            p = palette,
+            room = currentRoom,
+            avatars = profiles.avatars,
+            onMember = openMemberApproval,
+            peerLinkStatus = groups.peerLinkStatus(currentRoom),
+            leadMemberId = groupContext.leadMemberId,
+            canManageMembers = groupCaps.canUpdateMembers,
+            onManageMembers =
+                if (groupCaps.canUpdateMembers) {
+                    groupState::openGroupMembersSheet
+                } else {
+                    null
                 },
-                onDismiss = groupState::closeGroupContextSheet,
-            )
-        }
-
-        context.memberApprovalState.current
-            ?.takeIf { context.approvalActive && actions.canDisplayProfile(it.member.profile) }
-            ?.let { active ->
-                MemberApprovalSheet(
-                    stores.profiles,
-                    currentRoom,
-                    active.member,
-                    active.owner.grant,
-                    active.allowed,
-                ) {
-                    context.memberApprovalState.dismiss(active)
-                }
-            }
+            hostCapabilitiesNote =
+                if (groups.cachedCapabilities(currentRoom.profile)?.supportsCreation == false) {
+                    SECONDARY_BOT_MEMBER_ONLY_NOTICE
+                } else {
+                    null
+                },
+            onDismiss = groupState::closeMembers,
+        )
     }
 
-    context.detachedSearchMatch
-        ?.takeIf { match ->
-            isDetachedSearchMatchVisible(
-                match = match,
-                canDisplayProfile = actions.canDisplayProfile,
-                currentEpoch = actions.currentSearchInvalidationEpoch,
-            )
-        }?.let { match ->
-            val source = match.qualifiedSessionKey.takeIf { it.sessionProfile() == match.botProfile }
-            DeliveryDocumentHost(
-                profile = match.botProfile,
-                session = source?.rawSessionId(),
-                allowed = {
-                    isDetachedSearchMatchAllowed(
-                        isSameMatch = latestContext.detachedSearchMatch === match,
-                        match = match,
-                        currentEpoch = latestActions.currentSearchInvalidationEpoch,
-                    )
+    if (groupState.showGroupManage &&
+        currentRoom.created &&
+        currentRoom.members.isNotEmpty() &&
+        canReadCurrentRoom
+    ) {
+        val manageAuth = groupAuth
+        val manageCaps = groupCaps
+        HostedGroupManageDialog(
+            roomName = currentRoom.name,
+            capabilities = manageCaps,
+            working = groupHist.working,
+            onRename =
+                if (manageCaps.canRename) {
+                    { newName ->
+                        runGroupMutation(manageAuth) {
+                            groups.renameRoom(currentRoom, newName)
+                        }
+                    }
+                } else {
+                    null
                 },
-            ) {
-                CachedMatchDialog(match.message) {
-                    latestActions.onDismissDetachedSearchMatch()
+            onStop =
+                if (manageCaps.canStop) {
+                    {
+                        runGroupMutation(manageAuth) {
+                            groups.stopRoom(currentRoom)
+                        }
+                    }
+                } else {
+                    null
+                },
+            onDisband =
+                if (manageCaps.canDisband) {
+                    {
+                        runGroupMutation(
+                            capturedAuth = manageAuth,
+                            onSuccess = {
+                                if (appState.current === session) latestOnNewChat()
+                            },
+                        ) {
+                            groups.disbandRoom(currentRoom)
+                        }
+                    }
+                } else {
+                    null
+                },
+            bounded = groupHist.boundedState,
+            memberEditState = groupMemberEdit,
+            roomContext = groupContext,
+            onManageMembers =
+                if (manageCaps.canUpdateMembers) {
+                    groupState::openGroupMembersSheet
+                } else {
+                    null
+                },
+            onEditContext =
+                if (manageCaps.canEditContext) {
+                    groupState::openGroupContextSheet
+                } else {
+                    null
+                },
+            onContinueDiscussion =
+                if (manageCaps.canContinue) {
+                    { eventId ->
+                        runGroupMutation(manageAuth) {
+                            groups.continueDiscussion(
+                                currentRoom,
+                                expectedDiscussionEventId = eventId,
+                            )
+                        }
+                    }
+                } else {
+                    null
+                },
+            peerLinkStatus = groups.peerLinkStatus(currentRoom),
+            peerRoom = currentRoom,
+            peerCoordinator = groupPeers,
+            onDismiss = groupState::closeGroupManage,
+        )
+    }
+
+    if (groupState.showGroupMembersSheet && currentRoom.created && canReadCurrentRoom) {
+        HostedGroupMembersSheet(
+            roomName = currentRoom.name,
+            state = groupMemberEdit,
+            profileLabels = groupProfileLabels,
+            canChangeLead = groupCaps.canEditContext,
+            contextLoaded = groupContextLoaded,
+            onSave = { draft ->
+                runGroupMutation(groupAuth) {
+                    applyGroupMemberAndLeadUpdate(
+                        room = currentRoom.copy(context = groupContext, contextLoaded = groupContextLoaded),
+                        draft = draft,
+                        labels = groupProfileLabels,
+                        canEditContext = groupCaps.canEditContext,
+                        updateMembers = { roomTarget, selected, labelsMap ->
+                            groups.updateMembers(roomTarget, selected, labelsMap)
+                        },
+                        updateContext = { roomTarget, ctxDraft ->
+                            groups.updateContext(roomTarget, ctxDraft, expected = roomTarget.context)
+                        },
+                    )
                 }
+            },
+            onDismiss = groupState::closeGroupMembersSheet,
+            peerLinkStatus = groups.peerLinkStatus(currentRoom),
+        )
+    }
+
+    if (groupState.showGroupContextSheet &&
+        currentRoom.created &&
+        canReadCurrentRoom &&
+        groupContextLoaded
+    ) {
+        HostedGroupContextSheet(
+            roomName = currentRoom.name,
+            roomKey = currentRoom.key,
+            initial = groupContext,
+            members = currentRoom.members,
+            contextLoaded = groupContextLoaded,
+            onSave = { draft ->
+                runGroupMutation(groupAuth) {
+                    groups.updateContext(currentRoom, draft, expected = groupContext)
+                }
+            },
+            onDismiss = groupState::closeGroupContextSheet,
+        )
+    }
+
+    memberApprovalState.current
+        ?.takeIf { approvalActive && canDisplayProfile(it.member.profile) }
+        ?.let { active ->
+            MemberApprovalSheet(
+                profiles,
+                currentRoom,
+                active.member,
+                active.owner.grant,
+                active.allowed,
+            ) {
+                memberApprovalState.dismiss(active)
             }
         }
 }

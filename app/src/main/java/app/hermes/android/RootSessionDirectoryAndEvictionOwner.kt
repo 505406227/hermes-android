@@ -5,6 +5,7 @@ import android.os.SystemClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateMapOf
@@ -24,9 +25,10 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.coroutineContext
 
-/** Snapshot of dynamic Root-level values consumed by directory polling, capability refresh, and eviction. */
+/** Snapshot of dynamic Root-level values consumed by directory polling, capability refresh, and observation. */
 internal data class RootDirectoryEnvironment(
     val servers: List<DashboardServer>,
     val networkRevision: Int,
@@ -164,40 +166,265 @@ internal fun shouldAcceptFetchedTitle(
         !fetchedTitle.isNullOrBlank() &&
         fetchedTitle != currentTitle
 
+private fun archivedEntriesOf(sprint: SprintWorkspaceController): Collection<DirectorySession> =
+    sprint.archivedEntries.values.flatten()
+
+private fun forkChildKeysFor(
+    state: ChatState,
+    sprint: SprintWorkspaceController,
+    links: Collection<SessionForkLink> = state.knownForkLinks,
+): Set<String> =
+    sessionForkChildKeys(
+        state.directory.sessions().asSequence() + archivedEntriesOf(sprint).asSequence(),
+        links,
+    )
+
+private fun forkParentMapFor(
+    state: ChatState,
+    sprint: SprintWorkspaceController,
+    links: Collection<SessionForkLink> = state.knownForkLinks,
+): Map<String, Set<String>> =
+    sessionForkParentMap(
+        state.directory.sessions().asSequence() + archivedEntriesOf(sprint).asSequence(),
+        links,
+    )
+
+private fun sessionAliasesFor(
+    state: ChatState,
+    sprint: SprintWorkspaceController,
+    profile: String,
+    id: String?,
+): Set<String> {
+    val index = SessionIdentityIndex.from(state.directory, archivedEntriesOf(sprint), state.knownForkLinks)
+    val entry = index.findDirectoryEntry(profile, id) ?: return emptySet()
+    if (index.isFork(entry)) {
+        return listOf(entry.sessionId, entry.storedSessionId)
+            .filter(String::isNotBlank)
+            .mapTo(mutableSetOf()) { it.rawSessionId() }
+    }
+    return (entry.aliases - index.forkChildKeys)
+        .filter(String::isNotBlank)
+        .mapTo(mutableSetOf()) { it.rawSessionId() }
+}
+
 /**
- * Owns Root session directory polling, history loading, observation reconciliation, capability
- * reads, physical/artifact eviction, visible-session window state, title fetch, foreground voice
- * replies, and retained subagent tracking.
+ * Owns session artifact eviction, availability confirmation, explicit recheck resolution, and
+ * fork-safe eviction ID computation. Remembered strictly on `(state, api, accountKey, authGeneration)`
+ * so store or callback updates never rebuild it.
  */
 @Stable
-internal class RootSessionDirectoryAndEvictionOwner(
+internal class SessionEvictionCoordinator(
     private val state: ChatState,
     private val api: Api,
-    private val profiles: BotProfileStore,
-    private val scope: CoroutineScope,
     private val accountKey: String,
-    private val sprint: SprintWorkspaceController,
-    private val taskAccess: TaskAccess,
-    private val wave2: Wave2WorkspaceController,
-    private val persistence: WorkspacePersistenceCoordinator,
-    private val localSearch: LocalSessionSearch,
-    private val capabilityReads: CapabilityReads,
-    private val chatContracts: MutableMap<String, NativeChatContract>,
-    private val stores: RootSessionEvictionStores,
-    private val environmentState: State<RootDirectoryEnvironment>,
-    private val onUnauthorizedState: State<(Int) -> Unit>,
+    private val profilesState: State<BotProfileStore>,
+    private val sprintState: State<SprintWorkspaceController>,
+    private val wave2State: State<Wave2WorkspaceController>,
+    private val persistenceState: State<WorkspacePersistenceCoordinator>,
+    private val storesState: State<RootSessionEvictionStores>,
     private val onClearSearchMatchesState: State<(Set<String>, Set<String>) -> Unit>,
-    private val onSessionAvailableState: State<(String) -> Unit>,
+) {
+    internal val currentStores: RootSessionEvictionStores
+        get() = storesState.value
+
+    internal fun clearSearchMatches(
+        qualifiedKeys: Set<String>,
+        localSessionKeys: Set<String> = emptySet(),
+    ) {
+        onClearSearchMatchesState.value(qualifiedKeys, localSessionKeys)
+    }
+
+    fun resolveOwnerIds(
+        sid: String,
+        owner: String,
+        matchedSessions: List<SessionState>,
+        forkChildKeys: Set<String>,
+        combinedEntries: Collection<DirectorySession>,
+        forkParents: Map<String, Set<String>>,
+    ): Set<String> {
+        val sprint = sprintState.value
+        return resolveEvictionOwnerIds(
+            sid = sid,
+            owner = owner,
+            matchedSessions = matchedSessions,
+            forkChildKeys = forkChildKeys,
+            combinedEntries = combinedEntries,
+            forkParents = forkParents,
+            sessionAliases = { profile, rawId -> sessionAliasesFor(state, sprint, profile, rawId) },
+        )
+    }
+
+    fun onSessionAvailable(sid: String) {
+        val stores = storesState.value
+        if (stores.personalAccess.recovering && sid in stores.personalAccess.pending) return
+        stores.personalAccess.resolved(sid)
+        ListeningQueue.confirmSession(accountKey, sid)
+        stores.workgroupStore.confirmReviewSession(sid)
+        sprintState.value.confirmPhysicalSessionAvailable(sid)
+    }
+
+    fun onSessionRechecked(sid: String) {
+        // Explicit recheck verifies each physical ID by direct GET, including prior 403s.
+        if (state.logged && state.queueRestoreReady && profilesState.value.directoryVerified) {
+            storesState.value.personalAccess.verifiedPhysical(sid, state.sessions.values)
+        }
+        onSessionAvailable(sid)
+    }
+
+    fun evictUnavailableSessionArtifacts(sid: String) {
+        val sprint = sprintState.value
+        val stores = storesState.value
+        val wave2 = wave2State.value
+        val archived = archivedEntriesOf(sprint)
+        val combinedEntries = state.directory.sessions() + archived
+        val forkChildKeys = forkChildKeysFor(state, sprint)
+        val forkParents = forkParentMapFor(state, sprint)
+        sid.sessionProfile()?.let { stores.archives.forget(it, sid.rawSessionId()) }
+        stores.personalAccess.resolved(sid)
+        stores.organization.forget(sid, forkChildKeys)
+        stores.templates.forget(sid)
+        ListeningQueue.forgetSession(accountKey, sid)
+        stores.workgroupStore.forgetReviewSession(sid, stores.workspaces)
+        stores.resultInbox.forget { it.belongsToSession(sid) }
+        purgeUnavailableReadingPositions(
+            stores.readingPositions,
+            state.sessions.values,
+            sid,
+            state.directory,
+            forkChildKeys,
+            archived,
+        )
+        val matchedSessions = state.sessions.values.filter { it.matchesSessionKey(sid) }
+        val owners = listOfNotNull(sid.sessionProfile()) + matchedSessions.mapNotNull { it.botProfile }
+        owners.distinct().forEach { owner ->
+            val ids =
+                resolveOwnerIds(
+                    sid = sid,
+                    owner = owner,
+                    matchedSessions = matchedSessions,
+                    forkChildKeys = forkChildKeys,
+                    combinedEntries = combinedEntries,
+                    forkParents = forkParents,
+                )
+            wave2.libraryIndex.removeSessions(owner, ids)
+            stores.artifactTracker.removeSessions(api.origin.toString(), owner, ids)
+        }
+        wave2.refreshLibraryArtifacts()
+        matchedSessions.forEach { matched ->
+            if (matched.crossesForkBoundary(forkChildKeys, combinedEntries, forkParents)) {
+                matched.applyQuarantinedWritePolicy()
+            }
+            matched.clearUnavailableHistory(state.turnExecution)
+        }
+        val matchedLocalKeys = matchedSessions.map { it.key }
+        sprint.markPhysicalSessionDenied(sid)
+        sprint.evictParentSession(sid, matchedLocalKeys)
+        clearSearchMatches(setOf(sid), matchedLocalKeys.toSet())
+        if (matchedSessions.isNotEmpty()) {
+            persistenceState.value.persist(sync = true)
+        }
+    }
+}
+
+@Composable
+internal fun rememberSessionEvictionCoordinator(
+    state: ChatState,
+    api: Api,
+    profiles: BotProfileStore,
+    accountKey: String,
+    sprint: SprintWorkspaceController,
+    wave2: Wave2WorkspaceController,
+    persistence: WorkspacePersistenceCoordinator,
+    stores: RootSessionEvictionStores,
+    onClearSearchMatches: (Set<String>, Set<String>) -> Unit,
+): SessionEvictionCoordinator {
+    val profilesState = rememberUpdatedState(profiles)
+    val sprintState = rememberUpdatedState(sprint)
+    val wave2State = rememberUpdatedState(wave2)
+    val persistenceState = rememberUpdatedState(persistence)
+    val storesState = rememberUpdatedState(stores)
+    val onClearSearchMatchesState = rememberUpdatedState(onClearSearchMatches)
+    return remember(state, api, accountKey, state.authGeneration) {
+        SessionEvictionCoordinator(
+            state = state,
+            api = api,
+            accountKey = accountKey,
+            profilesState = profilesState,
+            sprintState = sprintState,
+            wave2State = wave2State,
+            persistenceState = persistenceState,
+            storesState = storesState,
+            onClearSearchMatchesState = onClearSearchMatchesState,
+        )
+    }
+}
+
+private class DirectoryObservationDeps(
+    val profiles: BotProfileStore,
+    val sprint: SprintWorkspaceController,
+    val taskAccess: TaskAccess,
+    val wave2: Wave2WorkspaceController,
+    val persistence: WorkspacePersistenceCoordinator,
+    val localSearch: LocalSessionSearch,
+    val capabilityReads: CapabilityReads,
+    val chatContracts: MutableMap<String, NativeChatContract>,
+)
+
+private class DirectoryObservationHandles(
     val activeProfiles: SnapshotStateMap<String?, Boolean>,
     val directoryRouter: DirectorySessionRouter,
     val artifactReconciler: SessionArtifactReconciler,
     val observationCoordinator: SessionObservationCoordinator,
     val historyLoader: SessionHistoryLoader,
-    val directoryPolling: DirectoryPolling,
     val referenceAccess: ReferenceAccess,
     val foregroundReplies: ForegroundVoiceReplies,
+)
+
+/**
+ * Owns directory observation, routing, history loading, capability reads, title fetch, foreground
+ * voice replies, visible-session window state, and retained subagent tracking.
+ *
+ * Dynamic sub-holders (`directoryPolling`, `visibleWindow`, and updated `handles`) are held via
+ * stable references so changing `verifiedRoutes`, `includeExternalChannels`, or `visibleWindow`
+ * never rebuilds this owner or interrupts in-flight capability reads, title fetches, or watchers.
+ */
+@Stable
+internal class SessionDirectoryObservationOwner internal constructor(
+    private val state: ChatState,
+    private val api: Api,
+    private val scope: CoroutineScope,
+    private val eviction: SessionEvictionCoordinator,
+    private val depsState: State<DirectoryObservationDeps>,
+    private val environmentState: State<RootDirectoryEnvironment>,
+    private val onUnauthorizedState: State<(Int) -> Unit>,
+    private val handlesRef: AtomicReference<DirectoryObservationHandles>,
+    private val directoryPollingRef: AtomicReference<DirectoryPolling>,
     private val visibleWindow: VisibleSessionWindow,
 ) {
+    val activeProfiles: SnapshotStateMap<String?, Boolean>
+        get() = handlesRef.get().activeProfiles
+
+    val directoryRouter: DirectorySessionRouter
+        get() = handlesRef.get().directoryRouter
+
+    val artifactReconciler: SessionArtifactReconciler
+        get() = handlesRef.get().artifactReconciler
+
+    val observationCoordinator: SessionObservationCoordinator
+        get() = handlesRef.get().observationCoordinator
+
+    val historyLoader: SessionHistoryLoader
+        get() = handlesRef.get().historyLoader
+
+    val directoryPolling: DirectoryPolling
+        get() = directoryPollingRef.get()
+
+    val referenceAccess: ReferenceAccess
+        get() = handlesRef.get().referenceAccess
+
+    val foregroundReplies: ForegroundVoiceReplies
+        get() = handlesRef.get().foregroundReplies
+
     val transcripts: SessionTranscriptCache
         get() = historyLoader.transcripts
 
@@ -207,62 +434,34 @@ internal class RootSessionDirectoryAndEvictionOwner(
             visibleWindow.items = value
         }
 
-    val onSessionAvailable: (String) -> Unit
-        get() = onSessionAvailableState.value
-
     fun updateVisibleSessions(
         entries: List<DirectorySession>,
         expectedTranscripts: SessionTranscriptCache = transcripts,
     ): Boolean = visibleWindow.updateIfCurrent(expectedTranscripts, entries)
 
-    private fun currentArchivedEntries(): Collection<DirectorySession> = sprint.archivedEntries.values.flatten()
-
-    private fun currentForkChildKeys(links: Collection<SessionForkLink> = state.knownForkLinks): Set<String> =
-        sessionForkChildKeys(
-            state.directory.sessions().asSequence() + currentArchivedEntries().asSequence(),
-            links,
-        )
-
-    private fun currentForkParentMap(
-        links: Collection<SessionForkLink> = state.knownForkLinks,
-    ): Map<String, Set<String>> =
-        sessionForkParentMap(
-            state.directory.sessions().asSequence() + currentArchivedEntries().asSequence(),
-            links,
-        )
+    private fun currentArchivedEntries(): Collection<DirectorySession> = archivedEntriesOf(depsState.value.sprint)
 
     private fun crossesForkBoundary(s: SessionState): Boolean = s.crossesForkBoundary(state, ::currentArchivedEntries)
 
-    private fun sessionAliases(
-        profile: String,
-        id: String?,
-    ): Set<String> {
-        val index = SessionIdentityIndex.from(state.directory, currentArchivedEntries(), state.knownForkLinks)
-        val entry = index.findDirectoryEntry(profile, id) ?: return emptySet()
-        if (index.isFork(entry)) {
-            return listOf(entry.sessionId, entry.storedSessionId)
-                .filter(String::isNotBlank)
-                .mapTo(mutableSetOf()) { it.rawSessionId() }
-        }
-        return (entry.aliases - index.forkChildKeys)
-            .filter(String::isNotBlank)
-            .mapTo(mutableSetOf()) { it.rawSessionId() }
+    private fun canDisplayProfile(name: String?): Boolean {
+        val profiles = depsState.value.profiles
+        return canDisplayBotProfile(name, profiles.directory, profiles.directoryVerified, profiles.directoryDenied)
     }
 
-    private fun canDisplayProfile(name: String?): Boolean =
-        canDisplayBotProfile(name, profiles.directory, profiles.directoryVerified, profiles.directoryDenied)
+    private fun canListSessions(name: String?): Boolean =
+        canDisplayProfile(name) && !depsState.value.sprint.isDirectoryDenied(name)
 
-    private fun canListSessions(name: String?): Boolean = canDisplayProfile(name) && !sprint.isDirectoryDenied(name)
+    private fun canChat(profile: String?): Boolean = depsState.value.profiles.canStartChat(profile)
 
-    private fun canChat(profile: String?): Boolean = profiles.canStartChat(profile)
-
-    private fun isSessionDenied(s: SessionState): Boolean =
-        s.previewUnavailable ||
-            profiles.awaitingDirectoryCheck ||
-            stores.personalAccess.awaitingRecovery(s) ||
-            taskAccess.sessionHidden(s.botProfile, s.sessionId) ||
-            taskAccess.sessionHidden(s.botProfile, s.storedSessionId) ||
-            taskAccess.sessionHidden(s.botProfile, s.confirmedRealSid)
+    private fun isSessionDenied(s: SessionState): Boolean {
+        val deps = depsState.value
+        return s.previewUnavailable ||
+            deps.profiles.awaitingDirectoryCheck ||
+            eviction.currentStores.personalAccess.awaitingRecovery(s) ||
+            deps.taskAccess.sessionHidden(s.botProfile, s.sessionId) ||
+            deps.taskAccess.sessionHidden(s.botProfile, s.storedSessionId) ||
+            deps.taskAccess.sessionHidden(s.botProfile, s.confirmedRealSid)
+    }
 
     private fun handle401(genAtRequest: Int) {
         onUnauthorizedState.value(genAtRequest)
@@ -275,6 +474,9 @@ internal class RootSessionDirectoryAndEvictionOwner(
         skillsChanged: Boolean = false,
         includeMemory: Boolean = true,
     ) {
+        val deps = depsState.value
+        val profiles = deps.profiles
+        val sprint = deps.sprint
         val profile = targetProfile ?: profiles.directory?.defaultProfile ?: return
         val auth = state.authGeneration
         val gatewayAuth = api.nativeGateway.authenticationGeneration
@@ -294,16 +496,16 @@ internal class RootSessionDirectoryAndEvictionOwner(
         val connection = api.nativeGateway.activeChatConnections.value[profile]
         val changed =
             !skillsChanged &&
-                capabilityReads.changedRoute(
+                deps.capabilityReads.changedRoute(
                     profile,
                     RuntimeRoute(grant, env.networkRevision, connection ?: 0L),
                 )
         if (changed) sprint.invalidateModelSource(profile)
-        if (changed || manual) stores.archives.reconnected(profile)
+        if (changed || manual) eviction.currentStores.archives.reconnected(profile)
         if (changed && api.phone == null) {
             env.servers
                 .firstOrNull { it.origin == api.origin }
-                ?.let { wave2.reconnectServer(it, auth) }
+                ?.let { deps.wave2.reconnectServer(it, auth) }
         }
 
         fun failure(
@@ -355,7 +557,7 @@ internal class RootSessionDirectoryAndEvictionOwner(
         }
 
         if (!skillsChanged) {
-            capabilityReads.read(
+            deps.capabilityReads.read(
                 profile,
                 CapabilityPart.Runtime,
                 manual || changed,
@@ -365,7 +567,7 @@ internal class RootSessionDirectoryAndEvictionOwner(
                 request = { current ->
                     api.nativeGateway.forSession(profile).describeRuntime(gatewayAuth) { contract ->
                         if (current()) {
-                            chatContracts[profile] = contract
+                            deps.chatContracts[profile] = contract
                             if (contract != NativeChatContract.SessionAuthority) {
                                 sprint.clearPrivateAuthorityCachesForProfile(profile)
                             }
@@ -384,7 +586,7 @@ internal class RootSessionDirectoryAndEvictionOwner(
             )
         }
         if (!includeDetails) return
-        capabilityReads.read(
+        deps.capabilityReads.read(
             profile,
             CapabilityPart.Skills,
             manual,
@@ -397,7 +599,7 @@ internal class RootSessionDirectoryAndEvictionOwner(
         )
         if (skillsChanged) return
         if (api.phone == null || profile != "default") {
-            capabilityReads.read(
+            deps.capabilityReads.read(
                 profile,
                 CapabilityPart.Mcp,
                 manual,
@@ -423,37 +625,22 @@ internal class RootSessionDirectoryAndEvictionOwner(
             )
         }
         if (!includeMemory) return
-        capabilityReads.read(
+        deps.capabilityReads.read(
             profile,
             CapabilityPart.Memory,
             manual,
             allowed = ::allowed,
             start = { it.copy(memoryLoading = true, memoryError = null) },
             request = { api.capabilities.memorySummary(profile) },
-            accept = { prev, summary -> prev.copy(memorySummary = summary, memoryLoading = false, memoryError = null) },
+            accept = { prev, summary ->
+                prev.copy(memorySummary = summary, memoryLoading = false, memoryError = null)
+            },
             fail = { prev, error -> failure(CapabilityPart.Memory, prev, error) },
         )
     }
 
-    fun evictUnavailableSessionArtifacts(sid: String) {
-        evictUnavailableSessionArtifactsInternal(
-            sid = sid,
-            state = state,
-            api = api,
-            accountKey = accountKey,
-            sprint = sprint,
-            wave2 = wave2,
-            persistence = persistence,
-            stores = stores,
-            currentArchivedEntries = ::currentArchivedEntries,
-            currentForkChildKeys = { currentForkChildKeys() },
-            currentForkParentMap = { currentForkParentMap() },
-            sessionAliases = ::sessionAliases,
-            clearSearchMatchesForKeys = onClearSearchMatchesState.value,
-        )
-    }
-
     fun observedActivity(profile: String?): SessionObservationCoordinator.ObservationActivity? {
+        val profiles = depsState.value.profiles
         if (profile == null || !state.logged || !profiles.directoryVerified || !canListSessions(profile)) return null
         val grant = profiles.avatarGrant(profile) ?: return null
         return observationCoordinator.activity(profile, grant, api.nativeGateway.authenticationGeneration)
@@ -470,43 +657,48 @@ internal class RootSessionDirectoryAndEvictionOwner(
         fullDirectory: SessionObservationCoordinator.DirectoryCheck? = null,
     ) {
         val cleared = observed.reconcileActivitySnapshot(directoryRouter::identityIndex, ::canObserve, fullDirectory)
-        if (cleared.isNotEmpty()) persistence.persist()
+        if (cleared.isNotEmpty()) depsState.value.persistence.persist()
         for (session in cleared) historyLoader.requestSessionHistory(session)
     }
 
     fun evictUnavailablePhysicalSession(sid: String) {
-        val forkChildKeys = currentForkChildKeys()
-        val forkParents = currentForkParentMap()
+        val deps = depsState.value
+        val forkChildKeys = forkChildKeysFor(state, deps.sprint)
+        val forkParents = forkParentMapFor(state, deps.sprint)
         val unavailableKeys =
             collectUnavailableSessionKeys(
                 state.sessions.values,
                 state.directory,
                 sid,
                 forkChildKeys,
-                currentArchivedEntries(),
+                archivedEntriesOf(deps.sprint),
                 forkParents,
             )
         historyLoader.invalidateSessionReads(unavailableKeys)
         if (unavailableKeys.isNotEmpty()) {
-            localSearch.updateIndex(state.appScope) {
+            deps.localSearch.updateIndex(state.appScope) {
                 for (key in unavailableKeys) {
                     forget(key)
                 }
             }
             for (key in unavailableKeys) {
-                evictUnavailableSessionArtifacts(key)
+                eviction.evictUnavailableSessionArtifacts(key)
             }
         }
     }
 
     suspend fun refreshSessionDirectory(request: DirectoryRead): Boolean {
+        val deps = depsState.value
+        val profiles = deps.profiles
+        val sprint = deps.sprint
+        val stores = eviction.currentStores
         val auth = state.authGeneration
         val archiveSnapshot = stores.archives.notices
         if (!state.logged) return false
         val roster = profiles.directory?.takeIf { profiles.directoryVerified } ?: return false
         val includeExternal = environmentState.value.includeExternalChannels
         val forkLinks = environmentState.value.forkLinks
-        val forkChildKeys = currentForkChildKeys(forkLinks)
+        val forkChildKeys = forkChildKeysFor(state, sprint, forkLinks)
         val requestedAt = System.currentTimeMillis()
         state.directory = state.directory.copy(loading = true)
         try {
@@ -705,7 +897,7 @@ internal class RootSessionDirectoryAndEvictionOwner(
                 }
             }
             if (applied) {
-                localSearch.updateIndex(state.appScope) { recordDirectory(snapshot, snapshot = complete) }
+                deps.localSearch.updateIndex(state.appScope) { recordDirectory(snapshot, snapshot = complete) }
             }
             return complete
         } catch (cancelled: CancellationException) {
@@ -727,9 +919,10 @@ internal class RootSessionDirectoryAndEvictionOwner(
 
     /** 服务器标题：拿到非空且不同才替换（§用户需求 2） */
     fun fetchTitle(s: SessionState) {
+        val deps = depsState.value
         val profile = s.botProfile ?: return
         val sid = s.historySessionId ?: return
-        val retained = api.captureTitleAccess(profile, profiles)
+        val retained = api.captureTitleAccess(profile, deps.profiles)
         val titleRevision = s.confirmedTitleRevision
         val access = s.accessRevision
         val login = state.authGeneration
@@ -755,9 +948,9 @@ internal class RootSessionDirectoryAndEvictionOwner(
                 val title = fetched ?: return@launch
                 s.title = title
                 s.searchEntry(state.directory)?.copy(title = title)?.let { entry ->
-                    localSearch.updateIndex(state.appScope) { recordDirectory(listOf(entry)) }
+                    depsState.value.localSearch.updateIndex(state.appScope) { recordDirectory(listOf(entry)) }
                 }
-                persistence.persist()
+                depsState.value.persistence.persist()
             }
         }
     }
@@ -812,7 +1005,9 @@ internal class RootSessionDirectoryAndEvictionOwner(
             } else {
                 s.retainedSubagents.map { if (it.admissionId == admission) record else it }
             }
-        if (completion == null && needsSubagentSave(previous?.cards.orEmpty(), cards)) persistence.persist(sync = true)
+        if (completion == null && needsSubagentSave(previous?.cards.orEmpty(), cards)) {
+            depsState.value.persistence.persist(sync = true)
+        }
         if (completion != null) turn.parts = overlaySubagentParts(turn.parts, cards)
         return cursor.takeIf { record.parentFinished && record.hasActiveCards() }
     }
@@ -831,6 +1026,7 @@ internal class RootSessionDirectoryAndEvictionOwner(
         s: SessionState,
         restart: Boolean = false,
     ) {
+        val taskAccess = depsState.value.taskAccess
         if (s.placeholderSid || s.forkQuarantined || crossesForkBoundary(s)) return
         val sessionId = s.sessionId ?: return
         val target = s.botProfile ?: return
@@ -854,17 +1050,19 @@ internal class RootSessionDirectoryAndEvictionOwner(
                         state.sessions[s.key] === s &&
                         s.sessionId == sessionId &&
                         s.botProfile == target &&
-                        taskAccess.resolve(parent) === s &&
+                        depsState.value.taskAccess.resolve(parent) === s &&
                         state.authGeneration == auth &&
                         !s.previewUnavailable &&
                         canDisplayProfile(s.botProfile) &&
-                        !taskAccess.sessionHidden(s.botProfile, sessionId)
+                        !depsState.value.taskAccess.sessionHidden(s.botProfile, sessionId)
                 try {
                     api.nativeGateway.withProfile(target).followSubagents(
                         sessionId,
                         cursor,
                         tracked = { if (ownsSession()) s.retainedSubagents.watchTargets() else emptySet() },
-                        mayRead = { method -> ownsSession() && taskAccess.canReachTarget(parent, method) },
+                        mayRead = { method ->
+                            ownsSession() && depsState.value.taskAccess.canReachTarget(parent, method)
+                        },
                         onEvent = { event ->
                             if (ownsSession() && event.sessionId == sessionId) {
                                 val previous = s.retainedSubagents
@@ -880,7 +1078,7 @@ internal class RootSessionDirectoryAndEvictionOwner(
                                         )
                                     if (savedChanged) {
                                         s.subagentCursor = NativeSubagentCursor(event.epoch, event.seq)
-                                        persistence.persist(sync = true)
+                                        depsState.value.persistence.persist(sync = true)
                                     }
                                 }
                             }
@@ -904,7 +1102,7 @@ internal class RootSessionDirectoryAndEvictionOwner(
                                     )
                                 if (updated != s.retainedSubagents) {
                                     showSubagentUpdates(s, updated)
-                                    persistence.persist()
+                                    depsState.value.persistence.persist()
                                 }
                             }
                         },
@@ -922,74 +1120,8 @@ internal class RootSessionDirectoryAndEvictionOwner(
     }
 }
 
-private fun evictUnavailableSessionArtifactsInternal(
-    sid: String,
-    state: ChatState,
-    api: Api,
-    accountKey: String,
-    sprint: SprintWorkspaceController,
-    wave2: Wave2WorkspaceController,
-    persistence: WorkspacePersistenceCoordinator,
-    stores: RootSessionEvictionStores,
-    currentArchivedEntries: () -> Collection<DirectorySession>,
-    currentForkChildKeys: () -> Set<String>,
-    currentForkParentMap: () -> Map<String, Set<String>>,
-    sessionAliases: (String, String?) -> Set<String>,
-    clearSearchMatchesForKeys: (Set<String>, Set<String>) -> Unit,
-) {
-    val archived = currentArchivedEntries()
-    val combinedEntries = state.directory.sessions() + archived
-    val forkChildKeys = currentForkChildKeys()
-    val forkParents = currentForkParentMap()
-    sid.sessionProfile()?.let { stores.archives.forget(it, sid.rawSessionId()) }
-    stores.personalAccess.resolved(sid)
-    stores.organization.forget(sid, forkChildKeys)
-    stores.templates.forget(sid)
-    ListeningQueue.forgetSession(accountKey, sid)
-    stores.workgroupStore.forgetReviewSession(sid, stores.workspaces)
-    stores.resultInbox.forget { it.belongsToSession(sid) }
-    purgeUnavailableReadingPositions(
-        stores.readingPositions,
-        state.sessions.values,
-        sid,
-        state.directory,
-        forkChildKeys,
-        archived,
-    )
-    val matchedSessions = state.sessions.values.filter { it.matchesSessionKey(sid) }
-    val owners = listOfNotNull(sid.sessionProfile()) + matchedSessions.mapNotNull { it.botProfile }
-    owners.distinct().forEach { owner ->
-        val ids =
-            resolveEvictionOwnerIds(
-                sid = sid,
-                owner = owner,
-                matchedSessions = matchedSessions,
-                forkChildKeys = forkChildKeys,
-                combinedEntries = combinedEntries,
-                forkParents = forkParents,
-                sessionAliases = sessionAliases,
-            )
-        wave2.libraryIndex.removeSessions(owner, ids)
-        stores.artifactTracker.removeSessions(api.origin.toString(), owner, ids)
-    }
-    wave2.refreshLibraryArtifacts()
-    matchedSessions.forEach { matched ->
-        if (matched.crossesForkBoundary(forkChildKeys, combinedEntries, forkParents)) {
-            matched.applyQuarantinedWritePolicy()
-        }
-        matched.clearUnavailableHistory(state.turnExecution)
-    }
-    val matchedLocalKeys = matchedSessions.map { it.key }
-    sprint.markPhysicalSessionDenied(sid)
-    sprint.evictParentSession(sid, matchedLocalKeys)
-    clearSearchMatchesForKeys(setOf(sid), matchedLocalKeys.toSet())
-    if (matchedSessions.isNotEmpty()) {
-        persistence.persist(sync = true)
-    }
-}
-
 @Composable
-internal fun rememberRootSessionDirectoryAndEvictionOwner(
+internal fun rememberSessionDirectoryObservationOwner(
     state: ChatState,
     api: Api,
     profiles: BotProfileStore,
@@ -1001,91 +1133,54 @@ internal fun rememberRootSessionDirectoryAndEvictionOwner(
     localSearch: LocalSessionSearch,
     capabilityReads: CapabilityReads,
     chatContracts: MutableMap<String, NativeChatContract>,
-    stores: RootSessionEvictionStores,
+    eviction: SessionEvictionCoordinator,
     revokedHistoryRef: Array<SessionHistoryLoader?>,
     environment: RootDirectoryEnvironment,
     onUnauthorized: (Int) -> Unit,
-    onClearSearchMatches: (Set<String>, Set<String>) -> Unit,
-): RootSessionDirectoryAndEvictionOwner {
+): SessionDirectoryObservationOwner {
     val ctx: Context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val environmentState = rememberUpdatedState(environment)
-    val onUnauthorizedState = rememberUpdatedState(onUnauthorized)
-    val onClearSearchMatchesState = rememberUpdatedState(onClearSearchMatches)
-
-    fun currentArchivedEntries(): Collection<DirectorySession> = sprint.archivedEntries.values.flatten()
-
-    fun currentForkChildKeys(): Set<String> =
-        sessionForkChildKeys(
-            state.directory.sessions().asSequence() + currentArchivedEntries().asSequence(),
-            state.knownForkLinks,
-        )
-
-    fun currentForkParentMap(): Map<String, Set<String>> =
-        sessionForkParentMap(
-            state.directory.sessions().asSequence() + currentArchivedEntries().asSequence(),
-            state.knownForkLinks,
-        )
-
-    fun sessionAliases(
-        profile: String,
-        id: String?,
-    ): Set<String> {
-        val index = SessionIdentityIndex.from(state.directory, currentArchivedEntries(), state.knownForkLinks)
-        val entry = index.findDirectoryEntry(profile, id) ?: return emptySet()
-        if (index.isFork(entry)) {
-            return listOf(entry.sessionId, entry.storedSessionId)
-                .filter(String::isNotBlank)
-                .mapTo(mutableSetOf()) { it.rawSessionId() }
-        }
-        return (entry.aliases - index.forkChildKeys)
-            .filter(String::isNotBlank)
-            .mapTo(mutableSetOf()) { it.rawSessionId() }
-    }
-
-    fun canDisplayProfile(name: String?): Boolean =
-        canDisplayBotProfile(name, profiles.directory, profiles.directoryVerified, profiles.directoryDenied)
-
-    fun canListSessions(name: String?): Boolean = canDisplayProfile(name) && !sprint.isDirectoryDenied(name)
-
-    fun canChat(profile: String?): Boolean = profiles.canStartChat(profile)
-
-    fun isSessionDenied(s: SessionState): Boolean =
-        s.previewUnavailable ||
-            profiles.awaitingDirectoryCheck ||
-            stores.personalAccess.awaitingRecovery(s) ||
-            taskAccess.sessionHidden(s.botProfile, s.sessionId) ||
-            taskAccess.sessionHidden(s.botProfile, s.storedSessionId) ||
-            taskAccess.sessionHidden(s.botProfile, s.confirmedRealSid)
-
-    val latestOnSessionUnavailable =
-        rememberUpdatedState<(String) -> Unit> { sid ->
-            evictUnavailableSessionArtifactsInternal(
-                sid = sid,
-                state = state,
-                api = api,
-                accountKey = accountKey,
+    val depsState =
+        rememberUpdatedState(
+            DirectoryObservationDeps(
+                profiles = profiles,
                 sprint = sprint,
+                taskAccess = taskAccess,
                 wave2 = wave2,
                 persistence = persistence,
-                stores = stores,
-                currentArchivedEntries = ::currentArchivedEntries,
-                currentForkChildKeys = ::currentForkChildKeys,
-                currentForkParentMap = ::currentForkParentMap,
-                sessionAliases = ::sessionAliases,
-                clearSearchMatchesForKeys = onClearSearchMatchesState.value,
-            )
-        }
-    val latestOnSessionAvailable =
-        rememberUpdatedState<(String) -> Unit> { sid ->
-            if (stores.personalAccess.recovering && sid in stores.personalAccess.pending) {
-                return@rememberUpdatedState
-            }
-            stores.personalAccess.resolved(sid)
-            ListeningQueue.confirmSession(accountKey, sid)
-            stores.workgroupStore.confirmReviewSession(sid)
-            sprint.confirmPhysicalSessionAvailable(sid)
-        }
+                localSearch = localSearch,
+                capabilityReads = capabilityReads,
+                chatContracts = chatContracts,
+            ),
+        )
+    val environmentState = rememberUpdatedState(environment)
+    val onUnauthorizedState = rememberUpdatedState(onUnauthorized)
+
+    fun canDisplayProfile(name: String?): Boolean {
+        val currentProfiles = depsState.value.profiles
+        return canDisplayBotProfile(
+            name,
+            currentProfiles.directory,
+            currentProfiles.directoryVerified,
+            currentProfiles.directoryDenied,
+        )
+    }
+
+    fun canListSessions(name: String?): Boolean =
+        canDisplayProfile(name) && !depsState.value.sprint.isDirectoryDenied(name)
+
+    fun canChat(profile: String?): Boolean = depsState.value.profiles.canStartChat(profile)
+
+    fun isSessionDenied(s: SessionState): Boolean {
+        val deps = depsState.value
+        return s.previewUnavailable ||
+            deps.profiles.awaitingDirectoryCheck ||
+            eviction.currentStores.personalAccess.awaitingRecovery(s) ||
+            deps.taskAccess.sessionHidden(s.botProfile, s.sessionId) ||
+            deps.taskAccess.sessionHidden(s.botProfile, s.storedSessionId) ||
+            deps.taskAccess.sessionHidden(s.botProfile, s.confirmedRealSid)
+    }
+
     val activeProfiles =
         remember(api, profiles, state.authGeneration, wave2.libraryIndex) {
             mutableStateMapOf<String?, Boolean>()
@@ -1094,14 +1189,14 @@ internal fun rememberRootSessionDirectoryAndEvictionOwner(
         remember(state, sprint, activeProfiles, state.authGeneration) {
             DirectorySessionRouter(
                 state = state,
-                archivedEntries = { sprint.archivedEntries.values.flatten() },
+                archivedEntries = { archivedEntriesOf(depsState.value.sprint) },
                 forkLinks = { state.knownForkLinks },
-                routinesSnapshots = { sprint.routinesSnapshots },
+                routinesSnapshots = { depsState.value.sprint.routinesSnapshots },
                 isProfileActive = { activeProfiles[it] == true },
                 canListSessions = ::canListSessions,
                 isSessionDenied = ::isSessionDenied,
-                isPhysicalDenied = { profile, id -> taskAccess.sessionHidden(profile, id) },
-                onForkQuarantined = { persistence.persist(sync = true) },
+                isPhysicalDenied = { profile, id -> depsState.value.taskAccess.sessionHidden(profile, id) },
+                onForkQuarantined = { depsState.value.persistence.persist(sync = true) },
             )
         }
     val archivedSnapshot = sprint.archivedEntries.values.toList()
@@ -1120,15 +1215,15 @@ internal fun rememberRootSessionDirectoryAndEvictionOwner(
         remember(sprint, state.authGeneration) {
             SessionObservationCoordinator(
                 readStoredReceipt = { profile, sid, admissionId, current ->
-                    sprint.readStoredReceipt(profile, sid, admissionId, current, manual = false)
+                    depsState.value.sprint.readStoredReceipt(profile, sid, admissionId, current, manual = false)
                 },
                 onClearedStaleObserved = { target, refresh ->
-                    persistence.persist()
+                    depsState.value.persistence.persist()
                     if (refresh) historyRef[0]?.requestSessionHistory(target, force = true)
                 },
                 onTerminalObserved = { target, record, _ ->
                     if (record != null && canDisplayProfile(target.botProfile) && !isSessionDenied(target)) {
-                        stores.resultInbox.publish(record, completedTurn = false)
+                        eviction.currentStores.resultInbox.publish(record, completedTurn = false)
                     }
                 },
                 onUnauthorized = { gen -> onUnauthorizedState.value(gen) },
@@ -1136,8 +1231,11 @@ internal fun rememberRootSessionDirectoryAndEvictionOwner(
         }
 
     fun observedActivity(profile: String?): SessionObservationCoordinator.ObservationActivity? {
-        if (profile == null || !state.logged || !profiles.directoryVerified || !canListSessions(profile)) return null
-        val grant = profiles.avatarGrant(profile) ?: return null
+        val currentProfiles = depsState.value.profiles
+        if (profile == null || !state.logged || !currentProfiles.directoryVerified || !canListSessions(profile)) {
+            return null
+        }
+        val grant = currentProfiles.avatarGrant(profile) ?: return null
         return observationCoordinator.activity(profile, grant, api.nativeGateway.authenticationGeneration)
     }
 
@@ -1148,63 +1246,58 @@ internal fun rememberRootSessionDirectoryAndEvictionOwner(
             !isSessionDenied(session)
 
     val historySearch = remember(localSearch) { localSearch.asHistorySearch() }
-
-    fun buildHistoryLoader(): SessionHistoryLoader =
-        SessionHistoryLoader(
-            api = api,
-            state = state,
-            scope = scope,
-            authGeneration = state.authGeneration,
-            localSearch = historySearch,
-            canDisplayProfile = ::canDisplayProfile,
-            onUnauthorized = { gen -> onUnauthorizedState.value(gen) },
-            onSessionUnavailable = { sid -> latestOnSessionUnavailable.value(sid) },
-            onSessionAvailable = { sid -> latestOnSessionAvailable.value(sid) },
-            onSessionRechecked = { sid ->
-                // Explicit recheck verifies each physical ID by direct GET, including prior 403s.
-                if (state.logged && state.queueRestoreReady && profiles.directoryVerified) {
-                    stores.personalAccess.verifiedPhysical(sid, state.sessions.values)
-                }
-                latestOnSessionAvailable.value(sid)
-            },
-            awaitingDirectoryCheck = { profiles.awaitingDirectoryCheck },
-            onVerifiedRows = stores.resultInbox::reconcileHistory,
-            onAfterHistorySync = { synced ->
-                if (synced.observedNative != null &&
-                    observationCoordinator.reconcileAfterHistorySync(
-                        synced,
-                        observedActivity(synced.botProfile),
-                        directoryRouter::identityIndex,
-                        ::canObserve,
-                    )
-                ) {
-                    persistence.persist()
-                }
-            },
-            readGrant = profiles::avatarGrant,
-            sourceOwner = wave2.libraryIndex::sourceOwner,
-            archivedEntries = ::currentArchivedEntries,
-            onAuthoritativeEmptyHistory = { emptySession ->
-                val emptyKeys = emptySession.knownSessionKeys()
-                if (emptyKeys.isNotEmpty()) {
-                    localSearch.updateIndex(state.appScope) {
-                        for (storedId in emptyKeys) {
-                            clearConfirmedMessages(storedId)
+    val historyLoader =
+        remember(api, profiles, state.authGeneration, wave2.libraryIndex) {
+            SessionHistoryLoader(
+                api = api,
+                state = state,
+                scope = scope,
+                authGeneration = state.authGeneration,
+                localSearch = historySearch,
+                canDisplayProfile = ::canDisplayProfile,
+                onUnauthorized = { gen -> onUnauthorizedState.value(gen) },
+                onSessionUnavailable = { sid -> eviction.evictUnavailableSessionArtifacts(sid) },
+                onSessionAvailable = { sid -> eviction.onSessionAvailable(sid) },
+                onSessionRechecked = { sid -> eviction.onSessionRechecked(sid) },
+                awaitingDirectoryCheck = { depsState.value.profiles.awaitingDirectoryCheck },
+                onVerifiedRows = { session, page ->
+                    eviction.currentStores.resultInbox.reconcileHistory(session, page)
+                },
+                onAfterHistorySync = { synced ->
+                    if (synced.observedNative != null &&
+                        observationCoordinator.reconcileAfterHistorySync(
+                            synced,
+                            observedActivity(synced.botProfile),
+                            directoryRouter::identityIndex,
+                            ::canObserve,
+                        )
+                    ) {
+                        depsState.value.persistence.persist()
+                    }
+                },
+                readGrant = { profile -> depsState.value.profiles.avatarGrant(profile) },
+                sourceOwner = { profile -> depsState.value.wave2.libraryIndex.sourceOwner(profile) },
+                archivedEntries = { archivedEntriesOf(depsState.value.sprint) },
+                onAuthoritativeEmptyHistory = { emptySession ->
+                    val emptyKeys = emptySession.knownSessionKeys()
+                    if (emptyKeys.isNotEmpty()) {
+                        depsState.value.localSearch.updateIndex(state.appScope) {
+                            for (storedId in emptyKeys) {
+                                clearConfirmedMessages(storedId)
+                            }
                         }
                     }
-                }
-                onClearSearchMatchesState.value(emptyKeys, setOf(emptySession.key))
-            },
-        )
-
-    val historyLoader = remember(api, profiles, state.authGeneration, wave2.libraryIndex) { buildHistoryLoader() }
+                    eviction.clearSearchMatches(emptyKeys, setOf(emptySession.key))
+                },
+            )
+        }
     historyRef[0] = historyLoader
     revokedHistoryRef[0] = historyLoader
     historyLoader.update(historySearch, ::canDisplayProfile) { gen -> onUnauthorizedState.value(gen) }
 
     val ownerRef =
-        remember(api, profiles, state.authGeneration, wave2.libraryIndex) {
-            arrayOfNulls<RootSessionDirectoryAndEvictionOwner>(1)
+        remember(state, api, accountKey, state.authGeneration, eviction) {
+            arrayOfNulls<SessionDirectoryObservationOwner>(1)
         }
     val latestDirectoryLoad =
         rememberUpdatedState<suspend (DirectoryRead) -> Boolean> { request ->
@@ -1219,6 +1312,11 @@ internal fun rememberRootSessionDirectoryAndEvictionOwner(
                 }
             }
         }
+    val directoryPollingRef =
+        remember(state, api, accountKey, state.authGeneration, eviction) {
+            AtomicReference(directoryPolling)
+        }
+    directoryPollingRef.set(directoryPolling)
 
     val referenceAuth = state.authGeneration
     val referenceAccess =
@@ -1237,7 +1335,7 @@ internal fun rememberRootSessionDirectoryAndEvictionOwner(
                         state.directory.sessions().filter { row ->
                             row.storedSessionId.sessionProfile() == target.profile &&
                                 row.allKnownKeys().none {
-                                    taskAccess.sessionHidden(target.profile, it.rawSessionId())
+                                    depsState.value.taskAccess.sessionHidden(target.profile, it.rawSessionId())
                                 }
                         }
                     }
@@ -1246,65 +1344,55 @@ internal fun rememberRootSessionDirectoryAndEvictionOwner(
         }
     val transcripts = historyLoader.transcripts
     DisposableEffect(transcripts) { onDispose { transcripts.clear() } }
-    val visibleWindow = remember(transcripts) { VisibleSessionWindow(transcripts) }
+    val visibleWindow =
+        remember(state, api, accountKey, state.authGeneration, eviction) {
+            VisibleSessionWindow(transcripts)
+        }
+    SideEffect { visibleWindow.bind(transcripts) }
     val foregroundReplies =
         remember(accountKey, state, state.authGeneration, scope, ctx) {
             ForegroundVoiceReplies(accountKey, scope) { generation, owner, item ->
                 ListeningQueue.playBriefly(ctx, accountKey, generation, owner, item)
             }
         }
-
-    val owner =
+    val handles =
         remember(
-            state,
-            api,
-            profiles,
-            scope,
-            accountKey,
-            sprint,
-            taskAccess,
-            wave2,
-            persistence,
-            localSearch,
-            capabilityReads,
-            chatContracts,
-            stores,
             activeProfiles,
             directoryRouter,
             artifactReconciler,
             observationCoordinator,
             historyLoader,
-            directoryPolling,
             referenceAccess,
             foregroundReplies,
-            visibleWindow,
         ) {
-            RootSessionDirectoryAndEvictionOwner(
-                state = state,
-                api = api,
-                profiles = profiles,
-                scope = scope,
-                accountKey = accountKey,
-                sprint = sprint,
-                taskAccess = taskAccess,
-                wave2 = wave2,
-                persistence = persistence,
-                localSearch = localSearch,
-                capabilityReads = capabilityReads,
-                chatContracts = chatContracts,
-                stores = stores,
-                environmentState = environmentState,
-                onUnauthorizedState = onUnauthorizedState,
-                onClearSearchMatchesState = onClearSearchMatchesState,
-                onSessionAvailableState = latestOnSessionAvailable,
+            DirectoryObservationHandles(
                 activeProfiles = activeProfiles,
                 directoryRouter = directoryRouter,
                 artifactReconciler = artifactReconciler,
                 observationCoordinator = observationCoordinator,
                 historyLoader = historyLoader,
-                directoryPolling = directoryPolling,
                 referenceAccess = referenceAccess,
                 foregroundReplies = foregroundReplies,
+            )
+        }
+    val handlesRef =
+        remember(state, api, accountKey, state.authGeneration, eviction) {
+            AtomicReference(handles)
+        }
+    handlesRef.set(handles)
+
+    val owner =
+        remember(state, api, accountKey, state.authGeneration, eviction) {
+            SessionDirectoryObservationOwner(
+                state = state,
+                api = api,
+                scope = scope,
+                eviction = eviction,
+                depsState = depsState,
+                environmentState = environmentState,
+                onUnauthorizedState = onUnauthorizedState,
+                handlesRef = handlesRef,
+                directoryPollingRef = directoryPollingRef,
                 visibleWindow = visibleWindow,
             )
         }

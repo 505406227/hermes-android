@@ -35,7 +35,6 @@ import okio.ByteString
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -134,9 +133,12 @@ class InlineGoalContinuationClosureDeviceTest {
     fun inlineGoalResumeReentryAndClearKeepDraftIntactWithZeroPromptSubmit() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         val prefsName = "goal-closure-${UUID.randomUUID()}"
+        val draftPrefsName = "goal-closure-drafts-${UUID.randomUUID()}"
         val prefs: SharedPreferences = ctx.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+        val draftPrefs: SharedPreferences = ctx.getSharedPreferences(draftPrefsName, Context.MODE_PRIVATE)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val sessionId = "sid-closure"
+        val draftSlot = localSessionSlot("default", sessionId, false)
         val epoch = "ep-1"
         val draftText = "保留的草稿内容"
         val continuationText = "请继续整理下一批变更项"
@@ -227,13 +229,18 @@ class InlineGoalContinuationClosureDeviceTest {
                 )
             val localSends = mutableListOf<String>()
 
-            fun newSessionAndHolder(): Triple<SessionState, SessionActionOwner, ChatInlineGoalQueueOwner> {
+            fun newSessionAndHolder(
+                initialDraft: String? = null,
+            ): Triple<SessionState, SessionActionOwner, ChatInlineGoalQueueOwner> {
                 val session =
                     SessionState("local").apply {
                         this.sessionId = sessionId
                         botProfile = "default"
-                        input = draftText
                     }
+                session.bindDraft(ComposerDraftStore(draftPrefs), draftSlot)
+                if (initialDraft != null) {
+                    session.input = initialDraft
+                }
                 state.sessions[session.key] = session
                 state.order.clear()
                 state.order += session.key
@@ -264,7 +271,7 @@ class InlineGoalContinuationClosureDeviceTest {
             }
 
             var mounted by mutableStateOf(true)
-            var currentTriple by mutableStateOf(newSessionAndHolder())
+            var currentTriple by mutableStateOf(newSessionAndHolder(initialDraft = draftText))
 
             ui.setContent {
                 HermesTheme(
@@ -310,11 +317,20 @@ class InlineGoalContinuationClosureDeviceTest {
             }
             ui.waitUntil(5_000L) { ui.onAllNodes(hasText("正在核对…")).fetchSemanticsNodes().isEmpty() }
             ui.onNodeWithText(continuationText).assertIsDisplayed()
-            assertNotNull(GoalContinuation.decode(currentTriple.second.goalContinuationRaw()))
+            val initialContinuation =
+                requireNotNull(GoalContinuation.decode(currentTriple.second.goalContinuationRaw()))
+            assertFalse(initialContinuation.attempted)
+            assertEquals(draftText, currentTriple.first.composerEditor.text.toString())
+            assertEquals(draftText, ComposerDraftStore(draftPrefs).read(draftSlot))
 
-            // 2. Close dialog, unmount, and re-enter with a fresh SessionState/Owner pointing at the same prefs.
+            // 2. Close dialog, verify continuation/draft unchanged, unmount, and reopen from persisted draft store.
             ui.onNodeWithText("关闭").assertIsEnabled().performClick()
             ui.waitForIdle()
+            val afterCloseContinuation =
+                requireNotNull(GoalContinuation.decode(currentTriple.second.goalContinuationRaw()))
+            assertEquals(initialContinuation.id, afterCloseContinuation.id)
+            assertFalse(afterCloseContinuation.attempted)
+            assertEquals(draftText, currentTriple.first.composerEditor.text.toString())
             ui.runOnIdle { mounted = false }
             ui.waitForIdle()
             ui.runOnIdle {
@@ -322,6 +338,11 @@ class InlineGoalContinuationClosureDeviceTest {
                 mounted = true
             }
             ui.waitForIdle()
+            val reopenedContinuation =
+                requireNotNull(GoalContinuation.decode(currentTriple.second.goalContinuationRaw()))
+            assertEquals(initialContinuation.id, reopenedContinuation.id)
+            assertFalse(reopenedContinuation.attempted)
+            assertEquals(draftText, currentTriple.first.composerEditor.text.toString())
 
             // 3. Re-entry banner appears -> click goal-continuation-review -> prompt is still visible.
             ui.onNodeWithTag("goal-continuation-review").assertIsDisplayed().performClick()
@@ -336,16 +357,17 @@ class InlineGoalContinuationClosureDeviceTest {
             ui.onNodeWithText("关闭").assertIsEnabled().performClick()
             ui.waitForIdle()
 
-            // 5. Draft remains intact, review banner disappears, and zero prompt.submit frames were emitted.
+            // 5. Draft remains intact, review banner disappears, control ran once, and zero prompt.submit emitted.
             ui.onNodeWithTag("goal-continuation-review").assertDoesNotExist()
             assertNull(currentTriple.second.goalContinuationRaw())
             assertFalse(currentTriple.second.hasGoalContinuationRecord())
             assertEquals(draftText, currentTriple.first.composerEditor.text.toString())
+            assertEquals(draftText, ComposerDraftStore(draftPrefs).read(draftSlot))
             ui.onNodeWithTag("composer-text").assert(hasText(draftText))
             assertTrue(localSends.isEmpty())
             val methods = ws.sent.map { it.optString("method") }
             assertTrue(methods.contains("session.control.read"))
-            assertTrue(methods.contains("session.control"))
+            assertEquals(1, methods.count { it == "session.control" })
             assertTrue("Expected zero prompt.submit frames, saw: $methods", methods.none { it == "prompt.submit" })
         } finally {
             conn?.close()
@@ -353,6 +375,7 @@ class InlineGoalContinuationClosureDeviceTest {
             scope.cancel()
             api.deactivate()
             ctx.deleteSharedPreferences(prefsName)
+            ctx.deleteSharedPreferences(draftPrefsName)
         }
     }
 }

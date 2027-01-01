@@ -58,10 +58,11 @@ internal fun FileFeedback(
     page: WorkspaceFileController,
     connectivity: ServiceIssue?,
 ) {
+    val resources = LocalResources.current
     val modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
     if (connectivity != null) {
         Text(
-            connectionProblem(LocalResources.current, connectivity),
+            connectionProblem(resources, connectivity),
             modifier,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -69,7 +70,12 @@ internal fun FileFeedback(
     page.operation?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
     page.transferProgress?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
     page.feedback?.let { Text(it, modifier, style = MaterialTheme.typography.bodyMedium) }
-    page.problem?.let { Text(it, modifier, color = MaterialTheme.colorScheme.error) }
+    val problemText =
+        page.deferredProblem?.let { deferred ->
+            val localized = deferred.localizedMessage(resources)
+            page.deferredProblemPrefix?.let { "$it$localized" } ?: localized
+        } ?: page.problem
+    problemText?.let { Text(it, modifier, color = MaterialTheme.colorScheme.error) }
 }
 
 @Composable

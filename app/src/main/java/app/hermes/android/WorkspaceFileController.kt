@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.res.Resources
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -113,6 +114,7 @@ internal class WorkspaceFileController(
     private val leave: () -> Unit,
     private val start: String? = null,
     private val canInsert: DeliveryPermission = { true },
+    private val resources: (() -> Resources)? = null,
 ) {
     var folder by mutableStateOf(WorkspaceFolder(FileArea.Workspace, start))
         private set
@@ -126,6 +128,8 @@ internal class WorkspaceFileController(
         private set
     var failures by mutableStateOf<Map<String, String>>(emptyMap())
         private set
+    var deferredFailures by mutableStateOf<Map<String, ServiceReadDeferred>>(emptyMap())
+        private set
     var unknown by mutableStateOf<Set<String>>(emptySet())
         private set
     var document by mutableStateOf<WorkspaceDocument?>(null)
@@ -134,6 +138,10 @@ internal class WorkspaceFileController(
         private set
     var feedback by mutableStateOf<String?>(null)
     var problem by mutableStateOf<String?>(null)
+        private set
+    var deferredProblem by mutableStateOf<ServiceReadDeferred?>(null)
+        private set
+    var deferredProblemPrefix by mutableStateOf<String?>(null)
         private set
     var operation by mutableStateOf<String?>(null)
         private set
@@ -185,6 +193,22 @@ internal class WorkspaceFileController(
         parents.clear()
     }
 
+    private fun setProblem(message: String?) {
+        deferredProblem = null
+        deferredProblemPrefix = null
+        problem = message
+    }
+
+    private fun setDeferredProblem(
+        error: ServiceReadDeferred,
+        prefix: String? = null,
+    ) {
+        deferredProblem = error
+        deferredProblemPrefix = prefix
+        val detail = workspaceOperationIssue(error, resources?.invoke())
+        problem = if (prefix != null) "$prefix$detail" else detail
+    }
+
     private fun invalidate() {
         generation.incrementAndGet()
         active?.cancel()
@@ -203,13 +227,13 @@ internal class WorkspaceFileController(
     ) {
         if (busy && (!replaceRead || sensitive || pendingUpload != null || transfer != null)) return
         if (!current(item)) {
-            problem = FILE_SOURCE_CHANGED
+            setProblem(FILE_SOURCE_CHANGED)
             return
         }
         invalidate()
         val request = generation.get()
         val route = epoch()
-        problem = null
+        setProblem(null)
         feedback = null
         sensitive = writing
         operation = title
@@ -228,22 +252,23 @@ internal class WorkspaceFileController(
                     action(::verify)
                 } catch (cancelled: CancellationException) {
                     if (request == generation.get() && current()) {
-                        problem =
+                        setProblem(
                             if (writing) {
                                 "操作已中断。请核对原目录。"
                             } else {
                                 "读取已停止。"
-                            }
+                            },
+                        )
                     }
                     throw cancelled
                 } catch (error: Exception) {
                     if (request == generation.get() && current()) {
-                        problem =
-                            when {
-                                route != epoch() && writing -> "网络已切换。操作结果未确认，请核对原目录。"
-                                route != epoch() -> FILE_ROUTE_CHANGED
-                                else -> workspaceOperationIssue(error)
-                            }
+                        when {
+                            route != epoch() && writing -> setProblem("网络已切换。操作结果未确认，请核对原目录。")
+                            route != epoch() -> setProblem(FILE_ROUTE_CHANGED)
+                            error is ServiceReadDeferred -> setDeferredProblem(error)
+                            else -> setProblem(workspaceOperationIssue(error, resources?.invoke()))
+                        }
                         if (error is ApiException && error.httpCode in setOf(401, 403) && !writing && loading != null) {
                             if (folder === loading) folder.listing = null
                         }
@@ -304,7 +329,7 @@ internal class WorkspaceFileController(
         firstArtifact = null
         if (artifacts && homeVisited && folder.area == area) {
             artifacts = false
-            problem = null
+            setProblem(null)
             feedback = null
         } else if (!artifacts && folder.area == area && folder.listing != null) {
             return
@@ -317,7 +342,7 @@ internal class WorkspaceFileController(
         if (source == null || selecting || sensitive || pendingUpload != null || transfer != null || document != null) return
         invalidate()
         feedback = null
-        problem = null
+        setProblem(null)
         artifacts = true
     }
 
@@ -327,7 +352,7 @@ internal class WorkspaceFileController(
         if (list.path == path) return
         val lock = list.lockedRoot
         if (lock != null && path != lock && workspaceParentPath(path, lock) == null) {
-            problem = "请在当前授权目录内选择。"
+            setProblem("请在当前授权目录内选择。")
             return
         }
         loadFolder(WorkspaceFolder(folder.area, path), reset = false, child = true)
@@ -414,6 +439,7 @@ internal class WorkspaceFileController(
         if (busy) return
         selected = selected - path
         failures = failures - path
+        deferredFailures = deferredFailures - path
         unknown = unknown - path
         if (selected.isEmpty()) reviewing = false
     }
@@ -432,19 +458,20 @@ internal class WorkspaceFileController(
         selected = emptyMap()
         unknown = emptySet()
         failures = emptyMap()
+        deferredFailures = emptyMap()
     }
 
     fun showHistory(item: TrackedArtifact) {
-        if (!current(item)) problem = FILE_SOURCE_CHANGED else ask(FilePrompt.History(item))
+        if (!current(item)) setProblem(FILE_SOURCE_CHANGED) else ask(FilePrompt.History(item))
     }
 
     fun dismissArtifact(item: TrackedArtifact) {
         if (!current(item)) {
-            problem = FILE_SOURCE_CHANGED
+            setProblem(FILE_SOURCE_CHANGED)
             return
         }
         if (!tracker.setDismissed(item, item.isCardVisible)) {
-            problem = "成果已变化或状态未保存。请重新核对。"
+            setProblem("成果已变化或状态未保存。请重新核对。")
         } else {
             feedback = if (item.isCardVisible) "已隐藏。内容更新时会重新显示。" else "已恢复显示。"
         }
@@ -452,12 +479,12 @@ internal class WorkspaceFileController(
 
     fun openArtifact(item: TrackedArtifact) {
         if (!current(item)) {
-            problem = FILE_SOURCE_CHANGED
+            setProblem(FILE_SOURCE_CHANGED)
             return
         }
         when (val action = resolveArtifactOpenAction(item)) {
-            is ArtifactOpenAction.OpenExternalUrl -> if (!external(action.url)) problem = "没有可用的浏览器。"
-            is ArtifactOpenAction.Unavailable -> problem = action.reason
+            is ArtifactOpenAction.OpenExternalUrl -> if (!external(action.url)) setProblem("没有可用的浏览器。")
+            is ArtifactOpenAction.Unavailable -> setProblem(action.reason)
             else ->
                 runAction("正在核对成果", item = item) { verify ->
                     val file = operations.locate(item, verify)
@@ -601,7 +628,7 @@ internal class WorkspaceFileController(
         if (original.dirty || original.file.area != FileArea.Workspace || !canInsertHere) return
         val reference = workspaceDraftReference(original.file.path)
         if (reference == null) {
-            problem = "此名称无法用作文件引用。请先重命名。"
+            setProblem("此名称无法用作文件引用。请先重命名。")
             return
         }
         runAction("正在核对文件", item = original.file.artifact) { verify ->
@@ -620,7 +647,7 @@ internal class WorkspaceFileController(
             if (original === document && canInsertHere && insertDraft(reference)) {
                 leave()
             } else {
-                problem = "请打开原对话后再插入路径。"
+                setProblem("请打开原对话后再插入路径。")
             }
         }
     }
@@ -652,7 +679,11 @@ internal class WorkspaceFileController(
             } catch (error: Exception) {
                 if (error is ApiException && error.httpCode in setOf(401, 403)) folder.listing = null
                 verify()
-                problem = "目录尚未更新。${workspaceOperationIssue(error)}"
+                if (error is ServiceReadDeferred) {
+                    setDeferredProblem(error, prefix = "目录尚未更新。")
+                } else {
+                    setProblem("目录尚未更新。${workspaceOperationIssue(error, resources?.invoke())}")
+                }
                 null
             }
         verify()
@@ -698,6 +729,7 @@ internal class WorkspaceFileController(
             if (!current()) return@runAction
             selected = selectedNow - result.deletedPaths.toSet()
             failures = result.failedPaths
+            deferredFailures = emptyMap()
             unknown = result.unconfirmedPaths
             val note =
                 "已删除 ${result.deletedPaths.size} 项。" +
@@ -715,17 +747,22 @@ internal class WorkspaceFileController(
         if (choices.isEmpty() || !selecting) return
         runAction("正在核对所选文件") { verify ->
             val unresolved = linkedMapOf<String, String>()
+            val unresolvedDeferred = linkedMapOf<String, ServiceReadDeferred>()
             for ((path, entry) in choices) {
                 try {
                     operations.verifyManaged(entry, parent.lockedRoot, verify)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
-                    unresolved[path] = workspaceOperationIssue(error)
+                    if (error is ServiceReadDeferred) {
+                        unresolvedDeferred[path] = error
+                    }
+                    unresolved[path] = workspaceOperationIssue(error, resources?.invoke())
                 }
                 verify()
             }
             failures = unresolved
+            deferredFailures = unresolvedDeferred
             unknown = unknown.intersect(unresolved.keys)
             feedback = if (unresolved.isEmpty()) "所选项目仍在原处，版本未变。" else "请先移除无法确认的项目。"
         }
@@ -750,11 +787,11 @@ internal class WorkspaceFileController(
             ticket.routeEpoch != epoch() ||
             folder.area != FileArea.Managed
         ) {
-            problem = "上传位置已变化。请重新选取文件。"
+            setProblem("上传位置已变化。请重新选取文件。")
             return
         }
         if (picked == null) {
-            problem = reason
+            setProblem(reason)
             return
         }
         runAction("正在核对手机文件") { verify ->
@@ -839,7 +876,7 @@ internal class WorkspaceFileController(
             )
         ) {
             rejectPrompt()
-            problem = FILE_ROUTE_CHANGED
+            setProblem(FILE_ROUTE_CHANGED)
             return
         }
         prompt = null
@@ -854,15 +891,16 @@ internal class WorkspaceFileController(
         if (interrupted && reviewing) {
             unknown = selected.keys
             failures = selected.mapValues { "删除结果未确认。请核对原目录。" }
+            deferredFailures = emptyMap()
         }
-        if (interrupted) problem = "操作已中断。请核对原文件和保存位置，避免重复操作。"
+        if (interrupted) setProblem("操作已中断。请核对原文件和保存位置，避免重复操作。")
     }
 
     fun closeDocument() {
         savedCopy = null
         document = parentDocument
         parentDocument = null
-        problem = null
+        setProblem(null)
         feedback = null
         if (document != null) return
         if (firstArtifact != null) {

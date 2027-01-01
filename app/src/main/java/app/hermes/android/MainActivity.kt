@@ -836,6 +836,7 @@ internal fun Root(
         }
     val localSearch = remember(ctx, searchDatabaseName, state.logged, state.authGeneration) { LocalSessionSearch(ctx, searchDatabaseName) }
     val revokedHistoryRef = remember(api, state.logged, state.authGeneration) { arrayOfNulls<SessionHistoryLoader>(1) }
+    val readsRef = remember(state, state.authGeneration) { arrayOfNulls<ConversationReads>(1) }
     val profiles =
         remember(
             api,
@@ -1485,19 +1486,15 @@ internal fun Root(
         wave2.configureListeningServerTts(gen, ::handle401)
     }
 
-    val directoryOwner =
-        rememberRootSessionDirectoryAndEvictionOwner(
+    val evictionCoordinator =
+        rememberSessionEvictionCoordinator(
             state = state,
             api = api,
             profiles = profiles,
             accountKey = accountKey,
             sprint = sprint,
-            taskAccess = taskAccess,
             wave2 = wave2,
             persistence = persistence,
-            localSearch = localSearch,
-            capabilityReads = capabilityReads,
-            chatContracts = chatContracts,
             stores =
                 RootSessionEvictionStores(
                     archives = archives,
@@ -1510,6 +1507,22 @@ internal fun Root(
                     readingPositions = readingPositions,
                     artifactTracker = parity.artifactTracker,
                 ),
+            onClearSearchMatches = ::clearSearchMatchesForKeys,
+        )
+    val directoryOwner =
+        rememberSessionDirectoryObservationOwner(
+            state = state,
+            api = api,
+            profiles = profiles,
+            accountKey = accountKey,
+            sprint = sprint,
+            taskAccess = taskAccess,
+            wave2 = wave2,
+            persistence = persistence,
+            localSearch = localSearch,
+            capabilityReads = capabilityReads,
+            chatContracts = chatContracts,
+            eviction = evictionCoordinator,
             revokedHistoryRef = revokedHistoryRef,
             environment =
                 RootDirectoryEnvironment(
@@ -1520,7 +1533,6 @@ internal fun Root(
                     forkLinks = forkLinks,
                 ),
             onUnauthorized = ::handle401,
-            onClearSearchMatches = ::clearSearchMatchesForKeys,
         )
     val activeProfiles = directoryOwner.activeProfiles
     val directoryRouter = directoryOwner.directoryRouter
@@ -1612,63 +1624,21 @@ internal fun Root(
         files: List<ComposerAttachment>,
         consumeDraft: Boolean,
         finishEdit: (Boolean) -> Unit = {},
-    ): Boolean {
-        val slot = roomSlot(s) ?: return false
-        val sourceRoom = groups.roomForDraft(slot) ?: return false
-        val position = groups.reading(sourceRoom)
-        val previous = groups.pending(sourceRoom)
-        val newSend = previous == null
-        val attempt =
-            GroupSendAttempt(
-                previous?.takeIf {
-                    it.consumeDraft == consumeDraft && it.sameDraft(text, files)
-                },
-            )
-        if (s.groupSending || (text.isBlank() && files.isEmpty())) return false
-        val auth = state.authGeneration
-        s.groupSending = true
-        scope.launch {
-            var accepted = false
-            try {
-                val confirmed = groups.send(slot, text, files, attempt, consumeDraft = consumeDraft)
-                if (auth != state.authGeneration || !state.logged) return@launch
-                accepted = true
-                if (consumeDraft) {
-                    val remainingText = if (s.input.trim() == text.trim()) "" else s.input
-                    check(s.saveComposer(s.queue, remainingText, s.draftAttachments - files.toSet())) { "原草稿未能更新，可重新确认发送" }
-                }
-                val wasCurrent = state.current === s
-                groups.bind(confirmed.key, confirmed)
-                val target = state.groupSession(confirmed.key, confirmed.profile, s)
-                if (wasCurrent) state.currentKey = target.key
-                groups.finishSend(confirmed.key)
-                s.feedback.resolve(SessionIssue.Group)
-                target.feedback.resolve(SessionIssue.Group)
-                if (wasCurrent && newSend && inboxState.requestedGroupEvent == null && groups.reading(confirmed) == position) {
-                    // Recomposition can replace the list when the reply banner and keyboard close.
-                    // Clear the previous anchor before that new list takes its initial position.
-                    groups.saveReading(confirmed, null, 0)
-                    target.groupSentRevision++
-                }
-                if (slot != confirmed.key) groups.bind(slot, null)
-                persistence.persist()
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                if (auth == state.authGeneration) {
-                    if (error is ApiException && error.httpCode == 401) {
-                        handle401(auth)
-                    } else {
-                        s.feedback.report(SessionIssue.Group, attempt.notice(error, files))
-                    }
-                }
-            } finally {
-                s.groupSending = false
-                finishEdit(accepted)
-            }
-        }
-        return true
-    }
+    ): Boolean =
+        sendHostedGroupMessage(
+            scope = scope,
+            appState = state,
+            groups = groups,
+            session = s,
+            text = text,
+            files = files,
+            consumeDraft = consumeDraft,
+            roomSlot = ::roomSlot,
+            hasPendingGroupEvent = { inboxState.requestedGroupEvent != null },
+            onUnauthorized = ::handle401,
+            persist = persistence::persist,
+            finishEdit = finishEdit,
+        )
 
     val turnOwnerKey =
         TurnOwnerKey(
@@ -1682,72 +1652,125 @@ internal fun Root(
         )
     val directoryPollingRef = remember(turnOwnerKey) { AtomicReference(directoryPolling) }
 
-    val turnFactory =
-        RootTurnFactory(
-            context =
-                RootTurnContext(
-                    activity = activity,
-                    state = state,
-                    api = api,
-                    scope = scope,
-                    prefs = prefs,
-                    accountKey = accountKey,
-                    dashboardAccount = dashboardAccount,
-                    mobileActions = mobileActions,
-                    navigation = navigation,
-                    displaySettings = displaySettings,
-                    directoryPollingRef = directoryPollingRef,
-                ),
-            auth =
-                RootTurnAuthDeps(
-                    profiles = profiles,
-                    sprint = sprint,
-                    taskAccess = taskAccess,
-                    directoryRouter = directoryRouter,
-                    botPreferences = botPreferences,
-                    personalAccess = personalAccess,
-                ),
-            storage =
-                RootTurnStorageDeps(
-                    historyLoader = historyLoader,
-                    persistence = persistence,
-                    localSearch = localSearch,
-                    artifactReconciler = artifactReconciler,
-                    attachmentStore = attachmentStore,
-                    workgroupStore = workgroupStore,
-                    resultInbox = resultInbox,
-                ),
-            features =
-                RootTurnFeatureDeps(
-                    wave2 = wave2,
-                    parity = parity,
-                    referenceAccess = referenceAccess,
-                    foregroundReplies = foregroundReplies,
-                    groups = groups,
-                    chatContracts = chatContracts,
-                ),
-            callbacks =
-                RootTurnHostCallbacks(
-                    canDisplayProfile = ::canDisplayProfile,
-                    canChat = ::canChat,
-                    isSessionDenied = ::isSessionDenied,
-                    crossesForkBoundary = ::crossesForkBoundary,
-                    canEditTarget = ::canEditTarget,
-                    roomSlot = ::roomSlot,
-                    sessionAliases = ::sessionAliases,
-                    inputHistoryFor = ::inputHistoryFor,
-                    branchPrefs = ::branchPrefs,
-                    handle401 = ::handle401,
-                    captureSubagents = ::captureSubagents,
-                    watchSubagents = ::watchSubagents,
-                    fetchTitle = ::fetchTitle,
-                    sendGroup = ::sendGroup,
-                    clearSearchMatchesForKeys = ::clearSearchMatchesForKeys,
-                ),
+    fun currentTurnLivePolicy(): TurnLivePolicySnapshot =
+        buildRootTurnLivePolicy(
+            isForegroundStarted = { activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) },
+            primaryBot = primaryBot,
+            dashboardAccount = dashboardAccount,
+            minimal = minimal,
+            state = state,
+            api = api,
+            navigation = navigation,
+            profiles = profiles,
+            sprint = sprint,
+            taskAccess = taskAccess,
+            directoryRouter = directoryRouter,
+            botPreferences = botPreferences,
+            personalAccess = personalAccess,
+            historyLoader = historyLoader,
+            wave2 = wave2,
+            referenceAccess = referenceAccess,
+            groups = groups,
+            canDisplayProfile = ::canDisplayProfile,
+            canChat = ::canChat,
+            isSessionDenied = ::isSessionDenied,
+            crossesForkBoundary = ::crossesForkBoundary,
+            canEditTarget = ::canEditTarget,
+            roomSlot = ::roomSlot,
+            allowsPhoneLocation = { settings, required -> activity.allowsPhoneLocation(settings, required) },
         )
+
     val turnOrchestrator =
         remember(turnOwnerKey, activity, prefs, scope) {
-            turnFactory.buildOrchestrator(primaryBot = primaryBot, minimal = minimal)
+            createRootTurnOrchestrator(
+                state = state,
+                accountKey = accountKey,
+                initialPolicy = currentTurnLivePolicy(),
+                settlementPorts = { accessGuard, ownerIdentity ->
+                    buildRootTurnSettlementPorts(
+                        accessGuard = accessGuard,
+                        ownerIdentity = ownerIdentity,
+                        state = state,
+                        api = api,
+                        scope = scope,
+                        prefs = prefs,
+                        accountKey = accountKey,
+                        directoryPollingRef = directoryPollingRef,
+                        sprint = sprint,
+                        taskAccess = taskAccess,
+                        botPreferences = botPreferences,
+                        historyLoader = historyLoader,
+                        persistence = persistence,
+                        localSearch = localSearch,
+                        workgroupStore = workgroupStore,
+                        resultInbox = resultInbox,
+                        wave2 = wave2,
+                        parity = parity,
+                        foregroundReplies = foregroundReplies,
+                        captureSubagents = ::captureSubagents,
+                        watchSubagents = ::watchSubagents,
+                        fetchTitle = ::fetchTitle,
+                        handle401 = ::handle401,
+                    )
+                },
+                connectPorts = { ownerIdentity ->
+                    buildRootTurnConnectPorts(
+                        ownerIdentity = ownerIdentity,
+                        state = state,
+                        api = api,
+                        scope = scope,
+                        prefs = prefs,
+                        accountKey = accountKey,
+                        profiles = profiles,
+                        sprint = sprint,
+                        taskAccess = taskAccess,
+                        directoryRouter = directoryRouter,
+                        historyLoader = historyLoader,
+                        persistence = persistence,
+                        localSearch = localSearch,
+                        artifactReconciler = artifactReconciler,
+                        attachmentStore = attachmentStore,
+                        wave2 = wave2,
+                        parity = parity,
+                        referenceAccess = referenceAccess,
+                        chatContracts = chatContracts,
+                        canDisplayProfile = ::canDisplayProfile,
+                        sessionAliases = ::sessionAliases,
+                        branchPrefs = ::branchPrefs,
+                        captureSubagents = ::captureSubagents,
+                        handle401 = ::handle401,
+                    )
+                },
+                dispatchPorts = {
+                    buildRootTurnDispatchPorts(
+                        state = state,
+                        api = api,
+                        scope = scope,
+                        prefs = prefs,
+                        accountKey = accountKey,
+                        mobileActions = mobileActions,
+                        profiles = profiles,
+                        sprint = sprint,
+                        taskAccess = taskAccess,
+                        botPreferences = botPreferences,
+                        persistence = persistence,
+                        attachmentStore = attachmentStore,
+                        wave2 = wave2,
+                        foregroundReplies = foregroundReplies,
+                        chatContracts = chatContracts,
+                        preparePhonePromptSnapshot = { settings, first, onOrdinary ->
+                            preparePhonePrompt(activity, settings, first = first, onOrdinary = onOrdinary)
+                        },
+                        effectiveLocaleResources = {
+                            val activeLocale = activity.localeManager.effectiveLocale.value
+                            activity.forHermesLocale(activeLocale).resources to activeLocale
+                        },
+                        sendGroup = ::sendGroup,
+                        inputHistoryFor = ::inputHistoryFor,
+                        handle401 = ::handle401,
+                    )
+                },
+            )
         }
     val turnCommands =
         RootTurnCommands(
@@ -1760,13 +1783,7 @@ internal fun Root(
         )
     SideEffect {
         directoryPollingRef.set(directoryPolling)
-        turnOrchestrator.publishPolicy(
-            turnFactory.buildPolicy(
-                primaryBot = primaryBot,
-                dashboardAccount = dashboardAccount,
-                minimal = minimal,
-            ),
-        )
+        turnOrchestrator.publishPolicy(currentTurnLivePolicy())
     }
     DisposableEffect(turnOrchestrator) { onDispose { turnOrchestrator.retire() } }
 
@@ -2064,7 +2081,7 @@ internal fun Root(
     fun showMeeting(
         origin: WorkgroupOrigin,
         suggested: WorkgroupProposal?,
-    ) = meetingController.showMeeting(origin, suggested)
+    ) = meetingController.showMeeting(origin, suggested, currentRoomSlot)
 
     fun switchTo(key: String) {
         sessionNavigation.switchTo(key)
@@ -2578,7 +2595,7 @@ internal fun Root(
                     val result = historyLoader.fetchExactHistoryPage(sid, 0, grant, owner, manual = false, stillCurrent = ::current)
                     if (result is SessionMessagesOutcome.Success && current()) {
                         personalAccess.verifiedPhysical(sid, state.sessions.values)
-                        directoryOwner.onSessionAvailable(sid)
+                        evictionCoordinator.onSessionAvailable(sid)
                     }
                 }
             }
@@ -3419,8 +3436,8 @@ internal fun Root(
         PendingGroupBanner(pendingGroups) { inboxState.requestRooms(pendingGroups.mapTo(mutableSetOf()) { it.room.key }, minimal) }
     }
     val scheduleProfile = currentRoom?.profile ?: session.botProfile ?: nextRoute()
-    val resultAccessEnv =
-        ResultInboxAccessEnv(
+    val resultAccess =
+        rememberRootResultAndInboxAccess(
             api = api,
             state = state,
             resultInbox = resultInbox,
@@ -3429,9 +3446,6 @@ internal fun Root(
             profiles = profiles,
             sprint = sprint,
             markers = markers,
-        )
-    val resultReviewEnv =
-        ResultInboxReviewEnv(
             taskAccess = taskAccess,
             wave2 = wave2,
             accountLibrary = accountLibrary,
@@ -3439,31 +3453,19 @@ internal fun Root(
             timelineReading = timelineReading,
             historyLoader = historyLoader,
             parity = parity,
-            navigation = navigation,
-        )
-    val resultAccess =
-        rememberRootResultAndInboxAccess(
-            env = resultAccessEnv,
-            reviewEnv = resultReviewEnv,
-            inputs =
-                ResultInboxAccessInputs(
-                    session = session,
-                    currentRoom = currentRoom,
-                    currentRoomSlot = currentRoomSlot,
-                    transcriptAvailable = transcriptAvailable,
-                    scheduleProfile = scheduleProfile,
-                    workspace = workspace,
-                    routes = routes,
-                    botDirectory = botDirectory,
-                    onScheduleCacheChanged = { scheduleCacheRevision++ },
-                ),
-            callbacks =
-                ResultInboxAccessCallbacks(
-                    roomSlot = ::roomSlot,
-                    inputHistoryGrant = ::inputHistoryGrant,
-                    canDisplayProfile = ::canDisplayProfile,
-                    isSessionDenied = ::isSessionDenied,
-                ),
+            session = session,
+            currentRoom = currentRoom,
+            currentRoomSlot = currentRoomSlot,
+            transcriptAvailable = transcriptAvailable,
+            scheduleProfile = scheduleProfile,
+            workspace = workspace,
+            routes = routes,
+            botDirectory = botDirectory,
+            onScheduleCacheChanged = { scheduleCacheRevision++ },
+            roomSlot = ::roomSlot,
+            inputHistoryGrant = ::inputHistoryGrant,
+            canDisplayProfile = ::canDisplayProfile,
+            isSessionDenied = ::isSessionDenied,
         )
     readsRef[0] = resultAccess.reads
 
@@ -3752,37 +3754,35 @@ internal fun Root(
         }
     }
 
-    val resultUiContext =
-        ResultInboxUiContext(
+    val resultCoordinator =
+        rememberRootResultAndInboxCoordinator(
+            inboxState = inboxState,
+            access = resultAccess,
             activity = activity,
             scope = scope,
-            dashboardAccount = dashboardAccount,
-            accountKey = accountKey,
-            minimal = minimal,
+            state = state,
+            resultInbox = resultInbox,
+            groups = groups,
+            profiles = profiles,
+            taskAccess = taskAccess,
+            parity = parity,
+            navigation = navigation,
             scheduleNavigation = scheduleNavigation,
             organization = organization,
             personalAccess = personalAccess,
-            approvalJobSelections = approvalJobSelections,
+            minimal = minimal,
             verifiedRoutes = verifiedRoutes,
-        )
-    val resultUiSnapshot =
-        ResultInboxUiSnapshot(
-            session = session,
-            currentRoom = currentRoom,
             inboxItems = inboxItems,
             branchCount = branchCount,
             scheduleCacheRevision = scheduleCacheRevision,
-            chatContracts = chatContracts,
             networkOnline = networkOnline,
             networkRestricted = networkRestricted,
-        )
-    val resultActions =
-        ResultInboxActions(
             canChat = ::canChat,
             canListSessions = ::canListSessions,
             canEditTarget = ::canEditTarget,
+            canDisplayProfile = ::canDisplayProfile,
+            isSessionDenied = ::isSessionDenied,
             currentForkParentMap = { currentForkParentMap() },
-            localSnapshot = ::localSnapshot,
             openBotDraft = { target, auth -> openBotDraft(target, auth) },
             openWorkspaceSession = { id, rowId, profile, sourceHint, beforeOpen ->
                 openWorkspaceSession(
@@ -3793,32 +3793,62 @@ internal fun Root(
                     beforeOpen = beforeOpen,
                 )
             },
-            openLocalEntry = ::openLocalEntry,
             selectGroup = ::selectGroup,
             draftForGroup = ::draftForGroup,
             revealDestinationChat = ::revealDestinationChat,
             handle401 = ::handle401,
-            evictUnavailablePhysicalSession = ::evictUnavailablePhysicalSession,
         )
-    val resultCoordinator =
-        rememberRootResultAndInboxCoordinator(
-            inboxState = inboxState,
-            accessEnv = resultAccessEnv,
-            reviewEnv = resultReviewEnv,
-            access = resultAccess,
-            uiContext = resultUiContext,
-            uiSnapshot = resultUiSnapshot,
-            actions = resultActions,
-        )
-    RootResultAndInboxOverlaysHost(
+    RootResultDetailsAndHistoryOverlays(
         inboxState = inboxState,
-        accessEnv = resultAccessEnv,
-        reviewEnv = resultReviewEnv,
         access = resultAccess,
-        uiContext = resultUiContext,
-        uiSnapshot = resultUiSnapshot,
-        actions = resultActions,
         coordinator = resultCoordinator,
+        activity = activity,
+        dashboardAccount = dashboardAccount,
+        state = state,
+        resultInbox = resultInbox,
+        profiles = profiles,
+        sprint = sprint,
+        groups = groups,
+        markers = markers,
+        taskAccess = taskAccess,
+        directoryRouter = directoryRouter,
+        session = session,
+        currentRoom = currentRoom,
+        inboxItems = inboxItems,
+        minimal = minimal,
+        canDisplayProfile = ::canDisplayProfile,
+        canListSessions = ::canListSessions,
+        isSessionDenied = ::isSessionDenied,
+        localSnapshot = ::localSnapshot,
+        evictUnavailablePhysicalSession = ::evictUnavailablePhysicalSession,
+    )
+    RootParityReviewOverlay(
+        inboxState = inboxState,
+        parity = parity,
+        state = state,
+        taskAccess = taskAccess,
+        navigation = navigation,
+        scheduleNavigation = scheduleNavigation,
+        scope = scope,
+        markers = markers,
+        accountLibrary = accountLibrary,
+        chatContracts = chatContracts,
+        minimal = minimal,
+        approvalJobSelections = approvalJobSelections,
+        accountKey = accountKey,
+        canChat = ::canChat,
+        isSessionDenied = ::isSessionDenied,
+        localSnapshot = ::localSnapshot,
+        openLocalEntry = ::openLocalEntry,
+        openWorkspaceSession = { id, rowId, profile, sourceHint, beforeOpen ->
+            openWorkspaceSession(
+                id = id,
+                rowId = rowId,
+                profile = profile,
+                sourceHint = sourceHint,
+                beforeOpen = beforeOpen,
+            )
+        },
     )
     val memberApprovalState =
         rememberGroupMemberApprovalState(profiles, currentRoom?.key) { hint ->
@@ -4149,126 +4179,57 @@ internal fun Root(
         openGroup = ::openGroup,
     )
 
-    var startupModeChecked by remember(state, accountKey, state.authGeneration) { mutableStateOf(false) }
-    LaunchedEffect(state.restored, profiles.directoryVerified, usageMode, state.directory.hasResult, state.directory.error) {
-        if (!startupModeChecked && state.restored && profiles.directoryVerified) {
-            val savedNewChat = prefs.getString("mo_current_editor:$accountKey", null) != null && state.current === state.composer
-            if (minimal &&
-                navigation.page == HomePage.Chat &&
-                initialPage == null &&
-                !savedNewChat &&
-                inboxState.requestedResult == null &&
-                inboxState.requestedPrompt == null &&
-                inboxState.requestedGroupAction == null &&
-                inboxState.requestedLocation == null &&
-                inboxState.openResult == null
-            ) {
-                if (!state.directory.hasResult &&
-                    state.directory.error == null &&
-                    state.current === state.composer &&
-                    !state.composer.hasComposerDraft
-                ) {
-                    return@LaunchedEffect
-                }
-                chooseRecentPrivate()
-            }
-            startupModeChecked = true
-        }
-    }
-    LaunchedEffect(
-        state.logged,
-        state.queueRestoreReady,
-        startupModeChecked,
-        state.currentKey,
-        state.composer.botProfile,
-        state.composer.hasComposerDraft,
-    ) {
-        if (startupModeChecked || state.composer.hasComposerDraft) savePhoneEditor()
-    }
-    val openedAtInteraction = remember(dashboardAccount) { activity.lastInteractionAt }
-    LaunchedEffect(
-        dashboardAccount,
-        state.logged,
-        state.queueRestoreReady,
-        state.currentKey,
-        state.current.botProfile,
-        profiles.directoryVerified,
-        profiles.directoryDenied,
-        foreground,
-    ) {
-        val account = dashboardAccount ?: return@LaunchedEffect
-        val handoff = account.startupHandoff ?: return@LaunchedEffect
-        if (!state.logged ||
-            activity.dashboard.account !== account ||
-            api.phone?.identity?.userId != handoff.home ||
-            activity.lastInteractionAt != openedAtInteraction ||
-            startupProfiles?.phonePreviewEpoch(handoff.bot) != handoff.previewEpoch ||
-            foreground != Lifecycle.State.RESUMED ||
-            !resultCoordinator.resultLock.unlocked()
-        ) {
-            account.startupHandoff = null
-            return@LaunchedEffect
-        }
-        if (!state.queueRestoreReady || state.current !== session) return@LaunchedEffect
-        if (state.current === state.composer && state.current.botProfile == null && !profiles.directoryDenied) {
-            return@LaunchedEffect
-        }
-        account.startupHandoff = null
-        val (_, readingApplied) =
-            applyPhoneStartupHandoff(
-                handoff = handoff,
-                accountKey = accountKey,
-                current = state.current,
-                isComposer = state.current === state.composer,
-                canDisplay = { bot ->
-                    bot != null &&
-                        canDisplayProfile(bot) &&
-                        bot in
-                        api.nativeGateway.knownDirectory
-                            ?.profiles
-                            .orEmpty() &&
-                        !sprint.isDirectoryDenied(bot)
-                },
-                sessionDenied = { target ->
-                    isSessionDenied(target) ||
-                        target.knownSessionKeys().any { it in personalAccess.pending || taskAccess.sessionHidden(target.botProfile, it) } ||
-                        roomSlot(target)?.let(groups::roomForDraft) != null
-                },
-            )
-        if (readingApplied) saveReadingPositionNow(state.current)
-    }
-    LaunchedEffect(dashboardAccount, startupModeChecked, profiles.directoryVerified) {
-        val account = dashboardAccount ?: return@LaunchedEffect
-        val destination = account.taskDestination ?: return@LaunchedEffect
-        if (!startupModeChecked || !profiles.directoryVerified || activity.dashboard.account !== account) return@LaunchedEffect
-        account.taskDestination = null
-        val profile = destination.owner.profile
-        val sid = destination.sessionId
-        val owner = taskAccess.owner(profile)
-        if (owner == null ||
-            owner.account != destination.owner.account ||
-            !taskAccess.retains(owner, sid) ||
-            navigation.workspace != null ||
-            navigation.overlay != null ||
-            !scheduleNavigation.canLeavePane() ||
-            !scheduleNavigation.canLeaveWorkspace() ||
-            inboxState.requestedResult != null ||
-            inboxState.requestedPrompt != null ||
-            inboxState.openResult != null
-        ) {
-            state.hint = "未打开原任务。请在动态中重新选择。"
-            return@LaunchedEffect
-        }
-        val opened =
-            openWorkspaceSession(sid, profile = profile, sourceHint = if (destination.scheduled) "cron" else null) { target, entry ->
-                taskAccess.retains(owner, sid) &&
-                    target.botProfile == profile &&
-                    !isSessionDenied(target) &&
-                    !target.previewUnavailable &&
-                    entry?.allKnownKeys()?.none { taskAccess.sessionHidden(profile, it) } != false
-            }
-        if (!opened) state.hint = "无法核对原任务。请在动态中刷新。"
-    }
+    val startupModeState = rememberRootStartupModeState(state, accountKey, state.authGeneration)
+    MinimalStartupModeEffect(
+        startupModeState = startupModeState,
+        state = state,
+        profiles = profiles,
+        prefs = prefs,
+        accountKey = accountKey,
+        minimal = minimal,
+        usageMode = usageMode,
+        navigation = navigation,
+        initialPage = initialPage,
+        inboxState = inboxState,
+        chooseRecentPrivate = ::chooseRecentPrivate,
+        savePhoneEditor = ::savePhoneEditor,
+    )
+    PhoneStartupHandoffEffect(
+        dashboardAccount = dashboardAccount,
+        currentDashboardAccount = { activity.dashboard.account },
+        lastInteractionAt = { activity.lastInteractionAt },
+        state = state,
+        api = api,
+        accountKey = accountKey,
+        session = session,
+        profiles = profiles,
+        startupProfiles = startupProfiles,
+        sprint = sprint,
+        personalAccess = personalAccess,
+        taskAccess = taskAccess,
+        groups = groups,
+        resultLock = resultCoordinator.resultLock,
+        foreground = foreground,
+        canDisplayProfile = ::canDisplayProfile,
+        isSessionDenied = ::isSessionDenied,
+        roomSlot = ::roomSlot,
+        saveReadingPositionNow = ::saveReadingPositionNow,
+    )
+    StartupTaskDestinationEffect(
+        dashboardAccount = dashboardAccount,
+        currentDashboardAccount = { activity.dashboard.account },
+        startupModeChecked = startupModeState.checked,
+        directoryVerified = profiles.directoryVerified,
+        state = state,
+        taskAccess = taskAccess,
+        navigation = navigation,
+        scheduleNavigation = scheduleNavigation,
+        inboxState = inboxState,
+        isSessionDenied = ::isSessionDenied,
+        openWorkspaceSession = { id, profile, sourceHint, beforeOpen ->
+            openWorkspaceSession(id, profile = profile, sourceHint = sourceHint, beforeOpen = beforeOpen)
+        },
+    )
     LaunchedEffect(navigation.page, workspace) {
         val listVisible = navigation.page == HomePage.Messages || navigation.page == HomePage.History
         val activityVisible = (workspace as? HermesWorkspace.Directory)?.tab == HomeTab.Activity
@@ -4918,96 +4879,36 @@ internal fun Root(
                     parity.mobileCoordinator,
                     resultCoordinator.resultLock,
                 )
-            var handoffHistory by remember(navigation, uiAuth, dashboardAccount) { mutableStateOf<ForegroundHandoffItem?>(null) }
-            LaunchedEffect(navigation.page) {
-                if (navigation.page != HomePage.History) handoffHistory = null
-            }
-
-            fun navigateForegroundHandoff(
-                subject: MobileGrantSubject,
-                expectedSessionEpoch: Long,
-                displayed: ForegroundHandoffItem? = null,
-                openDraft: Boolean = false,
-            ) {
-                val account = dashboardAccount ?: return
-                if (!handoffAccountReady() ||
-                    activity.lifecycle.currentState != Lifecycle.State.RESUMED ||
-                    !resultCoordinator.resultLock.unlocked() ||
-                    !canShowHandoff(subject.botProfile)
-                ) {
-                    return
-                }
-                val item = readForegroundHandoff(ctx, account, subject.botProfile, parity.mobileGrantStore, parity.mobileCoordinator)
-                val alreadyInChat = navigation.page == HomePage.Chat && workspace == null
-                val destination =
-                    item?.destination(
-                        subject,
-                        expectedSessionEpoch,
-                        session.botProfile,
-                        handoffPrivateChat(),
-                        System.currentTimeMillis(),
-                        displayed,
-                    )
-                if (destination == null) {
-                    Toast.makeText(ctx, "手机请求状态已变化，请查看当前的待处理列表", Toast.LENGTH_SHORT).show()
-                    return
-                }
-                if (alreadyInChat &&
-                    destination == ForegroundHandoffDestination.CURRENT_CHAT &&
-                    drawer.currentValue == DrawerValue.Closed &&
-                    wave2.splitState.activePane == null
-                ) {
-                    return
-                }
-                if (state.current !== session ||
-                    !canChangeTab() ||
-                    hasPendingReview() ||
-                    navigation.overlay != null ||
-                    parity.review != null ||
-                    parity.stopRequest != null ||
-                    parity.commandPaletteController.visible ||
-                    parity.errorRecoveryController.activeReport != null ||
-                    scheduleNavigation.sidePanelOpen ||
-                    multiSelectDeleteMode ||
-                    inboxState.requestedPrompt != null ||
-                    inboxState.requestedGroupAction != null ||
-                    inboxState.effectiveRequestedRooms(minimal) != null ||
-                    (workspace != null && !navigation.atRoot) ||
-                    navigation.page !in setOf(HomePage.Chat, HomePage.Messages, HomePage.History)
-                ) {
-                    Toast.makeText(ctx, "请先完成当前操作，再到会话列表查看手机请求", Toast.LENGTH_LONG).show()
-                    return
-                }
-                if (navigation.page == HomePage.Chat) saveReadingPositionNow(session)
-                if (openDraft) {
-                    if (displayed != null &&
-                        workspace == null &&
-                        navigation.page == HomePage.History &&
-                        handoffHistory?.subject?.matches(subject) == true &&
-                        handoffHistory?.sessionEpoch == expectedSessionEpoch &&
-                        displayed.privateRows(currentFeed).isEmpty()
-                    ) {
-                        openBotDraft(subject.botProfile, uiAuth)
-                    }
-                    return
-                }
-                forkAction.leave()
-                wave2.closeSplit()
-                scope.launch(start = CoroutineStart.UNDISPATCHED) { drawer.snapTo(DrawerValue.Closed) }
-                when (destination) {
-                    ForegroundHandoffDestination.CURRENT_CHAT -> revealDestinationChat()
-                    ForegroundHandoffDestination.PRIVATE_HISTORY -> {
-                        handoffHistory = item
-                        navigation.selectTab(HomeTab.Conversations, null)
-                        navigation.page = HomePage.History
-                    }
-                }
-            }
-
-            fun openForegroundHandoff(
-                subject: MobileGrantSubject,
-                expectedSessionEpoch: Long,
-            ) = navigateForegroundHandoff(subject, expectedSessionEpoch)
+            val handoffCoordinator =
+                rememberRootForegroundHandoffCoordinator(
+                    context = ctx,
+                    scope = scope,
+                    lifecycleState = { activity.lifecycle.currentState },
+                    dashboardAccount = dashboardAccount,
+                    state = state,
+                    navigation = navigation,
+                    scheduleNavigation = scheduleNavigation,
+                    parity = parity,
+                    wave2 = wave2,
+                    drawer = drawer,
+                    inboxState = inboxState,
+                    resultLock = resultCoordinator.resultLock,
+                    session = session,
+                    workspace = workspace,
+                    minimal = minimal,
+                    uiAuth = uiAuth,
+                    multiSelectDeleteMode = multiSelectDeleteMode,
+                    currentFeed = currentFeed,
+                    handoffAccountReady = ::handoffAccountReady,
+                    handoffPrivateChat = ::handoffPrivateChat,
+                    canShowHandoff = ::canShowHandoff,
+                    canChangeTab = ::canChangeTab,
+                    hasPendingReview = ::hasPendingReview,
+                    saveReadingPositionNow = ::saveReadingPositionNow,
+                    openBotDraft = { target, auth -> openBotDraft(target, auth) },
+                    leaveFork = forkAction::leave,
+                    revealDestinationChat = ::revealDestinationChat,
+                )
 
             BindMobileHandoffNotifications(
                 activity,
@@ -5015,7 +4916,7 @@ internal fun Root(
                 state,
                 inboxState.noticeOpenings,
                 ready = { profiles.directoryVerified && !profiles.directoryDenied && state.queueRestoreReady },
-                onOpen = ::openForegroundHandoff,
+                onOpen = handoffCoordinator::open,
             )
 
             fun previewTask(
@@ -5090,7 +4991,9 @@ internal fun Root(
                     directory = state.directory,
                     inbox = inboxItems,
                     mobileHandoffs = mobileHandoffs,
-                    onOpenMobileHandoff = { if (activityAvailable()) navigateForegroundHandoff(it.subject, it.sessionEpoch, it) },
+                    onOpenMobileHandoff = {
+                        if (activityAvailable()) handoffCoordinator.navigate(it.subject, it.sessionEpoch, it)
+                    },
                     running = feed.filter { it.activeTurn && it.summary.status != MessageStatus.Waiting },
                     results = resultAccess.resultEntries,
                     deliveries = countRoutinesInboxUnread(sprint.routinesSnapshots, verifiedRoutes.toSet()),
@@ -5170,7 +5073,7 @@ internal fun Root(
             }
             val conversations =
                 HomeConversationActions(
-                    resultAccess.reads = resultAccess.reads,
+                    reads = resultAccess.reads,
                     open = ::openMessage,
                     stop = { target, turn ->
                         if (target.canRequestStop(turn) &&
@@ -5195,7 +5098,7 @@ internal fun Root(
             if (showFeed) {
                 var fetchingRooms by remember(groups, uiAuth) { mutableStateOf(false) }
                 // Expiration must not replace a row under the user's finger with an unrelated Bot's conversation.
-                val historyScope = handoffHistory?.takeIf { navigation.page == HomePage.History }
+                val historyScope = handoffCoordinator.history?.takeIf { navigation.page == HomePage.History }
                 val historyFilter =
                     historyScope?.let { target ->
                         mobileHandoffs.firstOrNull { it.subject.matches(target.subject) && it.sessionEpoch == target.sessionEpoch }
@@ -5282,7 +5185,7 @@ internal fun Root(
                             if (workspace == null && historyScope != null && historyFilter == null) {
                                 if (filterVisible) {
                                     HandoffHistoryFilter(if (filterAllowed) historyScope.botLabel(botFilterOptions) else null) {
-                                        handoffHistory = null
+                                        handoffCoordinator.clearHistory()
                                     }
                                 }
                             } else if (workspace == null) {
@@ -5293,15 +5196,15 @@ internal fun Root(
                                         historyFilter = historyFilter != null,
                                         openDraft =
                                             if (historyFilter != null && visibleRows.isEmpty()) {
-                                                { navigateForegroundHandoff(item.subject, item.sessionEpoch, item, openDraft = true) }
+                                                { handoffCoordinator.navigate(item.subject, item.sessionEpoch, item, openDraft = true) }
                                             } else {
                                                 null
                                             },
                                     ) {
                                         if (historyFilter != null) {
-                                            handoffHistory = null
+                                            handoffCoordinator.clearHistory()
                                         } else {
-                                            navigateForegroundHandoff(item.subject, item.sessionEpoch, item)
+                                            handoffCoordinator.navigate(item.subject, item.sessionEpoch, item)
                                         }
                                     }
                                 }
@@ -5560,7 +5463,7 @@ internal fun Root(
                     organization = organization,
                     shelfVisible = resultCoordinator::shelfVisible,
                     canDisplayProfile = ::canListSessions,
-                    resultCoordinator.drawerCounts = resultCoordinator.drawerCounts,
+                    drawerCounts = resultCoordinator.drawerCounts,
                     onOpenResults = { inboxState.openResultsHistory() },
                     onOpenBranchesLibrary =
                         if (canDisplayProfile(libraryRoute)) {
@@ -7019,10 +6922,7 @@ internal fun Root(
                                                                 val roomReview = resultAccess.roomResultReview()
                                                                 if (roomReview != null) {
                                                                     RoomResultTool(roomReview, resultAccess.resultEntries) { result ->
-                                                                        if (resultInbox.currentResult(result, resultAccess.resultEpoch)) {
-                                                                            dismiss()
-                                                                            resultCoordinator.showResultDetails(result)
-                                                                        }
+                                                                        resultCoordinator.showResultDetails(result, onAccepted = dismiss)
                                                                     }
                                                                 }
                                                                 ConversationTools(
@@ -9097,204 +8997,263 @@ internal fun Root(
             return@WorkspaceShell
         }
 
-        RootGroupAndWorkgroupOverlayHost(
+        CollaborationOverlaysHost(
             groupState = groupWorkgroup,
-            stores =
-                GroupOverlayStores(
-                    api = api,
-                    appState = state,
-                    profiles = profiles,
-                    groups = groups,
-                    groupPeers = groupPeers,
-                    workgroupStore = workgroupStore,
-                    workspaces = workspaces,
-                    taskAccess = taskAccess,
-                    attachmentStore = attachmentStore,
-                    chatContracts = chatContracts,
-                ),
-            meetingController = meetingController,
-            context =
-                GroupOverlayContext(
-                    palette = p,
-                    minimal = minimal,
-                    session = session,
-                    currentRoomSlot = currentRoomSlot,
-                    currentRoom = currentRoom,
-                    primaryBot = primaryBot,
-                    memberApprovalState = memberApprovalState,
-                    approvalActive = approvalActive,
-                    detachedSearchMatch = detachedSearchMatch,
-                ),
-            actions =
-                GroupOverlayActions(
-                    canDisplayProfile = ::canDisplayProfile,
-                    canEditTarget = ::canEditTarget,
-                    roomSlot = ::roomSlot,
-                    isSessionDenied = ::isSessionDenied,
-                    startReviewNative = { reviewer, question, key, files, delivery, onOutcome ->
-                        startNative(
-                            reviewer,
-                            question,
-                            key,
-                            attachments = files,
-                            consumeDraft = false,
-                            reviewDelivery = delivery,
-                            onAdmissionOutcome = onOutcome,
-                        )
-                    },
-                    openWorkspaceSession = { id, profile -> openWorkspaceSession(id, profile = profile) },
-                    openMemberApproval = ::openMemberApproval,
-                    revealDestinationChat = ::revealDestinationChat,
-                    onNewChat = ::newChat,
-                    onUnauthorized = ::handle401,
-                    currentSearchInvalidationEpoch = ::currentSearchInvalidationEpoch,
-                    onDismissDetachedSearchMatch = { detachedSearchMatch = null },
-                ),
+            api = api,
+            appState = state,
+            profiles = profiles,
+            groups = groups,
+            workgroupStore = workgroupStore,
+            workspaces = workspaces,
+            taskAccess = taskAccess,
+            chatContracts = chatContracts,
+            minimal = minimal,
+            session = session,
+            canEditTarget = ::canEditTarget,
+            roomSlot = ::roomSlot,
+            isSessionDenied = ::isSessionDenied,
+            startReviewNative = { reviewer, question, key, files, delivery, onOutcome ->
+                startNative(
+                    reviewer,
+                    question,
+                    key,
+                    attachments = files,
+                    consumeDraft = false,
+                    reviewDelivery = delivery,
+                    onAdmissionOutcome = onOutcome,
+                )
+            },
+            openWorkspaceSession = { id, profile -> openWorkspaceSession(id, profile = profile) },
+            revealDestinationChat = ::revealDestinationChat,
+            onUnauthorized = ::handle401,
         )
-        val workspaceCore =
-            RootWorkspaceCore(
-                api = api,
-                state = state,
-                accountKey = accountKey,
-                navigation = navigation,
-                sessionNavigation = sessionNavigation,
-                scheduleNavigation = scheduleNavigation,
-                taskAccess = taskAccess,
-                profiles = profiles,
-                sprint = sprint,
-                wave2 = wave2,
-                groups = groups,
-                parity = parity,
-            )
-        val workspaceStores =
-            RootWorkspaceStores(
-                workspaces = workspaces,
-                accountLibrary = accountLibrary,
-                libraryActions = libraryActions,
-                localSearch = localSearch,
-                botPreferences = botPreferences,
-                persistence = persistence,
-                directoryPolling = directoryPolling,
-                directoryRouter = directoryRouter,
-                attachmentStore = attachmentStore,
-                attachmentIntake = attachmentIntake,
-            )
-        val sessionPolicies =
-            RootSessionPolicies(
-                canDisplayProfile = ::canDisplayProfile,
-                canListSessions = ::canListSessions,
-                canEditTarget = ::canEditTarget,
-                isSessionDenied = ::isSessionDenied,
-                roomSlot = ::roomSlot,
-                privateDraftRecipient = resultCoordinator::privateDraftRecipient,
-                localSnapshot = ::localSnapshot,
-                nextRoute = ::nextRoute,
-                setNextProfile = { nextProfile = it },
-                revealDestinationChat = ::revealDestinationChat,
-            )
+        WorkgroupInviteHost(
+            groupState = groupWorkgroup,
+            meetingController = meetingController,
+            appState = state,
+            palette = p,
+            groups = groups,
+            profiles = profiles,
+            workgroupStore = workgroupStore,
+            attachmentStore = attachmentStore,
+            preferredMember = session.botProfile ?: primaryBot,
+        )
+        CurrentGroupRoomSheetsHost(
+            groupState = groupWorkgroup,
+            appState = state,
+            palette = p,
+            session = session,
+            currentRoom = currentRoom,
+            profiles = profiles,
+            groups = groups,
+            groupPeers = groupPeers,
+            memberApprovalState = memberApprovalState,
+            approvalActive = approvalActive,
+            canDisplayProfile = ::canDisplayProfile,
+            openMemberApproval = ::openMemberApproval,
+            onNewChat = ::newChat,
+            onUnauthorized = ::handle401,
+        )
+        DetachedSearchMatchOverlay(
+            match = detachedSearchMatch,
+            currentMatch = { detachedSearchMatch },
+            canDisplayProfile = ::canDisplayProfile,
+            currentSearchInvalidationEpoch = ::currentSearchInvalidationEpoch,
+            onDismissIfCurrent = { target ->
+                dismissDetachedSearchMatchIfCurrent(detachedSearchMatch, target) {
+                    detachedSearchMatch = null
+                }
+            },
+        )
         if (state.logged) {
             RootWorkspaceLayerHost(
-                core = workspaceCore,
-                stores = workspaceStores,
-                policies = sessionPolicies,
-                locals =
-                    RootWorkspaceLocals(
-                        forkChildKeys = currentForkChildKeys(forkLinks),
-                        agentDistributionClient = agentDistributionClient,
-                        botProfileClient = botProfileClient,
-                        subagentControlClient = subagentControlClient,
-                        agentActions = resultCoordinator.agentActions,
-                        approvalJobSelections = approvalJobSelections,
-                    ),
-                settings =
-                    RootSettingsScope(
-                        servers =
-                            RootSettingsServerHost(
-                                dashboard = activity.dashboard,
-                                dashboardAccount = dashboardAccount,
-                                loginTabs = activity.loginTabs,
-                                savedLogins = savedLogins,
-                                serverNotice = serverNotice,
-                                onServerNotice = { serverNotice = it },
-                                connectionStatus = connectionStatus,
-                                onSelectSavedServer = ::selectSavedServer,
-                                onLeaveWorkspace = ::leaveWorkspace,
-                                onSwitchServer = onSwitchServer,
-                                onClaimLegacy = onClaimLegacy,
-                                onSignOut = ::endSession,
-                            ),
-                        capabilities =
-                            RootSettingsCapabilities(
-                                botCreator = botCreator,
-                                chatConnections = chatConnections,
-                                chatContracts = chatContracts,
-                                capabilitySnapshots = capabilitySnapshots,
-                                networkRevision = networkRevision,
-                                creationModels = ::creationModels,
-                                refreshCapabilities = { target, details, manual, skillsChanged ->
-                                    refreshCapabilities(target, details, manual, skillsChanged)
-                                },
-                                onUnauthorized = ::handle401,
-                            ),
+                navigation = navigation,
+                scheduleNavigation = scheduleNavigation,
+                parity = parity,
+                forkChildKeys = currentForkChildKeys(forkLinks),
+                agentDistributionClient = agentDistributionClient,
+                botProfileClient = botProfileClient,
+                subagentControlClient = subagentControlClient,
+                agentActions = resultCoordinator.agentActions,
+                approvalJobSelections = approvalJobSelections,
+                canDisplayProfile = ::canDisplayProfile,
+                homeState = homeState,
+                directoryContent = directoryContent,
+                settingsContent = { page ->
+                    RootSettingsWorkspacePage(
+                        page = page,
+                        pageAuth = state.authGeneration,
+                        api = api,
+                        accountKey = accountKey,
+                        isLogged = { state.logged },
+                        authGeneration = { state.authGeneration },
+                        navigation = navigation,
+                        sessionNavigation = sessionNavigation,
+                        taskAccess = taskAccess,
+                        profiles = profiles,
+                        sprint = sprint,
+                        wave2 = wave2,
+                        botPreferences = botPreferences,
                         displaySettings = displaySettings,
                         themePreferences = activity.themePreferences,
+                        localSearch = localSearch,
+                        workspaces = workspaces,
+                        directoryPolling = directoryPolling,
+                        mobileGrantStore = parity.mobileGrantStore,
+                        mobileCoordinator = parity.mobileCoordinator,
+                        onOpenModule = parity::openRoute,
+                        onSearch = { parity.commandPaletteController.open() },
+                        dashboard = activity.dashboard,
+                        dashboardAccount = dashboardAccount,
+                        loginTabs = activity.loginTabs,
+                        savedLogins = savedLogins,
+                        serverNotice = serverNotice,
+                        onServerNotice = { serverNotice = it },
+                        connectionStatus = connectionStatus,
+                        onSelectSavedServer = ::selectSavedServer,
+                        onLeaveWorkspace = ::leaveWorkspace,
+                        onSwitchServer = onSwitchServer,
+                        onClaimLegacy = onClaimLegacy,
+                        onSignOut = ::endSession,
+                        botCreator = botCreator,
+                        chatConnections = chatConnections,
+                        chatContracts = chatContracts,
+                        capabilitySnapshots = capabilitySnapshots,
+                        networkRevision = networkRevision,
+                        creationModels = ::creationModels,
+                        refreshCapabilities = { target, details, manual, skillsChanged ->
+                            refreshCapabilities(target, details, manual, skillsChanged)
+                        },
+                        onUnauthorized = ::handle401,
                         settingsHomeScroll = settingsHomeScroll,
                         primaryBot = primaryBot,
                         accountInfo = accountInfo,
                         minimal = minimal,
                         usageMode = usageMode,
                         onChangeMode = { changeMode(it) },
-                    ),
-                schedule =
-                    RootScheduleScope(
+                    )
+                },
+                libraryContent = { page ->
+                    RootLibraryWorkspacePage(
+                        page = page,
+                        taskAccess = taskAccess,
+                        accountLibrary = accountLibrary,
+                        libraryActions = libraryActions,
+                        navigation = navigation,
+                        wave2 = wave2,
+                        directoryPolling = directoryPolling,
+                        manualRefreshing = state.directory.manualRefreshing,
+                        homeState = homeState,
+                    )
+                },
+                scheduleContent = { page ->
+                    val hostedGroupTargets =
+                        groups.rooms
+                            .filter { it.created && canDisplayProfile(it.profile) && groups.canReadRoom(it) }
+                            .map { CronRoomDeliveryOption(roomId = it.id, hostProfile = it.profile, roomName = it.name) }
+                    RootScheduleWorkspacePage(
+                        page = page,
+                        pageAuth = state.authGeneration,
+                        api = api,
+                        navigation = navigation,
+                        scheduleNavigation = scheduleNavigation,
+                        taskAccess = taskAccess,
+                        profiles = profiles,
+                        sprint = sprint,
+                        workspaces = workspaces,
                         verifiedRoutes = verifiedRoutes,
+                        hostedGroupTargets = hostedGroupTargets,
                         scheduledDrafts = scheduledDrafts,
-                        planSubmitter = planSubmitter,
-                        branchPrefs = ::branchPrefs,
                         openScheduledInquiry = ::openScheduledInquiry,
                         onUnauthorized = ::handle401,
-                    ),
-                homeState = homeState,
-                directoryContent = directoryContent,
+                    )
+                },
+                plansContent = { page ->
+                    RootPlansWorkspacePage(
+                        page = page,
+                        pageAuth = state.authGeneration,
+                        api = api,
+                        authGeneration = { state.authGeneration },
+                        workScope = scope,
+                        navigation = navigation,
+                        sessionNavigation = sessionNavigation,
+                        workspaces = workspaces,
+                        localSearch = localSearch,
+                        planSubmitter = planSubmitter,
+                        branchPrefs = ::branchPrefs,
+                        onUnauthorized = ::handle401,
+                    )
+                },
             )
         }
         RootTransferDestinationOverlay(
-            core = workspaceCore,
-            stores = workspaceStores,
-            policies = sessionPolicies,
-            transfer =
-                RootTransferScope(
-                    sharedContent = sharedContent,
-                    currentAssistDraft = { activity.assistDraft },
-                    clearAssistDraft = { activity.assistDraft = null },
-                    currentPendingLibraryDraft = { pendingLibraryDraft },
-                    clearPendingLibraryDraft = { pendingLibraryDraft = null },
-                    showFirstQuestion = showQuestionPicker(),
-                    postponeFirstQuestion = { chooseQuestion = false },
-                    currentRoom = currentRoom,
-                    isSameDashboardAccount = {
-                        dashboardAccount == null || activity.dashboard.account === dashboardAccount
-                    },
-                    canReadAssistPage = {
-                        dashboardAccount == null ||
-                            (activity.dashboard.account === dashboardAccount && PhoneAssist.policy(activity).canRead)
-                    },
-                    shareAccountLabel = ::shareAccountLabel,
-                ),
+            state = state,
+            profiles = profiles,
+            sprint = sprint,
+            wave2 = wave2,
+            groups = groups,
+            sessionNavigation = sessionNavigation,
+            scheduleNavigation = scheduleNavigation,
+            taskAccess = taskAccess,
+            libraryActions = libraryActions,
+            botPreferences = botPreferences,
+            persistence = persistence,
+            attachmentStore = attachmentStore,
+            attachmentIntake = attachmentIntake,
+            sharedContent = sharedContent,
+            currentAssistDraft = { activity.assistDraft },
+            clearAssistDraft = { activity.assistDraft = null },
+            currentPendingLibraryDraft = { pendingLibraryDraft },
+            clearPendingLibraryDraft = { pendingLibraryDraft = null },
+            showFirstQuestion = showQuestionPicker(),
+            postponeFirstQuestion = { chooseQuestion = false },
+            currentRoom = currentRoom,
+            isSameDashboardAccount = {
+                dashboardAccount == null || activity.dashboard.account === dashboardAccount
+            },
+            canReadAssistPage = {
+                dashboardAccount == null ||
+                    (activity.dashboard.account === dashboardAccount && PhoneAssist.policy(activity).canRead)
+            },
+            shareAccountLabel = ::shareAccountLabel,
+            canEditTarget = ::canEditTarget,
+            canListSessions = ::canListSessions,
+            isSessionDenied = ::isSessionDenied,
+            roomSlot = ::roomSlot,
+            privateDraftRecipient = resultCoordinator::privateDraftRecipient,
+            nextRoute = ::nextRoute,
+            setNextProfile = { nextProfile = it },
+            revealDestinationChat = ::revealDestinationChat,
             minimal = minimal,
         )
         val paletteRouter =
             RootPaletteRecordRouter(
-                core = workspaceCore,
-                stores = workspaceStores,
-                policies = sessionPolicies,
-                palette =
-                    RootPaletteCallbacks(
-                        minimal = minimal,
-                        paletteCatalog = { paletteCatalog },
-                        onRequestedProject = { requestedProject = it },
-                        onPaletteConversation = { paletteConversation = it },
-                    ),
+                state = state,
+                navigation = navigation,
+                sessionNavigation = sessionNavigation,
+                scheduleNavigation = scheduleNavigation,
+                taskAccess = taskAccess,
+                sprint = sprint,
+                wave2 = wave2,
+                groups = groups,
+                parity = parity,
+                workspaces = workspaces,
+                accountLibrary = accountLibrary,
+                botPreferences = botPreferences,
+                persistence = persistence,
+                directoryRouter = directoryRouter,
+                attachmentIntake = attachmentIntake,
+                canListSessions = ::canListSessions,
+                canEditTarget = ::canEditTarget,
+                isSessionDenied = ::isSessionDenied,
+                privateDraftRecipient = resultCoordinator::privateDraftRecipient,
+                localSnapshot = ::localSnapshot,
+                setNextProfile = { nextProfile = it },
+                revealDestinationChat = ::revealDestinationChat,
+                minimal = minimal,
+                paletteCatalog = { paletteCatalog },
+                onRequestedProject = { requestedProject = it },
+                onPaletteConversation = { paletteConversation = it },
             )
 
         fun placePrivateDraft(

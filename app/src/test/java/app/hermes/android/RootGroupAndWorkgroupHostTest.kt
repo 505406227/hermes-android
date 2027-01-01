@@ -94,20 +94,23 @@ class RootGroupAndWorkgroupHostTest {
         assertFalse(state.hasBackBlockingSheet)
         assertFalse(state.hasPendingOverlay)
 
-        state.meeting.open(origin, plan)
+        val invite = state.meeting.open(origin, boundSlot = "slot-1", plan = plan)
         state.sheets.openInvite()
+        assertSame(invite, state.activeInvite)
         assertSame(origin, state.meetingOrigin)
         assertSame(plan, state.meetingPlan)
+        assertEquals("slot-1", invite.inviteKey)
         assertTrue(state.inviteGroup)
         assertTrue(state.hasBackBlockingSheet)
         assertTrue(state.hasPendingOverlay)
 
         val updatedPlan = proposal(project = "Beta", stage = WorkgroupStage.DEVELOPMENT)
-        state.meeting.updatePlan(updatedPlan)
+        assertTrue(state.meeting.updatePlan(invite, updatedPlan))
         assertSame(updatedPlan, state.meetingPlan)
 
-        state.dismissInvite()
+        assertTrue(state.dismissInvite(invite))
         assertFalse(state.inviteGroup)
+        assertNull(state.activeInvite)
         assertNull(state.meetingOrigin)
         assertNull(state.meetingPlan)
         assertFalse(state.hasBackBlockingSheet)
@@ -149,6 +152,58 @@ class RootGroupAndWorkgroupHostTest {
 
         state.closeGroupContextSheet()
         assertFalse(state.hasPendingOverlay)
+    }
+
+    @Test
+    fun staleInviteCannotUpdatePrepareOrDismissNewerInviteAndKeepsOriginalBoundKey() {
+        val state = GroupAndWorkgroupState()
+        val manualOrigin = WorkgroupOrigin(key = "manual:slot-a", host = "bot-a")
+        val planA = proposal(project = "Project A")
+        val planB = proposal(project = "Project B")
+
+        val inviteA = state.meeting.open(manualOrigin, boundSlot = "slot-a", plan = planA)
+        state.sheets.openInvite()
+        assertEquals("slot-a", inviteA.boundSlot)
+        assertEquals("slot-a", inviteA.inviteKey)
+
+        // Switching the active slot externally must never alter the already-opened invite key.
+        val editingRoom = room(id = "existing-9")
+        val editingOrigin = manualOrigin.copy(editing = editingRoom)
+        assertEquals(editingRoom.key, resolveWorkgroupInviteKey(editingOrigin, boundSlot = "slot-b"))
+        assertEquals("meeting-source:inbox:9", resolveWorkgroupInviteKey(WorkgroupOrigin("inbox:9", "bot-a"), "slot-b"))
+        assertEquals("slot-a", inviteA.inviteKey)
+
+        // Close A and reopen with identical values: reference-scoped identity still isolates A from B.
+        assertTrue(state.dismissInvite(inviteA))
+        val inviteB = state.meeting.open(manualOrigin, boundSlot = "slot-a", plan = planB)
+        state.sheets.openInvite()
+        assertNotSame(inviteA, inviteB)
+        assertEquals("slot-a", inviteB.inviteKey)
+
+        val saved = mutableListOf<Pair<String, WorkgroupProposal?>>()
+        var prepareCalls = 0
+
+        assertFalse(updateMeetingPlanIfCurrent(state.meeting, inviteA, planA) { k, p -> saved += k to p })
+        assertFalse(runIfInviteCurrent(state.meeting, inviteA) { prepareCalls++ })
+        assertFalse(state.dismissInvite(inviteA))
+
+        assertTrue(saved.isEmpty())
+        assertEquals(0, prepareCalls)
+        assertTrue(state.inviteGroup)
+        assertSame(inviteB, state.activeInvite)
+        assertSame(planB, state.meetingPlan)
+
+        val planBUpdated = proposal(project = "Project B2", stage = WorkgroupStage.VALIDATION)
+        assertTrue(updateMeetingPlanIfCurrent(state.meeting, inviteB, planBUpdated) { k, p -> saved += k to p })
+        assertTrue(runIfInviteCurrent(state.meeting, inviteB) { prepareCalls++ })
+        assertEquals(listOf(manualOrigin.key to planBUpdated), saved)
+        assertEquals(1, prepareCalls)
+        assertSame(planBUpdated, state.meetingPlan)
+
+        assertTrue(state.dismissInvite(inviteB))
+        assertFalse(state.inviteGroup)
+        assertNull(state.activeInvite)
+        assertNull(state.meetingPlan)
     }
 
     @Test
@@ -206,7 +261,7 @@ class RootGroupAndWorkgroupHostTest {
         val plan = proposal()
         val review = taskLocation(submission = "rev-1")
         val delegate = taskLocation(submission = "del-1")
-        initial.meeting.open(origin, plan)
+        initial.meeting.open(origin, boundSlot = null, plan = plan)
         initial.openIndependentReview(review)
         initial.openDelegateDraft(delegate)
         initial.sheets.openInvite()
@@ -260,6 +315,7 @@ class RootGroupAndWorkgroupHostTest {
                 previousKeys = keysAccessChanged,
                 nextKeys = keysProfilesChanged,
             )
+        assertNull(afterProfilesChange.activeInvite)
         assertNull(afterProfilesChange.meetingOrigin)
         assertNull(afterProfilesChange.meetingPlan)
         assertSame(review, afterProfilesChange.independentReview)
@@ -301,6 +357,16 @@ class RootGroupAndWorkgroupHostTest {
         assertFalse(canAppendCollaborationText(true, false, true, false, false))
         assertFalse(canAppendCollaborationText(true, false, false, true, false))
         assertFalse(canAppendCollaborationText(true, false, false, false, true))
+    }
+
+    @Test
+    fun clearGroupReadingAnchorGuardMatchesExactSendConditions() {
+        val anchor = 12L to 40
+        assertTrue(shouldClearGroupReadingAnchor(true, true, false, anchor, anchor))
+        assertFalse(shouldClearGroupReadingAnchor(false, true, false, anchor, anchor))
+        assertFalse(shouldClearGroupReadingAnchor(true, false, false, anchor, anchor))
+        assertFalse(shouldClearGroupReadingAnchor(true, true, true, anchor, anchor))
+        assertFalse(shouldClearGroupReadingAnchor(true, true, false, 13L to 0, anchor))
     }
 
     @Test
@@ -376,22 +442,47 @@ class RootGroupAndWorkgroupHostTest {
     }
 
     @Test
-    fun detachedSearchMatchGuardsCheckProfileAndEpoch() {
-        val match = detachedMatch(botProfile = "bot-a", epoch = 4L)
-        assertTrue(isDetachedSearchMatchVisible(match, { it == "bot-a" }, { 4L }))
-        assertFalse(isDetachedSearchMatchVisible(match, { false }, { 4L }))
-        assertFalse(isDetachedSearchMatchVisible(match, { true }, { 5L }))
+    fun detachedSearchMatchLiveCheckAndDismissPreserveNewerMatch() {
+        val matchA = detachedMatch(botProfile = "bot-a", epoch = 4L)
+        val matchB = detachedMatch(botProfile = "bot-a", epoch = 4L)
+        var current: DetachedSearchMatch? = matchA
+
+        assertTrue(isDetachedSearchMatchVisible(matchA, { it == "bot-a" }, { 4L }))
+        assertFalse(isDetachedSearchMatchVisible(matchA, { false }, { 4L }))
+        assertFalse(isDetachedSearchMatchVisible(matchA, { true }, { 5L }))
 
         val unkeyed = detachedMatch(botProfile = "bot-a", qualifiedKey = "", epoch = 9L)
         assertTrue(isDetachedSearchMatchVisible(unkeyed, { true }, { 0L }))
-        assertFalse(isDetachedSearchMatchAllowed(true, unkeyed) { 0L })
+        assertFalse(isDetachedSearchMatchAllowed({ unkeyed }, unkeyed) { 0L })
 
         val mismatchedPrefix = detachedMatch(botProfile = "bot-b", qualifiedKey = profileSessionKey("bot-a", "sid-1"))
-        assertFalse(isDetachedSearchMatchAllowed(true, mismatchedPrefix) { 3L })
+        assertFalse(isDetachedSearchMatchAllowed({ mismatchedPrefix }, mismatchedPrefix) { 3L })
 
-        assertTrue(isDetachedSearchMatchAllowed(true, match) { 4L })
-        assertFalse(isDetachedSearchMatchAllowed(false, match) { 4L })
-        assertFalse(isDetachedSearchMatchAllowed(true, match) { 5L })
+        // Live getter checks synchronous state before recomposition.
+        assertTrue(isDetachedSearchMatchAllowed({ current }, matchA) { 4L })
+        assertFalse(isDetachedSearchMatchAllowed({ current }, matchA) { 5L })
+
+        current = null
+        assertFalse(isDetachedSearchMatchAllowed({ current }, matchA) { 4L })
+
+        current = matchB
+        assertFalse(isDetachedSearchMatchAllowed({ current }, matchA) { 4L })
+        assertTrue(isDetachedSearchMatchAllowed({ current }, matchB) { 4L })
+
+        // Dismissing stale match A must leave newer match B intact.
+        var clearCalls = 0
+        assertFalse(dismissDetachedSearchMatchIfCurrent(current, matchA) { clearCalls++ })
+        assertEquals(0, clearCalls)
+        assertSame(matchB, current)
+
+        assertTrue(
+            dismissDetachedSearchMatchIfCurrent(current, matchB) {
+                clearCalls++
+                current = null
+            },
+        )
+        assertEquals(1, clearCalls)
+        assertNull(current)
     }
 
     @Test

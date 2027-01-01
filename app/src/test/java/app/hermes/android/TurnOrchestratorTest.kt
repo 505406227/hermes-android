@@ -2112,8 +2112,11 @@ class TurnOrchestratorTest {
                     assertFalse(retryToken.available)
                     assertTrue(runCatching { retryToken.consume() }.isFailure)
 
-                    // End-to-end through TurnOrchestrator clears recoveryAction and opens gateway once.
+                    // End-to-end through TurnOrchestrator: real suspended unconfirmed failure restores
+                    // RetryMessage, yet reusing the consumed confirmRequest is strictly rejected.
                     native.recoveryAction = NativeRecoveryAction.RetryMessage
+                    val e2eConfirm =
+                        RetryLastRequest.confirmReplay(turn, native, NativeRecoveryAction.RetryMessage)
                     val started = CompletableDeferred<Unit>()
                     val gate = CompletableDeferred<Unit>()
                     h.connect.openHook = { _, _, _ ->
@@ -2121,14 +2124,36 @@ class TurnOrchestratorTest {
                         gate.await()
                         throw NativeSubmissionUnconfirmed()
                     }
-                    assertTrue(h.orchestrator.retryLast(session, confirmRequest))
+                    assertTrue(h.orchestrator.retryLast(session, e2eConfirm))
                     started.await()
+                    assertTrue(e2eConfirm.isConsumed)
                     assertNull(native.recoveryAction)
-                    assertFalse(h.orchestrator.retryLast(session, confirmRequest))
+                    assertFalse(h.orchestrator.retryLast(session, e2eConfirm))
                     assertEquals(1, h.connect.openCalls)
                     gate.complete(Unit)
                     session.runJob?.join()
+                    assertEquals(NativeRecoveryAction.RetryMessage, native.recoveryAction)
+                    assertFalse(h.orchestrator.retryLast(session, e2eConfirm))
                     assertEquals(1, h.connect.openCalls)
+
+                    // A brand-new ConfirmReplay on the restored RetryMessage turn may proceed.
+                    val freshConfirm =
+                        RetryLastRequest.confirmReplay(turn, native, NativeRecoveryAction.RetryMessage)
+                    val freshStarted = CompletableDeferred<Unit>()
+                    val freshGate = CompletableDeferred<Unit>()
+                    h.connect.openHook = { _, _, _ ->
+                        freshStarted.complete(Unit)
+                        freshGate.await()
+                        throw NativeSubmissionUnconfirmed()
+                    }
+                    assertTrue(h.orchestrator.retryLast(session, freshConfirm))
+                    freshStarted.await()
+                    assertTrue(freshConfirm.isConsumed)
+                    assertEquals(2, h.connect.openCalls)
+                    freshGate.complete(Unit)
+                    session.runJob?.join()
+                    assertEquals(NativeRecoveryAction.RetryMessage, native.recoveryAction)
+                    assertEquals(2, h.connect.openCalls)
                 } finally {
                     scope.cancel()
                 }

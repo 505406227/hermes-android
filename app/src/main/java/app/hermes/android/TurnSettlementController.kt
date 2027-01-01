@@ -604,7 +604,7 @@ internal class TurnSettlementController(
         val turn = s.live ?: return false
         val native = turn.native ?: return false
         val action = native.recoveryAction ?: return false
-        if (!request.matches(turn, native, action)) return false
+        if (request.isConsumed || !request.matches(turn, native, action)) return false
         when (val plan = ports.evaluateRetryLast(s, turn, action, request)) {
             RetryLastPlan.Ignore -> return false
             is RetryLastPlan.Notice -> {
@@ -615,6 +615,9 @@ internal class TurnSettlementController(
                 return inspectInterrupted(s, turn, manual = true)
             }
             is RetryLastPlan.Connect -> {
+                if (request.intent == RetryLastIntent.ConfirmReplay && !request.consumeForReplay()) {
+                    return false
+                }
                 connectNative(s, turn, plan.retrySubmission)
                 return true
             }
@@ -647,6 +650,7 @@ internal fun evaluateRetryLastPlan(
     cancelArmedRetryAndDismiss: () -> Unit,
 ): RetryLastPlan {
     val native = turn.native ?: return RetryLastPlan.Ignore
+    if (request.isConsumed) return RetryLastPlan.Ignore
     if (!isActionable || turn.finished || currentSession !== session) return RetryLastPlan.Ignore
     if (!request.matches(turn, native, action)) return RetryLastPlan.Ignore
     if (native.reviewHeldTurn()) return RetryLastPlan.Ignore

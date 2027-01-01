@@ -114,7 +114,7 @@ class RootSessionDirectoryAndEvictionOwnerTest {
             profile: String,
             authGen: Int,
             current: () -> Boolean,
-        ): ObservationReconcileOutcome = ObservationReconcileOutcome.Ignored
+        ): ObservationReconcileOutcome = ObservationReconcileOutcome.Unconfirmed
     }
 
     @Before
@@ -307,6 +307,27 @@ class RootSessionDirectoryAndEvictionOwnerTest {
     }
 
     @Test
+    fun openTeammateTargetWithCoordinatorDefaultNoOpWritesPreferenceOnce() {
+        val opened =
+            openTeammateTarget(
+                wait = teammateWait("beta"),
+                expectedAuth = 7,
+                currentAuth = { state.authGeneration },
+                isLogged = { state.logged },
+                canChangeTab = { true },
+                canDisplayProfile = access::canDisplayProfile,
+                openBotDraft = coordinator::openBotDraft,
+            )
+
+        assertTrue(opened)
+        assertEquals(listOf("beta"), destination.selectedProfiles)
+        assertEquals(1, destination.selectedProfiles.size)
+        assertEquals(listOf("beta"), destination.nextProfiles)
+        assertEquals(1, destination.revealCalls)
+        assertEquals("beta", state.current.botProfile)
+    }
+
+    @Test
     fun openTeammateTargetUpdatesPreferenceAndOpensDraftOnlyOnSuccess() {
         var preference: String? = "alpha"
 
@@ -318,7 +339,9 @@ class RootSessionDirectoryAndEvictionOwnerTest {
                 isLogged = { state.logged },
                 canChangeTab = { true },
                 canDisplayProfile = access::canDisplayProfile,
-                openBotDraft = coordinator::openBotDraft,
+                openBotDraft = { target, auth ->
+                    coordinator.openBotDraft(target, auth)
+                },
                 onOpened = { preference = it },
             )
 

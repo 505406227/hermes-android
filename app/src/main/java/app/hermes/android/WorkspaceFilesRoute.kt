@@ -12,6 +12,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 /** Bind this route once. A profile, grant or picker changing in-place cannot move a
@@ -37,6 +38,7 @@ internal fun WorkspaceFilesRoute(
         return
     }
     val context = LocalContext.current
+    val latestResources by rememberUpdatedState(LocalResources.current)
     val scope = rememberCoroutineScope()
     val originalApi = remember { api }
     val services = remember { api.services }
@@ -76,7 +78,15 @@ internal fun WorkspaceFilesRoute(
     val controller =
         remember {
             if (!isAllowedWorkspaceOrigin(api.origin) || !retained()) return@remember null
-            val client = WorkspaceFileClient(api.origin, api.authenticatedHttpClient, serverLabel, services, retained)
+            val client =
+                WorkspaceFileClient(
+                    api.origin,
+                    api.authenticatedHttpClient,
+                    serverLabel,
+                    services,
+                    retained,
+                    resources = { latestResources },
+                )
             val reports = ReportLedger(context.accountPreferences("library_reports", owner.account))
             WorkspaceFileController(
                 scope,
@@ -106,6 +116,7 @@ internal fun WorkspaceFilesRoute(
                         !sameSession.stale &&
                         (source == null || source.sessionId == (editor.historySessionId ?: editor.sessionId))
                 },
+                resources = { latestResources },
             )
         }
     if (controller == null || api !== originalApi || !controller.current()) {

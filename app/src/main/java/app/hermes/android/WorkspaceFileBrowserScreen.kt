@@ -31,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -365,6 +366,7 @@ private fun SelectionReview(
     page: WorkspaceFileController,
     connectivity: ServiceIssue?,
 ) {
+    val resources = LocalResources.current
     val entries = page.selected.values.toList()
     LazyColumn(
         Modifier.widthIn(max = 840.dp).fillMaxSize().testTag("workspace-review"),
@@ -380,7 +382,9 @@ private fun SelectionReview(
         items(entries, key = { phoneTextDigest(it.path) }) { entry ->
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(entry.path)
-                page.failures[entry.path]?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                (page.deferredFailures[entry.path]?.localizedMessage(resources) ?: page.failures[entry.path])?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error)
+                }
                 WorkspaceFileButton("移出选择", HermesButtonStyle.Text, !page.busy) { page.unselect(entry.path) }
                 HorizontalDivider()
             }

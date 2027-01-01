@@ -546,6 +546,17 @@ class RootWorkspaceLayerHostTest {
                 entries = listOf(listing),
             ),
         )
+        val nullableGrants: Map<String, Long?> = mapOf("alpha" to null)
+        assertFalse(
+            isPaletteProjectListingValid(
+                listing = listing,
+                profile = "alpha",
+                ownerGrant = 10L,
+                visibleProfiles = listOf("alpha").toSet(),
+                grants = nullableGrants.mapNotNull { (k, v) -> v?.let { k to it } }.toMap(),
+                entries = listOf(listing),
+            ),
+        )
 
         val art = artifact("alpha", "art-1")
         assertTrue(isPaletteArtifactValid(art, "alpha") { it === art })

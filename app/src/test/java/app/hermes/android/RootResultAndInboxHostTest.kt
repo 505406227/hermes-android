@@ -65,14 +65,16 @@ class RootResultAndInboxHostTest {
         assertTrue(state.requestRooms(setOf(room.key), minimal = true))
         assertTrue(state.openResultsHistory())
         assertTrue(state.openResultTarget(target))
+        assertTrue(state.hasResultOverlay)
         assertTrue(state.beginNoticeIntent(tap, isGroup = false, captureGroupRoom = { { true } }))
+        assertFalse(state.hasResultOverlay)
+        assertTrue(state.hasResultOverlayOrTap)
+        assertTrue(state.hasResultOrPromptOpening)
+        assertTrue(state.hasColdStartPendingTarget)
         assertTrue(state.markRetryNotice(tap))
         assertTrue(state.requestPrompt(prompt))
         assertTrue(state.requestGroupAction(groupAction))
         assertTrue(state.requestGroupEvent(groupEvent))
-        assertTrue(state.hasResultOverlay)
-        assertTrue(state.hasResultOverlayOrTap)
-        assertTrue(state.hasResultOrPromptOpening)
 
         state.dismissNoticeState()
 
@@ -399,5 +401,188 @@ class RootResultAndInboxHostTest {
 
         state.clearForSessionOrRoomChange(sessionKey = "s2", roomKey = roomB.key)
         assertNull(state.requestedPrompt)
+    }
+
+    @Test
+    fun retireAndReplacedOwnerOrInboxImmediatelyInvalidateOwnerAndColdStartFlagTracksFiveTargets() {
+        var auth = 1
+        var logged = true
+        val owner = Any()
+        var currentOwner = owner
+        val inbox = Any()
+        var currentInbox = inbox
+        val state =
+            RootResultAndInboxState(
+                ownerAuthGeneration = 1,
+                currentAuthGeneration = { auth },
+                isLogged = { logged },
+                ownerIdentity = owner,
+                currentOwnerIdentity = { currentOwner },
+                ownerInboxIdentity = inbox,
+                currentInboxIdentity = { currentInbox },
+            )
+        val result = sampleResult(task = "cold-start")
+        val tap = sampleTap(result, tag = "cold-tag")
+        val room = sampleRoom()
+
+        assertFalse(state.hasColdStartPendingTarget)
+        assertTrue(state.requestLocation(TimelineLocation("s1", 1L)))
+        assertTrue(state.hasColdStartPendingTarget)
+        state.clearLocation()
+        assertFalse(state.hasColdStartPendingTarget)
+
+        assertTrue(state.requestGroupAction(InboxTarget.Group(room)))
+        assertTrue(state.hasColdStartPendingTarget)
+        state.clearGroupAction()
+        assertFalse(state.hasColdStartPendingTarget)
+
+        assertTrue(state.requestPrompt(InboxTarget.Prompt("s1")))
+        assertTrue(state.hasColdStartPendingTarget)
+        state.clearPrompt()
+        assertFalse(state.hasColdStartPendingTarget)
+
+        assertTrue(state.openResultTarget(ResultReadingTarget(result, epoch = 1L)))
+        assertTrue(state.hasColdStartPendingTarget)
+        state.clearOpenResult()
+        assertFalse(state.hasColdStartPendingTarget)
+
+        assertTrue(state.beginNoticeIntent(tap, isGroup = false, captureGroupRoom = { { true } }))
+        assertTrue(state.hasColdStartPendingTarget)
+        state.clearRequestedResult(tap)
+        assertFalse(state.hasColdStartPendingTarget)
+
+        // Replaced owner, replaced inbox, logout, and auth bump invalidate before retire().
+        currentOwner = Any()
+        assertFalse(state.isOwnerCurrent())
+        currentOwner = owner
+        currentInbox = Any()
+        assertFalse(state.isOwnerCurrent())
+        currentInbox = inbox
+        logged = false
+        assertFalse(state.isOwnerCurrent())
+        logged = true
+        auth = 2
+        assertFalse(state.isOwnerCurrent())
+        auth = 1
+        assertTrue(state.isOwnerCurrent())
+
+        // Explicit retire() permanently invalidates even when all external keys still match.
+        state.retire()
+        assertFalse(state.isOwnerCurrent())
+        assertFalse(state.openResultsHistory())
+        assertFalse(state.requestPrompt(InboxTarget.Prompt("after-retire")))
+        assertFalse(state.openResultTarget(ResultReadingTarget(result, epoch = 2L)))
+        assertFalse(state.beginNoticeIntent(tap, isGroup = false, captureGroupRoom = { { true } }))
+    }
+
+    @Test
+    fun staleListACallbackAfterNoticeBDoesNotDismissOrRotateOpeningsAndValidChecksRunBeforeAccept() {
+        val state = RootResultAndInboxState(ownerAuthGeneration = 1, currentAuthGeneration = { 1 })
+        val roomA = sampleRoom(keyId = "room-a")
+        val roomB = sampleRoom(keyId = "room-b")
+        val resultA = sampleResult(task = "task-a", kind = ResultKind.Group, owner = roomA.key)
+        val resultB = sampleResult(task = "task-b", kind = ResultKind.Group, owner = roomB.key)
+
+        var currentEpoch = 10L
+        var liveEntries = listOf(resultA)
+        var staleAAccepted = 0
+        var staleACaptured = 0
+        var staleARefreshed = 0
+        val staleListASnapshot = liveEntries
+        val staleEpochA = currentEpoch
+        val invokeStaleA: () -> Boolean = {
+            openResultDetailsIfCurrent(
+                inboxState = state,
+                result = resultA,
+                resultEntries = staleListASnapshot,
+                resultEpoch = staleEpochA,
+                isLogged = true,
+                authGeneration = 1,
+                navigationGeneration = 1,
+                isResultCurrent = { item, epoch -> epoch == currentEpoch && item in liveEntries },
+                canPresentResult = { true },
+                resolveGroupRoom = { source -> roomA.takeIf { it.key == source.owner } },
+                captureGroupRoom = {
+                    staleACaptured++
+                    { true }
+                },
+                onAccepted = { staleAAccepted++ },
+                onRefreshGroup = { _, _, _ -> staleARefreshed++ },
+            )
+        }
+
+        // Replace result list and advance epoch, then open notice B.
+        currentEpoch = 11L
+        liveEntries = listOf(resultB)
+        var noticeBGranted: DeliveryPermission? = null
+        var noticeBAccepted = 0
+        var noticeBRefreshed = 0
+        val openedB =
+            openResultDetailsIfCurrent(
+                inboxState = state,
+                result = resultB,
+                resultEntries = liveEntries,
+                resultEpoch = currentEpoch,
+                isLogged = true,
+                authGeneration = 1,
+                navigationGeneration = 1,
+                isResultCurrent = { item, epoch -> epoch == currentEpoch && item in liveEntries },
+                canPresentResult = { true },
+                resolveGroupRoom = { source -> roomB.takeIf { it.key == source.owner } },
+                captureGroupRoom = { { true } },
+                onAccepted = { noticeBAccepted++ },
+                onRefreshGroup = { room, granted, _ ->
+                    assertEquals(roomB.key, room.key)
+                    noticeBGranted = granted
+                    noticeBRefreshed++
+                },
+            )
+        assertTrue(openedB)
+        assertEquals(1, noticeBAccepted)
+        assertEquals(1, noticeBRefreshed)
+        val openTargetB = requireNotNull(state.openResult)
+        assertEquals(resultB.key, openTargetB.stored.key)
+        assertEquals(11L, openTargetB.epoch)
+        assertTrue(requireNotNull(noticeBGranted).invoke())
+
+        // Trigger stale list-A callback: rejected without side effects; notice B stays active.
+        assertFalse(invokeStaleA())
+        assertEquals(0, staleAAccepted)
+        assertEquals(0, staleACaptured)
+        assertEquals(0, staleARefreshed)
+        assertSame(openTargetB, state.openResult)
+        assertTrue(requireNotNull(noticeBGranted).invoke())
+
+        // TOCTOU race: entry turns stale between first check and pre-accept recheck.
+        var checkCount = 0
+        var toctouAccepted = 0
+        var toctouCaptured = 0
+        val toctouOpened =
+            openResultDetailsIfCurrent(
+                inboxState = state,
+                result = resultB,
+                resultEntries = liveEntries,
+                resultEpoch = currentEpoch,
+                isLogged = true,
+                authGeneration = 1,
+                navigationGeneration = 1,
+                isResultCurrent = { _, _ ->
+                    checkCount++
+                    checkCount == 1
+                },
+                canPresentResult = { true },
+                resolveGroupRoom = { source -> roomB.takeIf { it.key == source.owner } },
+                captureGroupRoom = {
+                    toctouCaptured++
+                    { true }
+                },
+                onAccepted = { toctouAccepted++ },
+            )
+        assertFalse(toctouOpened)
+        assertEquals(2, checkCount)
+        assertEquals(0, toctouAccepted)
+        assertEquals(0, toctouCaptured)
+        assertSame(openTargetB, state.openResult)
+        assertTrue(requireNotNull(noticeBGranted).invoke())
     }
 }

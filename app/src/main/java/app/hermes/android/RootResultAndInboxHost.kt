@@ -10,6 +10,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.res.stringResource
@@ -31,7 +32,7 @@ internal enum class NoticeReviewOutcome {
 
 /**
  * Owns the 10 inbox/result selection and notice states for a single Root owner tuple.
- * Mutations reject stale owners; clears always succeed so revoked state cannot linger.
+ * Mutations reject stale or retired owners; clears always succeed so revoked state cannot linger.
  */
 @Stable
 internal class RootResultAndInboxState(
@@ -76,6 +77,7 @@ internal class RootResultAndInboxState(
 
     private var requestedRoomsMinimal: Boolean = initialMinimal
     private var retryNoticeOwner: ResultNoticeTap? = null
+    private var retired: Boolean = false
 
     val noticeOpenings: NoticeOpenings =
         NoticeOpenings {
@@ -91,8 +93,21 @@ internal class RootResultAndInboxState(
     val hasResultOrPromptOpening: Boolean
         get() = requestedResult != null || requestedPrompt != null || openResult != null
 
+    val hasColdStartPendingTarget: Boolean
+        get() =
+            requestedResult != null ||
+                requestedPrompt != null ||
+                requestedGroupAction != null ||
+                requestedLocation != null ||
+                openResult != null
+
+    fun retire() {
+        retired = true
+    }
+
     fun isOwnerCurrent(): Boolean =
-        isLogged() &&
+        !retired &&
+            isLogged() &&
             currentAuthGeneration() == ownerAuthGeneration &&
             currentOwnerIdentity() === ownerIdentity &&
             currentInboxIdentity() === ownerInboxIdentity
@@ -327,6 +342,53 @@ internal class RootResultAndInboxState(
     }
 }
 
+/**
+ * Validates ownership, epoch, visibility, and group room resolution strictly before calling
+ * [onAccepted], rotating [RootResultAndInboxState.noticeOpenings], or opening the target.
+ */
+internal fun openResultDetailsIfCurrent(
+    inboxState: RootResultAndInboxState,
+    result: TaskResult,
+    resultEntries: List<TaskResult>,
+    resultEpoch: Long,
+    isLogged: Boolean,
+    authGeneration: Int,
+    navigationGeneration: Int,
+    isResultCurrent: (TaskResult, Long) -> Boolean,
+    canPresentResult: (ResultSource) -> Boolean,
+    resolveGroupRoom: (ResultSource) -> HostedGroupRoom?,
+    captureGroupRoom: (ResultSource) -> DeliveryPermission,
+    onAccepted: () -> Unit = {},
+    onRefreshGroup: (HostedGroupRoom, DeliveryPermission, Int) -> Unit = { _, _, _ -> },
+): Boolean {
+    if (!inboxState.isOwnerCurrent() || !isLogged || authGeneration != navigationGeneration) {
+        return false
+    }
+    if (!isResultCurrent(result, resultEpoch)) return false
+    val current =
+        resultEntries.firstOrNull { it == result && canPresentResult(it.source) } ?: return false
+    val isGroup = current.source.kind == ResultKind.Group
+    val room =
+        if (isGroup) {
+            resolveGroupRoom(current.source) ?: return false
+        } else {
+            null
+        }
+    if (!isResultCurrent(current, resultEpoch)) return false
+    onAccepted()
+    val granted =
+        if (isGroup) {
+            inboxState.noticeOpenings.begin(captureGroupRoom(current.source))
+        } else {
+            inboxState.noticeOpenings.begin()
+        }
+    inboxState.openResultTarget(ResultReadingTarget(current, resultEpoch))
+    if (room != null) {
+        onRefreshGroup(room, granted, authGeneration)
+    }
+    return true
+}
+
 @Composable
 internal fun rememberRootResultAndInboxState(
     state: ChatState,
@@ -335,19 +397,24 @@ internal fun rememberRootResultAndInboxState(
     minimal: Boolean,
 ): RootResultAndInboxState {
     val authGeneration = state.authGeneration
+    val latestState by rememberUpdatedState(state)
+    val latestInbox by rememberUpdatedState(resultInbox)
     val inboxState =
         remember(state, authGeneration, resultInbox, groups) {
             RootResultAndInboxState(
                 ownerAuthGeneration = authGeneration,
-                currentAuthGeneration = { state.authGeneration },
-                isLogged = { state.logged },
+                currentAuthGeneration = { latestState.authGeneration },
+                isLogged = { latestState.logged },
                 ownerIdentity = state,
-                currentOwnerIdentity = { state },
+                currentOwnerIdentity = { latestState },
                 ownerInboxIdentity = resultInbox,
-                currentInboxIdentity = { resultInbox },
+                currentInboxIdentity = { latestInbox },
                 initialMinimal = minimal,
             )
         }
+    DisposableEffect(inboxState) {
+        onDispose { inboxState.retire() }
+    }
     LaunchedEffect(inboxState, minimal) {
         inboxState.syncMode(minimal)
     }
@@ -384,47 +451,6 @@ internal fun BindResultNotificationIntents(
     }
 }
 
-internal class ResultInboxAccessEnv(
-    val api: Api,
-    val state: ChatState,
-    val resultInbox: ResultInboxStore,
-    val workspaces: WorkspaceReadStores,
-    val groups: HostedGroups,
-    val profiles: BotProfileStore,
-    val sprint: SprintWorkspaceController,
-    val markers: MessageReadState,
-)
-
-internal class ResultInboxReviewEnv(
-    val taskAccess: TaskAccess,
-    val wave2: Wave2WorkspaceController,
-    val accountLibrary: AccountLibrary,
-    val directoryRouter: DirectorySessionRouter,
-    val timelineReading: TimelineReading,
-    val historyLoader: SessionHistoryLoader,
-    val parity: ParityRootState,
-    val navigation: MobileNavigation,
-)
-
-internal class ResultInboxAccessInputs(
-    val session: SessionState,
-    val currentRoom: HostedGroupRoom?,
-    val currentRoomSlot: String?,
-    val transcriptAvailable: Boolean,
-    val scheduleProfile: String?,
-    val workspace: HermesWorkspace?,
-    val routes: List<String>,
-    val botDirectory: NativeProfileDirectory?,
-    val onScheduleCacheChanged: () -> Unit,
-)
-
-internal class ResultInboxAccessCallbacks(
-    val roomSlot: (SessionState) -> String?,
-    val inputHistoryGrant: (SessionState) -> Long?,
-    val canDisplayProfile: (String?) -> Boolean,
-    val isSessionDenied: (SessionState) -> Boolean,
-)
-
 @Stable
 internal class RootResultAndInboxAccess(
     val resultCache: WorkspaceReadCache?,
@@ -436,7 +462,6 @@ internal class RootResultAndInboxAccess(
     val taskSnapshot: CommandCenterSnapshot,
     val unreadAccess: UnreadAccess,
     val reads: ConversationReads,
-    val callbacks: ResultInboxAccessCallbacks,
     private val canPresent: (ResultSource) -> Boolean,
     private val buildPrivateChatReview: () -> ChatReview?,
     private val buildRoomResultReview: () -> RoomResultReview?,
@@ -450,80 +475,102 @@ internal class RootResultAndInboxAccess(
 
 @Composable
 internal fun rememberRootResultAndInboxAccess(
-    env: ResultInboxAccessEnv,
-    reviewEnv: ResultInboxReviewEnv,
-    inputs: ResultInboxAccessInputs,
-    callbacks: ResultInboxAccessCallbacks,
+    api: Api,
+    state: ChatState,
+    resultInbox: ResultInboxStore,
+    workspaces: WorkspaceReadStores,
+    groups: HostedGroups,
+    profiles: BotProfileStore,
+    sprint: SprintWorkspaceController,
+    markers: MessageReadState,
+    taskAccess: TaskAccess,
+    wave2: Wave2WorkspaceController,
+    accountLibrary: AccountLibrary,
+    directoryRouter: DirectorySessionRouter,
+    timelineReading: TimelineReading,
+    historyLoader: SessionHistoryLoader,
+    parity: ParityRootState,
+    session: SessionState,
+    currentRoom: HostedGroupRoom?,
+    currentRoomSlot: String?,
+    transcriptAvailable: Boolean,
+    scheduleProfile: String?,
+    workspace: HermesWorkspace?,
+    routes: List<String>,
+    botDirectory: NativeProfileDirectory?,
+    onScheduleCacheChanged: () -> Unit,
+    roomSlot: (SessionState) -> String?,
+    inputHistoryGrant: (SessionState) -> Long?,
+    canDisplayProfile: (String?) -> Boolean,
+    isSessionDenied: (SessionState) -> Boolean,
 ): RootResultAndInboxAccess {
     val resultCache =
-        remember(env.workspaces, inputs.scheduleProfile) {
-            inputs.scheduleProfile?.let(env.workspaces::forProfile)
+        remember(workspaces, scheduleProfile) {
+            scheduleProfile?.let(workspaces::forProfile)
         }
     LaunchedEffect(resultCache) {
-        resultCache?.accessRevision?.collect { inputs.onScheduleCacheChanged() }
+        resultCache?.accessRevision?.collect { onScheduleCacheChanged() }
     }
-    LaunchedEffect(inputs.workspace) {
-        if (inputs.workspace == null) inputs.onScheduleCacheChanged()
+    LaunchedEffect(workspace) {
+        if (workspace == null) onScheduleCacheChanged()
     }
-    val resultProfiles = if (env.profiles.directoryDenied) emptyList() else inputs.botDirectory?.profiles
+    val resultProfiles = if (profiles.directoryDenied) emptyList() else botDirectory?.profiles
     val canPresent: (ResultSource) -> Boolean = { source ->
-        source.canListInInbox(env.sprint::isDirectoryDenied, reviewEnv.taskAccess::sessionHidden)
+        source.canListInInbox(sprint::isDirectoryDenied, taskAccess::sessionHidden)
     }
     val visibleResults =
-        if (env.state.logged) {
-            visibleResultEntries(env.resultInbox, env.workspaces, env.groups, resultProfiles)
+        if (state.logged) {
+            visibleResultEntries(resultInbox, workspaces, groups, resultProfiles)
                 .filter { canPresent(it.source) }
         } else {
             emptyList()
         }
     val resultEntries = visibleResults.filterNot { it.source.kind == ResultKind.Schedule }
-    val resultEpoch = env.resultInbox.generation
-    val resultAuth = env.state.authGeneration
+    val resultEpoch = resultInbox.generation
+    val resultAuth = state.authGeneration
 
     fun privateChatReview(): ChatReview? {
-        val session = inputs.session
-        if (inputs.currentRoom != null || session.hostedRoomKey != null) return null
-        if (!inputs.transcriptAvailable || session.previewUnavailable) return null
-        val grant = callbacks.inputHistoryGrant(session)
-        val discoveries = DiscoveryReview(reviewEnv.taskAccess, session, reviewEnv.wave2.libraryIndex)
+        if (currentRoom != null || session.hostedRoomKey != null) return null
+        if (!transcriptAvailable || session.previewUnavailable) return null
+        val grant = inputHistoryGrant(session)
+        val discoveries = DiscoveryReview(taskAccess, session, wave2.libraryIndex)
         return ChatReview(
             session,
             current = {
-                env.state.logged &&
-                    env.state.authGeneration == resultAuth &&
-                    env.state.current === session &&
-                    callbacks.roomSlot(session)?.let(env.groups::roomForDraft) == null &&
-                    callbacks.canDisplayProfile(session.botProfile) &&
-                    !callbacks.isSessionDenied(session) &&
-                    !reviewEnv.historyLoader.crossesForkBoundary(session)
+                state.logged &&
+                    state.authGeneration == resultAuth &&
+                    state.current === session &&
+                    roomSlot(session)?.let(groups::roomForDraft) == null &&
+                    canDisplayProfile(session.botProfile) &&
+                    !isSessionDenied(session) &&
+                    !historyLoader.crossesForkBoundary(session)
             },
-            timeline = reviewEnv.timelineReading::current,
-            input = { grant != null && callbacks.inputHistoryGrant(session) == grant },
-            results = { discoveries.current(session, reviewEnv.taskAccess, reviewEnv.wave2.libraryIndex) },
+            timeline = timelineReading::current,
+            input = { grant != null && inputHistoryGrant(session) == grant },
+            results = { discoveries.current(session, taskAccess, wave2.libraryIndex) },
         )
     }
 
     fun roomResultReview(): RoomResultReview? {
-        val room = inputs.currentRoom ?: return null
-        val slot = inputs.currentRoomSlot
-        val session = inputs.session
-        if (!inputs.transcriptAvailable || session.previewUnavailable) return null
-        val binding = env.groups.attachmentScope(slot)
-        val retained = env.groups.captureRoomRead(room)
+        val room = currentRoom ?: return null
+        val slot = currentRoomSlot ?: return null
+        if (!transcriptAvailable || session.previewUnavailable) return null
+        val binding = groups.attachmentScope(slot)
+        val retained = groups.captureRoomRead(room)
         val revision = session.accessRevision
         return RoomResultReview(room) {
-            env.state.logged &&
-                env.state.authGeneration == resultAuth &&
-                env.resultInbox.generation == resultEpoch &&
-                env.state.current === session &&
+            state.logged &&
+                state.authGeneration == resultAuth &&
+                resultInbox.generation == resultEpoch &&
+                state.current === session &&
                 session.accessRevision == revision &&
                 !session.previewUnavailable &&
-                !callbacks.isSessionDenied(session) &&
-                callbacks.canDisplayProfile(session.botProfile) &&
-                callbacks.canDisplayProfile(room.profile) &&
-                callbacks.roomSlot(session) == slot &&
-                env.groups.attachmentScope(slot) == binding &&
-                env.groups.roomForDraft(slot)?.let {
+                !isSessionDenied(session) &&
+                canDisplayProfile(session.botProfile) &&
+                canDisplayProfile(room.profile) &&
+                roomSlot(session) == slot &&
+                groups.attachmentScope(slot) == binding &&
+                groups.roomForDraft(slot)?.let {
                     it.key == room.key && it.created && it.members.isNotEmpty()
                 } == true &&
                 retained()
@@ -531,55 +578,55 @@ internal fun rememberRootResultAndInboxAccess(
     }
 
     val taskSnapshot by remember(
-        env.state,
-        reviewEnv.taskAccess,
-        inputs.routes,
-        env.sprint,
+        state,
+        taskAccess,
+        routes,
+        sprint,
         resultEntries,
-        reviewEnv.accountLibrary,
+        accountLibrary,
     ) {
         derivedStateOf(structuralEqualityPolicy()) {
             buildParityCommandCenterSnapshot(
-                serverOrigin = env.api.origin.toString().trimEnd('/'),
-                serverLabel = if (env.api.phone != null) "本机" else env.api.origin.host,
-                allowedProfiles = inputs.routes.toSet(),
-                state = env.state,
-                access = reviewEnv.taskAccess,
-                sprint = env.sprint,
+                serverOrigin = api.origin.toString().trimEnd('/'),
+                serverLabel = if (api.phone != null) "本机" else api.origin.host,
+                allowedProfiles = routes.toSet(),
+                state = state,
+                access = taskAccess,
+                sprint = sprint,
                 results = resultEntries,
-                artifacts = reviewEnv.accountLibrary.visible,
+                artifacts = accountLibrary.visible,
             )
         }
     }
     val unreadAccess =
-        remember(env.profiles, env.groups, env.sprint, env.markers) {
-            UnreadAccess(env.profiles, env.groups, env.sprint, env.markers)
+        remember(profiles, groups, sprint, markers) {
+            UnreadAccess(profiles, groups, sprint, markers)
         }
-    val unreadIdentity = env.api.identity
-    val unreadAuthentication = env.api.nativeGateway.authenticationGeneration
+    val unreadIdentity = api.identity
+    val unreadAuthentication = api.nativeGateway.authenticationGeneration
     val reads =
         remember(
-            env.resultInbox,
-            env.markers,
-            env.state.authGeneration,
+            resultInbox,
+            markers,
+            state.authGeneration,
             unreadAccess,
             unreadIdentity,
             unreadAuthentication,
-            reviewEnv.parity,
-            reviewEnv.directoryRouter,
+            parity,
+            directoryRouter,
         ) {
-            val generation = env.state.authGeneration
+            val generation = state.authGeneration
             ConversationReads(
-                env.resultInbox,
-                env.markers,
-                onMarked = { reviewEnv.parity.onboardingStore.mastered(GuidanceCue.Unread) },
+                resultInbox,
+                markers,
+                onMarked = { parity.onboardingStore.mastered(GuidanceCue.Unread) },
                 authorize = unreadAccess::capture,
-                identities = { reviewEnv.directoryRouter.identityIndex() },
+                identities = { directoryRouter.identityIndex() },
             ) {
-                env.state.logged &&
-                    env.state.authGeneration == generation &&
-                    env.api.identity == unreadIdentity &&
-                    env.api.nativeGateway.authenticationGeneration == unreadAuthentication
+                state.logged &&
+                    state.authGeneration == generation &&
+                    api.identity == unreadIdentity &&
+                    api.nativeGateway.authenticationGeneration == unreadAuthentication
             }
         }
     return RootResultAndInboxAccess(
@@ -592,58 +639,11 @@ internal fun rememberRootResultAndInboxAccess(
         taskSnapshot = taskSnapshot,
         unreadAccess = unreadAccess,
         reads = reads,
-        callbacks = callbacks,
         canPresent = canPresent,
         buildPrivateChatReview = ::privateChatReview,
         buildRoomResultReview = ::roomResultReview,
     )
 }
-
-internal class ResultInboxUiContext(
-    val activity: MainActivity,
-    val scope: CoroutineScope,
-    val dashboardAccount: DashboardAccount?,
-    val accountKey: String,
-    val minimal: Boolean,
-    val scheduleNavigation: ScheduleNavigation,
-    val organization: SessionOrganization,
-    val personalAccess: PersonalSessionAccess,
-    val approvalJobSelections: ApprovalJobSelectionStore,
-    val verifiedRoutes: List<String>,
-)
-
-internal class ResultInboxUiSnapshot(
-    val session: SessionState,
-    val currentRoom: HostedGroupRoom?,
-    val inboxItems: List<InboxItem>,
-    val branchCount: Int,
-    val scheduleCacheRevision: Int,
-    val chatContracts: Map<String, NativeChatContract>,
-    val networkOnline: Boolean,
-    val networkRestricted: Boolean,
-)
-
-internal class ResultInboxActions(
-    val canChat: (String?) -> Boolean,
-    val canListSessions: (String?) -> Boolean,
-    val canEditTarget: (SessionState) -> Boolean,
-    val currentForkParentMap: () -> Map<String, Set<String>>,
-    val localSnapshot: (SessionState) -> UnreadSnapshot,
-    val openBotDraft: (String, Int) -> Unit,
-    val openWorkspaceSession: (
-        id: String,
-        rowId: Long?,
-        profile: String?,
-        sourceHint: String?,
-        beforeOpen: (SessionState, DirectorySession?) -> Boolean,
-    ) -> Boolean,
-    val openLocalEntry: (ConversationReads.Entry) -> Boolean,
-    val selectGroup: (SessionState) -> Unit,
-    val draftForGroup: (HostedGroupRoom) -> SessionState,
-    val revealDestinationChat: () -> Unit,
-    val handle401: (Int) -> Unit,
-    val evictUnavailablePhysicalSession: (String) -> Unit,
-)
 
 @Stable
 internal class RootResultAndInboxCoordinator(
@@ -662,7 +662,7 @@ internal class RootResultAndInboxCoordinator(
     private val reviewPromptAction: (InboxTarget.Prompt, SessionState) -> Unit,
     private val shelfVisibleCheck: (ShelvedSession) -> Boolean,
     private val openDiscussionAction: (TaskResult, Int, TaskResult, Long, ResultReadingTarget?) -> Boolean,
-    private val showResultDetailsAction: (TaskResult) -> Unit,
+    private val showResultDetailsAction: (TaskResult, () -> Unit) -> Boolean,
 ) {
     fun reviewTask(
         item: CommandCenterItem,
@@ -686,30 +686,54 @@ internal class RootResultAndInboxCoordinator(
         reader: ResultReadingTarget?,
     ): Boolean = openDiscussionAction(item, generation, stored, epoch, reader)
 
-    fun showResultDetails(result: TaskResult) = showResultDetailsAction(result)
+    fun showResultDetails(
+        result: TaskResult,
+        onAccepted: () -> Unit = {},
+    ): Boolean = showResultDetailsAction(result, onAccepted)
 }
 
 @Composable
 internal fun rememberRootResultAndInboxCoordinator(
     inboxState: RootResultAndInboxState,
-    accessEnv: ResultInboxAccessEnv,
-    reviewEnv: ResultInboxReviewEnv,
     access: RootResultAndInboxAccess,
-    uiContext: ResultInboxUiContext,
-    uiSnapshot: ResultInboxUiSnapshot,
-    actions: ResultInboxActions,
+    activity: MainActivity,
+    scope: CoroutineScope,
+    state: ChatState,
+    resultInbox: ResultInboxStore,
+    groups: HostedGroups,
+    profiles: BotProfileStore,
+    taskAccess: TaskAccess,
+    parity: ParityRootState,
+    navigation: MobileNavigation,
+    scheduleNavigation: ScheduleNavigation,
+    organization: SessionOrganization,
+    personalAccess: PersonalSessionAccess,
+    minimal: Boolean,
+    verifiedRoutes: List<String>,
+    inboxItems: List<InboxItem>,
+    branchCount: Int,
+    scheduleCacheRevision: Int,
+    networkOnline: Boolean,
+    networkRestricted: Boolean,
+    canChat: (String?) -> Boolean,
+    canListSessions: (String?) -> Boolean,
+    canEditTarget: (SessionState) -> Boolean,
+    canDisplayProfile: (String?) -> Boolean,
+    isSessionDenied: (SessionState) -> Boolean,
+    currentForkParentMap: () -> Map<String, Set<String>>,
+    openBotDraft: (String, Int) -> Unit,
+    openWorkspaceSession: (
+        id: String,
+        rowId: Long?,
+        profile: String?,
+        sourceHint: String?,
+        beforeOpen: (SessionState, DirectorySession?) -> Boolean,
+    ) -> Boolean,
+    selectGroup: (SessionState) -> Unit,
+    draftForGroup: (HostedGroupRoom) -> SessionState,
+    revealDestinationChat: () -> Unit,
+    handle401: (Int) -> Unit,
 ): RootResultAndInboxCoordinator {
-    val state = accessEnv.state
-    val profiles = accessEnv.profiles
-    val groups = accessEnv.groups
-    val resultInbox = accessEnv.resultInbox
-    val sprint = accessEnv.sprint
-    val taskAccess = reviewEnv.taskAccess
-    val parity = reviewEnv.parity
-    val navigation = reviewEnv.navigation
-    val scheduleNavigation = uiContext.scheduleNavigation
-    val callbacks = access.callbacks
-
     fun reviewTask(
         item: CommandCenterItem,
         showArtifacts: Boolean = false,
@@ -735,7 +759,7 @@ internal fun rememberRootResultAndInboxCoordinator(
         val binding = groups.attachmentScope(slot)
         if (binding.roomKey != null || groups.roomForDraft(slot) != null) return null
         val editor = state.composer.takeIf { it.botProfile == profile }
-        if (editor != null && (!actions.canEditTarget(editor) || editor.previewUnavailable || editor.stale)) {
+        if (editor != null && (!canEditTarget(editor) || editor.previewUnavailable || editor.stale)) {
             return null
         }
         return PrivateDraftRecipient(owner, binding, editor)
@@ -750,7 +774,7 @@ internal fun rememberRootResultAndInboxCoordinator(
                     profiles.summaries[actor.profile],
                     profiles.details[actor.profile],
                     access.taskSnapshot.items,
-                    offline = !uiSnapshot.networkOnline || uiSnapshot.networkRestricted,
+                    offline = !networkOnline || networkRestricted,
                     defaultProfile = profiles.directory?.defaultProfile,
                 )
             },
@@ -788,13 +812,13 @@ internal fun rememberRootResultAndInboxCoordinator(
             openDraft = { actor ->
                 when {
                     !taskAccess.retains(actor) -> CHANGED_ROUTE_OWNER
-                    !actions.canChat(actor.profile) -> "请先连接实例并刷新 Bot 列表。"
+                    !canChat(actor.profile) -> "请先连接实例并刷新 Bot 列表。"
                     !scheduleNavigation.canLeaveWorkspace() || !scheduleNavigation.canLeavePane() ->
                         "请先完成当前编辑。"
                     privateDraftRecipient(actor.profile)?.owner != actor ->
                         "请先处理该 Bot 的群聊草稿或检查权限。"
                     else -> {
-                        actions.openBotDraft(actor.profile, actor.login)
+                        openBotDraft(actor.profile, actor.login)
                         if (state.current === state.composer && state.current.botProfile == actor.profile) {
                             null
                         } else {
@@ -845,36 +869,36 @@ internal fun rememberRootResultAndInboxCoordinator(
         if (item != null) reviewTask(item) else state.hint = "请求已处理或已变化。请刷新后查看。"
     }
 
-    val shelfParents = actions.currentForkParentMap()
+    val shelfParents = currentForkParentMap()
 
     fun shelfVisible(row: ShelvedSession): Boolean =
-        uiContext.personalAccess.shelfVisible(row, taskAccess::sessionHidden, shelfParents)
+        personalAccess.shelfVisible(row, taskAccess::sessionHidden, shelfParents)
 
     val archivedCount =
-        uiContext.organization.entries.count { row ->
+        organization.entries.count { row ->
             row.shelf == SessionShelf.Archived &&
                 shelfVisible(row) &&
-                actions.canListSessions(row.entry?.sessionId?.sessionProfile())
+                canListSessions(row.entry?.sessionId?.sessionProfile())
         }
     val cachedScheduleJobs =
-        remember(access.resultCache, uiSnapshot.scheduleCacheRevision, state.logged) {
+        remember(access.resultCache, scheduleCacheRevision, state.logged) {
             if (state.logged) access.resultCache?.cachedJobs() else null
         }
     val schedulesBlocked =
-        remember(access.resultCache, uiSnapshot.scheduleCacheRevision, state.logged) {
+        remember(access.resultCache, scheduleCacheRevision, state.logged) {
             !state.logged || access.resultCache?.cannotReadJob(null) != false
         }
     val drawerCounts =
         computeDrawerCounts(
-            inboxItems = uiSnapshot.inboxItems,
+            inboxItems = inboxItems,
             resultEntries = access.resultEntries,
             cachedJobs = cachedScheduleJobs,
             schedulesBlocked = schedulesBlocked,
-            branchCount = uiSnapshot.branchCount,
+            branchCount = branchCount,
             archivedCount = archivedCount,
         )
     val activeResult = inboxState.activeResult()
-    val resultLock = remember(uiContext.activity) { AndroidPhoneLock(uiContext.activity) }
+    val resultLock = remember(activity) { AndroidPhoneLock(activity) }
     val requestedItem =
         activeResult?.let { tap ->
             val receipts by resultInbox.state.collectAsState()
@@ -883,11 +907,11 @@ internal fun rememberRootResultAndInboxCoordinator(
     val requestedSource = requestedItem?.source
     val hiddenResult =
         requestedSource?.takeIf { source ->
-            uiContext.minimal &&
+            minimal &&
                 !profiles.directoryDenied &&
                 !profiles.loginExpired &&
                 source.confirmStandardMode(
-                    verified = profiles.directoryVerified && source.profile in uiContext.verifiedRoutes,
+                    verified = profiles.directoryVerified && source.profile in verifiedRoutes,
                     refreshFailed =
                         !profiles.directoryVerified &&
                             !profiles.directoryDenied &&
@@ -932,7 +956,7 @@ internal fun rememberRootResultAndInboxCoordinator(
             readerMismatch ||
             !inboxState.noticeOpenings.permitted() ||
             inboxState.cachedNotice == item.key ||
-            !callbacks.canDisplayProfile(profile) ||
+            !canDisplayProfile(profile) ||
             !access.canPresentResult(source)
         ) {
             return false
@@ -940,15 +964,15 @@ internal fun rememberRootResultAndInboxCoordinator(
         var captured: ConversationReads.Entry? = null
         when (source.kind) {
             ResultKind.Native -> {
-                if (!actions.canListSessions(profile)) return false
+                if (!canListSessions(profile)) return false
                 val opened =
-                    actions.openWorkspaceSession(
+                    openWorkspaceSession(
                         source.owner,
                         item.discussionRow,
                         profile,
                         null,
                     ) { target, directory ->
-                        if (callbacks.isSessionDenied(target) ||
+                        if (isSessionDenied(target) ||
                             directory?.allKnownKeys()?.any { taskAccess.sessionHidden(profile, it) } == true
                         ) {
                             false
@@ -965,11 +989,11 @@ internal fun rememberRootResultAndInboxCoordinator(
                     groups.rooms.singleOrNull { it.key == source.owner && it.profile == profile } ?: return false
                 if (!groups.canReadRoom(room)) return false
                 val snapshot = access.reads.snapshot(room, groups.history(room))
-                val target = actions.draftForGroup(room)
+                val target = draftForGroup(room)
                 captured = source.discussionEntry(target, snapshot) ?: return false
-                actions.selectGroup(target)
+                selectGroup(target)
                 inboxState.requestGroupEvent(GroupEventLocation(room.key, item.eventId))
-                actions.revealDestinationChat()
+                revealDestinationChat()
             }
             ResultKind.Schedule, ResultKind.Legacy -> return false
         }
@@ -979,31 +1003,42 @@ internal fun rememberRootResultAndInboxCoordinator(
         return true
     }
 
-    fun showResultDetails(result: TaskResult) {
-        if (!state.logged || state.authGeneration != navigation.generation) return
-        val current =
-            access.resultEntries.firstOrNull { it == result && access.canPresentResult(it.source) } ?: return
-        if (current.source.kind == ResultKind.Group) {
-            val room = groups.noticeRoom(current.source) ?: return
-            val granted = inboxState.noticeOpenings.begin(groups.captureNoticeRoom(current.source))
-            val generation = state.authGeneration
-            uiContext.scope.launch {
-                if (!granted() || !state.logged || state.authGeneration != generation) return@launch
-                try {
-                    groups.refreshRooms(room.profile, setOf(room.id))
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    if (failure is ApiException && failure.httpCode == 401) actions.handle401(generation)
+    fun showResultDetails(
+        result: TaskResult,
+        onAccepted: () -> Unit,
+    ): Boolean =
+        openResultDetailsIfCurrent(
+            inboxState = inboxState,
+            result = result,
+            resultEntries = access.resultEntries,
+            resultEpoch = access.resultEpoch,
+            isLogged = state.logged,
+            authGeneration = state.authGeneration,
+            navigationGeneration = navigation.generation,
+            isResultCurrent = resultInbox::currentResult,
+            canPresentResult = access::canPresentResult,
+            resolveGroupRoom = groups::noticeRoom,
+            captureGroupRoom = groups::captureNoticeRoom,
+            onAccepted = onAccepted,
+            onRefreshGroup = { room, granted, generation ->
+                scope.launch {
+                    if (!granted() ||
+                        !inboxState.isOwnerCurrent() ||
+                        !state.logged ||
+                        state.authGeneration != generation
+                    ) {
+                        return@launch
+                    }
+                    try {
+                        groups.refreshRooms(room.profile, setOf(room.id))
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        if (failure is ApiException && failure.httpCode == 401) handle401(generation)
+                    }
                 }
-            }
-        } else {
-            inboxState.noticeOpenings.begin()
-        }
-        if (resultInbox.currentResult(current, access.resultEpoch)) {
-            inboxState.openResultTarget(ResultReadingTarget(current, access.resultEpoch))
-        }
-    }
+            },
+        )
 
     return RootResultAndInboxCoordinator(
         agentActions = agentActions,
@@ -1026,23 +1061,30 @@ internal fun rememberRootResultAndInboxCoordinator(
 }
 
 @Composable
-internal fun RootResultAndInboxOverlaysHost(
+internal fun RootResultDetailsAndHistoryOverlays(
     inboxState: RootResultAndInboxState,
-    accessEnv: ResultInboxAccessEnv,
-    reviewEnv: ResultInboxReviewEnv,
     access: RootResultAndInboxAccess,
-    uiContext: ResultInboxUiContext,
-    uiSnapshot: ResultInboxUiSnapshot,
-    actions: ResultInboxActions,
     coordinator: RootResultAndInboxCoordinator,
+    activity: MainActivity,
+    dashboardAccount: DashboardAccount?,
+    state: ChatState,
+    resultInbox: ResultInboxStore,
+    profiles: BotProfileStore,
+    sprint: SprintWorkspaceController,
+    groups: HostedGroups,
+    markers: MessageReadState,
+    taskAccess: TaskAccess,
+    directoryRouter: DirectorySessionRouter,
+    session: SessionState,
+    currentRoom: HostedGroupRoom?,
+    inboxItems: List<InboxItem>,
+    minimal: Boolean,
+    canDisplayProfile: (String?) -> Boolean,
+    canListSessions: (String?) -> Boolean,
+    isSessionDenied: (SessionState) -> Boolean,
+    localSnapshot: (SessionState) -> UnreadSnapshot,
+    evictUnavailablePhysicalSession: (String) -> Unit,
 ) {
-    val state = accessEnv.state
-    val profiles = accessEnv.profiles
-    val resultInbox = accessEnv.resultInbox
-    val taskAccess = reviewEnv.taskAccess
-    val parity = reviewEnv.parity
-    val navigation = reviewEnv.navigation
-    val scheduleNavigation = uiContext.scheduleNavigation
     val activeResult = coordinator.activeResult
     val requestedItem = coordinator.requestedItem
     val requestedSource = coordinator.requestedSource
@@ -1054,14 +1096,14 @@ internal fun RootResultAndInboxOverlaysHost(
     val retryNotice = inboxState.effectiveRetryNotice(activeResult)
 
     BindPromptNotifications(
-        uiContext.activity,
-        uiContext.dashboardAccount,
+        activity,
+        dashboardAccount,
         state,
-        accessEnv.markers,
+        markers,
         inboxState.noticeOpenings,
-        allowed = { profiles.directoryVerified && !profiles.directoryDenied && actions.canListSessions(it) },
+        allowed = { profiles.directoryVerified && !profiles.directoryDenied && canListSessions(it) },
         denied = taskAccess::sessionHidden,
-        snapshot = actions.localSnapshot,
+        snapshot = localSnapshot,
     ) { target, captured ->
         val thread = taskAccess.session(target.sessionKey)
         if (thread != null && captured.matches(thread)) {
@@ -1090,7 +1132,7 @@ internal fun RootResultAndInboxOverlaysHost(
         profiles.directoryVerified,
         profiles.directoryDenied,
         profiles.directoryError,
-        uiContext.minimal,
+        minimal,
         canOpenResult,
     ) { tap ->
         if (activeResult == null || !resultLock.unlocked() || !resultInbox.validNotification(tap)) {
@@ -1102,13 +1144,13 @@ internal fun RootResultAndInboxOverlaysHost(
         if (!profiles.directoryVerified && !profiles.directoryDenied && profiles.directoryError.isBlank()) {
             return@ResultNoticeEffect
         }
-        val account = uiContext.dashboardAccount
+        val account = dashboardAccount
         if (account == null ||
             requestedItem == null ||
             requestedSource == null ||
             !requestedSource.visibleTo(access.resultProfiles) ||
             profiles.directoryDenied ||
-            uiContext.minimal &&
+            minimal &&
             requestedSource.kind != ResultKind.Native
         ) {
             inboxState.clearRequestedResult(tap)
@@ -1121,15 +1163,16 @@ internal fun RootResultAndInboxOverlaysHost(
                 account,
                 requestedItem,
                 profiles,
-                accessEnv.sprint,
-                accessEnv.groups,
-                actions.evictUnavailablePhysicalSession,
+                sprint,
+                groups,
+                evictUnavailablePhysicalSession,
             ) {
-                inboxState.requestedResult === tap &&
+                inboxState.isOwnerCurrent() &&
+                    inboxState.requestedResult === tap &&
                     inboxState.noticeOpenings.permitted() &&
                     state.logged &&
                     state.authGeneration == generation &&
-                    uiContext.activity.dashboard.account === account &&
+                    activity.dashboard.account === account &&
                     resultInbox.validNotification(tap) &&
                     resultLock.unlocked()
             }
@@ -1151,7 +1194,7 @@ internal fun RootResultAndInboxOverlaysHost(
     if (activeResult != null &&
         state.logged &&
         canOpenResult &&
-        !uiContext.minimal &&
+        !minimal &&
         requestedSource?.kind == ResultKind.Group
     ) {
         GroupNoticeProgress(
@@ -1178,7 +1221,7 @@ internal fun RootResultAndInboxOverlaysHost(
                     source.profile == it.botProfile &&
                     source.owner == it.sessionId &&
                     !it.previewUnavailable &&
-                    !access.callbacks.isSessionDenied(it)
+                    !isSessionDenied(it)
             }
         val checkAuth = state.authGeneration
         ResultDialog(
@@ -1191,7 +1234,8 @@ internal fun RootResultAndInboxOverlaysHost(
                         displayed.epoch,
                         listOf(entry),
                         allowed = {
-                            state.logged &&
+                            inboxState.isOwnerCurrent() &&
+                                state.logged &&
                                 state.authGeneration == checkAuth &&
                                 inboxState.openResult === displayed &&
                                 inboxState.noticeOpenings.permitted() &&
@@ -1206,7 +1250,7 @@ internal fun RootResultAndInboxOverlaysHost(
                 if (inboxState.cachedNotice != item.key &&
                     (source.kind == ResultKind.Native || source.kind == ResultKind.Group) &&
                     source.profile != null &&
-                    access.callbacks.canDisplayProfile(source.profile)
+                    canDisplayProfile(source.profile)
                 ) {
                     {
                         if (coordinator.openResultDiscussion(item, checkAuth, entry, displayed.epoch, displayed)) {
@@ -1222,37 +1266,74 @@ internal fun RootResultAndInboxOverlaysHost(
             onCheckStorage =
                 storageSession?.takeUnless { inboxState.cachedNotice == item.key }?.let { original ->
                     suspend {
-                        resultInbox.checkReplyStorage(item, original, accessEnv.sprint, checkAuth) {
-                            state.logged &&
+                        resultInbox.checkReplyStorage(item, original, sprint, checkAuth) {
+                            inboxState.isOwnerCurrent() &&
+                                state.logged &&
                                 state.authGeneration == checkAuth &&
                                 inboxState.openResult === displayed &&
                                 resultInbox.currentResult(entry, displayed.epoch) &&
                                 state.sessions[original.key] === original &&
-                                access.callbacks.canDisplayProfile(source.profile)
+                                canDisplayProfile(source.profile)
                         }
                     }
                 },
         )
     }
 
-    LaunchedEffect(inboxState.requestedPrompt, uiSnapshot.inboxItems) {
+    LaunchedEffect(inboxState.requestedPrompt, inboxItems) {
         val target = inboxState.requestedPrompt ?: return@LaunchedEffect
         val cleared =
-            inboxState.clearStalePromptIfMissing(target, uiSnapshot.inboxItems) { entry ->
-                reviewEnv.directoryRouter
+            inboxState.clearStalePromptIfMissing(target, inboxItems) { entry ->
+                directoryRouter
                     .identityIndex()
                     .findLocalSession(entry, state.sessions.values)
                     ?.key == target.sessionKey
             }
-        if (cleared && uiSnapshot.session.key == target.sessionKey) {
+        if (cleared && session.key == target.sessionKey) {
             state.hint = "这项请求已处理或更新"
         }
     }
 
-    LaunchedEffect(uiSnapshot.session.key, uiSnapshot.currentRoom?.key) {
-        inboxState.clearForSessionOrRoomChange(uiSnapshot.session.key, uiSnapshot.currentRoom?.key)
+    LaunchedEffect(session.key, currentRoom?.key) {
+        inboxState.clearForSessionOrRoomChange(session.key, currentRoom?.key)
     }
 
+    if (inboxState.showResults && state.logged) {
+        ResultHistoryDialog(
+            onDismiss = { inboxState.closeResultsHistory() },
+            results = access.resultEntries,
+            onResult = { result -> coordinator.showResultDetails(result) },
+        )
+    }
+}
+
+@Composable
+internal fun RootParityReviewOverlay(
+    inboxState: RootResultAndInboxState,
+    parity: ParityRootState,
+    state: ChatState,
+    taskAccess: TaskAccess,
+    navigation: MobileNavigation,
+    scheduleNavigation: ScheduleNavigation,
+    scope: CoroutineScope,
+    markers: MessageReadState,
+    accountLibrary: AccountLibrary,
+    chatContracts: Map<String, NativeChatContract>,
+    minimal: Boolean,
+    approvalJobSelections: ApprovalJobSelectionStore,
+    accountKey: String,
+    canChat: (String?) -> Boolean,
+    isSessionDenied: (SessionState) -> Boolean,
+    localSnapshot: (SessionState) -> UnreadSnapshot,
+    openLocalEntry: (ConversationReads.Entry) -> Boolean,
+    openWorkspaceSession: (
+        id: String,
+        rowId: Long?,
+        profile: String?,
+        sourceHint: String?,
+        beforeOpen: (SessionState, DirectorySession?) -> Boolean,
+    ) -> Boolean,
+) {
     parity.review?.let { selection ->
         val source = selection.item.source
         val owner = source.owner
@@ -1267,13 +1348,13 @@ internal fun RootResultAndInboxOverlaysHost(
         TemporaryTaskSheet(
             selection = selection,
             access = taskAccess,
-            scope = uiContext.scope,
-            markers = accessEnv.markers,
-            artifacts = reviewEnv.accountLibrary.visible,
+            scope = scope,
+            markers = markers,
+            artifacts = accountLibrary.visible,
             onOpenArtifact = { artifact ->
                 if (currentReview() &&
                     navigation.isCurrentOrigin(selection.origin, state.current) &&
-                    reviewEnv.accountLibrary.canRead(artifact)
+                    accountLibrary.canRead(artifact)
                 ) {
                     parity.review = null
                     parity.activeRoute = null
@@ -1281,9 +1362,9 @@ internal fun RootResultAndInboxOverlaysHost(
                 }
             },
             allowSessionApproval =
-                actions.canChat(targetProfile) &&
-                    isPrivateAuthorityContract(uiSnapshot.chatContracts[targetProfile]),
-            progressiveLongerApproval = uiContext.minimal,
+                canChat(targetProfile) &&
+                    isPrivateAuthorityContract(chatContracts[targetProfile]),
+            progressiveLongerApproval = minimal,
             current = ::currentReview,
             onStop = { item ->
                 if (currentReview()) {
@@ -1308,10 +1389,10 @@ internal fun RootResultAndInboxOverlaysHost(
                 val entered =
                     when {
                         exact != null ->
-                            actions.openLocalEntry(ConversationReads.Entry(exact, actions.localSnapshot(exact)))
+                            openLocalEntry(ConversationReads.Entry(exact, localSnapshot(exact)))
                         source.location != null || sid.isNullOrBlank() -> false
                         else ->
-                            actions.openWorkspaceSession(
+                            openWorkspaceSession(
                                 sid,
                                 null,
                                 targetProfile,
@@ -1319,7 +1400,7 @@ internal fun RootResultAndInboxOverlaysHost(
                             ) { target, entry ->
                                 taskAccess.retains(owner, sid) &&
                                     target.botProfile == targetProfile &&
-                                    !access.callbacks.isSessionDenied(target) &&
+                                    !isSessionDenied(target) &&
                                     !target.previewUnavailable &&
                                     entry?.allKnownKeys()?.none {
                                         taskAccess.sessionHidden(targetProfile, it)
@@ -1343,16 +1424,8 @@ internal fun RootResultAndInboxOverlaysHost(
                 }
             },
             onDismiss = { if (parity.review === selection) parity.review = null },
-            approvalJobSelections = uiContext.approvalJobSelections,
-            approvalAccountKey = uiContext.accountKey,
-        )
-    }
-
-    if (inboxState.showResults && state.logged) {
-        ResultHistoryDialog(
-            onDismiss = { inboxState.closeResultsHistory() },
-            results = access.resultEntries,
-            onResult = coordinator::showResultDetails,
+            approvalJobSelections = approvalJobSelections,
+            approvalAccountKey = accountKey,
         )
     }
 }
@@ -1383,7 +1456,8 @@ internal fun RootHiddenResultAndRoomsHost(
             ),
             onCancel = { inboxState.clearRequestedResult(activeResult) },
             onContinue = {
-                if (inboxState.requestedResult === activeResult &&
+                if (inboxState.isOwnerCurrent() &&
+                    inboxState.requestedResult === activeResult &&
                     activeResult != null &&
                     inboxState.noticeOpenings.permitted() &&
                     resultInbox.validNotification(activeResult)
