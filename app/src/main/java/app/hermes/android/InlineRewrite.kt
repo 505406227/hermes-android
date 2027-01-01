@@ -80,6 +80,44 @@ internal data class GroupRewriteActions(
 
 internal val LocalGroupRewrite = staticCompositionLocalOf { GroupRewriteActions() }
 
+/** Sample live buffer state at the action boundary so stale composition text is never sent. */
+internal fun InlineRewrite.submitLiveText(
+    valid: Boolean,
+    expected: String? = null,
+    submit: (String) -> Boolean,
+    onBlocked: (() -> Unit)? = null,
+): Boolean {
+    if (keyboardEdits.awaitingInput) {
+        onBlocked?.invoke()
+        return false
+    }
+    val live = editor.text.toString()
+    if (expected != null && live != expected) {
+        onBlocked?.invoke()
+        return false
+    }
+    if (!valid || submitting || live.isBlank()) return false
+    val ok = submit(live)
+    failed = !ok
+    return ok
+}
+
+/** Sample live buffer state before branching so stale composition text is never handed off. */
+internal fun InlineRewrite.branchLiveText(
+    valid: Boolean,
+    branch: (String) -> Unit,
+    onBlocked: (() -> Unit)? = null,
+): Boolean {
+    if (keyboardEdits.awaitingInput) {
+        onBlocked?.invoke()
+        return false
+    }
+    val live = editor.text.toString()
+    if (!valid || submitting || live.isBlank()) return false
+    branch(live)
+    return true
+}
+
 @Composable
 internal fun InlineRewriteComposer(
     draft: InlineRewrite,
@@ -103,30 +141,55 @@ internal fun InlineRewriteComposer(
         )
     val focus = remember(draft) { FocusRequester() }
     val text = draft.editor.text.toString()
-    var confirming by remember(draft) { mutableStateOf(false) }
+    var confirmingSnapshot by remember(draft) { mutableStateOf<String?>(null) }
     var waitingInputNotice by remember(draft, text) { mutableStateOf(false) }
-    val composerLabels = LocalHermesLocale.current.composerLabels
+    var rewindChangedFor by remember(draft) { mutableStateOf<String?>(null) }
+    val locale = LocalHermesLocale.current
+    val composerLabels = locale.composerLabels
+    val rewindChangedText =
+        when (locale) {
+            HermesLocale.ZH_CN, HermesLocale.SYSTEM -> "内容已变化，请核对后再回退。"
+            HermesLocale.AR -> "تغيّر النص. راجعه قبل التراجع."
+            else -> "Draft changed. Check it before rewinding."
+        }
     LaunchedEffect(draft) { focus.requestFocus() }
     BackHandler(enabled = LocalPaneBackEnabled.current && !draft.submitting) { onCancel() }
 
     fun holdUnsettledInput(): Boolean {
         if (draft.keyboardEdits.awaitingInput) {
             waitingInputNotice = true
+            rewindChangedFor = null
             return true
         }
         waitingInputNotice = false
         return false
     }
 
-    fun send() {
-        if (holdUnsettledInput()) {
-            confirming = false
-            return
+    fun send(expected: String? = null) {
+        confirmingSnapshot = null
+        val liveNow = draft.editor.text.toString()
+        val sent =
+            draft.submitLiveText(
+                valid = valid,
+                expected = expected,
+                submit = submit,
+                onBlocked = {
+                    if (expected != null && !draft.keyboardEdits.awaitingInput && liveNow != expected) {
+                        rewindChangedFor = liveNow
+                        waitingInputNotice = false
+                    } else {
+                        waitingInputNotice = true
+                        rewindChangedFor = null
+                    }
+                },
+            )
+        if (sent) {
+            waitingInputNotice = false
+            rewindChangedFor = null
         }
-        confirming = false
-        if (valid && !draft.submitting && text.isNotBlank()) draft.failed = !submit(text)
     }
-    val showUpdating = waitingInputNotice
+    val showRewindChanged = rewindChangedFor != null && rewindChangedFor == text
+    val showUpdating = waitingInputNotice || showRewindChanged
     val hasHeaderInfo =
         !draft.rewind ||
             draft.originalReply != null ||
@@ -165,13 +228,14 @@ internal fun InlineRewriteComposer(
                 if (draft.submitting || !valid || draft.failed || showUpdating) {
                     Text(
                         when {
-                            showUpdating -> composerLabels.notice(ComposerBlock.TextUpdating)
                             draft.submitting -> "正在核对，修改已保留"
                             !valid -> "会话已更新，修改已保留"
-                            else -> "未能发送，修改已保留"
+                            draft.failed -> "未能发送，修改已保留"
+                            showRewindChanged -> rewindChangedText
+                            else -> composerLabels.notice(ComposerBlock.TextUpdating)
                         },
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (draft.submitting || showUpdating) scheme.onSurfaceVariant else scheme.error,
+                        color = if (!valid || draft.failed) scheme.error else scheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -182,7 +246,19 @@ internal fun InlineRewriteComposer(
             HermesButton(
                 "在新分支中另存修改",
                 {
-                    if (!holdUnsettledInput()) branch(text)
+                    val branched =
+                        draft.branchLiveText(
+                            valid = valid,
+                            branch = branch,
+                            onBlocked = {
+                                waitingInputNotice = true
+                                rewindChangedFor = null
+                            },
+                        )
+                    if (branched) {
+                        waitingInputNotice = false
+                        rewindChangedFor = null
+                    }
                 },
                 style = HermesButtonStyle.Text,
                 leadingIcon = AppIconName.Branch,
@@ -229,7 +305,9 @@ internal fun InlineRewriteComposer(
                     HermesSendFab(
                         onClick = {
                             if (holdUnsettledInput()) return@HermesSendFab
-                            if (draft.rewind) confirming = true else send()
+                            val live = draft.editor.text.toString()
+                            if (live.isBlank()) return@HermesSendFab
+                            if (draft.rewind) confirmingSnapshot = live else send()
                         },
                         enabled = valid && !draft.submitting && text.isNotBlank(),
                         contentDescription = if (draft.rewind) "发送修改" else "作为新消息发送",
@@ -238,7 +316,7 @@ internal fun InlineRewriteComposer(
             )
         }
     }
-    if (confirming) {
+    confirmingSnapshot?.let { snapshot ->
         val detail = if (draft.laterTurns == 0) "本轮" else "本轮和后续 ${draft.laterTurns} 轮"
         HermesConfirmDialog(
             title = "回退并重新发送？",
@@ -248,9 +326,9 @@ internal fun InlineRewriteComposer(
             confirmLabel = "回退并发送",
             cancelLabel = "继续编辑",
             destructive = true,
-            confirmEnabled = valid && text.isNotBlank(),
-            onConfirm = ::send,
-            onDismiss = { confirming = false },
+            confirmEnabled = valid && !draft.submitting && snapshot.isNotBlank(),
+            onConfirm = { send(expected = snapshot) },
+            onDismiss = { confirmingSnapshot = null },
         )
     }
 }

@@ -124,8 +124,9 @@ internal fun AgentAvatarLongPressTarget(
     bitmap: Bitmap? = null,
     working: Boolean = false,
     accentColor: String? = null,
-    contentDescription: String = "打开伙伴快捷操作",
+    contentDescription: String? = null,
 ) {
+    val resolvedDescription = contentDescription ?: LocalHermesLocale.current.mobileGrantLabels.openPartnerQuickActions
     val ringColor = resolveAgentAccentSwatchColor(accentColor)
     Box(
         modifier =
@@ -139,8 +140,8 @@ internal fun AgentAvatarLongPressTarget(
                     },
                 ).combinedClickable(
                     role = Role.Button,
-                    onClickLabel = contentDescription,
-                    onLongClickLabel = contentDescription,
+                    onClickLabel = resolvedDescription,
+                    onLongClickLabel = resolvedDescription,
                     onClick = onClick,
                     onLongClick = onLongPress,
                 ),

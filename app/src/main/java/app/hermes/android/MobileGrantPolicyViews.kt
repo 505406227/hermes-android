@@ -68,43 +68,25 @@ private val ledgerTimeFormat = DateTimeFormatter.ofPattern("MM-dd HH:mm:ss")
 internal fun formatGrantDurationSummary(
     grant: MobileCapabilityGrant,
     nowWallMs: Long,
-): String =
-    when {
-        grant.isRevoked -> "已撤销"
-        grant.isConsumed -> "单次已使用"
-        grant.isExpired(nowWallMs) -> "已过期"
-        grant.duration == MobileGrantDuration.DENY -> "已拒绝"
-        grant.duration == MobileGrantDuration.ONCE -> "仅本次"
-        grant.duration == MobileGrantDuration.DURING_TASK -> "当前任务期间"
-        grant.duration == MobileGrantDuration.PERSISTENT_UNTIL_REVOKED -> "持续至主动撤销"
-        grant.duration == MobileGrantDuration.TIMED_CUSTOM -> {
-            val remainingSec = (((grant.expiresAtWallMs ?: nowWallMs) - nowWallMs) / 1_000L).coerceAtLeast(0L)
-            when {
-                remainingSec >= 86_400L -> "限时 · 剩 ${remainingSec / 86_400L} 天"
-                remainingSec >= 3_600L -> "限时 · 剩 ${remainingSec / 3_600L} 小时"
-                remainingSec >= 60L -> "限时 · 剩 ${(remainingSec + 59L) / 60L} 分钟"
-                else -> "限时 · 剩 $remainingSec 秒"
-            }
-        }
-        else -> grant.duration.label
-    }
+    locale: HermesLocale = HermesLocale.ZH_CN,
+): String = locale.mobileGrantLabels.durationSummary(grant, nowWallMs)
 
-internal fun formatOperationSummary(operations: Set<MobileOperationType>): String {
-    if (operations.isEmpty()) return "未选择操作"
+internal fun formatOperationSummary(
+    operations: Set<MobileOperationType>,
+    locale: HermesLocale = HermesLocale.ZH_CN,
+): String {
+    val labels = locale.mobileGrantLabels
+    if (operations.isEmpty()) return labels.noOperationSelected
     return MobileOperationType.entries
         .filter { it in operations }
-        .joinToString(" / ") { it.label }
+        .joinToString(" / ") { labels.operationTypeLabel(it) }
 }
 
 internal fun operationLabelFor(
     capability: MobileCapability,
     op: MobileOperationType,
-): String =
-    if (capability == MobileCapability.REMINDERS && op == MobileOperationType.DELETE) {
-        "取消应用闹钟或倒计时"
-    } else {
-        op.label
-    }
+    locale: HermesLocale = HermesLocale.ZH_CN,
+): String = locale.mobileGrantLabels.operationLabelFor(capability, op)
 
 internal fun defaultInitialCalendarSelection(calendars: List<MobileCalendarInfo>): Set<String> {
     if (calendars.isEmpty()) return emptySet()
@@ -128,108 +110,65 @@ internal fun defaultInitialCalendarSelection(calendars: List<MobileCalendarInfo>
 private fun formatCompactOperations(
     capability: MobileCapability,
     operations: Set<MobileOperationType>,
+    locale: HermesLocale = HermesLocale.ZH_CN,
 ): String =
     MobileOperationType.entries
         .filter { it in operations }
-        .joinToString("、") { operationLabelFor(capability, it) }
+        .joinToString(locale.mobileGrantLabels.listSeparator) { operationLabelFor(capability, it, locale) }
 
 internal fun formatCompactGrantedSummary(
     capability: MobileCapability,
     grant: MobileCapabilityGrant,
     nowWallMs: Long,
     localCalendarHandlerEnabled: Boolean = false,
+    locale: HermesLocale = HermesLocale.ZH_CN,
 ): String {
-    if (grant.duration == MobileGrantDuration.DENY) return "已禁止"
+    val labels = locale.mobileGrantLabels
+    if (grant.duration == MobileGrantDuration.DENY) return labels.badgeBlocked
     if (capability.channel() == MobileCapabilityChannel.UNAVAILABLE_IN_CURRENT_BUILD ||
         grant.hasLegacyUnsupportedOperationsOnly(localCalendarHandlerEnabled)
     ) {
-        return "旧规则 · 点此撤销"
+        return labels.legacyRevokeHint
     }
-    val mode = if (grant.confirmationMode == MobileConfirmationMode.AUTO_IN_SCOPE) "自动执行" else "每次确认"
-    val ops = formatCompactOperations(capability, grant.effectiveSupportedOperations(localCalendarHandlerEnabled))
-    val durationTag =
-        when (grant.duration) {
-            MobileGrantDuration.ONCE -> "仅本次"
-            MobileGrantDuration.DURING_TASK -> "任务期间"
-            MobileGrantDuration.TIMED_CUSTOM -> {
-                val remainingSec = (((grant.expiresAtWallMs ?: nowWallMs) - nowWallMs) / 1_000L).coerceAtLeast(0L)
-                when {
-                    remainingSec >= 86_400L -> "剩 ${remainingSec / 86_400L} 天"
-                    remainingSec >= 3_600L -> "剩 ${remainingSec / 3_600L} 小时"
-                    remainingSec >= 60L -> "剩 ${(remainingSec + 59L) / 60L} 分钟"
-                    else -> "剩 $remainingSec 秒"
-                }
-            }
-            else -> null
+    val mode =
+        if (grant.confirmationMode == MobileConfirmationMode.AUTO_IN_SCOPE) {
+            labels.autoExecuteShort
+        } else {
+            labels.confirmationModeLabel(MobileConfirmationMode.ALWAYS_ASK)
         }
+    val ops =
+        formatCompactOperations(
+            capability,
+            grant.effectiveSupportedOperations(localCalendarHandlerEnabled),
+            locale,
+        )
+    val durationTag = labels.compactDurationTag(grant, nowWallMs)
     return listOfNotNull(mode, ops.takeIf(String::isNotEmpty), durationTag).joinToString(" · ")
 }
 
 internal fun formatScopeSummary(
     capability: MobileCapability,
     scope: MobileDataScope,
-): String =
-    when (capability) {
-        MobileCapability.CALENDAR -> {
-            val target =
-                when {
-                    scope.allCalendars -> "全部日历"
-                    scope.calendarIds.isEmpty() -> "未选日历"
-                    else -> "${scope.calendarIds.size} 个日历"
-                }
-            val window = scope.calendarMaxWindowDays?.let { "≤${it}天" } ?: "不限跨度"
-            "$target · ${scope.calendarDetailLevel.label} · $window"
-        }
-        MobileCapability.REMINDERS -> {
-            val parts =
-                buildList {
-                    add(if (scope.allReminders) "本应用全部提醒" else "${scope.reminderListIds.size} 个清单")
-                    if (scope.allowRecurringReminders) add("含重复")
-                }
-            parts.joinToString(" · ")
-        }
-        MobileCapability.LOCATION -> scope.locationPrecision.label
-        MobileCapability.CONTACTS ->
-            if (scope.contactFields.isEmpty()) {
-                "未选字段"
-            } else {
-                scope.contactFields.sorted().joinToString("、") { contactFieldLabelZh(it) }
-            }
-        MobileCapability.HEALTH ->
-            "读 ${scope.healthReadMetrics.size} 项 / 写 ${scope.healthWriteMetrics.size} 项"
-        MobileCapability.FILES ->
-            when (scope.fileAccessTier) {
-                FileAccessTier.DENIED -> "不允许访问"
-                FileAccessTier.SPECIFIC_FOLDERS -> "指定文件夹（${scope.fileRoots.size} 个）"
-                FileAccessTier.ALL_FILES -> "所有文件"
-            }
-        MobileCapability.DEVICE_EXECUTION -> {
-            val parts =
-                buildList {
-                    when {
-                        scope.screenReadAll -> add("全部应用")
-                        scope.screenAllowedApps.isNotEmpty() -> add("${scope.screenAllowedApps.size} 个应用")
-                    }
-                    if (scope.allowSelfAppControl) add("含本应用")
-                    if (scope.allowSystemUiControl) add("含系统界面")
-                }
-            parts.ifEmpty { listOf("未选范围") }.joinToString(" · ")
-        }
-        MobileCapability.NOTIFICATIONS -> "未开放"
-    }
+    locale: HermesLocale = HermesLocale.ZH_CN,
+): String = locale.mobileGrantLabels.scopeSummary(capability, scope)
 
 internal fun formatGrantStatusBadge(
     grant: MobileCapabilityGrant?,
     nowWallMs: Long,
+    locale: HermesLocale = HermesLocale.ZH_CN,
 ): String {
-    if (grant == null) return "未授权"
-    if (grant.duration == MobileGrantDuration.DENY) return "已拒绝"
-    val duration = formatGrantDurationSummary(grant, nowWallMs)
-    val mode = grant.confirmationMode.label
+    val labels = locale.mobileGrantLabels
+    if (grant == null) return labels.notAuthorized
+    if (grant.duration == MobileGrantDuration.DENY) return labels.denied
+    val duration = formatGrantDurationSummary(grant, nowWallMs, locale)
+    val mode = labels.confirmationModeLabel(grant.confirmationMode)
     return "$duration · $mode"
 }
 
-internal fun formatLedgerStatusLabel(status: MobileExecutionStatus): String = status.label
+internal fun formatLedgerStatusLabel(
+    status: MobileExecutionStatus,
+    locale: HermesLocale = HermesLocale.ZH_CN,
+): String = localizedExecutionStatusLabel(status, locale)
 
 internal fun formatLedgerTimestamp(
     wallMs: Long,
@@ -239,9 +178,18 @@ internal fun formatLedgerTimestamp(
 internal fun buildGrantConfirmationDetail(
     decision: MobileGrantDecision.RequireConfirmation,
     request: MobileActionAccessRequest,
-): String =
-    "${request.capability.label} · ${request.operation.label}（${request.actionName}）\n" +
-        decision.detail
+    locale: HermesLocale = HermesLocale.ZH_CN,
+): String {
+    val cap = localizedCapabilityLabel(request.capability, locale)
+    val op = locale.mobileGrantLabels.operationTypeLabel(request.operation)
+    val wrapped =
+        if (locale == HermesLocale.ZH_CN || locale == HermesLocale.SYSTEM) {
+            "（${request.actionName}）"
+        } else {
+            " (${request.actionName})"
+        }
+    return "$cap · $op$wrapped\n${decision.detail}"
+}
 
 @DrawableRes
 private fun capabilityIcon(capability: MobileCapability): Int =
@@ -259,17 +207,8 @@ private fun capabilityIcon(capability: MobileCapability): Int =
 private fun shortCapabilityHint(
     capability: MobileCapability,
     localCalendarHandlerEnabled: Boolean = false,
-): String =
-    when (capability) {
-        MobileCapability.CALENDAR -> if (localCalendarHandlerEnabled) "查看、新建、修改与删除日程" else "查看与新建日程"
-        MobileCapability.REMINDERS -> "提醒事项与倒计时"
-        MobileCapability.LOCATION -> "城市或精确位置"
-        MobileCapability.CONTACTS -> "按字段查找联系人"
-        MobileCapability.HEALTH -> "步数、睡眠与体征"
-        MobileCapability.FILES -> "共享文件夹与命令执行"
-        MobileCapability.DEVICE_EXECUTION -> "查看屏幕与操作应用"
-        MobileCapability.NOTIFICATIONS -> ""
-    }
+    locale: HermesLocale = HermesLocale.ZH_CN,
+): String = locale.mobileGrantLabels.capabilityHint(capability, localCalendarHandlerEnabled)
 
 private val visibleCapabilitiesOrder =
     listOf(
@@ -286,22 +225,24 @@ private fun defaultOperationsFor(
     localCalendarHandlerEnabled: Boolean = false,
 ): List<MobileOperationType> = supportedOperationsFor(capability, localCalendarHandlerEnabled)
 
-private fun revokeFailureMessage(error: Throwable): String =
-    when (error) {
-        is UnreadableMobileGrantStoreException ->
-            "手机授权记录已损坏，未能持久化撤销；本机进行中的请求已尝试停止，请前往「手机共享」页手动重置并重新配对。"
+private fun revokeFailureMessage(
+    error: Throwable,
+    locale: HermesLocale = HermesLocale.ZH_CN,
+): String {
+    val labels = locale.mobileGrantLabels
+    return when (error) {
+        is UnreadableMobileGrantStoreException -> labels.revokeCorrupted
         else ->
-            error.message?.takeIf(String::isNotBlank)?.let { "撤销未完成：$it" }
-                ?: "撤销未完成，请检查存储状态后重试。"
+            error.message?.takeIf(String::isNotBlank)?.let(labels::revokeFailedWithReason)
+                ?: labels.revokeFailedFallback
     }
+}
 
-private enum class LedgerFilter(
-    val label: String,
-) {
-    ALL("全部"),
-    ACTIVE("进行中"),
-    SUCCEEDED("已完成"),
-    ISSUES("已拦截与失败"),
+private enum class LedgerFilter {
+    ALL,
+    ACTIVE,
+    SUCCEEDED,
+    ISSUES,
 }
 
 /**
@@ -331,6 +272,8 @@ internal fun MobileGrantPolicyOverview(
     SelfAppControlGuard.ProtectScreen()
 
     val context = LocalContext.current
+    val locale = LocalHermesLocale.current
+    val labels = locale.mobileGrantLabels
     val scheme = MaterialTheme.colorScheme
     var revision by remember(subject) { mutableIntStateOf(0) }
     var editingTarget by remember(subject) { mutableStateOf<Pair<MobileCapability, MobileCapabilityGrant?>?>(null) }
@@ -534,7 +477,7 @@ internal fun MobileGrantPolicyOverview(
 
         if (storeUnreadable) {
             SettingsNoticeCard(
-                text = "当前 Bot 的手机授权记录已损坏，所有授权已自动停用。请前往「手机共享」页手动重置并重新配对（权限将从空开始）。",
+                text = labels.storeCorruptedBanner,
                 tone = HermesBadgeTone.Warning,
             )
         }
@@ -542,7 +485,7 @@ internal fun MobileGrantPolicyOverview(
         when (connectorAvailability) {
             SharingAvailability.ReadOnly ->
                 SettingsNoticeCard(
-                    text = "当前服务端仅支持只读日历与位置；手机文件与屏幕操控不受影响。",
+                    text = labels.serverReadOnlyBanner,
                     tone = HermesBadgeTone.Neutral,
                 )
             SharingAvailability.NotSupported,
@@ -550,7 +493,7 @@ internal fun MobileGrantPolicyOverview(
             SharingAvailability.UnverifiedVersion,
             ->
                 SettingsNoticeCard(
-                    text = "当前服务端未开启手机同步服务；手机文件与屏幕操控仍可独立使用。",
+                    text = labels.serverNoSyncBanner,
                     tone = HermesBadgeTone.Warning,
                 )
             else -> Unit
@@ -583,7 +526,7 @@ internal fun MobileGrantPolicyOverview(
                 modifier = Modifier.fillMaxWidth().testTag("mobile-grants-active-section"),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                SettingsSectionHeader("已授权（${grantedCapabilities.size}）")
+                SettingsSectionHeader(labels.activeSectionHeader(grantedCapabilities.size))
                 SettingsSegmentedGroup {
                     grantedCapabilities.forEachIndexed { idx, capability ->
                         val capGrants = grantsByCapability[capability].orEmpty()
@@ -623,10 +566,10 @@ internal fun MobileGrantPolicyOverview(
                             }
                         val statusBadge =
                             when {
-                                isDenied -> "已禁止" to HermesBadgeTone.Danger
+                                isDenied -> labels.badgeBlocked to HermesBadgeTone.Danger
                                 capability.channel() == MobileCapabilityChannel.UNAVAILABLE_IN_CURRENT_BUILD ||
                                     primary.hasLegacyUnsupportedOperationsOnly(localCalendarHandlerEnabled) ->
-                                    "旧规则" to HermesBadgeTone.Warning
+                                    labels.badgeLegacy to HermesBadgeTone.Warning
                                 requiredMissingItem != null &&
                                     capability == MobileCapability.HEALTH &&
                                     (
@@ -636,16 +579,28 @@ internal fun MobileGrantPolicyOverview(
                                     ) ->
                                     requiredMissingItem.statusLabel to HermesBadgeTone.Warning
                                 requiredMissingItem != null ->
-                                    (if (capability == MobileCapability.DEVICE_EXECUTION) "开启无障碍" else "去授权") to
-                                        HermesBadgeTone.Warning
+                                    (
+                                        if (capability == MobileCapability.DEVICE_EXECUTION) {
+                                            labels.badgeEnableAccessibility
+                                        } else {
+                                            labels.badgeGrant
+                                        }
+                                    ) to HermesBadgeTone.Warning
                                 primary.confirmationMode == MobileConfirmationMode.AUTO_IN_SCOPE ->
-                                    "已开启" to HermesBadgeTone.Success
-                                else -> "按需确认" to HermesBadgeTone.Primary
+                                    labels.badgeEnabled to HermesBadgeTone.Success
+                                else -> labels.badgeAskEveryTime to HermesBadgeTone.Primary
                             }
                         val quickOsJump = requiredMissingItem?.takeIf { it.action != GrantPermissionActionKind.None }
                         ProfileSettingsRow(
-                            title = capability.label,
-                            value = formatCompactGrantedSummary(capability, primary, currentNow, localCalendarHandlerEnabled),
+                            title = localizedCapabilityLabel(capability, locale),
+                            value =
+                                formatCompactGrantedSummary(
+                                    capability,
+                                    primary,
+                                    currentNow,
+                                    localCalendarHandlerEnabled,
+                                    locale,
+                                ),
                             iconRes = capabilityIcon(capability),
                             index = idx,
                             count = grantedCapabilities.size,
@@ -697,12 +652,12 @@ internal fun MobileGrantPolicyOverview(
                 modifier = Modifier.fillMaxWidth().testTag("mobile-grants-available-section"),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                SettingsSectionHeader("可授权能力")
+                SettingsSectionHeader(labels.availableSectionHeader)
                 SettingsSegmentedGroup {
                     availableCapabilities.forEachIndexed { idx, capability ->
                         ProfileSettingsRow(
-                            title = capability.label,
-                            value = shortCapabilityHint(capability, localCalendarHandlerEnabled),
+                            title = localizedCapabilityLabel(capability, locale),
+                            value = shortCapabilityHint(capability, localCalendarHandlerEnabled, locale),
                             iconRes = capabilityIcon(capability),
                             index = idx,
                             count = availableCapabilities.size,
@@ -732,7 +687,7 @@ internal fun MobileGrantPolicyOverview(
                             }
                         }.exceptionOrNull()
                     if (revokeError != null) {
-                        changeIssue = revokeFailureMessage(revokeError)
+                        changeIssue = revokeFailureMessage(revokeError, locale)
                         revision++
                         return@MobileExecutionLedgerSection
                     }
@@ -740,7 +695,7 @@ internal fun MobileGrantPolicyOverview(
                         val remaining = selectEffectiveFilesGrantForSync(store, subject, now)
                         val syncRes = syncPhoneFolderWithFilesGrant(context, subject, remaining)
                         if (syncRes.isFailure) {
-                            changeIssue = syncRes.exceptionOrNull()?.message ?: "共享文件夹状态同步失败，请重新核对。"
+                            changeIssue = syncRes.exceptionOrNull()?.message ?: labels.folderSyncFailed
                         }
                         clearAndReleaseStagedFolderRoots(now, remaining)
                     }
@@ -762,7 +717,7 @@ internal fun MobileGrantPolicyOverview(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 HermesButton(
-                    text = if (confirmRevokeAll) "确定撤销全部？" else "撤销全部授权",
+                    text = if (confirmRevokeAll) labels.confirmRevokeAll else labels.revokeAllGrants,
                     onClick = {
                         if (confirmRevokeAll) {
                             confirmRevokeAll = false
@@ -775,13 +730,13 @@ internal fun MobileGrantPolicyOverview(
                                     }
                                 }.exceptionOrNull()
                             if (revokeError != null) {
-                                changeIssue = revokeFailureMessage(revokeError)
+                                changeIssue = revokeFailureMessage(revokeError, locale)
                                 revision++
                                 return@HermesButton
                             }
                             val syncRes = syncPhoneFolderWithFilesGrant(context, subject, null)
                             if (syncRes.isFailure) {
-                                changeIssue = syncRes.exceptionOrNull()?.message ?: "共享文件夹状态同步失败，请重新核对。"
+                                changeIssue = syncRes.exceptionOrNull()?.message ?: labels.folderSyncFailed
                             }
                             clearAndReleaseStagedFolderRoots(now, savedGrant = null)
                             revision++
@@ -820,9 +775,9 @@ internal fun MobileGrantPolicyOverview(
                 val rollbackResult = runCatching { rollbackUnmodifiedFirstTimeGrant(store, coordinator, subject, commitState, now) }
                 val rolledBack = rollbackResult.getOrDefault(false)
                 if (rollbackResult.isFailure) {
-                    changeIssue = "未能自动撤回刚才保存的授权规则，请前往能力列表核对或撤销。"
+                    changeIssue = labels.autoRollbackFailed
                 } else if (commitState.committedGrantId != null && !rolledBack) {
-                    changeIssue = commitState.lastError ?: "授权规则已保存，但文件夹同步失败，请前往能力列表核对或重试。"
+                    changeIssue = commitState.lastError ?: labels.savedButFolderSyncFailed
                 } else if (rolledBack) {
                     val preIds = commitState.preExistingMultiIds
                     if (capability == MobileCapability.FILES && preIds != null) {
@@ -908,7 +863,7 @@ internal fun MobileGrantPolicyOverview(
                         }
                     }.exceptionOrNull()
                 if (revokeError != null) {
-                    val message = revokeFailureMessage(revokeError)
+                    val message = revokeFailureMessage(revokeError, locale)
                     commitState = commitState.copy(lastError = message)
                     changeIssue = message
                     revision++
@@ -918,7 +873,7 @@ internal fun MobileGrantPolicyOverview(
                     val remaining = selectEffectiveFilesGrantForSync(store, subject, now)
                     val syncRes = syncPhoneFolderWithFilesGrant(context, subject, remaining)
                     if (syncRes.isFailure) {
-                        changeIssue = syncRes.exceptionOrNull()?.message ?: "共享文件夹状态同步失败，请重新核对。"
+                        changeIssue = syncRes.exceptionOrNull()?.message ?: labels.folderSyncFailed
                     }
                     clearAndReleaseStagedFolderRoots(now, remaining)
                 }
@@ -962,6 +917,8 @@ internal fun LocalCalendarOnlyGrantsSection(
     SelfAppControlGuard.ProtectScreen()
 
     val context = LocalContext.current
+    val locale = LocalHermesLocale.current
+    val labels = locale.mobileGrantLabels
     var revision by remember(subject) { mutableIntStateOf(0) }
     var editing by remember(subject) { mutableStateOf(false) }
     var editingGrant by remember(subject) { mutableStateOf<MobileCapabilityGrant?>(null) }
@@ -1029,39 +986,44 @@ internal fun LocalCalendarOnlyGrantsSection(
 
     fun statusBadgeFor(grant: MobileCapabilityGrant): Pair<String, HermesBadgeTone> =
         when {
-            grant.duration == MobileGrantDuration.DENY -> "已禁止" to HermesBadgeTone.Danger
+            grant.duration == MobileGrantDuration.DENY -> labels.badgeBlocked to HermesBadgeTone.Danger
             grant.hasLegacyUnsupportedOperationsOnly(localCalendarHandlerEnabled = true) ->
-                "旧规则" to HermesBadgeTone.Warning
+                labels.badgeLegacy to HermesBadgeTone.Warning
             evaluateCapabilityPermissionItems(
                 capability = MobileCapability.CALENDAR,
                 selectedOperations = grant.effectiveSupportedOperations(localCalendarHandlerEnabled = true),
                 dataScope = grant.dataScope,
                 allowBackground = grant.allowBackground,
                 snapshot = permissionController.snapshot,
+                locale = locale,
             ).any { it.requiredForSelectedConfig && it.state != RuntimePermissionState.GRANTED } ->
-                "去授权" to HermesBadgeTone.Warning
-            grant.confirmationMode == MobileConfirmationMode.AUTO_IN_SCOPE -> "已开启" to HermesBadgeTone.Success
-            else -> "按需确认" to HermesBadgeTone.Primary
+                labels.badgeGrant to HermesBadgeTone.Warning
+            grant.confirmationMode == MobileConfirmationMode.AUTO_IN_SCOPE ->
+                labels.badgeEnabled to HermesBadgeTone.Success
+            else -> labels.badgeAskEveryTime to HermesBadgeTone.Primary
         }
 
     Column(
         modifier = Modifier.fillMaxWidth().testTag("local-calendar-only-grants-section"),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        SettingsSectionHeader(
-            if (calendarGrants.size > 1) "本机日历授权（${calendarGrants.size}）" else "本机日历授权",
-        )
+        SettingsSectionHeader(labels.localCalendarSectionHeader(calendarGrants.size))
         if (storeUnreadable) {
             SettingsNoticeCard(
-                text = "本机日历授权记录已损坏，当前已停用修改。请前往「手机共享」页手动重置后再重新授权。",
+                text = labels.localCalendarCorrupted,
                 tone = HermesBadgeTone.Warning,
             )
         }
         SettingsSegmentedGroup {
             if (calendarGrants.isEmpty()) {
                 ProfileSettingsRow(
-                    title = MobileCapability.CALENDAR.label,
-                    value = shortCapabilityHint(MobileCapability.CALENDAR, localCalendarHandlerEnabled = true),
+                    title = localizedCapabilityLabel(MobileCapability.CALENDAR, locale),
+                    value =
+                        shortCapabilityHint(
+                            MobileCapability.CALENDAR,
+                            localCalendarHandlerEnabled = true,
+                            locale = locale,
+                        ),
                     iconRes = capabilityIcon(MobileCapability.CALENDAR),
                     index = 0,
                     count = 1,
@@ -1078,13 +1040,14 @@ internal fun LocalCalendarOnlyGrantsSection(
                 calendarGrants.forEachIndexed { idx, grant ->
                     val (label, tone) = statusBadgeFor(grant)
                     ProfileSettingsRow(
-                        title = MobileCapability.CALENDAR.label,
+                        title = localizedCapabilityLabel(MobileCapability.CALENDAR, locale),
                         value =
                             formatCompactGrantedSummary(
                                 MobileCapability.CALENDAR,
                                 grant,
                                 currentNow,
                                 localCalendarHandlerEnabled = true,
+                                locale = locale,
                             ),
                         iconRes = capabilityIcon(MobileCapability.CALENDAR),
                         index = idx,
@@ -1118,7 +1081,7 @@ internal fun LocalCalendarOnlyGrantsSection(
         }
         if (calendarGrants.size > 1 && !storeUnreadable) {
             HermesButton(
-                text = "撤销全部日历授权",
+                text = labels.revokeAllCalendarGrants,
                 style = HermesButtonStyle.Text,
                 onClick = {
                     val now = nowWallMs()
@@ -1127,7 +1090,7 @@ internal fun LocalCalendarOnlyGrantsSection(
                             coordinator.revokeCapability(subject, MobileCapability.CALENDAR, now)
                         }.exceptionOrNull()
                     if (revokeErr != null) {
-                        saveError = revokeFailureMessage(revokeErr)
+                        saveError = revokeFailureMessage(revokeErr, locale)
                     } else {
                         saveError = null
                         editingGrant = null
@@ -1171,7 +1134,7 @@ internal fun LocalCalendarOnlyGrantsSection(
                     }
                 val err = res.exceptionOrNull()
                 if (err != null) {
-                    saveError = err.message?.takeIf(String::isNotBlank) ?: "保存日历授权失败，请重试。"
+                    saveError = err.message?.takeIf(String::isNotBlank) ?: labels.saveCalendarFailed
                 } else {
                     saveError = null
                     editingGrant = null
@@ -1192,7 +1155,7 @@ internal fun LocalCalendarOnlyGrantsSection(
                         }
                     }.exceptionOrNull()
                 if (revokeErr != null) {
-                    saveError = revokeFailureMessage(revokeErr)
+                    saveError = revokeFailureMessage(revokeErr, locale)
                 } else {
                     saveError = null
                     editingGrant = null
@@ -1358,6 +1321,8 @@ internal fun MobileExecutionLedgerSection(
     onStopEntry: (String) -> Unit,
     onRevokeEntryGrant: (MobileExecutionLedgerEntry) -> Unit,
 ) {
+    val locale = LocalHermesLocale.current
+    val labels = locale.mobileGrantLabels
     var filter by remember { mutableStateOf(LedgerFilter.ALL) }
     val filtered =
         remember(entries, filter) {
@@ -1392,13 +1357,7 @@ internal fun MobileExecutionLedgerSection(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        SettingsSectionHeader(
-            if (hasMore) {
-                "执行记录（显示 ${displayed.size} / ${filtered.size}）"
-            } else {
-                "执行记录（${filtered.size}）"
-            },
-        )
+        SettingsSectionHeader(labels.ledgerHeader(displayed.size, filtered.size))
         FlowRow(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1406,7 +1365,7 @@ internal fun MobileExecutionLedgerSection(
         ) {
             for (option in LedgerFilter.entries) {
                 HermesFilterChip(
-                    label = option.label,
+                    label = labels.ledgerFilterLabel(option.name),
                     selected = filter == option,
                     onClick = { filter = option },
                 )
@@ -1414,7 +1373,7 @@ internal fun MobileExecutionLedgerSection(
         }
         if (displayed.isEmpty()) {
             Text(
-                "暂无匹配记录。",
+                labels.ledgerEmpty,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -1422,18 +1381,19 @@ internal fun MobileExecutionLedgerSection(
         } else {
             SettingsSegmentedGroup {
                 displayed.forEachIndexed { idx, entry ->
-                    val mode = if (entry.autonomous) "自动执行" else "确认执行"
+                    val mode = if (entry.autonomous) labels.autoExecuteShort else labels.confirmExecuteShort
                     val timeText = formatLedgerTimestamp(entry.startedAtWallMs)
                     val detail =
                         buildString {
-                            append("$timeText · $mode · ${formatLedgerStatusLabel(entry.status)}")
+                            append("$timeText · $mode · ${formatLedgerStatusLabel(entry.status, locale)}")
                             if (entry.scopeSummary.isNotBlank()) append(" · ${entry.scopeSummary}")
                             if (entry.summary.isNotBlank()) append("\n${entry.summary}")
                             entry.error?.takeIf { it.isNotBlank() }?.let { append("\n$it") }
                         }
-                    val opLabel = describeMobileOperation(entry.actionName)
+                    val opLabel = localizedMobileOperation(entry.actionName, locale)
+                    val capLabel = localizedCapabilityLabel(entry.capability, locale)
                     ProfileSettingsRow(
-                        title = "${entry.capability.label} · $opLabel",
+                        title = "$capLabel · $opLabel",
                         value = detail,
                         iconRes = capabilityIcon(entry.capability),
                         index = idx,
@@ -1449,18 +1409,18 @@ internal fun MobileExecutionLedgerSection(
                                         onClick = { onStopEntry(entry.entryId) },
                                         modifier =
                                             Modifier.semantics {
-                                                contentDescription = "停止 ${entry.capability.label} $opLabel"
+                                                contentDescription = labels.ledgerStopDesc(capLabel, opLabel)
                                             },
-                                    ) { Text("停止") }
+                                    ) { Text(labels.ledgerStop) }
                                 }
                                 if (entry.grantId != null || !entry.status.terminal) {
                                     TextButton(
                                         onClick = { onRevokeEntryGrant(entry) },
                                         modifier =
                                             Modifier.semantics {
-                                                contentDescription = "撤权 ${entry.capability.label} $opLabel"
+                                                contentDescription = labels.ledgerRevokeDesc(capLabel, opLabel)
                                             },
-                                    ) { Text("撤权") }
+                                    ) { Text(labels.ledgerRevoke) }
                                 }
                             }
                         },
@@ -1469,7 +1429,7 @@ internal fun MobileExecutionLedgerSection(
             }
             if (hasMore) {
                 HermesButton(
-                    text = "显示更多（剩余 ${filtered.size - displayed.size} 条）",
+                    text = labels.ledgerLoadMore(filtered.size - displayed.size),
                     onClick = { visibleLimit += 50 },
                     style = HermesButtonStyle.Tonal,
                     modifier = Modifier.fillMaxWidth().testTag("mobile-ledger-load-more"),
@@ -1564,6 +1524,9 @@ internal fun MobileGrantEditorDialog(
     SelfAppControlGuard.ProtectScreen()
 
     val scheme = MaterialTheme.colorScheme
+    val editorLocale = LocalHermesLocale.current
+    val labels = editorLocale.mobileGrantLabels
+    val capDisplayLabel = localizedCapabilityLabel(capability, editorLocale)
     if (capability == MobileCapability.DEVICE_EXECUTION) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
@@ -1588,7 +1551,7 @@ internal fun MobileGrantEditorDialog(
                     onPolicyChanged = {},
                 )
                 HermesButton(
-                    text = "完成",
+                    text = labels.done,
                     onClick = onDismiss,
                     style = HermesButtonStyle.Tonal,
                     modifier = Modifier.fillMaxWidth(),
@@ -2001,7 +1964,7 @@ internal fun MobileGrantEditorDialog(
                     .imePadding(),
         ) {
             Text(
-                text = "配置「${capability.label}」授权",
+                text = labels.configureGrantTitle(capDisplayLabel),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = scheme.onSurface,
@@ -2021,19 +1984,19 @@ internal fun MobileGrantEditorDialog(
                 }
                 if (isUnavailableInBuild) {
                     SettingsNoticeCard(
-                        text = "当前版本暂未开放此能力。如有旧规则，请点击下方「撤销」清理。",
+                        text = labels.unavailableCapabilityNotice,
                         tone = HermesBadgeTone.Warning,
                     )
                 } else {
                     when (capAvailability) {
                         CapabilityAvailabilityState.READ_ONLY_V202 ->
                             SettingsNoticeCard(
-                                text = "当前服务器仅支持只读手机同步，写入将在升级后生效。",
+                                text = labels.serverReadOnlySyncNotice,
                                 tone = HermesBadgeTone.Warning,
                             )
                         CapabilityAvailabilityState.CONNECTOR_UNAVAILABLE ->
                             SettingsNoticeCard(
-                                text = "当前服务端未开启手机同步服务，此处规则将先保存在本机。",
+                                text = labels.serverNoSyncSaveLocalNotice,
                                 tone = HermesBadgeTone.Warning,
                             )
                         else -> Unit
@@ -2047,7 +2010,7 @@ internal fun MobileGrantEditorDialog(
                                 MobileGrantDuration.entries
                             }
                         }
-                    Text("有效期", style = MaterialTheme.typography.labelLarge)
+                    Text(labels.durationHeading, style = MaterialTheme.typography.labelLarge)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -2055,7 +2018,7 @@ internal fun MobileGrantEditorDialog(
                         for (option in selectableDurations) {
                             val enabled = option != MobileGrantDuration.DURING_TASK || canUseDuringTask
                             HermesFilterChip(
-                                label = option.label,
+                                label = labels.durationLabel(option),
                                 selected = duration == option,
                                 enabled = enabled,
                                 onClick = {
@@ -2073,19 +2036,19 @@ internal fun MobileGrantEditorDialog(
                     }
                     if (capability == MobileCapability.DEVICE_EXECUTION && duration == MobileGrantDuration.ONCE) {
                         SettingsNoticeCard(
-                            text = "屏幕与界面操控不支持「仅本次」，请改选任务期间、限时或持续至主动撤销。",
+                            text = labels.deviceNoOnceNotice,
                             tone = HermesBadgeTone.Warning,
                         )
                     }
                     if (duration == MobileGrantDuration.DURING_TASK && !canUseDuringTask) {
                         SettingsNoticeCard(
-                            text = "原规则选择了「任务期间」，当前通道不支持任务绑定，请改选其他有效期（不会自动改为永久授权）。",
+                            text = labels.duringTaskUnavailableNotice,
                             tone = HermesBadgeTone.Warning,
                         )
                     }
                     if (duration == MobileGrantDuration.DENY) {
                         SettingsNoticeCard(
-                            text = "保存后将拒绝此伙伴的全部「${capability.label}」请求。",
+                            text = labels.denyAllRequestsNotice(capDisplayLabel),
                             tone = HermesBadgeTone.Warning,
                         )
                     }
@@ -2096,14 +2059,8 @@ internal fun MobileGrantEditorDialog(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             for (minutes in customDurationPresetsMinutes) {
-                                val label =
-                                    when {
-                                        minutes >= 1_440L -> "${minutes / 1_440L} 天"
-                                        minutes >= 60L -> "${minutes / 60L} 小时"
-                                        else -> "$minutes 分钟"
-                                    }
                                 HermesFilterChip(
-                                    label = label,
+                                    label = labels.presetMinutesLabel(minutes),
                                     selected = parsedCustomMinutes == minutes,
                                     onClick = { customMinutesText = minutes.toString() },
                                 )
@@ -2112,7 +2069,7 @@ internal fun MobileGrantEditorDialog(
                         OutlinedTextField(
                             value = customMinutesText,
                             onValueChange = { value -> customMinutesText = value.filter { it.isDigit() } },
-                            label = { Text("自定义时长（分钟）") },
+                            label = { Text(labels.customDurationLabel) },
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth(),
@@ -2120,21 +2077,21 @@ internal fun MobileGrantEditorDialog(
                     }
 
                     if (duration != MobileGrantDuration.DENY) {
-                        Text("确认方式", style = MaterialTheme.typography.labelLarge)
+                        Text(labels.confirmationHeading, style = MaterialTheme.typography.labelLarge)
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             for (mode in MobileConfirmationMode.entries) {
                                 HermesFilterChip(
-                                    label = mode.label,
+                                    label = labels.confirmationModeLabel(mode),
                                     selected = confirmationMode == mode,
                                     onClick = { confirmationMode = mode },
                                 )
                             }
                         }
 
-                        Text("允许的操作", style = MaterialTheme.typography.labelLarge)
+                        Text(labels.allowedOperationsHeading, style = MaterialTheme.typography.labelLarge)
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -2142,7 +2099,7 @@ internal fun MobileGrantEditorDialog(
                             for (op in supportedOps) {
                                 val checked = op in selectedOps
                                 HermesFilterChip(
-                                    label = operationLabelFor(capability, op),
+                                    label = operationLabelFor(capability, op, editorLocale),
                                     selected = checked,
                                     onClick = {
                                         selectedOps = if (checked) selectedOps - op else selectedOps + op
@@ -2153,7 +2110,7 @@ internal fun MobileGrantEditorDialog(
 
                         if (seed?.hasLegacyUnsupportedOperationsOnly(localCalendarHandlerEnabled) == true && selectedOps.isEmpty()) {
                             SettingsNoticeCard(
-                                text = "当前规则仅包含已移除的旧操作，不会继续接收请求；可重新勾选操作或点击下方「撤销」。",
+                                text = labels.legacyOpsOnlyNotice,
                                 tone = HermesBadgeTone.Warning,
                             )
                         }
@@ -2163,7 +2120,12 @@ internal fun MobileGrantEditorDialog(
                         ) {
                             val isReminderCancel = capability == MobileCapability.REMINDERS
                             ProfileSettingSwitch(
-                                title = if (isReminderCancel) "取消应用闹钟或倒计时单独确认" else "删除操作单独确认",
+                                title =
+                                    if (isReminderCancel) {
+                                        labels.confirmReminderCancelSeparately
+                                    } else {
+                                        labels.confirmDeleteSeparately
+                                    },
                                 checked = deleteAlwaysAskOverride,
                                 onCheckedChange = { deleteAlwaysAskOverride = it },
                             )
@@ -2171,20 +2133,20 @@ internal fun MobileGrantEditorDialog(
                                 SettingsNoticeCard(
                                     text =
                                         if (isReminderCancel) {
-                                            "已开启自动取消应用闹钟或倒计时：范围内取消将直接执行，随时可撤权停止。"
+                                            labels.autoReminderCancelNotice
                                         } else {
-                                            "已开启自动删除：范围内删除将直接执行，随时可撤权停止。"
+                                            labels.autoDeleteNotice
                                         },
                                     tone = HermesBadgeTone.Warning,
                                 )
                             }
                         }
 
-                        Text("作用范围", style = MaterialTheme.typography.labelLarge)
+                        Text(labels.scopeHeading, style = MaterialTheme.typography.labelLarge)
                         when (capability) {
                             MobileCapability.CALENDAR -> {
                                 ProfileSettingSwitch(
-                                    title = "允许访问全部可见日历",
+                                    title = labels.allowAllVisibleCalendars,
                                     checked = allCalendars,
                                     onCheckedChange = { allCalendars = it },
                                 )
@@ -2196,8 +2158,13 @@ internal fun MobileGrantEditorDialog(
                                         ) {
                                             for (cal in resolvedCalendars) {
                                                 val id = cal.id
-                                                val baseLabel = formatCalendarTargetDisplayLabelZh(cal, resolvedCalendars)
-                                                val chipLabel = if (cal.writable) baseLabel else "$baseLabel（只读）"
+                                                val baseLabel = labels.calendarTargetLabel(cal, resolvedCalendars)
+                                                val chipLabel =
+                                                    if (cal.writable) {
+                                                        baseLabel
+                                                    } else {
+                                                        labels.readOnlySuffix(baseLabel)
+                                                    }
                                                 HermesFilterChip(
                                                     label = chipLabel,
                                                     selected = id in selectedCalendarIds,
@@ -2215,7 +2182,7 @@ internal fun MobileGrantEditorDialog(
                                         }
                                     } else {
                                         Text(
-                                            "请先在下方授予日历读取权限，或开启「全部可见日历」。",
+                                            labels.grantCalendarReadFirstHint,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = scheme.onSurfaceVariant,
                                         )
@@ -2232,14 +2199,14 @@ internal fun MobileGrantEditorDialog(
                                     targetedCalendars.none { it.writable }
                                 ) {
                                     SettingsNoticeCard(
-                                        text = "当前所选日历均为只读，无法创建日程。",
+                                        text = labels.selectedCalendarsReadOnlyNotice,
                                         tone = HermesBadgeTone.Warning,
                                     )
                                     val firstWritable = resolvedCalendars.firstOrNull { it.writable }
                                     if (firstWritable != null) {
-                                        val label = formatCalendarTargetDisplayLabelZh(firstWritable, resolvedCalendars)
+                                        val label = labels.calendarTargetLabel(firstWritable, resolvedCalendars)
                                         HermesButton(
-                                            text = "改选可写日历「$label」",
+                                            text = labels.switchToWritableCalendar(label),
                                             onClick = {
                                                 calendarSelectionTouched = true
                                                 allCalendars = false
@@ -2250,7 +2217,7 @@ internal fun MobileGrantEditorDialog(
                                         )
                                     } else {
                                         SettingsNoticeCard(
-                                            text = "当前设备没有可写日历；可仅保留「读取」权限，或在系统日历中添加可写账号后返回。",
+                                            text = labels.noWritableCalendarNotice,
                                             tone = HermesBadgeTone.Neutral,
                                         )
                                     }
@@ -2261,7 +2228,7 @@ internal fun MobileGrantEditorDialog(
                                 ) {
                                     for (level in CalendarDetailLevel.entries) {
                                         HermesFilterChip(
-                                            label = level.label,
+                                            label = labels.calendarDetailLabel(level),
                                             selected = calendarDetail == level,
                                             onClick = { calendarDetail = level },
                                         )
@@ -2275,7 +2242,7 @@ internal fun MobileGrantEditorDialog(
                                 ) {
                                     for (precision in listOf(LocationScopePrecision.APPROXIMATE, LocationScopePrecision.PRECISE)) {
                                         HermesFilterChip(
-                                            label = precision.label,
+                                            label = labels.locationPrecisionLabel(precision),
                                             selected = locationPrecision == precision,
                                             onClick = { locationPrecision = precision },
                                         )
@@ -2284,7 +2251,7 @@ internal fun MobileGrantEditorDialog(
                             }
                             MobileCapability.REMINDERS -> {
                                 ProfileSettingSwitch(
-                                    title = "允许重复提醒",
+                                    title = labels.allowRecurringReminders,
                                     checked = allowRecurringReminders,
                                     onCheckedChange = { allowRecurringReminders = it },
                                 )
@@ -2296,7 +2263,7 @@ internal fun MobileGrantEditorDialog(
                                 ) {
                                     for (field in UPSTREAM_CONTACT_FIELDS.sorted()) {
                                         HermesFilterChip(
-                                            label = contactFieldLabelZh(field),
+                                            label = labels.contactFieldLabel(field),
                                             selected = field in selectedContactFields,
                                             onClick = {
                                                 selectedContactFields =
@@ -2318,7 +2285,10 @@ internal fun MobileGrantEditorDialog(
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text(
-                                            "读取指标（${selectedHealthRead.size}/${ANDROID_HEALTH_CONNECT_METRICS.size}）",
+                                            labels.healthReadHeader(
+                                                selectedHealthRead.size,
+                                                ANDROID_HEALTH_CONNECT_METRICS.size,
+                                            ),
                                             style = MaterialTheme.typography.bodySmall,
                                         )
                                         TextButton(onClick = {
@@ -2329,7 +2299,13 @@ internal fun MobileGrantEditorDialog(
                                                     ANDROID_HEALTH_CONNECT_METRICS
                                                 }
                                         }) {
-                                            Text(if (selectedHealthRead.size == ANDROID_HEALTH_CONNECT_METRICS.size) "清空" else "全选")
+                                            Text(
+                                                if (selectedHealthRead.size == ANDROID_HEALTH_CONNECT_METRICS.size) {
+                                                    labels.clearAll
+                                                } else {
+                                                    labels.selectAll
+                                                },
+                                            )
                                         }
                                     }
                                     FlowRow(
@@ -2338,7 +2314,7 @@ internal fun MobileGrantEditorDialog(
                                     ) {
                                         for (metric in ANDROID_HEALTH_CONNECT_METRICS.sorted()) {
                                             HermesFilterChip(
-                                                label = healthMetricLabelZh(metric),
+                                                label = labels.healthMetricLabel(metric),
                                                 selected = metric in selectedHealthRead,
                                                 onClick = {
                                                     selectedHealthRead =
@@ -2359,7 +2335,10 @@ internal fun MobileGrantEditorDialog(
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text(
-                                            "写入指标（${selectedHealthWrite.size}/${UPSTREAM_HEALTH_WRITE_METRICS.size}）",
+                                            labels.healthWriteHeader(
+                                                selectedHealthWrite.size,
+                                                UPSTREAM_HEALTH_WRITE_METRICS.size,
+                                            ),
                                             style = MaterialTheme.typography.bodySmall,
                                         )
                                         TextButton(onClick = {
@@ -2370,7 +2349,13 @@ internal fun MobileGrantEditorDialog(
                                                     UPSTREAM_HEALTH_WRITE_METRICS
                                                 }
                                         }) {
-                                            Text(if (selectedHealthWrite.size == UPSTREAM_HEALTH_WRITE_METRICS.size) "清空" else "全选")
+                                            Text(
+                                                if (selectedHealthWrite.size == UPSTREAM_HEALTH_WRITE_METRICS.size) {
+                                                    labels.clearAll
+                                                } else {
+                                                    labels.selectAll
+                                                },
+                                            )
                                         }
                                     }
                                     FlowRow(
@@ -2379,7 +2364,7 @@ internal fun MobileGrantEditorDialog(
                                     ) {
                                         for (metric in UPSTREAM_HEALTH_WRITE_METRICS.sorted()) {
                                             HermesFilterChip(
-                                                label = healthMetricLabelZh(metric),
+                                                label = labels.healthMetricLabel(metric),
                                                 selected = metric in selectedHealthWrite,
                                                 onClick = {
                                                     selectedHealthWrite =
@@ -2411,7 +2396,7 @@ internal fun MobileGrantEditorDialog(
                                 ) {
                                     for (tier in fileTiers) {
                                         HermesFilterChip(
-                                            label = tier.label,
+                                            label = labels.fileAccessTierLabel(tier),
                                             selected = fileTier == tier,
                                             onClick = { fileTier = tier },
                                         )
@@ -2425,7 +2410,12 @@ internal fun MobileGrantEditorDialog(
                                         ) {
                                             for (root in allAvailableFolderRoots) {
                                                 val baseName = formatSafFolderLabel(root)
-                                                val chipLabel = if (root in persistedWrites) baseName else "$baseName（只读）"
+                                                val chipLabel =
+                                                    if (root in persistedWrites) {
+                                                        baseName
+                                                    } else {
+                                                        labels.readOnlySuffix(baseName)
+                                                    }
                                                 HermesFilterChip(
                                                     label = chipLabel,
                                                     selected = root in selectedFileRoots,
@@ -2442,16 +2432,16 @@ internal fun MobileGrantEditorDialog(
                                         }
                                     }
                                     HermesButton(
-                                        text = "添加 / 更换共享文件夹",
+                                        text = labels.addOrChangeFolder,
                                         onClick = {
                                             dispatchPermissionAction(
                                                 GrantPermissionItem(
                                                     id = "files.pick_folder",
-                                                    title = "指定共享文件夹",
+                                                    title = labels.pickFolderTitle,
                                                     state = RuntimePermissionState.NOT_REQUESTED,
-                                                    statusLabel = "选择目录",
-                                                    detail = "选择要共享给此 Bot 的外部文件夹。",
-                                                    actionLabel = "添加 / 更换共享文件夹",
+                                                    statusLabel = labels.pickFolderStatus,
+                                                    detail = labels.pickFolderDetail,
+                                                    actionLabel = labels.addOrChangeFolder,
                                                     action = GrantPermissionActionKind.PickSharedFolder,
                                                 ),
                                             )
@@ -2479,18 +2469,12 @@ internal fun MobileGrantEditorDialog(
                         if (bgPolicy.supportsBackground) {
                             val canEnable = healthBackground?.canEnable != false
                             val health = healthBackground != null
-                            val text = permissionLocale::healthText
                             Text(
-                                if (health) text("后台与锁屏", "Background and lock screen", "الخلفية وشاشة القفل") else "后台与锁屏",
+                                labels.backgroundHeading,
                                 style = MaterialTheme.typography.labelLarge,
                             )
                             GrantPolicyToggleRow(
-                                title =
-                                    if (health) {
-                                        text("允许在后台继续执行", "Allow in the background", "السماح بالعمل في الخلفية")
-                                    } else {
-                                        "允许在后台继续执行"
-                                    },
+                                title = labels.allowBackground,
                                 checked = backgroundChecked,
                                 enabled = canEnable || backgroundChecked,
                                 supporting = healthBackground?.detail.orEmpty(),
@@ -2501,12 +2485,7 @@ internal fun MobileGrantEditorDialog(
                             )
                             val lockToggleEnabled = bgPolicy.supportsScreenLocked && backgroundChecked && (canEnable || lockedChecked)
                             GrantPolicyToggleRow(
-                                title =
-                                    if (health) {
-                                        text("允许锁屏时继续执行", "Allow while locked", "السماح عند قفل الشاشة")
-                                    } else {
-                                        "允许锁屏时继续执行"
-                                    },
+                                title = labels.allowScreenLocked,
                                 checked = lockToggleEnabled && lockedChecked,
                                 enabled = lockToggleEnabled,
                                 supporting =
@@ -2514,8 +2493,12 @@ internal fun MobileGrantEditorDialog(
                                         !bgPolicy.supportsScreenLocked -> bgPolicy.lockScreenNote
                                         !canEnable -> ""
                                         !backgroundChecked && health ->
-                                            text("请先允许后台执行。", "Allow background use first.", "اسمح بالعمل في الخلفية أولًا.")
-                                        !backgroundChecked -> "需先开启「允许在后台继续执行」"
+                                            permissionLocale.healthText(
+                                                "请先允许后台执行。",
+                                                "Allow background use first.",
+                                                "اسمح بالعمل في الخلفية أولًا.",
+                                            )
+                                        !backgroundChecked -> labels.requireBackgroundFirst
                                         else -> ""
                                     },
                                 onCheckedChange = { enabled ->
@@ -2541,20 +2524,20 @@ internal fun MobileGrantEditorDialog(
             ) {
                 if (existing != null) {
                     HermesButton(
-                        text = "撤销",
+                        text = labels.revoke,
                         onClick = onRevoke,
                         style = HermesButtonStyle.Danger,
                         modifier = Modifier.weight(1f),
                     )
                 }
                 HermesButton(
-                    text = "取消",
+                    text = labels.cancel,
                     onClick = handleDismiss,
                     style = HermesButtonStyle.Tonal,
                     modifier = Modifier.weight(1f),
                 )
                 HermesButton(
-                    text = "保存授权",
+                    text = labels.saveGrant,
                     onClick = {
                         val saved = previewGrant ?: return@HermesButton
                         onSave(saved)

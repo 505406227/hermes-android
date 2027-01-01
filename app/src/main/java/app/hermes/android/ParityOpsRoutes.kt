@@ -497,7 +497,7 @@ internal fun ParityMobileGrantsRoute(
         }
     var availableCalendars by remember(activeProfile) { mutableStateOf<List<DeviceCalendar>>(emptyList()) }
     var availableFolderRoots by remember(dashboardAccount, activeProfile) { mutableStateOf<List<String>>(emptyList()) }
-    var calendarMigrationError by remember(subject, activeProfile) { mutableStateOf<String?>(null) }
+    var calendarMigrationError by remember(subject, activeProfile) { mutableStateOf(false) }
     var policySyncJob by remember(subject, localCalendarSubject) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     suspend fun refreshLocalTargets() {
@@ -542,24 +542,25 @@ internal fun ParityMobileGrantsRoute(
                 }
             val migrationErr = migration.exceptionOrNull()
             if (migrationErr != null) {
-                calendarMigrationError = "旧的本机日历授权未能自动合并，请检查授权记录后再试。"
+                calendarMigrationError = true
             } else {
-                calendarMigrationError = null
+                calendarMigrationError = false
                 if ((migration.getOrNull() ?: 0) > 0) {
                     cancellableRunCatching { api.nativeGateway.updatePhoneAccess(activeProfile) }
                 }
             }
         } else {
-            calendarMigrationError = null
+            calendarMigrationError = false
         }
         refreshLocalTargets()
     }
 
-    ProfileSettingsLayout("手机能力授权与执行账本", onBack) {
+    val grantLabels = LocalHermesLocale.current.mobileGrantLabels
+    ProfileSettingsLayout(grantLabels.screenTitle, onBack) {
         if (subject != null) {
-            calendarMigrationError?.let { msg ->
+            if (calendarMigrationError) {
                 SettingsNoticeCard(
-                    text = msg,
+                    text = grantLabels.calendarMigrationError,
                     tone = HermesBadgeTone.Warning,
                 )
             }
@@ -598,7 +599,7 @@ internal fun ParityMobileGrantsRoute(
                 },
             )
             HermesButton(
-                text = if (showPairingPanel) "收起本机配对与共享配置" else "管理本机配对与手机共享",
+                text = if (showPairingPanel) grantLabels.hidePairingPanel else grantLabels.managePairingPanel,
                 style = HermesButtonStyle.Text,
                 onClick = { showPairingPanel = !showPairingPanel },
             )
@@ -635,14 +636,14 @@ internal fun ParityMobileGrantsRoute(
             SettingsNoticeCard(
                 text =
                     if (localCalendarSubject != null) {
-                        "当前 Bot（$activeProfileLabel）尚未完成手机配对；本机日历无需配对即可直接使用。完成本机配对后，还可管理提醒、通讯录、健康、定位等自主授权策略。"
+                        grantLabels.unpairedWithLocalCalendarNotice(activeProfileLabel)
                     } else {
-                        "当前 Bot（$activeProfileLabel）尚未完成手机配对。完成本机配对后，还可管理日历、提醒、通讯录、健康、定位等自主授权策略。"
+                        grantLabels.unpairedNotice(activeProfileLabel)
                     },
                 tone = if (localCalendarSubject != null) HermesBadgeTone.Neutral else HermesBadgeTone.Warning,
             )
             HermesButton(
-                text = if (showPairingPanel) "刷新配对状态" else "立即配对本机手机",
+                text = if (showPairingPanel) grantLabels.refreshPairingStatus else grantLabels.pairThisPhoneNow,
                 style = HermesButtonStyle.Primary,
                 onClick = {
                     if (showPairingPanel) {
@@ -655,7 +656,7 @@ internal fun ParityMobileGrantsRoute(
             if (showPairingPanel) {
                 MobileSharingPanel(profile = activeProfile)
                 HermesButton(
-                    text = "已完成配对，进入自主授权管理",
+                    text = grantLabels.pairingDoneManageGrants,
                     style = HermesButtonStyle.Tonal,
                     onClick = { enrollmentRefreshTick++ },
                 )

@@ -390,4 +390,85 @@ class KeyboardReentryTest {
         assertEquals(listOf(253, 201), x.delivered)
         assertFalse(draft.keyboardEdits.awaitingInput)
     }
+
+    @Test fun inlineRewriteActionsSampleLiveEditorTextAndBlockChangedRewind() {
+        val draft =
+            InlineRewrite(
+                original = "orig",
+                message = ChatMsg("user", listOf(Part.Text("orig")), serverId = 1L),
+                rewind = true,
+            )
+        // Simulate late IME commit landed in editor before recomposition updated any stale snapshot.
+        draft.editor.edit { replace(0, length, "orig!") }
+        val sent = mutableListOf<String>()
+        val branched = mutableListOf<String>()
+        var blocked = 0
+
+        // Unsettled crossing blocks send and branch without mutating draft.
+        draft.keyboardEdits.begin()
+        assertFalse(
+            draft.submitLiveText(
+                valid = true,
+                submit = {
+                    sent += it
+                    true
+                },
+                onBlocked = { blocked++ },
+            ),
+        )
+        assertFalse(draft.branchLiveText(valid = true, branch = { branched += it }, onBlocked = { blocked++ }))
+        assertEquals(2, blocked)
+        assertTrue(sent.isEmpty())
+        assertTrue(branched.isEmpty())
+        draft.keyboardEdits.invalidate()
+
+        // Destructive rewind aborts and preserves draft if text changed after confirmation opened.
+        assertFalse(
+            draft.submitLiveText(
+                valid = true,
+                expected = "orig",
+                submit = {
+                    sent += it
+                    true
+                },
+                onBlocked = { blocked++ },
+            ),
+        )
+        assertEquals(3, blocked)
+        assertTrue(sent.isEmpty())
+        assertEquals("orig!", draft.editor.text.toString())
+
+        // Blank editor never submits or branches.
+        draft.editor.edit { replace(0, length, "   ") }
+        assertFalse(
+            draft.submitLiveText(
+                valid = true,
+                submit = {
+                    sent += it
+                    true
+                },
+            ),
+        )
+        assertFalse(draft.branchLiveText(valid = true, branch = { branched += it }))
+        assertTrue(sent.isEmpty())
+        assertTrue(branched.isEmpty())
+
+        // Live non-blank text matches both send and branch cleanly.
+        draft.editor.edit { replace(0, length, "orig!") }
+        assertTrue(draft.branchLiveText(valid = true, branch = { branched += it }))
+        assertEquals(listOf("orig!"), branched)
+        assertTrue(
+            draft.submitLiveText(
+                valid = true,
+                expected = "orig!",
+                submit = {
+                    sent += it
+                    true
+                },
+            ),
+        )
+        assertEquals(listOf("orig!"), sent)
+        assertFalse(draft.failed)
+        assertEquals("orig", draft.original)
+    }
 }

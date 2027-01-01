@@ -10356,7 +10356,10 @@ internal fun Root(
                                                                 )
                                                             },
                                                             modifier = Modifier.size(48.dp).testTag("chat-bot-avatar"),
-                                                            contentDescription = "打开伙伴快捷操作",
+                                                            contentDescription =
+                                                                LocalHermesLocale.current
+                                                                    .mobileGrantLabels
+                                                                    .openPartnerQuickActions,
                                                             bitmap = profiles.avatars[bot],
                                                             working = privateStatus == SessionDisplayStatus.Thinking,
                                                         )

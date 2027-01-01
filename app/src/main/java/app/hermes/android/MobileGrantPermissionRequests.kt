@@ -437,7 +437,7 @@ internal fun evaluateCapabilityPermissionItems(
     locale: HermesLocale = HermesLocale.ZH_CN,
 ): List<GrantPermissionItem> =
     when (capability) {
-        MobileCapability.CALENDAR -> evaluateCalendarPermissions(selectedOperations, snapshot)
+        MobileCapability.CALENDAR -> evaluateCalendarPermissions(selectedOperations, snapshot, locale)
         MobileCapability.CONTACTS -> evaluateContactsPermissions(selectedOperations, snapshot)
         MobileCapability.LOCATION -> evaluateLocationPermissions(dataScope, snapshot)
         MobileCapability.REMINDERS -> evaluateRemindersPermissions(snapshot)
@@ -486,8 +486,10 @@ private fun evaluateScreenControlPermissions(snapshot: MobileGrantOsPermissionSn
 private fun evaluateCalendarPermissions(
     selectedOperations: Set<MobileOperationType>,
     snapshot: MobileGrantOsPermissionSnapshot,
+    locale: HermesLocale = HermesLocale.ZH_CN,
 ): List<GrantPermissionItem> =
     buildList {
+        val labels = locale.mobileGrantLabels
         val readState =
             classifyRuntimePermissionState(
                 granted = snapshot.calendarReadGranted,
@@ -497,23 +499,11 @@ private fun evaluateCalendarPermissions(
         add(
             GrantPermissionItem(
                 id = "calendar.read",
-                title = "日历读取权限",
+                title = labels.calendarReadTitle,
                 state = readState,
-                statusLabel = runtimeStatusLabel(readState),
-                detail =
-                    when (readState) {
-                        RuntimePermissionState.GRANTED -> "已获系统许可，可列出设备日历并按授权范围读取。"
-                        RuntimePermissionState.PERMANENTLY_DENIED -> "系统不再弹出日历授权提示，请前往应用系统设置中手动开启日历权限，返回后将自动刷新。"
-                        RuntimePermissionState.DENIED_RETRYABLE -> "上次未允许日历读取，可重新按需申请。"
-                        else -> "读取日历列表与日程需要 Android 日历读取权限。"
-                    },
-                actionLabel =
-                    when (readState) {
-                        RuntimePermissionState.GRANTED -> null
-                        RuntimePermissionState.PERMANENTLY_DENIED -> "前往系统设置恢复"
-                        RuntimePermissionState.DENIED_RETRYABLE -> "重新申请日历读取"
-                        else -> "申请日历读取权限"
-                    },
+                statusLabel = runtimeStatusLabel(readState, locale),
+                detail = labels.calendarReadDetail(readState),
+                actionLabel = labels.calendarReadAction(readState),
                 action =
                     when (readState) {
                         RuntimePermissionState.GRANTED -> GrantPermissionActionKind.None
@@ -530,7 +520,7 @@ private fun evaluateCalendarPermissions(
                     if (readState == RuntimePermissionState.GRANTED) {
                         null
                     } else {
-                        "替代方式：也可在对话中手动说明日程安排，或通过日程卡片打开系统日历查看。"
+                        labels.calendarReadFallback
                     },
             ),
         )
@@ -550,23 +540,11 @@ private fun evaluateCalendarPermissions(
             add(
                 GrantPermissionItem(
                     id = "calendar.write",
-                    title = "日历写入权限",
+                    title = labels.calendarWriteTitle,
                     state = writeState,
-                    statusLabel = runtimeStatusLabel(writeState),
-                    detail =
-                        when (writeState) {
-                            RuntimePermissionState.GRANTED -> "已获系统许可，可修改所选可写日历中的日程。"
-                            RuntimePermissionState.PERMANENTLY_DENIED -> "日历写入权限已被永久拒绝，请在应用系统设置中手动开启日历权限后返回。"
-                            RuntimePermissionState.DENIED_RETRYABLE -> "上次未允许日历写入，可重新按需申请。"
-                            else -> "新建、修改或删除日程需要 Android 日历读写权限。"
-                        },
-                    actionLabel =
-                        when (writeState) {
-                            RuntimePermissionState.GRANTED -> null
-                            RuntimePermissionState.PERMANENTLY_DENIED -> "前往系统设置恢复"
-                            RuntimePermissionState.DENIED_RETRYABLE -> "重新申请日历写入"
-                            else -> "申请日历读写权限"
-                        },
+                    statusLabel = runtimeStatusLabel(writeState, locale),
+                    detail = labels.calendarWriteDetail(writeState),
+                    actionLabel = labels.calendarWriteAction(writeState),
                     action =
                         when (writeState) {
                             RuntimePermissionState.GRANTED -> GrantPermissionActionKind.None
@@ -583,7 +561,7 @@ private fun evaluateCalendarPermissions(
                         if (writeState == RuntimePermissionState.GRANTED) {
                             null
                         } else {
-                            "替代方式：可仅保留日历读取授权，或通过聊天日程卡片拉起系统日历编辑器手动保存。"
+                            labels.calendarWriteFallback
                         },
                 ),
             )
@@ -1568,14 +1546,10 @@ internal fun summarizeCapabilityOsReadiness(
     }
 }
 
-private fun runtimeStatusLabel(state: RuntimePermissionState): String =
-    when (state) {
-        RuntimePermissionState.GRANTED -> "已授予"
-        RuntimePermissionState.NOT_REQUESTED -> "未授予"
-        RuntimePermissionState.DENIED_RETRYABLE -> "上次未允许"
-        RuntimePermissionState.PERMANENTLY_DENIED -> "已永久拒绝"
-        RuntimePermissionState.UNAVAILABLE -> "系统不可用"
-    }
+private fun runtimeStatusLabel(
+    state: RuntimePermissionState,
+    locale: HermesLocale = HermesLocale.ZH_CN,
+): String = locale.mobileGrantLabels.runtimeStatus(state)
 
 internal tailrec fun Context.findGrantHostActivityOrNull(): Activity? =
     when (this) {
@@ -2032,7 +2006,12 @@ internal fun CapabilitySystemPermissionsSection(
     val scheme = MaterialTheme.colorScheme
     val cardShape = RoundedCornerShape(14.dp)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (items.isNotEmpty()) Text("系统权限", style = MaterialTheme.typography.labelLarge)
+        if (items.isNotEmpty()) {
+            Text(
+                LocalHermesLocale.current.mobileGrantLabels.systemPermissionsHeading,
+                style = MaterialTheme.typography.labelLarge,
+            )
+        }
         notice?.takeIf { it.isNotBlank() }?.let { msg ->
             Text(
                 msg,
@@ -2103,6 +2082,13 @@ internal fun CapabilitySystemPermissionsSection(
                         }
                     }
                     val label = item.actionLabel
+                    val activeLocale = LocalHermesLocale.current
+                    val descSep =
+                        if (activeLocale == HermesLocale.ZH_CN || activeLocale == HermesLocale.SYSTEM) {
+                            "："
+                        } else {
+                            ": "
+                        }
                     if (label != null && item.action != GrantPermissionActionKind.None) {
                         HermesButton(
                             text = label,
@@ -2111,7 +2097,7 @@ internal fun CapabilitySystemPermissionsSection(
                             modifier =
                                 Modifier
                                     .fillMaxWidth()
-                                    .semantics { contentDescription = "${item.title}：$label" },
+                                    .semantics { contentDescription = "${item.title}$descSep$label" },
                         )
                     }
                 }
