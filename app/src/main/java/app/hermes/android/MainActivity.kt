@@ -1508,7 +1508,7 @@ internal fun Root(
                 ),
             onClearSearchMatches = ::clearSearchMatchesForKeys,
         )
-    val directoryOwner =
+    val directoryBinding =
         rememberSessionDirectoryObservationOwner(
             state = state,
             api = api,
@@ -1533,8 +1533,10 @@ internal fun Root(
                 ),
             onUnauthorized = ::handle401,
         )
-    val activeProfiles = directoryOwner.activeProfiles
-    val directoryRouter = directoryOwner.directoryRouter
+    val directoryOwner = directoryBinding.owner
+    val directoryHandles = directoryBinding.handles
+    val activeProfiles = directoryHandles.activeProfiles
+    val directoryRouter = directoryHandles.directoryRouter
     val conversationReads =
         rememberRootConversationReads(
             api = api,
@@ -1547,13 +1549,13 @@ internal fun Root(
             resultInbox = resultInbox,
             onMarked = { parity.onboardingStore.mastered(GuidanceCue.Unread) },
         )
-    val artifactReconciler = directoryOwner.artifactReconciler
-    val observationCoordinator = directoryOwner.observationCoordinator
-    val historyLoader = directoryOwner.historyLoader
-    val directoryPolling = directoryOwner.directoryPolling
-    val referenceAccess = directoryOwner.referenceAccess
-    val transcripts = directoryOwner.transcripts
-    val foregroundReplies = directoryOwner.foregroundReplies
+    val artifactReconciler = directoryHandles.artifactReconciler
+    val observationCoordinator = directoryHandles.observationCoordinator
+    val historyLoader = directoryHandles.historyLoader
+    val directoryPolling = directoryBinding.directoryPolling
+    val referenceAccess = directoryHandles.referenceAccess
+    val transcripts = historyLoader.transcripts
+    val foregroundReplies = directoryHandles.foregroundReplies
 
     fun refreshCapabilities(
         targetProfile: String?,
@@ -4238,7 +4240,7 @@ internal fun Root(
             openWorkspaceSession(id, profile = profile, sourceHint = sourceHint, beforeOpen = beforeOpen)
         },
     )
-    LaunchedEffect(navigation.page, workspace) {
+    LaunchedEffect(navigation.page, workspace, directoryPolling) {
         val listVisible = navigation.page == HomePage.Messages || navigation.page == HomePage.History
         val activityVisible = (workspace as? HermesWorkspace.Directory)?.tab == HomeTab.Activity
         directoryPolling.drawer(listVisible && workspace == null || activityVisible || drawer.isOpen)
@@ -9184,7 +9186,7 @@ internal fun Root(
                         pageAuth = state.authGeneration,
                         api = api,
                         authGeneration = { state.authGeneration },
-                        workScope = scope,
+                        workScope = state.appScope,
                         navigation = navigation,
                         sessionNavigation = sessionNavigation,
                         workspaces = workspaces,

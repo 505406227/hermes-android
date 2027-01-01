@@ -1120,6 +1120,12 @@ internal class SessionDirectoryObservationOwner internal constructor(
     }
 }
 
+internal class SessionDirectoryObservationBinding(
+    val owner: SessionDirectoryObservationOwner,
+    val directoryPolling: DirectoryPolling,
+    val handles: DirectoryObservationHandles,
+)
+
 @Composable
 internal fun rememberSessionDirectoryObservationOwner(
     state: ChatState,
@@ -1137,7 +1143,7 @@ internal fun rememberSessionDirectoryObservationOwner(
     revokedHistoryRef: Array<SessionHistoryLoader?>,
     environment: RootDirectoryEnvironment,
     onUnauthorized: (Int) -> Unit,
-): SessionDirectoryObservationOwner {
+): SessionDirectoryObservationBinding {
     val ctx: Context = LocalContext.current
     val scope = rememberCoroutineScope()
     val depsState =
@@ -1399,5 +1405,9 @@ internal fun rememberSessionDirectoryObservationOwner(
             )
         }
     ownerRef[0] = owner
-    return owner
+    return SessionDirectoryObservationBinding(
+        owner = owner,
+        directoryPolling = directoryPolling,
+        handles = handles,
+    )
 }
