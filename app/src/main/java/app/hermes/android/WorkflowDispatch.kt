@@ -23,6 +23,25 @@ internal fun SessionActionOwner.workflowRaw() = prefs.getString(key("workflow"),
 
 internal fun SessionActionOwner.goalContinuationRaw(): String? = prefs.getString(key("goal-next"), null)
 
+internal fun SessionActionOwner.hasGoalContinuationRecord(): Boolean = prefs.contains(key("goal-next"))
+
+internal fun SessionActionOwner.saveGoalContinuationIfCurrent(
+    expectedRaw: String?,
+    expectedPresent: Boolean = expectedRaw != null,
+    value: String?,
+): Boolean {
+    val nextKey = key("goal-next")
+    val changes = PreferenceChanges()
+    changes.stage(prefs, mapOf(nextKey to value)) {
+        session.workflow.revision++
+    }
+    return changes.saveIfCurrent(prefs) {
+        retainsAccess() &&
+            prefs.contains(nextKey) == expectedPresent &&
+            prefs.getString(nextKey, null) == expectedRaw
+    }
+}
+
 internal fun SessionActionOwner.saveWorkflow(
     expected: String?,
     value: WorkflowReview?,

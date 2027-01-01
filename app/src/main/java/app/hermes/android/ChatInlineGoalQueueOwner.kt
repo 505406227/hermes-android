@@ -152,11 +152,11 @@ internal suspend fun executeInlineGoalAction(
                                 )
                             else -> {
                                 val saved =
-                                    owner.prefs
-                                        .edit()
-                                        .putString(nextKey, generated.encode())
-                                        .commit()
-                                if (saved) owner.session.workflow.revision++
+                                    owner.saveGoalContinuationIfCurrent(
+                                        expectedRaw = null,
+                                        expectedPresent = false,
+                                        value = generated.encode(),
+                                    )
                                 InlineGoalActionOutcome.Confirmed(
                                     updated = after,
                                     notice =
@@ -245,6 +245,8 @@ internal class ChatInlineGoalQueueOwner(
         private set
     var consumedRefreshTick: Int by mutableIntStateOf(0)
         private set
+    private var goalOpGeneration: Long = 0L
+    private var passiveReadSeq: Long = 0L
 
     val visibleGoal: SessionGoalSnapshot?
         get() = goalSnapshot?.takeIf { it.goal != null && it.revision != goalDismissedRev }
@@ -354,6 +356,29 @@ internal class ChatInlineGoalQueueOwner(
         goalSnapshot = snapshot
     }
 
+    internal fun beginPassiveGoalRead(): Pair<Long, Long> {
+        passiveReadSeq++
+        return passiveReadSeq to goalOpGeneration
+    }
+
+    internal fun applyPassiveGoalRead(
+        expectedOwner: SessionActionOwner,
+        expectedRoute: Long,
+        readSeq: Long,
+        opGen: Long,
+        snapshot: SessionGoalSnapshot?,
+    ) {
+        if (owner === expectedOwner &&
+            expectedOwner.allowed() &&
+            expectedOwner.controlRoute == expectedRoute &&
+            passiveReadSeq == readSeq &&
+            goalOpGeneration == opGen &&
+            !goalBusy
+        ) {
+            goalSnapshot = snapshot
+        }
+    }
+
     internal fun markRefreshConsumed(tick: Int) {
         consumedRefreshTick = tick
     }
@@ -391,10 +416,11 @@ internal class ChatInlineGoalQueueOwner(
         }
         val lockedFeatures = featuresProvider()
         if (goalBusy || !lockedOwner.allowed() || lockedBefore.goal == null) return
+        val opGen = ++goalOpGeneration
         goalBusy = true
         scope.launch {
             try {
-                val attach =
+                val attach: InlineGoalAttach =
                     attachAction ?: { write, block -> lockedOwner.attached(write = write, block = block) }
                 val readGoal: suspend (Boolean) -> SessionGoalSnapshot? =
                     readGoalAction?.let { fn -> { manual -> fn(lockedOwner, manual) } }
@@ -409,7 +435,11 @@ internal class ChatInlineGoalQueueOwner(
                         readGoal = readGoal,
                         attach = attach,
                     )
-                if (lockedOwner.allowed()) {
+                if (owner === lockedOwner &&
+                    lockedOwner.allowed() &&
+                    lockedOwner.controlRoute == expectedRoute &&
+                    goalOpGeneration == opGen
+                ) {
                     when (outcome) {
                         is InlineGoalActionOutcome.Confirmed -> {
                             goalSnapshot = outcome.updated
@@ -604,9 +634,11 @@ internal fun rememberChatInlineGoalQueueOwner(
     LaunchedEffect(inlineOwner, inlineHeld, session.historyEpoch) {
         val owner = inlineOwner ?: return@LaunchedEffect
         if (!owner.allowed()) return@LaunchedEffect
+        val lockedRoute = owner.controlRoute
+        val (readSeq, opGen) = holder.beginPassiveGoalRead()
         try {
             val goal = owner.readGoal(manual = false)
-            if (owner.allowed()) holder.updateGoalSnapshot(goal)
+            holder.applyPassiveGoalRead(owner, lockedRoute, readSeq, opGen, goal)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {

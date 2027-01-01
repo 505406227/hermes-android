@@ -354,6 +354,8 @@ class GoalControlTest {
                 ) { _, block -> block(connection, attached) }
             assertTrue(failedSave is InlineGoalActionOutcome.Confirmed)
             assertFalse((failedSave as InlineGoalActionOutcome.Confirmed).continuationSaved)
+            assertFalse(failingPrefs.contains(failingOwner.key("goal-next")))
+            assertEquals(0, failingOwner.session.workflow.revision)
             assertEquals("目标已恢复，未能保存继续提示，尚未发送", failedSave.notice)
             assertEquals(
                 listOf(
@@ -530,7 +532,8 @@ class GoalControlTest {
         }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    @Test fun inlineGoalCallbacksLockDisplayedSnapshotAndRoute() =
+    @Test
+    fun inlineGoalCallbacksLockDisplayedSnapshotAndRoute() =
         runTest {
             val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
             val owner = inlineOwner(prefs = prefs)
@@ -582,7 +585,8 @@ class GoalControlTest {
         }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    @Test fun inlineQueueContinueCallbackNeverUpgradesRecheckToResume() =
+    @Test
+    fun inlineQueueContinueCallbackNeverUpgradesRecheckToResume() =
         runTest {
             val origin = "https://example.invalid/".toHttpUrl()
             val client = OkHttpClient.Builder().addInterceptor { error("No network") }.build()
@@ -698,14 +702,13 @@ class GoalControlTest {
         }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    @Test fun inlineGoalLostReceiptReconcilesReadOnlyWithoutResending() =
+    @Test
+    fun inlineGoalLostReceiptReconcilesReadOnlyWithoutResending() =
         runTest {
             val active = read(status = "active", revision = "r1").sessionGoal("epoch")!!
             val paused = read(status = "paused", revision = "r2").sessionGoal("epoch")!!
 
-            suspend fun runCase(
-                readBehavior: suspend (Boolean) -> SessionGoalSnapshot?,
-            ): Pair<ChatInlineGoalQueueOwner, Int> {
+            suspend fun runCase(readBehavior: suspend (Boolean) -> SessionGoalSnapshot?): Pair<ChatInlineGoalQueueOwner, Int> {
                 val owner = inlineOwner()
                 var writes = 0
                 val fixture =
@@ -762,7 +765,8 @@ class GoalControlTest {
         }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    @Test fun inlineGoalResumeOpensAndIsolatesContinuationReentryPerSession() =
+    @Test
+    fun inlineGoalResumeOpensAndIsolatesContinuationReentryPerSession() =
         runTest {
             val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
             val ownerA = inlineOwner(prefs = prefs, sessionKey = "sA", sessionId = "a")
@@ -848,5 +852,140 @@ class GoalControlTest {
                 ),
                 fixture.methods,
             )
+        }
+
+    @Test
+    fun corruptedGoalContinuationClearBindsOwnerAndRawValue() {
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val owner = inlineOwner(prefs = prefs, sessionKey = "sC", sessionId = "c")
+        val nextKey = owner.key("goal-next")
+        prefs.edit().putString(nextKey, "{}").commit()
+
+        assertTrue(owner.hasGoalContinuationRecord())
+        assertEquals("{}", owner.goalContinuationRaw())
+        assertNull(GoalContinuation.decode(owner.goalContinuationRaw()))
+
+        // Another corrupted or valid payload replaces "{}" before confirmation completes.
+        val replacement = """{"bad":1}"""
+        prefs.edit().putString(nextKey, replacement).commit()
+        val revBefore = owner.session.workflow.revision
+        assertFalse(
+            owner.saveGoalContinuationIfCurrent(
+                expectedRaw = "{}",
+                expectedPresent = true,
+                value = null,
+            ),
+        )
+        assertEquals(replacement, prefs.getString(nextKey, null))
+        assertEquals(revBefore, owner.session.workflow.revision)
+
+        // Matching raw value clears the record and increments workflow revision.
+        assertTrue(
+            owner.saveGoalContinuationIfCurrent(
+                expectedRaw = replacement,
+                expectedPresent = true,
+                value = null,
+            ),
+        )
+        assertFalse(owner.hasGoalContinuationRecord())
+        assertEquals(revBefore + 1, owner.session.workflow.revision)
+
+        // Commit failure during clear rolls back prior corrupted payload without losing it.
+        val backing = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val failOnClear =
+            object : android.content.SharedPreferences by backing {
+                var failNextCommit = false
+
+                override fun edit(): android.content.SharedPreferences.Editor {
+                    val inner = backing.edit()
+                    return object : android.content.SharedPreferences.Editor by inner {
+                        override fun commit(): Boolean {
+                            val ok = inner.commit()
+                            return if (failNextCommit) {
+                                failNextCommit = false
+                                false
+                            } else {
+                                ok
+                            }
+                        }
+                    }
+                }
+            }
+        val rollbackOwner = inlineOwner(prefs = failOnClear, sessionKey = "sR", sessionId = "r")
+        val rollbackKey = rollbackOwner.key("goal-next")
+        failOnClear.edit().putString(rollbackKey, "{}").commit()
+        failOnClear.failNextCommit = true
+        val rbRev = rollbackOwner.session.workflow.revision
+        assertFalse(
+            rollbackOwner.saveGoalContinuationIfCurrent(
+                expectedRaw = "{}",
+                expectedPresent = true,
+                value = null,
+            ),
+        )
+        assertTrue(rollbackOwner.hasGoalContinuationRecord())
+        assertEquals("{}", rollbackOwner.goalContinuationRaw())
+        assertEquals(rbRev, rollbackOwner.session.workflow.revision)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun latePassiveGoalReadNeverOverwritesNewerActionReceipt() =
+        runTest {
+            var allowed = true
+            val r1 = read(status = "active", revision = "r1")
+            val r2 = read(status = "paused", revision = "r2")
+            val snap1 = r1.sessionGoal("epoch")!!
+            val snap2 = r2.sessionGoal("epoch")!!
+            val owner = inlineOwner(allowed = { allowed })
+            val fixture =
+                AuthoritySocketFixture(
+                    reply = { method, _ ->
+                        when (method) {
+                            "session.control.read" -> r1
+                            "session.control" -> r2
+                            else -> error("Unexpected method $method")
+                        }
+                    },
+                )
+            val conn = fixture.attach(receivePrompts = false, control = true)
+            val att = NativeAttachment("a", "a", JSONObject().put("replay_epoch", "epoch"))
+            val holder =
+                ChatInlineGoalQueueOwner(
+                    owner = owner,
+                    initialQueueReview = null,
+                    initialHeld = false,
+                    scope = this,
+                    featuresProvider = { modern },
+                    inspectDetachedProgressProvider = {},
+                    attachAction = { _, block -> block(conn, att) },
+                )
+            holder.updateGoalSnapshot(snap1)
+            val route = owner.controlRoute
+
+            // Passive read starts before pause action; arriving late must not overwrite r2 with r1.
+            val (staleSeq, staleOpGen) = holder.beginPassiveGoalRead()
+            holder.onPauseGoal?.invoke()
+            advanceUntilIdle()
+            assertEquals(snap2, holder.goalSnapshot)
+
+            holder.applyPassiveGoalRead(owner, route, staleSeq, staleOpGen, snap1)
+            assertEquals(snap2, holder.goalSnapshot)
+
+            // Earlier passive read returning after a newer passive read is ignored.
+            val (seqA, opA) = holder.beginPassiveGoalRead()
+            val (seqB, opB) = holder.beginPassiveGoalRead()
+            holder.applyPassiveGoalRead(owner, route, seqB, opB, snap1)
+            assertEquals(snap1, holder.goalSnapshot)
+            holder.applyPassiveGoalRead(owner, route, seqA, opA, snap2)
+            assertEquals(snap1, holder.goalSnapshot)
+
+            // Route change or revocation discards passive read.
+            val (seqC, opC) = holder.beginPassiveGoalRead()
+            holder.applyPassiveGoalRead(owner, route + 1L, seqC, opC, snap2)
+            assertEquals(snap1, holder.goalSnapshot)
+            allowed = false
+            holder.applyPassiveGoalRead(owner, route, seqC, opC, snap2)
+            assertEquals(snap1, holder.goalSnapshot)
         }
 }

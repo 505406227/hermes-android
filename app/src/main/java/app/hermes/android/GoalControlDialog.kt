@@ -35,6 +35,17 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
+private sealed interface GoalDiscardTarget {
+    data class Draft(val key: String) : GoalDiscardTarget
+
+    data class Continuation(
+        val owner: SessionActionOwner,
+        val key: String,
+        val raw: String?,
+        val present: Boolean,
+    ) : GoalDiscardTarget
+}
+
 @Composable
 internal fun PendingGoalContinuationHost(
     owner: SessionActionOwner,
@@ -43,6 +54,7 @@ internal fun PendingGoalContinuationHost(
     showBanner: Boolean = true,
 ) {
     val ui = owner.session.workflow
+    val hasGoalNext = remember(owner, ui.revision) { owner.hasGoalContinuationRecord() }
     val goalNextRaw = remember(owner, ui.revision) { owner.goalContinuationRaw() }
     val goalNext = remember(goalNextRaw) { GoalContinuation.decode(goalNextRaw) }
     if (ui.openGoal && owner.allowed()) {
@@ -50,7 +62,7 @@ internal fun PendingGoalContinuationHost(
             ui.openGoal = false
         }
     }
-    if (!showBanner || goalNextRaw == null || ui.writing || !owner.allowed()) return
+    if (!showBanner || !hasGoalNext || ui.writing || !owner.allowed()) return
     val scheme = MaterialTheme.colorScheme
     val label =
         when {
@@ -103,9 +115,12 @@ internal fun GoalControlDialog(
     var draft by remember(owner) {
         mutableStateOf(GoalDraft.decode(owner.prefs.getString(draftKey, null)))
     }
-    var next by remember(owner) {
-        mutableStateOf(GoalContinuation.decode(owner.prefs.getString(nextKey, null)))
-    }
+    var nextRaw by remember(owner) { mutableStateOf(owner.goalContinuationRaw()) }
+    var nextPresent by remember(owner) { mutableStateOf(owner.hasGoalContinuationRecord()) }
+    val next = remember(nextRaw) { GoalContinuation.decode(nextRaw) }
+
+    fun currentNext(): GoalContinuation? = GoalContinuation.decode(nextRaw)
+
     var view by remember(owner) { mutableStateOf<SessionGoalSnapshot?>(null) }
     var busy by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -113,7 +128,7 @@ internal fun GoalControlDialog(
     var confirmedRoute by remember(owner) { mutableStateOf(owner.controlRoute) }
     var confirm by remember { mutableStateOf<GoalChange?>(null) }
     var confirmNext by remember { mutableStateOf<GoalContinuation?>(null) }
-    var discard by remember { mutableStateOf<String?>(null) }
+    var discard by remember { mutableStateOf<GoalDiscardTarget?>(null) }
 
     fun save(value: GoalDraft?) {
         owner.prefs
@@ -123,22 +138,26 @@ internal fun GoalControlDialog(
         draft = value
     }
 
-    fun saveNext(value: GoalContinuation?): Boolean {
-        if (!owner.retainsAccess() ||
-            GoalContinuation.decode(owner.prefs.getString(nextKey, null)) != next
-        ) {
-            return false
+    fun saveNext(
+        value: GoalContinuation?,
+        expectedRaw: String? = nextRaw,
+        expectedPresent: Boolean = nextPresent,
+    ): Boolean {
+        val encoded = value?.encode()
+        val ok =
+            owner.saveGoalContinuationIfCurrent(
+                expectedRaw = expectedRaw,
+                expectedPresent = expectedPresent,
+                value = encoded,
+            )
+        if (ok) {
+            nextRaw = encoded
+            nextPresent = value != null
+        } else {
+            nextRaw = owner.goalContinuationRaw()
+            nextPresent = owner.hasGoalContinuationRecord()
         }
-        if (!owner.prefs
-                .edit()
-                .putString(nextKey, value?.encode())
-                .commit()
-        ) {
-            return false
-        }
-        next = value
-        owner.session.workflow.revision++
-        return true
+        return ok
     }
 
     fun idle() =
@@ -193,9 +212,12 @@ internal fun GoalControlDialog(
                 verifyTarget()
                 if (change == null && kickoff == null && !openSession) {
                     // Reading a goal or a previous continuation must not resume work or clear notifications.
-                    val stored = GoalContinuation.decode(owner.prefs.getString(nextKey, null))
-                    if (stored != next) {
-                        next = stored
+                    val storedRaw = owner.goalContinuationRaw()
+                    val storedPresent = owner.hasGoalContinuationRecord()
+                    val stored = GoalContinuation.decode(storedRaw)
+                    if (storedRaw != nextRaw || storedPresent != nextPresent) {
+                        nextRaw = storedRaw
+                        nextPresent = storedPresent
                         owner.session.workflow.revision++
                     }
                     val receipt = stored?.receipt
@@ -228,9 +250,12 @@ internal fun GoalControlDialog(
                         verifyTarget()
                         openRequired = false
                         if (change == null && kickoff == null) {
-                            val stored = GoalContinuation.decode(owner.prefs.getString(nextKey, null))
-                            if (stored != next) {
-                                next = stored
+                            val storedRaw = owner.goalContinuationRaw()
+                            val storedPresent = owner.hasGoalContinuationRecord()
+                            val stored = GoalContinuation.decode(storedRaw)
+                            if (storedRaw != nextRaw || storedPresent != nextPresent) {
+                                nextRaw = storedRaw
+                                nextPresent = storedPresent
                                 owner.session.workflow.revision++
                             }
                             val receipt = stored?.receipt
@@ -244,7 +269,7 @@ internal fun GoalControlDialog(
                         }
                         val current = read(connection, attached) ?: return@attached false
                         if (kickoff != null) {
-                            if (kickoff != next ||
+                            if (kickoff != currentNext() ||
                                 kickoff.attempted ||
                                 !available.goalEdit ||
                                 !current.accepts(kickoff)
@@ -272,7 +297,7 @@ internal fun GoalControlDialog(
                                         verifyTarget()
                                         if (!idle() ||
                                             !available.goalEdit ||
-                                            next != kickoff
+                                            currentNext() != kickoff
                                         ) {
                                             throw ApiException("目标已变化", 403)
                                         }
@@ -381,7 +406,7 @@ internal fun GoalControlDialog(
                     !submitted &&
                     kickoff != null &&
                     owner.retainsAccess() &&
-                    next == prepared
+                    currentNext() == prepared
                 ) {
                     saveNext(kickoff)
                 }
@@ -391,7 +416,7 @@ internal fun GoalControlDialog(
                     replied &&
                     owner.allowed() &&
                     owner.controlRoute == route &&
-                    next?.takeIf { it.id == kickoff.id }?.receipt?.status == ActionStatus.Started
+                    currentNext()?.takeIf { it.id == kickoff.id }?.receipt?.status == ActionStatus.Started
                 ) {
                     onTurn()
                 }
@@ -464,11 +489,12 @@ internal fun GoalControlDialog(
                             },
                         ) { Text("核对修改") }
                         TextButton(enabled = !busy, onClick = {
-                            discard = draftKey
+                            discard = GoalDiscardTarget.Draft(draftKey)
                         }) { Text("放弃草稿") }
                     }
                 }
-                next?.let { prompt ->
+                val prompt = next
+                if (prompt != null) {
                     HorizontalDivider()
                     Text("继续提示", style = MaterialTheme.typography.titleSmall)
                     val reason =
@@ -497,7 +523,16 @@ internal fun GoalControlDialog(
                             }) { Text("核对发送") }
                         }
                         TextButton(enabled = !busy, onClick = {
-                            discard = nextKey
+                            discard = GoalDiscardTarget.Continuation(owner, nextKey, nextRaw, nextPresent)
+                        }) { Text("清除提示") }
+                    }
+                } else if (nextPresent) {
+                    HorizontalDivider()
+                    Text("继续提示", style = MaterialTheme.typography.titleSmall)
+                    Text("上次继续提示记录已损坏，请核对原会话后再清除，不会自动重发")
+                    FlowRow {
+                        TextButton(enabled = !busy, onClick = {
+                            discard = GoalDiscardTarget.Continuation(owner, nextKey, nextRaw, nextPresent)
                         }) { Text("清除提示") }
                     }
                 }
@@ -537,14 +572,29 @@ internal fun GoalControlDialog(
             request(kickoff = prompt)
         }
     }
-    discard?.let { key ->
+    discard?.let { target ->
+        val isDraft = target is GoalDiscardTarget.Draft
         GoalConfirm(
-            if (key == draftKey) "放弃草稿" else "清除提示",
+            if (isDraft) "放弃草稿" else "清除提示",
             "只清除本机保留的内容，已提交的操作不受影响。",
             { discard = null },
         ) {
             discard = null
-            if (key == draftKey) save(null) else saveNext(null)
+            when (target) {
+                is GoalDiscardTarget.Draft -> save(null)
+                is GoalDiscardTarget.Continuation -> {
+                    if (owner !== target.owner ||
+                        !owner.allowed() ||
+                        !saveNext(
+                            value = null,
+                            expectedRaw = target.raw,
+                            expectedPresent = target.present,
+                        )
+                    ) {
+                        notice = "继续提示已变化或未能清除，请刷新核对"
+                    }
+                }
+            }
         }
     }
 }
