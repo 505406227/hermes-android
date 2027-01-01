@@ -424,18 +424,7 @@ private fun sessionAliasesFor(
     sprint: SprintWorkspaceController,
     profile: String,
     id: String?,
-): Set<String> {
-    val index = SessionIdentityIndex.from(state.directory, archivedEntriesOf(sprint), state.knownForkLinks)
-    val entry = index.findDirectoryEntry(profile, id) ?: return emptySet()
-    if (index.isFork(entry)) {
-        return listOf(entry.sessionId, entry.storedSessionId)
-            .filter(String::isNotBlank)
-            .mapTo(mutableSetOf()) { it.rawSessionId() }
-    }
-    return (entry.aliases - index.forkChildKeys)
-        .filter(String::isNotBlank)
-        .mapTo(mutableSetOf()) { it.rawSessionId() }
-}
+): Set<String> = sessionAliasesFrom(state.directory, archivedEntriesOf(sprint), state.knownForkLinks, profile, id)
 
 /**
  * Owns session artifact eviction, availability confirmation, explicit recheck resolution, and

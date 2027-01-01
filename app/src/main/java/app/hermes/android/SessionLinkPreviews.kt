@@ -112,6 +112,24 @@ internal class SessionLinkPreviews(
     }
 }
 
+@Composable
+internal fun rememberSessionLinkPreviews(
+    api: Api,
+    analytics: AnalyticsAndPreviewClient,
+    scope: CoroutineScope,
+    timelineReading: TimelineReading,
+    showVerifiedHistory: Boolean,
+    session: SessionState,
+    taskAccess: TaskAccess,
+    state: ChatState,
+    onUnauthorized: (Int) -> Unit,
+): SessionLinkPreviews? {
+    val linkTarget = if (showVerifiedHistory) taskAccess.locate(session) else null
+    return remember(timelineReading, linkTarget?.owner, linkTarget?.sessionEpoch) {
+        linkTarget?.let { SessionLinkPreviews(api, analytics, scope, it, taskAccess, state, onUnauthorized) }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ExternalPreviewActions(

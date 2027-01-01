@@ -12,6 +12,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -268,4 +269,60 @@ class RootConnectionAndForegroundObserversTest {
             }
             assertTrue(statuses.isEmpty())
         }
+
+    @Test
+    fun resolveRootNetworkRouteDistinguishesLoopbackRemoteAndLoggedState() {
+        val loopbackServices = ServiceAvailability(local = true, loopback = true, routes = routes)
+        val remoteServices = ServiceAvailability(local = false, loopback = false, routes = routes)
+        val offline = NetworkEnvironment(kind = RouteKind.NONE, revision = 5)
+        val restricted = NetworkEnvironment(kind = RouteKind.WIFI, blocked = true, revision = 7)
+        val online = NetworkEnvironment(kind = RouteKind.WIFI, revision = 9)
+
+        assertEquals(
+            RootNetworkRouteState(
+                instanceUsesRoute = false,
+                networkOnline = true,
+                networkRestricted = false,
+                networkRevision = 5,
+            ),
+            resolveRootNetworkRoute(loopbackServices, offline, logged = true),
+        )
+        assertEquals(
+            RootNetworkRouteState(
+                instanceUsesRoute = false,
+                networkOnline = true,
+                networkRestricted = false,
+                networkRevision = 0,
+            ),
+            resolveRootNetworkRoute(loopbackServices, restricted, logged = false),
+        )
+        assertEquals(
+            RootNetworkRouteState(
+                instanceUsesRoute = true,
+                networkOnline = false,
+                networkRestricted = false,
+                networkRevision = 5,
+            ),
+            resolveRootNetworkRoute(remoteServices, offline, logged = true),
+        )
+        assertEquals(
+            RootNetworkRouteState(
+                instanceUsesRoute = true,
+                networkOnline = false,
+                networkRestricted = true,
+                networkRevision = 7,
+            ),
+            resolveRootNetworkRoute(remoteServices, restricted, logged = true),
+        )
+        assertEquals(
+            RootNetworkRouteState(
+                instanceUsesRoute = true,
+                networkOnline = true,
+                networkRestricted = false,
+                networkRevision = 0,
+            ),
+            resolveRootNetworkRoute(remoteServices, online, logged = false),
+        )
+        assertFalse(resolveRootNetworkRoute(loopbackServices, restricted, logged = true).networkRestricted)
+    }
 }

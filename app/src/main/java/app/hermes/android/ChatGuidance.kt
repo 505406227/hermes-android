@@ -16,6 +16,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -236,6 +237,54 @@ internal fun GuidanceDriver(host: GuidanceHost) {
     SideEffect { host.setAvailable(available) }
     LaunchedEffect(host, pending, available) {
         if (available && pending != null) host.display(pending)
+    }
+}
+
+@Composable
+internal fun rememberRootGuidanceHost(
+    parity: ParityRootState,
+    state: ChatState,
+    profiles: BotProfileStore,
+    navigation: MobileNavigation,
+    session: SessionState,
+    currentRoom: HostedGroupRoom?,
+    showSessionHistory: Boolean,
+    multiSelectDeleteMode: Boolean,
+    inboxState: RootResultAndInboxState,
+    wave2: Wave2WorkspaceController,
+    hasPendingReview: () -> Boolean,
+): GuidanceHost {
+    val guideRequests by parity.serverRequestRouter.pendingRequests.collectAsState()
+    val guideEligible by rememberUpdatedState<() -> Boolean> {
+        state.logged &&
+            state.current === session &&
+            profiles.directoryVerified &&
+            showSessionHistory &&
+            (navigation.workspace == null || navigation.atRoot) &&
+            !multiSelectDeleteMode &&
+            !hasPendingReview() &&
+            inboxState.requestedPrompt == null &&
+            state.hint == null &&
+            guideRequests.isEmpty() &&
+            !wave2.splitState.composerFocused &&
+            parity.allowsGuidance() &&
+            session.allowsGuidance()
+    }
+    return remember(
+        parity,
+        state.authGeneration,
+        session,
+        session.accessRevision,
+        currentRoom?.key,
+        navigation.page,
+        navigation.tab,
+    ) {
+        val generation = state.authGeneration
+        val access = session.accessRevision
+        GuidanceHost(
+            store = parity.onboardingStore,
+            eligible = { generation == state.authGeneration && access == session.accessRevision && guideEligible() },
+        )
     }
 }
 

@@ -160,4 +160,35 @@ class FirstQuestionPlacementStateTest {
             ),
         )
     }
+
+    @Test
+    fun placementUiDelegatesCanPlaceAccountLabelAndPickerFlag() {
+        val question = SharedContentBatch("setup-question:2", emptyList(), "整理今日重点")
+        val host = FirstQuestionPlacementState(question, questionAuth = 9)
+        val session = SessionState("s-1").apply { botProfile = "alpha" }
+        var pickerShown = false
+        var placeAllowed = true
+        val ui =
+            FirstQuestionPlacementUi(
+                host = host,
+                shareLocale = HermesLocale.ZH_CN,
+                visible = true,
+                direct = true,
+                inline = true,
+                canPlaceAction = { it === session && placeAllowed },
+                accountLabelAction = { "alpha-account" },
+                showPickerAction = { pickerShown },
+            )
+
+        assertTrue(ui.visible)
+        assertTrue(ui.direct)
+        assertTrue(ui.inline)
+        assertTrue(ui.canPlace(session))
+        placeAllowed = false
+        assertFalse(ui.canPlace(session))
+        assertFalse(ui.showPicker())
+        pickerShown = true
+        assertTrue(ui.showPicker())
+        assertTrue(ui.shareAccountLabel() == "alpha-account")
+    }
 }

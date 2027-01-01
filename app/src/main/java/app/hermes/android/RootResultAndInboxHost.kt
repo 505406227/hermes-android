@@ -524,6 +524,112 @@ internal class RootResultAndInboxAccess(
     fun privateChatReview(): ChatReview? = buildPrivateChatReview()
 
     fun roomResultReview(): RoomResultReview? = buildRoomResultReview()
+
+    fun localSnapshot(
+        target: SessionState,
+        state: ChatState,
+        directoryRouter: DirectorySessionRouter,
+        canListSessions: (String?) -> Boolean,
+    ): UnreadSnapshot {
+        if (!canListSessions(target.botProfile)) return UnreadSnapshot()
+        val match =
+            directoryRouter.identityIndex().let { idx ->
+                state.directory.sessions().singleOrNull { idx.findLocalSession(it, state.sessions.values) === target }
+            }
+        return reads.snapshot(target, match, ::canPresentResult)
+    }
+}
+
+internal fun captureRelaySnapshot(
+    bot: String,
+    id: String,
+    state: ChatState,
+    directoryRouter: DirectorySessionRouter,
+    resultAccess: RootResultAndInboxAccess,
+    canListSessions: (String?) -> Boolean,
+): UnreadSnapshot {
+    val key = profileSessionKey(bot, id)
+    val index = directoryRouter.identityIndex()
+    val target = index.findLocalSession(bot, id, localArchive = false, state.sessions.values)
+    val directory =
+        state.directory.sessions().singleOrNull {
+            key in index.normalizedForRouting(it).routingKeys(index.forkChildKeys)
+        }
+    return if (canListSessions(bot)) {
+        resultAccess.reads.snapshot(target, directory, resultAccess::canPresentResult)
+    } else {
+        UnreadSnapshot()
+    }
+}
+
+internal fun unreadResultsForSession(
+    sessionKeys: Set<String>,
+    entries: List<TaskResult>,
+): List<TaskResult> =
+    if (sessionKeys.isEmpty()) {
+        emptyList()
+    } else {
+        entries.filter {
+            it.unread && sessionKeys.any(it.source::belongsToSession)
+        }
+    }
+
+@Composable
+internal fun RootRelayNotificationEffect(
+    activity: MainActivity,
+    dashboardAccount: DashboardAccount?,
+    state: ChatState,
+    profiles: BotProfileStore,
+    taskAccess: TaskAccess,
+    scheduleNavigation: ScheduleNavigation,
+    inboxState: RootResultAndInboxState,
+    directoryRouter: DirectorySessionRouter,
+    resultAccess: RootResultAndInboxAccess,
+    sessionNavigation: SessionNavigationCoordinator,
+    canListSessions: (String?) -> Boolean,
+    isSessionDenied: (SessionState) -> Boolean,
+) {
+    BindRelayNotifications(
+        activity,
+        dashboardAccount,
+        state,
+        inboxState.noticeOpenings,
+        directoryReady = profiles.directoryVerified || profiles.directoryDenied || profiles.directoryError.isNotBlank(),
+        mayLeave = scheduleNavigation.canLeaveWorkspace() && scheduleNavigation.canLeavePane(),
+        allowed = { bot, id ->
+            profiles.directoryVerified &&
+                !profiles.directoryDenied &&
+                canListSessions(bot) &&
+                !taskAccess.sessionHidden(bot, id)
+        },
+        capture = { bot, id ->
+            captureRelaySnapshot(
+                bot = bot,
+                id = id,
+                state = state,
+                directoryRouter = directoryRouter,
+                resultAccess = resultAccess,
+                canListSessions = canListSessions,
+            )
+        },
+    ) { bot, info, snapshot ->
+        val opened =
+            sessionNavigation.openWorkspaceSession(
+                id = info.id,
+                profile = bot,
+                sourceHint = info.source,
+            ) { target, directory ->
+                target.botProfile == bot &&
+                    target.hostedRoomKey == null &&
+                    !target.previewUnavailable &&
+                    !isSessionDenied(target) &&
+                    (!isExternalChannelSource(target.sourceChannel) || target.sourceChannel == info.source) &&
+                    directory?.archived != true &&
+                    directory?.allKnownKeys()?.any { taskAccess.sessionHidden(bot, it) } != true
+            }
+        if (opened) resultAccess.reads.entering(state.current, snapshot)
+        opened
+    }
 }
 
 @Composable

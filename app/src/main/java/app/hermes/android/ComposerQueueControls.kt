@@ -1,5 +1,9 @@
 package app.hermes.android
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -410,6 +414,26 @@ internal fun composerQueueActions(
         dragging = { if (ownsSession()) session.holdQueue(it) },
         reviewed = { if (ownsSession()) session.saveComposer(session.queue.reviewed(it)) },
     )
+}
+
+@Composable
+internal fun rememberComposerQueueActions(
+    state: ChatState,
+    session: SessionState,
+    historyLoader: SessionHistoryLoader,
+    allowSend: () -> Boolean,
+    onResumeComposer: (QueuedPrompt) -> Unit,
+): ComposerQueueActions {
+    val latestAllowSend by rememberUpdatedState(allowSend)
+    val latestResumeComposer by rememberUpdatedState(onResumeComposer)
+    return remember(state, session, historyLoader) {
+        composerQueueActions(
+            state = state,
+            session = session,
+            allowSend = { latestAllowSend() },
+            onResumeComposer = { head -> latestResumeComposer(head) },
+        )
+    }
 }
 
 /** Stage locally before touching the socket so process death cannot turn an uncertain steer into a new turn. */

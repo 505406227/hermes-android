@@ -85,6 +85,27 @@ internal fun rememberInboxItems(
     return items
 }
 
+internal fun pendingGroupsFor(
+    inboxItems: List<InboxItem>,
+    minimal: Boolean,
+): List<InboxTarget.Group> =
+    if (minimal) {
+        inboxItems.mapNotNull { it.target as? InboxTarget.Group }.distinctBy { it.room.key }
+    } else {
+        emptyList()
+    }
+
+@Composable
+internal fun PendingGroupBanner(
+    pendingGroups: List<InboxTarget.Group>,
+    inboxState: RootResultAndInboxState,
+    minimal: Boolean,
+) {
+    PendingGroupBanner(pendingGroups) {
+        inboxState.requestRooms(pendingGroups.mapTo(mutableSetOf()) { it.room.key }, minimal)
+    }
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun PendingGroupBanner(

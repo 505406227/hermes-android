@@ -1068,4 +1068,45 @@ class RootSessionDirectoryAndEvictionOwnerTest {
             assertFalse(refreshState.refreshing)
             assertEquals(listOf(8), unauthorized)
         }
+
+    @Test
+    fun sessionAliasesFromSeparatesLinearAliasesFromForkBoundariesAndMissingEntries() {
+        val parentKey = profileSessionKey("alpha", "parent-1")
+        val aliasKey = profileSessionKey("alpha", "alias-1")
+        val childKey = profileSessionKey("alpha", "child-1")
+        val parent =
+            DirectorySession(
+                sessionId = parentKey,
+                aliases = setOf(parentKey, aliasKey, childKey, ""),
+                title = "Parent",
+                startedAt = 1L,
+                running = false,
+                storedSessionId = parentKey,
+            )
+        val child =
+            DirectorySession(
+                sessionId = childKey,
+                aliases = setOf(childKey, parentKey),
+                title = "Child",
+                startedAt = 2L,
+                running = false,
+                storedSessionId = profileSessionKey("alpha", "child-stored"),
+                branchedFrom = parentKey,
+                archived = true,
+            )
+        val directory = SessionDirectory(stored = listOf(parent))
+        val archived = listOf(child)
+
+        assertEquals(
+            setOf("parent-1", "alias-1"),
+            sessionAliasesFrom(directory, archived, emptyList(), "alpha", "parent-1"),
+        )
+        assertEquals(
+            setOf("child-1", "child-stored"),
+            sessionAliasesFrom(directory, archived, emptyList(), "alpha", "child-1"),
+        )
+        assertTrue(
+            sessionAliasesFrom(directory, archived, emptyList(), "alpha", "missing").isEmpty(),
+        )
+    }
 }

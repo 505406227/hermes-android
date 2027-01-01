@@ -1,5 +1,11 @@
 package app.hermes.android
 
+import androidx.compose.material3.DrawerState
+import androidx.compose.material3.DrawerValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
+
 /** The selected conversation controls where confirmation is visible. The connector authenticates only the Bot. */
 internal class MobileChatPlan(
     val owner: DashboardAccount,
@@ -187,5 +193,86 @@ internal fun planMobileChat(
         MobileChatDestination(chosen) {
             authorized() && inChat() && state.current === chosen && permitted(chosen)
         }
+    }
+}
+
+internal fun hasNoBlockingMobileModal(
+    paletteVisible: Boolean,
+    hasReview: Boolean,
+    hasStopRequest: Boolean,
+    showResults: Boolean,
+    hasOpenResult: Boolean,
+): Boolean = !paletteVisible && !hasReview && !hasStopRequest && !showResults && !hasOpenResult
+
+internal fun showMobileActionNoticeIfLogged(
+    state: ChatState,
+    notice: String,
+) {
+    if (state.logged) state.hint = notice
+}
+
+internal fun planRootMobileActionChat(
+    dashboardAccount: DashboardAccount?,
+    profile: String,
+    newChat: Boolean,
+    navigation: MobileNavigation,
+    parity: ParityRootState,
+    inboxState: RootResultAndInboxState,
+    state: ChatState,
+    profiles: BotProfileStore,
+    sprint: SprintWorkspaceController,
+    groups: HostedGroups,
+    botPreferences: BotProfilePreferences,
+    persistence: WorkspacePersistenceCoordinator,
+    wave2: Wave2WorkspaceController,
+    drawer: DrawerState,
+    scope: CoroutineScope,
+    canEditTarget: (SessionState) -> Boolean,
+    isSessionDenied: (SessionState) -> Boolean,
+    revealDestinationChat: () -> Unit,
+): MobileChatPlan? {
+    val owner = dashboardAccount ?: return null
+    val host = MobileActionHost.capture(navigation, profile) ?: return null
+
+    fun noBlockingModal(): Boolean =
+        hasNoBlockingMobileModal(
+            paletteVisible = parity.commandPaletteController.visible,
+            hasReview = parity.review != null,
+            hasStopRequest = parity.stopRequest != null,
+            showResults = inboxState.showResults,
+            hasOpenResult = inboxState.openResult != null,
+        )
+    return planMobileChat(
+        owner,
+        profile,
+        newChat,
+        state,
+        profiles,
+        sprint,
+        inHost = { host.matches(navigation) && noBlockingModal() },
+        inChat = {
+            navigation.workspace == null &&
+                navigation.page == HomePage.Chat &&
+                navigation.overlay == null &&
+                noBlockingModal()
+        },
+        privateSession = {
+            canEditTarget(it) &&
+                !isSessionDenied(it) &&
+                groups.roomForDraft(it.composerSlot) == null
+        },
+        privateDraft = { groups.roomForDraft(state.privateDraftSlot(profile)) == null },
+    ) {
+        if (!host.matches(navigation)) return@planMobileChat
+        if (host is MobileActionHost.GrantsPage) {
+            if (!navigation.closeMatchingOverlay(host.page)) return@planMobileChat
+        }
+        botPreferences.select(profile)
+        persistence.persist()
+        wave2.closeSplit()
+        if (drawer.currentValue != DrawerValue.Closed || drawer.targetValue != DrawerValue.Closed) {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) { drawer.snapTo(DrawerValue.Closed) }
+        }
+        revealDestinationChat()
     }
 }

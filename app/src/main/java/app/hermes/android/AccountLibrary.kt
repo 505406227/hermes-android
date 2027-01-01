@@ -1,5 +1,8 @@
 package app.hermes.android
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -439,3 +442,74 @@ internal class AccountLibrary(
         )
     }
 }
+
+@Composable
+internal fun BindAccountLibraryEffects(
+    accountLibrary: AccountLibrary,
+    groups: HostedGroups,
+    templates: TaskTemplateStore,
+) {
+    DisposableEffect(accountLibrary, groups, templates) {
+        groups.onForgetRoom = { room ->
+            templates.retireRoom(room.profile, room.key)
+            accountLibrary.forgetRoom(room)
+        }
+        onDispose { groups.onForgetRoom = null }
+    }
+    LaunchedEffect(accountLibrary) { accountLibrary.collectGroupResults() }
+}
+
+internal fun routeRootLibraryArtifact(
+    item: SafeLibraryArtifact,
+    roomFor: (SafeLibraryArtifact) -> HostedGroupRoom?,
+    openGroup: (HostedGroupRoom) -> Unit,
+    requestGroupEvent: (GroupEventLocation) -> Unit,
+    revealDestinationChat: () -> Unit,
+    openWorkspaceSession: (id: String, rowId: Long?, profile: String) -> Unit,
+) {
+    val source = item.group
+    if (source != null) {
+        roomFor(item)?.let { room ->
+            openGroup(room)
+            requestGroupEvent(GroupEventLocation(room.key, source.eventId))
+            revealDestinationChat()
+        }
+    } else {
+        openWorkspaceSession(item.sessionId, item.messageId, item.profile)
+    }
+}
+
+internal fun buildRootLibraryActions(
+    accountLibrary: AccountLibrary,
+    parity: ParityRootState,
+    taskAccess: TaskAccess,
+    minimal: Boolean,
+    openGroup: (HostedGroupRoom) -> Unit,
+    inboxState: RootResultAndInboxState,
+    revealDestinationChat: () -> Unit,
+    sessionNavigation: SessionNavigationCoordinator,
+): LibraryActions =
+    accountLibrary.actions(
+        fileLink = { parity.fileLink(it, taskAccess) },
+        forward =
+            if (minimal) {
+                null
+            } else {
+                { draft -> accountLibrary.requestForward(draft) }
+            },
+    ) { item ->
+        routeRootLibraryArtifact(
+            item = item,
+            roomFor = accountLibrary::room,
+            openGroup = openGroup,
+            requestGroupEvent = { location -> inboxState.requestGroupEvent(location) },
+            revealDestinationChat = revealDestinationChat,
+            openWorkspaceSession = { id, rowId, profile ->
+                sessionNavigation.openWorkspaceSession(
+                    id = id,
+                    rowId = rowId,
+                    profile = profile,
+                )
+            },
+        )
+    }

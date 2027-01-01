@@ -2,6 +2,9 @@ package app.hermes.android
 
 import android.content.SharedPreferences
 import android.content.res.Resources
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -107,6 +110,14 @@ internal fun buildRootTurnLivePolicy(
  * Builds [TurnSettlementPorts] using only collaborators read during commit, stop, review,
  * and `retryLast` settlement.
  */
+internal fun notifyDirectoryPollingIfActive(
+    accessGuard: RetirableTurnAccessGuard,
+    directoryPollingRef: AtomicReference<DirectoryPolling>,
+    profile: String?,
+) {
+    if (!accessGuard.retired) directoryPollingRef.get().changed(profile)
+}
+
 internal fun buildRootTurnSettlementPorts(
     accessGuard: RetirableTurnAccessGuard,
     ownerIdentity: () -> String,
@@ -262,7 +273,7 @@ internal fun buildRootTurnSettlementPorts(
         }
 
         override fun notifyDirectoryChanged(profile: String?) {
-            if (!accessGuard.retired) directoryPollingRef.get().changed(profile)
+            notifyDirectoryPollingIfActive(accessGuard, directoryPollingRef, profile)
         }
 
         override fun completeRewindSubmittedRecovery(
@@ -886,6 +897,185 @@ internal fun buildRootTurnDispatchPorts(
         }
 
         override fun handle401(genAtRequest: Int) = hostHandle401(genAtRequest)
+    }
+}
+
+/**
+ * Streamlined [buildRootTurnLivePolicy] overload reading router/history/reference owners from
+ * [directoryOwner] and profile/session access callbacks from [access].
+ */
+internal fun buildRootTurnLivePolicy(
+    isForegroundStarted: () -> Boolean,
+    primaryBot: String?,
+    dashboardAccount: DashboardAccount?,
+    minimal: Boolean,
+    state: ChatState,
+    api: Api,
+    navigation: MobileNavigation,
+    profiles: BotProfileStore,
+    sprint: SprintWorkspaceController,
+    taskAccess: TaskAccess,
+    botPreferences: BotProfilePreferences,
+    personalAccess: PersonalSessionAccess,
+    wave2: Wave2WorkspaceController,
+    groups: HostedGroups,
+    access: RootSessionAccessPolicy,
+    directoryOwner: SessionDirectoryObservationOwner,
+    allowsPhoneLocation: (PhonePrompts, PhoneLocationPrecision) -> Boolean,
+): TurnLivePolicySnapshot =
+    buildRootTurnLivePolicy(
+        isForegroundStarted = isForegroundStarted,
+        primaryBot = primaryBot,
+        dashboardAccount = dashboardAccount,
+        minimal = minimal,
+        state = state,
+        api = api,
+        navigation = navigation,
+        profiles = profiles,
+        sprint = sprint,
+        taskAccess = taskAccess,
+        directoryRouter = directoryOwner.directoryRouter,
+        botPreferences = botPreferences,
+        personalAccess = personalAccess,
+        historyLoader = directoryOwner.historyLoader,
+        wave2 = wave2,
+        referenceAccess = directoryOwner.referenceAccess,
+        groups = groups,
+        canDisplayProfile = access::canDisplayProfile,
+        canChat = access::canChat,
+        isSessionDenied = access::isSessionDenied,
+        crossesForkBoundary = access::crossesForkBoundary,
+        canEditTarget = access::canEditTarget,
+        roomSlot = access::roomSlot,
+        allowsPhoneLocation = allowsPhoneLocation,
+    )
+
+/**
+ * Streamlined [buildRootTurnSettlementPorts] overload reading `historyLoader` and
+ * `foregroundReplies` from [directoryOwner]. Keeps [directoryPollingRef] explicit so
+ * `turnOwnerKey` stays strictly separate from [directoryOwner].
+ */
+internal fun buildRootTurnSettlementPorts(
+    accessGuard: RetirableTurnAccessGuard,
+    ownerIdentity: () -> String,
+    state: ChatState,
+    api: Api,
+    scope: CoroutineScope,
+    prefs: SharedPreferences,
+    accountKey: String,
+    directoryPollingRef: AtomicReference<DirectoryPolling>,
+    sprint: SprintWorkspaceController,
+    taskAccess: TaskAccess,
+    botPreferences: BotProfilePreferences,
+    persistence: WorkspacePersistenceCoordinator,
+    localSearch: LocalSessionSearch,
+    workgroupStore: WorkgroupDraftStore,
+    resultInbox: ResultInboxStore,
+    wave2: Wave2WorkspaceController,
+    parity: ParityRootState,
+    directoryOwner: SessionDirectoryObservationOwner,
+    captureSubagents: (SessionState, LiveTurn, NativeCompletion?) -> NativeSubagentCursor?,
+    watchSubagents: (SessionState, Boolean) -> Unit,
+    fetchTitle: (SessionState) -> Unit,
+    handle401: (Int) -> Unit,
+): TurnSettlementPorts =
+    buildRootTurnSettlementPorts(
+        accessGuard = accessGuard,
+        ownerIdentity = ownerIdentity,
+        state = state,
+        api = api,
+        scope = scope,
+        prefs = prefs,
+        accountKey = accountKey,
+        directoryPollingRef = directoryPollingRef,
+        sprint = sprint,
+        taskAccess = taskAccess,
+        botPreferences = botPreferences,
+        historyLoader = directoryOwner.historyLoader,
+        persistence = persistence,
+        localSearch = localSearch,
+        workgroupStore = workgroupStore,
+        resultInbox = resultInbox,
+        wave2 = wave2,
+        parity = parity,
+        foregroundReplies = directoryOwner.foregroundReplies,
+        captureSubagents = captureSubagents,
+        watchSubagents = watchSubagents,
+        fetchTitle = fetchTitle,
+        handle401 = handle401,
+    )
+
+/**
+ * Streamlined [buildRootTurnConnectPorts] overload reading router/history/reconciler/reference
+ * owners from [directoryOwner] and profile/alias access callbacks from [access].
+ */
+internal fun buildRootTurnConnectPorts(
+    ownerIdentity: () -> String,
+    state: ChatState,
+    api: Api,
+    scope: CoroutineScope,
+    prefs: SharedPreferences,
+    accountKey: String,
+    profiles: BotProfileStore,
+    sprint: SprintWorkspaceController,
+    taskAccess: TaskAccess,
+    persistence: WorkspacePersistenceCoordinator,
+    localSearch: LocalSessionSearch,
+    attachmentStore: ComposerAttachmentStore,
+    wave2: Wave2WorkspaceController,
+    parity: ParityRootState,
+    chatContracts: MutableMap<String, NativeChatContract>,
+    access: RootSessionAccessPolicy,
+    directoryOwner: SessionDirectoryObservationOwner,
+    branchPrefs: (String?) -> SharedPreferences,
+    captureSubagents: (SessionState, LiveTurn, NativeCompletion?) -> NativeSubagentCursor?,
+    handle401: (Int) -> Unit,
+): TurnConnectPorts =
+    buildRootTurnConnectPorts(
+        ownerIdentity = ownerIdentity,
+        state = state,
+        api = api,
+        scope = scope,
+        prefs = prefs,
+        accountKey = accountKey,
+        profiles = profiles,
+        sprint = sprint,
+        taskAccess = taskAccess,
+        directoryRouter = directoryOwner.directoryRouter,
+        historyLoader = directoryOwner.historyLoader,
+        persistence = persistence,
+        localSearch = localSearch,
+        artifactReconciler = directoryOwner.artifactReconciler,
+        attachmentStore = attachmentStore,
+        wave2 = wave2,
+        parity = parity,
+        referenceAccess = directoryOwner.referenceAccess,
+        chatContracts = chatContracts,
+        canDisplayProfile = access::canDisplayProfile,
+        sessionAliases = access::sessionAliases,
+        branchPrefs = branchPrefs,
+        captureSubagents = captureSubagents,
+        handle401 = handle401,
+    )
+
+/**
+ * Syncs [directoryPollingRef] (guarded by `!accessGuard.retired` inside settlement ports) and
+ * publishes the latest read-only [TurnLivePolicySnapshot] on every recomposition, retiring
+ * [orchestrator] strictly when leaving composition or changing `turnOwnerKey`.
+ */
+@Composable
+internal fun TurnOrchestratorLifecycleEffect(
+    directoryPollingRef: AtomicReference<DirectoryPolling>,
+    directoryPolling: DirectoryPolling,
+    orchestrator: TurnOrchestrator,
+    buildPolicy: () -> TurnLivePolicySnapshot,
+) {
+    SideEffect {
+        directoryPollingRef.set(directoryPolling)
+        orchestrator.publishPolicy(buildPolicy())
+    }
+    DisposableEffect(orchestrator) {
+        onDispose { orchestrator.retire() }
     }
 }
 

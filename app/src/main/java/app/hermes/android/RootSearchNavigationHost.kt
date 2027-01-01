@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import androidx.compose.material3.DrawerState
+import androidx.compose.material3.DrawerValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -231,6 +233,30 @@ internal class RootSearchNavigationState(
         return true
     }
 
+    fun openHistorySearchFromChrome(
+        query: String,
+        sessionQuery: SessionQueryScope?,
+        navigation: MobileNavigation,
+        current: SessionState,
+        taskAccess: TaskAccess,
+        minimal: Boolean,
+        scheduleNavigation: ScheduleNavigation,
+        scope: CoroutineScope,
+        drawer: DrawerState,
+    ): Boolean =
+        openHistorySearch(
+            query = query,
+            sessionQuery = sessionQuery,
+            navigation = navigation,
+            current = current,
+            canLeave =
+                taskAccess.active &&
+                    !minimal &&
+                    scheduleNavigation.canLeaveWorkspace() &&
+                    scheduleNavigation.canLeavePane(),
+            onOpened = { scope.launch { drawer.snapTo(DrawerValue.Closed) } },
+        )
+
     fun openOrdinarySearch(navigation: MobileNavigation) {
         clearHistorySearchOrigin()
         requestedHistorySearch = null
@@ -299,6 +325,117 @@ internal class RootSearchNavigationHost(
     fun openRemoteSearchResult(hit: RemoteSessionSearchHit) = openRemoteAction(hit)
 
     fun openSearchResult(hit: LocalSessionSearchHit) = openLocalAction(hit)
+}
+
+/**
+ * Overload of [rememberRootSearchNavigationHost] that computes `searchNetwork` from
+ * [instanceUsesRoute] and [networkEpoch] (`0L` when route tracking is disabled).
+ */
+@Composable
+internal fun rememberRootSearchNavigationHost(
+    searchState: RootSearchNavigationState,
+    api: Api,
+    accountKey: String,
+    state: ChatState,
+    scope: CoroutineScope,
+    profiles: BotProfileStore,
+    sprint: SprintWorkspaceController,
+    taskAccess: TaskAccess,
+    historyLoader: SessionHistoryLoader,
+    localSearch: LocalSessionSearch,
+    directoryRouter: DirectorySessionRouter,
+    routes: List<String>,
+    verifiedRoutes: List<String>,
+    networkOnline: Boolean,
+    networkRestricted: Boolean,
+    instanceUsesRoute: Boolean,
+    networkEpoch: Long,
+    canListSessions: (String?) -> Boolean,
+    selectDirectorySession: (DirectorySession, Boolean) -> Unit,
+    sessionOpener: WorkspaceSessionOpener,
+    revealDestinationChat: () -> Unit,
+    requestLocation: (TimelineLocation?) -> Unit,
+    handle401: (Int) -> Unit,
+): RootSearchNavigationHost =
+    rememberRootSearchNavigationHost(
+        searchState = searchState,
+        api = api,
+        accountKey = accountKey,
+        state = state,
+        scope = scope,
+        profiles = profiles,
+        sprint = sprint,
+        taskAccess = taskAccess,
+        historyLoader = historyLoader,
+        localSearch = localSearch,
+        directoryRouter = directoryRouter,
+        routes = routes,
+        verifiedRoutes = verifiedRoutes,
+        networkOnline = networkOnline,
+        networkRestricted = networkRestricted,
+        searchNetwork = if (instanceUsesRoute) networkEpoch else 0L,
+        canListSessions = canListSessions,
+        selectDirectorySession = selectDirectorySession,
+        sessionOpener = sessionOpener,
+        revealDestinationChat = revealDestinationChat,
+        requestLocation = requestLocation,
+        handle401 = handle401,
+    )
+
+/**
+ * Top search dropdown wiring merged timeline nodes, history search from chrome, scope copy,
+ * and bookmark / question-only reading actions.
+ */
+@Composable
+internal fun RootTopSearchDropdownHost(
+    controller: CommandPaletteController,
+    searchState: RootSearchNavigationState,
+    searchHost: RootSearchNavigationHost,
+    navigation: MobileNavigation,
+    state: ChatState,
+    session: SessionState,
+    profiles: BotProfileStore,
+    taskAccess: TaskAccess,
+    minimal: Boolean,
+    scheduleNavigation: ScheduleNavigation,
+    scope: CoroutineScope,
+    drawer: DrawerState,
+    timelineReading: TimelineReading,
+    revealQuestion: (TimelineLocation?) -> Unit,
+) {
+    val dropdownTimelineNodes = rememberMergedTimelineNodes(timelineReading, session)
+    TopSearchDropdownPanel(
+        controller = controller,
+        onSearchHistory = { query ->
+            searchState.openHistorySearchFromChrome(
+                query = query,
+                sessionQuery = searchHost.sessionQuery,
+                navigation = navigation,
+                current = state.current,
+                taskAccess = taskAccess,
+                minimal = minimal,
+                scheduleNavigation = scheduleNavigation,
+                scope = scope,
+                drawer = drawer,
+            )
+        },
+        scopeLabel =
+            if (profiles.directoryVerified) {
+                "搜索本机已加载的对话、提问和功能"
+            } else {
+                "离线 · 仅搜本机已加载内容"
+            },
+        timelineNodes = dropdownTimelineNodes,
+        questionsOnlyReadingMode = timelineReading.navigator.questionsOnlyReadingMode,
+        onToggleQuestionsOnly = { enabled ->
+            if (timelineReading.current()) timelineReading.navigator.questionsOnlyReadingMode = enabled
+        },
+        onJumpToTimelineNode = { node ->
+            controller.close()
+            revealQuestion(timelineReading.locate(node))
+        },
+        onToggleTimelineBookmark = timelineReading::toggle,
+    )
 }
 
 @Composable

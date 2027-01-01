@@ -340,6 +340,8 @@ internal fun rememberDeliveryTarget(
 internal fun SessionDeliveryHost(
     session: SessionState,
     room: HostedGroupRoom?,
+    isDenied: Boolean = false,
+    deniedContent: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     key(session.key) {
@@ -357,7 +359,13 @@ internal fun SessionDeliveryHost(
                         session.historySessionId == source &&
                         !session.showingPreview
                 }
-        }, content)
+        }) {
+            if (isDenied && deniedContent != null) {
+                deniedContent()
+            } else {
+                content()
+            }
+        }
     }
 }
 

@@ -10,6 +10,7 @@ internal fun conversationBatchAccess(
     changed: (String) -> Unit,
     deleted: (String, Set<String>) -> Unit,
     unauthorized: (Int) -> Unit,
+    expectedAuth: Int = state.authGeneration,
 ): SessionBatchAccess {
     fun keys(
         target: BatchTarget,
@@ -97,7 +98,11 @@ internal fun conversationBatchAccess(
                 (write || api.services.mayRead(api.services.rest("$path/mutation-snapshot", profile = target.profile), manual = true))
         },
         changed = changed,
-        deleted = deleted,
+        deleted = { profile, removed ->
+            if (tasks.active && state.authGeneration == expectedAuth) {
+                deleted(profile, removed)
+            }
+        },
         unauthorized = unauthorized,
         capture = { target, segments ->
             sprint.captureMutationScope(target.profile, keys(target, segments))

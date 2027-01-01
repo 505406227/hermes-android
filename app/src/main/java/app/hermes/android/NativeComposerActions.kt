@@ -242,6 +242,12 @@ internal class NativeComposerActions(
     }
 }
 
+internal fun isNativeComposerTargetCurrent(
+    state: ChatState,
+    session: SessionState,
+    isSessionDenied: (SessionState) -> Boolean,
+): Boolean = state.current === session && !isSessionDenied(session)
+
 @Composable
 internal fun rememberComposerActions(
     controller: SprintWorkspaceController,
@@ -249,7 +255,7 @@ internal fun rememberComposerActions(
     wave: Wave2WorkspaceController,
     session: SessionState,
     state: ChatState,
-    profile: String,
+    profile: String? = null,
     auth: Int,
     prefs: SharedPreferences,
     identity: String,
@@ -260,12 +266,16 @@ internal fun rememberComposerActions(
     follow: () -> Unit,
     refreshHistory: () -> Unit,
     current: () -> Boolean,
-): NativeComposerActions {
+    enabled: Boolean = true,
+    guardTargetDenied: ((SessionState) -> Boolean)? = null,
+): NativeComposerActions? {
+    if (!enabled || profile == null) return null
     val isCurrent by rememberUpdatedState(current)
     val latestFeatures by rememberUpdatedState(features)
     val canUseReview by rememberUpdatedState(canReview)
     val followUp by rememberUpdatedState(follow)
     val refresh by rememberUpdatedState(refreshHistory)
+    val targetDenied by rememberUpdatedState(guardTargetDenied)
     return remember(
         controller,
         access,
@@ -294,9 +304,19 @@ internal fun rememberComposerActions(
             wave,
             onUnauthorized,
             { canUseReview() },
-            { followUp() },
+            {
+                val denyCheck = targetDenied
+                if (denyCheck == null || isNativeComposerTargetCurrent(state, session, denyCheck)) {
+                    followUp()
+                }
+            },
             features = { latestFeatures() },
-            refreshHistory = { refresh() },
+            refreshHistory = {
+                val denyCheck = targetDenied
+                if (denyCheck == null || isNativeComposerTargetCurrent(state, session, denyCheck)) {
+                    refresh()
+                }
+            },
         )
     }
 }

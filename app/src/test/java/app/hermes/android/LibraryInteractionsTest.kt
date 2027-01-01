@@ -468,4 +468,65 @@ class LibraryInteractionsTest {
         pending.clearPendingDraft(second)
         assertNull(pending.pendingDraft)
     }
+
+    @Test
+    fun routeRootLibraryArtifactDistinguishesGroupRoomMissingRoomAndPrivateItem() {
+        val groupSource = LibraryGroupSource(eventId = "evt-1", sequence = 3L, memberId = "rose")
+        val groupItem = entry().copy(group = groupSource)
+        val room =
+            HostedGroupRoom(
+                profile = "rose",
+                id = "room-1",
+                name = "Team",
+                members = listOf(HostedGroupMember("rose")),
+                created = true,
+                updatedAt = 1L,
+            )
+        val openedRooms = mutableListOf<HostedGroupRoom>()
+        val requestedEvents = mutableListOf<GroupEventLocation>()
+        var reveals = 0
+        val workspaceOpens = mutableListOf<Triple<String, Long?, String>>()
+
+        routeRootLibraryArtifact(
+            item = groupItem,
+            roomFor = { room },
+            openGroup = { openedRooms += it },
+            requestGroupEvent = { requestedEvents += it },
+            revealDestinationChat = { reveals++ },
+            openWorkspaceSession = { id, rowId, profile -> workspaceOpens += Triple(id, rowId, profile) },
+        )
+        assertEquals(listOf(room), openedRooms)
+        assertEquals(listOf(GroupEventLocation(room.key, "evt-1")), requestedEvents)
+        assertEquals(1, reveals)
+        assertTrue(workspaceOpens.isEmpty())
+
+        // Missing room for group artifact does nothing and never falls through to private session open.
+        routeRootLibraryArtifact(
+            item = groupItem,
+            roomFor = { null },
+            openGroup = { openedRooms += it },
+            requestGroupEvent = { requestedEvents += it },
+            revealDestinationChat = { reveals++ },
+            openWorkspaceSession = { id, rowId, profile -> workspaceOpens += Triple(id, rowId, profile) },
+        )
+        assertEquals(1, openedRooms.size)
+        assertEquals(1, reveals)
+        assertTrue(workspaceOpens.isEmpty())
+
+        // Private artifact opens workspace session with exact sessionId, messageId, and profile.
+        val privateItem = entry()
+        routeRootLibraryArtifact(
+            item = privateItem,
+            roomFor = { room },
+            openGroup = { openedRooms += it },
+            requestGroupEvent = { requestedEvents += it },
+            revealDestinationChat = { reveals++ },
+            openWorkspaceSession = { id, rowId, profile -> workspaceOpens += Triple(id, rowId, profile) },
+        )
+        assertEquals(
+            listOf(Triple(privateItem.sessionId, privateItem.messageId, privateItem.profile)),
+            workspaceOpens,
+        )
+        assertEquals(1, reveals)
+    }
 }

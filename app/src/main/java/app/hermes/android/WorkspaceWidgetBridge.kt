@@ -82,21 +82,30 @@ internal fun WorkspaceWidgetBridge(
     bots: List<SidebarBotFilterOption>,
     rows: List<MessageFeedRow>,
     inbox: List<InboxItem>,
-    minimal: Boolean,
+    minimal: Boolean = false,
     unread: Int? = null,
     canOpen: () -> Boolean,
     onMessages: () -> Unit,
     onNewChat: (String) -> Unit,
     onOpen: (MessageFeedRow) -> Unit,
+    visible: Boolean = true,
 ) {
-    if (account == null) return
+    if (!visible || account == null) return
     val owner = account.storage.key
     val authorized = ready && !denied && activity.dashboard.account === account
     val labels = if (authorized) bots.associate { it.profile to it.label } else emptyMap()
-    val visible = if (authorized) rows.filter { it.profile in labels && (!minimal || it.room == null) } else emptyList()
+    val visibleRows = if (authorized) rows.filter { it.profile in labels && (!minimal || it.room == null) } else emptyList()
+    val effectiveUnread = if (minimal) null else unread
     val display =
         if (authorized) {
-            workspaceWidgetState(owner, preferred, labels, widgetConversations(visible, inbox), minimal, unread)
+            workspaceWidgetState(
+                owner,
+                preferred,
+                labels,
+                widgetConversations(visibleRows, inbox),
+                minimal,
+                effectiveUnread,
+            )
         } else {
             WorkspaceWidgetState()
         }
@@ -134,7 +143,7 @@ internal fun WorkspaceWidgetBridge(
         }
     val row =
         if (profile == null && token != WIDGET_MESSAGES) {
-            visible.firstOrNull { widgetToken(owner, it.profile.orEmpty(), it.key) == token }
+            visibleRows.firstOrNull { widgetToken(owner, it.profile.orEmpty(), it.key) == token }
         } else {
             null
         }

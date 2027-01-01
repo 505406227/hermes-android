@@ -12,10 +12,15 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.util.UUID
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RootWorkspaceLayerHostTest {
+    @get:Rule val temp = TemporaryFolder()
+
     @Before
     fun setMain() = Dispatchers.setMain(Dispatchers.Unconfined)
 
@@ -811,5 +816,24 @@ class RootWorkspaceLayerHostTest {
         assertFalse(isDirectedProjectAllowed(directed, listOf("alpha"), grants, 8L, listOf(listing)))
         assertFalse(isDirectedProjectAllowed(directed, listOf("alpha"), grants, 7L, listOf(listing.copy())))
         assertFalse(isDirectedProjectAllowed(directed, listOf("alpha"), grants, 7L, listOf(listing, listing.copy())))
+    }
+
+    @Test
+    fun resolveHostedGroupTargetsFiltersCreatedVisibleReadableRooms() {
+        val account = "w5-5-targets-${UUID.randomUUID()}"
+        val device = DeliveryPersistenceTest.Device(temp.newFolder())
+        val createdAlpha = room(profile = "alpha", id = "room-created", name = "Alpha Ready")
+        val draftAlpha = room(profile = "alpha", id = "room-draft", name = "Alpha Draft").copy(created = false)
+        val createdBeta = room(profile = "beta", id = "room-beta", name = "Beta Hidden")
+        val snapshots = HostedGroupSnapshots(device, account)
+        snapshots.saveRooms("alpha", listOf(createdAlpha, draftAlpha))
+        snapshots.saveRooms("beta", listOf(createdBeta))
+        val groups = HostedGroups(device, account) { error("No gateway") }
+
+        assertEquals(
+            listOf(CronRoomDeliveryOption(roomId = "room-created", hostProfile = "alpha", roomName = "Alpha Ready")),
+            resolveHostedGroupTargets(groups) { it == "alpha" },
+        )
+        assertEquals(emptyList<CronRoomDeliveryOption>(), resolveHostedGroupTargets(groups) { false })
     }
 }

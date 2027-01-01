@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.SharedPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -1158,5 +1160,28 @@ class WorkspacePersistenceAndRollbackTest {
         assertEquals(0, malformedPrefs.commitCount)
         assertEquals(0, malformedPrefs.applyCount)
         assertEquals(malformedRaw, malformedPrefs.getString(KEY_DRAFT, null))
+    }
+
+    @Test
+    fun branchPrefsForReturnsRootPrefsWhenProfileNullAndSanitizesSlashesOtherwise() {
+        val rootPrefs = FaultInjectingSharedPrefs()
+        val capturedNames = mutableListOf<Pair<String, Int>>()
+        val profilePrefs = FaultInjectingSharedPrefs()
+        val fakeContext =
+            object : ContextWrapper(null) {
+                override fun getSharedPreferences(
+                    name: String,
+                    mode: Int,
+                ): SharedPreferences {
+                    capturedNames += name to mode
+                    return profilePrefs
+                }
+            }
+
+        assertTrue(branchPrefsFor(fakeContext, rootPrefs, "acct/1", null) === rootPrefs)
+        assertTrue(capturedNames.isEmpty())
+
+        assertTrue(branchPrefsFor(fakeContext, rootPrefs, "acct/1", "team/alpha") === profilePrefs)
+        assertEquals(listOf("mo.branches.acct_1.team_alpha" to Context.MODE_PRIVATE), capturedNames)
     }
 }

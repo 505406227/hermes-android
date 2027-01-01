@@ -146,7 +146,80 @@ internal class TimelineReading(
             delay(80L)
         }
     }
+
+    fun revealQuestion(
+        location: TimelineLocation?,
+        onRequestLocation: (TimelineLocation) -> Unit,
+    ): Boolean =
+        revealTimelineQuestion(
+            location = location,
+            isCurrent = current(),
+            currentSession = state.current,
+            ownerSession = session,
+            onRequestLocation = onRequestLocation,
+        )
 }
+
+internal fun revealTimelineQuestion(
+    location: TimelineLocation?,
+    isCurrent: Boolean,
+    currentSession: SessionState,
+    ownerSession: SessionState,
+    onRequestLocation: (TimelineLocation) -> Unit,
+): Boolean {
+    if (location != null && isCurrent && location.belongsTo(currentSession)) {
+        onRequestLocation(location)
+        return true
+    }
+    if (currentSession === ownerSession) {
+        ownerSession.queueNotice = "消息已变化。请重新选择。"
+    }
+    return false
+}
+
+@Composable
+internal fun rememberTimelineReading(
+    context: Context,
+    api: Api,
+    state: ChatState,
+    accountKey: String,
+    session: SessionState,
+    sprint: SprintWorkspaceController,
+    taskAccess: TaskAccess,
+    showVerifiedHistory: Boolean,
+    access: RootSessionAccessPolicy,
+    historyLoader: SessionHistoryLoader,
+    onUnauthorized: (Int) -> Unit,
+    resources: () -> Resources,
+): TimelineReading =
+    remember(
+        taskAccess,
+        session,
+        session.botProfile,
+        session.historySessionId,
+        session.sessionId,
+        session.accessRevision,
+        session.historyEpoch,
+        showVerifiedHistory,
+    ) {
+        TimelineReading(
+            context,
+            api,
+            state,
+            accountKey,
+            session,
+            sprint,
+            taskAccess,
+            canRead = {
+                showVerifiedHistory &&
+                    access.canDisplayProfile(session.botProfile) &&
+                    !access.isSessionDenied(session) &&
+                    !historyLoader.crossesForkBoundary(session)
+            },
+            unauthorized = onUnauthorized,
+            resources = resources,
+        )
+    }
 
 @Composable
 internal fun SessionQuestionTimeline(

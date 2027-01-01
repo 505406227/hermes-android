@@ -124,6 +124,93 @@ internal fun canShowSplitMode(widthDp: Float): Boolean = widthDp >= SPLIT_FLOATI
 
 internal fun isShortLandscapeWindow(heightDp: Float): Boolean = heightDp <= SPLIT_COMPACT_HEIGHT_MAX_DP
 
+@Immutable
+internal data class SplitWorkspaceAvailability(
+    val compactHeight: Boolean,
+    val windowAllowed: Boolean,
+    val isSessionAuthorityActive: Boolean,
+    val availablePanes: Set<SplitSecondaryPane>,
+)
+
+@Composable
+internal fun rememberSplitWorkspaceAvailability(
+    maxWidthDp: Float,
+    maxHeightDp: Float,
+    minimal: Boolean,
+    uiAuth: Int,
+    activeChatProfile: String?,
+    currentRoom: HostedGroupRoom?,
+    showVerifiedHistory: Boolean,
+    session: SessionState,
+    chatContracts: Map<String, NativeChatContract>,
+    wave2: Wave2WorkspaceController,
+    canChat: (String?) -> Boolean,
+    handle401: (Int) -> Unit,
+): SplitWorkspaceAvailability {
+    val compactHeight = isShortLandscapeWindow(maxHeightDp)
+    val windowAllowed = !minimal && canShowSplitMode(maxWidthDp)
+    val isSessionAuthorityActive =
+        activeChatProfile != null &&
+            canChat(activeChatProfile) &&
+            isPrivateAuthorityContract(chatContracts[activeChatProfile])
+    LaunchedEffect(uiAuth, activeChatProfile, isSessionAuthorityActive) {
+        wave2.probeWorkspaceCapabilities(
+            profile = activeChatProfile,
+            authGen = uiAuth,
+            isSessionAuthority = isSessionAuthorityActive,
+            onUnauthorized = handle401,
+        )
+    }
+    val subagentAvailable =
+        currentRoom == null &&
+            showVerifiedHistory &&
+            !session.previewUnavailable &&
+            (
+                isSessionAuthorityActive ||
+                    session.retainedSubagents.isNotEmpty() ||
+                    session.displayHistory.any { msg ->
+                        msg.parts.any { it is Part.Subagent || it is Part.DelegationNotice } ||
+                            msg.role == "user" &&
+                            msg.plainText.hasDelegationBatchHeader()
+                    }
+            )
+    val availablePanes =
+        wave2.availableSplitPanes(
+            subagentAvailable = subagentAvailable,
+            profile = activeChatProfile,
+            authGen = uiAuth,
+            isSessionAuthority = isSessionAuthorityActive,
+        )
+    LaunchedEffect(availablePanes) {
+        val currentPane = wave2.splitState.activePane
+        if (currentPane != null && currentPane !in availablePanes) {
+            val fallback = orderedAvailableSplitPanes(availablePanes).firstOrNull()
+            if (fallback != null) {
+                wave2.selectSplitPane(fallback, availablePanes)
+            } else {
+                wave2.closeSplit()
+            }
+        }
+    }
+    return SplitWorkspaceAvailability(
+        compactHeight = compactHeight,
+        windowAllowed = windowAllowed,
+        isSessionAuthorityActive = isSessionAuthorityActive,
+        availablePanes = availablePanes,
+    )
+}
+
+internal fun HostedGroups.authorizedCronTargets(canDisplayProfile: (String?) -> Boolean): List<CronRoomDeliveryOption> =
+    rooms
+        .filter { it.created && canDisplayProfile(it.profile) && canReadRoom(it) }
+        .map { room ->
+            CronRoomDeliveryOption(
+                roomId = room.id,
+                hostProfile = room.profile,
+                roomName = room.name,
+            )
+        }
+
 internal fun clampSplitSecondaryRatio(
     ratio: Float,
     tier: WindowWidthTier,

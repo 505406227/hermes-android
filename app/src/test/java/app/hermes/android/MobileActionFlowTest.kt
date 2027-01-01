@@ -1,7 +1,13 @@
 package app.hermes.android
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -593,5 +599,41 @@ class MobileActionFlowTest {
             )
         val cancel = parsed.action as MobileScopedAction.AlarmCancel
         assertEquals(id, cancel.id)
+    }
+
+    @Test fun hasNoBlockingMobileModalAndNoticeGuardRespectEveryFlag() {
+        assertTrue(
+            hasNoBlockingMobileModal(
+                paletteVisible = false,
+                hasReview = false,
+                hasStopRequest = false,
+                showResults = false,
+                hasOpenResult = false,
+            ),
+        )
+        assertFalse(hasNoBlockingMobileModal(true, false, false, false, false))
+        assertFalse(hasNoBlockingMobileModal(false, true, false, false, false))
+        assertFalse(hasNoBlockingMobileModal(false, false, true, false, false))
+        assertFalse(hasNoBlockingMobileModal(false, false, false, true, false))
+        assertFalse(hasNoBlockingMobileModal(false, false, false, false, true))
+
+        @OptIn(ExperimentalCoroutinesApi::class)
+        run {
+            Dispatchers.setMain(UnconfinedTestDispatcher())
+            val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+            val state = ChatState(ComposerDraftStore(prefs))
+            try {
+                state.logged = false
+                showMobileActionNoticeIfLogged(state, "不应显示")
+                assertNull(state.hint)
+
+                state.logged = true
+                showMobileActionNoticeIfLogged(state, "已切换会话")
+                assertEquals("已切换会话", state.hint)
+            } finally {
+                state.appScope.cancel()
+                Dispatchers.resetMain()
+            }
+        }
     }
 }

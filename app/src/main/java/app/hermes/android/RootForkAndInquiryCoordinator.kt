@@ -2,6 +2,7 @@ package app.hermes.android
 
 import android.content.SharedPreferences
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -65,6 +66,82 @@ internal fun insertConfirmedInquiryIfAllowed(
     session.feedback.report(SessionIssue.Sending, "无法插入问询，原有草稿已保留")
     return false
 }
+
+@Stable
+internal class RootForkHandle(
+    val forkClicks: ForkClickWindow,
+    val forkAction: DirectForkAction,
+    val forkContext: String?,
+    val forkState: QuestionForkState,
+)
+
+internal fun resolveForkContext(
+    session: SessionState,
+    forkLinks: Collection<SessionForkLink>,
+): String? =
+    listOfNotNull(session.sessionId, session.storedSessionId).firstOrNull { id ->
+        val qualified = profileSessionKey(session.botProfile, id)
+        forkLinks.any {
+            it.childSessionId == qualified ||
+                it.parentSessionId == qualified ||
+                it.parentAlias == qualified
+        }
+    }
+
+@Composable
+internal fun rememberRootForkHandle(
+    state: ChatState,
+    session: SessionState,
+    prefs: SharedPreferences,
+    api: Api,
+    taskAccess: TaskAccess,
+    forkLinks: Collection<SessionForkLink>,
+    branchPrefs: (String?) -> SharedPreferences,
+): RootForkHandle {
+    val forkClicks = remember(state, state.authGeneration) { ForkClickWindow() }
+    val forkAction =
+        remember(prefs, session, state.authGeneration) {
+            DirectForkAction(
+                ParallelStore(branchPrefs(session.botProfile)),
+                api.parallelBackend(api.nativeGateway.forSession(session.botProfile)),
+                forkClicks,
+            )
+        }
+    DisposableEffect(forkAction) { onDispose { forkAction.leave() } }
+    val forkContext = resolveForkContext(session, forkLinks)
+    val forkState = rememberQuestionForkState(forkAction, taskAccess, session.historySessionId)
+    return RootForkHandle(
+        forkClicks = forkClicks,
+        forkAction = forkAction,
+        forkContext = forkContext,
+        forkState = forkState,
+    )
+}
+
+internal fun buildChatBranchSlice(
+    forkAction: DirectForkAction,
+    forkCoordinator: RootForkAndInquiryCoordinator,
+    forkContext: String?,
+    authoritativeHistoryCurrent: Boolean,
+    parity: ParityRootState,
+): ChatBranchSlice =
+    ChatBranchSlice(
+        forkingRow = forkAction.busyRow,
+        onBranch = forkCoordinator::startFork,
+        onBranchWithDraft =
+            if (authoritativeHistoryCurrent) {
+                forkCoordinator::startFork
+            } else {
+                null
+            },
+        onOpenBranches = {
+            if (forkContext != null) {
+                forkCoordinator.showForkComparison()
+            } else {
+                parity.openChatOverlay(ParityChatOverlay.BranchSwitcher)
+            }
+        },
+    )
 
 @Stable
 internal class RootForkAndInquiryCoordinator(

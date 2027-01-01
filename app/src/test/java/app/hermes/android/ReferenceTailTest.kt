@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -31,5 +32,25 @@ class ReferenceTailTest {
                 assertEquals(1, latest.offset)
             }
         }
+    }
+
+    @Test
+    fun canMutateDraftReferencesBlocksQuarantinedViewOnlyPreviewAndReadOnlySessions() {
+        val writable = SessionState("s1")
+        assertTrue(writable.canMutateDraftReferences())
+
+        assertFalse(SessionState("s2").apply { forkQuarantined = true }.canMutateDraftReferences())
+        assertFalse(SessionState("s3").apply { receiptEditorKey = "receipt-1" }.canMutateDraftReferences())
+        assertFalse(SessionState("s4").apply { previewUnavailable = true }.canMutateDraftReferences())
+        assertFalse(
+            SessionState("s5")
+                .apply { writePolicy = SessionWritePolicy.ReadOnly(ReadOnlyReason.Archived) }
+                .canMutateDraftReferences(),
+        )
+        assertFalse(
+            SessionState("s6")
+                .apply { writePolicy = SessionWritePolicy.PendingSourceVerification }
+                .canMutateDraftReferences(),
+        )
     }
 }

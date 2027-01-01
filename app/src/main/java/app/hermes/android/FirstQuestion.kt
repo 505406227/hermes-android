@@ -14,6 +14,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -246,6 +247,103 @@ internal fun rememberFirstQuestionPlacementState(
     remember(question?.id, authGeneration) {
         FirstQuestionPlacementState(question = question, questionAuth = authGeneration)
     }
+
+@Stable
+internal class FirstQuestionPlacementUi(
+    val host: FirstQuestionPlacementState,
+    val shareLocale: HermesLocale,
+    val visible: Boolean,
+    val direct: Boolean,
+    val inline: Boolean,
+    private val canPlaceAction: (SessionState) -> Boolean,
+    private val accountLabelAction: () -> String,
+    private val showPickerAction: () -> Boolean,
+) {
+    fun canPlace(target: SessionState): Boolean = canPlaceAction(target)
+
+    fun shareAccountLabel(): String = accountLabelAction()
+
+    fun showPicker(): Boolean = showPickerAction()
+}
+
+@Composable
+internal fun evaluateFirstQuestionPlacement(
+    sharedContent: SharedContentInbox?,
+    state: ChatState,
+    api: Api,
+    dashboardAccount: DashboardAccount?,
+    dashboard: DashboardSessions,
+    accountInfo: AuthAccountInfo?,
+    profiles: BotProfileStore,
+    groups: HostedGroups,
+    access: RootSessionAccessPolicy,
+    navigation: MobileNavigation,
+    session: SessionState,
+    currentRoom: HostedGroupRoom?,
+): FirstQuestionPlacementUi {
+    val firstQuestion = sharedContent?.batches?.firstOrNull { it.isFirstQuestion }
+    val firstQuestionHost = rememberFirstQuestionPlacementState(firstQuestion, state.authGeneration)
+    val shareLocale = LocalHermesLocale.current
+
+    fun shareAccountLabel(): String = formatShareAccount(api.origin, api.userId, accountInfo, shareLocale)
+
+    fun canPlaceQuestion(target: SessionState): Boolean =
+        FirstQuestionPlacementContext(
+            questionAuth = firstQuestionHost.questionAuth,
+            currentAuth = state.authGeneration,
+            hasDashboardAccount = dashboardAccount != null,
+            dashboardAccountCurrent = dashboard.account === dashboardAccount,
+            logged = state.logged,
+            restored = state.restored,
+            queueRestoreReady = state.queueRestoreReady,
+            directoryVerified = profiles.directoryVerified,
+            singleSiteWorkspace = dashboard.servers.none { it.origin != api.origin },
+            canChatProfile = access.canChat(target.botProfile),
+            canEditTarget = access.canEditTarget(target),
+            isCurrentComposer = target === state.composer,
+            isCurrentSession = state.current === target,
+            hasComposerDraft = target.hasComposerDraft,
+            hasLiveTurn = target.live != null,
+            hasNativePending = target.nativePending != null,
+            stale = target.stale,
+            placeholderSid = target.placeholderSid,
+            hasHostedRoomKey = target.hostedRoomKey != null,
+            draftHasGroupRoom = groups.roomForDraft(target.composerSlot) != null,
+            hasSessionId = target.sessionId != null,
+            externalChannel = isExternalChannelSource(target.sourceChannel),
+        ).canPlaceDirectly
+
+    val questionVisible =
+        firstQuestionHost.isVisible(
+            restored = state.restored,
+            queueRestoreReady = state.queueRestoreReady,
+            onChatPage = navigation.page == HomePage.Chat,
+            workspaceOpen = navigation.workspace != null,
+            inGroupRoom = currentRoom != null,
+        )
+    val directQuestion = firstQuestionHost.isDirect(questionVisible, canPlaceQuestion(session))
+    val inlineQuestion = firstQuestionHost.isInline(questionVisible, directQuestion)
+
+    fun showPicker(): Boolean =
+        firstQuestionHost.showPicker(
+            inline = inlineQuestion,
+            restored = state.restored,
+            onChatPage = navigation.page == HomePage.Chat,
+            workspaceOpen = navigation.workspace != null,
+            directoryVerified = profiles.directoryVerified,
+        )
+
+    return FirstQuestionPlacementUi(
+        host = firstQuestionHost,
+        shareLocale = shareLocale,
+        visible = questionVisible,
+        direct = directQuestion,
+        inline = inlineQuestion,
+        canPlaceAction = ::canPlaceQuestion,
+        accountLabelAction = ::shareAccountLabel,
+        showPickerAction = ::showPicker,
+    )
+}
 
 @Composable
 internal fun FirstQuestionBannerHost(

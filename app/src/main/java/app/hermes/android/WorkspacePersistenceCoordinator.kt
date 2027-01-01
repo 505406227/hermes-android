@@ -1,7 +1,12 @@
 package app.hermes.android
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.SharedPreferences
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 
 /**
  * 工作区持久化协调器：拥有会话索引落盘、分叉隔离与草稿表读写。
@@ -179,5 +184,48 @@ internal class WorkspacePersistenceCoordinator(
     ) = prefs.withPreferenceWriter {
         val draft = loadDrafts().firstOrNull { it.slot == slot }
         if (draftSlotHoldsText(draft, text)) clearDraft(slot)
+    }
+}
+
+internal fun branchPrefsFor(
+    context: Context,
+    prefs: SharedPreferences,
+    accountKey: String,
+    profile: String?,
+): SharedPreferences =
+    if (profile == null) {
+        prefs
+    } else {
+        context.getSharedPreferences("mo.branches.$accountKey.$profile".replace('/', '_'), Context.MODE_PRIVATE)
+    }
+
+@Composable
+internal fun rememberWorkspacePersistenceCoordinator(
+    prefs: SharedPreferences,
+    state: ChatState,
+    accountKey: String,
+    saveReadingPosition: (SessionState) -> Unit,
+): WorkspacePersistenceCoordinator {
+    val latestSaveReadingPosition by rememberUpdatedState(saveReadingPosition)
+    return remember(prefs, state, accountKey) {
+        WorkspacePersistenceCoordinator(
+            prefs = prefs,
+            accountKey = accountKey,
+            isLogged = { state.logged },
+            isRestored = { state.restored },
+            currentSession = { state.current },
+            composerSession = { state.composer },
+            sessionOrder = { state.order },
+            sessions = { state.sessions },
+            saveReadingPosition = { latestSaveReadingPosition(it) },
+            returningCheckpoints = state.returnedDrafts::returningCheckpoints,
+            commitReturnedDraftsIfWaiting = { writeIndex ->
+                if (state.returnedDrafts.waiting) {
+                    state.returnedDrafts.commit(prefs, state.drafts, writeIndex)
+                } else {
+                    null
+                }
+            },
+        )
     }
 }

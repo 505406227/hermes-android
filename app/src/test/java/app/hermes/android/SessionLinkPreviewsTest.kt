@@ -1,7 +1,11 @@
 package app.hermes.android
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import okhttp3.mockwebserver.MockResponse
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -113,4 +117,57 @@ class SessionLinkPreviewsTest {
         issue.put("workspace", "team_one").put("url", "https://linear.app/team_one/issue/RD-99")
         assertNull(projectLinearIssuePreview(issue, "team_one", "RD-123"))
     }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun sessionLinkPreviewsHidesStatesAfterSessionSwitchOrHistoryEpochChange() =
+        runBlocking {
+            Dispatchers.setMain(Dispatchers.Unconfined)
+            try {
+                withDashboardTestApi { _, api ->
+                    val state =
+                        ChatState(
+                            ComposerDraftStore(ChatReadingPositionStoreTest.InMemoryReadingPrefs()),
+                        ).apply { logged = true }
+                    val first = state.trackSession("sid-1", "alpha")
+                    val second = state.trackSession("sid-2", "alpha")
+                    state.currentKey = first.key
+                    val profiles =
+                        BotProfileStore(
+                            BotProfileClient { _, _, _ -> error("No profile requests") },
+                            loadDirectory = { NativeProfileDirectory("alpha", listOf("alpha")) },
+                            dispatcher = Dispatchers.Unconfined,
+                        )
+                    profiles.refreshDirectory()
+                    val account = requireNotNull(api.taskAccountKey())
+                    val sprint =
+                        SprintWorkspaceController(
+                            OfflineComposerFixture(),
+                            api,
+                            account,
+                            state.appScope,
+                            { state.authGeneration },
+                            { state.logged },
+                        )
+                    val access = TaskAccess(api, state, profiles, sprint)
+                    val target = requireNotNull(access.locate(first))
+                    val client = api.analyticsAndPreview("local", GatewayCapabilityCache())
+                    val previews = SessionLinkPreviews(api, client, state.appScope, target, access, state) {}
+                    val ref = requireNotNull(parseExternalPreviewUrl(github))
+
+                    previews.request(ref) { false }
+                    assertEquals(emptyMap<String, LinkPreviewState>(), previews.states)
+
+                    first.historyEpoch++
+                    previews.request(ref) { true }
+                    assertEquals(emptyMap<String, LinkPreviewState>(), previews.states)
+
+                    state.currentKey = second.key
+                    previews.request(ref) { true }
+                    assertEquals(emptyMap<String, LinkPreviewState>(), previews.states)
+                }
+            } finally {
+                Dispatchers.resetMain()
+            }
+        }
 }

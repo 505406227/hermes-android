@@ -162,4 +162,41 @@ class RootForkAndInquiryCoordinatorTest {
         assertTrue(other.feedback.hasIssue(SessionIssue.Sending))
         assertEquals("无法插入问询，原有草稿已保留", other.feedback.current?.text)
     }
+
+    @Test
+    fun resolveForkContextMatchesQualifiedChildParentOrAliasAndPrefersSessionId() {
+        val session =
+            SessionState("local-1").apply {
+                botProfile = "alpha"
+                sessionId = "sid-child"
+                storedSessionId = "sid-stored"
+            }
+        val links =
+            listOf(
+                SessionForkLink(
+                    parentSessionId = profileSessionKey("alpha", "sid-parent"),
+                    childSessionId = profileSessionKey("alpha", "sid-other"),
+                    parentTitle = "Parent",
+                    childTitle = "Other",
+                    parentAlias = profileSessionKey("alpha", "sid-stored"),
+                ),
+                SessionForkLink(
+                    parentSessionId = profileSessionKey("alpha", "sid-root"),
+                    childSessionId = profileSessionKey("alpha", "sid-child"),
+                    parentTitle = "Root",
+                    childTitle = "Child",
+                ),
+            )
+
+        assertEquals("sid-child", resolveForkContext(session, links))
+
+        // Unrelated profile never matches even with identical raw id.
+        session.botProfile = "beta"
+        assertNull(resolveForkContext(session, links))
+
+        // Stored parent alias matches when sessionId is absent.
+        session.botProfile = "alpha"
+        session.sessionId = null
+        assertEquals("sid-stored", resolveForkContext(session, links))
+    }
 }

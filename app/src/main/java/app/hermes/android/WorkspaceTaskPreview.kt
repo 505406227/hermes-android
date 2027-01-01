@@ -5,6 +5,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -273,6 +274,203 @@ internal fun WorkspaceTaskPreviewSheet(
     }
 }
 
+internal fun isActivityPreviewAvailable(
+    taskAccessActive: Boolean,
+    authGeneration: Int,
+    uiAuth: Int,
+    directoryVerified: Boolean,
+    directoryDenied: Boolean,
+    workspace: HermesWorkspace?,
+    overlay: NavigationOverlay?,
+    reviewActive: Boolean,
+    stopRequestActive: Boolean,
+    openResultActive: Boolean,
+    commandPaletteVisible: Boolean,
+): Boolean =
+    taskAccessActive &&
+        authGeneration == uiAuth &&
+        directoryVerified &&
+        !directoryDenied &&
+        (workspace as? HermesWorkspace.Directory)?.tab == HomeTab.Activity &&
+        overlay == null &&
+        !reviewActive &&
+        !stopRequestActive &&
+        !openResultActive &&
+        !commandPaletteVisible
+
+internal fun shouldReviewActivityPrompt(
+    target: InboxTarget.Prompt,
+    thread: SessionState,
+    isSessionDenied: (profile: String?, sessionId: String?) -> Boolean,
+    canListSessions: (String?) -> Boolean,
+): Boolean {
+    val live = thread.pendingInboxTurn(isSessionDenied, canListSessions) ?: return false
+    return live.startedAt == target.startedAt &&
+        live.promptParts.any { it === target.prompt && it.pendingQuestionOrApproval() }
+}
+
+internal fun dispatchActivityPreviewEnter(
+    source: InboxTarget,
+    run: MessageFeedRow?,
+    current: () -> Boolean,
+    canLeave: () -> Boolean,
+    openDirect: (DirectorySession) -> Unit,
+    entryMatchesCurrent: (DirectorySession) -> Boolean,
+    onRequestPrompt: () -> Unit,
+    openRoom: (HostedGroupRoom) -> Unit,
+    currentHostedRoomKey: () -> String?,
+    onRequestGroupAction: (InboxTarget.Group) -> Unit,
+) {
+    if (!current() || !canLeave()) return
+    when (source) {
+        is InboxTarget.Directory -> {
+            openDirect(source.entry)
+            if (run == null && entryMatchesCurrent(source.entry)) {
+                onRequestPrompt()
+            }
+        }
+        is InboxTarget.Group -> {
+            openRoom(source.room)
+            if (run == null && currentHostedRoomKey() == source.room.key) {
+                onRequestGroupAction(source)
+            }
+        }
+        is InboxTarget.Prompt -> Unit
+    }
+}
+
+internal fun dispatchActivityRunPreview(
+    row: MessageFeedRow,
+    hasPendingReview: Boolean,
+    activityAvailable: Boolean,
+    currentFeed: List<MessageFeedRow>,
+    snapshotItems: List<CommandCenterItem>,
+    taskAccess: TaskAccess,
+    onReviewTask: (CommandCenterItem) -> Unit,
+    onPreviewTask: (InboxTarget, MessageFeedRow) -> Unit,
+    onHint: (String) -> Unit,
+): Boolean {
+    if (hasPendingReview || !activityAvailable) return false
+    val selected = currentFeed.currentActivityRun(row) ?: return false
+    val item = snapshotItems.singleOrNull { it.source.matchesRow(selected) }
+    if (item != null && (item.source.location != null || item.canStop)) {
+        onReviewTask(item)
+        return true
+    }
+    val target = selected.activityTarget(taskAccess)
+    if (target != null) {
+        onPreviewTask(target, selected)
+        return true
+    }
+    onHint("任务状态已变化。请刷新动态。")
+    return false
+}
+
+@Stable
+internal class RootActivityTaskPreviewOwner(
+    private val controller: WorkspaceTaskPreviewController,
+    private val uiAuth: Int,
+    private val state: ChatState,
+    private val profiles: BotProfileStore,
+    private val taskAccess: TaskAccess,
+    private val navigation: MobileNavigation,
+    private val scheduleNavigation: ScheduleNavigation,
+    private val parity: ParityRootState,
+    private val groups: HostedGroups,
+    private val transcripts: SessionTranscriptCache,
+    private val inboxState: RootResultAndInboxState,
+    private val resultAccess: RootResultAndInboxAccess,
+    private val resultCoordinator: RootResultAndInboxCoordinator,
+    private val feedController: RootMessageFeedController,
+    private val handoffCoordinator: RootForegroundHandoffCoordinator,
+    private val currentInbox: () -> List<InboxItem>,
+    private val currentFeed: () -> List<MessageFeedRow>,
+    private val canListSessions: (String?) -> Boolean,
+    private val hasPendingReview: () -> Boolean,
+    private val entryMatchesCurrent: (DirectorySession) -> Boolean,
+) {
+    fun activityAvailable(): Boolean =
+        isActivityPreviewAvailable(
+            taskAccessActive = taskAccess.active,
+            authGeneration = state.authGeneration,
+            uiAuth = uiAuth,
+            directoryVerified = profiles.directoryVerified,
+            directoryDenied = profiles.directoryDenied,
+            workspace = navigation.workspace,
+            overlay = navigation.overlay,
+            reviewActive = parity.review != null,
+            stopRequestActive = parity.stopRequest != null,
+            openResultActive = inboxState.openResult != null,
+            commandPaletteVisible = parity.commandPaletteController.visible,
+        )
+
+    fun previewTask(
+        target: InboxTarget,
+        run: MessageFeedRow? = null,
+    ) {
+        fun current(): Boolean =
+            activityAvailable() &&
+                if (run == null) {
+                    currentInbox().findExactTarget(target)?.target?.matches(target) == true
+                } else {
+                    currentFeed().currentActivityRun(run) != null
+                }
+        if (hasPendingReview() || !current()) return
+        if (target is InboxTarget.Prompt) {
+            val thread = taskAccess.resolve(target.location, sameTurn = true) ?: return
+            if (shouldReviewActivityPrompt(target, thread, taskAccess::sessionHidden, canListSessions)) {
+                resultCoordinator.reviewPrompt(target, thread)
+            }
+            return
+        }
+        controller.show(
+            workspaceTaskPreview(
+                target,
+                run != null,
+                navigation,
+                state,
+                taskAccess,
+                groups,
+                transcripts,
+                ::current,
+            ) { source ->
+                dispatchActivityPreviewEnter(
+                    source = source,
+                    run = run,
+                    current = ::current,
+                    canLeave = { scheduleNavigation.canLeaveWorkspace() && scheduleNavigation.canLeavePane() },
+                    openDirect = feedController.openDirect,
+                    entryMatchesCurrent = entryMatchesCurrent,
+                    onRequestPrompt = { inboxState.requestPrompt(InboxTarget.Prompt(state.currentKey)) },
+                    openRoom = { feedController.openRoom(it) },
+                    currentHostedRoomKey = { state.current.hostedRoomKey },
+                    onRequestGroupAction = inboxState::requestGroupAction,
+                )
+            },
+        )
+    }
+
+    fun previewRun(row: MessageFeedRow) {
+        dispatchActivityRunPreview(
+            row = row,
+            hasPendingReview = hasPendingReview(),
+            activityAvailable = activityAvailable(),
+            currentFeed = currentFeed(),
+            snapshotItems = resultAccess.taskSnapshot.items,
+            taskAccess = taskAccess,
+            onReviewTask = resultCoordinator::reviewTask,
+            onPreviewTask = ::previewTask,
+            onHint = { state.hint = it },
+        )
+    }
+
+    fun openMobileHandoff(item: ForegroundHandoffItem) {
+        if (activityAvailable()) {
+            handoffCoordinator.navigate(item.subject, item.sessionEpoch, item)
+        }
+    }
+}
+
 internal class WorkspaceTaskPreviewController {
     var active by mutableStateOf<WorkspaceTaskPreview?>(null)
         private set
@@ -292,6 +490,50 @@ internal class WorkspaceTaskPreviewController {
         active?.close()
         active = null
     }
+
+    fun bindActivityPreview(
+        uiAuth: Int,
+        state: ChatState,
+        profiles: BotProfileStore,
+        taskAccess: TaskAccess,
+        navigation: MobileNavigation,
+        scheduleNavigation: ScheduleNavigation,
+        parity: ParityRootState,
+        groups: HostedGroups,
+        transcripts: SessionTranscriptCache,
+        inboxState: RootResultAndInboxState,
+        resultAccess: RootResultAndInboxAccess,
+        resultCoordinator: RootResultAndInboxCoordinator,
+        feedController: RootMessageFeedController,
+        handoffCoordinator: RootForegroundHandoffCoordinator,
+        currentInbox: () -> List<InboxItem>,
+        currentFeed: () -> List<MessageFeedRow>,
+        canListSessions: (String?) -> Boolean,
+        hasPendingReview: () -> Boolean,
+        entryMatchesCurrent: (DirectorySession) -> Boolean,
+    ): RootActivityTaskPreviewOwner =
+        RootActivityTaskPreviewOwner(
+            controller = this,
+            uiAuth = uiAuth,
+            state = state,
+            profiles = profiles,
+            taskAccess = taskAccess,
+            navigation = navigation,
+            scheduleNavigation = scheduleNavigation,
+            parity = parity,
+            groups = groups,
+            transcripts = transcripts,
+            inboxState = inboxState,
+            resultAccess = resultAccess,
+            resultCoordinator = resultCoordinator,
+            feedController = feedController,
+            handoffCoordinator = handoffCoordinator,
+            currentInbox = currentInbox,
+            currentFeed = currentFeed,
+            canListSessions = canListSessions,
+            hasPendingReview = hasPendingReview,
+            entryMatchesCurrent = entryMatchesCurrent,
+        )
 
     @Composable
     fun Sheet() {

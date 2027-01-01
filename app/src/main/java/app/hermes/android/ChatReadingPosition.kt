@@ -1260,4 +1260,69 @@ internal class ChatReadingPositionStore(
                 }
             if (marks.isEmpty()) null else ChatReadingPosition(marks, scroll) to at
         }.getOrNull()
+
+    fun hydrateSession(
+        session: SessionState,
+        logged: Boolean,
+        canDisplayProfile: (String?) -> Boolean,
+        crossesForkBoundary: (SessionState) -> Boolean,
+        touch: Boolean = true,
+    ) {
+        if (!logged ||
+            session.readingPosition != null ||
+            session.hostedRoomKey != null ||
+            session.stale ||
+            session.placeholderSid
+        ) {
+            return
+        }
+        if (!canDisplayProfile(session.botProfile) || crossesForkBoundary(session)) return
+        val restored =
+            if (touch) {
+                readAny(session.botProfile, session.storedSessionId, session.sessionId)
+            } else {
+                peekAny(session.botProfile, session.storedSessionId, session.sessionId)
+            }
+        if (restored != null) session.readingPosition = restored
+    }
+
+    fun touchSession(
+        session: SessionState,
+        logged: Boolean,
+        canDisplayProfile: (String?) -> Boolean,
+        crossesForkBoundary: (SessionState) -> Boolean,
+    ) {
+        if (!logged ||
+            session.readingPosition == null ||
+            session.hostedRoomKey != null ||
+            session.stale ||
+            session.placeholderSid
+        ) {
+            return
+        }
+        if (!canDisplayProfile(session.botProfile) || crossesForkBoundary(session)) return
+        readAny(session.botProfile, session.storedSessionId, session.sessionId)
+    }
+
+    fun saveSessionNow(
+        session: SessionState,
+        logged: Boolean,
+        canDisplayProfile: (String?) -> Boolean,
+        crossesForkBoundary: (SessionState) -> Boolean,
+    ) {
+        if (!logged || !canDisplayProfile(session.botProfile)) return
+        val sid = stableReadingSessionId(session, crossesForkBoundary) ?: return
+        if (session.readingPosition == null && session.readingPositionRevision == 0) return
+        save(session.botProfile, sid, session.readingPosition)
+    }
+}
+
+internal fun stableReadingSessionId(
+    session: SessionState,
+    crossesForkBoundary: (SessionState) -> Boolean,
+): String? {
+    if (session.hostedRoomKey != null || session.stale || session.placeholderSid || crossesForkBoundary(session)) {
+        return null
+    }
+    return (session.storedSessionId ?: session.sessionId)?.takeIf { it.isNotBlank() }
 }

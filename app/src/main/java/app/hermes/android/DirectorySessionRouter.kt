@@ -1178,3 +1178,22 @@ internal class DirectorySessionRouter(
         return AliasMergeResult(survivor, duplicate.key, transferredComposer = true)
     }
 }
+
+internal fun sessionAliasesFrom(
+    directory: SessionDirectory,
+    archivedEntries: Collection<DirectorySession>,
+    forkLinks: Collection<SessionForkLink>,
+    profile: String,
+    id: String?,
+): Set<String> {
+    val index = SessionIdentityIndex.from(directory, archivedEntries, forkLinks)
+    val entry = index.findDirectoryEntry(profile, id) ?: return emptySet()
+    if (index.isFork(entry)) {
+        return listOf(entry.sessionId, entry.storedSessionId)
+            .filter(String::isNotBlank)
+            .mapTo(mutableSetOf()) { it.rawSessionId() }
+    }
+    return (entry.aliases - index.forkChildKeys)
+        .filter(String::isNotBlank)
+        .mapTo(mutableSetOf()) { it.rawSessionId() }
+}

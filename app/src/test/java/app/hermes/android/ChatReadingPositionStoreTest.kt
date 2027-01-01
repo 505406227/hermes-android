@@ -227,6 +227,101 @@ class ChatReadingPositionStoreTest {
         assertNotNull(writerA.peek("default", "s3"))
     }
 
+    @Test
+    fun sessionHelpersEnforceGuardConditionsAndTouchOnlyWhenRequested() {
+        val prefs = InMemoryReadingPrefs()
+        var clock = 100L
+        val store = ChatReadingPositionStore(prefs, "acct", maxEntries = 2, now = { clock })
+        val pos1 = ChatReadingPosition(listOf(ReadingMark(ReadingRow("assistant", 1L, null, 1L), null, 0, 80)), 100)
+        val pos2 = ChatReadingPosition(listOf(ReadingMark(ReadingRow("assistant", 2L, null, 2L), null, 0, 80)), 200)
+        val pos3 = ChatReadingPosition(listOf(ReadingMark(ReadingRow("assistant", 3L, null, 3L), null, 0, 80)), 300)
+
+        val session =
+            SessionState("s-1").apply {
+                botProfile = "alpha"
+                storedSessionId = "stored-1"
+                sessionId = "sid-1"
+                readingPosition = pos1
+            }
+        assertEquals("stored-1", stableReadingSessionId(session) { false })
+        assertNull(stableReadingSessionId(session) { true })
+        assertNull(stableReadingSessionId(SessionState("blank").apply { storedSessionId = "" }) { false })
+        assertNull(
+            stableReadingSessionId(
+                SessionState("room").apply {
+                    hostedRoomKey = "group:room"
+                    storedSessionId = "r-1"
+                },
+            ) { false },
+        )
+        assertNull(
+            stableReadingSessionId(
+                SessionState("stale").apply {
+                    stale = true
+                    storedSessionId = "st-1"
+                },
+            ) { false },
+        )
+        assertNull(
+            stableReadingSessionId(
+                SessionState("ph").apply {
+                    placeholderSid = true
+                    storedSessionId = "ph-1"
+                },
+            ) { false },
+        )
+
+        // Blocked saves do nothing (logged out, denied profile, or untouched session).
+        store.saveSessionNow(session, logged = false, canDisplayProfile = { true }, crossesForkBoundary = { false })
+        store.saveSessionNow(session, logged = true, canDisplayProfile = { false }, crossesForkBoundary = { false })
+        val untouched =
+            SessionState("u-1").apply {
+                botProfile = "alpha"
+                storedSessionId = "stored-u"
+            }
+        store.saveSessionNow(untouched, logged = true, canDisplayProfile = { true }, crossesForkBoundary = { false })
+        assertNull(store.peek("alpha", "stored-1"))
+        assertNull(store.peek("alpha", "stored-u"))
+
+        // Allowed save persists under storedSessionId.
+        store.saveSessionNow(session, logged = true, canDisplayProfile = { true }, crossesForkBoundary = { false })
+        clock = 200L
+        store.save("alpha", "stored-2", pos2)
+
+        // Hydrate with touch = false restores position without refreshing LRU order.
+        clock = 300L
+        session.readingPosition = null
+        store.hydrateSession(
+            session = session,
+            logged = false,
+            canDisplayProfile = { true },
+            crossesForkBoundary = { false },
+            touch = false,
+        )
+        assertNull(session.readingPosition)
+        store.hydrateSession(
+            session = session,
+            logged = true,
+            canDisplayProfile = { true },
+            crossesForkBoundary = { false },
+            touch = false,
+        )
+        assertEquals(pos1, session.readingPosition)
+        // Explicit touchSession refreshes stored-1 so stored-2 gets evicted instead.
+        clock = 400L
+        store.touchSession(session, logged = true, canDisplayProfile = { true }, crossesForkBoundary = { false })
+        clock = 500L
+        store.save("alpha", "stored-3", pos3)
+        assertEquals(pos1, store.peek("alpha", "stored-1"))
+        assertNull(store.peek("alpha", "stored-2"))
+        assertEquals(pos3, store.peek("alpha", "stored-3"))
+
+        // Clearing a previously set readingPosition bumps readingPositionRevision so saveSessionNow removes it.
+        session.readingPosition = null
+        store.saveSessionNow(session, logged = true, canDisplayProfile = { true }, crossesForkBoundary = { false })
+        assertNull(store.peek("alpha", "stored-1"))
+    }
+
     internal class InMemoryReadingPrefs(
         private val committed: () -> Boolean = { true },
     ) : SharedPreferences {

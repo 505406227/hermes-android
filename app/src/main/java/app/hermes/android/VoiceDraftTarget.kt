@@ -13,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
 
 /** Permission, capture, upload, retry and final text all belong to one visible, writable draft. */
 internal class VoiceDraftTarget(
@@ -273,4 +274,66 @@ internal fun rememberVoiceInput(
             )
         }
     }
+}
+
+@Composable
+internal fun rememberBoundVoiceInput(
+    lifecycle: Lifecycle,
+    foregroundReplies: ForegroundVoiceReplies,
+    state: ChatState,
+    session: SessionState,
+    activeChatProfile: String?,
+    currentRoom: HostedGroupRoom?,
+    uiAuth: Int,
+    profiles: BotProfileStore,
+    wave2: Wave2WorkspaceController,
+    navigation: MobileNavigation,
+    drawerOpen: Boolean,
+    attachmentIntake: AttachmentIntake,
+    turnCommands: RootTurnCommands,
+    access: RootSessionAccessPolicy,
+    handle401: (Int) -> Unit,
+): VoiceCaptureAction? {
+    fun currentVoiceGrant() = activeChatProfile?.takeIf(access::canChat)?.let(profiles::avatarGrant)
+    val voiceGrant = currentVoiceGrant()
+    BindForegroundVoiceReplies(foregroundReplies, lifecycle, session, activeChatProfile, voiceGrant) {
+        state.logged &&
+            state.authGeneration == uiAuth &&
+            state.current === session &&
+            voiceGrant != null &&
+            voiceGrant == currentVoiceGrant() &&
+            access.canDisplayProfile(session.botProfile) &&
+            currentRoom == null &&
+            !access.isSessionDenied(session) &&
+            navigation.page == HomePage.Chat &&
+            navigation.workspace == null &&
+            !drawerOpen
+    }
+    return rememberVoiceInput(
+        state = state,
+        session = session,
+        profile = activeChatProfile,
+        controller = wave2,
+        grant = ::currentVoiceGrant,
+        canRecord = {
+            val actual = session.botProfile ?: profiles.directory?.defaultProfile
+            actual == activeChatProfile &&
+                access.canChat(actual) &&
+                access.canEditTarget(session) &&
+                !access.isSessionDenied(session) &&
+                currentRoom == null &&
+                navigation.page == HomePage.Chat &&
+                navigation.workspace == null &&
+                !drawerOpen
+        },
+        onSend = { text ->
+            if (session.input == text &&
+                !attachmentIntake.isImporting(session) &&
+                blockedCommandNotice(text) == null
+            ) {
+                turnCommands.send(session, text, fromEditor = true)
+            }
+        },
+        onUnauthorized = handle401,
+    )
 }

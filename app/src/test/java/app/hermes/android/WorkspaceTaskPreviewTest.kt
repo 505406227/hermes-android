@@ -1,5 +1,12 @@
 package app.hermes.android
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -272,4 +279,309 @@ class WorkspaceTaskPreviewTest {
         assertFalse(live.enter())
         assertEquals(0, entered)
     }
+
+    @Test
+    fun activityPreviewAvailabilityRejectsEveryAuthOverlayAndTabFence() {
+        fun available(
+            taskAccessActive: Boolean = true,
+            authGeneration: Int = 5,
+            uiAuth: Int = 5,
+            directoryVerified: Boolean = true,
+            directoryDenied: Boolean = false,
+            workspace: HermesWorkspace? = HermesWorkspace.Directory(HomeTab.Activity),
+            overlay: NavigationOverlay? = null,
+            reviewActive: Boolean = false,
+            stopRequestActive: Boolean = false,
+            openResultActive: Boolean = false,
+            commandPaletteVisible: Boolean = false,
+        ): Boolean =
+            isActivityPreviewAvailable(
+                taskAccessActive = taskAccessActive,
+                authGeneration = authGeneration,
+                uiAuth = uiAuth,
+                directoryVerified = directoryVerified,
+                directoryDenied = directoryDenied,
+                workspace = workspace,
+                overlay = overlay,
+                reviewActive = reviewActive,
+                stopRequestActive = stopRequestActive,
+                openResultActive = openResultActive,
+                commandPaletteVisible = commandPaletteVisible,
+            )
+
+        assertTrue(available())
+        assertFalse(available(taskAccessActive = false))
+        assertFalse(available(authGeneration = 4, uiAuth = 5))
+        assertFalse(available(directoryVerified = false))
+        assertFalse(available(directoryDenied = true))
+        assertFalse(available(workspace = HermesWorkspace.Directory(HomeTab.Resources)))
+        assertFalse(available(workspace = null))
+        assertFalse(available(overlay = NavigationOverlay.Directory))
+        assertFalse(available(reviewActive = true))
+        assertFalse(available(stopRequestActive = true))
+        assertFalse(available(openResultActive = true))
+        assertFalse(available(commandPaletteVisible = true))
+    }
+
+    @Test
+    fun activityPromptRequiresMatchingStartedAtAndReferenceIdenticalPendingPart() {
+        val original = Part.Approval("req-1", "", "执行操作", listOf("once", "deny"))
+        val copy = original.copy()
+        val turn = LiveTurn().apply { parts = listOf(original) }
+        val session =
+            SessionState("s1").apply {
+                botProfile = "rose"
+                sessionId = "sid-1"
+                live = turn
+            }
+        val target =
+            InboxTarget.Prompt(
+                session.key,
+                startedAt = turn.startedAt,
+                section = original.promptSection(),
+                prompt = original,
+            )
+
+        assertTrue(shouldReviewActivityPrompt(target, session, { _, _ -> false }, { true }))
+        assertFalse(
+            shouldReviewActivityPrompt(
+                target.copy(startedAt = turn.startedAt + 1L),
+                session,
+                { _, _ -> false },
+                { true },
+            ),
+        )
+        assertFalse(shouldReviewActivityPrompt(target.copy(prompt = copy), session, { _, _ -> false }, { true }))
+        assertFalse(shouldReviewActivityPrompt(target, session, { _, _ -> true }, { true }))
+        assertFalse(shouldReviewActivityPrompt(target, session, { _, _ -> false }, { false }))
+
+        session.live?.parts = listOf(original.copy(resolved = "once"))
+        assertFalse(
+            shouldReviewActivityPrompt(
+                target.copy(prompt = session.live?.parts?.first()),
+                session,
+                { _, _ -> false },
+                { true },
+            ),
+        )
+    }
+
+    @Test
+    fun dispatchActivityPreviewEnterCoversAllThreeSourceBranchesAndLeaveGuards() {
+        val entry = DirectorySession(profileSessionKey("rose", "sid-1"), emptySet(), "周报", 0L, running = false)
+        val events = mutableListOf<String>()
+
+        fun enter(
+            source: InboxTarget,
+            run: MessageFeedRow? = null,
+            current: Boolean = true,
+            canLeave: Boolean = true,
+            matchesCurrent: Boolean = true,
+            currentRoomKey: String? = room.key,
+        ) = dispatchActivityPreviewEnter(
+            source = source,
+            run = run,
+            current = { current },
+            canLeave = { canLeave },
+            openDirect = { events += "direct:${it.sessionId}" },
+            entryMatchesCurrent = { matchesCurrent },
+            onRequestPrompt = { events += "prompt" },
+            openRoom = { events += "room:${it.key}" },
+            currentHostedRoomKey = { currentRoomKey },
+            onRequestGroupAction = { events += "group:${it.room.key}" },
+        )
+
+        enter(InboxTarget.Directory(entry), current = false)
+        enter(InboxTarget.Directory(entry), canLeave = false)
+        assertTrue(events.isEmpty())
+
+        enter(InboxTarget.Directory(entry), run = null, matchesCurrent = true)
+        assertEquals(listOf("direct:${entry.sessionId}", "prompt"), events)
+
+        events.clear()
+        enter(InboxTarget.Directory(entry), run = null, matchesCurrent = false)
+        assertEquals(listOf("direct:${entry.sessionId}"), events)
+
+        events.clear()
+        val dummyRun =
+            MessageFeedRow(
+                SessionSidebarItem("run", "周报", "运行中", false, 0L, {}, entry, profileName = "rose"),
+                MessageSummary("进度", 0L, 0, MessageStatus.Working),
+                null,
+            )
+        enter(InboxTarget.Directory(entry), run = dummyRun, matchesCurrent = true)
+        assertEquals(listOf("direct:${entry.sessionId}"), events)
+
+        events.clear()
+        enter(InboxTarget.Group(room), run = null, currentRoomKey = room.key)
+        assertEquals(listOf("room:${room.key}", "group:${room.key}"), events)
+
+        events.clear()
+        enter(InboxTarget.Group(room), run = null, currentRoomKey = "other")
+        assertEquals(listOf("room:${room.key}"), events)
+
+        events.clear()
+        enter(InboxTarget.Group(room), run = dummyRun, currentRoomKey = room.key)
+        assertEquals(listOf("room:${room.key}"), events)
+
+        events.clear()
+        enter(InboxTarget.Prompt("s1"))
+        assertTrue(events.isEmpty())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun dispatchActivityRunPreviewReviewsMatchingTaskOrPreviewsTargetOrShowsChangedHint() =
+        runBlocking {
+            Dispatchers.setMain(UnconfinedTestDispatcher())
+            try {
+                withDashboardTestApi { _, api ->
+                    val state =
+                        ChatState(
+                            ComposerDraftStore(ChatReadingPositionStoreTest.InMemoryReadingPrefs()),
+                        ).apply { logged = true }
+                    val profiles =
+                        BotProfileStore(
+                            BotProfileClient { _, _, _ -> error("No profile requests") },
+                            loadDirectory = { NativeProfileDirectory("rose", listOf("rose")) },
+                            dispatcher = Dispatchers.Unconfined,
+                        )
+                    profiles.refreshDirectory()
+                    val sprint =
+                        SprintWorkspaceController(
+                            OfflineComposerFixture(),
+                            api,
+                            requireNotNull(api.taskAccountKey()),
+                            state.appScope,
+                            { state.authGeneration },
+                            { state.logged },
+                        )
+                    val taskAccess = TaskAccess(api, state, profiles, sprint)
+                    try {
+                        val orphanRow =
+                            MessageFeedRow(
+                                SessionSidebarItem("orphan", "无来源", "运行中", false, 0L, {}, profileName = "rose"),
+                                MessageSummary("进度", 0L, 0, MessageStatus.Working),
+                                null,
+                            )
+                        val reviewed = mutableListOf<CommandCenterItem>()
+                        val previewed = mutableListOf<Pair<InboxTarget, MessageFeedRow>>()
+                        val hints = mutableListOf<String>()
+
+                        assertFalse(
+                            dispatchActivityRunPreview(
+                                row = orphanRow,
+                                hasPendingReview = false,
+                                activityAvailable = true,
+                                currentFeed = listOf(orphanRow),
+                                snapshotItems = emptyList(),
+                                taskAccess = taskAccess,
+                                onReviewTask = { reviewed += it },
+                                onPreviewTask = { target, row -> previewed += target to row },
+                                onHint = { hints += it },
+                            ),
+                        )
+                        assertEquals(listOf("任务状态已变化。请刷新动态。"), hints)
+                        assertTrue(reviewed.isEmpty())
+                        assertTrue(previewed.isEmpty())
+
+                        // Group row without matching snapshot item falls back to previewTask.
+                        val groupRow =
+                            MessageFeedRow(
+                                SessionSidebarItem("grp", "周报", "运行中", false, 0L, {}, profileName = "rose"),
+                                MessageSummary("进度", 0L, 0, MessageStatus.Working),
+                                null,
+                                room = room,
+                            )
+                        assertTrue(
+                            dispatchActivityRunPreview(
+                                row = groupRow,
+                                hasPendingReview = false,
+                                activityAvailable = true,
+                                currentFeed = listOf(groupRow),
+                                snapshotItems = emptyList(),
+                                taskAccess = taskAccess,
+                                onReviewTask = { reviewed += it },
+                                onPreviewTask = { target, row -> previewed += target to row },
+                                onHint = { hints += it },
+                            ),
+                        )
+                        assertEquals(1, previewed.size)
+                        assertEquals(InboxTarget.Group(room), previewed.first().first)
+
+                        // Matching active snapshot item with canStop routes to reviewTask.
+                        val local =
+                            SessionState("loc").apply {
+                                botProfile = "rose"
+                                sessionId = "sid-run"
+                                live = LiveTurn()
+                            }
+                        val owner = requireNotNull(taskAccess.owner("rose"))
+                        val location = TaskLocation.capture(owner, local, local.live!!.startedAt)
+                        val runRow =
+                            MessageFeedRow(
+                                SessionSidebarItem("run-row", "任务", "运行中", false, 0L, {}, profileName = "rose"),
+                                MessageSummary("进度", 0L, 0, MessageStatus.Working),
+                                shelf = null,
+                                local = local,
+                            )
+                        val item =
+                            CommandCenterItem(
+                                id = "cmd-1",
+                                dedupKey = "k-1",
+                                source =
+                                    CommandCenterSource(
+                                        serverId = owner.server,
+                                        serverLabel = "本机",
+                                        profile = "rose",
+                                        agentLabel = "Rose",
+                                        sessionId = "sid-run",
+                                        sessionTitle = "任务",
+                                        runId = "run-1",
+                                        owner = owner,
+                                        location = location,
+                                    ),
+                                category = CommandCenterCategory.ACTIVE_RUN,
+                                stage = CommandCenterStage.RUNNING,
+                                title = "任务",
+                                canStop = true,
+                            )
+                        assertTrue(
+                            dispatchActivityRunPreview(
+                                row = runRow,
+                                hasPendingReview = false,
+                                activityAvailable = true,
+                                currentFeed = listOf(runRow),
+                                snapshotItems = listOf(item),
+                                taskAccess = taskAccess,
+                                onReviewTask = { reviewed += it },
+                                onPreviewTask = { target, row -> previewed += target to row },
+                                onHint = { hints += it },
+                            ),
+                        )
+                        assertEquals(listOf(item), reviewed)
+
+                        // Blocked by pending review or unavailable activity skips all callbacks.
+                        assertFalse(
+                            dispatchActivityRunPreview(
+                                row = runRow,
+                                hasPendingReview = true,
+                                activityAvailable = true,
+                                currentFeed = listOf(runRow),
+                                snapshotItems = listOf(item),
+                                taskAccess = taskAccess,
+                                onReviewTask = { reviewed += it },
+                                onPreviewTask = { target, row -> previewed += target to row },
+                                onHint = { hints += it },
+                            ),
+                        )
+                        assertEquals(1, reviewed.size)
+                    } finally {
+                        state.appScope.cancel()
+                    }
+                }
+            } finally {
+                Dispatchers.resetMain()
+            }
+        }
 }

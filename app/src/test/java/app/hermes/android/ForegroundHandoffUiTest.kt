@@ -211,4 +211,83 @@ class ForegroundHandoffUiTest {
         assertNull(onLock)
         assertNull(onPresent)
     }
+
+    @Test
+    fun recoveryFenceRejectsLockPauseMobileActionProfileChangeAndStaleRevision() {
+        var retried = 0
+        var reviewed = 0
+        var visible = true
+        var hasAccount = true
+        var accountReady = true
+        var resumed = true
+        var unlocked = true
+        var mobileActionBusy = false
+        var currentProfile: String? = owner.botProfile
+        var privateChat = true
+        var canShow = true
+        var latestItem: ForegroundHandoffItem? = pending
+
+        fun makeRecovery(failure: ForegroundHandoffRetry): HandoffRecovery =
+            guardHandoffRecovery(
+                item = pending,
+                failure = failure,
+                onReviewReceipt = { reviewed++ },
+                visible = { visible },
+                hasDashboardAccount = { hasAccount },
+                handoffAccountReady = { accountReady },
+                lifecycleResumed = { resumed },
+                resultUnlocked = { unlocked },
+                hasMobileActionChat = { mobileActionBusy },
+                currentSessionProfile = { currentProfile },
+                handoffPrivateChat = { privateChat },
+                canShowHandoff = { canShow },
+                readLatestItem = { latestItem },
+            )
+
+        val retryAction =
+            makeRecovery(ForegroundHandoffRetry(ForegroundHandoffRetryReason.NETWORK, 0L) { retried++ }).action!!
+        val reviewAction =
+            makeRecovery(
+                ForegroundHandoffRetry(ForegroundHandoffRetryReason.REVIEW_RECEIPT, 0L) { error("No replay") },
+            ).action!!
+
+        visible = false
+        retryAction()
+        visible = true
+        hasAccount = false
+        retryAction()
+        hasAccount = true
+        accountReady = false
+        retryAction()
+        accountReady = true
+        resumed = false
+        retryAction()
+        resumed = true
+        unlocked = false
+        retryAction()
+        unlocked = true
+        mobileActionBusy = true
+        retryAction()
+        mobileActionBusy = false
+        currentProfile = "other"
+        retryAction()
+        currentProfile = owner.botProfile
+        privateChat = false
+        retryAction()
+        privateChat = true
+        canShow = false
+        retryAction()
+        canShow = true
+        latestItem = pending.copy(revision = pending.revision + 1L)
+        retryAction()
+        reviewAction()
+        assertEquals(0, retried)
+        assertEquals(0, reviewed)
+
+        latestItem = pending
+        retryAction()
+        reviewAction()
+        assertEquals(1, retried)
+        assertEquals(1, reviewed)
+    }
 }

@@ -7,6 +7,14 @@ import androidx.compose.runtime.remember
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 
+internal fun resolveHostedGroupTargets(
+    groups: HostedGroups,
+    canDisplayProfile: (String?) -> Boolean,
+): List<CronRoomDeliveryOption> =
+    groups.rooms
+        .filter { it.created && canDisplayProfile(it.profile) && groups.canReadRoom(it) }
+        .map { CronRoomDeliveryOption(roomId = it.id, hostProfile = it.profile, roomName = it.name) }
+
 @Composable
 internal fun RootScheduleWorkspacePage(
     page: HermesWorkspace.Schedule,
@@ -19,11 +27,19 @@ internal fun RootScheduleWorkspacePage(
     sprint: SprintWorkspaceController,
     workspaces: WorkspaceReadStores,
     verifiedRoutes: List<String>,
-    hostedGroupTargets: List<CronRoomDeliveryOption>,
+    hostedGroupTargets: List<CronRoomDeliveryOption> = emptyList(),
     scheduledDrafts: ScheduledDraftStore,
     openScheduledInquiry: (ScheduledInquiry, Int, String?) -> Boolean,
     onUnauthorized: (Int) -> Unit,
+    groups: HostedGroups? = null,
+    canDisplayProfile: ((String?) -> Boolean)? = null,
 ) {
+    val resolvedHostedGroupTargets =
+        if (groups != null && canDisplayProfile != null) {
+            resolveHostedGroupTargets(groups, canDisplayProfile)
+        } else {
+            hostedGroupTargets
+        }
     key(page.sourceProfile, page.blueprint, page.requestedOwner) {
         val profile = page.sourceProfile
         if (isScheduleOwnerMismatch(page, taskAccess::retains)) {
@@ -40,7 +56,7 @@ internal fun RootScheduleWorkspacePage(
                     val label = profiles.summaries[prof]?.label?.takeIf(String::isNotBlank) ?: prof
                     prof to label
                 }
-            val authorizedRoomWires = hostedGroupTargets.mapTo(mutableSetOf()) { it.wireTarget }
+            val authorizedRoomWires = resolvedHostedGroupTargets.mapTo(mutableSetOf()) { it.wireTarget }
             val client =
                 remember(api, verifiedRoutes, profile, authorizedRoomWires) {
                     api.scheduledTasks(
@@ -101,7 +117,7 @@ internal fun RootScheduleWorkspacePage(
                         },
                     )
                 },
-                hostedGroupTargets = hostedGroupTargets,
+                hostedGroupTargets = resolvedHostedGroupTargets,
                 onLoadCatalog = { owner ->
                     sprint.loadModelCatalog(
                         owner,

@@ -806,4 +806,66 @@ class ComposerHistoryTest {
         assertFalse(stale.insert("旧值"))
         assertEquals("a🙂c", session.input)
     }
+
+    @Test fun inputHistoryGrantForTargetEnforcesEveryScopeAndRevocationGuard() {
+        val target =
+            SessionState("s-1").apply {
+                botProfile = "alpha"
+                sessionId = "sid-1"
+            }
+        val other =
+            SessionState("s-2").apply {
+                botProfile = "alpha"
+                sessionId = "sid-2"
+            }
+
+        fun grant(
+            session: SessionState = target,
+            current: SessionState = session,
+            mode: UsageMode = UsageMode.Standard,
+            canEdit: Boolean = true,
+            slot: String? = "draft-1",
+            hasRoom: Boolean = false,
+            avatarGrant: Long? = 42L,
+            canReceive: Boolean = true,
+        ): Long? =
+            inputHistoryGrantForTarget(
+                target = session,
+                currentSession = current,
+                activeMode = mode,
+                canEditTarget = { canEdit },
+                roomSlot = { slot },
+                hasRoomForDraft = { hasRoom },
+                avatarGrant = { avatarGrant },
+                canReceiveChat = { _, g -> canReceive && g == 42L },
+            )
+
+        assertEquals(42L, grant())
+        assertNull(grant(session = SessionState("no-profile")))
+        assertNull(grant(mode = UsageMode.Minimal))
+        assertNull(grant(current = other))
+        assertNull(grant(canEdit = false))
+        assertNull(
+            grant(
+                session =
+                    SessionState("stale").apply {
+                        botProfile = "alpha"
+                        stale = true
+                    },
+            ),
+        )
+        assertNull(
+            grant(
+                session =
+                    SessionState("room").apply {
+                        botProfile = "alpha"
+                        hostedRoomKey = "group:alpha:r1"
+                    },
+            ),
+        )
+        assertNull(grant(slot = "draft-room", hasRoom = true))
+        assertEquals(42L, grant(slot = null, hasRoom = true))
+        assertNull(grant(avatarGrant = null))
+        assertNull(grant(canReceive = false))
+    }
 }

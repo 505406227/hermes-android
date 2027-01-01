@@ -383,3 +383,144 @@ internal fun ExternalShortcutAction.shortcutIssue(
         ExternalShortcutAction.SearchInConversation -> if (canOpenSearch()) null else R.string.parity_tools_unavailable
         else -> null
     }
+
+internal enum class ExternalShortcutGuard {
+    Ignore,
+    CloseDrawer,
+    Dispatch,
+}
+
+internal fun authorizedBotPairs(
+    verifiedRoutes: List<String>,
+    summaries: Map<String, BotProfileSummary>,
+): List<Pair<String, String>> =
+    verifiedRoutes.map { profile ->
+        val label = summaries[profile]?.label?.takeIf(String::isNotBlank) ?: profile
+        profile to label
+    }
+
+internal fun resolveSelectedBot(
+    action: ExternalShortcutAction,
+    authorizedBots: List<Pair<String, String>>,
+    taskAccess: TaskAccess,
+): TaskOwner? =
+    (action as? ExternalShortcutAction.SwitchBotIndex)?.let {
+        authorizedBots.getOrNull(it.index)?.first?.let(taskAccess::owner)
+    }
+
+internal fun evaluateExternalShortcutGuard(
+    action: ExternalShortcutAction,
+    hasPendingReview: Boolean,
+    hasComposition: Boolean,
+    drawerOpen: Boolean,
+    chatOwnsKeyboard: Boolean,
+): ExternalShortcutGuard {
+    if (action == ExternalShortcutAction.SendMessage) return ExternalShortcutGuard.Ignore
+    if (hasPendingReview || hasComposition) return ExternalShortcutGuard.Ignore
+    if (action == ExternalShortcutAction.DismissOrStop && drawerOpen) {
+        return ExternalShortcutGuard.CloseDrawer
+    }
+    if (!chatOwnsKeyboard &&
+        action != ExternalShortcutAction.DismissOrStop &&
+        !(action == ExternalShortcutAction.ToggleSidebar && drawerOpen)
+    ) {
+        return ExternalShortcutGuard.Ignore
+    }
+    return ExternalShortcutGuard.Dispatch
+}
+
+internal fun handleChatExternalShortcut(
+    action: ExternalShortcutAction,
+    context: Context,
+    shortcutLocale: HermesLocale,
+    state: ChatState,
+    session: SessionState,
+    uiAuth: Int,
+    minimal: Boolean,
+    drawerOpen: Boolean,
+    hasPendingReview: Boolean,
+    chatOwnsKeyboard: Boolean,
+    authorizedBots: List<Pair<String, String>>,
+    profiles: BotProfileStore,
+    parity: ParityRootState,
+    taskAccess: TaskAccess,
+    navigation: MobileNavigation,
+    transcriptTools: TranscriptToolController,
+    onCloseDrawer: () -> Unit,
+    onToggleSidebar: () -> Unit,
+    onNewChat: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenBotDraft: (String, Int) -> Unit,
+    inStandardMode: ((Resources) -> String, NavigationOrigin?, () -> Boolean, () -> Unit) -> Unit,
+): Boolean {
+    when (
+        evaluateExternalShortcutGuard(
+            action = action,
+            hasPendingReview = hasPendingReview,
+            hasComposition = session.composerEditor.composition != null,
+            drawerOpen = drawerOpen,
+            chatOwnsKeyboard = chatOwnsKeyboard,
+        )
+    ) {
+        ExternalShortcutGuard.Ignore -> return false
+        ExternalShortcutGuard.CloseDrawer -> {
+            onCloseDrawer()
+            return true
+        }
+        ExternalShortcutGuard.Dispatch -> Unit
+    }
+    val source = navigation.captureOrigin(session)
+    val selectedBot = resolveSelectedBot(action, authorizedBots, taskAccess)
+
+    fun ready(): Boolean {
+        val issue =
+            action.shortcutIssue(
+                selectedBot,
+                profiles.directory?.profiles.orEmpty(),
+                { profile -> if (profiles.canStartChat(profile)) taskAccess.owner(profile) else null },
+            ) {
+                transcriptTools.canOpen()
+            }
+        if (issue == null) return true
+        state.hint = context.forHermesLocale(shortcutLocale).resources.getString(issue)
+        return false
+    }
+    if (!ready()) return true
+
+    fun performAction(): Boolean =
+        handleParityExternalShortcut(
+            action = action,
+            parity = parity,
+            authorizedBots = authorizedBots,
+            onRequestStop = {
+                if (chatOwnsKeyboard && session.live?.finished == false) {
+                    parity.chooseStop(session, taskAccess.locate(session))
+                }
+            },
+            onNewChat = onNewChat,
+            onOpenSettings = onOpenSettings,
+            onToggleSidebar = onToggleSidebar,
+            onSelectBot = { target ->
+                if (selectedBot != null &&
+                    selectedBot.profile == target &&
+                    taskAccess.retains(selectedBot)
+                ) {
+                    onOpenBotDraft(target, uiAuth)
+                } else {
+                    state.hint =
+                        context
+                            .forHermesLocale(shortcutLocale)
+                            .resources
+                            .getString(R.string.parity_start_unavailable)
+                }
+            },
+            onTranscriptTool = transcriptTools::open,
+            onAdjacent = { navigation.requestAdjacent(session, it) },
+        )
+    return if (minimal && action.requiresStandardMode) {
+        inStandardMode(action::shortcutTitle, source, ::ready) { performAction() }
+        true
+    } else {
+        performAction()
+    }
+}

@@ -687,4 +687,40 @@ class RootResultAndInboxHostTest {
         assertEquals(setOf(lateA.key), unreadKeys)
         assertFalse(markers.marked(markKeyA))
     }
+
+    @Test
+    fun unreadResultsForSessionFiltersByUnreadAndQualifiedSessionKeys() {
+        val targetUnread = sampleResult(task = "t-1", profile = "alpha", owner = "sid-1")
+        val targetRead = sampleResult(task = "t-2", profile = "alpha", owner = "sid-1").copy(unread = false)
+        val otherSession = sampleResult(task = "t-3", profile = "alpha", owner = "sid-2")
+        val otherProfile = sampleResult(task = "t-4", profile = "beta", owner = "sid-1")
+        val groupResult = sampleResult(task = "t-5", kind = ResultKind.Group, profile = "alpha", owner = "sid-1")
+        val all = listOf(targetUnread, targetRead, otherSession, otherProfile, groupResult)
+
+        assertEquals(emptyList<TaskResult>(), unreadResultsForSession(emptySet(), all))
+        assertEquals(
+            listOf(targetUnread),
+            unreadResultsForSession(setOf(profileSessionKey("alpha", "sid-1")), all),
+        )
+    }
+
+    @Test
+    fun pendingGroupsForReturnsDistinctGroupsOnlyInMinimalMode() {
+        val roomA = sampleRoom(keyId = "room-a")
+        val roomB = sampleRoom(keyId = "room-b")
+        val firstA = InboxTarget.Group(room = roomA)
+        val duplicateA = InboxTarget.Group(room = roomA, pendingSend = true)
+        val targetB = InboxTarget.Group(room = roomB)
+        val items =
+            listOf(
+                InboxItem("a1", "Group A", "", firstA),
+                InboxItem("p", "Prompt", "", InboxTarget.Prompt("s1")),
+                InboxItem("a2", "Group A", "", duplicateA),
+                InboxItem("d", "Dir", "", InboxTarget.Directory(sampleDirectory())),
+                InboxItem("b1", "Group B", "", targetB),
+            )
+
+        assertEquals(emptyList<InboxTarget.Group>(), pendingGroupsFor(items, minimal = false))
+        assertEquals(listOf(firstA, targetB), pendingGroupsFor(items, minimal = true))
+    }
 }

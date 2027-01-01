@@ -2413,3 +2413,52 @@ internal class Wave2WorkspaceController(
                     (sid == canonicalSessionId || sid.rawSessionId() == canonicalSessionId.rawSessionId())
             }.map { it.key }
 }
+
+internal fun Wave2WorkspaceController.hermesFeaturesForAuthority(
+    api: Api,
+    isPrivateAuthority: Boolean,
+): HermesFeatures = if (isPrivateAuthority) hermesFeatures(api) else HermesFeatures()
+
+internal fun buildChatReactionsSlice(
+    wave2: Wave2WorkspaceController,
+    session: SessionState,
+    activeChatProfile: String?,
+    isPrivateAuthority: Boolean,
+    state: ChatState,
+    taskAccess: TaskAccess,
+    uiAuth: Int,
+    handle401: (Int) -> Unit,
+): ChatReactionsSlice {
+    val shown = wave2.visibleReactions(session)
+    return ChatReactionsSlice(
+        reactionsByRowId = shown,
+        pendingReactionByRowId = wave2.pendingReactionBySession[session.key].orEmpty(),
+        allowReactions =
+            isPrivateAuthority &&
+                session.sessionId != null &&
+                !session.directoryViewOnly,
+        onToggleReaction =
+            if (isPrivateAuthority && session.sessionId != null && activeChatProfile != null) {
+                val owner = TimelineLocation(session.key, null).boundTo(session)
+                val location = taskAccess.locate(session)
+                val react: (Long, String?) -> Unit = { rowId, emoji ->
+                    wave2.toggleMessageReaction(
+                        session,
+                        activeChatProfile,
+                        rowId,
+                        emoji,
+                        uiAuth,
+                        handle401,
+                        shown[rowId].orEmpty(),
+                    ) {
+                        state.current === session &&
+                            owner.belongsTo(session) &&
+                            taskAccess.actionable(location) === session
+                    }
+                }
+                react
+            } else {
+                null
+            },
+    )
+}

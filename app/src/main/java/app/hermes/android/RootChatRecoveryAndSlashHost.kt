@@ -2,6 +2,7 @@ package app.hermes.android
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -648,4 +649,270 @@ internal fun buildChatRewriteAsNewAction(
             }
         )
         else -> null
+    }
+
+@Composable
+internal fun ObserveTimelineProgressiveLoad(
+    timelineReading: TimelineReading,
+    historySessionId: String?,
+    mayRead: Boolean,
+    currentRoom: HostedGroupRoom?,
+) {
+    LaunchedEffect(timelineReading, historySessionId, mayRead, currentRoom) {
+        if (mayRead && currentRoom == null && !historySessionId.isNullOrBlank()) {
+            timelineReading.loadAllProgressively()
+        }
+    }
+}
+
+@Composable
+internal fun ObserveHistoryErrorRecovery(
+    historyError: String?,
+    session: SessionState,
+    parity: ParityRootState,
+    taskAccess: TaskAccess,
+    api: Api,
+    accountKey: String,
+) {
+    LaunchedEffect(historyError, session.key) {
+        val errText = historyError?.takeIf(String::isNotBlank) ?: return@LaunchedEffect
+        parity.errorRecoveryController.recoveries.record(
+            taskAccess,
+            session,
+            ErrorSignal(
+                rawMessage = errText,
+                partialState = ErrorPartialExecutionState(draftPreserved = false),
+                serverOrigin = api.origin.toString().trimEnd('/'),
+                accountId = accountKey,
+                botProfile = session.botProfile,
+                sessionId = session.sessionId ?: session.key,
+            ),
+            RecoveryKind.History,
+        )
+    }
+}
+
+internal fun chatRecoveryActionsOrNull(
+    recovery: RecoveryTicket?,
+    currentRoom: HostedGroupRoom?,
+    session: SessionState,
+    state: ChatState,
+    parity: ParityRootState,
+    taskAccess: TaskAccess,
+    navigation: MobileNavigation,
+    isWorkspaceOpen: () -> Boolean,
+    sprint: SprintWorkspaceController,
+    activeParamState: SessionParameterState?,
+    compactActiveSession: (() -> Unit)?,
+    reviewSessionControl: (SlashCommandId, ComposerCommand?) -> Unit,
+    canChat: (String?) -> Boolean,
+    canEditTarget: (SessionState) -> Boolean,
+    onRetryHistory: () -> Unit,
+    onRetryLast: () -> Unit,
+    onChangedDirectory: (String) -> Unit,
+    onSwitchServer: () -> Unit,
+    onOpenBotDraft: (String, Int) -> Unit,
+): (@Composable (() -> Unit) -> Unit)? =
+    if (recovery == null || currentRoom != null) {
+        null
+    } else {
+        { focus ->
+            RootChatRecoveryActionsHost(
+                recovery = recovery,
+                focus = focus,
+                session = session,
+                state = state,
+                parity = parity,
+                taskAccess = taskAccess,
+                navigation = navigation,
+                isWorkspaceOpen = isWorkspaceOpen,
+                sprint = sprint,
+                activeParamState = activeParamState,
+                compactActiveSession = compactActiveSession,
+                reviewSessionControl = reviewSessionControl,
+                canChat = canChat,
+                canEditTarget = canEditTarget,
+                onRetryHistory = onRetryHistory,
+                onRetryLast = onRetryLast,
+                onChangedDirectory = onChangedDirectory,
+                onSwitchServer = onSwitchServer,
+                onOpenBotDraft = onOpenBotDraft,
+            )
+        }
+    }
+
+internal fun isSlashCommandAllowed(
+    minimal: Boolean,
+    chatOwnsKeyboard: Boolean,
+    canEditTarget: Boolean,
+    currentRoom: HostedGroupRoom?,
+    showVerifiedHistory: Boolean,
+    showSessionHistory: Boolean,
+    canChat: Boolean,
+    isImporting: Boolean,
+    taskAccess: TaskAccess,
+    commandRoute: Long,
+    reviewedTask: TaskLocation?,
+    session: SessionState,
+): Boolean =
+    !minimal &&
+        chatOwnsKeyboard &&
+        canEditTarget &&
+        (
+            if (currentRoom == null) {
+                showVerifiedHistory
+            } else {
+                showSessionHistory
+            }
+        ) &&
+        canChat &&
+        !isImporting &&
+        taskAccess.routeEpoch == commandRoute &&
+        (
+            taskAccess.actionable(reviewedTask) === session ||
+                reviewedTask == null &&
+                session.sessionId == null
+        )
+
+internal fun dispatchChatSlashCommand(
+    request: ComposerCommand,
+    session: SessionState,
+    minimal: Boolean,
+    parity: ParityRootState,
+    taskAccess: TaskAccess,
+    reviewedTask: TaskLocation?,
+    topBarActions: RootChatTopBarActions,
+    sidePanel: ChatPanelMotion?,
+    transcriptTools: TranscriptToolController,
+    chooseCommandStop: (String) -> Unit,
+    reviewSessionControl: (SlashCommandId, ComposerCommand?) -> Unit,
+    chatOwnsKeyboard: () -> Boolean,
+    canEditTarget: (SessionState) -> Boolean,
+    isImporting: (SessionState) -> Boolean,
+    onNewChat: () -> Unit,
+) {
+    val issue = request.issue()
+
+    fun unavailable() {
+        session.queueNotice = "当前会话暂不支持这项操作。原稿已保留。"
+    }
+    if (issue != null) {
+        session.queueNotice = issue
+    } else {
+        when (request.id) {
+            SlashCommandId.New -> request.open { onNewChat() }
+            SlashCommandId.Stop -> chooseCommandStop(request.draft.input)
+            SlashCommandId.Compact, SlashCommandId.Fast ->
+                reviewSessionControl(request.id, request)
+            SlashCommandId.Journey ->
+                request.open {
+                    parity.openRoute(ParityRoute.StarMap)
+                }
+            SlashCommandId.Agents ->
+                request.open {
+                    topBarActions.openAgentsDestination(sidePanel)
+                }
+            SlashCommandId.Title -> {
+                topBarActions.openTitleRenameOrNotice(request) {
+                    !minimal &&
+                        chatOwnsKeyboard() &&
+                        canEditTarget(session) &&
+                        !isImporting(session) &&
+                        taskAccess.actionable(reviewedTask) === session
+                }
+            }
+            SlashCommandId.Save ->
+                transcriptTools.openShareFromCommand(request, ::unavailable)
+            SlashCommandId.Rollback ->
+                request.open {
+                    parity.openRoute(
+                        ParityRoute.VaultAndConfig(VaultConfigTab.CHECKPOINTS),
+                    )
+                }
+            SlashCommandId.Palette ->
+                request.open {
+                    parity.commandPaletteController.open()
+                }
+            else -> unavailable()
+        }
+    }
+}
+
+internal fun buildConfirmWorkflowTurnAction(
+    isPrivateAuthority: Boolean,
+    session: SessionState,
+    state: ChatState,
+    uiAuth: Int,
+    activeChatProfile: String?,
+    isSessionDenied: (SessionState) -> Boolean,
+    crossesForkBoundary: (SessionState) -> Boolean,
+    onStartNative: suspend (SessionState, String, String, String) -> Boolean,
+): (suspend (WorkflowReview) -> Boolean)? =
+    if (isPrivateAuthority && session.sessionId != null) {
+        { review ->
+            state.logged &&
+                state.current === session &&
+                state.authGeneration == uiAuth &&
+                session.botProfile == activeChatProfile &&
+                !isSessionDenied(session) &&
+                !crossesForkBoundary(session) &&
+                onStartNative(
+                    session,
+                    review.prompt,
+                    review.id,
+                    review.display,
+                )
+        }
+    } else {
+        null
+    }
+
+internal fun buildLoadHandoffAction(
+    handoffProfile: String?,
+    wave2: Wave2WorkspaceController,
+    session: SessionState,
+    uiAuth: Int,
+    handle401: (Int) -> Unit,
+): (suspend (ComposerCommand) -> List<String>)? =
+    if (handoffProfile != null) {
+        { request ->
+            wave2.loadHandoffPlatforms(
+                session,
+                handoffProfile,
+                uiAuth,
+                request.draft::current,
+                handle401,
+            )
+        }
+    } else {
+        null
+    }
+
+internal fun buildConfirmHandoffAction(
+    handoffProfile: String?,
+    wave2: Wave2WorkspaceController,
+    session: SessionState,
+    uiAuth: Int,
+    handle401: (Int) -> Unit,
+): ((String, Set<String>, ComposerCommand, () -> Unit) -> Unit)? =
+    if (handoffProfile != null) {
+        { platform, configured, request, queued ->
+            wave2.confirmHandoff(
+                session,
+                handoffProfile,
+                platform,
+                uiAuth,
+                handle401,
+                configured = configured,
+                allowed = request.draft::current,
+                onSuccess = {
+                    if (request.draft.current()) {
+                        session.queueNotice = "转交请求已受理。请在接收平台核对结果。"
+                        queued()
+                    }
+                },
+            )
+        }
+    } else {
+        null
     }

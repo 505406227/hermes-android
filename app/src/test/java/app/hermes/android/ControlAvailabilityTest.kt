@@ -325,4 +325,93 @@ class ControlAvailabilityTest {
             ),
         )
     }
+
+    @Test
+    fun activeParameterStateAndContextSummaryRespectAuthorityAndDenialGuards() {
+        val session =
+            SessionState("s1").apply {
+                botProfile = "alpha"
+                sessionId = "sid-1"
+            }
+        val clearAvailability =
+            ChoiceAvailability(
+                realRouteIssue = null,
+                realCatalogIssue = null,
+                routeProbing = false,
+                catalogProbing = false,
+            )
+        val optimistic =
+            LastKnownModelSnapshot(
+                provider = "prov",
+                model = "m-fast",
+                reasoningEffort = "low",
+                supportedEfforts = listOf("low", "high"),
+            )
+        val catalog = ModelCatalogSnapshot(providers = emptyList(), currentProvider = "prov", currentModel = "m-fast")
+        val known =
+            SessionParameterState(
+                provider = "prov",
+                model = "m-fast",
+                canSwitchModel = true,
+                canSwitchReasoning = true,
+                supportedReasoningEfforts = listOf("low"),
+            )
+
+        assertNull(
+            resolveActiveSessionParameterState(
+                inGroupRoom = true,
+                showVerifiedHistory = true,
+                activeChatProfile = "alpha",
+                session = session,
+                sessionDenied = false,
+                isPrivateAuthority = true,
+                knownParams = known,
+                readableCatalog = catalog,
+                lastKnownModel = optimistic,
+                availability = clearAvailability,
+            ),
+        )
+        assertNull(
+            resolveActiveSessionParameterState(
+                inGroupRoom = false,
+                showVerifiedHistory = true,
+                activeChatProfile = "alpha",
+                session = session,
+                sessionDenied = true,
+                isPrivateAuthority = true,
+                knownParams = known,
+                readableCatalog = catalog,
+                lastKnownModel = optimistic,
+                availability = clearAvailability,
+            ),
+        )
+
+        val optimisticState =
+            resolveActiveSessionParameterState(
+                inGroupRoom = false,
+                showVerifiedHistory = true,
+                activeChatProfile = "alpha",
+                session = session,
+                sessionDenied = false,
+                isPrivateAuthority = false,
+                knownParams = known,
+                readableCatalog = null,
+                lastKnownModel = optimistic,
+                availability = clearAvailability,
+            )
+        assertEquals("m-fast", optimisticState?.model)
+        assertFalse(optimisticState?.canSwitchModel ?: true)
+        assertFalse(optimisticState?.canSwitchReasoning ?: true)
+
+        val summary = SessionContextSummary(usedTokens = 100L, maxTokens = 1000L, percent = 10, model = "m-fast")
+        assertNull(resolveActiveContextSummary(false, summary, optimisticState))
+        assertEquals(summary, resolveActiveContextSummary(true, summary, optimisticState))
+        assertNull(
+            resolveActiveContextSummary(
+                true,
+                summary.copy(model = "other-model"),
+                optimisticState,
+            ),
+        )
+    }
 }

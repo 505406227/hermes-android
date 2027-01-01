@@ -89,6 +89,84 @@ internal class ComposerHistoryBook(
         owners[profile] = history
         return history
     }
+
+    fun grantForTarget(
+        target: SessionState,
+        state: ChatState,
+        profiles: BotProfileStore,
+        botPreferences: BotProfilePreferences,
+        hasRoomForDraft: (String) -> Boolean,
+        canEditTarget: (SessionState) -> Boolean,
+        roomSlot: (SessionState) -> String?,
+    ): Long? =
+        inputHistoryGrantForTarget(
+            target = target,
+            currentSession = state.current,
+            activeMode = botPreferences.activeMode,
+            canEditTarget = canEditTarget,
+            roomSlot = roomSlot,
+            hasRoomForDraft = hasRoomForDraft,
+            avatarGrant = profiles::avatarGrant,
+            canReceiveChat = profiles::canReceiveChat,
+        )
+
+    fun historyForTarget(
+        target: SessionState,
+        state: ChatState,
+        profiles: BotProfileStore,
+        botPreferences: BotProfilePreferences,
+        hasRoomForDraft: (String) -> Boolean,
+        canEditTarget: (SessionState) -> Boolean,
+        roomSlot: (SessionState) -> String?,
+    ): ComposerHistory? {
+        val profile = target.botProfile ?: return null
+        val grant =
+            grantForTarget(
+                target = target,
+                state = state,
+                profiles = profiles,
+                botPreferences = botPreferences,
+                hasRoomForDraft = hasRoomForDraft,
+                canEditTarget = canEditTarget,
+                roomSlot = roomSlot,
+            ) ?: return null
+        val auth = state.authGeneration
+        return forProfile(
+            profile = profile,
+            grant = grant,
+            allowed = {
+                state.logged &&
+                    state.authGeneration == auth &&
+                    profiles.canReceiveChat(profile, grant) &&
+                    botPreferences.activeMode != UsageMode.Minimal
+            },
+            online = { profiles.canStartChat(profile) },
+        )
+    }
+}
+
+internal fun inputHistoryGrantForTarget(
+    target: SessionState,
+    currentSession: SessionState,
+    activeMode: UsageMode,
+    canEditTarget: (SessionState) -> Boolean,
+    roomSlot: (SessionState) -> String?,
+    hasRoomForDraft: (String) -> Boolean,
+    avatarGrant: (String) -> Long?,
+    canReceiveChat: (String, Long) -> Boolean,
+): Long? {
+    val profile = target.botProfile ?: return null
+    if (activeMode == UsageMode.Minimal ||
+        currentSession !== target ||
+        !canEditTarget(target) ||
+        target.stale ||
+        target.hostedRoomKey != null ||
+        roomSlot(target)?.let(hasRoomForDraft) == true
+    ) {
+        return null
+    }
+    val grant = avatarGrant(profile) ?: return null
+    return grant.takeIf { canReceiveChat(profile, it) }
 }
 
 private const val LIST_HISTORY = "prompt.history.list"

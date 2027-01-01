@@ -102,6 +102,12 @@ internal class TranscriptToolController(
         return true
     }
 
+    /** Search triggered from a verified timeline callback only while that reading snapshot stays current. */
+    fun openSearchQueryIfCurrent(
+        query: String,
+        timelineReading: TimelineReading,
+    ): Boolean = query.isNotBlank() && timelineReading.current() && openSearchQuery(query)
+
     fun close() {
         request = null
     }
@@ -271,5 +277,148 @@ internal fun computeDrawerCounts(
         inboxUrgent = inboxItems.isNotEmpty(),
     )
 }
+
+internal fun resolveTranscriptAvailable(
+    currentRoom: HostedGroupRoom?,
+    showVerifiedHistory: Boolean,
+    showSessionHistory: Boolean,
+    canDisplayProfile: (String?) -> Boolean,
+): Boolean =
+    if (currentRoom == null) {
+        showVerifiedHistory
+    } else {
+        showSessionHistory &&
+            currentRoom.created &&
+            currentRoom.members.isNotEmpty() &&
+            canDisplayProfile(currentRoom.profile)
+    }
+
+@Composable
+internal fun rememberRootTranscriptToolController(
+    state: ChatState,
+    session: SessionState,
+    currentRoom: HostedGroupRoom?,
+    currentRoomSlot: String?,
+    groups: HostedGroups,
+    transcriptAvailable: Boolean,
+    access: RootSessionAccessPolicy,
+    historyLoader: SessionHistoryLoader,
+): TranscriptToolController {
+    val transcriptAuth = state.authGeneration
+    val transcriptBinding = currentRoomSlot?.let(groups::attachmentScope)
+    val transcriptRoomRead = currentRoom?.let(groups::captureRoomRead)
+    return rememberTranscriptToolController(
+        session = session,
+        roomKey = currentRoom?.key,
+        transcriptBinding = transcriptBinding,
+        transcriptAuth = transcriptAuth,
+        transcriptAvailable = transcriptAvailable,
+        currentSession = { state.current },
+        canRead = {
+            state.logged &&
+                state.authGeneration == transcriptAuth &&
+                access.canDisplayProfile(session.botProfile) &&
+                !access.isSessionDenied(session) &&
+                access.roomSlot(session)?.let(groups::attachmentScope) == transcriptBinding &&
+                if (currentRoom == null) {
+                    !historyLoader.crossesForkBoundary(session)
+                } else {
+                    access.canDisplayProfile(currentRoom.profile) && transcriptRoomRead?.invoke() == true
+                }
+        },
+    )
+}
+
+internal fun HostedGroups.manageCapabilitiesIfVisible(
+    room: HostedGroupRoom?,
+    canDisplayProfile: (String?) -> Boolean,
+): HostedGroupManageCapabilities =
+    room
+        ?.takeIf {
+            it.created &&
+                it.members.isNotEmpty() &&
+                canDisplayProfile(it.profile) &&
+                canReadRoom(it)
+        }?.let(::manageCapabilities)
+        ?: HostedGroupManageCapabilities()
+
+internal fun buildRootStructuredActions(
+    state: ChatState,
+    session: SessionState,
+    currentRoom: HostedGroupRoom?,
+    minimal: Boolean,
+    toolsEditable: Boolean,
+    forkContext: String?,
+    canInviteGroup: Boolean,
+    canViewGroup: Boolean,
+    groupManage: HostedGroupManageCapabilities,
+    destination: ReferenceTarget?,
+    referenceControls: ConversationReferences,
+    transcriptTools: TranscriptToolController,
+    forkCoordinator: RootForkAndInquiryCoordinator,
+    groupWorkgroup: GroupAndWorkgroupState,
+    taskAccess: TaskAccess,
+    openInviteGroup: () -> Unit,
+): List<ConversationAction> {
+    val collaboration = if (!minimal && currentRoom == null && toolsEditable) taskAccess.locate(session) else null
+    return buildConversationActions(
+        transcriptAvailable = transcriptTools.isAvailable,
+        editable = toolsEditable,
+        hasBranches = forkContext != null,
+        canInviteGroup = canInviteGroup,
+        canViewGroup = canViewGroup,
+        groupManage = groupManage,
+        onTranscriptTool = { tool -> transcriptTools.open(tool) },
+        onOpenBranches = forkCoordinator::showForkComparison,
+        onInviteGroup = openInviteGroup,
+        onViewGroup = groupWorkgroup::openMembers,
+        onOpenGroupManage = groupWorkgroup::openGroupManage,
+        onReview =
+            collaboration?.let { target ->
+                {
+                    if (state.current !== session || taskAccess.resolve(target) !== session) {
+                        state.hint = CHANGED_ROUTE_OWNER
+                    } else if (reviewSourceKey(target) == null) {
+                        state.hint = "请先开始一段对话。评审记录会保存在这里。"
+                    } else {
+                        groupWorkgroup.openIndependentReview(target)
+                    }
+                }
+            },
+        onDelegate =
+            collaboration?.let { target ->
+                {
+                    if (state.current === session && taskAccess.resolve(target) === session) {
+                        groupWorkgroup.openDelegateDraft(target)
+                    } else {
+                        state.hint = CHANGED_ROUTE_OWNER
+                    }
+                }
+            },
+        onReference =
+            if (destination != null && !minimal && session.queue.draftReferences?.valid != false) {
+                { referenceControls.show() }
+            } else {
+                null
+            },
+    )
+}
+
+@Composable
+internal fun rememberBotMentionCandidates(
+    verifiedRoutes: List<String>,
+    summaries: Map<String, BotProfileSummary>,
+    currentRoom: HostedGroupRoom?,
+): List<BotMentionCandidate> =
+    remember(verifiedRoutes, summaries, currentRoom?.members) {
+        val seated = currentRoom?.members?.mapTo(mutableSetOf()) { it.profile }.orEmpty()
+        verifiedRoutes.map { prof ->
+            BotMentionCandidate(
+                profile = prof,
+                displayName = summaries[prof]?.label?.takeIf(String::isNotBlank) ?: prof,
+                isSeatedInGroup = prof in seated,
+            )
+        }
+    }
 
 internal fun SessionState.allowsTaskTools(): Boolean = !previewUnavailable && !stale && !placeholderSid

@@ -11,6 +11,30 @@ internal fun MessageFeedRow.projectSessionId(profile: String): String? {
     return resolveSidebarPhysicalSessionId(item)?.takeIf { it.first == profile }?.second
 }
 
+internal fun createRootProjectSessionAccess(
+    api: Api,
+    state: ChatState,
+    profiles: BotProfileStore,
+    sprint: SprintWorkspaceController,
+    wave2: Wave2WorkspaceController,
+    directoryPolling: DirectoryPolling,
+    uiAuth: Int,
+    canListSessions: (String?) -> Boolean,
+): ProjectSessionAccess =
+    ProjectSessionAccess(
+        gateway = api.nativeGateway,
+        profiles = profiles,
+        sprint = sprint,
+        current = { profile ->
+            state.logged &&
+                state.authGeneration == uiAuth &&
+                profiles.directoryVerified &&
+                canListSessions(profile)
+        },
+        sharingUnavailable = { wave2.hermesFeatures(api).sharingIssue(api.identity != null) },
+        changed = { profile -> directoryPolling.changed(profile) },
+    )
+
 internal class ProjectSessionAccess(
     private val gateway: NativeGateway,
     private val profiles: BotProfileStore,

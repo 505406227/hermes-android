@@ -19,8 +19,38 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+internal data class RootNetworkRouteState(
+    val instanceUsesRoute: Boolean,
+    val networkOnline: Boolean,
+    val networkRestricted: Boolean,
+    val networkRevision: Int,
+)
+
+internal fun resolveRootNetworkRoute(
+    services: ServiceAvailability,
+    network: NetworkEnvironment,
+    logged: Boolean,
+): RootNetworkRouteState {
+    val instanceUsesRoute = services.instancePath != ServicePath.LOOPBACK
+    return RootNetworkRouteState(
+        instanceUsesRoute = instanceUsesRoute,
+        networkOnline = !instanceUsesRoute || !network.disconnected,
+        networkRestricted = instanceUsesRoute && network.accessIssue == ServiceIssue.APP_RESTRICTED,
+        networkRevision = if (logged) network.revision else 0,
+    )
+}
+
+internal fun resolveRootNetworkRoute(
+    api: Api,
+    network: NetworkEnvironment,
+    logged: Boolean,
+): RootNetworkRouteState = resolveRootNetworkRoute(api.services, network, logged)
 
 /** Holds Root-scoped account, server health, and scheduled-task cache revision state. */
 @Stable
@@ -873,6 +903,60 @@ internal fun RootGatewayEventObserversEffect(
                 directoryPolling.setChangeEventsAvailable(false)
                 transcripts.pausePrefetch()
             }
+        }
+    }
+}
+
+@Composable
+internal fun CloseStoresEffect(
+    groups: HostedGroups,
+    profiles: BotProfileStore,
+) {
+    DisposableEffect(groups, profiles) {
+        onDispose {
+            groups.close()
+            profiles.close()
+        }
+    }
+}
+
+@Composable
+internal fun LoggedSessionEffectGate(
+    logged: Boolean,
+    content: @Composable () -> Unit,
+) {
+    if (logged) content()
+}
+
+@Composable
+internal fun RootSessionCheckAndInboxEffect(
+    lifecycleOwner: LifecycleOwner,
+    api: Api,
+    state: ChatState,
+    resultInbox: ResultInboxStore,
+    onUnauthorized: (Int) -> Unit,
+) {
+    val unauthorized by rememberUpdatedState(onUnauthorized)
+    LaunchedEffect(lifecycleOwner, api, state.authGeneration) {
+        val generation = state.authGeneration
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            if (!withContext(Dispatchers.IO) { api.hasSession() }) unauthorized(generation)
+        }
+    }
+    LaunchedEffect(resultInbox) {
+        resultInbox.start()
+    }
+}
+
+@Composable
+internal fun AutoDismissHintEffect(
+    state: ChatState,
+    timeoutMs: Long = 2_500L,
+) {
+    LaunchedEffect(state.hint) {
+        if (state.hint != null) {
+            delay(timeoutMs)
+            state.hint = null
         }
     }
 }

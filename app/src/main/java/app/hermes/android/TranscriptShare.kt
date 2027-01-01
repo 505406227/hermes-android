@@ -582,3 +582,120 @@ internal fun ShareSelectionBar(
         }
     }
 }
+
+internal fun buildTranscriptSharing(
+    transcriptAvailable: Boolean,
+    minimal: Boolean,
+    mayRead: Boolean,
+    uiAuth: Int,
+    state: ChatState,
+    session: SessionState,
+    currentRoom: HostedGroupRoom?,
+    api: Api,
+    groups: HostedGroups,
+    taskAccess: TaskAccess,
+    accountLibrary: AccountLibrary,
+    sprint: SprintWorkspaceController,
+    transcriptTools: TranscriptToolController,
+    historyLoader: SessionHistoryLoader,
+    access: RootSessionAccessPolicy,
+): TranscriptSharing? {
+    if (!transcriptAvailable || minimal) return null
+    val librarySessionId = session.historySessionId
+    val libraryProfile = session.botProfile
+    val historyEpoch = session.historyEpoch
+    val roomRead = currentRoom?.let(groups::captureRoomRead)
+    val groupGrant = currentRoom?.let { api.nativeGateway.phoneProfileAccess(it.profile) }
+    val privateRows = session.displayHistory
+    val groupRows = currentRoom?.let { groups.history(it).events }.orEmpty()
+    val owner = if (currentRoom == null) taskAccess.locate(session) else null
+
+    fun allowed(): Boolean =
+        state.logged &&
+            uiAuth == state.authGeneration &&
+            state.current === session &&
+            historyEpoch == session.historyEpoch &&
+            librarySessionId == session.historySessionId &&
+            libraryProfile == session.botProfile &&
+            access.canDisplayProfile(libraryProfile) &&
+            !access.isSessionDenied(session) &&
+            (currentRoom != null || !historyLoader.crossesForkBoundary(session)) &&
+            if (currentRoom == null) {
+                session.hostedRoomKey == null && taskAccess.resolve(owner) === session
+            } else {
+                currentRoom.key == session.hostedRoomKey &&
+                    roomRead?.invoke() == true &&
+                    groupGrant?.current == true
+            }
+
+    return TranscriptSharing(
+        allowed = ::allowed,
+        sources = { excerpt ->
+            allowed() &&
+                if (currentRoom == null) {
+                    excerpt.samePrivateSources(privateRows, session.displayHistory)
+                } else {
+                    excerpt.sameGroupSources(groupRows, groups.history(currentRoom).events)
+                }
+        },
+        keep =
+            if (currentRoom == null &&
+                mayRead &&
+                allowed() &&
+                libraryProfile != null &&
+                librarySessionId != null &&
+                !session.directoryLegacy &&
+                !session.showingPreview
+            ) {
+                { message, body, image ->
+                    if (allowed() &&
+                        session.displayedOriginal(message) != null &&
+                        accountLibrary.keep(
+                            libraryProfile,
+                            librarySessionId,
+                            session,
+                            message,
+                            body,
+                            image,
+                        )
+                    ) {
+                        state.hint =
+                            if (image == null && body.length > MAX_LIBRARY_PAYLOAD_CHARS) {
+                                "内容较长。已将摘要保留到成果。"
+                            } else {
+                                "已保留到成果"
+                            }
+                    } else if (state.current === session && uiAuth == state.authGeneration) {
+                        state.hint = "未能保留。请核对原消息和本机文件。"
+                    }
+                }
+            } else {
+                null
+            },
+        photos = { entry, index ->
+            if (!allowed()) {
+                null
+            } else {
+                accountLibrary.transcriptImage(
+                    session,
+                    currentRoom,
+                    entry,
+                    index,
+                    ::allowed,
+                ) {
+                    sprint.messageAttachmentsFor(session, it)
+                }
+            }
+        },
+        open =
+            if (mayRead && allowed()) {
+                { origin ->
+                    if (allowed()) {
+                        transcriptTools.openShare(origin)
+                    }
+                }
+            } else {
+                null
+            },
+    )
+}

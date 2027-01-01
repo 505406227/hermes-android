@@ -541,4 +541,35 @@ class ConversationTimelineTest {
                 assertEquals("/api/sessions/sess-tail/timeline?limit=500&profile=alpha", server.takeRequest().path)
             }
         }
+
+    @Test
+    fun revealTimelineQuestionChecksOwnershipAndPreservesChangedMessageNotice() {
+        val owner =
+            SessionState("s1").apply {
+                botProfile = "alpha"
+                sessionId = "sid-1"
+            }
+        val other =
+            SessionState("s2").apply {
+                botProfile = "beta"
+                sessionId = "sid-2"
+            }
+        val location = TimelineLocation(owner.key, rowId = 7L).boundTo(owner)
+        val requested = mutableListOf<TimelineLocation>()
+
+        assertTrue(revealTimelineQuestion(location, true, owner, owner) { requested.add(it) })
+        assertEquals(listOf(location), requested)
+        assertNull(owner.queueNotice)
+
+        assertFalse(revealTimelineQuestion(null, true, owner, owner) { requested.add(it) })
+        assertEquals("消息已变化。请重新选择。", owner.queueNotice)
+
+        owner.queueNotice = null
+        assertFalse(revealTimelineQuestion(location, false, owner, owner) { requested.add(it) })
+        assertEquals("消息已变化。请重新选择。", owner.queueNotice)
+
+        owner.queueNotice = null
+        assertFalse(revealTimelineQuestion(location, true, other, owner) { requested.add(it) })
+        assertNull(owner.queueNotice)
+    }
 }

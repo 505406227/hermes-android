@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.app.Activity
 import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -777,5 +778,128 @@ internal fun ParityCommandPaletteOwner(
             },
             onToggleTimelineBookmark = timelineReading::toggle,
         )
+    }
+}
+
+internal fun refreshParityPalette(
+    profile: String,
+    includeProjects: Boolean,
+    searchState: RootSearchNavigationState,
+    refreshCapabilities: (profile: String, includeDetails: Boolean, manual: Boolean, includeMemory: Boolean) -> Unit,
+) {
+    if (includeProjects) searchState.projectCatalog?.refresh()
+    refreshCapabilities(profile, true, true, false)
+}
+
+internal fun handlePaletteDraftAction(
+    actor: TaskOwner,
+    selectBot: Boolean,
+    taskAccess: TaskAccess,
+    scheduleNavigation: ScheduleNavigation,
+    privateDraftRecipient: (String) -> PrivateDraftRecipient?,
+    state: ChatState,
+    persistence: WorkspacePersistenceCoordinator,
+    canChat: (String?) -> Boolean,
+    openBotDraft: (String, Int) -> Unit,
+    revealDestinationChat: () -> Unit,
+): String? {
+    if (!taskAccess.retains(actor) || !scheduleNavigation.canLeaveWorkspace() || !scheduleNavigation.canLeavePane()) {
+        return "目标已变化。请先完成当前操作。"
+    }
+    val profile = actor.profile
+    val recipient = privateDraftRecipient(profile) ?: return "请先处理该 Bot 的工作组草稿或检查权限。"
+    if (selectBot) {
+        if (!canChat(profile)) return "请先连接实例并刷新 Bot 列表。"
+        openBotDraft(profile, actor.login)
+    } else {
+        val target =
+            state.preparePrivateDraft(profile, recipient.binding.slot) {
+                privateDraftRecipient(profile) == recipient
+            } ?: return "无法打开原草稿。请重新选择。"
+        state.openComposer()
+        if (state.current !== target) return CHANGED_ROUTE_OWNER
+        persistence.persist()
+        revealDestinationChat()
+    }
+    return if (state.current === state.composer && state.current.botProfile == profile) {
+        null
+    } else {
+        CHANGED_ROUTE_OWNER
+    }
+}
+
+internal fun insertPaletteQuickCommand(
+    location: TaskLocation,
+    command: CommandPaletteTarget.RunQuickCommand,
+    taskAccess: TaskAccess,
+    parity: ParityRootState,
+    state: ChatState,
+    navigation: MobileNavigation,
+    scheduleNavigation: ScheduleNavigation,
+    canEditTarget: (SessionState) -> Boolean,
+    revealDestinationChat: () -> Unit,
+): String? {
+    val target = taskAccess.resolve(location) ?: return "对话已变化。请重新选择。"
+    val caps = parity.chatCommands
+    val spec = caps?.let { typedSlashCommand(command.command, it) }
+    if (!command.insertOnly ||
+        spec == null ||
+        spec.id != command.slashId ||
+        spec.issue != null ||
+        target !== state.current ||
+        !canEditTarget(target) ||
+        target.input.isNotEmpty() ||
+        target.draftAttachments.isNotEmpty() ||
+        target.rewrite != null ||
+        navigation.page != HomePage.Chat ||
+        !scheduleNavigation.canLeaveWorkspace() ||
+        !scheduleNavigation.canLeavePane()
+    ) {
+        return spec?.issueText ?: "请先处理当前草稿，再填入命令。"
+    }
+    if (!target.addPreparedDraft(spec.command, emptyList(), 0)) return "未能保存草稿。请检查存储后重试。"
+    revealDestinationChat()
+    return null
+}
+
+internal fun checkUpdatesFromPalette(
+    activity: Activity,
+    updatePanel: RootUpdatePanelState,
+) {
+    val updater = AndroidUpdates.get(activity)
+    if (updater != null) {
+        updatePanel.show()
+    } else {
+        Toast.makeText(activity, "当前版本无需应用内更新检查", Toast.LENGTH_SHORT).show()
+    }
+}
+
+internal fun openPaletteScheduledTasks(
+    profile: String?,
+    primaryBot: String?,
+    taskAccess: TaskAccess,
+    navigation: MobileNavigation,
+    onHint: (String) -> Unit,
+) {
+    val owner = (profile ?: primaryBot)?.let(taskAccess::owner)
+    if (owner == null) {
+        onHint(CHANGED_ROUTE_OWNER)
+    } else {
+        navigation.showDetail(HermesWorkspace.Schedule(sourceProfile = owner.profile, requestedOwner = owner))
+    }
+}
+
+internal fun openPaletteLibrary(
+    profile: String?,
+    primaryBot: String?,
+    taskAccess: TaskAccess,
+    navigation: MobileNavigation,
+    onHint: (String) -> Unit,
+) {
+    val owner = (profile ?: primaryBot)?.let(taskAccess::owner)
+    if (owner == null) {
+        onHint(CHANGED_ROUTE_OWNER)
+    } else {
+        navigation.showDetail(HermesWorkspace.Library(profile = owner.profile, requestedOwner = owner))
     }
 }

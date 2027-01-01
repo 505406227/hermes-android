@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import androidx.compose.runtime.Immutable
 import org.json.JSONObject
 import java.io.IOException
 
@@ -174,5 +175,217 @@ internal fun SessionParameterState.withRestrictions(
         canSwitchModel = canSwitchModel && models == null,
         canSwitchReasoning = canSwitchReasoning && levels == null,
         canToggleFast = canToggleFast && fast == null,
+    )
+}
+
+@Immutable
+internal data class ChatSessionAuthoritySnapshot(
+    val activeChatRuntimeSummary: RuntimeSummary?,
+    val isPrivateAuthority: Boolean,
+    val currentHistoryFingerprint: TranscriptFingerprint?,
+    val authoritativeHistoryCurrent: Boolean,
+    val privateIssue: ControlIssue?,
+    val modelRouteIssue: ControlIssue?,
+    val modelGrant: Long?,
+    val readableCatalog: ModelCatalogSnapshot?,
+    val lastKnownModel: LastKnownModelSnapshot?,
+    val activeRouteLoading: Boolean,
+    val activeChoiceAvailability: ChoiceAvailability,
+    val activeParamState: SessionParameterState?,
+    val activeContextSummary: SessionContextSummary?,
+)
+
+internal fun resolveActiveSessionParameterState(
+    inGroupRoom: Boolean,
+    showVerifiedHistory: Boolean,
+    activeChatProfile: String?,
+    session: SessionState,
+    sessionDenied: Boolean,
+    isPrivateAuthority: Boolean,
+    knownParams: SessionParameterState?,
+    readableCatalog: ModelCatalogSnapshot?,
+    lastKnownModel: LastKnownModelSnapshot?,
+    availability: ChoiceAvailability,
+): SessionParameterState? {
+    if (inGroupRoom ||
+        !showVerifiedHistory ||
+        activeChatProfile == null ||
+        session.sessionId == null ||
+        session.placeholderSid ||
+        session.previewUnavailable ||
+        session.directoryViewOnly ||
+        sessionDenied
+    ) {
+        return null
+    }
+    val known = knownParams?.takeIf { isPrivateAuthority || readableCatalog != null }
+    val realCatalogIssue = availability.realCatalogIssue
+    val realRouteIssue = availability.realRouteIssue
+    val base =
+        known?.forCatalog(readableCatalog)
+            ?: lastKnownModel?.toOptimisticParameters(
+                canSwitchModel = false,
+                canSwitchReasoning = false,
+            )
+            ?: SessionParameterState()
+    return if (known == null && lastKnownModel == null && realRouteIssue == null && realCatalogIssue == null) {
+        base
+    } else {
+        base.withRestrictions(realRouteIssue, realCatalogIssue)
+    }
+}
+
+internal fun resolveActiveContextSummary(
+    isPrivateAuthority: Boolean,
+    candidate: SessionContextSummary?,
+    activeParamState: SessionParameterState?,
+): SessionContextSummary? =
+    if (isPrivateAuthority) {
+        candidate?.takeIf { it.belongsToModel(activeParamState?.model.orEmpty()) }
+    } else {
+        null
+    }
+
+internal fun resolveChatSessionAuthority(
+    session: SessionState,
+    activeChatProfile: String?,
+    currentRoom: HostedGroupRoom?,
+    uiAuth: Int,
+    showSessionHistory: Boolean,
+    showVerifiedHistory: Boolean,
+    networkOnline: Boolean,
+    networkRestricted: Boolean,
+    profiles: BotProfileStore,
+    chatContracts: Map<String, NativeChatContract>,
+    capabilitySnapshots: Map<String, ProfileCapabilitySnapshot>,
+    sprint: SprintWorkspaceController,
+    taskAccess: TaskAccess,
+    historyLoader: SessionHistoryLoader,
+    access: RootSessionAccessPolicy,
+): ChatSessionAuthoritySnapshot {
+    val activeChatRuntimeSummary =
+        activeChatProfile
+            ?.takeIf { showSessionHistory }
+            ?.let { capabilitySnapshots[it] }
+            ?.takeIf { !it.runtimeLoading && it.runtimeError == null }
+            ?.runtimeSummary
+            ?.takeIf { it.hasContent }
+    val isPrivateAuthority =
+        currentRoom == null &&
+            showVerifiedHistory &&
+            !session.previewUnavailable &&
+            !session.directoryViewOnly &&
+            activeChatProfile != null &&
+            !taskAccess.sessionHidden(activeChatProfile, session.sessionId) &&
+            !taskAccess.sessionHidden(activeChatProfile, session.storedSessionId) &&
+            access.canChat(activeChatProfile) &&
+            isPrivateAuthorityContract(chatContracts[activeChatProfile])
+    val currentHistoryFingerprint =
+        if (activeChatProfile != null) {
+            session.historySessionId
+                ?.takeIf(String::isNotBlank)
+                ?.let { sid -> historyLoader.fingerprint(profileSessionKey(activeChatProfile, sid)) }
+        } else {
+            null
+        }
+    val authoritativeHistoryCurrent =
+        isPrivateAuthority &&
+            session.sessionId != null &&
+            !session.showingPreview &&
+            session.forkPreview.isEmpty() &&
+            session.historyRequest == null &&
+            !session.replaceHistoryOnNextFetch &&
+            currentHistoryFingerprint != null &&
+            session.appliedHistory == currentHistoryFingerprint
+    val privateIssue =
+        activeChatProfile?.let { profile ->
+            privateControlIssue(
+                profiles.directoryVerified,
+                profiles.directoryDenied,
+                access.canChat(profile),
+                chatContracts[profile],
+                capabilitySnapshots[profile],
+                networkOnline,
+                restricted = networkRestricted,
+            )
+        }
+    val modelRouteIssue = privateIssue ?: if (!networkOnline) ControlIssue.Offline else null
+    val sessionDenied = access.isSessionDenied(session)
+    val modelGrant =
+        activeChatProfile?.let { profile ->
+            profiles.avatarGrant(profile)?.takeIf { grant ->
+                currentRoom == null &&
+                    showVerifiedHistory &&
+                    !session.previewUnavailable &&
+                    !session.directoryViewOnly &&
+                    !sessionDenied &&
+                    isPrivateAuthorityContract(chatContracts[profile]) &&
+                    profiles.canReceiveChat(profile, grant)
+            }
+        }
+    val readableCatalog =
+        sprint.modelCatalogFor(activeChatProfile, uiAuth)?.takeIf {
+            modelGrant != null &&
+                modelRouteIssue != ControlIssue.Denied &&
+                sprint.sessionParameters[session.key]?.modelIssue != ControlIssue.Denied
+        }
+    val lastKnownModel = activeChatProfile?.let(sprint::lastKnownModel)
+    val directoryProbing =
+        isDirectoryProbing(
+            directoryVerified = profiles.directoryVerified,
+            directoryDenied = profiles.directoryDenied,
+            directoryError = profiles.directoryError,
+            directoryLoading = profiles.directoryLoading,
+            online = networkOnline,
+        )
+    val activeCatalogLoading = activeChatProfile?.let { sprint.modelCatalogLoading[it] == true } == true
+    val activeRouteLoading =
+        if (!profiles.directoryVerified) {
+            directoryProbing
+        } else {
+            activeChatProfile?.let { capabilitySnapshots[it]?.runtimeLoading == true } == true
+        }
+    val activeRawCatalogIssue = activeChatProfile?.let { sprint.modelCatalogIssues[it] }
+    val activeChoiceAvailability =
+        resolveChoiceAvailability(
+            routeIssue = modelRouteIssue,
+            routeLoading = activeRouteLoading,
+            hasCatalog = readableCatalog != null,
+            rawCatalogIssue = activeRawCatalogIssue,
+            catalogLoading = activeCatalogLoading,
+        )
+    val activeParamState =
+        resolveActiveSessionParameterState(
+            inGroupRoom = currentRoom != null,
+            showVerifiedHistory = showVerifiedHistory,
+            activeChatProfile = activeChatProfile,
+            session = session,
+            sessionDenied = sessionDenied,
+            isPrivateAuthority = isPrivateAuthority,
+            knownParams = sprint.sessionParameters[session.key],
+            readableCatalog = readableCatalog,
+            lastKnownModel = lastKnownModel,
+            availability = activeChoiceAvailability,
+        )
+    val activeContextSummary =
+        resolveActiveContextSummary(
+            isPrivateAuthority = isPrivateAuthority,
+            candidate = sprint.contextSummaries[session.key],
+            activeParamState = activeParamState,
+        )
+    return ChatSessionAuthoritySnapshot(
+        activeChatRuntimeSummary = activeChatRuntimeSummary,
+        isPrivateAuthority = isPrivateAuthority,
+        currentHistoryFingerprint = currentHistoryFingerprint,
+        authoritativeHistoryCurrent = authoritativeHistoryCurrent,
+        privateIssue = privateIssue,
+        modelRouteIssue = modelRouteIssue,
+        modelGrant = modelGrant,
+        readableCatalog = readableCatalog,
+        lastKnownModel = lastKnownModel,
+        activeRouteLoading = activeRouteLoading,
+        activeChoiceAvailability = activeChoiceAvailability,
+        activeParamState = activeParamState,
+        activeContextSummary = activeContextSummary,
     )
 }

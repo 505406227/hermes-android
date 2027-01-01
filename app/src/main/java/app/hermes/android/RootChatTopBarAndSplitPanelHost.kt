@@ -20,6 +20,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.isActive
@@ -1234,3 +1235,120 @@ internal fun SplitSecondaryPaneOwner(
             )
     }
 }
+
+internal fun buildSplitLayoutState(
+    accountKey: String,
+    activeChatProfile: String?,
+    uiAuth: Int,
+    availableSplitPanes: Set<SplitSecondaryPane>,
+    verifiedRoutes: List<String>,
+    splitSubagentRoster: List<SubagentRosterItem>,
+    wave2: Wave2WorkspaceController,
+    sprint: SprintWorkspaceController,
+    accountLibrary: AccountLibrary,
+): SplitLayoutState =
+    SplitLayoutState(
+        accountKey = accountKey,
+        activePane = wave2.splitState.activePane,
+        availablePanes = availableSplitPanes,
+        secondaryRatio = wave2.splitState.secondaryRatio,
+        composerFocused = wave2.splitState.composerFocused,
+        manualExpandedOverride = wave2.splitState.manualExpandedOverride,
+        onSelectPane = { pane -> wave2.selectSplitPane(pane, availableSplitPanes) },
+        onRatioChange = wave2::updateSplitRatio,
+        onResetRatio = wave2::resetSplitRatio,
+        onCloseSplit = wave2::closeSplit,
+        onManualExpandedOverrideChange = wave2::updateSplitManualExpandedOverride,
+        secondarySummaryText = { pane ->
+            formatSplitPaneCollapsedSummary(
+                pane = pane,
+                kanbanSnapshot = wave2.kanbanSnapshot,
+                subagentRoster = splitSubagentRoster,
+                routinesUnreadCount = countRoutinesInboxUnread(sprint.routinesSnapshots, verifiedRoutes.toSet()),
+                libraryCount = accountLibrary.visible.size,
+                analyticsPeriodDays = wave2.usage.selectedDays(wave2.analyticsOwner(activeChatProfile, uiAuth)),
+            )
+        },
+    )
+
+internal fun shouldShowMinimalPendingGroupBanner(
+    minimal: Boolean,
+    chatHeightDp: Float,
+    hasLiveTurn: Boolean,
+): Boolean = minimal && (chatHeightDp >= 390f || chatHeightDp >= 260f && !hasLiveTurn)
+
+@Composable
+internal fun MinimalPendingGroupBanner(
+    minimal: Boolean,
+    chatHeight: Dp,
+    hasLiveTurn: Boolean,
+    pendingGroupBanner: @Composable () -> Unit,
+) {
+    if (shouldShowMinimalPendingGroupBanner(minimal, chatHeight.value, hasLiveTurn)) {
+        pendingGroupBanner()
+    }
+}
+
+internal fun resolveActiveChatLiveMetrics(
+    activeChatProfile: String?,
+    primaryBot: String?,
+    activeParamState: SessionParameterState?,
+    activeContextSummary: SessionContextSummary?,
+    sprint: SprintWorkspaceController,
+): SessionLiveMetrics {
+    val activeChatBotKey = activeChatProfile ?: primaryBot ?: "default"
+    return SessionLiveMetrics(
+        model =
+            activeParamState?.model?.ifBlank { null }
+                ?: activeContextSummary?.model?.ifBlank { null }
+                ?: sprint.modelCatalogFor(activeChatBotKey)?.currentModel?.ifBlank { null },
+        activeProfile = activeChatBotKey,
+        reasoningEffort = activeParamState?.reasoningEffort,
+        cacheReadTokens = activeContextSummary?.cacheReadTokens,
+        cacheHitRate = activeParamState?.promptCacheHitPercent?.let { it / 100.0 },
+        contextUsedTokens = activeContextSummary?.knownUsedTokens,
+        contextWindowTokens = activeContextSummary?.maxTokens?.takeIf { it > 0 },
+        contextEstimated = activeContextSummary?.estimated == true,
+        tokensPerSecond = activeContextSummary?.tokensPerSecond,
+    )
+}
+
+internal fun buildSubagentReader(
+    availableSplitPanes: Set<SplitSecondaryPane>,
+    sidePanel: ChatPanelMotion?,
+    activeSplitPane: SplitSecondaryPane?,
+    currentRoom: HostedGroupRoom?,
+    showVerifiedHistory: Boolean,
+    minimal: Boolean,
+    state: ChatState,
+    session: SessionState,
+    uiAuth: Int,
+    activeChatProfile: String?,
+    historyLoader: SessionHistoryLoader,
+    scheduleNavigation: ScheduleNavigation,
+    access: RootSessionAccessPolicy,
+    onOpenSubagentRequest: (ChatPanelMotion?, SubagentReadingRequest) -> Unit,
+): ((SubagentReadingRequest) -> Unit)? =
+    if (SplitSecondaryPane.SUBAGENT !in availableSplitPanes ||
+        sidePanel == null &&
+        activeSplitPane == null ||
+        currentRoom != null ||
+        !showVerifiedHistory ||
+        minimal
+    ) {
+        null
+    } else {
+        { request ->
+            if (state.logged &&
+                state.authGeneration == uiAuth &&
+                state.current === session &&
+                !access.isSessionDenied(session) &&
+                !historyLoader.crossesForkBoundary(session) &&
+                access.canDisplayProfile(activeChatProfile) &&
+                !session.previewUnavailable &&
+                scheduleNavigation.canLeavePane()
+            ) {
+                onOpenSubagentRequest(sidePanel, request)
+            }
+        }
+    }

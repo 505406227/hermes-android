@@ -6,6 +6,7 @@ import android.widget.Toast
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -13,10 +14,134 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+
+@Stable
+internal class PhoneEditorPersistenceOwner(
+    val startupProfiles: BotProfileCache?,
+    val savePhoneEditor: () -> Unit,
+)
+
+internal fun savePhoneEditorIfAllowed(
+    isPhone: Boolean,
+    prefs: SharedPreferences,
+    accountKey: String,
+    state: ChatState,
+    knownDirectoryProfiles: Collection<String>,
+    isDirectoryDenied: (String) -> Boolean,
+    hasDraftGroupRoom: (String) -> Boolean,
+    canEditTarget: (SessionState) -> Boolean,
+    previewEpoch: (String) -> String?,
+): Boolean {
+    if (!isPhone || !state.logged || !state.queueRestoreReady || state.current !== state.composer) return false
+    val editor = state.composer
+    val bot = editor.botProfile ?: return false
+    if (!canEditTarget(editor) ||
+        hasDraftGroupRoom(editor.composerSlot) ||
+        bot !in knownDirectoryProfiles ||
+        isDirectoryDenied(bot)
+    ) {
+        return false
+    }
+    val epoch = previewEpoch(bot) ?: return false
+    val drafts = state.drafts ?: return false
+    savePhoneStartupEditor(prefs, accountKey, drafts, editor, epoch)
+    return true
+}
+
+internal fun flushPhoneEditorAndReadingPositionOnStop(
+    isPhone: Boolean,
+    logged: Boolean,
+    current: SessionState,
+    savePhoneEditor: () -> Unit,
+    saveReadingPositionNow: (SessionState) -> Unit,
+) {
+    if (isPhone && logged) {
+        current.flushEditorDraft()
+        if (current.hasComposerDraft) savePhoneEditor()
+    }
+    saveReadingPositionNow(current)
+}
+
+@Composable
+internal fun rememberPhoneEditorPersistence(
+    activity: MainActivity,
+    api: Api,
+    accountKey: String,
+    prefs: SharedPreferences,
+    state: ChatState,
+    session: SessionState,
+    showVerifiedHistory: Boolean,
+    groups: HostedGroups,
+    sprint: SprintWorkspaceController,
+    access: RootSessionAccessPolicy,
+): PhoneEditorPersistenceOwner {
+    val ctx = LocalContext.current
+    val latestAccess by rememberUpdatedState(access)
+    LaunchedEffect(session, session.historySessionId, showVerifiedHistory, state.logged) {
+        if (!state.logged || !showVerifiedHistory) return@LaunchedEffect
+        snapshotFlow { session.readingPositionRevision }
+            .drop(1)
+            .collectLatest {
+                delay(300L)
+                latestAccess.saveReadingPositionNow(session)
+            }
+    }
+    DisposableEffect(session, state.logged) {
+        onDispose { latestAccess.saveReadingPositionNow(session) }
+    }
+    val startupProfiles =
+        remember(api, accountKey) {
+            api.phone?.let { BotProfileCache(ctx.applicationContext, accountKey) }
+        }
+
+    fun savePhoneEditor() {
+        savePhoneEditorIfAllowed(
+            isPhone = api.phone != null,
+            prefs = prefs,
+            accountKey = accountKey,
+            state = state,
+            knownDirectoryProfiles =
+                api.nativeGateway.knownDirectory
+                    ?.profiles
+                    .orEmpty(),
+            isDirectoryDenied = sprint::isDirectoryDenied,
+            hasDraftGroupRoom = { slot -> groups.roomForDraft(slot) != null },
+            canEditTarget = latestAccess::canEditTarget,
+            previewEpoch = { bot -> startupProfiles?.phonePreviewEpoch(bot) },
+        )
+    }
+    val latestSavePhoneEditor by rememberUpdatedState(::savePhoneEditor)
+    DisposableEffect(activity, state.logged) {
+        val observer =
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_STOP) {
+                    flushPhoneEditorAndReadingPositionOnStop(
+                        isPhone = api.phone != null,
+                        logged = state.logged,
+                        current = state.current,
+                        savePhoneEditor = { latestSavePhoneEditor() },
+                        saveReadingPositionNow = latestAccess::saveReadingPositionNow,
+                    )
+                }
+            }
+        activity.lifecycle.addObserver(observer)
+        onDispose { activity.lifecycle.removeObserver(observer) }
+    }
+    return PhoneEditorPersistenceOwner(
+        startupProfiles = startupProfiles,
+        savePhoneEditor = ::savePhoneEditor,
+    )
+}
 
 @Stable
 internal class RootStartupModeState {
@@ -464,4 +589,262 @@ internal fun rememberRootForegroundHandoffCoordinator(
         if (navigation.page != HomePage.History) coordinator.clearHistory()
     }
     return coordinator
+}
+
+internal fun isHandoffAccountReady(
+    dashboardAccount: DashboardAccount?,
+    api: Api,
+    currentDashboardAccount: DashboardAccount?,
+    authGeneration: Int,
+    uiAuth: Int,
+    queueRestoreReady: Boolean,
+    taskAccessActive: Boolean,
+    directoryVerified: Boolean,
+    directoryDenied: Boolean,
+): Boolean =
+    dashboardAccount != null &&
+        dashboardAccount.api === api &&
+        currentDashboardAccount === dashboardAccount &&
+        authGeneration == uiAuth &&
+        queueRestoreReady &&
+        taskAccessActive &&
+        directoryVerified &&
+        !directoryDenied
+
+internal fun canHostHandoffPrivateChat(
+    state: ChatState,
+    session: SessionState,
+    navigation: MobileNavigation,
+    currentRoom: HostedGroupRoom?,
+    canEditTarget: (SessionState) -> Boolean,
+): Boolean {
+    val currentComposer =
+        session === state.composer &&
+            navigation.page == HomePage.Chat &&
+            navigation.workspace == null
+    return state.current === session &&
+        currentRoom == null &&
+        session.canHostForegroundHandoff(currentComposer) &&
+        canEditTarget(session)
+}
+
+internal fun guardHandoffRecovery(
+    item: ForegroundHandoffItem,
+    failure: ForegroundHandoffRetry,
+    onReviewReceipt: () -> Unit,
+    visible: () -> Boolean,
+    hasDashboardAccount: () -> Boolean,
+    handoffAccountReady: () -> Boolean,
+    lifecycleResumed: () -> Boolean,
+    resultUnlocked: () -> Boolean,
+    hasMobileActionChat: () -> Boolean,
+    currentSessionProfile: () -> String?,
+    handoffPrivateChat: () -> Boolean,
+    canShowHandoff: (String) -> Boolean,
+    readLatestItem: (String) -> ForegroundHandoffItem?,
+): HandoffRecovery {
+    val profile = item.subject.botProfile
+    return failure.recovery(onReviewReceipt).guarded {
+        hasDashboardAccount() &&
+            visible() &&
+            handoffAccountReady() &&
+            lifecycleResumed() &&
+            resultUnlocked() &&
+            !hasMobileActionChat() &&
+            currentSessionProfile() == profile &&
+            handoffPrivateChat() &&
+            canShowHandoff(profile) &&
+            item == readLatestItem(profile)
+    }
+}
+
+@Stable
+internal class RootForegroundHandoffHost(
+    val mobileHandoffs: List<ForegroundHandoffItem>,
+    val coordinator: RootForegroundHandoffCoordinator,
+    private val accountReadyAction: () -> Boolean,
+    private val canShowAction: (String) -> Boolean,
+    private val privateChatAction: () -> Boolean,
+    private val recoverAction: (ForegroundHandoffItem, ForegroundHandoffRetry, () -> Boolean) -> HandoffRecovery,
+) {
+    fun accountReady(): Boolean = accountReadyAction()
+
+    fun canShow(profile: String): Boolean = canShowAction(profile)
+
+    fun privateChat(): Boolean = privateChatAction()
+
+    fun recover(
+        item: ForegroundHandoffItem,
+        failure: ForegroundHandoffRetry,
+        visible: () -> Boolean,
+    ): HandoffRecovery = recoverAction(item, failure, visible)
+}
+
+@Composable
+internal fun rememberRootForegroundHandoffHost(
+    activity: MainActivity,
+    scope: CoroutineScope,
+    dashboardAccount: DashboardAccount?,
+    api: Api,
+    state: ChatState,
+    profiles: BotProfileStore,
+    taskAccess: TaskAccess,
+    navigation: MobileNavigation,
+    scheduleNavigation: ScheduleNavigation,
+    parity: ParityRootState,
+    wave2: Wave2WorkspaceController,
+    drawer: DrawerState,
+    inboxState: RootResultAndInboxState,
+    resultLock: AndroidPhoneLock,
+    mobileActions: MobileActionChat?,
+    access: RootSessionAccessPolicy,
+    session: SessionState,
+    currentRoom: HostedGroupRoom?,
+    foreground: Lifecycle.State,
+    verifiedRoutes: List<String>,
+    minimal: Boolean,
+    uiAuth: Int,
+    multiSelectDeleteMode: Boolean,
+    currentFeed: List<MessageFeedRow>,
+    canChangeTab: () -> Boolean,
+    hasPendingReview: () -> Boolean,
+    openBotDraft: (String, Int) -> Unit,
+    leaveFork: () -> Unit,
+    revealDestinationChat: () -> Unit,
+): RootForegroundHandoffHost {
+    val context = LocalContext.current
+    val latestDashboardAccount by rememberUpdatedState(dashboardAccount)
+    val latestApi by rememberUpdatedState(api)
+    val latestProfiles by rememberUpdatedState(profiles)
+    val latestTaskAccess by rememberUpdatedState(taskAccess)
+    val latestAccess by rememberUpdatedState(access)
+    val latestSession by rememberUpdatedState(session)
+    val latestCurrentRoom by rememberUpdatedState(currentRoom)
+    val latestMobileActions by rememberUpdatedState(mobileActions)
+    val latestUiAuth by rememberUpdatedState(uiAuth)
+
+    fun handoffAccountReady(): Boolean =
+        isHandoffAccountReady(
+            dashboardAccount = latestDashboardAccount,
+            api = latestApi,
+            currentDashboardAccount = activity.dashboard.account,
+            authGeneration = state.authGeneration,
+            uiAuth = latestUiAuth,
+            queueRestoreReady = state.queueRestoreReady,
+            taskAccessActive = latestTaskAccess.active,
+            directoryVerified = latestProfiles.directoryVerified,
+            directoryDenied = latestProfiles.directoryDenied,
+        )
+
+    fun canShowHandoff(profile: String): Boolean =
+        latestAccess.canChat(profile) &&
+            latestAccess.canListSessions(profile) &&
+            latestTaskAccess.owner(profile) != null
+
+    fun handoffPrivateChat(): Boolean =
+        canHostHandoffPrivateChat(
+            state = state,
+            session = latestSession,
+            navigation = navigation,
+            currentRoom = latestCurrentRoom,
+            canEditTarget = latestAccess::canEditTarget,
+        )
+
+    fun recoverHandoff(
+        item: ForegroundHandoffItem,
+        failure: ForegroundHandoffRetry,
+        visible: () -> Boolean,
+    ): HandoffRecovery {
+        val profile = item.subject.botProfile
+        return guardHandoffRecovery(
+            item = item,
+            failure = failure,
+            onReviewReceipt = {
+                latestTaskAccess.owner(profile)?.let { owner ->
+                    parity.openForBot(
+                        ParityRoute.MobileGrants,
+                        owner,
+                        RouteFocus.MobileReceipt(item.subject, item.sessionEpoch),
+                    )
+                }
+            },
+            visible = visible,
+            hasDashboardAccount = { latestDashboardAccount != null },
+            handoffAccountReady = ::handoffAccountReady,
+            lifecycleResumed = { activity.lifecycle.currentState == Lifecycle.State.RESUMED },
+            resultUnlocked = resultLock::unlocked,
+            hasMobileActionChat = { latestMobileActions?.current != null },
+            currentSessionProfile = { latestSession.botProfile },
+            handoffPrivateChat = ::handoffPrivateChat,
+            canShowHandoff = ::canShowHandoff,
+            readLatestItem = { targetProfile ->
+                val account = latestDashboardAccount ?: return@guardHandoffRecovery null
+                readForegroundHandoff(
+                    context,
+                    account,
+                    targetProfile,
+                    parity.mobileGrantStore,
+                    parity.mobileCoordinator,
+                )
+            },
+        )
+    }
+
+    val mobileHandoffs =
+        rememberForegroundHandoffs(
+            dashboardAccount,
+            if (foreground == Lifecycle.State.RESUMED && handoffAccountReady()) verifiedRoutes else emptyList(),
+            ::canShowHandoff,
+            parity.mobileGrantStore,
+            parity.mobileCoordinator,
+            resultLock,
+        )
+    val coordinator =
+        rememberRootForegroundHandoffCoordinator(
+            context = context,
+            scope = scope,
+            lifecycleState = { activity.lifecycle.currentState },
+            dashboardAccount = dashboardAccount,
+            state = state,
+            navigation = navigation,
+            scheduleNavigation = scheduleNavigation,
+            parity = parity,
+            wave2 = wave2,
+            drawer = drawer,
+            inboxState = inboxState,
+            resultLock = resultLock,
+            session = session,
+            workspace = navigation.workspace,
+            minimal = minimal,
+            uiAuth = uiAuth,
+            multiSelectDeleteMode = multiSelectDeleteMode,
+            currentFeed = currentFeed,
+            handoffAccountReady = ::handoffAccountReady,
+            handoffPrivateChat = ::handoffPrivateChat,
+            canShowHandoff = ::canShowHandoff,
+            canChangeTab = canChangeTab,
+            hasPendingReview = hasPendingReview,
+            saveReadingPositionNow = { latestAccess.saveReadingPositionNow(it) },
+            openBotDraft = openBotDraft,
+            leaveFork = leaveFork,
+            revealDestinationChat = revealDestinationChat,
+        )
+
+    BindMobileHandoffNotifications(
+        activity,
+        dashboardAccount,
+        state,
+        inboxState.noticeOpenings,
+        ready = { profiles.directoryVerified && !profiles.directoryDenied && state.queueRestoreReady },
+        onOpen = coordinator::open,
+    )
+
+    return RootForegroundHandoffHost(
+        mobileHandoffs = mobileHandoffs,
+        coordinator = coordinator,
+        accountReadyAction = ::handoffAccountReady,
+        canShowAction = ::canShowHandoff,
+        privateChatAction = ::handoffPrivateChat,
+        recoverAction = ::recoverHandoff,
+    )
 }

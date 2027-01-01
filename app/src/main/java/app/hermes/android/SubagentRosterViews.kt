@@ -1521,3 +1521,84 @@ internal fun BackgroundProcessControlList(
         )
     }
 }
+
+internal fun createGuardedSubagentControlClient(
+    api: Api,
+    state: ChatState,
+    profiles: BotProfileStore,
+    sprint: SprintWorkspaceController,
+    taskAccess: TaskAccess,
+): SubagentControlClient =
+    createGuardedSubagentControlClient(
+        state = state,
+        routeEpoch = { taskAccess.routeEpoch },
+        gatewayAuthGeneration = { api.nativeGateway.authenticationGeneration },
+        canAttemptTask = { prof, sid, method -> api.services.canAttemptTask(prof, sid, method) },
+        profileGrant = profiles::profileGrant,
+        captureSessionRecheck = sprint::captureSessionRecheck,
+        captureSessionEpoch = sprint::captureSessionEpoch,
+        isSessionEpochCurrent = sprint::isSessionEpochCurrent,
+        isSessionHidden = { prof, sid -> taskAccess.sessionHidden(prof, sid) },
+        canReceiveChat = profiles::canReceiveChat,
+        canStartChat = profiles::canStartChat,
+        callParityTool = { prof, method, params, beforeSend ->
+            api.nativeGateway.callParityTool(prof, method, params, beforeSend)
+        },
+    )
+
+internal fun createGuardedSubagentControlClient(
+    state: ChatState,
+    routeEpoch: () -> Long,
+    gatewayAuthGeneration: () -> Long,
+    canAttemptTask: (profile: String, sessionId: String, method: String) -> Boolean,
+    profileGrant: (profile: String) -> Long,
+    captureSessionRecheck: (profile: String, sessionIds: Set<String>) -> () -> Boolean,
+    captureSessionEpoch: (sessionKey: String) -> Long,
+    isSessionEpochCurrent: (sessionKey: String, expectedEpoch: Long) -> Boolean,
+    isSessionHidden: (profile: String, sessionId: String) -> Boolean,
+    canReceiveChat: (profile: String, grant: Long) -> Boolean,
+    canStartChat: (profile: String) -> Boolean,
+    callParityTool: suspend (profile: String, method: String, params: JSONObject, beforeSend: () -> Unit) -> JSONObject,
+): SubagentControlClient {
+    val auth = state.authGeneration
+    val gatewayGeneration = gatewayAuthGeneration()
+    return SubagentControlClient { prof, method, params, verifySelection ->
+        val sid = params.getString("session_id")
+        val route = routeEpoch()
+        val grant = profileGrant(prof)
+        val retained = captureSessionRecheck(prof, setOf(sid))
+        val owner =
+            state.sessions.values.singleOrNull {
+                it.botProfile == prof && resolveSubagentControlSessionId(it) == sid
+            } ?: throw NativeTurnUnconfirmed()
+        val revision = owner.accessRevision
+        val turn = owner.live
+        val epoch = captureSessionEpoch(owner.key)
+
+        fun checkTarget() {
+            verifySelection()
+            if (routeEpoch() != route ||
+                !canAttemptTask(prof, sid, method) ||
+                !state.logged ||
+                state.authGeneration != auth ||
+                state.sessions[owner.key] !== owner ||
+                gatewayAuthGeneration() != gatewayGeneration ||
+                owner.accessRevision != revision ||
+                owner.live !== turn ||
+                owner.stale ||
+                owner.directoryViewOnly ||
+                owner.botProfile != prof ||
+                resolveSubagentControlSessionId(owner) != sid ||
+                !retained() ||
+                isSessionHidden(prof, sid) ||
+                !isSessionEpochCurrent(owner.key, epoch) ||
+                !canReceiveChat(prof, grant) ||
+                !canStartChat(prof)
+            ) {
+                throw NativeTurnUnconfirmed()
+            }
+        }
+        checkTarget()
+        callParityTool(prof, method, params, ::checkTarget).also { checkTarget() }
+    }
+}
