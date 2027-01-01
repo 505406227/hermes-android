@@ -138,6 +138,7 @@ internal fun GatewayConnectionScreen(
     SelfAppControlGuard.ProtectScreen()
     val scheme = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
+    val cloudResources = androidx.compose.ui.platform.LocalResources.current
     var editingDraft by remember { mutableStateOf<GatewayConnectionDraft?>(null) }
     var editingSshFor by remember { mutableStateOf<SavedGatewayConnection?>(null) }
     var pendingDelete by remember { mutableStateOf<SavedGatewayConnection?>(null) }
@@ -309,9 +310,10 @@ internal fun GatewayConnectionScreen(
                     onWake = { id, accountId ->
                         if (actions.canBeginCloudAction(id, accountId)) {
                             actionError = null
+                            val errResources = cloudResources
                             scope.launch(start = CoroutineStart.UNDISPATCHED) {
                                 actions.wakeCloudAgent(id, accountId).onFailure {
-                                    actionError = it.cloudActionProblem(CloudOperation.Wake)
+                                    actionError = it.cloudActionProblem(errResources, CloudOperation.Wake)
                                 }
                             }
                         }
@@ -320,9 +322,12 @@ internal fun GatewayConnectionScreen(
                         if (actions.canBeginCloudAction(id, accountId)) {
                             val ticket = actions.beginSwitch()
                             actionError = null
+                            val errResources = cloudResources
                             scope.launch(start = CoroutineStart.UNDISPATCHED) {
                                 actions.connectCloudAgent(id, accountId, ticket).onFailure {
-                                    if (actions.isSwitchCurrent(ticket)) actionError = it.cloudActionProblem(CloudOperation.Connect)
+                                    if (actions.isSwitchCurrent(ticket)) {
+                                        actionError = it.cloudActionProblem(errResources, CloudOperation.Connect)
+                                    }
                                 }
                             }
                         }

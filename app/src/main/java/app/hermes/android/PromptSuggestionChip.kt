@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -51,8 +52,11 @@ internal fun InlinePromptSuggestionFillPill(
     editorFocus: FocusRequester,
     modifier: Modifier = Modifier,
 ) {
-    val labels = LocalHermesLocale.current.composerLabels
+    val locale = LocalHermesLocale.current
     val scheme = MaterialTheme.colorScheme
+    val insertSuggestionLabel = stringResource(R.string.composer_insert_suggestion)
+    val suggestionDesc = stringResource(R.string.composer_suggestion_cd, locale.isolateTitle(text))
+    val suggestionFillLabel = stringResource(R.string.composer_suggestion_fill)
 
     fun allowed() =
         actions.owner.allowed() &&
@@ -68,19 +72,19 @@ internal fun InlinePromptSuggestionFillPill(
                 .clip(chipShape)
                 .background(scheme.surfaceContainerLow, chipShape)
                 .border(0.5.dp, scheme.outlineVariant.copy(alpha = 0.6f), chipShape)
-                .clickable(role = Role.Button, onClickLabel = labels.insertSuggestion) {
+                .clickable(role = Role.Button, onClickLabel = insertSuggestionLabel) {
                     if (allowed() && actions.session.fillSuggestion(candidate, text)) {
                         if (actions.session.suggestion === candidate) actions.session.suggestion = null
                         candidate.close()
                         editorFocus.requestFocus()
                     }
                 }.padding(horizontal = 7.dp, vertical = 2.dp)
-                .semantics { contentDescription = labels.suggestionDescription(text) }
+                .semantics { contentDescription = suggestionDesc }
                 .testTag("prompt-suggestion"),
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = labels.suggestionFill,
+            text = suggestionFillLabel,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Medium,
             color = scheme.onSurfaceVariant,
@@ -96,7 +100,7 @@ internal fun PromptSuggestionChip(
 ) {
     val pair = activeInlinePromptSuggestion(actions) ?: return
     val (candidate, text) = pair
-    val labels = LocalHermesLocale.current.composerLabels
+    val locale = LocalHermesLocale.current
     val session = actions.session
 
     fun allowed() =
@@ -110,6 +114,7 @@ internal fun PromptSuggestionChip(
         if (session.suggestion === candidate) session.suggestion = null
         candidate.close()
     }
+    val suggestionDesc = stringResource(R.string.composer_suggestion_cd, locale.isolateTitle(text))
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         TextButton(
             onClick = {
@@ -122,7 +127,7 @@ internal fun PromptSuggestionChip(
                 Modifier
                     .weight(1f)
                     .testTag("prompt-suggestion")
-                    .semantics { contentDescription = labels.suggestionDescription(text) },
+                    .semantics { contentDescription = suggestionDesc },
         ) {
             Text(
                 text,

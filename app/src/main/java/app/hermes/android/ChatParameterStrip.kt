@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import android.content.res.Resources
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,32 +29,42 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 
-internal fun reasoningEffortLabel(effort: String?): String = reasoningEffortLabel(effort, HermesLocale.ZH_CN)
+@StringRes
+internal fun reasoningEffortRes(effort: String?): Int? =
+    when (effort?.trim()?.lowercase()) {
+        null, "" -> R.string.parity_effort_unknown
+        "none", "off" -> R.string.parity_effort_none
+        "minimal" -> R.string.parity_effort_minimal
+        "low" -> R.string.parity_effort_low
+        "medium" -> R.string.parity_effort_medium
+        "high" -> R.string.parity_effort_high
+        "xhigh" -> R.string.parity_effort_xhigh
+        "max" -> R.string.parity_effort_max
+        "ultra" -> R.string.parity_effort_ultra
+        PERSISTENT_EFFORT -> R.string.parity_effort_persistent
+        else -> null
+    }
+
+@Composable
+internal fun reasoningEffortLabel(effort: String?): String {
+    val resId = reasoningEffortRes(effort)
+    return if (resId != null) {
+        stringResource(resId)
+    } else {
+        LocalHermesLocale.current.isolateTitle(effort.orEmpty().trim())
+    }
+}
 
 internal fun reasoningEffortLabel(
     effort: String?,
+    resources: Resources,
     locale: HermesLocale,
-): String {
-    val key =
-        when (effort?.trim()?.lowercase()) {
-            null, "" -> AppStringKey.EFFORT_UNKNOWN
-            "none", "off" -> AppStringKey.EFFORT_NONE
-            "minimal" -> AppStringKey.EFFORT_MINIMAL
-            "low" -> AppStringKey.EFFORT_LOW
-            "medium" -> AppStringKey.EFFORT_MEDIUM
-            "high" -> AppStringKey.EFFORT_HIGH
-            "xhigh" -> AppStringKey.EFFORT_XHIGH
-            "max" -> AppStringKey.EFFORT_MAX
-            "ultra" -> AppStringKey.EFFORT_ULTRA
-            PERSISTENT_EFFORT -> AppStringKey.EFFORT_PERSISTENT
-            else -> return locale.isolateTitle(effort.trim())
-        }
-    return AppStrings.resolve(locale, key)
-}
+): String = reasoningEffortRes(effort)?.let(resources::getString) ?: locale.isolateTitle(effort.orEmpty().trim())
 
 internal fun isReasoningHighlighted(effort: String?): Boolean =
     effort?.trim()?.lowercase() in setOf("medium", "high", "xhigh", "max", "ultra", PERSISTENT_EFFORT)

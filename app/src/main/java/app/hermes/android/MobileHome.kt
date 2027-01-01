@@ -32,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -92,7 +93,7 @@ internal fun ConversationPane(
                 fontWeight = FontWeight.Bold,
             )
             HermesIconButton(AppIconName.Menu, "全部对话和筛选", showAll)
-            HermesIconButton(AppIconName.NewChat, hermesString(AppStringKey.CHAT_NEW), onNew)
+            HermesIconButton(AppIconName.NewChat, stringResource(R.string.parity_chat_new), onNew)
         }
         Box(Modifier.weight(1f).readingWallpaper(HermesWallpaperArea.Messages)) {
             MessageList(

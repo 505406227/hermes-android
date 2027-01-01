@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="composer_clear_paused_queue">¿Vaciar la cola de este teléfono?</string>
+    <string name="composer_clear_waiting">¿Vaciar la cola de este teléfono?</string>
+    <string name="composer_confirm_clear">Vaciar cola</string>
+    <string name="composer_retained_draft_and_unconfirmed">el borrador y los mensajes sin confirmar</string>
+    <string name="composer_retained_draft">el borrador</string>
+    <string name="composer_clear_paused_impact">Quitar %1$s de la cola de este chat y conservar %2$s.</string>
+    <string name="composer_clear_waiting_impact">Quitar %1$s de la cola de este chat. Se mantienen el borrador, los mensajes sin confirmar y la cola del servidor.</string>
+    <string name="composer_insert_question">Insertar pregunta</string>
+    <string name="composer_live_transcript">Transcripción en directo…</string>
+    <string name="composer_transcribing">Transcribiendo la grabación…</string>
+    <string name="composer_release_to_cancel">Suelta para cancelar</string>
+    <string name="composer_transcribe">Transcribir</string>
+    <string name="composer_retry">Reintentar</string>
+    <string name="composer_discard">Descartar</string>
+    <string name="composer_transcript_not_saved">Borrador sin guardar ni enviar. Copia el texto.</string>
+    <string name="composer_action_mic">Dictado</string>
+    <string name="composer_action_mic_auto_send">Dictado, envío automático tras la transcripción</string>
+</resources>

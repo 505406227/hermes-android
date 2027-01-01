@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import android.content.res.Resources
+import androidx.annotation.StringRes
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -24,6 +26,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -63,43 +66,46 @@ internal data class ServerConnectionStatus(
 }
 
 internal fun serverConnectionStatus(
-    locale: HermesLocale,
+    resources: Resources,
     origin: String,
     sample: ServerHealthSnapshot?,
     check: ServerCheck,
     local: Boolean,
     current: Boolean,
 ): ServerConnectionStatus {
-    fun text(key: AppStringKey) = AppStrings.resolve(locale, key)
+    fun text(
+        @StringRes resId: Int,
+    ) = resources.getString(resId)
     if (local) {
         return if (current) {
-            ServerConnectionStatus(text(AppStringKey.SITE_LOCAL_RUNNING), HermesStateTone.Live)
+            ServerConnectionStatus(text(R.string.parity_site_local_running), HermesStateTone.Live)
         } else {
-            ServerConnectionStatus(text(AppStringKey.TOP_RUN_PHONE), HermesStateTone.Neutral)
+            ServerConnectionStatus(text(R.string.parity_top_run_phone), HermesStateTone.Neutral)
         }
     }
     val health = sample?.takeIf { it.originKey == origin }
     val webappDaemonOff = health?.state == ServerHealthState.GATEWAY_STOPPED && health.webappConnected
     val key =
         when (health?.state) {
-            ServerHealthState.HEALTHY -> AppStringKey.SITE_ONLINE
-            ServerHealthState.GATEWAY_STOPPED -> if (webappDaemonOff) AppStringKey.SITE_CONNECTED_GATEWAY_OFF else AppStringKey.SITE_STOPPED
-            ServerHealthState.DEGRADED -> AppStringKey.SITE_DEGRADED
-            ServerHealthState.UNREACHABLE -> AppStringKey.SITE_UNREACHABLE
-            ServerHealthState.UNKNOWN -> AppStringKey.SITE_UNKNOWN
-            ServerHealthState.CHECKING -> AppStringKey.SITE_CHECKING
-            null -> AppStringKey.SITE_NONE
+            ServerHealthState.HEALTHY -> R.string.parity_site_online
+            ServerHealthState.GATEWAY_STOPPED ->
+                if (webappDaemonOff) R.string.parity_site_connected_gateway_off else R.string.parity_site_stopped
+            ServerHealthState.DEGRADED -> R.string.parity_site_degraded
+            ServerHealthState.UNREACHABLE -> R.string.parity_site_unreachable
+            ServerHealthState.UNKNOWN -> R.string.parity_site_unknown
+            ServerHealthState.CHECKING -> R.string.parity_site_checking
+            null -> R.string.parity_site_none
         }
     if (check.checking || check.issue != null) {
         val status =
             when {
-                check.checking -> text(AppStringKey.SITE_CHECKING)
-                check.issue == ServiceIssue.TLS -> text(AppStringKey.SITE_SECURE_FAILED)
-                else -> text(AppStringKey.SITE_FAILED)
+                check.checking -> text(R.string.parity_site_checking)
+                check.issue == ServiceIssue.TLS -> text(R.string.parity_site_secure_failed)
+                else -> text(R.string.parity_site_failed)
             }
         val detail =
             if (health?.checkedAt != null && health.state != ServerHealthState.CHECKING) {
-                AppStrings.resolve(locale, AppStringKey.SITE_PRIOR, status, text(key))
+                resources.getString(R.string.parity_site_prior, status, text(key))
             } else {
                 status
             }
@@ -116,18 +122,18 @@ internal fun serverConnectionStatus(
     val latency = health?.latencyMs
     val label =
         if (tone == HermesStateTone.Ok && latency != null && latency >= 0L) {
-            AppStrings.resolve(locale, AppStringKey.SITE_LATENCY, latency)
+            resources.getString(R.string.parity_site_latency, latency)
         } else {
             text(key)
         }
     return ServerConnectionStatus(label, tone)
 }
 
-internal fun SidebarServerQuickOption.connectionStatus(locale: HermesLocale) =
-    serverConnectionStatus(locale, originKey, health, healthCheck, isLocal, isCurrent)
+internal fun SidebarServerQuickOption.connectionStatus(resources: Resources) =
+    serverConnectionStatus(resources, originKey, health, healthCheck, isLocal, isCurrent)
 
-internal fun SettingsServerEntry.connectionStatus(locale: HermesLocale) =
-    serverConnectionStatus(locale, originKey, health, healthCheck, isLocal, isCurrent)
+internal fun SettingsServerEntry.connectionStatus(resources: Resources) =
+    serverConnectionStatus(resources, originKey, health, healthCheck, isLocal, isCurrent)
 
 internal class ServerSwitcher(
     val servers: List<SidebarServerQuickOption>,
@@ -155,14 +161,14 @@ internal fun MessageHeading(
                 .clip(RoundedCornerShape(14.dp))
                 .combinedClickable(
                     role = Role.Button,
-                    onClickLabel = hermesString(AppStringKey.SITE_SWITCH),
+                    onClickLabel = stringResource(R.string.parity_site_switch),
                     onClick = open,
                     onLongClick = open,
                 ).padding(end = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                hermesString(AppStringKey.NAV_CHATS),
+                stringResource(R.string.parity_nav_chats),
                 color = colors.onSurface,
                 style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,

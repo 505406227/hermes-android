@@ -1,7 +1,9 @@
 package app.hermes.android
 
+import android.content.res.Resources
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
+import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
@@ -101,10 +103,12 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -183,6 +187,7 @@ internal data class SessionSidebarItem(
     val cloudArchived: Boolean = false,
     val hasLocalDraft: Boolean = false,
     val deletionBlockedReason: String? = null,
+    @param:StringRes val deletionBlockedReasonRes: Int? = null,
     val hasPendingApproval: Boolean = false,
     val localHistoryKey: String? = null,
     val displayStatus: SessionDisplayStatus = SessionDisplayStatus.Idle,
@@ -264,14 +269,13 @@ internal fun SessionSidebarItem.withActivityGuards(
     pending: Set<String>,
     running: Set<String> = emptySet(),
     forkChildKeys: Set<String> = emptySet(),
-    locale: HermesLocale = HermesLocale.ZH_CN,
 ): SessionSidebarItem {
     if (pending.isEmpty() && running.isEmpty()) return this
     if (hasPendingApproval) return this
     if (matchesPendingApproval(pending, forkChildKeys)) return copy(hasPendingApproval = true)
-    if (deletionBlockedReason != null) return this
+    if (deletionBlockedReason != null || deletionBlockedReasonRes != null) return this
     if (deletionReviewKeys().any { it in pending || (it !in sessionIds && it in running) }) {
-        return copy(deletionBlockedReason = AppStrings.resolve(locale, AppStringKey.DELETE_BLOCKED_RELATED))
+        return copy(deletionBlockedReasonRes = R.string.parity_delete_blocked_related)
     }
     return this
 }
@@ -280,12 +284,11 @@ internal fun applyPendingApprovalFlags(
     items: List<SessionSidebarItem>,
     pendingApprovalSessionKeys: Set<String>,
     forkChildKeys: Set<String> = emptySet(),
-    locale: HermesLocale = HermesLocale.ZH_CN,
 ): List<SessionSidebarItem> =
     if (pendingApprovalSessionKeys.isEmpty()) {
         items
     } else {
-        items.map { it.withActivityGuards(pendingApprovalSessionKeys, forkChildKeys = forkChildKeys, locale = locale) }
+        items.map { it.withActivityGuards(pendingApprovalSessionKeys, forkChildKeys = forkChildKeys) }
     }
 
 internal data class SidebarRow(
@@ -337,13 +340,21 @@ internal data class SessionDeleteAssessment(
     val isPinnedWarning: Boolean,
     val hasLocalDraftWarning: Boolean,
     private val reviewedTitle: String?,
+    @param:StringRes val blockedReasonRes: Int? = null,
 ) {
-    val warningText: String get() = warningText(HermesLocale.ZH_CN)
+    val hasWarning: Boolean get() = reviewedTitle != null
 
-    fun warningText(locale: HermesLocale): String {
+    fun warningText(
+        resources: Resources,
+        locale: HermesLocale,
+    ): String {
         val title = reviewedTitle ?: return ""
-        val impact = AppStrings.resolve(locale, AppStringKey.MENU_DELETE_IMPACT, locale.isolateTitle(title))
-        return if (hasLocalDraftWarning) impact + "\n" + AppStrings.resolve(locale, AppStringKey.MENU_HANDLE_DRAFT) else impact
+        val impact = resources.getString(R.string.parity_menu_delete_impact, locale.isolateTitle(title))
+        return if (hasLocalDraftWarning) {
+            impact + "\n" + resources.getString(R.string.parity_menu_handle_draft)
+        } else {
+            impact
+        }
     }
 }
 
@@ -658,6 +669,7 @@ internal fun mergeSidebarAllItems(
                     isFork = mergedIsFork,
                     hasPendingApproval = base.hasPendingApproval || other.hasPendingApproval,
                     deletionBlockedReason = base.deletionBlockedReason ?: other.deletionBlockedReason,
+                    deletionBlockedReasonRes = base.deletionBlockedReasonRes ?: other.deletionBlockedReasonRes,
                 )
         }
     }
@@ -732,6 +744,7 @@ internal fun assessSessionDelete(
     val activeStatusBlock =
         item.deletionBlockedReason
             ?: when {
+                item.deletionBlockedReasonRes != null -> null
                 item.hasPendingApproval ||
                     item.displayStatus == SessionDisplayStatus.NeedsConfirmation ||
                     item.status == "待批准" ||
@@ -742,10 +755,13 @@ internal fun assessSessionDelete(
                 item.hasLocalDraft -> "请先处理尚未发送的草稿。"
                 else -> null
             }
+    val activeStatusBlockRes = item.deletionBlockedReasonRes.takeIf { item.deletionBlockedReason == null }
     val isPinned = item.cloudPinned || localShelf == SessionShelf.Pinned
+    val blocked = activeStatusBlock != null || activeStatusBlockRes != null
     return SessionDeleteAssessment(
-        canDelete = activeStatusBlock == null && !isPinned,
-        blockedReason = activeStatusBlock ?: "请先取消置顶".takeIf { isPinned },
+        canDelete = !blocked && !isPinned,
+        blockedReason = activeStatusBlock ?: "请先取消置顶".takeIf { isPinned && activeStatusBlockRes == null },
+        blockedReasonRes = activeStatusBlockRes,
         isPinnedWarning = isPinned,
         hasLocalDraftWarning = item.hasLocalDraft,
         reviewedTitle = item.title,
@@ -1053,7 +1069,6 @@ internal fun sessionSidebarItems(
     archivedEntries: List<DirectorySession> = emptyList(),
     index: SessionIdentityIndex = SessionIdentityIndex.from(state.directory, archived = archivedEntries, forkLinks = forkLinks),
     denied: (String?, String?) -> Boolean = { _, _ -> false },
-    locale: HermesLocale = HermesLocale.ZH_CN,
 ): List<SessionSidebarItem> {
     val forkChildKeys = index.forkChildKeys
     val busy =
@@ -1094,7 +1109,7 @@ internal fun sessionSidebarItems(
                 hasLocalDraft = local?.hasComposerDraft == true,
                 displayStatus = typedStatus,
                 isFork = index.isFork(routed),
-            ).withActivityGuards(emptySet(), busy, locale = locale)
+            ).withActivityGuards(emptySet(), busy)
         }
     val local =
         state.sessions.values.mapNotNull { session ->
@@ -1483,7 +1498,6 @@ internal fun SessionDrawer(
                     includeCached = true,
                     index = identityIndex,
                     denied = denied,
-                    locale = LocalHermesLocale.current,
                 )
             val confirmed = organization?.entries.orEmpty().filter(shelfVisible)
             val shelfForkKeys = identityIndex.forkChildKeys
@@ -1508,7 +1522,7 @@ internal fun SessionDrawer(
                     row.guardedForDrawer(state, denied)
                 }
             val allItems =
-                applyPendingApprovalFlags(mergedItems, pendingApprovalSessionKeys, drawerForkKeys, LocalHermesLocale.current)
+                applyPendingApprovalFlags(mergedItems, pendingApprovalSessionKeys, drawerForkKeys)
             val projectsWithClose =
                 projectItems.map { project ->
                     project.copy(
@@ -1863,7 +1877,7 @@ private fun SessionSidebar(
             ?: currentServer?.address?.trim()?.ifBlank { null }
             ?: serverName?.trim()?.ifBlank { null }
             ?: "Hermes"
-    val headerStatus = currentServer?.connectionStatus(LocalHermesLocale.current)
+    val headerStatus = currentServer?.connectionStatus(LocalResources.current)
     val canExpandServers = effectiveServers.isNotEmpty() || onOpenServerSettings != null
 
     // The stateful sheet installs its own predictive Back callback. When covered, keep
@@ -2101,7 +2115,7 @@ private fun SessionSidebar(
                                 SidebarWorkspaceNavItem(
                                     key = "sidebar:nav:results",
                                     icon = AppIconName.Sparkle,
-                                    label = AppStringKey.SIDEBAR_RESULTS,
+                                    labelRes = R.string.parity_sidebar_results,
                                     count = drawerCounts.unreadResultCount,
                                     showDot = false,
                                     onClick = onOpenResults,
@@ -2113,7 +2127,7 @@ private fun SessionSidebar(
                                 SidebarWorkspaceNavItem(
                                     key = "sidebar:nav:branches",
                                     icon = AppIconName.Doc,
-                                    label = AppStringKey.SIDEBAR_BRANCHES,
+                                    labelRes = R.string.parity_sidebar_branches,
                                     count = drawerCounts.branchCount,
                                     showDot = false,
                                     onClick = onOpenBranchesLibrary,
@@ -2255,10 +2269,10 @@ private fun SidebarServerHeader(
     val scheme = MaterialTheme.colorScheme
     val statusDotColor = status?.dotColor() ?: scheme.onSurfaceVariant
     val locale = LocalHermesLocale.current
-    val closeLabel = hermesString(AppStringKey.SIDEBAR_CLOSE)
-    val switchLabel = hermesString(AppStringKey.SITE_CHOOSER, locale.isolateTitle(serverName))
-    val expansion = hermesString(if (expanded) AppStringKey.SETUP_EXPANDED else AppStringKey.SETUP_COLLAPSED)
-    val connection = status?.text ?: hermesString(AppStringKey.SITE_NONE)
+    val closeLabel = stringResource(R.string.parity_sidebar_close)
+    val switchLabel = stringResource(R.string.parity_site_chooser, locale.isolateTitle(serverName))
+    val expansion = stringResource(if (expanded) R.string.parity_setup_expanded else R.string.parity_setup_collapsed)
+    val connection = status?.text ?: stringResource(R.string.parity_site_none)
 
     Row(
         modifier =
@@ -2331,7 +2345,7 @@ private fun SidebarServerHeader(
         }
         HermesIconButton(
             icon = AppIconName.NewChat,
-            contentDescription = hermesString(AppStringKey.CHAT_NEW),
+            contentDescription = stringResource(R.string.parity_chat_new),
             onClick = onNewChat,
         )
     }
@@ -2373,7 +2387,7 @@ internal fun SidebarServerQuickSwitcherPanel(
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         servers.forEach { server ->
-            val status = server.connectionStatus(locale)
+            val status = server.connectionStatus(LocalResources.current)
             val dotColor = status.dotColor()
             val rowShape = RoundedCornerShape(12.dp)
             val titleColor = if (server.isCurrent) scheme.onPrimaryContainer else scheme.onSurface
@@ -2455,7 +2469,7 @@ internal fun SidebarServerQuickSwitcherPanel(
             ) {
                 AppIcon(name = AppIconName.Settings, size = 20.dp, tint = scheme.onSurface)
                 Text(
-                    text = hermesString(AppStringKey.SITE_SETTINGS),
+                    text = stringResource(R.string.parity_site_settings),
                     color = scheme.onSurface,
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.weight(1f),
@@ -2482,19 +2496,19 @@ internal fun SidebarWorkbenchStrip(
     val scheme = MaterialTheme.colorScheme
     val entries =
         listOf(
-            Triple(hermesString(AppStringKey.MENU_ACTIVITY), HermesIcon.Inbox, "drawer-Activity") to {
+            Triple(stringResource(R.string.parity_menu_activity), HermesIcon.Inbox, "drawer-Activity") to {
                 onClose()
                 destinations.select(HomeTab.Activity)
             },
-            Triple(hermesString(AppStringKey.MENU_RESOURCES), HermesIcon.Folder, "drawer-Resources") to {
+            Triple(stringResource(R.string.parity_menu_resources), HermesIcon.Folder, "drawer-Resources") to {
                 onClose()
                 destinations.select(HomeTab.Resources)
             },
-            Triple(hermesString(AppStringKey.SIDEBAR_SCHEDULE), HermesIcon.Clock, "drawer-Schedule") to {
+            Triple(stringResource(R.string.parity_sidebar_schedule), HermesIcon.Clock, "drawer-Schedule") to {
                 onClose()
                 (destinations.onOpenSchedule ?: { destinations.select(HomeTab.Activity) }).invoke()
             },
-            Triple(hermesString(AppStringKey.SIDEBAR_KANBAN), HermesIcon.Columns, "drawer-Kanban") to {
+            Triple(stringResource(R.string.parity_sidebar_kanban), HermesIcon.Columns, "drawer-Kanban") to {
                 onClose()
                 (destinations.onOpenKanban ?: { destinations.select(HomeTab.Activity) }).invoke()
             },
@@ -2511,7 +2525,8 @@ internal fun SidebarWorkbenchStrip(
         entries.forEachIndexed { idx, (meta, action) ->
             val (label, icon, tag) = meta
             val badgeCount = if (idx == 0) destinations.pendingActivityCount else 0
-            val reviewCount = if (badgeCount > 0) hermesString(AppStringKey.SIDEBAR_REVIEW_COUNT, badgeCount) else null
+            val reviewCount =
+                if (badgeCount > 0) stringResource(R.string.parity_sidebar_review_count, badgeCount) else null
             val tileShape = RoundedCornerShape(14.dp)
             Box(
                 modifier =
@@ -2609,10 +2624,15 @@ private fun SidebarFilterBar(
         }
         if (showExternalToggle) {
             item(key = "filter:external") {
-                val description = hermesString(AppStringKey.SIDEBAR_SHOW_CHANNELS)
-                val state = hermesString(if (includeExternal) AppStringKey.CONTROL_ACTIVE else AppStringKey.CONTROL_OFF)
+                val description = stringResource(R.string.parity_sidebar_show_channels)
+                val state =
+                    stringResource(if (includeExternal) R.string.parity_control_active else R.string.parity_control_off)
+                val chipLabel =
+                    stringResource(
+                        if (includeExternal) R.string.parity_sidebar_with_channels else R.string.parity_sidebar_channels,
+                    )
                 HermesFilterChip(
-                    label = hermesString(if (includeExternal) AppStringKey.SIDEBAR_WITH_CHANNELS else AppStringKey.SIDEBAR_CHANNELS),
+                    label = chipLabel,
                     selected = includeExternal,
                     onClick = { onToggleExternal(!includeExternal) },
                     modifier =
@@ -2697,7 +2717,7 @@ private fun SidebarAllFilterMorphSlot(
                 )
             } else if (showChipWhenZero) {
                 HermesFilterChip(
-                    label = hermesString(AppStringKey.SIDEBAR_ALL),
+                    label = stringResource(R.string.parity_sidebar_all),
                     selected = selected,
                     onClick = onSelectAll,
                 )
@@ -2924,7 +2944,7 @@ private fun SidebarProjectGroupCard(
     val reducedMotion = rememberReducedMotion()
     val cardShape = RoundedCornerShape(16.dp)
     val count = project.sessionCount ?: sessions.size
-    val countLabel = if (count > 0) hermesString(AppStringKey.SIDEBAR_CHAT_COUNT, count) else null
+    val countLabel = if (count > 0) stringResource(R.string.parity_sidebar_chat_count, count) else null
     val botLabel = project.botLabel?.ifBlank { null } ?: project.profile?.let { botLabels[it]?.ifBlank { it } ?: it }
     val kindLabel =
         when (project.kind) {
@@ -3098,7 +3118,7 @@ private fun ArchivedViewHeader(
 private data class SidebarWorkspaceNavItem(
     val key: String,
     val icon: AppIconName,
-    val label: AppStringKey,
+    @param:StringRes val labelRes: Int,
     val count: Int,
     val showDot: Boolean,
     val onClick: () -> Unit,
@@ -3111,8 +3131,8 @@ private fun SidebarWorkspaceNavRow(
 ) {
     val scheme = MaterialTheme.colorScheme
     val actionAccent = LocalActionAccent.current
-    val label = hermesString(item.label)
-    val count = if (item.count > 0) hermesString(AppStringKey.SIDEBAR_ITEM_COUNT, item.count) else null
+    val label = stringResource(item.labelRes)
+    val count = if (item.count > 0) stringResource(R.string.parity_sidebar_item_count, item.count) else null
     HermesListRow(
         title = label,
         modifier =
@@ -3276,7 +3296,7 @@ private fun SessionHistoryList(
         return true
     }
 
-    val refreshLabel = hermesString(AppStringKey.SIDEBAR_REFRESH)
+    val refreshLabel = stringResource(R.string.parity_sidebar_refresh)
     val refreshing = minimumRefreshVisible || directory.manualRefreshing
     PullToRefreshBox(
         isRefreshing = refreshing,
@@ -3446,8 +3466,8 @@ internal fun SidebarSessionRow(
         )
     val sidebarLocale = LocalHermesLocale.current
     val effectiveItem =
-        remember(item, pendingApprovalSessionKeys, rowForkKeys, sidebarLocale) {
-            item?.withActivityGuards(pendingApprovalSessionKeys, forkChildKeys = rowForkKeys, locale = sidebarLocale)
+        remember(item, pendingApprovalSessionKeys, rowForkKeys) {
+            item?.withActivityGuards(pendingApprovalSessionKeys, forkChildKeys = rowForkKeys)
         }
     val selected = effectiveItem?.selected == true
     val displayStatus = resolveSidebarRowDisplayStatus(row, effectiveItem, pendingApprovalSessionKeys, rowForkKeys)
@@ -4005,8 +4025,8 @@ internal fun SidebarSessionRow(
             editingId = deleteEditingId,
             mutations = mutations,
             organization = organization,
-            deleteTitle = hermesString(AppStringKey.MENU_ASK_THIS),
-            deleteLabel = hermesString(AppStringKey.MENU_CONFIRM_DELETE),
+            deleteTitle = stringResource(R.string.parity_menu_ask_this),
+            deleteLabel = stringResource(R.string.parity_menu_confirm_delete),
             dismiss = { deleteEditingId = null },
         )
     }

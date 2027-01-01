@@ -142,7 +142,7 @@ class Batch1076ShareIntentIsolationTest {
     @Test
     fun settingsSearchMatchesEnglishAndChineseApprovalTerms() {
         for (query in listOf("approval", "approvals", "默认审批", "人工审批", "智能审批")) {
-            val hits = filterLocalSettingsEntries(query, HermesLocale.ZH_CN)
+            val hits = filterLocalSettingsEntries(query, TestXmlResources.multiLocaleContext(HermesLocale.ZH_CN), HermesLocale.ZH_CN)
             assertEquals("query=$query should match bot page", true, hits.any { it.localPage == "bot" })
             assertEquals("query=$query should match bots page", true, hits.any { it.localPage == "bots" })
         }

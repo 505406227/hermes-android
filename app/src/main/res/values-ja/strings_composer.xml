@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="composer_clear_paused_queue">この端末の送信待ちを消去しますか？</string>
+    <string name="composer_clear_waiting">この端末の送信待ちを消去しますか？</string>
+    <string name="composer_confirm_clear">送信待ちを消去</string>
+    <string name="composer_retained_draft_and_unconfirmed">下書きと未確認のメッセージ</string>
+    <string name="composer_retained_draft">下書き</string>
+    <string name="composer_clear_paused_impact">このチャットの送信待ちのメッセージを %1$s 件削除します。%2$sは残ります。</string>
+    <string name="composer_clear_waiting_impact">このチャットの送信待ちを %1$s 件削除します。下書き、未確認のメッセージ、サーバーのキューは残ります。</string>
+    <string name="composer_insert_question">質問を挿入</string>
+    <string name="composer_live_transcript">リアルタイムで文字起こし中…</string>
+    <string name="composer_transcribing">録音を文字起こし中…</string>
+    <string name="composer_release_to_cancel">離すとキャンセル</string>
+    <string name="composer_transcribe">文字起こし</string>
+    <string name="composer_retry">再試行</string>
+    <string name="composer_discard">破棄</string>
+    <string name="composer_transcript_not_saved">保存も送信もされていません。テキストをコピーしてください。</string>
+    <string name="composer_action_mic">音声入力</string>
+    <string name="composer_action_mic_auto_send">音声入力、文字起こし後に自動送信</string>
+</resources>

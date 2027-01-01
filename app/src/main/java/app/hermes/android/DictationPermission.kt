@@ -14,6 +14,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -186,22 +187,25 @@ internal fun rememberDictationPermission(onExternalChange: (Boolean) -> Unit = {
                 if (attempt.disclosureResIds.isNotEmpty()) {
                     val parts = ArrayList<String>(attempt.disclosureResIds.size)
                     for (resId in attempt.disclosureResIds) {
-                        parts.add(hermesResource(resId))
+                        parts.add(stringResource(resId))
                     }
                     parts.joinToString("\n")
                 } else {
-                    hermesResource(R.string.dictation_explanation)
+                    stringResource(R.string.dictation_explanation)
                 }
             SettingsConfirmDialog(
-                title = hermesResource(R.string.dictation_access),
+                title = stringResource(R.string.dictation_access),
                 impact =
                     if (shown.settings) {
-                        explanation + "\n\n" + hermesResource(R.string.dictation_settings_help)
+                        explanation + "\n\n" + stringResource(R.string.dictation_settings_help)
                     } else {
                         explanation
                     },
-                confirmLabel = hermesResource(if (shown.settings) R.string.dictation_open_settings else R.string.dictation_allow),
-                cancelLabel = hermesResource(R.string.dictation_later),
+                confirmLabel =
+                    stringResource(
+                        if (shown.settings) R.string.dictation_open_settings else R.string.dictation_allow,
+                    ),
+                cancelLabel = stringResource(R.string.dictation_later),
                 onDismiss = {
                     if (prompt === shown) {
                         prompt = null

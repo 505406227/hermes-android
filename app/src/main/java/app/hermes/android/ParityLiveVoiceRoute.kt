@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import android.content.res.Resources
+
 import android.Manifest
 import android.content.SharedPreferences
 import androidx.activity.compose.LocalActivityResultRegistryOwner
@@ -16,6 +18,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -184,6 +187,7 @@ internal fun checkLiveVoicePreSendNetwork(
     services: ServiceAvailability,
     profile: String,
     targetEngine: LiveVoiceChatMode,
+    resources: Resources? = null,
 ): String? {
     val isLoopback = services.instancePath == ServicePath.LOOPBACK
     val route = services.network
@@ -200,7 +204,10 @@ internal fun checkLiveVoicePreSendNetwork(
     val target = services.rest("/api/audio/voice-live/session", "POST", profile)
     val state = services.state(target)
     if (state.issue == ServiceIssue.RATE_LIMITED && state.retryAtMs != null) {
-        return serverRetryHint(state.retryAtMs)?.let { "语音服务限流中。$it。" } ?: "语音服务请求过于频繁，请稍后再试"
+        return resources
+            ?.let { serverRetryHint(it, state.retryAtMs) }
+            ?.let { "语音服务限流中。$it。" }
+            ?: "语音服务请求过于频繁，请稍后再试"
     }
     return null
 }
@@ -241,6 +248,7 @@ internal fun ParityLiveVoiceRoute(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val client =
@@ -371,6 +379,7 @@ internal fun ParityLiveVoiceRoute(
             services = api.services,
             profile = profile,
             targetEngine = targetEngine,
+            resources = resources,
         )
 
     fun persistVoiceSelection(next: LiveVoiceCallUiState) {

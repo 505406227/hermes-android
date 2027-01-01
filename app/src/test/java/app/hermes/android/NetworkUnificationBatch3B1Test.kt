@@ -650,21 +650,22 @@ class NetworkUnificationBatch3B1Test {
         // Stale flowId callback must never overwrite a newer flow.
         assertEquals("authorization_required", applyMcpOAuthCancelResult(active, "flow-old", "cancelled")?.status)
 
-        val (expiredState, stop404) = applyMcpOAuthPollError(active, "flow-1", ApiException("not found", httpCode = 404))
+        val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
+        val (expiredState, stop404) = applyMcpOAuthPollError(zhRes, active, "flow-1", ApiException("not found", httpCode = 404))
         assertTrue(stop404)
         assertEquals("expired", expiredState?.status)
 
         for (code in listOf(401, 403, 409)) {
-            val (errState, stopped) = applyMcpOAuthPollError(active, "flow-1", ApiException("denied", httpCode = code))
+            val (errState, stopped) = applyMcpOAuthPollError(zhRes, active, "flow-1", ApiException("denied", httpCode = code))
             assertTrue("Expected poll stop on HTTP $code", stopped)
             assertEquals("error", errState?.status)
         }
 
-        val (sameState, stop500) = applyMcpOAuthPollError(active, "flow-1", ApiException("transient", httpCode = 500), 1)
+        val (sameState, stop500) = applyMcpOAuthPollError(zhRes, active, "flow-1", ApiException("transient", httpCode = 500), 1)
         assertFalse(stop500)
         assertEquals("authorization_required", sameState?.status)
 
-        val (cappedState, stopCap) = applyMcpOAuthPollError(active, "flow-1", ApiException("transient", httpCode = 500), 5)
+        val (cappedState, stopCap) = applyMcpOAuthPollError(zhRes, active, "flow-1", ApiException("transient", httpCode = 500), 5)
         assertTrue(stopCap)
         assertEquals("error", cappedState?.status)
     }

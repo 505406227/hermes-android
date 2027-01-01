@@ -34,6 +34,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -377,9 +378,14 @@ private fun MobileForegroundActionConfirmDialog(
             detailBody
         }
     SettingsConfirmDialog(
-        title = if (weeklyReminder) hermesString(AppStringKey.APPROVAL_TITLE) else "确认 $profile 执行「${describeMobileOperation(operation)}」？",
-        confirmLabel = if (weeklyReminder) hermesString(AppStringKey.APPROVAL_ALLOW_ONCE) else "仅允许本次",
-        cancelLabel = if (weeklyReminder) hermesString(AppStringKey.APPROVAL_DENY) else "拒绝",
+        title =
+            if (weeklyReminder) {
+                stringResource(R.string.parity_approval_title)
+            } else {
+                "确认 $profile 执行「${describeMobileOperation(operation)}」？"
+            },
+        confirmLabel = if (weeklyReminder) stringResource(R.string.parity_approval_allow_once) else "仅允许本次",
+        cancelLabel = if (weeklyReminder) stringResource(R.string.parity_approval_deny) else "拒绝",
         confirmEnabled = !requiresSelection || selectedCalendarId != null,
         properties = properties,
         body = {

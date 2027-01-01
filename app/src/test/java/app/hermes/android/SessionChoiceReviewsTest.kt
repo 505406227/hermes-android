@@ -254,33 +254,37 @@ class SessionChoiceReviewsTest {
             selectEffort = {},
         )
 
-        assertNull(resolveEffortStatus(controls()))
+        val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
+        val effortLabel: (String?) -> String = { reasoningEffortLabel(it, zhRes, HermesLocale.ZH_CN) }
+        val nonNullEffortLabel: (String) -> String = { reasoningEffortLabel(it, zhRes, HermesLocale.ZH_CN) }
+        assertNull(resolveEffortStatus(controls(), effortLabel))
         assertNull(resolveModelStatus(controls()))
 
         // Busy state stays calm without duplicating "执行中" sub-labels on both pills.
-        assertNull(resolveEffortStatus(controls(busy = true)))
+        assertNull(resolveEffortStatus(controls(busy = true), effortLabel))
         assertNull(resolveModelStatus(controls(busy = true)))
 
-        val applyingStatus = requireNotNull(resolveEffortStatus(controls(state = baseState.copy(applying = true))))
+        val applyingStatus =
+            requireNotNull(resolveEffortStatus(controls(state = baseState.copy(applying = true)), effortLabel))
         assertEquals("切换中", applyingStatus.label)
         assertEquals(ChoiceStatusTone.Active, applyingStatus.tone)
 
-        val compactingStatus = requireNotNull(resolveEffortStatus(controls(compacting = true)))
+        val compactingStatus = requireNotNull(resolveEffortStatus(controls(compacting = true), effortLabel))
         assertEquals("整理中", compactingStatus.label)
 
         val waiting = DeferredChoice("b", "shared", "high", ChoiceReview.Waiting)
-        val waitingStatus = requireNotNull(resolveEffortStatus(controls(busy = true, pending = waiting)))
+        val waitingStatus = requireNotNull(resolveEffortStatus(controls(busy = true, pending = waiting), effortLabel))
         assertEquals("待切 · 高", waitingStatus.label)
-        assertEquals(waiting.hint, waitingStatus.description)
+        assertEquals(waiting.hint(nonNullEffortLabel), waitingStatus.description)
         assertNull(resolveModelStatus(controls(busy = true, pending = waiting)))
 
         val unverified = waiting.copy(review = ChoiceReview.Unverified)
-        val unverifiedStatus = requireNotNull(resolveEffortStatus(controls(pending = unverified)))
+        val unverifiedStatus = requireNotNull(resolveEffortStatus(controls(pending = unverified), effortLabel))
         assertEquals("未确认", unverifiedStatus.label)
         assertEquals(ChoiceStatusTone.Warning, unverifiedStatus.tone)
 
         val different = waiting.copy(review = ChoiceReview.Different)
-        val differentStatus = requireNotNull(resolveEffortStatus(controls(pending = different)))
+        val differentStatus = requireNotNull(resolveEffortStatus(controls(pending = different), effortLabel))
         assertEquals("未生效", differentStatus.label)
         assertEquals(ChoiceStatusTone.Error, differentStatus.tone)
     }

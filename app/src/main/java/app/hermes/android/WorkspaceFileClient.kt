@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.res.Resources
 import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.CancellationException
 import okhttp3.HttpUrl
@@ -359,10 +360,22 @@ private const val WRITE_UNCONFIRMED = "操作结果未确认。请先刷新原�
 internal const val WORKSPACE_CHANGED = "文件已变化。请重新打开后核对。"
 internal const val UNSAFE_FILE_VERSION = "当前内容不完整，不能覆盖或导出。请保存原件。"
 
-internal fun workspaceOperationIssue(error: Throwable): String =
+internal fun workspaceOperationIssue(
+    error: Throwable,
+    resources: Resources? = null,
+): String =
     when (error) {
-        is ServiceReadDeferred -> serverRetryHint(error.retryAtMs)?.let { "请$it。" } ?: connectionProblem(error.issue)
-        is ApiException -> error.message ?: connectionProblem(transportIssue(error))
+        is ServiceReadDeferred ->
+            if (resources != null) {
+                serverRetryHint(resources, error.retryAtMs)?.let { "请$it。" }
+                    ?: connectionProblem(resources, error.issue)
+            } else {
+                error.message ?: error.issue.name
+            }
+        is ApiException ->
+            error.message ?: transportIssue(error).let { issue ->
+                resources?.let { connectionProblem(it, issue) } ?: issue?.name ?: ServiceIssue.CONNECTION.name
+            }
         is SecurityException -> "文件权限已变化。请重新选择。"
         is IllegalArgumentException -> "请检查文件名和路径。"
         is IOException -> "读取失败。请确认文件仍可访问。"
@@ -487,6 +500,7 @@ internal class WorkspaceFileClient(
     private val serverLabel: String = "",
     private val services: ServiceAvailability? = null,
     private val stillAllowed: DeliveryPermission = { true },
+    private val resources: (() -> Resources)? = null,
 ) {
     init {
         require(isAllowedWorkspaceOrigin(origin)) { "工作区服务地址无效" }
@@ -791,7 +805,7 @@ internal class WorkspaceFileClient(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                failed[path] = workspaceOperationIssue(error)
+                failed[path] = workspaceOperationIssue(error, resources?.invoke())
                 if (error is ApiException && error.maybeAccepted) unknown.add(path)
                 if (error is ServiceReadDeferred ||
                     error is ApiException &&
@@ -1080,7 +1094,10 @@ internal class WorkspaceFileClient(
                             409 -> "目标已存在或目录非空。请先刷新。"
                             413 -> "文件过大。请拆分后再操作。"
                             501 -> "服务不支持安全重命名。请保留原名。"
-                            else -> connectionProblem(httpIssue(code))
+                            else ->
+                                httpIssue(code).let { issue ->
+                                    resources?.invoke()?.let { connectionProblem(it, issue) } ?: issue.name
+                                }
                         }
                     throw ApiException(reason, code)
                 }
@@ -1090,7 +1107,14 @@ internal class WorkspaceFileClient(
             throw aborted.originalCause
         } catch (error: IOException) {
             if (writing) invalidResponse(true)
-            throw ApiException(connectionProblem(transportIssue(error)), retryable = true)
+            throw ApiException(
+                transportIssue(error).let { issue ->
+                    resources?.invoke()?.let { connectionProblem(it, issue) }
+                        ?: issue?.name
+                        ?: ServiceIssue.CONNECTION.name
+                },
+                retryable = true,
+            )
         }
     }
 }

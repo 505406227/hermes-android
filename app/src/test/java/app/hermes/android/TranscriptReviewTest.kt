@@ -64,7 +64,13 @@ class TranscriptReviewTest {
 
     @Test
     fun aMidWriteWithdrawalStopsFurtherChunksAndNamesStayHiddenAcrossOutputs() {
-        val hidden = transcriptExcerpt(chosen.title, chosen.rounds, hideNames = true)
+        val hidden =
+            transcriptExcerpt(
+                chosen.title,
+                chosen.rounds,
+                hideNames = true,
+                strings = TranscriptExcerptStrings.from(TestXmlResources.resourcesFor(HermesLocale.ZH_CN)),
+            )
         assertEquals("会话摘录", hidden.subject)
         assertFalse(hidden.markdown().contains("本人"))
         assertFalse(hidden.plainText().contains("topic"))
@@ -111,7 +117,14 @@ class TranscriptReviewTest {
         val a = row.copy(key = "a", speaker = "Secret", speakerKey = "A", mine = false)
         val b = a.copy(key = "b", speakerKey = "B")
         val rounds = listOf(TranscriptRound(listOf(row, a, b)))
-        val english = transcriptExcerpt("private", rounds, hideNames = true, locale = HermesLocale.EN)
+        val english =
+            transcriptExcerpt(
+                "private",
+                rounds,
+                hideNames = true,
+                locale = HermesLocale.EN,
+                strings = TranscriptExcerptStrings.from(TestXmlResources.resourcesFor(HermesLocale.EN)),
+            )
         assertEquals("Chat excerpt", english.subject)
         assertEquals("Chat excerpt.txt", english.fileName(TranscriptFormat.Text))
         assertEquals(listOf("Me", "Assistant 1", "Assistant 2"), english.messages.map { it.speaker })
@@ -120,7 +133,14 @@ class TranscriptReviewTest {
             assertTrue("review" in output)
             assertFalse("Secret" in output || "private" in output || "本人" in output)
         }
-        val arabic = transcriptExcerpt("private", rounds, hideNames = true, locale = HermesLocale.AR)
+        val arabic =
+            transcriptExcerpt(
+                "private",
+                rounds,
+                hideNames = true,
+                locale = HermesLocale.AR,
+                strings = TranscriptExcerptStrings.from(TestXmlResources.resourcesFor(HermesLocale.AR)),
+            )
         assertTrue("المرفق · photo.png" in arabic.markdown())
         assertEquals("مقتطف من المحادثة", arabic.subject)
         assertFalse("Secret" in arabic.plainText())

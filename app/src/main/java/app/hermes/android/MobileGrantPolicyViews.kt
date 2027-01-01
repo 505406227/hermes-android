@@ -1,6 +1,8 @@
 package app.hermes.android
 
+import android.content.Context
 import androidx.annotation.DrawableRes
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -46,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -166,9 +169,10 @@ internal fun formatGrantStatusBadge(
 }
 
 internal fun formatLedgerStatusLabel(
+    context: Context,
     status: MobileExecutionStatus,
     locale: HermesLocale = HermesLocale.ZH_CN,
-): String = localizedExecutionStatusLabel(status, locale)
+): String = localizedExecutionStatusLabel(context, status, locale)
 
 internal fun formatLedgerTimestamp(
     wallMs: Long,
@@ -176,11 +180,12 @@ internal fun formatLedgerTimestamp(
 ): String = ledgerTimeFormat.withZone(zone).format(Instant.ofEpochMilli(wallMs))
 
 internal fun buildGrantConfirmationDetail(
+    context: Context,
     decision: MobileGrantDecision.RequireConfirmation,
     request: MobileActionAccessRequest,
     locale: HermesLocale = HermesLocale.ZH_CN,
 ): String {
-    val cap = localizedCapabilityLabel(request.capability, locale)
+    val cap = localizedCapabilityLabel(context, request.capability, locale)
     val op = locale.mobileGrantLabels.operationTypeLabel(request.operation)
     val wrapped =
         if (locale == HermesLocale.ZH_CN || locale == HermesLocale.SYSTEM) {
@@ -592,7 +597,7 @@ internal fun MobileGrantPolicyOverview(
                             }
                         val quickOsJump = requiredMissingItem?.takeIf { it.action != GrantPermissionActionKind.None }
                         ProfileSettingsRow(
-                            title = localizedCapabilityLabel(capability, locale),
+                            title = stringResource(mobileCapabilityLabelRes(capability)),
                             value =
                                 formatCompactGrantedSummary(
                                     capability,
@@ -656,7 +661,7 @@ internal fun MobileGrantPolicyOverview(
                 SettingsSegmentedGroup {
                     availableCapabilities.forEachIndexed { idx, capability ->
                         ProfileSettingsRow(
-                            title = localizedCapabilityLabel(capability, locale),
+                            title = stringResource(mobileCapabilityLabelRes(capability)),
                             value = shortCapabilityHint(capability, localCalendarHandlerEnabled, locale),
                             iconRes = capabilityIcon(capability),
                             index = idx,
@@ -1017,7 +1022,7 @@ internal fun LocalCalendarOnlyGrantsSection(
         SettingsSegmentedGroup {
             if (calendarGrants.isEmpty()) {
                 ProfileSettingsRow(
-                    title = localizedCapabilityLabel(MobileCapability.CALENDAR, locale),
+                    title = stringResource(mobileCapabilityLabelRes(MobileCapability.CALENDAR)),
                     value =
                         shortCapabilityHint(
                             MobileCapability.CALENDAR,
@@ -1040,7 +1045,7 @@ internal fun LocalCalendarOnlyGrantsSection(
                 calendarGrants.forEachIndexed { idx, grant ->
                     val (label, tone) = statusBadgeFor(grant)
                     ProfileSettingsRow(
-                        title = localizedCapabilityLabel(MobileCapability.CALENDAR, locale),
+                        title = stringResource(mobileCapabilityLabelRes(MobileCapability.CALENDAR)),
                         value =
                             formatCompactGrantedSummary(
                                 MobileCapability.CALENDAR,
@@ -1168,74 +1173,80 @@ internal fun LocalCalendarOnlyGrantsSection(
     }
 }
 
-internal fun mobileCapabilityLabelKey(capability: MobileCapability): AppStringKey =
+@StringRes
+internal fun mobileCapabilityLabelRes(capability: MobileCapability): Int =
     when (capability) {
-        MobileCapability.CALENDAR -> AppStringKey.MOBILE_CAPABILITY_CALENDAR
-        MobileCapability.REMINDERS -> AppStringKey.MOBILE_CAPABILITY_REMINDERS
-        MobileCapability.LOCATION -> AppStringKey.MOBILE_CAPABILITY_LOCATION
-        MobileCapability.CONTACTS -> AppStringKey.MOBILE_CAPABILITY_CONTACTS
-        MobileCapability.HEALTH -> AppStringKey.MOBILE_CAPABILITY_HEALTH
-        MobileCapability.FILES -> AppStringKey.MOBILE_CAPABILITY_FILES
-        MobileCapability.NOTIFICATIONS -> AppStringKey.MOBILE_CAPABILITY_NOTIFICATIONS
-        MobileCapability.DEVICE_EXECUTION -> AppStringKey.MOBILE_CAPABILITY_DEVICE_EXECUTION
+        MobileCapability.CALENDAR -> R.string.parity_mobile_capability_calendar
+        MobileCapability.REMINDERS -> R.string.parity_mobile_capability_reminders
+        MobileCapability.LOCATION -> R.string.parity_mobile_capability_location
+        MobileCapability.CONTACTS -> R.string.parity_mobile_capability_contacts
+        MobileCapability.HEALTH -> R.string.parity_mobile_capability_health
+        MobileCapability.FILES -> R.string.parity_mobile_capability_files
+        MobileCapability.NOTIFICATIONS -> R.string.parity_mobile_capability_notifications
+        MobileCapability.DEVICE_EXECUTION -> R.string.parity_mobile_capability_device_execution
     }
 
 internal fun localizedCapabilityLabel(
+    context: Context,
     capability: MobileCapability,
     locale: HermesLocale,
-): String = AppStrings.resolve(locale, mobileCapabilityLabelKey(capability))
+): String = context.forHermesLocale(locale).getString(mobileCapabilityLabelRes(capability))
 
-internal fun mobileExecutionStatusLabelKey(status: MobileExecutionStatus): AppStringKey =
+@StringRes
+internal fun mobileExecutionStatusLabelRes(status: MobileExecutionStatus): Int =
     when (status) {
-        MobileExecutionStatus.QUEUED -> AppStringKey.MOBILE_STATUS_QUEUED
-        MobileExecutionStatus.AWAITING_CONFIRMATION -> AppStringKey.MOBILE_STATUS_AWAITING_CONFIRMATION
-        MobileExecutionStatus.RUNNING -> AppStringKey.MOBILE_STATUS_RUNNING
-        MobileExecutionStatus.SUCCEEDED -> AppStringKey.MOBILE_STATUS_SUCCEEDED
-        MobileExecutionStatus.FAILED -> AppStringKey.MOBILE_STATUS_FAILED
-        MobileExecutionStatus.DENIED -> AppStringKey.MOBILE_STATUS_DENIED
-        MobileExecutionStatus.CANCELLED_BY_REVOCATION -> AppStringKey.MOBILE_STATUS_CANCELLED_BY_REVOCATION
-        MobileExecutionStatus.CANCELLED_BY_USER -> AppStringKey.MOBILE_STATUS_CANCELLED_BY_USER
-        MobileExecutionStatus.TIMED_OUT -> AppStringKey.MOBILE_STATUS_TIMED_OUT
+        MobileExecutionStatus.QUEUED -> R.string.parity_mobile_status_queued
+        MobileExecutionStatus.AWAITING_CONFIRMATION -> R.string.parity_mobile_status_awaiting_confirmation
+        MobileExecutionStatus.RUNNING -> R.string.parity_mobile_status_running
+        MobileExecutionStatus.SUCCEEDED -> R.string.parity_mobile_status_succeeded
+        MobileExecutionStatus.FAILED -> R.string.parity_mobile_status_failed
+        MobileExecutionStatus.DENIED -> R.string.parity_mobile_status_denied
+        MobileExecutionStatus.CANCELLED_BY_REVOCATION -> R.string.parity_mobile_status_cancelled_by_revocation
+        MobileExecutionStatus.CANCELLED_BY_USER -> R.string.parity_mobile_status_cancelled_by_user
+        MobileExecutionStatus.TIMED_OUT -> R.string.parity_mobile_status_timed_out
     }
 
 internal fun localizedExecutionStatusLabel(
+    context: Context,
     status: MobileExecutionStatus,
     locale: HermesLocale,
-): String = AppStrings.resolve(locale, mobileExecutionStatusLabelKey(status))
+): String = context.forHermesLocale(locale).getString(mobileExecutionStatusLabelRes(status))
 
-internal fun mobileOperationLabelKey(operation: String): AppStringKey? =
+@StringRes
+internal fun mobileOperationLabelRes(operation: String): Int? =
     when (operation.trim().lowercase(Locale.ROOT)) {
-        "calendar.events", "phone_calendar.list" -> AppStringKey.MOBILE_OP_VIEW_CALENDAR
-        "calendar.create", "phone_calendar.create" -> AppStringKey.MOBILE_OP_CREATE_EVENT
-        "phone_calendar.list_calendars" -> AppStringKey.MOBILE_OP_LIST_CALENDARS
-        "phone_calendar.find" -> AppStringKey.MOBILE_OP_FIND_EVENTS
-        "phone_calendar.reschedule" -> AppStringKey.MOBILE_OP_RESCHEDULE_EVENT
-        "phone_calendar.update" -> AppStringKey.MOBILE_OP_UPDATE_EVENT
-        "phone_calendar.delete" -> AppStringKey.MOBILE_OP_DELETE_EVENT
-        "reminders.list" -> AppStringKey.MOBILE_OP_LIST_REMINDERS
-        "reminders.create" -> AppStringKey.MOBILE_OP_CREATE_REMINDER
-        "reminders.complete" -> AppStringKey.MOBILE_OP_COMPLETE_REMINDER
-        "reminders.update" -> AppStringKey.MOBILE_OP_UPDATE_REMINDER
-        "alarms.list" -> AppStringKey.MOBILE_OP_LIST_ALARMS
-        "alarms.create" -> AppStringKey.MOBILE_OP_CREATE_ALARM
-        "alarms.cancel" -> AppStringKey.MOBILE_OP_CANCEL_ALARM
-        "timers.start" -> AppStringKey.MOBILE_OP_START_TIMER
-        "location.current" -> AppStringKey.MOBILE_OP_READ_LOCATION
-        "contacts.search" -> AppStringKey.MOBILE_OP_SEARCH_CONTACTS
-        "health.summary" -> AppStringKey.MOBILE_OP_READ_HEALTH
-        "health.log" -> AppStringKey.MOBILE_OP_LOG_HEALTH
+        "calendar.events", "phone_calendar.list" -> R.string.parity_mobile_op_view_calendar
+        "calendar.create", "phone_calendar.create" -> R.string.parity_mobile_op_create_event
+        "phone_calendar.list_calendars" -> R.string.parity_mobile_op_list_calendars
+        "phone_calendar.find" -> R.string.parity_mobile_op_find_events
+        "phone_calendar.reschedule" -> R.string.parity_mobile_op_reschedule_event
+        "phone_calendar.update" -> R.string.parity_mobile_op_update_event
+        "phone_calendar.delete" -> R.string.parity_mobile_op_delete_event
+        "reminders.list" -> R.string.parity_mobile_op_list_reminders
+        "reminders.create" -> R.string.parity_mobile_op_create_reminder
+        "reminders.complete" -> R.string.parity_mobile_op_complete_reminder
+        "reminders.update" -> R.string.parity_mobile_op_update_reminder
+        "alarms.list" -> R.string.parity_mobile_op_list_alarms
+        "alarms.create" -> R.string.parity_mobile_op_create_alarm
+        "alarms.cancel" -> R.string.parity_mobile_op_cancel_alarm
+        "timers.start" -> R.string.parity_mobile_op_start_timer
+        "location.current" -> R.string.parity_mobile_op_read_location
+        "contacts.search" -> R.string.parity_mobile_op_search_contacts
+        "health.summary" -> R.string.parity_mobile_op_read_health
+        "health.log" -> R.string.parity_mobile_op_log_health
         else -> null
     }
 
 internal fun localizedMobileOperation(
+    context: Context,
     operation: String,
     locale: HermesLocale,
 ): String {
-    val key =
-        mobileOperationLabelKey(operation)
-            ?: connectorOperationCapability(operation)?.let(::mobileCapabilityLabelKey)
-            ?: AppStringKey.MOBILE_OP_GENERIC
-    return AppStrings.resolve(locale, key)
+    val resId =
+        mobileOperationLabelRes(operation)
+            ?: connectorOperationCapability(operation)?.let(::mobileCapabilityLabelRes)
+            ?: R.string.parity_mobile_op_generic
+    return context.forHermesLocale(locale).getString(resId)
 }
 
 /** Compact 1-line in-chat live execution pill with immediate Stop control. */
@@ -1252,18 +1263,18 @@ internal fun MobileLiveExecutionBanner(
     val latest = active.firstOrNull() ?: return
     val scheme = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(14.dp)
-    val capabilityLabel = hermesString(mobileCapabilityLabelKey(latest.capability))
-    val statusLabel = hermesString(mobileExecutionStatusLabelKey(latest.status))
-    val latestOpKey =
-        mobileOperationLabelKey(latest.actionName)
-            ?: connectorOperationCapability(latest.actionName)?.let(::mobileCapabilityLabelKey)
-            ?: AppStringKey.MOBILE_OP_GENERIC
-    val latestOpLabel = hermesString(latestOpKey)
-    val openPolicyLabel = hermesString(AppStringKey.MOBILE_LIVE_BANNER_OPEN_GRANTS)
-    val stopLabel = hermesString(AppStringKey.PHONE_CONTROL_STOP)
+    val capabilityLabel = stringResource(mobileCapabilityLabelRes(latest.capability))
+    val statusLabel = stringResource(mobileExecutionStatusLabelRes(latest.status))
+    val latestOpRes =
+        mobileOperationLabelRes(latest.actionName)
+            ?: connectorOperationCapability(latest.actionName)?.let(::mobileCapabilityLabelRes)
+            ?: R.string.parity_mobile_op_generic
+    val latestOpLabel = stringResource(latestOpRes)
+    val openPolicyLabel = stringResource(R.string.parity_mobile_live_banner_open_grants)
+    val stopLabel = stringResource(R.string.parity_phone_control_stop)
     val stopDescription =
-        hermesString(
-            AppStringKey.MOBILE_LIVE_BANNER_STOP_DESC,
+        stringResource(
+            R.string.parity_mobile_live_banner_stop_desc,
             subject.botProfile,
             capabilityLabel,
             latestOpLabel,
@@ -1383,15 +1394,20 @@ internal fun MobileExecutionLedgerSection(
                 displayed.forEachIndexed { idx, entry ->
                     val mode = if (entry.autonomous) labels.autoExecuteShort else labels.confirmExecuteShort
                     val timeText = formatLedgerTimestamp(entry.startedAtWallMs)
+                    val statusText = stringResource(mobileExecutionStatusLabelRes(entry.status))
                     val detail =
                         buildString {
-                            append("$timeText · $mode · ${formatLedgerStatusLabel(entry.status, locale)}")
+                            append("$timeText · $mode · $statusText")
                             if (entry.scopeSummary.isNotBlank()) append(" · ${entry.scopeSummary}")
                             if (entry.summary.isNotBlank()) append("\n${entry.summary}")
                             entry.error?.takeIf { it.isNotBlank() }?.let { append("\n$it") }
                         }
-                    val opLabel = localizedMobileOperation(entry.actionName, locale)
-                    val capLabel = localizedCapabilityLabel(entry.capability, locale)
+                    val opRes =
+                        mobileOperationLabelRes(entry.actionName)
+                            ?: connectorOperationCapability(entry.actionName)?.let(::mobileCapabilityLabelRes)
+                            ?: R.string.parity_mobile_op_generic
+                    val opLabel = stringResource(opRes)
+                    val capLabel = stringResource(mobileCapabilityLabelRes(entry.capability))
                     ProfileSettingsRow(
                         title = "$capLabel · $opLabel",
                         value = detail,
@@ -1526,7 +1542,7 @@ internal fun MobileGrantEditorDialog(
     val scheme = MaterialTheme.colorScheme
     val editorLocale = LocalHermesLocale.current
     val labels = editorLocale.mobileGrantLabels
-    val capDisplayLabel = localizedCapabilityLabel(capability, editorLocale)
+    val capDisplayLabel = stringResource(mobileCapabilityLabelRes(capability))
     if (capability == MobileCapability.DEVICE_EXECUTION) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(

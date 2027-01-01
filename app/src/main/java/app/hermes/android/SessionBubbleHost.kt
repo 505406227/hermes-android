@@ -838,7 +838,7 @@ internal class SessionBubbleHost(
                                     val control =
                                         BubblePhoneControlPaused(
                                             heading = heading,
-                                            reasonLabel = localized.getString(reason.labelStringKey.resId),
+                                            reasonLabel = localized.getString(reason.labelResId),
                                             resumeLabel = localized.getString(R.string.parity_phone_control_resume),
                                             stopLabel = localized.getString(R.string.parity_phone_control_stop),
                                             actionId = assignedPauseActionId,
@@ -908,6 +908,7 @@ internal class SessionBubbleHost(
                                                     actionLabel = sendText,
                                                     actionEnabled = sendEnabled,
                                                     statusNotice = promptFeedback ?: draft.failure,
+                                                    statusNoticeIsError = !(awaiting && promptFeedback != null),
                                                     hasRecoveryDraft = draft.recovery != null,
                                                     directClarify = direct,
                                                     promptBusy = promptBusy,

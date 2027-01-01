@@ -51,7 +51,7 @@ internal fun MobileRegistration.readablePendingReceiptIds(): List<String>? =
         null
     }
 
-private const val OVERSIZE_RESULT_ERROR = "结果超出 128000 字节传输上限"
+private fun formatOversizeResultMessage(): String = "结果超出 $MOBILE_CONNECTOR_MAX_RESULT_BYTES 字节传输上限"
 
 /** Persist proof before delivery. Failure leaves the existing user-directed receipt check available. */
 private suspend fun MobileReceiptLog.deliver(
@@ -2351,10 +2351,7 @@ internal suspend fun executeUnifiedForegroundV2Request(
                 dispatcher.isMutatingOperation(claimed.operation) &&
                     (
                         outcome.payload.status == "succeeded" ||
-                            (
-                                outcome.payload.status == "failed" &&
-                                    outcome.payload.error == OVERSIZE_RESULT_ERROR
-                            )
+                            (outcome.payload.status == "failed" && outcome.resultOversized)
                     )
             if (shouldSettleEffect) {
                 withContext(Dispatchers.IO) { effects.settle(binding.effectKey(profile, task)) }
@@ -2524,10 +2521,10 @@ internal suspend fun executeUnifiedForegroundV2Request(
                         ),
                     )
                 }
-            val payload =
+            val (payload, resultOversized) =
                 when (confirmedOutcome) {
-                    is MobileDispatchOutcome.Executed -> confirmedOutcome.payload
-                    is MobileDispatchOutcome.Denied -> confirmedOutcome.payload
+                    is MobileDispatchOutcome.Executed -> confirmedOutcome.payload to confirmedOutcome.resultOversized
+                    is MobileDispatchOutcome.Denied -> confirmedOutcome.payload to false
                     is MobileDispatchOutcome.CommittedButRevoked -> {
                         if (hasActions) actionStatus("本机操作已完成，但随后因停止或撤权未向服务器回报")
                         if (effects.unconfirmed != null) return ForegroundV2DispatchStep.RETURN
@@ -2558,10 +2555,7 @@ internal suspend fun executeUnifiedForegroundV2Request(
             }
             val shouldSettleEffect =
                 dispatcher.isMutatingOperation(claimed.operation) &&
-                    (
-                        payload.status == "succeeded" ||
-                            (payload.status == "failed" && payload.error == OVERSIZE_RESULT_ERROR)
-                    )
+                    (payload.status == "succeeded" || (payload.status == "failed" && resultOversized))
             if (shouldSettleEffect) {
                 withContext(Dispatchers.IO) { effects.settle(binding.effectKey(profile, task)) }
             }
@@ -2732,6 +2726,7 @@ internal data class MobileConfirmedExecutionPlan(
 internal sealed interface MobileDispatchOutcome {
     data class Executed(
         val payload: MobileDeviceResultPayload,
+        val resultOversized: Boolean = false,
     ) : MobileDispatchOutcome
 
     data class CommittedButRevoked(
@@ -2858,6 +2853,7 @@ internal class MobileBackgroundRequestDispatcher(
                         .parseScopedAction(Instant.ofEpochMilli(confirmedPlan?.confirmedNowMs ?: clockWallMs()), zone)
                         ?.action ?: return decision
             }
+        var existingWeekdays: List<String> = emptyList()
         val existingSummary =
             when (scopedAction) {
                 is MobileScopedAction.CalendarCreate -> {
@@ -2909,10 +2905,16 @@ internal class MobileBackgroundRequestDispatcher(
                             return decision
                         }
                     if (scopedAction is MobileScopedAction.AlarmCancel) {
-                        (0 until rows.length())
-                            .mapNotNull { rows.optJSONObject(it) }
-                            .firstOrNull { it.optString("id") == scopedAction.id }
-                            ?.let { formatAlarmReviewSummaryZh(it, zone) }
+                        val matched =
+                            (0 until rows.length())
+                                .mapNotNull { rows.optJSONObject(it) }
+                                .firstOrNull { it.optString("id") == scopedAction.id }
+                        existingWeekdays =
+                            matched
+                                ?.optJSONArray("weekdays")
+                                ?.let { arr -> List(arr.length()) { arr.optString(it) }.filter { it.isNotBlank() } }
+                                .orEmpty()
+                        matched?.let { formatAlarmReviewSummaryZh(it, zone) }
                     } else if (rows.length() == 0) {
                         "暂无活动提醒"
                     } else {
@@ -2931,6 +2933,7 @@ internal class MobileBackgroundRequestDispatcher(
                 reason = decision.reason,
                 reasonDetail = decision.detail,
                 existing = existingSummary,
+                existingWeekdays = existingWeekdays,
             )
         val review =
             if (scopedAction is MobileScopedAction.CalendarCreate && confirmedPlan != null) {
@@ -2988,10 +2991,10 @@ internal class MobileBackgroundRequestDispatcher(
                         isBindingActive = epochAwareActive,
                         trackPendingDelivery = true,
                     )
-                val payload =
+                val (payload, resultOversized) =
                     when (outcome) {
-                        is MobileDispatchOutcome.Executed -> outcome.payload
-                        is MobileDispatchOutcome.Denied -> outcome.payload
+                        is MobileDispatchOutcome.Executed -> outcome.payload to outcome.resultOversized
+                        is MobileDispatchOutcome.Denied -> outcome.payload to false
                         is MobileDispatchOutcome.CommittedButRevoked -> return@submit ConnectorBackgroundExecResult.SkippedRevoked
                         MobileDispatchOutcome.Revoked -> return@submit ConnectorBackgroundExecResult.SkippedRevoked
                         MobileDispatchOutcome.Expired -> return@submit ConnectorBackgroundExecResult.SkippedIneligible
@@ -3004,7 +3007,7 @@ internal class MobileBackgroundRequestDispatcher(
                                 status = MobileExecutionStatus.DENIED,
                                 error = outcome.decision.detail,
                             )
-                            MobileDeviceResultPayload(status = "unavailable", error = outcome.decision.detail)
+                            MobileDeviceResultPayload(status = "unavailable", error = outcome.decision.detail) to false
                         }
                     }
                 val beforeDeliver: () -> Unit = {
@@ -3060,10 +3063,7 @@ internal class MobileBackgroundRequestDispatcher(
                 val shouldSettleEffect =
                     effectLedger != null &&
                         isMutatingOperation(request.operation) &&
-                        (
-                            payload.status == "succeeded" ||
-                                (payload.status == "failed" && payload.error == OVERSIZE_RESULT_ERROR)
-                        )
+                        (payload.status == "succeeded" || (payload.status == "failed" && resultOversized))
                 if (shouldSettleEffect) {
                     withContext(Dispatchers.IO) { effectLedger.settle(binding.effectKey(subject.botProfile, task)) }
                 }
@@ -3896,6 +3896,7 @@ internal class MobileBackgroundRequestDispatcher(
             msg: String,
             status: MobileExecutionStatus,
             payload: MobileDeviceResultPayload,
+            resultOversized: Boolean = false,
         ): MobileDispatchOutcome {
             val nowFail = clockWallMs()
             if (request.isExpiredAt(nowFail)) {
@@ -3918,7 +3919,7 @@ internal class MobileBackgroundRequestDispatcher(
             }
             if (trackPendingDelivery) retainAuthority(handle)
             coordinator.completeFailed(handle, msg, status, nowFail, awaitingDelivery = trackPendingDelivery)
-            return MobileDispatchOutcome.Executed(payload)
+            return MobileDispatchOutcome.Executed(payload, resultOversized = resultOversized)
         }
 
         fun verifyStillAllowed() {
@@ -4159,9 +4160,10 @@ internal class MobileBackgroundRequestDispatcher(
                 releaseUnwrittenEffectSlot()
             }
             val payload = MobileDeviceResultPayload(status = "succeeded", data = data)
+            val resultOversized = payload.encodedByteSize() > MOBILE_CONNECTOR_MAX_RESULT_BYTES
             val boundedPayload =
-                if (payload.encodedByteSize() > MOBILE_CONNECTOR_MAX_RESULT_BYTES) {
-                    MobileDeviceResultPayload(status = "failed", error = OVERSIZE_RESULT_ERROR)
+                if (resultOversized) {
+                    MobileDeviceResultPayload(status = "failed", error = formatOversizeResultMessage())
                 } else {
                     payload
                 }
@@ -4169,17 +4171,17 @@ internal class MobileBackgroundRequestDispatcher(
                 retainAuthority(handle)
                 coordinator.completeSucceeded(handle, opName, clockWallMs(), awaitingDelivery = trackPendingDelivery)
             } else {
-                val awaitOversizeDelivery = trackPendingDelivery && boundedPayload.error == OVERSIZE_RESULT_ERROR
+                val awaitOversizeDelivery = trackPendingDelivery && resultOversized
                 if (awaitOversizeDelivery) retainAuthority(handle)
                 coordinator.completeFailed(
                     handle,
-                    boundedPayload.error ?: OVERSIZE_RESULT_ERROR,
+                    boundedPayload.error ?: formatOversizeResultMessage(),
                     MobileExecutionStatus.FAILED,
                     clockWallMs(),
                     awaitingDelivery = awaitOversizeDelivery,
                 )
             }
-            MobileDispatchOutcome.Executed(boundedPayload)
+            MobileDispatchOutcome.Executed(boundedPayload, resultOversized = resultOversized)
         } catch (cancelled: CancellationException) {
             if (!parentContext.isActive) {
                 if (sideEffectCommitted.get()) {
@@ -4211,11 +4213,13 @@ internal class MobileBackgroundRequestDispatcher(
             if (sideEffectCommitted.get() && !coordinator.isHandleValid(handle, clockWallMs())) {
                 return committedInterruptedOutcome()
             }
-            val msg = oversize.message ?: OVERSIZE_RESULT_ERROR
+            val displayMsg = formatOversizeResultMessage()
+            val msg = oversize.message ?: displayMsg
             failDeliverable(
                 msg,
                 MobileExecutionStatus.FAILED,
-                MobileDeviceResultPayload(status = "failed", error = OVERSIZE_RESULT_ERROR),
+                MobileDeviceResultPayload(status = "failed", error = displayMsg),
+                resultOversized = true,
             )
         } catch (refusal: PreWriteRefusalException) {
             if (sideEffectCommitted.get()) return committedInterruptedOutcome()

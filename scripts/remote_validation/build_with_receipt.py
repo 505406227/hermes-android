@@ -108,12 +108,34 @@ def _print_summary(repo: Path, receipt_path: Path) -> None:
 def _verify_apk_zip_integrity(apk_path: Path) -> None:
     if not apk_path.is_file():
         raise ValueError(f"Missing APK for integrity check: {apk_path}")
-    with zipfile.ZipFile(apk_path, "r") as zf:
-        names = set(zf.namelist())
+    try:
+        with zipfile.ZipFile(apk_path, "r") as zf:
+            names = set(zf.namelist())
+    except (zipfile.BadZipFile, OSError) as exc:
+        raise ValueError(f"Corrupt or unreadable APK {apk_path.name}: {exc}") from exc
     required = ("AndroidManifest.xml", "classes.dex")
     missing = [name for name in required if name not in names]
     if missing:
         raise ValueError(f"Incomplete APK {apk_path.name}: missing {', '.join(missing)}")
+
+
+def _publish_verified_receipt(
+    staged_receipt: Path,
+    receipt_path: Path,
+    app_apk: Path,
+    test_apk: Path,
+) -> None:
+    try:
+        _verify_apk_zip_integrity(app_apk)
+        _verify_apk_zip_integrity(test_apk)
+        if not staged_receipt.is_file():
+            raise ValueError(f"Missing staged receipt: {staged_receipt}")
+        receipt_path.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(staged_receipt, receipt_path)
+    except Exception:
+        if staged_receipt.is_file():
+            staged_receipt.unlink()
+        raise
 
 
 def _clear_leaf_outputs(
@@ -165,6 +187,8 @@ def main() -> int:
         sha = _verify_clean_head(repo)
     source_digest = _compute_source_digest(repo, sha, check_live=not args.dry_run)
     receipt_path = args.output or (repo / "build/receipts" / f"{sha[:8]}-v2.json")
+    staged_receipt = receipt_path.with_name(f".{receipt_path.name}.tmp")
+    collect_output = receipt_path if args.dry_run else staged_receipt
 
     gradle_cmd = [
         str(repo / "gradlew"),
@@ -198,7 +222,7 @@ def main() -> int:
         "--environment",
         args.environment,
         "--output",
-        str(receipt_path),
+        str(collect_output),
         "--exec",
         *gradle_cmd,
     ]
@@ -211,16 +235,14 @@ def main() -> int:
         return 0
 
     _clear_leaf_outputs(junit_dir, lint_xml, app_apk, test_apk, repo=repo)
+    if staged_receipt.is_file():
+        staged_receipt.unlink()
     proc = subprocess.run(collect_cmd, cwd=repo, env=os.environ.copy(), check=False)
     if proc.returncode != 0:
+        if staged_receipt.is_file():
+            staged_receipt.unlink()
         return proc.returncode
-    try:
-        _verify_apk_zip_integrity(app_apk)
-        _verify_apk_zip_integrity(test_apk)
-    except ValueError:
-        if receipt_path.is_file():
-            receipt_path.unlink()
-        raise
+    _publish_verified_receipt(staged_receipt, receipt_path, app_apk, test_apk)
     _print_summary(repo, receipt_path)
     return 0
 

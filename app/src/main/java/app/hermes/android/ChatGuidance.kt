@@ -2,6 +2,7 @@ package app.hermes.android
 
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityManager
+import androidx.annotation.StringRes
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.WindowInsets
@@ -33,11 +34,11 @@ import kotlinx.coroutines.delay
 /** Only controls with a measurable failed attempt qualify for unsolicited help. */
 internal enum class GuidanceCue(
     val id: String,
-    val message: AppStringKey,
+    @param:StringRes val messageRes: Int,
     val settleMillis: Long,
 ) {
-    Unread("tip_unread_drag", AppStringKey.HINT_UNREAD, 1_300L),
-    Activity("tip_right_drawer", AppStringKey.HINT_ACTIVITY, 1_800L),
+    Unread("tip_unread_drag", R.string.parity_hint_unread, 1_300L),
+    Activity("tip_right_drawer", R.string.parity_hint_activity, 1_800L),
 }
 
 internal enum class GuidanceStage { Quiet, Accent, Hint }

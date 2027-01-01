@@ -23,8 +23,9 @@ import org.junit.Test
 class OnboardingTest {
     @Test
     fun unknownNetworkStateAllowsManualReadsAndEachServiceIssueHasARecovery() {
-        assertNull(guidanceReadProblem(null))
-        val messages = ServiceIssue.entries.map { requireNotNull(guidanceReadProblem(it)) }
+        val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
+        assertNull(guidanceReadProblem(zhRes, null))
+        val messages = ServiceIssue.entries.map { requireNotNull(guidanceReadProblem(zhRes, it)) }
         assertEquals(ServiceIssue.entries.size, messages.distinct().size)
         assertTrue(messages.all { it.contains("。") })
     }

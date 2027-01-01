@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="transcript_doc_svg_label">SVG 画像</string>
+    <string name="transcript_doc_html_label">HTML プレビュー</string>
+    <string name="transcript_doc_svg_fallback">SVG をプレビューできません</string>
+    <string name="transcript_doc_html_fallback">HTML をプレビューできません</string>
+    <string name="transcript_doc_type_fallback">%1$s をプレビューできません</string>
+    <string name="transcript_untitled_attachment">添付ファイル %1$d</string>
+</resources>

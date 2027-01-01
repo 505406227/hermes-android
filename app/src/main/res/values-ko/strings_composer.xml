@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="composer_clear_paused_queue">이 휴대전화의 전송 대기열을 비울까요?</string>
+    <string name="composer_clear_waiting">이 휴대전화의 전송 대기열을 비울까요?</string>
+    <string name="composer_confirm_clear">대기열 비우기</string>
+    <string name="composer_retained_draft_and_unconfirmed">초안과 미확인 메시지</string>
+    <string name="composer_retained_draft">초안</string>
+    <string name="composer_clear_paused_impact">이 채팅의 전송 대기 메시지 %1$s개를 삭제합니다. 유지되는 항목은 %2$s입니다.</string>
+    <string name="composer_clear_waiting_impact">이 채팅의 전송 대기 메시지 %1$s개를 삭제합니다. 초안, 미확인 메시지, 서버 대기열은 유지됩니다.</string>
+    <string name="composer_insert_question">질문 삽입</string>
+    <string name="composer_live_transcript">실시간으로 받아쓰는 중…</string>
+    <string name="composer_transcribing">녹음을 텍스트로 변환 중…</string>
+    <string name="composer_release_to_cancel">놓으면 취소</string>
+    <string name="composer_transcribe">받아쓰기</string>
+    <string name="composer_retry">다시 시도</string>
+    <string name="composer_discard">버리기</string>
+    <string name="composer_transcript_not_saved">저장하거나 전송하지 않았습니다. 텍스트를 복사하세요.</string>
+    <string name="composer_action_mic">음성 입력</string>
+    <string name="composer_action_mic_auto_send">음성 입력, 텍스트로 변환 후 자동 전송</string>
+</resources>

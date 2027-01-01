@@ -830,21 +830,20 @@ class PhoneControlPauseTicketDeviceTest {
 
         ui.setContent {
             HermesTheme {
-                CompositionLocalProvider(
-                    LocalHermesLocale provides HermesLocale.ZH_CN,
-                    LocalSoftwareKeyboardController provides null,
-                ) {
-                    Column(Modifier.fillMaxWidth()) {
-                        ChatComposer(
-                            p = LocalPalette.current,
-                            session = chatSession,
-                            queue = ComposerQueue(),
-                            actions = ComposerQueueActions({}, { _, _ -> }, {}, { _, _ -> }, { _, _ -> }, {}, {}, { _, _ -> }, {}),
-                            runningInput = RunningInput.Queue,
-                            onSend = {},
-                            onStop = {},
-                            phoneAssistAccountIdentity = viewerIdentity.value,
-                        )
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = HermesLocale.ZH_CN) {
+                    CompositionLocalProvider(LocalSoftwareKeyboardController provides null) {
+                        Column(Modifier.fillMaxWidth()) {
+                            ChatComposer(
+                                p = LocalPalette.current,
+                                session = chatSession,
+                                queue = ComposerQueue(),
+                                actions = ComposerQueueActions({}, { _, _ -> }, {}, { _, _ -> }, { _, _ -> }, {}, {}, { _, _ -> }, {}),
+                                runningInput = RunningInput.Queue,
+                                onSend = {},
+                                onStop = {},
+                                phoneAssistAccountIdentity = viewerIdentity.value,
+                            )
+                        }
                     }
                 }
             }
@@ -921,7 +920,9 @@ class PhoneControlPauseTicketDeviceTest {
 
         ui.runOnIdle { viewerIdentity.value = accountA.storage.identity }
         val expectedHeadingB =
-            AppStrings.resolve(HermesLocale.ZH_CN, AppStringKey.PHONE_CONTROL_PAUSED_BANNER, "Main · beta.invalid")
+            targetCtx
+                .forHermesLocale(HermesLocale.ZH_CN)
+                .getString(R.string.parity_phone_control_paused_banner, "Main · beta.invalid")
         ui.onNodeWithText(expectedHeadingB, useUnmergedTree = true).assertIsDisplayed()
 
         // Active Stop click ends session B and dismisses the bar.
@@ -957,27 +958,28 @@ class PhoneControlPauseTicketDeviceTest {
         ui.setContent {
             HermesTheme {
                 val scaledDensity = Density(LocalDensity.current.density, fontScale.value)
-                CompositionLocalProvider(
-                    LocalHermesLocale provides locale.value,
-                    LocalDensity provides scaledDensity,
-                    LocalSoftwareKeyboardController provides null,
-                ) {
-                    Column(Modifier.fillMaxWidth()) {
-                        if (showGuideRow.value) {
-                            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                                GuideRunningRow(currentAccountIdentity = viewerIdentity.value)
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = locale.value) {
+                    CompositionLocalProvider(
+                        LocalDensity provides scaledDensity,
+                        LocalSoftwareKeyboardController provides null,
+                    ) {
+                        Column(Modifier.fillMaxWidth()) {
+                            if (showGuideRow.value) {
+                                Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                                    GuideRunningRow(currentAccountIdentity = viewerIdentity.value)
+                                }
+                            } else {
+                                ChatComposer(
+                                    p = LocalPalette.current,
+                                    session = chatSession,
+                                    queue = ComposerQueue(),
+                                    actions = ComposerQueueActions({}, { _, _ -> }, {}, { _, _ -> }, { _, _ -> }, {}, {}, { _, _ -> }, {}),
+                                    runningInput = RunningInput.Queue,
+                                    onSend = {},
+                                    onStop = {},
+                                    phoneAssistAccountIdentity = viewerIdentity.value,
+                                )
                             }
-                        } else {
-                            ChatComposer(
-                                p = LocalPalette.current,
-                                session = chatSession,
-                                queue = ComposerQueue(),
-                                actions = ComposerQueueActions({}, { _, _ -> }, {}, { _, _ -> }, { _, _ -> }, {}, {}, { _, _ -> }, {}),
-                                runningInput = RunningInput.Queue,
-                                onSend = {},
-                                onStop = {},
-                                phoneAssistAccountIdentity = viewerIdentity.value,
-                            )
                         }
                     }
                 }
@@ -1005,8 +1007,10 @@ class PhoneControlPauseTicketDeviceTest {
                         viewerIdentity.value = accountB.storage.identity
                     }
                     val expectedHeading =
-                        AppStrings.resolve(lang, AppStringKey.PHONE_CONTROL_PAUSED_BANNER, "Main · alpha.invalid")
-                    val expectedReason = reason.localizedLabel(lang)
+                        targetCtx
+                            .forHermesLocale(lang)
+                            .getString(R.string.parity_phone_control_paused_banner, "Main · alpha.invalid")
+                    val expectedReason = reason.localizedLabel(targetCtx, lang)
                     val headingNode = ui.onNodeWithText(expectedHeading, useUnmergedTree = true).assertIsDisplayed()
                     val reasonNode = ui.onNodeWithText(expectedReason, useUnmergedTree = true).assertIsDisplayed()
                     ui.onAllNodesWithText("https://", substring = true, useUnmergedTree = true).assertCountEquals(0)
@@ -1054,7 +1058,9 @@ class PhoneControlPauseTicketDeviceTest {
             viewerIdentity.value = accountA.storage.identity
         }
         val expectedHeadingB =
-            AppStrings.resolve(HermesLocale.ZH_CN, AppStringKey.PHONE_CONTROL_PAUSED_BANNER, "Main · beta.invalid")
+            targetCtx
+                .forHermesLocale(HermesLocale.ZH_CN)
+                .getString(R.string.parity_phone_control_paused_banner, "Main · beta.invalid")
         ui.onNodeWithText(expectedHeadingB, useUnmergedTree = true).assertIsDisplayed()
         ui.onAllNodesWithText("alpha.invalid", substring = true, useUnmergedTree = true).assertCountEquals(0)
 
@@ -1066,9 +1072,9 @@ class PhoneControlPauseTicketDeviceTest {
                 locale.value = lang
                 viewerIdentity.value = accountA.storage.identity
             }
-            val thisPhone = AppStrings.resolve(lang, AppStringKey.TOP_THIS_PHONE)
-            val expectedLocal =
-                AppStrings.resolve(lang, AppStringKey.PHONE_CONTROL_PAUSED_BANNER, "Main · $thisPhone")
+            val localized = targetCtx.forHermesLocale(lang)
+            val thisPhone = localized.getString(R.string.parity_top_this_phone)
+            val expectedLocal = localized.getString(R.string.parity_phone_control_paused_banner, "Main · $thisPhone")
             ui.onNodeWithText(expectedLocal, useUnmergedTree = true).assertIsDisplayed()
             ui.onAllNodesWithText("on-device.hermes.invalid", substring = true, useUnmergedTree = true).assertCountEquals(0)
         }
@@ -1130,7 +1136,7 @@ class PhoneControlPauseTicketDeviceTest {
             locale.value = HermesLocale.ZH_CN
             viewerIdentity.value = accountA.storage.identity
         }
-        val zhThisPhone = AppStrings.resolve(HermesLocale.ZH_CN, AppStringKey.TOP_THIS_PHONE)
+        val zhThisPhone = targetCtx.forHermesLocale(HermesLocale.ZH_CN).getString(R.string.parity_top_this_phone)
         ui.onNodeWithText("Main · $zhThisPhone · 已暂停").assertIsDisplayed()
         ui.onAllNodesWithText("on-device.hermes.invalid", substring = true).assertCountEquals(0)
     }
@@ -1313,11 +1319,9 @@ class PhoneControlPauseTicketDeviceTest {
 
             ui.setContent {
                 HermesTheme {
-                    CompositionLocalProvider(
-                        LocalHermesLocale provides HermesLocale.ZH_CN,
-                        LocalSoftwareKeyboardController provides null,
-                    ) {
-                        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                    ProvideHermesLocaleLayoutDirection(effectiveLocale = HermesLocale.ZH_CN) {
+                        CompositionLocalProvider(LocalSoftwareKeyboardController provides null) {
+                            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                             val currentPart = unrelatedTurn.parts.single() as Part.Approval
                             ApprovalMorphContent(
                                 p = LocalPalette.current,
@@ -1450,12 +1454,12 @@ class PhoneControlPauseTicketDeviceTest {
         ui.setContent {
             HermesTheme {
                 val baseDensity = LocalDensity.current.density
-                CompositionLocalProvider(
-                    LocalHermesLocale provides HermesLocale.ZH_CN,
-                    LocalDensity provides Density(baseDensity, fontScale.value),
-                    LocalSoftwareKeyboardController provides null,
-                ) {
-                    Box(Modifier.width(360.dp).height(viewportHeight.value)) {
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = HermesLocale.ZH_CN) {
+                    CompositionLocalProvider(
+                        LocalDensity provides Density(baseDensity, fontScale.value),
+                        LocalSoftwareKeyboardController provides null,
+                    ) {
+                        Box(Modifier.width(360.dp).height(viewportHeight.value)) {
                         ChatComposer(
                             p = LocalPalette.current,
                             session = chatSession,

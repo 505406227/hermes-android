@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.content.SharedPreferences
+import android.content.res.Resources
 import okio.ByteString.Companion.encodeUtf8
 import org.json.JSONArray
 import org.json.JSONObject
@@ -143,6 +144,8 @@ internal data class ProjectOpening(
         prefs: SharedPreferences,
         contract: NativeChatContract,
         firstTurn: FirstTurnModel? = null,
+        resources: Resources,
+        locale: HermesLocale,
     ): ProjectCreation =
         synchronized(prefs) {
             if (!canCreate(contract)) throw ProjectOpeningError("此连接需先为项目关联工作目录")
@@ -158,7 +161,10 @@ internal data class ProjectOpening(
                 if (prior.contract != contract) throw ProjectOpeningError("聊天接口已变化，请先核对项目会话")
                 if (prior.firstTurn != firstTurn) {
                     val previous =
-                        prior.firstTurn?.let { it.model + (it.effort?.let { e -> " · " + reasoningEffortLabel(e) } ?: "") } ?: "跟随 Bot"
+                        prior.firstTurn?.let {
+                            val effort = it.effort?.let { e -> " · " + reasoningEffortLabel(e, resources, locale) }
+                            it.model + effort.orEmpty()
+                        } ?: "跟随 Bot"
                     throw ProjectOpeningError("上次建聊尚未核对，请先恢复「$previous」再重试")
                 }
                 if (prior.session == null && contract == NativeChatContract.PlainDesktop) {

@@ -24,6 +24,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -190,9 +191,9 @@ internal fun OfficialMobileLink(
     val state = rememberOfficialPlayState(links.services, visible && canOpen, reads)
     val label =
         if (handlers != null && !handlers.playStore && handlers.browsers.isNotEmpty()) {
-            hermesString(AppStringKey.START_PLAY_WEB)
+            stringResource(R.string.parity_start_play_web)
         } else {
-            hermesString(AppStringKey.START_PLAY_OPEN)
+            stringResource(R.string.parity_start_play_open)
         }
     Column(Modifier.fillMaxWidth().onVisibilityChanged(minFractionVisible = 0.01f) { visible = it }) {
         PublicPageLink(label, OfficialHermesPlay.URL, links, state, Modifier.testTag("official-mobile"), reads)
@@ -212,7 +213,7 @@ internal fun PublicPageLink(
     val services = links.services
     val handlers = links.handlers
     val play = url == OfficialHermesPlay.URL
-    val destination = if (play) hermesString(AppStringKey.START_PLAY_DEST) else title
+    val destination = if (play) stringResource(R.string.parity_start_play_dest) else title
     var failed by remember(url, handlers) { mutableStateOf(false) }
     val checking = reads?.checking == true
     val noHandler = handlers != null && handlers.browsers.isEmpty() && !(play && handlers.playStore)
@@ -222,23 +223,23 @@ internal fun PublicPageLink(
     val unavailable = state.status == ServiceStatus.UNAVAILABLE
     val interruption =
         when {
-            offline -> hermesString(AppStringKey.START_LINK_OFFLINE)
-            failed || noHandler -> hermesString(AppStringKey.START_LINK_HANDLER)
+            offline -> stringResource(R.string.parity_start_link_offline)
+            failed || noHandler -> stringResource(R.string.parity_start_link_handler)
             route.blocked -> null
-            state.issue == ServiceIssue.CAPTIVE_PORTAL -> hermesString(AppStringKey.START_LINK_PORTAL)
-            state.issue == ServiceIssue.RATE_LIMITED -> hermesString(AppStringKey.START_LINK_LIMIT)
-            state.issue == ServiceIssue.TIMEOUT -> hermesString(AppStringKey.START_LINK_TIMEOUT)
-            state.issue == ServiceIssue.DNS -> hermesString(AppStringKey.START_LINK_DNS)
-            state.issue == ServiceIssue.TLS -> hermesString(AppStringKey.START_LINK_TLS)
-            state.issue == ServiceIssue.SERVER -> hermesString(AppStringKey.START_LINK_SERVER)
-            unavailable && play -> hermesString(AppStringKey.START_LINK_PLAY)
-            unavailable -> hermesString(AppStringKey.START_LINK_PAGE)
+            state.issue == ServiceIssue.CAPTIVE_PORTAL -> stringResource(R.string.parity_start_link_portal)
+            state.issue == ServiceIssue.RATE_LIMITED -> stringResource(R.string.parity_start_link_limit)
+            state.issue == ServiceIssue.TIMEOUT -> stringResource(R.string.parity_start_link_timeout)
+            state.issue == ServiceIssue.DNS -> stringResource(R.string.parity_start_link_dns)
+            state.issue == ServiceIssue.TLS -> stringResource(R.string.parity_start_link_tls)
+            state.issue == ServiceIssue.SERVER -> stringResource(R.string.parity_start_link_server)
+            unavailable && play -> stringResource(R.string.parity_start_link_play)
+            unavailable -> stringResource(R.string.parity_start_link_page)
             else -> null
         }
     if (interruption == null) {
         if (route.blocked && play) {
             Text(
-                hermesString(AppStringKey.START_LINK_BLOCKED),
+                stringResource(R.string.parity_start_link_blocked),
                 style = HermesDesign.typography.bodyMedium,
                 color = HermesDesign.colors.onSurfaceVariant,
             )
@@ -250,7 +251,7 @@ internal fun PublicPageLink(
         }
         return
     }
-    val copy = hermesString(if (play) AppStringKey.START_COPY_PLAY else AppStringKey.START_COPY_LINK)
+    val copy = stringResource(if (play) R.string.parity_start_copy_play else R.string.parity_start_copy_link)
     Column(modifier.fillMaxWidth()) {
         Text(
             if (play) "Google Play · $interruption" else "$title · $interruption",
@@ -267,16 +268,16 @@ internal fun PublicPageLink(
                     )
             val retryLabel =
                 when {
-                    checking -> hermesString(AppStringKey.START_CHECK_DEST, destination)
-                    !canCheck -> hermesString(AppStringKey.START_WAIT_DEST, destination)
-                    failed || !play -> hermesString(AppStringKey.START_OPEN_DEST, destination)
-                    else -> hermesString(AppStringKey.START_RECHECK_DEST, destination)
+                    checking -> stringResource(R.string.parity_start_check_dest, destination)
+                    !canCheck -> stringResource(R.string.parity_start_wait_dest, destination)
+                    failed || !play -> stringResource(R.string.parity_start_open_dest, destination)
+                    else -> stringResource(R.string.parity_start_recheck_dest, destination)
                 }
             ProjectAction(
                 when {
-                    checking -> hermesString(AppStringKey.START_CHECKING)
-                    !canCheck -> hermesString(AppStringKey.START_WAIT_LINK)
-                    else -> hermesString(AppStringKey.ACTION_RETRY)
+                    checking -> stringResource(R.string.parity_start_checking)
+                    !canCheck -> stringResource(R.string.parity_start_wait_link)
+                    else -> stringResource(R.string.parity_action_retry)
                 },
                 HermesIcon.Refresh,
                 modifier = Modifier.semantics { contentDescription = retryLabel },
@@ -295,8 +296,8 @@ internal fun PublicPageLink(
                 }
             }
         }
-        val linkLabel = hermesString(AppStringKey.START_LINK)
-        val copyLabel = hermesString(AppStringKey.START_COPY_DEST, destination)
+        val linkLabel = stringResource(R.string.parity_start_link)
+        val copyLabel = stringResource(R.string.parity_start_copy_dest, destination)
         ProjectAction(
             copy,
             HermesIcon.Copy,

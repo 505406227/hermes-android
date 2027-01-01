@@ -24,6 +24,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
@@ -123,6 +124,7 @@ internal fun IndependentReviewDialog(
     val busy = remember(sourceKey) { mutableStateMapOf<String, Boolean>() }
     val submit by rememberUpdatedState(onSubmit)
     val scope = rememberCoroutineScope()
+    val resources = LocalResources.current
     var refresh by remember { mutableIntStateOf(0) }
     val networkIssue = if (api.services.instancePath == ServicePath.LOOPBACK) null else api.services.network.accessIssue
     val online = networkIssue == null
@@ -210,7 +212,7 @@ internal fun IndependentReviewDialog(
                 throw cancelled
             } catch (failure: Exception) {
                 if (failure is ApiException && failure.httpCode == 401 && access.active) onUnauthorized()
-                failures[entry.request] = capabilityActionNotice(failure, "未能确认。请刷新后查看。")
+                failures[entry.request] = capabilityActionNotice(resources, failure, "未能确认。请刷新后查看。")
             } finally {
                 busy.remove(entry.request)
             }
@@ -230,7 +232,7 @@ internal fun IndependentReviewDialog(
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary,
             )
-            if (!online) SettingsNoticeCard(connectionProblem(networkIssue), tone = HermesBadgeTone.Warning)
+            if (!online) SettingsNoticeCard(connectionProblem(resources, networkIssue), tone = HermesBadgeTone.Warning)
             if (review == null) {
                 Text("两位 Bot 各开一段私聊。只共享下方材料和附件，互不转发意见。")
                 Text("各自使用已配置的模型、记忆与工具，可能产生两份费用。", style = MaterialTheme.typography.bodyMedium)

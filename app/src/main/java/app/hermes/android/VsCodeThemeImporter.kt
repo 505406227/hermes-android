@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.res.Resources
 import androidx.compose.runtime.Immutable
 import app.hermes.android.designsystem.HermesThemeMode
 import app.hermes.android.designsystem.HermesThemePack
@@ -155,8 +156,9 @@ private fun InputStream.readBoundedWithCancel(
 private fun formatRetryWaitHint(
     retryAtMs: Long?,
     retryAfterMs: Long?,
+    resources: Resources? = null,
 ): String? =
-    serverRetryHint(retryAtMs)
+    resources?.let { serverRetryHint(it, retryAtMs) }
         ?: retryAfterMs
             ?.takeIf { it > 0L }
             ?.let { delayMs ->
@@ -173,9 +175,10 @@ private fun marketplaceHttpException(
     code: Int,
     retryAtMs: Long?,
     retryAfterMs: Long?,
+    resources: Resources? = null,
 ): VsCodeMarketplaceException {
     val issue = httpIssue(code)
-    val hint = formatRetryWaitHint(retryAtMs, retryAfterMs)
+    val hint = formatRetryWaitHint(retryAtMs, retryAfterMs, resources)
     val message =
         when (issue) {
             ServiceIssue.RATE_LIMITED ->
@@ -750,6 +753,7 @@ internal class VsCodeMarketplaceClient(
     private val galleryEndpoint: HttpUrl = MARKETPLACE_GALLERY_URL.toHttpUrl(),
     private val allowLoopbackHttp: Boolean = false,
     internal val services: ServiceAvailability = ServiceAvailability(),
+    private val resources: (() -> Resources)? = null,
 ) {
     internal val galleryTarget: ServiceTarget = ServiceTarget.phone(ServiceId.VISUALSTUDIO_GALLERY, ServiceAction.DISCOVER)
 
@@ -788,6 +792,7 @@ internal class VsCodeMarketplaceClient(
                 galleryEndpoint = galleryEndpoint,
                 allowLoopbackHttp = allowLoopbackHttp,
                 services = services,
+                resources = resources,
             )
         }
 
@@ -864,6 +869,7 @@ internal class VsCodeMarketplaceClient(
                                 code = response.code,
                                 retryAtMs = services.state(galleryTarget).retryAtMs,
                                 retryAfterMs = retryAfterMs,
+                                resources = resources?.invoke(),
                             )
                         }
                         if (!isAllowedUrl(response.request.url)) {
@@ -896,7 +902,7 @@ internal class VsCodeMarketplaceClient(
                     val issue = transportIssue(error, opened = receivedHeaders) ?: ServiceIssue.CONNECTION
                     throw VsCodeMarketplaceException(
                         issue = issue,
-                        message = connectionProblem(issue),
+                        message = resources?.invoke()?.let { connectionProblem(it, issue) } ?: issue.name,
                         retryAtMs = services.state(galleryTarget).retryAtMs,
                         cause = error,
                     )
@@ -953,6 +959,7 @@ internal class VsCodeMarketplaceClient(
                                 code = response.code,
                                 retryAtMs = services.state(target).retryAtMs,
                                 retryAfterMs = retryAfterMs,
+                                resources = resources?.invoke(),
                             )
                         }
                         if (!isAllowedUrl(response.request.url)) {
@@ -993,7 +1000,7 @@ internal class VsCodeMarketplaceClient(
                     val issue = transportIssue(error, opened = receivedHeaders) ?: ServiceIssue.CONNECTION
                     throw VsCodeMarketplaceException(
                         issue = issue,
-                        message = connectionProblem(issue),
+                        message = resources?.invoke()?.let { connectionProblem(it, issue) } ?: issue.name,
                         retryAtMs = services.state(target).retryAtMs,
                         cause = error,
                     )

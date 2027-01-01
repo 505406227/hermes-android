@@ -129,6 +129,18 @@ internal fun AssistantSvgCard(
                     .padding(8.dp)
                     .clipToBounds()
                     .semantics { contentDescription = "SVG 图" },
+            val svgFallbackLabel =
+                TranscriptInk.documentFallbackLabel(
+                    androidx.compose.ui.platform.LocalResources.current,
+                    WebFormat.SVG,
+                )
+            Canvas(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(8.dp)
+                        .aspectRatio(ratio)
+                        .clipToBounds(),
             ) {
                 drawIntoCanvas { canvas ->
                     val native = canvas.nativeCanvas
@@ -140,7 +152,7 @@ internal fun AssistantSvgCard(
                         )
                     } catch (_: Exception) {
                         native.restoreToCount(saveCount)
-                        val label = TranscriptInk.documentFallbackLabel(WebFormat.SVG, locale)
+                        val label = svgFallbackLabel
                         val fallbackSp = 13.sp
                         val rawPx = fallbackSp.toPx()
                         val fontSizePx = maxOf(rawPx.toInt(), 16)

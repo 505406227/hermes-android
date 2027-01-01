@@ -1446,7 +1446,13 @@ class MobileGrantPolicyTest {
         assertEquals("读取 / 创建", formatOperationSummary(grant.allowedOperations))
         assertTrue(formatScopeSummary(MobileCapability.CALENDAR, grant.dataScope).contains("完整日程详情"))
         assertTrue(formatGrantStatusBadge(grant, baseWallMs).contains("范围内自动执行"))
-        assertEquals("撤权已停", formatLedgerStatusLabel(MobileExecutionStatus.CANCELLED_BY_REVOCATION))
+        assertEquals(
+            "撤权已停",
+            formatLedgerStatusLabel(
+                TestXmlResources.contextFor(HermesLocale.ZH_CN),
+                MobileExecutionStatus.CANCELLED_BY_REVOCATION,
+            ),
+        )
     }
 
     @Test

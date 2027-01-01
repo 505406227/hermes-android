@@ -71,8 +71,10 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -210,16 +212,25 @@ internal fun resolveModelButtonPresentation(
     return ModelButtonPresentation(label = label, providerHint = providerHint, description = description)
 }
 
-internal fun resolveEffortStatus(controls: SessionChoiceControls): ChoiceButtonStatus? {
+internal fun resolveEffortStatus(
+    controls: SessionChoiceControls,
+    effortLabel: (String?) -> String,
+): ChoiceButtonStatus? {
     val pending = controls.pending?.takeIf { it.menu == SessionMenu.Reasoning }
     return when {
         controls.state.applying -> ChoiceButtonStatus("切换中", "正在切换", ChoiceStatusTone.Active)
         pending != null ->
             when (pending.review) {
                 ChoiceReview.Waiting ->
-                    ChoiceButtonStatus("待切 · ${reasoningEffortLabel(pending.effort)}", pending.hint, ChoiceStatusTone.Active)
-                ChoiceReview.Unverified -> ChoiceButtonStatus("未确认", pending.hint, ChoiceStatusTone.Warning)
-                ChoiceReview.Different -> ChoiceButtonStatus("未生效", pending.hint, ChoiceStatusTone.Error)
+                    ChoiceButtonStatus(
+                        "待切 · ${effortLabel(pending.effort)}",
+                        pending.hint(effortLabel),
+                        ChoiceStatusTone.Active,
+                    )
+                ChoiceReview.Unverified ->
+                    ChoiceButtonStatus("未确认", pending.hint(effortLabel), ChoiceStatusTone.Warning)
+                ChoiceReview.Different ->
+                    ChoiceButtonStatus("未生效", pending.hint(effortLabel), ChoiceStatusTone.Error)
             }
         controls.compacting -> ChoiceButtonStatus("整理中", "正在整理上下文，暂不可切换", ChoiceStatusTone.Neutral)
         else -> null
@@ -232,9 +243,9 @@ internal fun resolveModelStatus(controls: SessionChoiceControls): ChoiceButtonSt
         controls.state.applying -> ChoiceButtonStatus("切换中", "正在切换", ChoiceStatusTone.Active)
         pending != null ->
             when (pending.review) {
-                ChoiceReview.Waiting -> ChoiceButtonStatus("待切换", pending.hint, ChoiceStatusTone.Active)
-                ChoiceReview.Unverified -> ChoiceButtonStatus("未确认", pending.hint, ChoiceStatusTone.Warning)
-                ChoiceReview.Different -> ChoiceButtonStatus("未生效", pending.hint, ChoiceStatusTone.Error)
+                ChoiceReview.Waiting -> ChoiceButtonStatus("待切换", pending.hint { it }, ChoiceStatusTone.Active)
+                ChoiceReview.Unverified -> ChoiceButtonStatus("未确认", pending.hint { it }, ChoiceStatusTone.Warning)
+                ChoiceReview.Different -> ChoiceButtonStatus("未生效", pending.hint { it }, ChoiceStatusTone.Error)
             }
         controls.compacting -> ChoiceButtonStatus("整理中", "正在整理上下文，暂不可切换", ChoiceStatusTone.Neutral)
         else -> null
@@ -369,6 +380,7 @@ internal fun SessionChoiceBar(
             }
         val measurer = rememberTextMeasurer()
         val locale = LocalHermesLocale.current
+        val resources = LocalResources.current
         val rawEffort = state.reasoningEffort?.trim().orEmpty()
         val level =
             if (rawEffort.isEmpty()) {
@@ -378,7 +390,7 @@ internal fun SessionChoiceBar(
                     else -> "默认"
                 }
             } else {
-                reasoningEffortLabel(rawEffort, locale)
+                reasoningEffortLabel(rawEffort, resources, locale)
             }
         val effortLabel =
             when (locale) {
@@ -386,7 +398,7 @@ internal fun SessionChoiceBar(
                 HermesLocale.AR -> "التفكير · $level"
                 else -> "思考 · $level"
             }
-        val effortStatus = resolveEffortStatus(controls)
+        val effortStatus = resolveEffortStatus(controls) { reasoningEffortLabel(it, resources, locale) }
         val modelButton =
             remember(state.provider, state.model, state.serviceTier, controls.catalog) {
                 resolveModelButtonPresentation(state, controls.catalog)
@@ -567,7 +579,8 @@ internal fun SessionChoiceBar(
                         }
                         val statusNotice =
                             when {
-                                pendingReasoning != null -> pendingReasoning.hint
+                                pendingReasoning != null ->
+                                    pendingReasoning.hint { reasoningEffortLabel(it, resources, locale) }
                                 state.applying -> "正在切换思考强度…"
                                 controls.compacting -> "正在整理上下文，暂不可切换"
                                 controls.busy -> "任务执行中，暂不可切换"
@@ -750,12 +763,12 @@ private fun ChoiceButton(
         }
     val visibleIssueLabel =
         when (visibleIssue) {
-            ControlIssue.Unknown -> hermesString(AppStringKey.MENU_UNKNOWN)
+            ControlIssue.Unknown -> stringResource(R.string.parity_menu_unknown)
             else -> visibleIssue?.label
         }
     val issueReason =
         when (issue) {
-            ControlIssue.Unknown -> hermesString(AppStringKey.MENU_PAUSE_UNKNOWN)
+            ControlIssue.Unknown -> stringResource(R.string.parity_menu_pause_unknown)
             else -> issue?.reason
         }
     val activeStatus = if (visibleIssue == null) status else null
@@ -970,7 +983,12 @@ private fun ModelList(
     val library = controls.catalogWatch?.library ?: controls.localLibrary
     val favorites = library?.favorites.orEmpty()
     val recent = controls.preferences?.recent.orEmpty()
-    val labels = remember(controls.preferences, recent) { controls.preferences?.labels().orEmpty() }
+    val locale = LocalHermesLocale.current
+    val resources = LocalResources.current
+    val labels =
+        remember(controls.preferences, recent, resources, locale) {
+            controls.preferences?.labels(resources, locale).orEmpty()
+        }
     var recentOnly by remember(controls.preferences) { mutableStateOf(false) }
     val sort = library?.sort ?: ModelCatalogSort.DEFAULT
     var favoritesOnly by remember(library) { mutableStateOf(false) }
@@ -1220,7 +1238,7 @@ private fun ModelList(
                 ?.takeIf {
                     it in setOf(ControlIssue.Offline, ControlIssue.Restricted, ControlIssue.Unknown, ControlIssue.Denied)
                 }?.let {
-                    if (it == ControlIssue.Unknown) hermesString(AppStringKey.MENU_PAUSE_UNKNOWN) else it.reason
+                    if (it == ControlIssue.Unknown) stringResource(R.string.parity_menu_pause_unknown) else it.reason
                 }
         (controls.error ?: stale ?: library?.notice)?.let {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1235,7 +1253,7 @@ private fun ModelList(
         val executionNotice =
             when {
                 controls.error != null || stale != null -> null
-                pendingModel != null -> pendingModel.hint
+                pendingModel != null -> pendingModel.hint { reasoningEffortLabel(it, resources, locale) }
                 !controls.notice.isNullOrBlank() -> controls.notice
                 controls.compacting -> "正在整理上下文，暂不可切换模型"
                 controls.busy -> "任务执行中，结束后可切换模型"
@@ -1559,6 +1577,7 @@ private fun UsageRing(
     val trackColor = if (isDark) scheme.onSurfaceVariant.copy(alpha = 0.28f) else scheme.outlineVariant
     val ringShape = RoundedCornerShape(12.dp)
     val locale = LocalHermesLocale.current
+    val resources = LocalResources.current
     val fraction = summary.usageFraction
     val ink =
         when {
@@ -1570,13 +1589,13 @@ private fun UsageRing(
     val chinese = locale == HermesLocale.ZH_CN || locale == HermesLocale.SYSTEM
     val label =
         when {
-            chinese && summary.knownUsedTokens == null -> hermesString(AppStringKey.TOOLS_USAGE_UNKNOWN)
+            chinese && summary.knownUsedTokens == null -> stringResource(R.string.parity_tools_usage_unknown)
             chinese && fraction != null -> "上下文已用${if (summary.estimated) "约" else ""}${summary.usagePercent}%"
-            else -> "${hermesString(AppStringKey.TOOLS_CONTEXT)} · ${summary.toolsUsageLabel(locale)}"
+            else -> "${stringResource(R.string.parity_tools_context)} · ${summary.toolsUsageLabel(resources, locale)}"
         }
     val capacity =
         if (chinese && summary.knownUsedTokens == null && summary.maxTokens > 0) {
-            hermesString(AppStringKey.TOOLS_CAPACITY, formatTokenCount(summary.maxTokens))
+            stringResource(R.string.parity_tools_capacity, formatTokenCount(summary.maxTokens))
         } else {
             null
         }

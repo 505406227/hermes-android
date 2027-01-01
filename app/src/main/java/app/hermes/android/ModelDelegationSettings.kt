@@ -89,6 +89,8 @@ private fun NamedRoutes(
     if (current.configured != "model_map") ModelSettingNote("保存路由后，仍需在“方式”中选择按模型分配。")
     HermesButton("添加模型路由", { state.editRoute(current, routes.size) }, enabled = editable, maxLines = 2)
     if (routes.isEmpty()) ModelSettingNote("为不同任务指定模型。用途说明会交给 Agent，帮助它选择路由。")
+    val effortResources = androidx.compose.ui.platform.LocalResources.current
+    val effortLocale = LocalHermesLocale.current
     routes.forEachIndexed { index, route ->
         val selected = route.name == map.defaultRoute
         SettingsControlSection(route.name + if (selected) " · 默认" else "") {
@@ -96,7 +98,7 @@ private fun NamedRoutes(
             ModelSettingNote(sanitizeFreeTextHostPaths(route.description))
             val details =
                 listOfNotNull(
-                    route.reasoningEffort?.let(::reasoningEffortLabel),
+                    route.reasoningEffort?.let { reasoningEffortLabel(it, effortResources, effortLocale) },
                     route.serviceTier?.let(::fastModeLabel),
                     route.fallbackProviders.size
                         .takeIf { it > 0 }

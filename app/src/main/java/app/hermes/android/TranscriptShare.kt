@@ -45,7 +45,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -179,7 +181,7 @@ internal fun ShareMessageList(
     val rows = pick.entries.asReversed()
     if (rows.isEmpty()) {
         Box(modifier, contentAlignment = Alignment.Center) {
-            Text(hermesString(AppStringKey.SHARE_EMPTY), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(stringResource(R.string.parity_share_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         return
     }
@@ -247,17 +249,17 @@ private fun trimBlankEdgesPreservingIndent(segment: String): String =
 internal fun sharePickerDisplay(
     body: String,
     files: List<String>,
-    locale: HermesLocale,
     mine: Boolean = false,
+    attachmentLabel: (String) -> String,
 ): SharePickerDisplay {
     if (mine) {
-        val literal = if (files.isEmpty()) body else transcriptBody(body, files, locale)
+        val literal = if (files.isEmpty()) body else transcriptBody(body, files, attachmentLabel)
         return SharePickerDisplay(literal, emptyList())
     }
     val docs = messageDocuments(body)
     if (docs.isEmpty()) {
         val flattened = flattenInlineMathOutsideCode(body)
-        val fullText = if (files.isEmpty()) flattened else transcriptBody(flattened, files, locale)
+        val fullText = if (files.isEmpty()) flattened else transcriptBody(flattened, files, attachmentLabel)
         return SharePickerDisplay(fullText, emptyList())
     }
     val proseParts = mutableListOf<String>()
@@ -277,7 +279,7 @@ internal fun sharePickerDisplay(
         if (tail.isNotBlank()) proseParts += tail
     }
     val prose = flattenInlineMathOutsideCode(proseParts.joinToString("\n\n"))
-    val fullText = if (files.isEmpty()) prose else transcriptBody(prose, files, locale)
+    val fullText = if (files.isEmpty()) prose else transcriptBody(prose, files, attachmentLabel)
     return SharePickerDisplay(fullText, pickerDocs)
 }
 
@@ -291,9 +293,15 @@ internal fun ShareMessage(
     val shape = MaterialTheme.shapes.large
     val interactive = pick.flow.preview == null && pick.allowed()
     val locale = LocalHermesLocale.current
-    val speaker = entry.shareSpeaker(locale)
+    val resources = LocalResources.current
+    val speaker = entry.shareSpeaker(stringResource(R.string.parity_share_you))
     val rawBody = if (entry.body.isEmpty() && entry.files.isEmpty()) entry.text else entry.body
-    val display = remember(entry, rawBody, locale) { sharePickerDisplay(rawBody, entry.files, locale, mine = entry.mine) }
+    val display =
+        remember(entry, rawBody, resources, locale) {
+            sharePickerDisplay(rawBody, entry.files, mine = entry.mine) {
+                resources.getString(R.string.parity_share_attachment, it)
+            }
+        }
     val text = display.text
     val first = remember(text) { transcriptTextRanges(text).firstOrNull() }
     val more = first != null && first.last < text.lastIndex
@@ -335,12 +343,13 @@ internal fun ShareMessage(
             }
             if (display.documents.isNotEmpty()) {
                 val previewShape = RoundedCornerShape(10.dp)
+                val docResources = androidx.compose.ui.platform.LocalResources.current
                 display.documents.take(2).forEachIndexed { index, doc ->
                     val svg =
                         remember(doc.format, doc.source) {
                             if (doc.format == WebFormat.SVG) parseAssistantSvg(doc.source, darkInk = null) else null
                         }
-                    val docLabel = TranscriptInk.documentLabel(doc.format, locale)
+                    val docLabel = TranscriptInk.documentLabel(docResources, doc.format)
                     if (svg != null) {
                         val ratio = remember(svg) { svg.aspectRatio().takeIf { it.isFinite() && it > 0f } ?: 1.6f }
                         BoxWithConstraints(
@@ -376,7 +385,7 @@ internal fun ShareMessage(
                                                 )
                                             }
                                         if (!rendered) {
-                                            val label = TranscriptInk.documentFallbackLabel(WebFormat.SVG, locale)
+                                            val label = TranscriptInk.documentFallbackLabel(docResources, WebFormat.SVG)
                                             val paint = TranscriptInk.font(28, TranscriptInk.secondary, weight = true)
                                             val tx = TranscriptInk.fallbackTextX(locale, size.width, paint.measureText(label), 12f)
                                             native.drawText(label, tx, size.height / 2f + 10f, paint)
@@ -428,7 +437,7 @@ internal fun ShareMessage(
             if (more && interactive) {
                 TextButton(onClick = {
                     if (pick.allowed() && pick.flow.preview == null) reading = true
-                }) { Text(hermesString(AppStringKey.SHARE_READ_ALL)) }
+                }) { Text(stringResource(R.string.parity_share_read_all)) }
             }
         }
     }
@@ -438,7 +447,7 @@ internal fun ShareMessage(
                 Column(Modifier.fillMaxWidth().fillMaxHeight(.85f).padding(16.dp)) {
                     Text(speaker, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     TranscriptTextReader(text, Modifier.weight(1f).fillMaxWidth().testTag("share-reader"))
-                    TextButton(onClick = { reading = false }) { Text(hermesString(AppStringKey.ACTION_CLOSE)) }
+                    TextButton(onClick = { reading = false }) { Text(stringResource(R.string.parity_action_close)) }
                 }
             }
         }
@@ -476,7 +485,7 @@ internal fun ShareSelectionBar(
     }
     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)) {
         if (!valid) {
-            Text(hermesString(AppStringKey.SHARE_NOT_AVAILABLE), color = scheme.onSurfaceVariant)
+            Text(stringResource(R.string.parity_share_not_available), color = scheme.onSurfaceVariant)
             return@Column
         }
         if (shown != null) {
@@ -485,26 +494,34 @@ internal fun ShareSelectionBar(
         }
         if (partial) {
             Text(
-                hermesString(AppStringKey.SHARE_LOADED_ONLY),
+                stringResource(R.string.parity_share_loaded_only),
                 color = scheme.onSurfaceVariant,
                 style = MaterialTheme.typography.labelMedium,
             )
         }
         if (flow.changed) {
-            Text(hermesString(AppStringKey.SHARE_CHANGED), color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+            Text(
+                stringResource(R.string.parity_share_changed),
+                color = scheme.onSurfaceVariant,
+                style = MaterialTheme.typography.labelMedium,
+            )
         }
         FlowRow(
             Modifier.fillMaxWidth().testTag("share-selection"),
             itemVerticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            TextButton(onClick = onCancel) { Text(hermesString(AppStringKey.ACTION_CANCEL)) }
+            TextButton(onClick = onCancel) { Text(stringResource(R.string.parity_action_cancel)) }
             Text(
-                if (count == 0) hermesString(AppStringKey.SHARE_CHOOSE) else hermesString(AppStringKey.SHARE_COUNT, count),
+                if (count == 0) {
+                    stringResource(R.string.parity_share_choose)
+                } else {
+                    stringResource(R.string.parity_share_count, count)
+                },
                 style = MaterialTheme.typography.titleSmall,
             )
             HermesButton(
-                text = hermesString(AppStringKey.SHARE_PREVIEW),
+                text = stringResource(R.string.parity_share_preview),
                 modifier = Modifier.testTag("share-submit"),
                 enabled = count > 0 && count == flow.selected.size,
                 onClick = {

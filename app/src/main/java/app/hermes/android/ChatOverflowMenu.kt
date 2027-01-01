@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,7 +28,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -47,24 +50,30 @@ internal fun MinimalConversationMenu(
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        HermesIconButton(AppIconName.More, hermesString(AppStringKey.MENU_MORE), { expanded = true }, selected = expanded)
-        ContextActionMenu(expanded, { expanded = false }) {
-            ContextActionItem(hermesString(AppStringKey.CHAT_NEW), simpleIcon(AppIconName.NewChat)) {
+        HermesIconButton(
+            AppIconName.More,
+            stringResource(R.string.parity_menu_more),
+            { expanded = true },
+            selected = expanded,
+        )
+        ContextActionMenu(expanded, { consume() }) {
+            ContextActionItem(stringResource(R.string.parity_chat_new), simpleIcon(AppIconName.NewChat)) {
                 expanded = false
                 onNew()
             }
-            ContextActionItem(hermesString(AppStringKey.MENU_MANAGE), simpleIcon(AppIconName.Settings)) {
+            ContextActionItem(stringResource(R.string.parity_menu_manage), simpleIcon(AppIconName.Settings)) {
                 expanded = false
                 navigate(HomeTab.Management)
             }
             HorizontalDivider()
-            ContextActionItem(hermesString(AppStringKey.MENU_OPEN_INDEX), simpleIcon(AppIconName.Menu)) {
+            ContextActionItem(stringResource(R.string.parity_menu_open_index), simpleIcon(AppIconName.Menu)) {
                 expanded = false
                 openDirectory()
             }
             for (tab in HomeTab.entries) {
                 if (tab != HomeTab.Management) {
-                    ContextActionItem(hermesString(AppStringKey.MENU_STANDARD, tab.localizedTitle()), tab.icon.drawableRes) {
+                    val itemLabel = stringResource(R.string.parity_menu_standard, tab.localizedTitle())
+                    ContextActionItem(itemLabel, tab.icon.drawableRes) {
                         expanded = false
                         navigate(tab)
                     }
@@ -75,39 +84,39 @@ internal fun MinimalConversationMenu(
 }
 
 @Composable
-internal fun HomeTab.localizedTitle(): String = hermesString(titleKey)
+internal fun HomeTab.localizedTitle(): String = stringResource(titleRes)
 
 @Composable
 private fun shelfLabel(
-    action: AppStringKey,
+    @StringRes actionRes: Int,
     issue: ControlIssue?,
 ): String {
-    val label = hermesString(action)
+    val label = stringResource(actionRes)
     val reason =
         when (issue) {
             null -> return label
-            ControlIssue.Checking -> AppStringKey.MENU_LOADING
-            ControlIssue.Offline -> AppStringKey.MENU_OFFLINE
-            ControlIssue.Restricted -> AppStringKey.MENU_RESTRICTED
-            ControlIssue.Unknown -> AppStringKey.MENU_UNKNOWN
-            ControlIssue.Denied -> AppStringKey.MENU_DENIED
-            ControlIssue.Unsupported -> AppStringKey.MENU_UNSUPPORTED
-            ControlIssue.Model -> AppStringKey.MENU_MODEL
-            ControlIssue.Missing -> AppStringKey.MENU_MISSING
-            ControlIssue.NewSession -> AppStringKey.MENU_AFTER_START
-            ControlIssue.Busy -> AppStringKey.MENU_BUSY
+            ControlIssue.Checking -> R.string.parity_menu_loading
+            ControlIssue.Offline -> R.string.parity_menu_offline
+            ControlIssue.Restricted -> R.string.parity_menu_restricted
+            ControlIssue.Unknown -> R.string.parity_menu_unknown
+            ControlIssue.Denied -> R.string.parity_menu_denied
+            ControlIssue.Unsupported -> R.string.parity_menu_unsupported
+            ControlIssue.Model -> R.string.parity_menu_model
+            ControlIssue.Missing -> R.string.parity_menu_missing
+            ControlIssue.NewSession -> R.string.parity_menu_after_start
+            ControlIssue.Busy -> R.string.parity_menu_busy
         }
-    return hermesString(AppStringKey.MENU_UNAVAILABLE, label, hermesString(reason))
+    return stringResource(R.string.parity_menu_unavailable, label, stringResource(reason))
 }
 
 internal enum class ChatReviewAction(
-    val label: AppStringKey,
+    @param:StringRes val labelRes: Int,
     val icon: HermesIcon,
     val overlay: ParityChatOverlay,
 ) {
-    Timeline(AppStringKey.MENU_TIMELINE, HermesIcon.Clock, ParityChatOverlay.Timeline),
-    Input(AppStringKey.MENU_INPUT, HermesIcon.Edit, ParityChatOverlay.InputHistory),
-    Results(AppStringKey.MENU_RESULTS, HermesIcon.Folder, ParityChatOverlay.ArtifactDiscovery),
+    Timeline(R.string.parity_menu_timeline, HermesIcon.Clock, ParityChatOverlay.Timeline),
+    Input(R.string.parity_menu_input, HermesIcon.Edit, ParityChatOverlay.InputHistory),
+    Results(R.string.parity_menu_results, HermesIcon.Folder, ParityChatOverlay.ArtifactDiscovery),
 }
 
 /** The three private readers have different owners. Recheck the displayed one before leaving the menu. */
@@ -158,7 +167,7 @@ internal fun RoomResultTool(
     var opened by remember(review.room.key) { mutableStateOf<RoomResultReview?>(null) }
     val shown = opened
     if (review.current()) {
-        DirectoryRow(hermesString(AppStringKey.MENU_GROUP_RESULTS), HermesIcon.Inbox) {
+        DirectoryRow(stringResource(R.string.parity_menu_group_results), HermesIcon.Inbox) {
             if (review.current()) opened = review
         }
     }
@@ -182,12 +191,12 @@ internal fun RoomResultTool(
 }
 
 private enum class ConversationToolGroup(
-    val title: AppStringKey,
+    @param:StringRes val titleRes: Int,
     val icon: HermesIcon,
 ) {
-    Read(AppStringKey.MENU_REVIEW, HermesIcon.Clock),
-    Create(AppStringKey.MENU_CREATE, HermesIcon.Prompt),
-    Organize(AppStringKey.MENU_SORT, HermesIcon.Group),
+    Read(R.string.parity_menu_review, HermesIcon.Clock),
+    Create(R.string.parity_menu_create, HermesIcon.Prompt),
+    Organize(R.string.parity_menu_sort, HermesIcon.Group),
 }
 
 /** These are actions on the current conversation. Opening the chooser never changes the recipient. */
@@ -202,6 +211,7 @@ internal fun ConversationTools(
 ) {
     var expanded by remember { mutableStateOf<ConversationToolGroup?>(null) }
     val locale = LocalHermesLocale.current
+    val resources = LocalResources.current
     val separator = locale.listSeparator()
     val readers = review?.let { ChatReviewAction.entries.filter(it::allows) }.orEmpty()
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -210,7 +220,7 @@ internal fun ConversationTools(
                 if (readers.isEmpty()) continue
                 if (readers.size == 1) {
                     val entry = readers.single()
-                    DirectoryRow(hermesString(entry.label), entry.icon) { review?.open(entry, openOverlay) }
+                    DirectoryRow(stringResource(entry.labelRes), entry.icon) { review?.open(entry, openOverlay) }
                     continue
                 }
             }
@@ -219,20 +229,22 @@ internal fun ConversationTools(
                 when (group) {
                     ConversationToolGroup.Read ->
                         if (readers.size == ChatReviewAction.entries.size) {
-                            hermesString(AppStringKey.MENU_REVIEW_HINT)
+                            stringResource(R.string.parity_menu_review_hint)
                         } else {
-                            readers.joinToString(separator) { AppStrings.resolve(locale, it.label) }
+                            readers.joinToString(separator) { resources.getString(it.labelRes) }
                         }
                     ConversationToolGroup.Create ->
                         buildList {
-                            if (canUseQueue) add(hermesString(AppStringKey.MENU_QUEUE))
-                            if (editable) add(hermesString(AppStringKey.MENU_PASTE))
-                            add(hermesString(AppStringKey.MENU_TEMPLATES))
+                            if (canUseQueue) add(stringResource(R.string.parity_menu_queue))
+                            if (editable) add(stringResource(R.string.parity_menu_paste))
+                            add(stringResource(R.string.parity_menu_templates))
                         }.joinToString(separator)
                     ConversationToolGroup.Organize ->
-                        hermesString(if (profile == null) AppStringKey.MENU_BATCH else AppStringKey.MENU_SORT_HINT)
+                        stringResource(
+                            if (profile == null) R.string.parity_menu_batch else R.string.parity_menu_sort_hint,
+                        )
                 }
-            DirectoryRow(hermesString(group.title), group.icon, summary, expanded = open) {
+            DirectoryRow(stringResource(group.titleRes), group.icon, summary, expanded = open) {
                 expanded = if (open) null else group
             }
             if (!open) continue
@@ -240,30 +252,36 @@ internal fun ConversationTools(
                 when (group) {
                     ConversationToolGroup.Read -> {
                         for (entry in readers) {
-                            DirectoryRow(hermesString(entry.label), entry.icon) { review?.open(entry, openOverlay) }
+                            DirectoryRow(stringResource(entry.labelRes), entry.icon) {
+                                review?.open(entry, openOverlay)
+                            }
                         }
                     }
                     ConversationToolGroup.Create -> {
                         if (canUseQueue) {
-                            DirectoryRow(hermesString(AppStringKey.MENU_SEND_QUEUE), HermesIcon.Inbox) {
+                            DirectoryRow(stringResource(R.string.parity_menu_send_queue), HermesIcon.Inbox) {
                                 openOverlay(ParityChatOverlay.QueueAndStop)
                             }
                         }
                         if (editable) {
-                            DirectoryRow(hermesString(AppStringKey.MENU_VOICE), HermesIcon.Mic) { openPage(ParityRoute.LiveVoice) }
-                            DirectoryRow(hermesString(AppStringKey.MENU_MEDIA), HermesIcon.Image) {
+                            DirectoryRow(stringResource(R.string.parity_menu_voice), HermesIcon.Mic) {
+                                openPage(ParityRoute.LiveVoice)
+                            }
+                            DirectoryRow(stringResource(R.string.parity_menu_media), HermesIcon.Image) {
                                 openOverlay(ParityChatOverlay.SmartPasteAndRichMedia)
                             }
                         }
-                        DirectoryRow(hermesString(AppStringKey.MENU_TEMPLATES), HermesIcon.Prompt) { openPage(ParityRoute.TaskTemplates) }
+                        DirectoryRow(stringResource(R.string.parity_menu_templates), HermesIcon.Prompt) {
+                            openPage(ParityRoute.TaskTemplates)
+                        }
                     }
                     ConversationToolGroup.Organize -> {
                         if (profile != null) {
-                            DirectoryRow(hermesString(AppStringKey.MENU_ASSISTANT), HermesIcon.Bot) {
+                            DirectoryRow(stringResource(R.string.parity_menu_assistant), HermesIcon.Bot) {
                                 openOverlay(ParityChatOverlay.AgentQuickPanel(profile))
                             }
                         }
-                        DirectoryRow(hermesString(AppStringKey.MENU_BATCH_CHATS), HermesIcon.Group) {
+                        DirectoryRow(stringResource(R.string.parity_menu_batch_chats), HermesIcon.Group) {
                             openOverlay(ParityChatOverlay.SessionBatch)
                         }
                     }
@@ -400,38 +418,38 @@ internal fun ChatOverflowMenu(
         HermesIconButton(
             icon = AppIconName.More,
             selected = expanded,
-            contentDescription = hermesString(AppStringKey.MENU_MORE),
+            contentDescription = stringResource(R.string.parity_menu_more),
             onClick = {
                 showAll = false
                 opening = if (opening == null) ChatMenuTarget(target(), mutations.retainEdit) else null
             },
         )
         ContextActionMenu(expanded, { consume() }) {
-            ContextActionItem(hermesString(AppStringKey.CHAT_NEW), simpleIcon(AppIconName.NewChat)) {
+            ContextActionItem(stringResource(R.string.parity_chat_new), simpleIcon(AppIconName.NewChat)) {
                 if (consume()) onNewChat()
             }
             for (action in focused) {
                 val label =
                     when (action.id) {
-                        ConversationActionId.Search -> hermesString(AppStringKey.MENU_SEARCH)
-                        ConversationActionId.Share -> hermesString(AppStringKey.ACTION_SHARE)
+                        ConversationActionId.Search -> stringResource(R.string.parity_menu_search)
+                        ConversationActionId.Share -> stringResource(R.string.parity_action_share)
                         else -> continue
                     }
                 ContextActionItem(label, action.iconRes) {
                     if (consume()) action.onClick()
                 }
             }
-            ContextActionItem(hermesString(AppStringKey.MENU_TOOLS), simpleIcon(AppIconName.Tool)) {
+            ContextActionItem(stringResource(R.string.parity_menu_tools), simpleIcon(AppIconName.Tool)) {
                 if (consume()) showTools = true
             }
             // Keep active controls reachable even when the user prefers a short menu.
             if (splitOpen && onToggleSplit != null) {
-                ContextActionItem(hermesString(AppStringKey.MENU_CLOSE_SPLIT), simpleIcon(AppIconName.SplitV)) {
+                ContextActionItem(stringResource(R.string.parity_menu_close_split), simpleIcon(AppIconName.SplitV)) {
                     if (consume()) onToggleSplit()
                 }
             }
             if (bubbleOpen && onBubble != null) {
-                ContextActionItem(hermesString(AppStringKey.MENU_CLOSE_BUBBLE), R.drawable.ic_session_bubble) {
+                ContextActionItem(stringResource(R.string.parity_menu_close_bubble), R.drawable.ic_session_bubble) {
                     if (consume()) onBubble()
                 }
             }
@@ -442,8 +460,8 @@ internal fun ChatOverflowMenu(
                 val label =
                     when {
                         !collapsed -> mode.layoutValue()
-                        mode == InterfaceMode.Simple -> hermesString(AppStringKey.MENU_SHOW_ALL)
-                        else -> hermesString(AppStringKey.MENU_ORGANIZE)
+                        mode == InterfaceMode.Simple -> stringResource(R.string.parity_menu_show_all)
+                        else -> stringResource(R.string.parity_menu_organize)
                     }
                 val icon = if (collapsed) simpleIcon(AppIconName.ChevronDown) else HermesIcon.Mode.drawableRes
                 ContextActionItem(label, icon) {
@@ -463,8 +481,8 @@ internal fun ChatOverflowMenu(
             for (action in focused) {
                 val label =
                     when (action.id) {
-                        ConversationActionId.Reference -> hermesString(AppStringKey.MENU_REFERENCE)
-                        ConversationActionId.Branches -> hermesString(AppStringKey.MENU_BRANCHES)
+                        ConversationActionId.Reference -> stringResource(R.string.parity_menu_reference)
+                        ConversationActionId.Branches -> stringResource(R.string.parity_menu_branches)
                         else -> continue
                     }
                 ContextActionItem(label, action.iconRes) {
@@ -472,12 +490,12 @@ internal fun ChatOverflowMenu(
                 }
             }
             if (!splitOpen && onToggleSplit != null) {
-                ContextActionItem(hermesString(AppStringKey.MENU_SPLIT), simpleIcon(AppIconName.SplitV)) {
+                ContextActionItem(stringResource(R.string.parity_menu_split), simpleIcon(AppIconName.SplitV)) {
                     if (consume()) onToggleSplit()
                 }
             }
             if (!bubbleOpen && onBubble != null) {
-                ContextActionItem(hermesString(AppStringKey.MENU_BUBBLE), R.drawable.ic_session_bubble) {
+                ContextActionItem(stringResource(R.string.parity_menu_bubble), R.drawable.ic_session_bubble) {
                     if (consume()) onBubble()
                 }
             }
@@ -486,13 +504,16 @@ internal fun ChatOverflowMenu(
                 if (collapsed) return@ContextActionMenu
             }
             if (policy.canRename) {
-                ContextActionItem(hermesString(AppStringKey.MENU_RENAME), R.drawable.ic_edit) {
+                ContextActionItem(stringResource(R.string.parity_menu_rename), R.drawable.ic_edit) {
                     request(ChatEdit.Rename)
                 }
             }
             if (item != null && !archived && (policy.canPin || policy.shelfIssue != null)) {
                 ContextActionItem(
-                    shelfLabel(if (pinned) AppStringKey.MENU_UNPIN else AppStringKey.MENU_PIN, policy.shelfIssue),
+                    shelfLabel(
+                        if (pinned) R.string.parity_menu_unpin else R.string.parity_menu_pin,
+                        policy.shelfIssue,
+                    ),
                     R.drawable.ic_pin,
                     enabled = policy.canPin,
                 ) {
@@ -501,25 +522,32 @@ internal fun ChatOverflowMenu(
             }
             if (item != null && (policy.canArchive || policy.shelfIssue != null)) {
                 ContextActionItem(
-                    shelfLabel(if (archived) AppStringKey.MENU_RESTORE else AppStringKey.MENU_ARCHIVE, policy.shelfIssue),
+                    shelfLabel(
+                        if (archived) R.string.parity_menu_restore else R.string.parity_menu_archive,
+                        policy.shelfIssue,
+                    ),
                     R.drawable.ic_archive,
                     enabled = policy.canArchive,
                 ) {
                     organize(if (archived) ShelfAction.Restore else ShelfAction.Archive)
                 }
             }
-            ContextActionItem(hermesString(AppStringKey.MENU_BROWSER), R.drawable.ic_browser) {
+            ContextActionItem(stringResource(R.string.parity_menu_browser), R.drawable.ic_browser) {
                 if (consume()) showBrowser = true
             }
-            ContextActionItem(hermesString(AppStringKey.MENU_RECENTS), simpleIcon(AppIconName.Comment)) {
+            ContextActionItem(stringResource(R.string.parity_menu_recents), simpleIcon(AppIconName.Comment)) {
                 if (consume()) onRecents()
             }
-            ContextActionItem(hermesString(AppStringKey.MENU_DIRECTORY), simpleIcon(AppIconName.Menu)) {
+            ContextActionItem(stringResource(R.string.parity_menu_directory), simpleIcon(AppIconName.Menu)) {
                 if (consume()) onDirectory()
             }
             if (policy.canDelete) {
                 HorizontalDivider()
-                ContextActionItem(hermesString(AppStringKey.MENU_DELETE), R.drawable.ic_delete, destructive = true) {
+                ContextActionItem(
+                    stringResource(R.string.parity_menu_delete),
+                    R.drawable.ic_delete,
+                    destructive = true,
+                ) {
                     request(ChatEdit.Delete)
                 }
             }
@@ -573,7 +601,7 @@ internal class SessionEditReview(
             ChatEdit.Delete ->
                 policy.canDelete &&
                     policy.deleteAssessment?.canDelete == true &&
-                    policy.deleteAssessment.warningText.isNotBlank() &&
+                    policy.deleteAssessment.hasWarning &&
                     item.title == initialTitle &&
                     item.deletionReviewKeys() == keys
         }
@@ -583,9 +611,9 @@ internal class SessionEditReview(
 @Composable
 private fun SessionChangedDialog(dismiss: () -> Unit) {
     HermesConfirmDialog(
-        title = hermesString(AppStringKey.MENU_CHANGED),
-        impact = hermesString(AppStringKey.MENU_CHECK),
-        confirmLabel = hermesString(AppStringKey.MENU_DISMISS),
+        title = stringResource(R.string.parity_menu_changed),
+        impact = stringResource(R.string.parity_menu_check),
+        confirmLabel = stringResource(R.string.parity_menu_dismiss),
         onConfirm = dismiss,
         onDismiss = dismiss,
     )
@@ -600,8 +628,8 @@ internal fun SessionEditDialog(
     policy: SidebarRowActionPolicy,
     initialTitle: String? = null,
     onSaved: () -> Unit = {},
-    deleteTitle: String = hermesString(AppStringKey.MENU_ASK_DELETE),
-    deleteLabel: String = hermesString(AppStringKey.ACTION_DELETE),
+    deleteTitle: String = stringResource(R.string.parity_menu_ask_delete),
+    deleteLabel: String = stringResource(R.string.parity_action_delete),
     recheck: ((SessionEditReview) -> SessionSidebarItem?)? = null,
     dismiss: () -> Unit,
 ) {
@@ -626,7 +654,7 @@ internal fun SessionEditDialog(
     val haptics = LocalHapticFeedback.current
     val largeText = LocalDensity.current.fontScale >= 1.5f
     var title by remember(review) { mutableStateOf(initialTitle?.takeIf { it.isNotBlank() } ?: item.title) }
-    var error by remember(review) { mutableStateOf<AppStringKey?>(null) }
+    var error by remember(review) { mutableStateOf<Int?>(null) }
     var busy by remember(review) { mutableStateOf(false) }
     var finished by remember(review) { mutableStateOf(false) }
 
@@ -685,7 +713,7 @@ internal fun SessionEditDialog(
             } else if (result?.exceptionOrNull() is SessionDeletionReviewChanged) {
                 expired = true
             } else {
-                error = if (deleting) AppStringKey.MENU_DELETE_CHECK else AppStringKey.MENU_RENAME_CHECK
+                error = if (deleting) R.string.parity_menu_delete_check else R.string.parity_menu_rename_check
             }
         }
     }
@@ -696,7 +724,7 @@ internal fun SessionEditDialog(
         shape = RoundedCornerShape(28.dp),
         title = {
             Text(
-                if (deleting) deleteTitle else hermesString(AppStringKey.MENU_RENAME_TITLE),
+                if (deleting) deleteTitle else stringResource(R.string.parity_menu_rename_title),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = scheme.onSurface,
@@ -710,14 +738,18 @@ internal fun SessionEditDialog(
                 ) {
                     if (deleting) {
                         Text(
-                            policy.deleteAssessment?.warningText(LocalHermesLocale.current).orEmpty(),
+                            policy.deleteAssessment?.warningText(LocalResources.current, LocalHermesLocale.current)
+                                .orEmpty(),
                             style = MaterialTheme.typography.bodyMedium,
                             color = scheme.onSurfaceVariant,
                         )
                     } else {
                         if (item.title != review.initialTitle) {
                             Text(
-                                hermesString(AppStringKey.MENU_RENAME_CHANGED, LocalHermesLocale.current.isolateTitle(item.title)),
+                                stringResource(
+                                    R.string.parity_menu_rename_changed,
+                                    LocalHermesLocale.current.isolateTitle(item.title),
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
@@ -725,7 +757,7 @@ internal fun SessionEditDialog(
                             value = title,
                             onValueChange = { if (!busy) title = it },
                             enabled = !busy,
-                            label = { Text(hermesString(AppStringKey.MENU_TITLE)) },
+                            label = { Text(stringResource(R.string.parity_menu_title)) },
                             singleLine = true,
                             shape = RoundedCornerShape(16.dp),
                             modifier = Modifier.fillMaxWidth(),
@@ -734,10 +766,10 @@ internal fun SessionEditDialog(
                 }
                 val notice =
                     when (pause) {
-                        ControlIssue.Offline -> hermesString(AppStringKey.MENU_PAUSE_OFFLINE)
-                        ControlIssue.Restricted -> hermesString(AppStringKey.MENU_PAUSE_NETWORK)
-                        ControlIssue.Unknown -> hermesString(AppStringKey.MENU_PAUSE_UNKNOWN)
-                        null -> error?.let { hermesString(it) }
+                        ControlIssue.Offline -> stringResource(R.string.parity_menu_pause_offline)
+                        ControlIssue.Restricted -> stringResource(R.string.parity_menu_pause_network)
+                        ControlIssue.Unknown -> stringResource(R.string.parity_menu_pause_unknown)
+                        null -> error?.let { stringResource(it) }
                         else -> pause.reason
                     }
                 notice?.let {
@@ -753,7 +785,7 @@ internal fun SessionEditDialog(
         confirmButton = {
             val cancel: @Composable (Modifier) -> Unit = { modifier ->
                 HermesButton(
-                    text = hermesString(AppStringKey.ACTION_CANCEL),
+                    text = stringResource(R.string.parity_action_cancel),
                     style = HermesButtonStyle.Tonal,
                     enabled = !busy,
                     onClick = ::cancelEdit,
@@ -764,10 +796,10 @@ internal fun SessionEditDialog(
                 HermesButton(
                     text =
                         when {
-                            deleting && busy -> hermesString(AppStringKey.MENU_DELETING)
+                            deleting && busy -> stringResource(R.string.parity_menu_deleting)
                             deleting -> deleteLabel
-                            busy -> hermesString(AppStringKey.MENU_SAVING)
-                            else -> hermesString(AppStringKey.ACTION_SAVE)
+                            busy -> stringResource(R.string.parity_menu_saving)
+                            else -> stringResource(R.string.parity_action_save)
                         },
                     style = if (deleting) HermesButtonStyle.Danger else HermesButtonStyle.Primary,
                     enabled = canSubmit(),

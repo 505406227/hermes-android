@@ -5,14 +5,20 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.os.LocaleList
+import android.text.TextUtils
+import android.view.View
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.unit.LayoutDirection
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -363,11 +369,19 @@ internal fun HermesLocale.pinnedResourceLocale(): Locale =
     }
 
 /**
- * Returns a configuration [Context] pinned to a single-element [LocaleList] via [pinnedResourceLocale].
+ * Returns a configuration [Context] pinned to a single-element [LocaleList] via [pinnedResourceLocale]
+ * (or the resolved primary system locale when [locale] is [HermesLocale.SYSTEM]) so trailing OS
+ * secondary locales never bleed into fallback strings.
  */
 internal fun Context.forHermesLocale(locale: HermesLocale): Context {
-    if (locale == HermesLocale.SYSTEM) return this
-    val target = locale.pinnedResourceLocale()
+    val target =
+        if (locale == HermesLocale.SYSTEM) {
+            val primary = resources.configuration.locales.get(0) ?: Locale.ENGLISH
+            val mapped = resolveHermesLocale(primary.toLanguageTag())
+            if (mapped == HermesLocale.SYSTEM) primary else mapped.pinnedResourceLocale()
+        } else {
+            locale.pinnedResourceLocale()
+        }
     val config = Configuration(resources.configuration)
     config.setLocales(LocaleList(target))
     config.setLayoutDirection(target)
@@ -375,7 +389,8 @@ internal fun Context.forHermesLocale(locale: HermesLocale): Context {
 }
 
 /**
- * Provides [LocalHermesLocale], single-locale pinned [LocalLocalizedContext], and native Compose
+ * Provides [LocalHermesLocale], single-locale pinned [LocalLocalizedContext], pinned
+ * [LocalResources] (for native `stringResource`/`pluralStringResource`), and native Compose
  * [LocalLayoutDirection] so Arabic (`ar`) mirrors layouts while Activities keep raw [LocalContext].
  */
 @Composable
@@ -393,7 +408,39 @@ internal fun ProvideHermesLocaleLayoutDirection(
     CompositionLocalProvider(
         LocalHermesLocale provides effectiveLocale,
         LocalLocalizedContext provides localizedContext,
+        LocalResources provides localizedContext.resources,
         LocalLayoutDirection provides layoutDirection,
+        content = content,
+    )
+}
+
+/**
+ * Locale/direction provider for standalone Activities that call `setContent` outside `MainActivity`.
+ */
+@Composable
+internal fun ProvideActivityHermesLocale(content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    val currentConfig = LocalConfiguration.current
+    val manager = remember(context.applicationContext) { AppLocaleManager(context.applicationContext) }
+    LaunchedEffect(manager, currentConfig) {
+        manager.syncFromSystem()
+    }
+    val effectiveLocale by manager.effectiveLocale.collectAsState()
+    val layoutDirection by manager.layoutDirection.collectAsState()
+    val resolved =
+        remember(effectiveLocale, layoutDirection, currentConfig) {
+            if (effectiveLocale == HermesLocale.SYSTEM) {
+                val primary = currentConfig.locales.get(0) ?: Locale.getDefault()
+                val mapped = resolveHermesLocale(primary.toLanguageTag())
+                val rtl = mapped.isRtl || TextUtils.getLayoutDirectionFromLocale(primary) == View.LAYOUT_DIRECTION_RTL
+                effectiveLocale to (if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr)
+            } else {
+                effectiveLocale to layoutDirection
+            }
+        }
+    ProvideHermesLocaleLayoutDirection(
+        effectiveLocale = resolved.first,
+        layoutDirection = resolved.second,
         content = content,
     )
 }

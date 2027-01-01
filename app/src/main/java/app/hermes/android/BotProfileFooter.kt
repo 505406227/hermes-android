@@ -20,6 +20,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,8 +62,10 @@ internal fun BotProfileFooter(
         profile?.takeIf { !store.directoryDenied && (directory == null || it in directory.profiles) }
             ?: directory?.defaultProfile
     val locale = LocalHermesLocale.current
-    val label = name?.let { locale.isolateTitle(store.summaries[it]?.label ?: it) } ?: hermesString(AppStringKey.SIDEBAR_DEFAULT_ASSISTANT)
-    val switchAssistant = hermesString(AppStringKey.SIDEBAR_ASSISTANT)
+    val label =
+        name?.let { locale.isolateTitle(store.summaries[it]?.label ?: it) }
+            ?: stringResource(R.string.parity_sidebar_default_assistant)
+    val switchAssistant = stringResource(R.string.parity_sidebar_assistant)
 
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
@@ -103,7 +106,7 @@ internal fun BotProfileFooter(
             }
         }
         Box {
-            HermesIconTouchButton(HermesIcon.Settings, hermesString(AppStringKey.NAV_SETTINGS), onOpenSettings)
+            HermesIconTouchButton(HermesIcon.Settings, stringResource(R.string.parity_nav_settings), onOpenSettings)
             if (showUpdateDot && !LocalSidebarUpdateBannerVisible.current) {
                 UpdateDot(Modifier.align(Alignment.TopEnd))
             }

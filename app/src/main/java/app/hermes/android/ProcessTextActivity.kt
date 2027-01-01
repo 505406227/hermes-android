@@ -288,8 +288,9 @@ class ProcessTextActivity : ComponentActivity() {
 
         val dashboard = DashboardSessions.get(applicationContext)
         setContent {
-            BackHandler { finish() }
-            HermesAppTheme(remember { HermesThemePreferences.create(applicationContext) }) {
+            ProvideActivityHermesLocale {
+                BackHandler { finish() }
+                HermesAppTheme(remember { HermesThemePreferences.create(applicationContext) }) {
                 val account = remember { dashboard.account }
                 val accountHash = account?.storage?.identity?.let(::externalHandoffAccountHash)
                 val expectedHash = rememberSaveable { accountHash.orEmpty() }
@@ -463,6 +464,7 @@ class ProcessTextActivity : ComponentActivity() {
                         )
                     }
                 }
+            }
             }
         }
     }

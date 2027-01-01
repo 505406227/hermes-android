@@ -1187,7 +1187,7 @@ class AgentProgressNotificationTest {
         assertFalse(approvalZh.text.contains("等待处理"))
         assertFalse(approvalZh.text.contains("待确认"))
         assertFalse(approvalZh.showProgress)
-        assertEquals("停止", AgentProgressCopy.stopLabel(HermesLocale.ZH_CN))
+        assertEquals("停止", AgentProgressCopy.stopLabel(TestXmlResources.contextFor(HermesLocale.ZH_CN), HermesLocale.ZH_CN))
 
         val approvalEn =
             requireNotNull(
@@ -1203,7 +1203,7 @@ class AgentProgressNotificationTest {
         assertEquals("Tap to review in the original chat", approvalEn.text)
         assertEquals("1 to confirm", approvalEn.shortCriticalText)
         assertFalse(approvalEn.title.contains("running", ignoreCase = true))
-        assertEquals("Stop", AgentProgressCopy.stopLabel(HermesLocale.EN))
+        assertEquals("Stop", AgentProgressCopy.stopLabel(TestXmlResources.contextFor(HermesLocale.EN), HermesLocale.EN))
         assertNotEquals(approvalZh, approvalEn)
 
         val approvalAr =

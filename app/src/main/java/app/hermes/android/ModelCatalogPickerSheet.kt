@@ -44,6 +44,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -249,7 +250,7 @@ internal fun CatalogSearchBar(
         if (query.isNotEmpty() && enabled) {
             HermesIconButton(
                 icon = AppIconName.Close,
-                contentDescription = hermesString(AppStringKey.SETUP_CLEAR_FIELD),
+                contentDescription = stringResource(R.string.parity_setup_clear_field),
                 compact = true,
                 onClick = { onQueryChange("") },
             )

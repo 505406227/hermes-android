@@ -596,7 +596,12 @@ class FullVisualReviewGalleryDeviceTest {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         val prefs = ctx.getSharedPreferences("gallery-top-search-${UUID.randomUUID()}", 0)
         val usage = CommandPaletteUsageTracker(SharedPreferencesCommandPaletteUsageStore(prefs))
-        val controller = CommandPaletteController(usageTracker = usage, onDispatchTarget = { _, _ -> })
+        val controller =
+            CommandPaletteController(
+                usageTracker = usage,
+                context = ctx,
+                onDispatchTarget = { _, _ -> },
+            )
         val now = System.currentTimeMillis()
         val today = LocalDate.now()
         val nodes =

@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import android.content.res.Resources
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -29,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -46,14 +49,14 @@ internal fun OnboardingFlowScreen(
     store: OnboardingStore,
     activeBot: String?,
     availableBots: List<Pair<String, String>>,
-    exampleIssue: AppStringKey?,
-    onUseExample: (String) -> AppStringKey?,
+    @StringRes exampleIssue: Int?,
+    onUseExample: (String) -> Int?,
     onSelectBot: (String) -> Boolean,
     onManageBot: () -> String?,
     onOpen: (ParityRoute) -> Unit,
     onSwitchServer: () -> Unit,
     onRefreshBots: suspend () -> Unit,
-    onReadProgress: (suspend () -> AppStringKey)?,
+    onReadProgress: (suspend () -> Int)?,
     onClose: () -> Unit,
     services: ServiceAvailability? = null,
     exampleDestination: ExampleDestination? = null,
@@ -63,38 +66,41 @@ internal fun OnboardingFlowScreen(
     var showNotes by rememberSaveable { mutableStateOf(false) }
     var showBots by rememberSaveable { mutableStateOf(false) }
     var showFirstLaunchPermissions by rememberSaveable { mutableStateOf(false) }
-    var problem by remember(activeBot, availableBots) { mutableStateOf<AppStringKey?>(null) }
+    var problem by remember(activeBot, availableBots) { mutableStateOf<Int?>(null) }
     var managementIssue by remember(exampleDestination) { mutableStateOf<String?>(null) }
     val dims = HermesDesign.dimens
-    ProfileSettingsLayout(title = hermesString(AppStringKey.START_GUIDE), onBack = onClose) {
+    ProfileSettingsLayout(title = stringResource(R.string.parity_start_guide), onBack = onClose) {
         Column(
             Modifier.fillMaxWidth().testTag("usage-help"),
             verticalArrangement = Arrangement.spacedBy(dims.spacing.sm),
         ) {
             GuideTopic(
-                hermesString(AppStringKey.START_FIRST),
-                hermesString(AppStringKey.START_FIRST_HINT),
+                stringResource(R.string.parity_start_first),
+                stringResource(R.string.parity_start_first_hint),
             )
             InterfacePresetRow()
             if (activeBot == null || problem != null) {
                 GuideReadAction(
                     services = services,
                     targets = services?.let { listOf(it.rest("/api/profiles"), it.rest("/api/profiles/active")) }.orEmpty(),
-                    label = hermesString(AppStringKey.START_REFRESH),
-                    waiting = hermesString(AppStringKey.START_REFRESHING),
-                    failure = AppStringKey.START_REFRESH_FAILED,
-                    initial = if (activeBot == null) AppStringKey.START_WAIT else null,
+                    label = stringResource(R.string.parity_start_refresh),
+                    waiting = stringResource(R.string.parity_start_refreshing),
+                    failure = R.string.parity_start_refresh_failed,
+                    initial = if (activeBot == null) R.string.parity_start_wait else null,
                 ) {
                     onRefreshBots()
                     problem = null
-                    AppStringKey.START_REFRESHED
+                    R.string.parity_start_refreshed
                 }
             }
             if (availableBots.isNotEmpty()) {
                 ProfileSettingsRow(
-                    title = hermesString(if (showBots) AppStringKey.START_HIDE_BOTS else AppStringKey.START_CHOOSE_BOT),
+                    title =
+                        stringResource(
+                            if (showBots) R.string.parity_start_hide_bots else R.string.parity_start_choose_bot,
+                        ),
                     supportingContent = {
-                        activeBot?.let { GuideBotDetail(hermesString(AppStringKey.START_ACTIVE, guideName(it))) }
+                        activeBot?.let { GuideBotDetail(stringResource(R.string.parity_start_active, guideName(it))) }
                     },
                     showChevron = false,
                     onClick = { showBots = !showBots },
@@ -108,33 +114,37 @@ internal fun OnboardingFlowScreen(
                                 index = index,
                                 count = availableBots.size,
                                 onClick = {
-                                    if (!onSelectBot(profile)) problem = AppStringKey.START_UNAVAILABLE
+                                    if (!onSelectBot(profile)) problem = R.string.parity_start_unavailable
                                 },
                             )
                         }
                     }
                 }
             }
-            problem?.let { ContextualHelp(hermesString(it), onDismiss = { problem = null }) }
+            problem?.let { ContextualHelp(stringResource(it), onDismiss = { problem = null }) }
             if (activeBot != null) {
                 if (availableBots.isEmpty()) {
-                    ContextualHelp(hermesString(AppStringKey.START_NO_BOTS))
+                    ContextualHelp(stringResource(R.string.parity_start_no_bots))
                 } else {
                     GuideExamples(activeBot, exampleDestination, exampleIssue, onUseExample)
                 }
-                SettingsSectionHeader(hermesString(AppStringKey.START_CONNECTION))
+                SettingsSectionHeader(stringResource(R.string.parity_start_connection))
                 SettingsSegmentedGroup {
-                    ProfileSettingsRow(hermesString(AppStringKey.START_PROVIDERS), index = 0, count = 3) { onOpen(ParityRoute.Providers) }
-                    ProfileSettingsRow(hermesString(AppStringKey.START_MANAGE), index = 1, count = 3) {
+                    ProfileSettingsRow(stringResource(R.string.parity_start_providers), index = 0, count = 3) {
+                        onOpen(ParityRoute.Providers)
+                    }
+                    ProfileSettingsRow(stringResource(R.string.parity_start_manage), index = 1, count = 3) {
                         managementIssue = onManageBot()
                     }
-                    ProfileSettingsRow(hermesString(AppStringKey.SETUP_GRANTS), index = 2, count = 3) { onOpen(ParityRoute.MobileGrants) }
+                    ProfileSettingsRow(stringResource(R.string.parity_setup_grants), index = 2, count = 3) {
+                        onOpen(ParityRoute.MobileGrants)
+                    }
                 }
             }
             managementIssue?.let { issue ->
                 val notice = remember { BringIntoViewRequester() }
                 ContextualHelp(
-                    if (issue == CHANGED_ROUTE_OWNER) hermesString(AppStringKey.GUIDE_ACCESS_CHANGED) else issue,
+                    if (issue == CHANGED_ROUTE_OWNER) stringResource(R.string.parity_guide_access_changed) else issue,
                     modifier = Modifier.bringIntoViewRequester(notice),
                     textModifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     onDismiss = { managementIssue = null },
@@ -144,8 +154,10 @@ internal fun OnboardingFlowScreen(
                     notice.bringIntoView()
                 }
             }
-            ProfileSettingsRow(hermesString(AppStringKey.START_SWITCH), onClick = onSwitchServer)
-            ProfileSettingsRow(hermesString(AppStringKey.START_THEME), onClick = { onOpen(ParityRoute.ThemeGallery) })
+            ProfileSettingsRow(stringResource(R.string.parity_start_switch), onClick = onSwitchServer)
+            ProfileSettingsRow(stringResource(R.string.parity_start_theme)) {
+                onOpen(ParityRoute.ThemeGallery)
+            }
             ProfileSettingsRow(
                 title = "功能与系统权限",
                 supportingContent = { GuideBotDetail("查看并按需开启常用、系统专属与健康权限") },
@@ -170,7 +182,7 @@ internal fun OnboardingFlowScreen(
             )
         }
 
-        SettingsControlSection(hermesString(AppStringKey.START_TIPS)) {
+        SettingsControlSection(stringResource(R.string.parity_start_tips)) {
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -179,7 +191,11 @@ internal fun OnboardingFlowScreen(
                     .toggleable(value = settings.hintsEnabled, role = Role.Switch, onValueChange = store::setHintsEnabled),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(hermesString(AppStringKey.START_GESTURES), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    stringResource(R.string.parity_start_gestures),
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
                 Switch(
                     checked = settings.hintsEnabled,
                     onCheckedChange = null,
@@ -187,28 +203,53 @@ internal fun OnboardingFlowScreen(
                 )
             }
             TextButton(onClick = { showTips = !showTips }) {
-                Text(hermesString(if (showTips) AppStringKey.START_HIDE_TIPS else AppStringKey.START_REVIEW_TIPS))
+                Text(
+                    stringResource(
+                        if (showTips) R.string.parity_start_hide_tips else R.string.parity_start_review_tips,
+                    ),
+                )
             }
             if (showTips) {
                 QuickStartGuide()
-                GuideTopic(hermesString(AppStringKey.START_READ), hermesString(AppStringKey.START_READ_HINT))
+                GuideTopic(
+                    stringResource(R.string.parity_start_read),
+                    stringResource(R.string.parity_start_read_hint),
+                )
                 val sideHint =
                     if (LocalLayoutDirection.current == LayoutDirection.Rtl) {
-                        AppStringKey.START_ACTIVITY_RTL
+                        R.string.parity_start_activity_rtl
                     } else {
-                        AppStringKey.START_ACTIVITY_HINT
+                        R.string.parity_start_activity_hint
                     }
-                GuideTopic(hermesString(AppStringKey.START_ACTIVITY), hermesString(sideHint))
-                GuideTopic(hermesString(AppStringKey.START_REVIEW), hermesString(AppStringKey.START_REVIEW_HINT))
-                GuideTopic(hermesString(AppStringKey.START_APPROVAL), hermesString(AppStringKey.START_APPROVAL_HINT))
-                GuideTopic(hermesString(AppStringKey.START_QUEUE), hermesString(AppStringKey.START_QUEUE_HINT))
-                GuideTopic(hermesString(AppStringKey.START_GROUP), hermesString(AppStringKey.START_GROUP_HINT))
-                GuideTopic(hermesString(AppStringKey.START_COMMANDS), hermesString(AppStringKey.START_COMMANDS_HINT))
+                GuideTopic(stringResource(R.string.parity_start_activity), stringResource(sideHint))
+                GuideTopic(
+                    stringResource(R.string.parity_start_review),
+                    stringResource(R.string.parity_start_review_hint),
+                )
+                GuideTopic(
+                    stringResource(R.string.parity_start_approval),
+                    stringResource(R.string.parity_start_approval_hint),
+                )
+                GuideTopic(
+                    stringResource(R.string.parity_start_queue),
+                    stringResource(R.string.parity_start_queue_hint),
+                )
+                GuideTopic(
+                    stringResource(R.string.parity_start_group),
+                    stringResource(R.string.parity_start_group_hint),
+                )
+                GuideTopic(
+                    stringResource(R.string.parity_start_commands),
+                    stringResource(R.string.parity_start_commands_hint),
+                )
             }
         }
 
         ProfileSettingsRow(
-            title = hermesString(if (showNotes) AppStringKey.START_HIDE_NOTES else AppStringKey.START_SHOW_NOTES),
+            title =
+                stringResource(
+                    if (showNotes) R.string.parity_start_hide_notes else R.string.parity_start_show_notes,
+                ),
             value = "Hermes Android ${BuildConfig.VERSION_NAME}",
             showChevron = false,
             onClick = {
@@ -217,16 +258,22 @@ internal fun OnboardingFlowScreen(
             },
         )
         if (showNotes) {
-            GuideTopic(hermesString(AppStringKey.START_DIRECT), hermesString(AppStringKey.START_DIRECT_HINT))
-            GuideTopic(hermesString(AppStringKey.START_LOOK), hermesString(AppStringKey.START_LOOK_HINT))
+            GuideTopic(
+                stringResource(R.string.parity_start_direct),
+                stringResource(R.string.parity_start_direct_hint),
+            )
+            GuideTopic(
+                stringResource(R.string.parity_start_look),
+                stringResource(R.string.parity_start_look_hint),
+            )
         }
         if (onReadProgress != null) {
             GuideReadAction(
                 services = services,
                 targets = services?.let { listOf(it.socket("default"), it.rpc("onboarding.state", "default")) }.orEmpty(),
-                label = hermesString(AppStringKey.START_PROGRESS),
-                waiting = hermesString(AppStringKey.START_READING),
-                failure = AppStringKey.START_READ_FAILED,
+                label = stringResource(R.string.parity_start_progress),
+                waiting = stringResource(R.string.parity_start_reading),
+                failure = R.string.parity_start_read_failed,
                 read = onReadProgress,
             )
         }
@@ -235,7 +282,7 @@ internal fun OnboardingFlowScreen(
 
 private class ExampleFailure(
     val idea: String,
-    val message: AppStringKey,
+    @param:StringRes val message: Int,
 )
 
 @Composable
@@ -262,8 +309,8 @@ private fun GuideBotDetail(text: String) {
 private fun GuideExamples(
     bot: String,
     destination: ExampleDestination?,
-    issue: AppStringKey?,
-    onUseExample: (String) -> AppStringKey?,
+    @StringRes issue: Int?,
+    onUseExample: (String) -> Int?,
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     // A renamed Bot still owns the same draft. Two unrelated destinations can share a label.
@@ -272,24 +319,29 @@ private fun GuideExamples(
     var failure by remember(owner, issue) { mutableStateOf<ExampleFailure?>(null) }
     var applied by remember(owner) { mutableStateOf(false) }
     ProfileSettingsRow(
-        title = hermesString(if (expanded) AppStringKey.START_HIDE_EXAMPLE else AppStringKey.START_EXAMPLE),
-        supportingContent = { GuideBotDetail(hermesString(AppStringKey.START_EXAMPLE_HINT, name)) },
+        title =
+            stringResource(
+                if (expanded) R.string.parity_start_hide_example else R.string.parity_start_example,
+            ),
+        supportingContent = { GuideBotDetail(stringResource(R.string.parity_start_example_hint, name)) },
         showChevron = false,
         onClick = { expanded = !expanded },
     )
     if (expanded) {
         if (issue != null) {
-            ContextualHelp(hermesString(issue))
+            ContextualHelp(stringResource(issue))
         } else {
             val locale = LocalHermesLocale.current
-            val ideas = remember(locale) { OnboardingDefaults.starterIdeas(locale) }
+            val ideas = OnboardingDefaults.starterIdeas
             // A queued accessibility action must not add a draft from an earlier language or visit.
             val currentExamples = remember(owner, locale) { mutableStateOf(true) }
             DisposableEffect(currentExamples) { onDispose { currentExamples.value = false } }
             ideas.forEach { example ->
-                val addDescription = hermesString(AppStringKey.START_ADD_DRAFT, example.title, name)
-                SettingsControlSection(example.title) {
-                    Text(example.prompt, style = MaterialTheme.typography.bodyMedium)
+                val exampleTitle = stringResource(example.titleRes)
+                val examplePrompt = stringResource(example.promptRes)
+                val addDescription = stringResource(R.string.parity_start_add_draft, exampleTitle, name)
+                SettingsControlSection(exampleTitle) {
+                    Text(examplePrompt, style = MaterialTheme.typography.bodyMedium)
                     val actions = remember { BringIntoViewRequester() }
                     Column(
                         Modifier.fillMaxWidth().bringIntoViewRequester(actions),
@@ -300,7 +352,7 @@ private fun GuideExamples(
                             // An identical error from an explicit retry is a new status for TalkBack.
                             key(problem) {
                                 ContextualHelp(
-                                    hermesString(problem.message),
+                                    stringResource(problem.message),
                                     textModifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                                     onDismiss = { failure = null },
                                 )
@@ -312,7 +364,7 @@ private fun GuideExamples(
                         }
                         key(currentExamples, example.id) {
                             HermesButton(
-                                text = hermesString(AppStringKey.START_DRAFT),
+                                text = stringResource(R.string.parity_start_draft),
                                 modifier =
                                     Modifier.testTag("use-example-${example.id}").semantics {
                                         contentDescription = addDescription
@@ -323,7 +375,7 @@ private fun GuideExamples(
                                 enabled = !applied,
                                 onClick = {
                                     if (currentExamples.value && !applied) {
-                                        val message = onUseExample(example.prompt)
+                                        val message = onUseExample(examplePrompt)
                                         applied = message == null
                                         failure = message?.let { ExampleFailure(example.id, it) }
                                     }
@@ -354,9 +406,9 @@ private fun GuideReadAction(
     targets: List<ServiceTarget>,
     label: String,
     waiting: String,
-    failure: AppStringKey,
-    initial: AppStringKey? = null,
-    read: suspend () -> AppStringKey,
+    @StringRes failure: Int,
+    @StringRes initial: Int? = null,
+    read: suspend () -> Int,
 ) {
     val scope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(false) }
@@ -366,7 +418,7 @@ private fun GuideReadAction(
     val canRead = services == null || targets.all { services.shouldCheck(it, manual = true) }
     Column {
         val message = guidanceReadKey(issue) ?: feedback
-        message?.let { Text(hermesString(it), style = MaterialTheme.typography.bodyMedium) }
+        message?.let { Text(stringResource(it), style = MaterialTheme.typography.bodyMedium) }
         TextButton(
             enabled = !loading && canRead,
             onClick = {
@@ -389,25 +441,29 @@ private fun GuideReadAction(
     }
 }
 
-internal fun guidanceReadProblem(issue: ServiceIssue?): String? = guidanceReadKey(issue)?.let { AppStrings.resolve(HermesLocale.ZH_CN, it) }
+internal fun guidanceReadProblem(
+    resources: Resources,
+    issue: ServiceIssue?,
+): String? = guidanceReadKey(issue)?.let(resources::getString)
 
-internal fun guidanceReadKey(issue: ServiceIssue?): AppStringKey? =
+@StringRes
+internal fun guidanceReadKey(issue: ServiceIssue?): Int? =
     when (issue) {
         null -> null
-        ServiceIssue.OFFLINE -> AppStringKey.GUIDE_OFFLINE
-        ServiceIssue.APP_RESTRICTED -> AppStringKey.GUIDE_APP_RESTRICTED
-        ServiceIssue.CAPTIVE_PORTAL -> AppStringKey.GUIDE_CAPTIVE_PORTAL
-        ServiceIssue.DNS -> AppStringKey.GUIDE_DNS
-        ServiceIssue.CONNECTION -> AppStringKey.GUIDE_CONNECTION
-        ServiceIssue.TLS -> AppStringKey.GUIDE_TLS
-        ServiceIssue.TIMEOUT -> AppStringKey.GUIDE_TIMEOUT
-        ServiceIssue.INTERRUPTED -> AppStringKey.GUIDE_INTERRUPTED
-        ServiceIssue.AUTHENTICATION -> AppStringKey.GUIDE_AUTHENTICATION
-        ServiceIssue.PERMISSION -> AppStringKey.GUIDE_PERMISSION
-        ServiceIssue.RATE_LIMITED -> AppStringKey.GUIDE_RATE_LIMITED
-        ServiceIssue.GATEWAY_STOPPED -> AppStringKey.GUIDE_GATEWAY_STOPPED
-        ServiceIssue.SERVER -> AppStringKey.GUIDE_SERVER
-        ServiceIssue.UNSUPPORTED -> AppStringKey.GUIDE_UNSUPPORTED
-        ServiceIssue.REJECTED -> AppStringKey.GUIDE_REJECTED
-        ServiceIssue.INVALID_RESPONSE -> AppStringKey.GUIDE_INVALID_RESPONSE
+        ServiceIssue.OFFLINE -> R.string.parity_guide_offline
+        ServiceIssue.APP_RESTRICTED -> R.string.parity_guide_app_restricted
+        ServiceIssue.CAPTIVE_PORTAL -> R.string.parity_guide_captive_portal
+        ServiceIssue.DNS -> R.string.parity_guide_dns
+        ServiceIssue.CONNECTION -> R.string.parity_guide_connection
+        ServiceIssue.TLS -> R.string.parity_guide_tls
+        ServiceIssue.TIMEOUT -> R.string.parity_guide_timeout
+        ServiceIssue.INTERRUPTED -> R.string.parity_guide_interrupted
+        ServiceIssue.AUTHENTICATION -> R.string.parity_guide_authentication
+        ServiceIssue.PERMISSION -> R.string.parity_guide_permission
+        ServiceIssue.RATE_LIMITED -> R.string.parity_guide_rate_limited
+        ServiceIssue.GATEWAY_STOPPED -> R.string.parity_guide_gateway_stopped
+        ServiceIssue.SERVER -> R.string.parity_guide_server
+        ServiceIssue.UNSUPPORTED -> R.string.parity_guide_unsupported
+        ServiceIssue.REJECTED -> R.string.parity_guide_rejected
+        ServiceIssue.INVALID_RESPONSE -> R.string.parity_guide_invalid_response
     }

@@ -25,6 +25,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
@@ -171,41 +172,39 @@ class ChatMenuPresetDeviceTest {
         callbacks: SidebarMutationCallbacks = mutations,
     ) {
         ui.setContent {
-            CompositionLocalProvider(
-                LocalInterfacePreferences provides prefs,
-                LocalHermesLocale provides locale,
-                LocalLayoutDirection provides if (locale.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
-            ) {
-                val input = LocalInputModeManager.current
-                SideEffect { inputMode = input }
-                MenuTestTheme(tallRows, enlarged) {
-                    Column(Modifier.verticalScroll(rememberScrollState())) {
-                        ChatOverflowMenu(
-                            actions = actions,
-                            target = {
-                                row
-                                    .takeIf { session.matchesChatMenu(session, 0L) }
-                                    ?.withCurrentChatStatus(SessionEditRows(state, archives, emptyList()) { true })
-                            },
-                            organization = organization,
-                            mutations = callbacks,
-                            onNewChat = { events += "new" },
-                            onDirectory = { events += "directory" },
-                            onRecents = { events += "recents" },
-                            onBubble = {
-                                bubble = !bubble
-                                events += "bubble"
-                            },
-                            bubbleOpen = bubble,
-                            splitOpen = split,
-                            onToggleSplit = {
-                                split = !split
-                                events += "split"
-                            },
-                        ) { remaining, _ ->
-                            Text(remaining.joinToString { it.id.name })
+            ProvideHermesLocaleLayoutDirection(effectiveLocale = locale) {
+                CompositionLocalProvider(LocalInterfacePreferences provides prefs) {
+                    val input = LocalInputModeManager.current
+                    SideEffect { inputMode = input }
+                    MenuTestTheme(tallRows, enlarged) {
+                        Column(Modifier.verticalScroll(rememberScrollState())) {
+                            ChatOverflowMenu(
+                                actions = actions,
+                                target = {
+                                    row
+                                        .takeIf { session.matchesChatMenu(session, 0L) }
+                                        ?.withCurrentChatStatus(SessionEditRows(state, archives, emptyList()) { true })
+                                },
+                                organization = organization,
+                                mutations = callbacks,
+                                onNewChat = { events += "new" },
+                                onDirectory = { events += "directory" },
+                                onRecents = { events += "recents" },
+                                onBubble = {
+                                    bubble = !bubble
+                                    events += "bubble"
+                                },
+                                bubbleOpen = bubble,
+                                splitOpen = split,
+                                onToggleSplit = {
+                                    split = !split
+                                    events += "split"
+                                },
+                            ) { remaining, _ ->
+                                Text(remaining.joinToString { it.id.name })
+                            }
+                            if (showExternalOptions) InterfacePresetOptions {}
                         }
-                        if (showExternalOptions) InterfacePresetOptions {}
                     }
                 }
             }
@@ -412,7 +411,7 @@ class ChatMenuPresetDeviceTest {
                     InterfaceMode.Advanced -> "整理与更多操作"
                     InterfaceMode.Full -> null
                 }
-            val label = "菜单布局 · " + AppStrings.resolve(HermesLocale.ZH_CN, mode.labelKey)
+            val label = "菜单布局 · " + targetContext.forHermesLocale(HermesLocale.ZH_CN).getString(mode.labelKey)
             val layout = ui.onNodeWithText(label)
             if (disclosure != null) {
                 layout.assertDoesNotExist()
@@ -487,7 +486,9 @@ class ChatMenuPresetDeviceTest {
         for (mode in InterfaceMode.entries) {
             val title = if (rtl) "المزيد من إجراءات المحادثة" else "更多会话操作"
             ui.onNodeWithContentDescription(title).performScrollTo().performClick()
-            val layout = (if (rtl) "تخطيط القائمة · " else "菜单布局 · ") + AppStrings.resolve(language, mode.labelKey)
+            val layout =
+                (if (rtl) "تخطيط القائمة · " else "菜单布局 · ") +
+                    targetContext.forHermesLocale(language).getString(mode.labelKey)
             val disclosure =
                 when (mode) {
                     InterfaceMode.Simple -> if (rtl) "عرض كل الإجراءات" else "展开全部操作"
@@ -565,7 +566,7 @@ class ChatMenuPresetDeviceTest {
             expand: String?,
         ) {
             open()
-            val label = "菜单布局 · ${AppStrings.resolve(HermesLocale.ZH_CN, current.labelKey)}"
+            val label = "菜单布局 · ${targetContext.forHermesLocale(HermesLocale.ZH_CN).getString(current.labelKey)}"
             if (expand != null) {
                 ui.onNodeWithText(label).assertDoesNotExist()
                 tap(expand)
@@ -1048,30 +1049,28 @@ class ChatMenuPresetDeviceTest {
                 val density =
                     androidx.compose.ui.unit
                         .Density(LocalDensity.current.density, 1.7f)
-                CompositionLocalProvider(
-                    LocalHermesLocale provides locale,
-                    LocalDensity provides density,
-                    LocalLayoutDirection provides if (locale.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
-                ) {
-                    SessionToolsSheet(
-                        title = session.visiblePrivateTitle(readable, locale),
-                        settings = settings,
-                        actions = if (readable) actions.filter { it.id == ConversationActionId.Delegate } else emptyList(),
-                        onDismiss = { events += "dismiss" },
-                        parameterState =
-                            SessionParameterState(
-                                visible = true,
-                                model = "provider/model-a",
-                                reasoningEffort = "high",
-                                canSwitchReasoning = true,
-                                canToggleFast = true,
-                                serviceTier = "fast",
-                            ).takeIf { readable },
-                        onOpenModelParameters = { events += "model" },
-                        contextSummary = summary.takeIf { readable },
-                        onOpenContextUsage = { events += "usage" },
-                        contextActions = {},
-                    )
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = locale) {
+                    CompositionLocalProvider(LocalDensity provides density) {
+                        SessionToolsSheet(
+                            title = session.visiblePrivateTitle(readable, LocalResources.current),
+                            settings = settings,
+                            actions = if (readable) actions.filter { it.id == ConversationActionId.Delegate } else emptyList(),
+                            onDismiss = { events += "dismiss" },
+                            parameterState =
+                                SessionParameterState(
+                                    visible = true,
+                                    model = "provider/model-a",
+                                    reasoningEffort = "high",
+                                    canSwitchReasoning = true,
+                                    canToggleFast = true,
+                                    serviceTier = "fast",
+                                ).takeIf { readable },
+                            onOpenModelParameters = { events += "model" },
+                            contextSummary = summary.takeIf { readable },
+                            onOpenContextUsage = { events += "usage" },
+                            contextActions = {},
+                        )
+                    }
                 }
             }
         }
@@ -1119,10 +1118,7 @@ class ChatMenuPresetDeviceTest {
         locale = HermesLocale.EN
         ui.setContent {
             HermesTheme {
-                CompositionLocalProvider(
-                    LocalHermesLocale provides locale,
-                    LocalLayoutDirection provides if (locale.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
-                ) {
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = locale) {
                     SessionToolsSheet("Team", settings, managed, { events += "dismiss" }, contextActions = {})
                 }
             }

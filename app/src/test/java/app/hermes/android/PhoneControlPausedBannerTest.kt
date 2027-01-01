@@ -31,14 +31,14 @@ class PhoneControlPausedBannerTest {
 
     private val bannerKeys =
         listOf(
-            AppStringKey.PHONE_CONTROL_PAUSED_TITLE,
-            AppStringKey.PHONE_CONTROL_PAUSED_BANNER,
-            AppStringKey.PHONE_CONTROL_RESUME,
-            AppStringKey.PHONE_CONTROL_STOP,
-            AppStringKey.PHONE_CONTROL_PAUSE_REASON_MANUAL,
-            AppStringKey.PHONE_CONTROL_PAUSE_REASON_USER_TOUCH,
-            AppStringKey.PHONE_CONTROL_PAUSE_REASON_USER_INTERACTION,
-            AppStringKey.PHONE_CONTROL_PAUSE_REASON_GESTURE_CANCELLED,
+            R.string.parity_phone_control_paused_title to "PHONE_CONTROL_PAUSED_TITLE",
+            R.string.parity_phone_control_paused_banner to "PHONE_CONTROL_PAUSED_BANNER",
+            R.string.parity_phone_control_resume to "PHONE_CONTROL_RESUME",
+            R.string.parity_phone_control_stop to "PHONE_CONTROL_STOP",
+            R.string.parity_phone_control_pause_reason_manual to "PHONE_CONTROL_PAUSE_REASON_MANUAL",
+            R.string.parity_phone_control_pause_reason_user_touch to "PHONE_CONTROL_PAUSE_REASON_USER_TOUCH",
+            R.string.parity_phone_control_pause_reason_user_interaction to "PHONE_CONTROL_PAUSE_REASON_USER_INTERACTION",
+            R.string.parity_phone_control_pause_reason_gesture_cancelled to "PHONE_CONTROL_PAUSE_REASON_GESTURE_CANCELLED",
         )
 
     @Test
@@ -363,18 +363,22 @@ class PhoneControlPausedBannerTest {
     @Test
     fun allPauseReasonsResolveExactLocalizedLabelsAcrossZhEnAr() {
         assertEquals(expectedReasons.keys, GuidePauseReason.entries.toSet())
+        val zhCtx = TestXmlResources.contextFor(HermesLocale.ZH_CN)
+        val enCtx = TestXmlResources.contextFor(HermesLocale.EN)
+        val arCtx = TestXmlResources.contextFor(HermesLocale.AR)
         for (reason in GuidePauseReason.entries) {
             val (zh, en, ar) = expectedReasons.getValue(reason)
-            assertEquals(zh, reason.localizedLabel(HermesLocale.ZH_CN))
-            assertEquals(en, reason.localizedLabel(HermesLocale.EN))
-            assertEquals(ar, reason.localizedLabel(HermesLocale.AR))
+            assertEquals(zh, reason.localizedLabel(zhCtx, HermesLocale.ZH_CN))
+            assertEquals(en, reason.localizedLabel(enCtx, HermesLocale.EN))
+            assertEquals(ar, reason.localizedLabel(arCtx, HermesLocale.AR))
         }
     }
 
     @Test
     fun pausedBannerResumeAndStopResolveCleanlyAcrossZhEnAr() {
         for (locale in listOf(HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR)) {
-            val title = AppStrings.resolve(locale, AppStringKey.PHONE_CONTROL_PAUSED_TITLE)
+            val ctx = TestXmlResources.contextFor(locale)
+            val title = TestXmlResources.getString(locale, R.string.parity_phone_control_paused_title)
             val expectedTitle =
                 when (locale) {
                     HermesLocale.ZH_CN -> "手机操作已暂停"
@@ -386,15 +390,15 @@ class PhoneControlPausedBannerTest {
             assertNoHanIfNonZh(locale, "PHONE_CONTROL_PAUSED_TITLE", title)
             assertStrongArabicRtlIfAr(locale, "PHONE_CONTROL_PAUSED_TITLE", title)
 
-            val scopedBanner = AppStrings.resolve(locale, AppStringKey.PHONE_CONTROL_PAUSED_BANNER, "Ops Bot")
+            val scopedBanner = TestXmlResources.getString(locale, R.string.parity_phone_control_paused_banner, "Ops Bot")
             assertEquals("$expectedTitle · Ops Bot", scopedBanner)
             assertFalse(scopedBanner.contains('%'))
             assertNoHanIfNonZh(locale, "PHONE_CONTROL_PAUSED_BANNER scoped", scopedBanner)
             assertStrongArabicRtlIfAr(locale, "PHONE_CONTROL_PAUSED_BANNER scoped", scopedBanner)
 
-            val resume = AppStrings.resolve(locale, AppStringKey.PHONE_CONTROL_RESUME)
-            val stop = AppStrings.resolve(locale, AppStringKey.PHONE_CONTROL_STOP)
-            val thisPhone = AppStrings.resolve(locale, AppStringKey.TOP_THIS_PHONE)
+            val resume = TestXmlResources.getString(locale, R.string.parity_phone_control_resume)
+            val stop = TestXmlResources.getString(locale, R.string.parity_phone_control_stop)
+            val thisPhone = TestXmlResources.getString(locale, R.string.parity_top_this_phone)
             assertEquals(expectedResume.getValue(locale), resume)
             assertEquals(expectedStop.getValue(locale), stop)
             assertNoHanIfNonZh(locale, "PHONE_CONTROL_RESUME", resume)
@@ -405,8 +409,8 @@ class PhoneControlPausedBannerTest {
             assertStrongArabicRtlIfAr(locale, "TOP_THIS_PHONE", thisPhone)
 
             for (reason in GuidePauseReason.entries) {
-                val reasonLabel = reason.localizedLabel(locale)
-                val banner = AppStrings.resolve(locale, AppStringKey.PHONE_CONTROL_PAUSED_BANNER, reasonLabel)
+                val reasonLabel = reason.localizedLabel(ctx, locale)
+                val banner = TestXmlResources.getString(locale, R.string.parity_phone_control_paused_banner, reasonLabel)
                 val expectedBanner =
                     when (locale) {
                         HermesLocale.ZH_CN -> "手机操作已暂停 · $reasonLabel"
@@ -424,11 +428,11 @@ class PhoneControlPausedBannerTest {
                 assertStrongArabicRtlIfAr(locale, "$reason banner", banner)
             }
 
-            for (key in bannerKeys) {
-                val raw = AppStrings.resolve(locale, key)
+            for ((resId, label) in bannerKeys) {
+                val raw = TestXmlResources.getString(locale, resId)
                 assertTrue(raw.isNotBlank())
-                assertNoHanIfNonZh(locale, key.name, raw)
-                assertStrongArabicRtlIfAr(locale, key.name, raw)
+                assertNoHanIfNonZh(locale, label, raw)
+                assertStrongArabicRtlIfAr(locale, label, raw)
             }
         }
     }

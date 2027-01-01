@@ -989,6 +989,7 @@ internal fun MobileAction.review(
     zone: ZoneId,
     deadline: Long,
     existing: String?,
+    existingWeekdays: List<String> = emptyList(),
 ): MobileActionReview? {
     val fmt = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss XXX").withZone(zone)
 
@@ -1029,12 +1030,14 @@ internal fun MobileAction.review(
                 deadline,
             )
         }
-        is MobileAction.Cancel ->
+        is MobileAction.Cancel -> {
+            val isRecurring = existingWeekdays.any { it.isNotBlank() }
             MobileActionReview(
-                if (existing?.contains("整组重复提醒") == true) "取消整组重复提醒？" else "取消这条提醒？",
+                if (isRecurring) "取消整组重复提醒？" else "取消这条提醒？",
                 existing ?: return null,
                 deadline,
             )
+        }
         MobileAction.ListReminders ->
             MobileActionReview(
                 "共享这些应用提醒？",
@@ -1050,6 +1053,7 @@ internal fun MobileScopedAction.review(
     reason: ConfirmationReason,
     reasonDetail: String,
     existing: String?,
+    existingWeekdays: List<String> = emptyList(),
 ): MobileActionReview {
     val fmt = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss XXX").withZone(zone)
 
@@ -1126,13 +1130,15 @@ internal fun MobileScopedAction.review(
         }
         is MobileScopedAction.TimerStart ->
             MobileActionReview("开始倒计时？", "$header\n${timer.label} · ${timer.seconds} 秒", deadline, reason)
-        is MobileScopedAction.AlarmCancel ->
+        is MobileScopedAction.AlarmCancel -> {
+            val isRecurring = existingWeekdays.any { it.isNotBlank() }
             MobileActionReview(
-                if (existing?.contains("整组重复提醒") == true) "取消整组重复提醒？" else "取消提醒？",
+                if (isRecurring) "取消整组重复提醒？" else "取消提醒？",
                 "$header\n${existing ?: id}",
                 deadline,
                 reason,
             )
+        }
         MobileScopedAction.AlarmsList ->
             MobileActionReview("读取提醒列表？", "$header\n${existing ?: "暂无提醒"}", deadline, reason)
         is MobileScopedAction.LocationRead ->
@@ -1198,6 +1204,8 @@ internal interface MobileActionDevice {
         action: MobileAction,
         zone: ZoneId,
     ): String?
+
+    suspend fun describeWeekdays(action: MobileAction): List<String> = emptyList()
 
     suspend fun reserve(task: MobileTask): Boolean
 
@@ -1276,9 +1284,11 @@ internal class MobileActionFlow(
                 } catch (refusal: PreWriteRefusalException) {
                     return reject(refusal.message ?: REMINDER_CHECK_UNAVAILABLE)
                 }
+            val existingWeekdays = if (action is MobileAction.Cancel) device.describeWeekdays(action) else emptyList()
             checkAccess()
             val review =
-                action.review(scope, currentZone, legacyDeadline, shown) ?: return reject("没有找到此 Bot 的提醒")
+                action.review(scope, currentZone, legacyDeadline, shown, existingWeekdays)
+                    ?: return reject("没有找到此 Bot 的提醒")
             val budget = legacyDeadline - millis()
             if (budget < 1000 || withTimeoutOrNull(budget) { confirm(review) } != true || !withinLifetime(true)) {
                 return reject("未获得本次确认")
@@ -1389,10 +1399,11 @@ internal class MobileActionFlow(
         try {
             checkPolicyAccess(enforceDecisionDeadline = !autonomous)
             val shown = device.describe(action, currentZone)
+            val existingWeekdays = if (action is MobileAction.Cancel) device.describeWeekdays(action) else emptyList()
             checkPolicyAccess(enforceDecisionDeadline = !autonomous)
             if (!autonomous) {
                 val review =
-                    action.review(scope, currentZone, legacyDeadline, shown)
+                    action.review(scope, currentZone, legacyDeadline, shown, existingWeekdays)
                         ?: run {
                             handle?.let { coordinator?.completeFailed(it, "没有找到此 Bot 的提醒", MobileExecutionStatus.FAILED) }
                             return reject("没有找到此 Bot 的提醒")

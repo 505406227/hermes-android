@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -144,7 +145,11 @@ internal fun WorkspaceNavigationRail(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         IconButton(onClick = onSearch, modifier = Modifier.size(48.dp).testTag("rail-search")) {
-            HermesIconGlyph(HermesIcon.Search, hermesString(AppStringKey.SETUP_SEARCH), tint = colors.primary)
+            HermesIconGlyph(
+                HermesIcon.Search,
+                stringResource(R.string.parity_setup_search),
+                tint = colors.primary,
+            )
         }
         Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             for (entry in HomeTab.entries) {

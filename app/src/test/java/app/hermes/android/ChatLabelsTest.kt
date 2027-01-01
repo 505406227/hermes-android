@@ -34,7 +34,12 @@ class ChatLabelsTest {
         fun spoken(
             locale: HermesLocale,
             target: ToolDevice?,
-        ) = toolHeaderDescription(locale, tool.action().title(locale), target, toolDisplayStateLabel(tool, locale))
+        ) = toolHeaderDescription(
+            locale,
+            tool.action().title(locale),
+            target,
+            toolDisplayStateLabel(tool, TestXmlResources.resourcesFor(locale)),
+        )
 
         assertEquals("工具 执行命令，这台手机，完成", spoken(HermesLocale.ZH_CN, ToolDevice.Phone))
         assertEquals("Run command, Your device, Done", spoken(HermesLocale.EN, ToolDevice.User))
@@ -52,51 +57,55 @@ class ChatLabelsTest {
         val call = tool.copy(name = "mcp__Office_1__phone_act", preview = """{"action":"click","text":"hidden command"}""")
         val click = listOf("点按控件", "Tap control", "النقر على عنصر")
         for ((locale, title) in locales.zip(click)) {
-            val label = requireNotNull(call.mcpLabel(locale))
+            val ctx = TestXmlResources.contextFor(locale)
+            val res = TestXmlResources.resourcesFor(locale)
+            val label = requireNotNull(call.mcpLabel(ctx, locale))
             assertTrue(label.contains(title))
             assertTrue(label.contains("Office_1"))
             assertFalse(label.contains("hidden"))
-            assertTrue(toolHeaderDescription(locale, label, null, toolDisplayStateLabel(call, locale)).contains(label))
+            assertTrue(toolHeaderDescription(locale, label, null, toolDisplayStateLabel(call, res)).contains(label))
             val literal = call.copy(name = "mcp__Office_1__Tap.Control-3")
-            assertTrue(requireNotNull(literal.mcpLabel(locale)).contains("Tap.Control-3"))
+            assertTrue(requireNotNull(literal.mcpLabel(ctx, locale)).contains("Tap.Control-3"))
             val unknown = call.copy(preview = """{"text":"click"}""")
-            assertTrue(requireNotNull(unknown.mcpLabel(locale)).contains(AppStrings.resolve(locale, AppStringKey.MOBILE_OP_GENERIC)))
-            assertEquals(unknown.mcpLabel(locale), call.copy(preview = "{\"action\":\"click\"").mcpLabel(locale))
-            assertNull(tool.mcpLabel(locale))
+            assertTrue(requireNotNull(unknown.mcpLabel(ctx, locale)).contains(TestXmlResources.getString(locale, R.string.parity_mobile_op_generic)))
+            assertEquals(unknown.mcpLabel(ctx, locale), call.copy(preview = "{\"action\":\"click\"").mcpLabel(ctx, locale))
+            assertNull(tool.mcpLabel(ctx, locale))
         }
     }
 
     @Test
     fun discoveryUsesTheIssueAtRenderTimeAndNeverMatchesTheTextOfAnError() {
-        val literal = connectionProblem(ServiceIssue.DNS)
+        val literal = connectionProblem(TestXmlResources.resourcesFor(HermesLocale.ZH_CN), ServiceIssue.DNS)
         val typed = LoginDiscoveryProblem(discoveryFailure(ServiceIssue.DNS, 0, 123L))
         val supplied = LoginDiscoveryProblem(NativeSignInException(literal, issue = ServiceIssue.DNS))
         for (locale in locales) {
-            assertEquals(AppStrings.resolve(locale, AppStringKey.GUIDE_DNS), typed.message(locale))
-            assertEquals(literal, supplied.message(locale))
+            val res = TestXmlResources.resourcesFor(locale)
+            assertEquals(TestXmlResources.getString(locale, R.string.parity_guide_dns), typed.message(res))
+            assertEquals(literal, supplied.message(res))
             val custom = NativeSignInException("Office_1", issue = ServiceIssue.TLS)
-            assertEquals("Office_1", LoginDiscoveryProblem(custom).message(locale))
+            assertEquals("Office_1", LoginDiscoveryProblem(custom).message(res))
             val offline = LoginDiscoveryProblem(ServiceIssue.OFFLINE)
-            assertEquals(AppStrings.resolve(locale, AppStringKey.GUIDE_OFFLINE), offline.message(locale))
+            assertEquals(TestXmlResources.getString(locale, R.string.parity_guide_offline), offline.message(res))
             val unsupported = LoginDiscoveryProblem(discoveryFailure(ServiceIssue.UNSUPPORTED, 404, null))
-            assertEquals(AppStrings.resolve(locale, AppStringKey.START_NOT_SUPPORTED), unsupported.message(locale))
-            assertNull(serverRetryHint(2_000L, 2_000L, locale))
+            assertEquals(TestXmlResources.getString(locale, R.string.parity_start_not_supported), unsupported.message(res))
+            assertNull(serverRetryHint(res, 2_000L, 2_000L))
         }
-        assertEquals("Retry in 1 s", serverRetryHint(2_000L, 1_001L, HermesLocale.EN))
-        assertEquals("Retry in 2 min", serverRetryHint(61_001L, 1_000L, HermesLocale.EN))
-        assertTrue(requireNotNull(serverRetryHint(61_001L, 1_000L, HermesLocale.AR)).contains("دقيقة"))
+        assertEquals("Retry in 1 s", serverRetryHint(TestXmlResources.resourcesFor(HermesLocale.EN), 2_000L, 1_001L))
+        assertEquals("Retry in 2 min", serverRetryHint(TestXmlResources.resourcesFor(HermesLocale.EN), 61_001L, 1_000L))
+        assertTrue(requireNotNull(serverRetryHint(TestXmlResources.resourcesFor(HermesLocale.AR), 61_001L, 1_000L)).contains("دقيقة"))
     }
 
     @Test
     fun differentToolOutcomesAreNeverAnnouncedAsSuccess() {
         val states = listOf("running", "paused", "declined", "failed", "completed")
 
-        fun labels(locale: HermesLocale) = states.map { toolDisplayStateLabel(tool.copy(status = it), locale) }
+        fun labels(locale: HermesLocale) =
+            states.map { toolDisplayStateLabel(tool.copy(status = it), TestXmlResources.resourcesFor(locale)) }
 
         assertEquals(listOf("运行中", "已暂停", "已拒绝", "失败", "完成"), labels(HermesLocale.ZH_CN))
         assertEquals(listOf("Running", "Paused", "Denied", "Failed", "Done"), labels(HermesLocale.EN))
         assertEquals(listOf("قيد التشغيل", "متوقف مؤقتًا", "مرفوض", "فشل", "اكتمل"), labels(HermesLocale.AR))
-        assertEquals("Failed", toolDisplayStateLabel(tool.copy(failed = true), HermesLocale.EN))
+        assertEquals("Failed", toolDisplayStateLabel(tool.copy(failed = true), TestXmlResources.resourcesFor(HermesLocale.EN)))
     }
 
     @Test
@@ -104,11 +113,12 @@ class ChatLabelsTest {
         val secure = LoginDiscoveryProblem(ServiceIssue.TLS, "old language")
         val literal = LoginDiscoveryProblem(ServiceIssue.REJECTED, "Check the certificate")
         for ((locale, term) in locales.zip(listOf("证书", "certificate", "الشهادة"))) {
-            assertTrue(secure.message(locale).contains(term))
-            assertEquals(AppStrings.resolve(locale, AppStringKey.GUIDE_TLS), secure.message(locale))
-            assertEquals("Check the certificate", literal.message(locale))
+            val res = TestXmlResources.resourcesFor(locale)
+            assertTrue(secure.message(res).contains(term))
+            assertEquals(TestXmlResources.getString(locale, R.string.parity_guide_tls), secure.message(res))
+            assertEquals("Check the certificate", literal.message(res))
             val date = mapOf(HermesLocale.ZH_CN to "日期", HermesLocale.EN to "date", HermesLocale.AR to "تاريخ")
-            val website = AppStrings.resolve(locale, AppStringKey.START_LINK_TLS)
+            val website = TestXmlResources.getString(locale, R.string.parity_start_link_tls)
             val network = mapOf(HermesLocale.ZH_CN to "网络", HermesLocale.EN to "network", HermesLocale.AR to "شبكة")
             assertTrue(website.contains(date.getValue(locale)))
             assertTrue(website.contains(network.getValue(locale)))
@@ -120,37 +130,44 @@ class ChatLabelsTest {
         val previous = ServerHealthSnapshot("example", ServerHealthState.HEALTHY, checkedAt = 1L)
         val failure = ServerCheck(issue = ServiceIssue.TLS)
         for ((locale, status) in locales.zip(listOf("无法安全连接", "Secure connection failed", "تعذّر الاتصال بأمان"))) {
+            val res = TestXmlResources.resourcesFor(locale)
+
             fun label(
                 check: ServerCheck,
                 sample: ServerHealthSnapshot? = null,
-            ) = serverConnectionStatus(locale, "example", sample, check, local = false, current = true)
+            ) = serverConnectionStatus(res, "example", sample, check, local = false, current = true)
 
             assertEquals(status, label(failure).text)
             val stale = label(failure, previous)
             assertEquals(HermesStateTone.Warn, stale.tone)
             assertEquals(
-                AppStrings.resolve(locale, AppStringKey.SITE_PRIOR, status, AppStrings.resolve(locale, AppStringKey.SITE_ONLINE)),
+                TestXmlResources.getString(
+                    locale,
+                    R.string.parity_site_prior,
+                    status,
+                    TestXmlResources.getString(locale, R.string.parity_site_online),
+                ),
                 stale.text,
             )
-            assertEquals(AppStrings.resolve(locale, AppStringKey.SITE_CHECKING), label(failure.copy(checking = true)).text)
-            assertEquals(AppStrings.resolve(locale, AppStringKey.SITE_FAILED), label(ServerCheck(issue = ServiceIssue.DNS)).text)
+            assertEquals(TestXmlResources.getString(locale, R.string.parity_site_checking), label(failure.copy(checking = true)).text)
+            assertEquals(TestXmlResources.getString(locale, R.string.parity_site_failed), label(ServerCheck(issue = ServiceIssue.DNS)).text)
         }
     }
 
     @Test
     fun sidebarLabelsNameTheActionsAndSeparateReviewFromApproval() {
-        fun labels(key: AppStringKey) = locales.map { AppStrings.resolve(it, key) }
+        fun labels(resId: Int) = locales.map { TestXmlResources.getString(it, resId) }
 
-        assertEquals(listOf("收起会话栏", "Close sidebar", "إغلاق الشريط الجانبي"), labels(AppStringKey.SIDEBAR_CLOSE))
-        assertEquals(listOf("刷新会话列表", "Refresh chat list", "تحديث قائمة المحادثات"), labels(AppStringKey.SIDEBAR_REFRESH))
-        assertEquals(listOf("新对话", "New Chat", "محادثة جديدة"), labels(AppStringKey.CHAT_NEW))
-        assertEquals("To review (1)", AppStrings.resolve(HermesLocale.EN, AppStringKey.SIDEBAR_REVIEW_COUNT, 1))
-        val ar = AppStrings.resolve(HermesLocale.AR, AppStringKey.SIDEBAR_REVIEW_COUNT, 12)
+        assertEquals(listOf("收起会话栏", "Close sidebar", "إغلاق الشريط الجانبي"), labels(R.string.parity_sidebar_close))
+        assertEquals(listOf("刷新会话列表", "Refresh chat list", "تحديث قائمة المحادثات"), labels(R.string.parity_sidebar_refresh))
+        assertEquals(listOf("新对话", "New Chat", "محادثة جديدة"), labels(R.string.parity_chat_new))
+        assertEquals("To review (1)", TestXmlResources.getString(HermesLocale.EN, R.string.parity_sidebar_review_count, 1))
+        val ar = TestXmlResources.getString(HermesLocale.AR, R.string.parity_sidebar_review_count, 12)
         assertTrue(ar.contains("\u206812\u2069") || ar.contains("\u2068١٢\u2069"))
         assertTrue(ar.contains("للمراجعة"))
-        assertEquals(listOf("新结果", "New results", "نتائج جديدة"), labels(AppStringKey.SIDEBAR_RESULTS))
-        assertEquals(listOf("已有分支", "Branches", "الفروع"), labels(AppStringKey.SIDEBAR_BRANCHES))
-        assertEquals("2", AppStrings.resolve(HermesLocale.EN, AppStringKey.SIDEBAR_ITEM_COUNT, 2))
-        assertTrue(AppStrings.resolve(HermesLocale.AR, AppStringKey.SIDEBAR_CHAT_COUNT, 2).contains("\u2068"))
+        assertEquals(listOf("新结果", "New results", "نتائج جديدة"), labels(R.string.parity_sidebar_results))
+        assertEquals(listOf("已有分支", "Branches", "الفروع"), labels(R.string.parity_sidebar_branches))
+        assertEquals("2", TestXmlResources.getString(HermesLocale.EN, R.string.parity_sidebar_item_count, 2))
+        assertTrue(TestXmlResources.getString(HermesLocale.AR, R.string.parity_sidebar_chat_count, 2).contains("\u2068"))
     }
 }

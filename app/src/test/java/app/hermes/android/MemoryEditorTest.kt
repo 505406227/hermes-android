@@ -687,7 +687,9 @@ class MemoryEditorTest {
                 )
                 val events = mutableListOf<String>()
                 var failureMessage = ""
+                val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
                 executeSingleUseMemoryReset(
+                    resources = zhRes,
                     profile = "alpha",
                     target = MemoryResetTarget.ALL,
                     client = client,
@@ -712,6 +714,7 @@ class MemoryEditorTest {
                 server.enqueue(MockResponse().setResponseCode(403).setBody("""{"detail":"forbidden"}"""))
                 val deniedEvents = mutableListOf<String>()
                 executeSingleUseMemoryReset(
+                    resources = zhRes,
                     profile = "alpha",
                     target = MemoryResetTarget.MEMORY,
                     client = client,
@@ -744,10 +747,12 @@ class MemoryEditorTest {
                         200 to "{truncated",
                     )
                 var expectedPostCount = 0
+                val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
                 for ((code, body) in uncertainResponses) {
                     server.enqueue(MockResponse().setResponseCode(code).setBody(body))
                     val events = mutableListOf<String>()
                     executeSingleUseMemoryReset(
+                        resources = zhRes,
                         profile = "alpha",
                         target = MemoryResetTarget.ALL,
                         client = client,
@@ -770,6 +775,7 @@ class MemoryEditorTest {
                 val okFalseEvents = mutableListOf<String>()
                 var okFalseMessage = ""
                 executeSingleUseMemoryReset(
+                    resources = zhRes,
                     profile = "alpha",
                     target = MemoryResetTarget.ALL,
                     client = client,
@@ -790,6 +796,7 @@ class MemoryEditorTest {
                 server.enqueue(jsonResponse("""{"ok":true,"deleted":[]}"""))
                 val emptyOkEvents = mutableListOf<String>()
                 executeSingleUseMemoryReset(
+                    resources = zhRes,
                     profile = "alpha",
                     target = MemoryResetTarget.MEMORY,
                     client = client,
@@ -811,6 +818,7 @@ class MemoryEditorTest {
                 var preservedResetFeedback: String? = null
                 var refreshError: String? = null
                 executeSingleUseMemoryReset(
+                    resources = zhRes,
                     profile = "alpha",
                     target = MemoryResetTarget.ALL,
                     client = client,
@@ -958,7 +966,9 @@ class MemoryEditorTest {
                 var finishes = 0
                 var denied = 0
                 var failureMsg: String? = null
+                val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
                 executeSingleUseMemoryReset(
+                    resources = zhRes,
                     profile = "alpha",
                     target = MemoryResetTarget.ALL,
                     client = client,
@@ -984,6 +994,7 @@ class MemoryEditorTest {
                 finishes = 0
                 failureMsg = null
                 executeSingleUseMemoryReset(
+                    resources = zhRes,
                     profile = "alpha",
                     target = MemoryResetTarget.MEMORY,
                     client = client,
@@ -1010,6 +1021,7 @@ class MemoryEditorTest {
                 finishes = 0
                 failureMsg = null
                 executeSingleUseMemoryReset(
+                    resources = zhRes,
                     profile = "alpha",
                     target = MemoryResetTarget.ALL,
                     client = client,
@@ -1032,6 +1044,7 @@ class MemoryEditorTest {
                 finishes = 0
                 failureMsg = null
                 executeSingleUseMemoryReset(
+                    resources = zhRes,
                     profile = "alpha",
                     target = MemoryResetTarget.USER,
                     client = client,
@@ -1055,6 +1068,7 @@ class MemoryEditorTest {
                 denied = 0
                 failureMsg = null
                 executeSingleUseMemoryReset(
+                    resources = zhRes,
                     profile = "alpha",
                     target = MemoryResetTarget.MEMORY,
                     client = client,
@@ -1081,6 +1095,7 @@ class MemoryEditorTest {
                 denied = 0
                 failureMsg = null
                 executeSingleUseMemoryReset(
+                    resources = zhRes,
                     profile = "alpha",
                     target = MemoryResetTarget.MEMORY,
                     client = client,
@@ -1105,6 +1120,7 @@ class MemoryEditorTest {
                     denied = 0
                     failureMsg = null
                     executeSingleUseMemoryReset(
+                        resources = zhRes,
                         profile = "alpha",
                         target = MemoryResetTarget.MEMORY,
                         client = client,

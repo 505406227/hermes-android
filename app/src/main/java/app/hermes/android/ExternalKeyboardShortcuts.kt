@@ -1,5 +1,8 @@
 package app.hermes.android
 
+import android.content.Context
+import android.content.res.Resources
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
@@ -101,22 +104,35 @@ internal sealed interface ExternalShortcutAction {
     ) : ExternalShortcutAction
 }
 
-internal fun ExternalShortcutAction.shortcutTitle(locale: HermesLocale): String =
+@get:StringRes
+internal val ExternalShortcutAction.titleRes: Int
+    get() =
+        when (this) {
+            ExternalShortcutAction.OpenCommandPalette -> R.string.parity_setup_search
+            ExternalShortcutAction.NewChat -> R.string.parity_chat_new
+            ExternalShortcutAction.SendMessage -> R.string.parity_keys_send
+            ExternalShortcutAction.DismissOrStop -> R.string.parity_keys_close
+            ExternalShortcutAction.SearchInConversation -> R.string.parity_find_title
+            ExternalShortcutAction.ToggleSidebar -> R.string.parity_keys_sidebar
+            ExternalShortcutAction.OpenWorkspaceFiles -> R.string.parity_keys_files
+            ExternalShortcutAction.OpenLiveVoice -> R.string.parity_menu_voice
+            ExternalShortcutAction.OpenSettings -> R.string.parity_nav_settings
+            ExternalShortcutAction.ToggleShortcutCheatsheet -> R.string.parity_keys_help
+            ExternalShortcutAction.PreviousConversation -> R.string.parity_keys_previous
+            ExternalShortcutAction.NextConversation -> R.string.parity_keys_next
+            is ExternalShortcutAction.SwitchBotIndex -> R.string.parity_keys_bot
+        }
+
+internal fun ExternalShortcutAction.shortcutTitle(resources: Resources): String =
     when (this) {
-        ExternalShortcutAction.OpenCommandPalette -> AppStrings.resolve(locale, AppStringKey.SETUP_SEARCH)
-        ExternalShortcutAction.NewChat -> AppStrings.resolve(locale, AppStringKey.CHAT_NEW)
-        ExternalShortcutAction.SendMessage -> AppStrings.resolve(locale, AppStringKey.KEYS_SEND)
-        ExternalShortcutAction.DismissOrStop -> AppStrings.resolve(locale, AppStringKey.KEYS_CLOSE)
-        ExternalShortcutAction.SearchInConversation -> AppStrings.resolve(locale, AppStringKey.FIND_TITLE)
-        ExternalShortcutAction.ToggleSidebar -> AppStrings.resolve(locale, AppStringKey.KEYS_SIDEBAR)
-        ExternalShortcutAction.OpenWorkspaceFiles -> AppStrings.resolve(locale, AppStringKey.KEYS_FILES)
-        ExternalShortcutAction.OpenLiveVoice -> AppStrings.resolve(locale, AppStringKey.MENU_VOICE)
-        ExternalShortcutAction.OpenSettings -> AppStrings.resolve(locale, AppStringKey.NAV_SETTINGS)
-        ExternalShortcutAction.ToggleShortcutCheatsheet -> AppStrings.resolve(locale, AppStringKey.KEYS_HELP)
-        ExternalShortcutAction.PreviousConversation -> AppStrings.resolve(locale, AppStringKey.KEYS_PREVIOUS)
-        ExternalShortcutAction.NextConversation -> AppStrings.resolve(locale, AppStringKey.KEYS_NEXT)
-        is ExternalShortcutAction.SwitchBotIndex -> AppStrings.resolve(locale, AppStringKey.KEYS_BOT, index + 1)
+        is ExternalShortcutAction.SwitchBotIndex -> resources.getString(titleRes, index + 1)
+        else -> resources.getString(titleRes)
     }
+
+internal fun ExternalShortcutAction.shortcutTitle(
+    context: Context,
+    locale: HermesLocale,
+): String = shortcutTitle(context.forHermesLocale(locale).resources)
 
 @Immutable
 internal data class ExternalShortcutBinding(
@@ -309,50 +325,61 @@ private val shortcutsByChord by lazy {
     ExternalKeyboardShortcutRegistry.bindings.associateBy { compactKeyChord(it.chord.displayLabel()) }
 }
 
-private val shortcutHeadings by lazy {
+private val SHORTCUT_STATIC_HEADINGS =
+    setOf("键盘", "快捷键", "キーボード", "ショートカット", "لوحة المفاتيح", "shortcut", "tasten", "kürzel")
+
+private fun shortcutHeadings(context: Context): Set<String> =
     buildSet {
         for (locale in HermesLocale.entries) {
-            val heading = CommandPaletteSearchEngine.normalizeText(AppStrings.resolve(locale, AppStringKey.SETUP_SHORTCUTS))
+            val heading =
+                CommandPaletteSearchEngine.normalizeText(
+                    context.forHermesLocale(locale).getString(R.string.parity_setup_shortcuts),
+                )
             add(heading)
             // For example, "Atajos de teclado" is searchable by either noun, never by "de".
             add(heading.substringBefore(' '))
             add(heading.substringAfterLast(' '))
         }
-        addAll(listOf("键盘", "快捷键", "キーボード", "ショートカット", "لوحة المفاتيح", "shortcut", "tasten", "kürzel"))
+        addAll(SHORTCUT_STATIC_HEADINGS)
     }
-}
 
-private val shortcutCaptions by lazy {
-    ExternalKeyboardShortcutRegistry.bindings.associateWith { binding ->
-        HermesLocale.entries.map { CommandPaletteSearchEngine.normalizeText(binding.action.shortcutTitle(it)) }.distinct()
+private fun shortcutCaptions(context: Context): Map<ExternalShortcutBinding, List<String>> {
+    val localizedResources = HermesLocale.entries.map { context.forHermesLocale(it).resources }
+    return ExternalKeyboardShortcutRegistry.bindings.associateWith { binding ->
+        localizedResources.map { CommandPaletteSearchEngine.normalizeText(binding.action.shortcutTitle(it)) }.distinct()
     }
 }
 
 /** Lookup only. In particular, searching for a send or stop shortcut must never run it. */
-internal fun keyboardHelpBindings(query: String): List<ExternalShortcutBinding> {
+internal fun keyboardHelpBindings(
+    query: String,
+    context: Context,
+): List<ExternalShortcutBinding> {
     val clean = CommandPaletteSearchEngine.normalizeText(query)
     val bindings = ExternalKeyboardShortcutRegistry.bindings
     if (clean.isEmpty()) return bindings
     val exact = shortcutsByChord[compactKeyChord(clean)]
     if (exact != null) return listOf(exact)
-    if (clean in shortcutHeadings) return bindings
-    return bindings.filter { binding -> shortcutCaptions.getValue(binding).any { clean in it } }
+    if (clean in shortcutHeadings(context)) return bindings
+    val captions = shortcutCaptions(context)
+    return bindings.filter { binding -> captions.getValue(binding).any { clean in it } }
 }
 
 /** A dialog must not resolve an old number to whoever occupies that slot at confirmation time. */
+@StringRes
 internal fun ExternalShortcutAction.shortcutIssue(
     selected: TaskOwner?,
     profiles: List<String>,
     availableOwner: (String) -> TaskOwner?,
     canOpenSearch: () -> Boolean,
-): AppStringKey? =
+): Int? =
     when (this) {
         is ExternalShortcutAction.SwitchBotIndex ->
             if (selected == null || profiles.getOrNull(index) != selected.profile || availableOwner(selected.profile) != selected) {
-                AppStringKey.START_UNAVAILABLE
+                R.string.parity_start_unavailable
             } else {
                 null
             }
-        ExternalShortcutAction.SearchInConversation -> if (canOpenSearch()) null else AppStringKey.TOOLS_UNAVAILABLE
+        ExternalShortcutAction.SearchInConversation -> if (canOpenSearch()) null else R.string.parity_tools_unavailable
         else -> null
     }

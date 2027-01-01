@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="transcript_doc_svg_label">رسم SVG</string>
+    <string name="transcript_doc_html_label">معاينة HTML</string>
+    <string name="transcript_doc_svg_fallback">تعذّر عرض معاينة SVG</string>
+    <string name="transcript_doc_html_fallback">تعذّر عرض معاينة HTML</string>
+    <string name="transcript_doc_type_fallback">تعذّر عرض معاينة %1$s</string>
+    <string name="transcript_untitled_attachment">مرفق %1$d</string>
+</resources>

@@ -25,6 +25,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.tabular
@@ -136,10 +137,10 @@ internal fun StandardModeRequest(
     onContinue: () -> Unit,
 ) {
     HermesConfirmDialog(
-        title = hermesString(AppStringKey.MODE_REVIEW_TITLE),
+        title = stringResource(R.string.parity_mode_review_title),
         impact = message,
-        confirmLabel = hermesString(AppStringKey.MODE_REVIEW_ACCEPT),
-        cancelLabel = hermesString(AppStringKey.ACTION_CANCEL),
+        confirmLabel = stringResource(R.string.parity_mode_review_accept),
+        cancelLabel = stringResource(R.string.parity_action_cancel),
         onConfirm = onContinue,
         onDismiss = onCancel,
     )
@@ -163,14 +164,17 @@ internal fun ResultHistoryDialog(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 AppIcon(AppIconName.Inbox, size = 22.dp, tint = scheme.primary)
-                val heading = if (group) AppStringKey.MENU_GROUP_RESULTS else AppStringKey.MENU_TASK_RESULTS
-                Text(hermesString(heading), color = scheme.onSurface)
+                val heading = if (group) R.string.parity_menu_group_results else R.string.parity_menu_task_results
+                Text(stringResource(heading), color = scheme.onSurface)
             }
         },
         text = {
             if (results.isEmpty()) {
                 SettingsNoticeCard(
-                    text = hermesString(if (group) AppStringKey.MENU_GROUP_EMPTY else AppStringKey.MENU_TASK_EMPTY),
+                    text =
+                        stringResource(
+                            if (group) R.string.parity_menu_group_empty else R.string.parity_menu_task_empty,
+                        ),
                     tone = HermesBadgeTone.Neutral,
                     iconRes = R.drawable.ic_inbox,
                 )
@@ -188,7 +192,7 @@ internal fun ResultHistoryDialog(
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            val unread = hermesString(AppStringKey.MENU_UNREAD).takeIf { result.unread }
+                            val unread = stringResource(R.string.parity_menu_unread).takeIf { result.unread }
                             HermesTonalBadge(
                                 text = listOfNotNull(unread, result.displayLabel).joinToString(" · "),
                                 tone = if (result.unread) HermesBadgeTone.Primary else HermesBadgeTone.Secondary,
@@ -213,7 +217,7 @@ internal fun ResultHistoryDialog(
         },
         confirmButton = {
             HermesButton(
-                text = hermesString(AppStringKey.ACTION_CLOSE),
+                text = stringResource(R.string.parity_action_close),
                 onClick = onDismiss,
                 style = HermesButtonStyle.Tonal,
                 modifier = Modifier.fillMaxWidth(),

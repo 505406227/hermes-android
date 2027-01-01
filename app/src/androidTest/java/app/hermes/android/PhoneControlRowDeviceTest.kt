@@ -8,7 +8,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -22,9 +21,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesIcon
 import app.hermes.android.designsystem.HermesTheme
 import org.junit.Assert.assertEquals
@@ -41,33 +40,30 @@ class PhoneControlRowDeviceTest {
 
     @Test
     fun restrictedGrantShowsItsReplacementAndTargetAtLargeFontInBothDirections() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
         val locale = mutableStateOf(HermesLocale.EN)
         val events = mutableListOf<Boolean>()
         ui.setContent {
             HermesTheme {
-                val direction = if (locale.value == HermesLocale.AR) LayoutDirection.Rtl else LayoutDirection.Ltr
                 val density = Density(LocalDensity.current.density, 1.5f)
-                CompositionLocalProvider(
-                    LocalHermesLocale provides locale.value,
-                    LocalLayoutDirection provides direction,
-                    LocalDensity provides density,
-                ) {
-                    Column(Modifier.widthIn(max = 300.dp).verticalScroll(rememberScrollState())) {
-                        PhoneControlSwitchBody(
-                            switchState =
-                                computePhoneControlSwitchState(
-                                    false,
-                                    true,
-                                    false,
-                                    PhoneControlGrantHealth.LegacyRestricted,
-                                    activeScopedHint = true,
-                                    locale = locale.value,
-                                ),
-                            bot = "writer",
-                            canControl = true,
-                            leadingIcon = HermesIcon.Pointer,
-                            onToggle = { events.add(it) },
-                        )
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = locale.value) {
+                    CompositionLocalProvider(LocalDensity provides density) {
+                        Column(Modifier.widthIn(max = 300.dp).verticalScroll(rememberScrollState())) {
+                            PhoneControlSwitchBody(
+                                switchState =
+                                    computePhoneControlSwitchState(
+                                        false,
+                                        true,
+                                        false,
+                                        PhoneControlGrantHealth.LegacyRestricted,
+                                        activeScopedHint = true,
+                                    ),
+                                bot = "writer",
+                                canControl = true,
+                                leadingIcon = HermesIcon.Pointer,
+                                onToggle = { events.add(it) },
+                            )
+                        }
                     }
                 }
             }
@@ -75,9 +71,10 @@ class PhoneControlRowDeviceTest {
         val toggle = ui.onNodeWithTag("inline-phone-control-switch")
         for (language in listOf(HermesLocale.EN, HermesLocale.AR, HermesLocale.ZH_CN)) {
             ui.runOnIdle { locale.value = language }
+            val localized = context.forHermesLocale(language)
             toggle.assertIsOff()
-            toggle.assert(hasStateDescription(AppStrings.resolve(language, AppStringKey.CONTROL_LIMITED_STATE)))
-            toggle.assert(hasText(AppStrings.resolve(language, AppStringKey.CONTROL_LIMITED)))
+            toggle.assert(hasStateDescription(localized.getString(R.string.parity_control_limited_state)))
+            toggle.assert(hasText(localized.getString(R.string.parity_control_limited)))
             toggle.assert(hasText("writer", substring = true))
             for (part in listOf("status", "scope")) {
                 val layouts = mutableListOf<TextLayoutResult>()
@@ -101,9 +98,9 @@ class PhoneControlRowDeviceTest {
         val events = mutableListOf<Boolean>()
         ui.setContent {
             HermesTheme {
-                CompositionLocalProvider(LocalHermesLocale provides HermesLocale.EN) {
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = HermesLocale.EN) {
                     PhoneControlSwitchBody(
-                        switchState = computePhoneControlSwitchState(true, true, false, locale = HermesLocale.EN),
+                        switchState = computePhoneControlSwitchState(true, true, false),
                         bot = "writer",
                         canControl = authorized.value,
                         onToggle = { events.add(it) },

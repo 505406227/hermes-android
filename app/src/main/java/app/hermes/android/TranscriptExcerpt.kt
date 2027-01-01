@@ -1,5 +1,8 @@
 package app.hermes.android
 
+import android.content.res.Resources
+import androidx.annotation.StringRes
+
 /** Match the original message. Identical text and the current list position are not identities. */
 internal sealed interface ShareAnchor {
     data class Message(
@@ -31,13 +34,34 @@ internal fun List<TranscriptRound>.initialShareKey(anchor: ShareAnchor?): String
 }
 
 internal enum class TranscriptFormat(
-    val labelKey: AppStringKey,
+    @param:StringRes val labelKey: Int,
     val mime: String,
     val extension: String,
 ) {
-    Text(AppStringKey.SHARE_TEXT, "text/plain", "txt"),
-    Markdown(AppStringKey.SHARE_MARKDOWN, "text/markdown", "md"),
-    Picture(AppStringKey.SHARE_IMAGE, "image/png", "png"),
+    Text(R.string.parity_share_text, "text/plain", "txt"),
+    Markdown(R.string.parity_share_markdown, "text/markdown", "md"),
+    Picture(R.string.parity_share_image, "image/png", "png"),
+}
+
+internal class TranscriptExcerptStrings(
+    val subjectFallback: String,
+    val me: String,
+    val assistant: String,
+    val you: String,
+    val alias: (Int) -> String,
+    val attachmentLabel: (String) -> String,
+) {
+    companion object {
+        fun from(resources: Resources): TranscriptExcerptStrings =
+            TranscriptExcerptStrings(
+                subjectFallback = resources.getString(R.string.parity_share_subject),
+                me = resources.getString(R.string.parity_share_me),
+                assistant = resources.getString(R.string.parity_share_assistant),
+                you = resources.getString(R.string.parity_share_you),
+                alias = { resources.getString(R.string.parity_share_alias, it) },
+                attachmentLabel = { resources.getString(R.string.parity_share_attachment, it) },
+            )
+    }
 }
 
 internal data class ExcerptMessage(
@@ -56,8 +80,9 @@ internal class TranscriptExcerpt(
     val title: String?,
     val messages: List<ExcerptMessage>,
     val locale: HermesLocale = HermesLocale.ZH_CN,
+    private val strings: TranscriptExcerptStrings,
 ) {
-    private val fallback = AppStrings.resolve(locale, AppStringKey.SHARE_SUBJECT)
+    private val fallback = strings.subjectFallback
     val subject: String get() = title?.take(128)?.trimEndSurrogate() ?: fallback
     val hasFiles: Boolean get() = messages.any { it.files.isNotEmpty() }
 
@@ -87,7 +112,7 @@ internal class TranscriptExcerpt(
                 if (isNotEmpty()) appendLine()
                 append("## ").appendLine(entry.speaker)
                 appendLine()
-                appendLine(transcriptBody(entry.body, entry.files, locale))
+                appendLine(transcriptBody(entry.body, entry.files, strings.attachmentLabel))
             }
         }
 
@@ -97,7 +122,7 @@ internal class TranscriptExcerpt(
             for (entry in messages) {
                 if (isNotEmpty()) appendLine()
                 appendLine(entry.speaker)
-                appendLine(transcriptBody(entry.body, entry.files, locale))
+                appendLine(transcriptBody(entry.body, entry.files, strings.attachmentLabel))
             }
         }
 }
@@ -111,9 +136,10 @@ internal fun transcriptExcerpt(
     rounds: List<TranscriptRound>,
     hideNames: Boolean = false,
     locale: HermesLocale = HermesLocale.ZH_CN,
+    strings: TranscriptExcerptStrings,
 ): TranscriptExcerpt {
-    val self = AppStrings.resolve(locale, AppStringKey.SHARE_ME)
-    val assistant = AppStrings.resolve(locale, AppStringKey.SHARE_ASSISTANT)
+    val self = strings.me
+    val assistant = strings.assistant
     val aliases = mutableMapOf<String, Int>()
     if (hideNames) {
         for (round in rounds) {
@@ -127,10 +153,10 @@ internal fun transcriptExcerpt(
             round.messages.mapIndexed { index, entry ->
                 val speaker =
                     when {
-                        !hideNames -> entry.shareSpeaker(locale).oneLine().ifBlank { if (entry.mine) self else assistant }
+                        !hideNames -> entry.shareSpeaker(strings.you).oneLine().ifBlank { if (entry.mine) self else assistant }
                         entry.mine -> self
                         aliases.size <= 1 -> assistant
-                        else -> AppStrings.resolve(locale, AppStringKey.SHARE_ALIAS, aliases.getValue(entry.speakerKey))
+                        else -> strings.alias(aliases.getValue(entry.speakerKey))
                     }
                 ExcerptMessage(entry.key, speaker, entry.mine, entry.body, entry.files, index == 0)
             }
@@ -140,8 +166,7 @@ internal fun transcriptExcerpt(
         title?.oneLine()?.takeUnless {
             hideNames || it.isEmpty() || it == nativeOpeningTitle(messages.firstOrNull()?.body.orEmpty())
         }
-    return TranscriptExcerpt(heading, messages, locale)
+    return TranscriptExcerpt(heading, messages, locale, strings)
 }
 
-internal fun TranscriptEntry.shareSpeaker(locale: HermesLocale): String =
-    if (mine && speaker == "你") AppStrings.resolve(locale, AppStringKey.SHARE_YOU) else speaker
+internal fun TranscriptEntry.shareSpeaker(you: String): String = if (mine && speaker == "你") you else speaker

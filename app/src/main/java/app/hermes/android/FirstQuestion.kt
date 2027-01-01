@@ -21,6 +21,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.UUID
@@ -97,7 +98,7 @@ internal fun FirstQuestion(
                     TextButton(
                         onClick = ::close,
                         modifier = Modifier.weight(1f),
-                    ) { Text(hermesString(AppStringKey.ACTION_CANCEL)) }
+                    ) { Text(stringResource(R.string.parity_action_cancel)) }
                     HermesButton(
                         text = ShareText.SAVE_HERE.localized(locale),
                         onClick = {
@@ -120,11 +121,11 @@ internal fun FirstQuestion(
                     TextButton(
                         onClick = { editing = true },
                         modifier = Modifier.weight(1f),
-                    ) { Text(hermesString(AppStringKey.ACTION_EDIT)) }
+                    ) { Text(stringResource(R.string.parity_action_edit)) }
                     TextButton(
                         onClick = { problem = !inbox.removeFirstQuestion(saved) },
                         modifier = Modifier.weight(1f),
-                    ) { Text(hermesString(AppStringKey.ACTION_DELETE)) }
+                    ) { Text(stringResource(R.string.parity_action_delete)) }
                 }
             }
             if (problem) Text(ShareText.UPDATE.localized(locale), color = MaterialTheme.colorScheme.error)
@@ -154,7 +155,7 @@ internal fun ReadyQuestion(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 itemVerticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
             ) {
-                TextButton(onClick = remove) { Text(hermesString(AppStringKey.ACTION_DELETE)) }
+                TextButton(onClick = remove) { Text(stringResource(R.string.parity_action_delete)) }
                 if (add != null) {
                     TextButton(onClick = choose) { Text(ShareText.CHANGE.localized(locale)) }
                 }

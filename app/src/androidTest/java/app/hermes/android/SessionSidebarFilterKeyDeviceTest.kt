@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.rememberDrawerState
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -17,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesTheme
 import app.hermes.android.designsystem.HermesThemeMode
 import app.hermes.android.designsystem.HermesThemePack
@@ -37,7 +37,7 @@ class SessionSidebarFilterKeyDeviceTest {
         val selected = mutableListOf<HomeTab>()
         ui.setContent {
             HermesTheme {
-                CompositionLocalProvider(LocalHermesLocale provides locale.value) {
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = locale.value) {
                     SidebarWorkbenchStrip(
                         destinations =
                             DrawerDestinations(
@@ -56,7 +56,8 @@ class SessionSidebarFilterKeyDeviceTest {
         activity.assert(hasStateDescription("To review (2)"))
         ui.runOnIdle { locale.value = HermesLocale.AR }
         ui.onNodeWithText("النشاط").performClick()
-        activity.assert(hasStateDescription(AppStrings.resolve(HermesLocale.AR, AppStringKey.SIDEBAR_REVIEW_COUNT, 2)))
+        val arContext = InstrumentationRegistry.getInstrumentation().targetContext.forHermesLocale(HermesLocale.AR)
+        activity.assert(hasStateDescription(arContext.getString(R.string.parity_sidebar_review_count, 2)))
         ui.runOnIdle {
             assertEquals(listOf(HomeTab.Activity), selected)
             count.value = 0

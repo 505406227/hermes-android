@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import android.content.res.Resources
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,13 +26,13 @@ internal typealias UsageMode = app.hermes.android.designsystem.HermesUsageMode
 internal enum class HomePage { Messages, Chat, Search, CreateBot, CreateGroup, Templates, Projects, History, Archived }
 
 internal enum class HomeTab(
-    val titleKey: AppStringKey,
+    @param:StringRes val titleRes: Int,
     val icon: HermesIcon,
 ) {
-    Conversations(AppStringKey.NAV_CHATS, HermesIcon.Chat),
-    Activity(AppStringKey.MENU_ACTIVITY, HermesIcon.Inbox),
-    Resources(AppStringKey.MENU_RESOURCES, HermesIcon.Folder),
-    Management(AppStringKey.MENU_MANAGE, HermesIcon.Settings),
+    Conversations(R.string.parity_nav_chats, HermesIcon.Chat),
+    Activity(R.string.parity_menu_activity, HermesIcon.Inbox),
+    Resources(R.string.parity_menu_resources, HermesIcon.Folder),
+    Management(R.string.parity_menu_manage, HermesIcon.Settings),
 }
 
 internal enum class ConversationFilter(
@@ -43,7 +45,7 @@ internal enum class ConversationFilter(
 }
 
 internal class StandardModeDestination(
-    private val label: (HermesLocale) -> String,
+    private val label: (Resources) -> String,
     private val source: SessionState,
     private val shortcutOrigin: NavigationOrigin?,
     private val ready: () -> Boolean = { true },
@@ -51,7 +53,7 @@ internal class StandardModeDestination(
 ) {
     private var consumed = false
 
-    fun message(locale: HermesLocale): String = AppStrings.resolve(locale, AppStringKey.MODE_REVIEW_ITEM, label(locale))
+    fun message(resources: Resources): String = resources.getString(R.string.parity_mode_review_item, label(resources))
 
     fun continueOnce(
         navigation: MobileNavigation,

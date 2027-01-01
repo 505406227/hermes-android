@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="composer_clear_paused_queue">Esvaziar a fila deste celular?</string>
+    <string name="composer_clear_waiting">Esvaziar a fila deste celular?</string>
+    <string name="composer_confirm_clear">Esvaziar fila</string>
+    <string name="composer_retained_draft_and_unconfirmed">o rascunho e as mensagens não confirmadas</string>
+    <string name="composer_retained_draft">o rascunho</string>
+    <string name="composer_clear_paused_impact">Remover %1$s da fila desta conversa e manter %2$s.</string>
+    <string name="composer_clear_waiting_impact">Remover %1$s da fila desta conversa. Manter o rascunho, as mensagens não confirmadas e a fila do servidor.</string>
+    <string name="composer_insert_question">Inserir pergunta</string>
+    <string name="composer_live_transcript">Transcrição ao vivo…</string>
+    <string name="composer_transcribing">Transcrevendo a gravação…</string>
+    <string name="composer_release_to_cancel">Solte para cancelar</string>
+    <string name="composer_transcribe">Transcrever</string>
+    <string name="composer_retry">Tentar de novo</string>
+    <string name="composer_discard">Descartar</string>
+    <string name="composer_transcript_not_saved">Rascunho não salvo nem enviado. Copie o texto.</string>
+    <string name="composer_action_mic">Ditado</string>
+    <string name="composer_action_mic_auto_send">Ditado, envio automático após a transcrição</string>
+</resources>

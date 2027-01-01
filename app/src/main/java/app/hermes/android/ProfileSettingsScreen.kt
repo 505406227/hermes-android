@@ -51,7 +51,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.password
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -617,11 +619,11 @@ internal fun ProfileSettingsScreen(
                 )
             }
         "preset" ->
-            ProfileSettingsLayout(hermesString(AppStringKey.PRESET_LAYOUT), { page = "" }) {
+            ProfileSettingsLayout(stringResource(R.string.parity_preset_layout), { page = "" }) {
                 InterfacePresetOptions { page = "" }
             }
         "mode" ->
-            ProfileSettingsLayout(hermesString(AppStringKey.SETUP_MODE), { page = "" }) {
+            ProfileSettingsLayout(stringResource(R.string.parity_setup_mode), { page = "" }) {
                 SettingsSegmentedGroup {
                     UsageMode.entries.forEachIndexed { index, mode ->
                         ProfileSettingsRow(
@@ -633,11 +635,16 @@ internal fun ProfileSettingsScreen(
                                     AppIcon(
                                         AppIconName.Check,
                                         tint = MaterialTheme.colorScheme.primary,
-                                        contentDescription = hermesString(AppStringKey.SETUP_MODE_SELECTED),
+                                        contentDescription = stringResource(R.string.parity_setup_mode_selected),
                                     )
                                 }
                             },
-                            value = if (mode == UsageMode.Minimal) hermesString(AppStringKey.SETUP_MINIMAL_HINT) else "",
+                            value =
+                                if (mode == UsageMode.Minimal) {
+                                    stringResource(R.string.parity_setup_minimal_hint)
+                                } else {
+                                    ""
+                                },
                             index = index,
                             count = UsageMode.entries.size,
                             showChevron = false,
@@ -1154,7 +1161,10 @@ internal fun ProfileSettingsScreen(
             val activeTheme = themePreferences?.config ?: LocalHermesAppearance.current
             ManagementOverview(
                 position = overview,
-                server = current?.shortName() ?: serverAddress?.removePrefix("https://") ?: hermesString(AppStringKey.SETUP_ACCOUNTS),
+                server =
+                    current?.shortName()
+                        ?: serverAddress?.removePrefix("https://")
+                        ?: stringResource(R.string.parity_setup_accounts),
                 profile = activeProfileLabel,
                 mode = usageMode,
                 scroll = homeScroll,
@@ -1172,7 +1182,7 @@ internal fun ProfileSettingsScreen(
                 onSearch = onSearch,
                 onOpenModule = onOpenModule,
                 modelSummary = currentModel,
-                appearanceSummary = activeTheme.settingsAppearance(LocalHermesLocale.current),
+                appearanceSummary = activeTheme.settingsAppearance(LocalResources.current, LocalHermesLocale.current),
                 phoneControlProfile = phoneControlProfile ?: activeProfile,
                 phoneControlSlot = phoneControlSlot,
             )
@@ -1184,12 +1194,12 @@ internal fun SettingsServerEntry.shortName(): String = nickname ?: address.remov
 
 @Composable
 internal fun ServerConnection(entry: SettingsServerEntry?) {
-    val status = entry?.connectionStatus(LocalHermesLocale.current)
+    val status = entry?.connectionStatus(LocalResources.current)
     val tint = status?.dotColor() ?: MaterialTheme.colorScheme.onSurfaceVariant
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(Modifier.size(8.dp).clip(CircleShape).background(tint))
         Text(
-            status?.text ?: hermesString(AppStringKey.SITE_NONE),
+            status?.text ?: stringResource(R.string.parity_site_none),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodyMedium,
         )
@@ -1217,7 +1227,6 @@ internal fun SettingsServerExpandableCard(
     onRequestRemove: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val locale = LocalHermesLocale.current
     val scope = rememberCoroutineScope()
     val stillChoosing by rememberUpdatedState(expanded && useAfterLogin)
     val reducedMotion = rememberReducedMotion()
@@ -1250,7 +1259,7 @@ internal fun SettingsServerExpandableCard(
             authError = null
         }
     }
-    val status = entry.connectionStatus(locale)
+    val status = entry.connectionStatus(LocalResources.current)
     val statusDotColor = status.dotColor()
     Column(
         modifier =
@@ -1264,9 +1273,9 @@ internal fun SettingsServerExpandableCard(
             modifier = Modifier.serverOptions(entry, onToggleExpand),
             subtitle =
                 when {
-                    cleartext -> hermesString(AppStringKey.SITE_PLAINTEXT, status.text)
-                    entry.checkingLogin -> hermesString(AppStringKey.SITE_LOGIN_CHECK)
-                    !entry.signedIn -> hermesString(AppStringKey.SITE_SIGN_IN, status.text)
+                    cleartext -> stringResource(R.string.parity_site_plaintext, status.text)
+                    entry.checkingLogin -> stringResource(R.string.parity_site_login_check)
+                    !entry.signedIn -> stringResource(R.string.parity_site_sign_in, status.text)
                     else -> status.text
                 },
             selected = entry.isCurrent && !expanded,
@@ -1313,7 +1322,10 @@ internal fun SettingsServerExpandableCard(
                 HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.5f))
                 Text(entry.address, style = MaterialTheme.typography.bodyMedium)
                 if (entry.healthCheck.issue != null) {
-                    Text(connectionProblem(entry.healthCheck.issue), style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        connectionProblem(LocalResources.current, entry.healthCheck.issue),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
                 }
                 if (onCheck != null || onRename != null) {
                     FlowRow(
@@ -1382,7 +1394,7 @@ internal fun SettingsServerExpandableCard(
                     if (entry.discoveryPending) {
                         Text("正在更新登录方式", style = MaterialTheme.typography.bodySmall)
                     } else if (entry.loginCheck.issue != null) {
-                        Text("显示上次的登录方式。" + connectionProblem(entry.loginCheck.issue))
+                        Text("显示上次的登录方式。" + connectionProblem(LocalResources.current, entry.loginCheck.issue))
                         if (onRetryDiscovery != null) {
                             HermesButton(
                                 text = loginRetry ?: "重试",

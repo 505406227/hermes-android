@@ -101,7 +101,7 @@ class TurnOrchestratorTest {
         override val state: ChatState,
         override val scope: CoroutineScope,
         override val prefs: SharedPreferences,
-        override val accountKey: String = "acct-test",
+        val accountKey: String = "acct-test",
     ) : TurnSettlementPorts {
         var recordCommitCalls = 0
         var captureSubagentsHook: (SessionState, LiveTurn, NativeCompletion?) -> NativeSubagentCursor? = { _, _, _ -> null }

@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.res.Resources
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -43,6 +44,7 @@ internal class ServerDiscoveryReads(
     private val readCloud: suspend (Boolean, () -> Unit) -> CloudMachinesSnapshot,
     private val now: () -> Long = { System.nanoTime() / 1_000_000L },
     private val services: (() -> ServiceAvailability)? = null,
+    private val resources: (() -> Resources)? = null,
 ) {
     private enum class Source { Health, Login, Cloud, Agents }
 
@@ -322,7 +324,7 @@ internal class ServerDiscoveryReads(
                         when (code) {
                             401, 403 -> "当前服务器不允许登录"
                             404, 405, 501 -> "此服务器不支持手机登录"
-                            else -> connectionProblem(issue)
+                            else -> resources?.invoke()?.let { connectionProblem(it, issue) } ?: issue.name
                         }
                 }
             }
@@ -400,13 +402,14 @@ internal class ServerDiscoveryReads(
 
     private fun Result<*>.cloudProblem(message: String): String {
         val failure = exceptionOrNull()
-        val hint = failure.cloudRetryHint(now())
+        val res = resources?.invoke()
+        val hint = failure.cloudRetryHint(now(), res)
         return when {
             failure is AuthRefreshBackoffException || failure is AuthRefreshBackoffApiException ->
                 "暂时无法续期登录，${hint ?: "请稍后重试"}"
             failure is UnknownCloudAccount -> cloudNotice(failure.message, hint)
             hint != null -> "$message，$hint"
-            failure is ServiceReadDeferred -> connectionProblem(failure.issue)
+            failure is ServiceReadDeferred -> res?.let { connectionProblem(it, failure.issue) } ?: failure.issue.name
             else -> "$message，请稍后刷新"
         }
     }
@@ -751,14 +754,19 @@ internal enum class CloudOperation(
     Connect("连接"),
 }
 
-private fun Throwable?.cloudRetryHint(now: Long): String? =
-    when (this) {
-        is ServiceReadDeferred -> serverRetryHint(retryAtMs, now)
-        is AuthRefreshBackoffApiException -> serverRetryHint(retryAfterMs, 0L)
-        is AuthRefreshBackoffException -> serverRetryHint(retryAfterMs, 0L)
-        is ApiException -> serverRetryHint(retryAfterMillis(retryAfterHeader, null), 0L)
+private fun Throwable?.cloudRetryHint(
+    now: Long,
+    resources: Resources?,
+): String? {
+    if (resources == null) return null
+    return when (this) {
+        is ServiceReadDeferred -> serverRetryHint(resources, retryAtMs, now)
+        is AuthRefreshBackoffApiException -> serverRetryHint(resources, retryAfterMs, 0L)
+        is AuthRefreshBackoffException -> serverRetryHint(resources, retryAfterMs, 0L)
+        is ApiException -> serverRetryHint(resources, retryAfterMillis(retryAfterHeader, null), 0L)
         else -> null
     }
+}
 
 private fun cloudNotice(vararg parts: String?): String =
     parts
@@ -767,14 +775,16 @@ private fun cloudNotice(vararg parts: String?): String =
         .joinToString("。")
 
 internal fun Throwable.cloudActionProblem(
+    resources: Resources,
     operation: CloudOperation,
     now: Long = System.nanoTime() / 1_000_000L,
 ): String {
-    val hint = cloudRetryHint(now)
+    val hint = cloudRetryHint(now, resources)
     return when {
         this is AuthRefreshBackoffApiException || this is AuthRefreshBackoffException ->
             "暂时无法续期登录，未发送${operation.title}请求。${hint ?: "请稍后重试"}"
-        this is ServiceReadDeferred -> "未发送${operation.title}请求。${hint ?: connectionProblem(issue)}"
+        this is ServiceReadDeferred ->
+            "未发送${operation.title}请求。${hint ?: connectionProblem(resources, issue)}"
         this is ApiException && httpCode == 429 -> "云端请求过于频繁，${operation.title}请求未获接受。${hint ?: "请稍后重试"}"
         else -> cloudNotice(message ?: "${operation.title}云端实例失败", hint)
     }

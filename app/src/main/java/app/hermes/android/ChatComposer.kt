@@ -82,6 +82,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -594,35 +595,42 @@ internal fun ChatComposer(
                             session.canSubmitInDirectory()
                     }
             }
-    val labels = LocalHermesLocale.current.composerLabels
+    val locale = LocalHermesLocale.current
     val placeholder =
         when (val policy = session.writePolicy) {
             is SessionWritePolicy.ReadOnly ->
                 when (policy.reason) {
-                    ReadOnlyReason.ExternalChannel -> labels.readOnlyChannel(policy.channelLabel ?: externalChannelLabel)
-                    ReadOnlyReason.Archived -> labels.archived
-                    ReadOnlyReason.LegacyUnattachable -> labels.history
-                    ReadOnlyReason.LocalArchiveOnly -> labels.localArchive
-                    ReadOnlyReason.ProfileMissing -> labels.missingBot
+                    ReadOnlyReason.ExternalChannel -> {
+                        val channel = policy.channelLabel ?: externalChannelLabel
+                        if (channel.isNullOrBlank()) {
+                            stringResource(R.string.composer_read_only_plain)
+                        } else {
+                            stringResource(R.string.composer_read_only_channel, locale.isolateTitle(channel))
+                        }
+                    }
+                    ReadOnlyReason.Archived -> stringResource(R.string.composer_archived)
+                    ReadOnlyReason.LegacyUnattachable -> stringResource(R.string.composer_history)
+                    ReadOnlyReason.LocalArchiveOnly -> stringResource(R.string.composer_local_archive)
+                    ReadOnlyReason.ProfileMissing -> stringResource(R.string.composer_missing_bot)
                 }
             SessionWritePolicy.PendingSourceVerification ->
-                labels.checkingPermissions
+                stringResource(R.string.composer_checking_permissions)
             SessionWritePolicy.Writable ->
                 when {
-                    !allowSend && allowDraft -> labels.saveDraft
-                    !allowSend -> labels.cannotSend
-                    btwModeActive -> labels.askSideQuestion
+                    !allowSend && allowDraft -> stringResource(R.string.composer_save_draft)
+                    !allowSend -> stringResource(R.string.composer_cannot_send)
+                    btwModeActive -> stringResource(R.string.composer_ask_side_question)
                     running && !needsAnswer ->
                         if (delivery.delivery(canSteer, hasAttachments, queue) == RunningInput.Interject) {
-                            labels.interjectPrompt
+                            stringResource(R.string.composer_interject_prompt)
                         } else {
-                            labels.nextMessage
+                            stringResource(R.string.composer_next_message)
                         }
-                    needsAnswer && native != null -> labels.nextMessage
-                    pendingClarify -> labels.awaitingReply
-                    pendingApproval -> labels.awaitingApproval
-                    locationSharingRoom != null -> labels.mentionMember
-                    else -> labels.message
+                    needsAnswer && native != null -> stringResource(R.string.composer_next_message)
+                    pendingClarify -> stringResource(R.string.composer_awaiting_reply)
+                    pendingApproval -> stringResource(R.string.composer_awaiting_approval)
+                    locationSharingRoom != null -> stringResource(R.string.composer_mention_member)
+                    else -> stringResource(R.string.composer_message)
                 }
         }
     var frame by remember { mutableStateOf(Rect.Zero) }
@@ -779,7 +787,7 @@ internal fun ChatComposer(
             val guideOriginLabel =
                 when {
                     guideApi == null -> null
-                    guideApi.phone != null -> hermesString(AppStringKey.TOP_THIS_PHONE)
+                    guideApi.phone != null -> stringResource(R.string.parity_top_this_phone)
                     else -> sanitizeGuideOriginLabel(guideApi.origin.toString())
                 }
             val scopeLabel =
@@ -806,7 +814,12 @@ internal fun ChatComposer(
         }
     }
     val dragging = rememberQueueCardDrag(session, actions) { hovering = it }
-    val visibleBlockedNotice = blockedNotice?.let(labels::notice)?.takeIf { it.isNotBlank() && !dismissedBlockedNotice }
+    val visibleBlockedNotice =
+        when (val notice = blockedNotice) {
+            is ComposerNotice.Feedback -> notice.text
+            is ComposerBlock -> stringResource(notice.messageRes)
+            null -> null
+        }?.takeIf { it.isNotBlank() && !dismissedBlockedNotice }
     ComposerViewportLayout(
         viewport = viewport,
         priority = priorityNotice ?: visibleBlockedNotice,
@@ -894,7 +907,7 @@ internal fun ChatComposer(
                             .padding(horizontal = 12.dp, vertical = 7.dp),
                 ) {
                     Text(
-                        text = labels.checkingImage,
+                        text = stringResource(R.string.composer_checking_image),
                         style = MaterialTheme.typography.labelMedium,
                         color = scheme.onSurfaceVariant,
                         maxLines = 1,
@@ -1027,13 +1040,18 @@ internal fun ChatComposer(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        if (interject) labels.interjectImpact else labels.queuedImpact,
+                        stringResource(
+                            if (interject) R.string.composer_interject_impact else R.string.composer_queued_impact,
+                        ),
                         modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant,
                     )
                     HermesButton(
-                        text = if (interject) labels.switchToQueue else labels.switchToInterject,
+                        text =
+                            stringResource(
+                                if (interject) R.string.composer_switch_to_queue else R.string.composer_switch_to_interject,
+                            ),
                         onClick = { delivery = if (interject) RunningInput.Queue else RunningInput.Interject },
                         style = HermesButtonStyle.Text,
                     )
@@ -1063,11 +1081,18 @@ internal fun ChatComposer(
                 val reviewedSlot = session.composerSlot
                 val dialogValid = remember(captured) { booleanArrayOf(true) }
                 DisposableEffect(captured) { onDispose { dialogValid[0] = false } }
+                val queueChangedText = stringResource(R.string.composer_queue_changed)
+                val retainedText = stringResource(composerRetainedDraftRes(captured.awaitingReview))
                 HermesConfirmDialog(
-                    title = labels.clearPausedQueue,
-                    impact = labels.clearPausedImpact(captured.clearableCount, captured.awaitingReview),
-                    confirmLabel = labels.confirmClear,
-                    cancelLabel = hermesString(AppStringKey.ACTION_CANCEL),
+                    title = stringResource(R.string.composer_clear_paused_queue),
+                    impact =
+                        stringResource(
+                            R.string.composer_clear_paused_impact,
+                            locale.isolateTitle(captured.clearableCount.toString()),
+                            retainedText,
+                        ),
+                    confirmLabel = stringResource(R.string.composer_confirm_clear),
+                    cancelLabel = stringResource(R.string.parity_action_cancel),
                     destructive = true,
                     onConfirm = {
                         if (dialogValid[0] &&
@@ -1081,7 +1106,7 @@ internal fun ChatComposer(
                             session.composerSlot == reviewedSlot &&
                             session.queue == captured
                         ) {
-                            if (!session.clearPausedQueue(captured)) session.queueNotice = labels.queueChanged
+                            if (!session.clearPausedQueue(captured)) session.queueNotice = queueChangedText
                         }
                         clearQueue = null
                     },
@@ -1095,11 +1120,16 @@ internal fun ChatComposer(
                 val reviewedQueue = reviewed.queue
                 val dialogValid = remember(reviewed) { booleanArrayOf(true) }
                 DisposableEffect(reviewed) { onDispose { dialogValid[0] = false } }
+                val clearFailedText = stringResource(R.string.composer_clear_failed)
                 HermesConfirmDialog(
-                    title = labels.clearWaiting,
-                    impact = labels.clearWaitingImpact(reviewed.queue.clearableCount),
-                    confirmLabel = labels.confirmClear,
-                    cancelLabel = hermesString(AppStringKey.ACTION_CANCEL),
+                    title = stringResource(R.string.composer_clear_waiting),
+                    impact =
+                        stringResource(
+                            R.string.composer_clear_waiting_impact,
+                            locale.isolateTitle(reviewed.queue.clearableCount.toString()),
+                        ),
+                    confirmLabel = stringResource(R.string.composer_confirm_clear),
+                    cancelLabel = stringResource(R.string.parity_action_cancel),
                     destructive = true,
                     onConfirm = {
                         if (dialogValid[0] &&
@@ -1113,7 +1143,7 @@ internal fun ChatComposer(
                             session.composerSlot == reviewedSlot &&
                             session.queue === reviewedQueue
                         ) {
-                            if (!reviewed.discardWaiting()) session.queueNotice = labels.clearFailed
+                            if (!reviewed.discardWaiting()) session.queueNotice = clearFailedText
                         }
                         discard = null
                     },
@@ -1263,7 +1293,7 @@ internal fun ChatComposer(
                                 },
                                 enabled = canMutateComposer && allowSend && !running,
                             ) {
-                                Text(labels.insertQuestion)
+                                Text(stringResource(R.string.composer_insert_question))
                             }
                             TextButton(
                                 onClick = {
@@ -1283,7 +1313,7 @@ internal fun ChatComposer(
                                 },
                                 enabled = canMutateComposer,
                             ) {
-                                Text(hermesString(AppStringKey.ACTION_CANCEL))
+                                Text(stringResource(R.string.parity_action_cancel))
                             }
                         }
                     }
@@ -1351,21 +1381,34 @@ internal fun ChatComposer(
                     val cardHeight = maxOf(HandTarget, viewport.height - HandTarget)
                     val (icon, label) =
                         if (showReadOnlyDraftCard) {
-                            HermesIcon.Info to if (showText) labels.localDraft else labels.selectChatAgain
+                            HermesIcon.Info to
+                                stringResource(
+                                    if (showText) R.string.composer_local_draft else R.string.composer_select_chat_again,
+                                )
                         } else {
                             when (val policy = session.writePolicy) {
                                 is SessionWritePolicy.ReadOnly ->
                                     when (policy.reason) {
                                         ReadOnlyReason.ExternalChannel -> {
-                                            val channel = policy.channelLabel ?: externalChannelLabel?.takeIf(String::isNotBlank)
-                                            HermesIcon.Lock to labels.readOnlyChat(channel)
+                                            val channel =
+                                                policy.channelLabel
+                                                    ?: externalChannelLabel?.takeIf(String::isNotBlank)
+                                            val name =
+                                                channel?.let(locale::isolateTitle)
+                                                    ?: stringResource(R.string.composer_external_channel)
+                                            HermesIcon.Lock to stringResource(R.string.composer_read_only_chat, name)
                                         }
-                                        ReadOnlyReason.Archived -> HermesIcon.Lock to labels.archivedChat
-                                        ReadOnlyReason.LegacyUnattachable -> HermesIcon.Info to labels.legacyChat
-                                        ReadOnlyReason.LocalArchiveOnly -> HermesIcon.Info to labels.localArchiveChat
-                                        ReadOnlyReason.ProfileMissing -> HermesIcon.Info to labels.missingBotIdentity
+                                        ReadOnlyReason.Archived ->
+                                            HermesIcon.Lock to stringResource(R.string.composer_archived_chat)
+                                        ReadOnlyReason.LegacyUnattachable ->
+                                            HermesIcon.Info to stringResource(R.string.composer_legacy_chat)
+                                        ReadOnlyReason.LocalArchiveOnly ->
+                                            HermesIcon.Info to stringResource(R.string.composer_local_archive_chat)
+                                        ReadOnlyReason.ProfileMissing ->
+                                            HermesIcon.Info to stringResource(R.string.composer_missing_bot_identity)
                                     }
-                                SessionWritePolicy.PendingSourceVerification -> HermesIcon.Info to labels.checkingAccess
+                                SessionWritePolicy.PendingSourceVerification ->
+                                    HermesIcon.Info to stringResource(R.string.composer_checking_access)
                                 SessionWritePolicy.Writable -> HermesIcon.Lock to ""
                             }
                         }
@@ -1432,7 +1475,7 @@ internal fun ChatComposer(
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Text(
-                                    text = labels.readOnlyQueue,
+                                    text = stringResource(R.string.composer_read_only_queue),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = scheme.onSurfaceVariant,
                                 )
@@ -1455,7 +1498,7 @@ internal fun ChatComposer(
                     Column(Modifier.fillMaxWidth()) {
                         voiceState.partial?.let { transcript ->
                             Text(
-                                text = transcript.ifBlank { labels.liveTranscript },
+                                text = transcript.ifBlank { stringResource(R.string.composer_live_transcript) },
                                 modifier =
                                     Modifier
                                         .fillMaxWidth()
@@ -1512,7 +1555,7 @@ internal fun ChatComposer(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = labels.transcribing,
+                            text = stringResource(R.string.composer_transcribing),
                             color = scheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f, fill = false),
                             style = MaterialTheme.typography.bodyMedium,
@@ -1523,7 +1566,7 @@ internal fun ChatComposer(
                                 onDispose { transcribingValid[0] = false }
                             }
                             HermesButton(
-                                text = hermesString(AppStringKey.ACTION_CANCEL),
+                                text = stringResource(R.string.parity_action_cancel),
                                 style = HermesButtonStyle.Text,
                                 onClick = {
                                     if (transcribingValid[0] &&
@@ -1833,7 +1876,10 @@ internal fun ChatComposer(
                                                                         if (showFillPill) {
                                                                             Spacer(Modifier.width(6.dp))
                                                                             Text(
-                                                                                text = labels.suggestionFill,
+                                                                                text =
+                                                                                    stringResource(
+                                                                                        R.string.composer_suggestion_fill,
+                                                                                    ),
                                                                                 style = MaterialTheme.typography.labelSmall,
                                                                                 color = Color.Transparent,
                                                                                 maxLines = 1,
@@ -1897,7 +1943,10 @@ internal fun ChatComposer(
                                                 if (showReview) {
                                                     HermesIconButton(
                                                         icon = if (pendingApproval) AppIconName.Shield else AppIconName.Help,
-                                                        contentDescription = labels.review(pendingApproval),
+                                                        contentDescription =
+                                                            stringResource(
+                                                                composerReviewDescriptionRes(pendingApproval),
+                                                            ),
                                                         onClick = {
                                                             promptMinimized = false
                                                             onReviewPrompt()
@@ -1906,13 +1955,20 @@ internal fun ChatComposer(
                                                 } else if (foldQueue) {
                                                     HermesIconButton(
                                                         icon = AppIconName.Inbox,
-                                                        contentDescription = labels.queue(queue.entries.size),
+                                                        contentDescription =
+                                                            stringResource(
+                                                                R.string.composer_queue_cd,
+                                                                locale.isolateTitle(queue.entries.size.toString()),
+                                                            ),
                                                         onClick = { keyboard?.hide() },
                                                     )
                                                 } else if (attachmentIntake != null) {
                                                     HermesIconButton(
                                                         icon = AppIconName.Attach,
-                                                        contentDescription = labels.attachment(dock.open),
+                                                        contentDescription =
+                                                            stringResource(
+                                                                composerAttachmentDescriptionRes(dock.open),
+                                                            ),
                                                         selected = dock.open,
                                                         enabled = attachmentEnabled,
                                                         onClick = dock.toggle,
@@ -2057,7 +2113,7 @@ private fun ComposerStopButton(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
-    val stopLabel = LocalHermesLocale.current.composerLabels.stopCurrent
+    val stopLabel = stringResource(R.string.composer_stop_current)
     val scheme = MaterialTheme.colorScheme
     val interactionSource = remember { MutableInteractionSource() }
     val circleColor = scheme.errorContainer.copy(alpha = if (enabled) 1f else 0.38f)
@@ -2106,19 +2162,24 @@ private fun ComposerRightActionButton(
     command: SlashCommandSpec?,
     onClick: () -> Unit,
 ) {
-    val labels = LocalHermesLocale.current.composerLabels
+    val locale = LocalHermesLocale.current
     val actionSemantics = Modifier.testTag("composer-action")
     if (action == ComposerAction.Send && command != null) {
         HermesIconButton(
             icon = AppIconName.Check,
-            contentDescription = labels.command(command.command, command.issueText ?: command.description),
+            contentDescription =
+                stringResource(
+                    R.string.composer_command_cd,
+                    locale.isolateTitle(command.command),
+                    locale.isolateTitle(command.issueText ?: command.description),
+                ),
             enabled = enabled,
             onClick = onClick,
             modifier = actionSemantics,
         )
         return
     }
-    val label = labels.action(action, sendVoice, canDirectSendSuggestion)
+    val label = stringResource(action.labelRes(sendVoice, canDirectSendSuggestion))
     when (action) {
         ComposerAction.Mic ->
             HermesIconButton(
@@ -2169,7 +2230,6 @@ private fun VoiceRecordingCapsule(
     onFinish: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val labels = LocalHermesLocale.current.composerLabels
     val scheme = MaterialTheme.colorScheme
     val semantic = LocalHermesSemanticColors.current
     val reducedMotion = rememberReducedMotion()
@@ -2187,7 +2247,7 @@ private fun VoiceRecordingCapsule(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         HermesButton(
-            text = hermesString(AppStringKey.ACTION_CANCEL),
+            text = stringResource(R.string.parity_action_cancel),
             style = HermesButtonStyle.Text,
             destructive = true,
             onClick = onCancel,
@@ -2200,7 +2260,7 @@ private fun VoiceRecordingCapsule(
         ) {
             if (state.slideToCancelActive) {
                 Text(
-                    text = labels.releaseToCancel,
+                    text = stringResource(R.string.composer_release_to_cancel),
                     color = semantic.danger,
                     style = MaterialTheme.typography.labelLarge,
                 )
@@ -2220,7 +2280,7 @@ private fun VoiceRecordingCapsule(
         }
 
         HermesButton(
-            text = if (state.sendFinal) hermesString(AppStringKey.CHAT_SEND) else labels.transcribe,
+            text = stringResource(if (state.sendFinal) R.string.parity_chat_send else R.string.composer_transcribe),
             style = HermesButtonStyle.Primary,
             onClick = onFinish,
         )
@@ -2273,7 +2333,6 @@ private fun VoiceFailedBanner(
     onRetry: () -> Unit,
     onDiscard: () -> Unit,
 ) {
-    val labels = LocalHermesLocale.current.composerLabels
     val semantic = LocalHermesSemanticColors.current
     val shape = MaterialTheme.shapes.medium
     Column(
@@ -2299,13 +2358,13 @@ private fun VoiceFailedBanner(
             )
             if (canRetry) {
                 HermesButton(
-                    text = labels.retry,
+                    text = stringResource(R.string.composer_retry),
                     style = HermesButtonStyle.Text,
                     onClick = onRetry,
                 )
             }
             HermesButton(
-                text = labels.discard,
+                text = stringResource(R.string.composer_discard),
                 style = HermesButtonStyle.Text,
                 destructive = true,
                 onClick = onDiscard,
@@ -2313,7 +2372,7 @@ private fun VoiceFailedBanner(
         }
         if (!recoverableTranscript.isNullOrEmpty()) {
             Text(
-                text = labels.transcriptNotSaved,
+                text = stringResource(R.string.composer_transcript_not_saved),
                 color = semantic.onDangerContainer,
                 style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier.padding(end = 6.dp),
@@ -2352,13 +2411,13 @@ private fun ComposerPhoneControlPausedBar(
     val stackActions = LocalDensity.current.fontScale >= 1.35f
     val headingText =
         if (scopeLabel != null) {
-            hermesString(AppStringKey.PHONE_CONTROL_PAUSED_BANNER, scopeLabel)
+            stringResource(R.string.parity_phone_control_paused_banner, scopeLabel)
         } else {
-            hermesString(AppStringKey.PHONE_CONTROL_PAUSED_TITLE)
+            stringResource(R.string.parity_phone_control_paused_title)
         }
-    val reasonLabel = hermesString(reason.labelStringKey)
-    val resumeLabel = hermesString(AppStringKey.PHONE_CONTROL_RESUME)
-    val stopLabel = hermesString(AppStringKey.PHONE_CONTROL_STOP)
+    val reasonLabel = stringResource(reason.labelResId)
+    val resumeLabel = stringResource(R.string.parity_phone_control_resume)
+    val stopLabel = stringResource(R.string.parity_phone_control_stop)
     val containerModifier =
         modifier
             .fillMaxWidth()

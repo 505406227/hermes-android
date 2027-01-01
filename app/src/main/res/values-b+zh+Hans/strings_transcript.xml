@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="transcript_doc_svg_label">SVG 图</string>
+    <string name="transcript_doc_html_label">HTML 网页预览</string>
+    <string name="transcript_doc_svg_fallback">SVG 图预览暂不可用</string>
+    <string name="transcript_doc_html_fallback">HTML 网页预览暂不可用</string>
+    <string name="transcript_doc_type_fallback">%1$s 图片预览暂不可用</string>
+    <string name="transcript_untitled_attachment">附件 %1$d</string>
+</resources>

@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.res.Resources
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -49,7 +50,10 @@ internal class SessionModelPreferences(
         )
     }
 
-    fun labels(): Map<String, String> {
+    fun labels(
+        resources: Resources,
+        locale: HermesLocale,
+    ): Map<String, String> {
         val defaultsByKey =
             defaults
                 .listAll()
@@ -59,7 +63,10 @@ internal class SessionModelPreferences(
         return (defaultsByKey.keys + overridesByKey.keys).associateWith { key ->
             val effort = overridesByKey[key]?.reasoningEffort ?: defaultsByKey[key]?.reasoningEffort
             val tier = overridesByKey[key]?.fastMode ?: defaultsByKey[key]?.fastMode
-            listOfNotNull(effort?.let { "思考 ${reasoningEffortLabel(it)}" }, tier?.let(::fastModeLabel)).joinToString(" · ")
+            listOfNotNull(
+                effort?.let { "思考 ${reasoningEffortLabel(it, resources, locale)}" },
+                tier?.let(::fastModeLabel),
+            ).joinToString(" · ")
         }
     }
 }

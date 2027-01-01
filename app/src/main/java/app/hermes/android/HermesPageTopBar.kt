@@ -1,17 +1,14 @@
 package app.hermes.android
 
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesIcon
 import app.hermes.android.designsystem.HermesIconTouchButton
 import app.hermes.android.designsystem.HermesTopBar
 
 @Composable
-internal fun navigationBackLabel(): String =
-    when (LocalHermesLocale.current) {
-        HermesLocale.SYSTEM, HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR -> hermesResource(R.string.navigate_back)
-        else -> hermesString(AppStringKey.TOP_BACK)
-    }
+internal fun navigationBackLabel(): String = stringResource(R.string.parity_top_back)
 
 @Composable
 internal fun HermesPageTopBar(

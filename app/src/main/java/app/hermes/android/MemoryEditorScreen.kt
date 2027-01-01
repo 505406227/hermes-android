@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.res.Resources
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -39,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.password
 import androidx.compose.ui.semantics.semantics
@@ -105,6 +107,7 @@ internal data class MemoryResetConfirmation(
 )
 
 internal suspend fun executeSingleUseMemoryReset(
+    resources: Resources,
     profile: String,
     target: MemoryResetTarget,
     client: MemoryEditorClient,
@@ -144,7 +147,8 @@ internal suspend fun executeSingleUseMemoryReset(
             when {
                 maybePartial -> "重置未完整完成（可能已部分删除），正在重新读取当前记忆，请核对剩余项后再决定。"
                 err is ServiceReadDeferred ->
-                    serverRetryHint(err.retryAtMs)?.let { "当前暂缓操作。$it。" } ?: connectionProblem(err.issue)
+                    serverRetryHint(resources, err.retryAtMs)?.let { "当前暂缓操作。$it。" }
+                        ?: connectionProblem(resources, err.issue)
                 isPreSendDeferred -> err.message ?: "重置请求尚未发出，请稍后重试"
                 else -> err.message ?: "重置记忆失败"
             }
@@ -167,6 +171,7 @@ private fun MemoryEditorContent(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val resources = LocalResources.current
     var status by remember(profile) { mutableStateOf<MemoryStatusSnapshot?>(null) }
     var memoryEntries by remember(profile) { mutableStateOf<List<MemoryChunkEntry>>(emptyList()) }
     var userEntries by remember(profile) { mutableStateOf<List<MemoryChunkEntry>>(emptyList()) }
@@ -771,6 +776,7 @@ private fun MemoryEditorContent(
                     notice = null
                     scope.launch {
                         executeSingleUseMemoryReset(
+                            resources = resources,
                             profile = confirm.profile,
                             target = confirm.target,
                             client = client,

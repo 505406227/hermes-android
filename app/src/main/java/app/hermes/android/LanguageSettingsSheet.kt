@@ -17,8 +17,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -61,16 +64,22 @@ internal fun LanguageSettingsSheet(
 ) {
     val scheme = MaterialTheme.colorScheme
     val systemResolved = resolveEffectiveLocale(HermesLocale.SYSTEM, systemLocales)
-    val title = AppStrings.resolve(effectiveLocale, AppStringKey.LANGUAGE_TITLE)
-    val systemTitle = AppStrings.resolve(effectiveLocale, AppStringKey.LANGUAGE_SYSTEM)
-    val systemDesc =
-        AppStrings.resolve(
-            effectiveLocale,
-            AppStringKey.LANGUAGE_SYSTEM_DESC,
-            systemResolved.nativeName,
-        )
-    val rtlBadge = AppStrings.resolve(effectiveLocale, AppStringKey.LANGUAGE_RTL_BADGE)
-    val openSystemSettingsLabel = AppStrings.resolve(effectiveLocale, AppStringKey.LANGUAGE_OPEN_SYSTEM_SETTINGS)
+    val context = LocalContext.current
+    val localLocale = LocalHermesLocale.current
+    val localResources = LocalResources.current
+    val resources =
+        remember(context, localLocale, localResources, effectiveLocale) {
+            if (effectiveLocale == localLocale) {
+                localResources
+            } else {
+                context.forHermesLocale(effectiveLocale).resources
+            }
+        }
+    val title = resources.getString(R.string.parity_language_title)
+    val systemTitle = resources.getString(R.string.parity_language_system)
+    val systemDesc = resources.getString(R.string.parity_language_system_desc, systemResolved.nativeName)
+    val rtlBadge = resources.getString(R.string.parity_language_rtl_badge)
+    val openSystemSettingsLabel = resources.getString(R.string.parity_language_open_system_settings)
     val totalCount = 1 + HermesLocale.explicitLocales.size
 
     ProfileSettingsLayout(title = title, onBack = onDismiss) {

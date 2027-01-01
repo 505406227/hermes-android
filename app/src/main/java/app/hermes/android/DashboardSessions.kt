@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.content.Context
+import android.content.res.Resources
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -24,7 +25,8 @@ internal const val LOGIN_EXPIRED_MESSAGE = "登录已过期，请重新登录。
 internal fun serverRemovalExplanation(
     site: String,
     locale: HermesLocale,
-): String = AppStrings.resolve(locale, AppStringKey.START_REMOVE_IMPACT, locale.isolateTitle(site))
+    resources: Resources,
+): String = resources.getString(R.string.parity_start_remove_impact, locale.isolateTitle(site))
 
 /** Local storage digest only. Never retain a signed-out account, session or API. */
 internal class ReminderExitReview(
@@ -232,10 +234,11 @@ internal class DashboardSessions(
     private val discoveryTransportProvider: (HttpUrl) -> OkHttpClient = { origin ->
         discoveryTransport ?: DebugLoopbackTransport.configure(context, origin, Api.defaultBaseTransport)
     }
+    private val resourcesProvider: () -> Resources = { context.forHermesLocale(HermesLocale.SYSTEM).resources }
     internal val handoffNotifications by lazy { MobileHandoffNotifications(context, this) }
     private val accountProbeBackoff = AccountProbeBackoff(elapsedMs)
     private val store = DashboardServerStore(context)
-    private var loginRequests = LoginRequests(discoveryTransportProvider)
+    private var loginRequests = LoginRequests(discoveryTransportProvider, resources = resourcesProvider)
 
     @Volatile internal var lostPhone = false
         private set
@@ -857,7 +860,7 @@ internal class DashboardSessions(
         account = next
         phonePrefs.edit { remove("setup_local") }
         loginRequests.close()
-        loginRequests = LoginRequests(discoveryTransportProvider)
+        loginRequests = LoginRequests(discoveryTransportProvider, resources = resourcesProvider)
         next.api.nativeGateway.activatePhoneAccess(true)
         if (next.api.phone == null) {
             forgetPhoneLogin()
@@ -1057,7 +1060,7 @@ internal class DashboardSessions(
         retired.forEach { it.deactivate() }
         val previous = account ?: return
         loginRequests.close()
-        loginRequests = LoginRequests(discoveryTransportProvider)
+        loginRequests = LoginRequests(discoveryTransportProvider, resources = resourcesProvider)
         previous.api.nativeGateway.activatePhoneAccess(false)
         previous.lockViews()
         ComposerDraftStore(context, previous.storage).pauseUnauthorizedQueues(emptySet())

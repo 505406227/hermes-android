@@ -19,6 +19,7 @@ import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 
@@ -291,7 +292,7 @@ internal fun TemporaryTaskSheet(
                             is Part.Tool ->
                                 listOf(
                                     part.name,
-                                    toolDisplayStateLabel(part),
+                                    toolDisplayStateLabel(part, LocalResources.current),
                                 ).filter { it.isNotBlank() }
                                     .joinToString(" · ")
                             is Part.Subagent -> listOf(part.goal, part.status).filter { it.isNotBlank() }.joinToString(" · ")

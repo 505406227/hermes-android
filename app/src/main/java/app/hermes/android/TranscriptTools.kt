@@ -36,19 +36,58 @@ internal data class TranscriptEntry(
     val sequence: Long? = null,
 )
 
-private fun publicFileNames(names: List<String>): List<String> =
+private data class PublicAttachment(
+    val keyToken: String,
+    val displayName: String,
+    val anonymous: Boolean,
+)
+
+private fun publicAttachments(
+    names: List<String>,
+    untitledAttachment: (Int) -> String,
+): List<PublicAttachment> =
     names.mapIndexed { index, name ->
         val base = name.substringAfterLast('/').substringAfterLast('\\')
-        safeAttachmentBasename(base) ?: "附件 ${index + 1}"
+        val safe = safeAttachmentBasename(base)
+        if (safe != null) {
+            PublicAttachment(keyToken = "name:$safe", displayName = safe, anonymous = false)
+        } else {
+            PublicAttachment(
+                keyToken = "anon:${index + 1}",
+                displayName = untitledAttachment(index + 1),
+                anonymous = true,
+            )
+        }
     }
 
 internal fun transcriptBody(
     body: String,
     files: List<String>,
-    locale: HermesLocale = HermesLocale.ZH_CN,
+    attachmentLabel: (String) -> String,
+): String = (listOf(body).filter(String::isNotBlank) + files.map(attachmentLabel)).joinToString("\n\n")
+
+private fun transcriptBody(
+    body: String,
+    attachments: List<PublicAttachment>,
+    attachmentLabel: (String) -> String,
 ): String =
-    (listOf(body).filter(String::isNotBlank) + files.map { AppStrings.resolve(locale, AppStringKey.SHARE_ATTACHMENT, it) })
-        .joinToString("\n\n")
+    (
+        listOf(body).filter(String::isNotBlank) +
+            attachments.map { if (it.anonymous) it.displayName else attachmentLabel(it.displayName) }
+    ).joinToString("\n\n")
+
+/** Locale-independent collision-free encoding so translated attachment labels never change selection keys. */
+private fun transcriptSelectionKeyText(
+    body: String,
+    keyTokens: List<String>,
+): String =
+    buildString {
+        append(keyTokens.size).append(':')
+        for (token in keyTokens) {
+            append(token.length).append(':').append(token)
+        }
+        append(body)
+    }
 
 internal fun SubagentTimelineMessage.readingRow(): ReadingRow {
     val local = message.takeIf { it.serverId == null }
@@ -59,6 +98,8 @@ internal fun privateTranscript(
     timeline: List<SubagentTimelineMessage>,
     assistant: String,
     sharing: Boolean = false,
+    attachmentLabel: (String) -> String,
+    untitledAttachment: (Int) -> String,
 ): List<TranscriptEntry> {
     val seen = mutableMapOf<String, Int>()
     return timeline.mapNotNull { row ->
@@ -66,10 +107,12 @@ internal fun privateTranscript(
         val mine = message.role == "user"
         if (!mine && message.role != "assistant") return@mapNotNull null
         val body = if (sharing) message.shareBody() else message.structuredSearchText ?: message.plainText
-        val files = publicFileNames(message.attachmentNames)
-        val text = transcriptBody(body, files)
+        val attachments = publicAttachments(message.attachmentNames, untitledAttachment)
+        val files = attachments.map { it.displayName }
+        val text = transcriptBody(body, attachments, attachmentLabel)
         if (text.isBlank()) return@mapNotNull null
-        val key = SessionSearchBody(message.role, text, message.serverId, message.sentAt, message.nativeAdmissionId).key()
+        val identityText = transcriptSelectionKeyText(body, attachments.map { it.keyToken })
+        val key = SessionSearchBody(message.role, identityText, message.serverId, message.sentAt, message.nativeAdmissionId).key()
         val ordinal = seen.getOrDefault(key, 0)
         seen[key] = ordinal + 1
         TranscriptEntry("$key:$ordinal", if (mine) "你" else assistant, mine, text, row.readingRow(), body = body, files = files)
@@ -102,12 +145,15 @@ internal fun ChatMsg.shareBody(): String {
 internal fun groupTranscript(
     room: HostedGroupRoom,
     events: List<HostedGroupEvent>,
+    attachmentLabel: (String) -> String,
+    untitledAttachment: (Int) -> String,
 ): List<TranscriptEntry> =
     events.mapNotNull { event ->
         if (event.notice) return@mapNotNull null
         val body = event.workgroupReply()?.readableText ?: event.text
-        val files = publicFileNames(event.files.map { it.name })
-        val text = transcriptBody(body, files)
+        val attachments = publicAttachments(event.files.map { it.name }, untitledAttachment)
+        val files = attachments.map { it.displayName }
+        val text = transcriptBody(body, attachments, attachmentLabel)
         if (text.isBlank()) return@mapNotNull null
         val author = event.author.ifBlank { room.members.find { it.id == event.memberId }?.label ?: event.memberId }
         TranscriptEntry(

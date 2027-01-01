@@ -667,7 +667,7 @@ class SessionApprovalDeviceTest {
         val locale = mutableStateOf(HermesLocale.ZH_CN)
         ui.setContent {
             HermesTheme {
-                CompositionLocalProvider(LocalHermesLocale provides locale.value) {
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = locale.value) {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
                         ApprovalMorphContent(
                             p = LocalPalette.current,
@@ -711,7 +711,7 @@ class SessionApprovalDeviceTest {
             )
         ui.setContent {
             HermesTheme {
-                CompositionLocalProvider(LocalHermesLocale provides HermesLocale.ZH_CN) {
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = HermesLocale.ZH_CN) {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
                         ApprovalMorphContent(
                             p = LocalPalette.current,

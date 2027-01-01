@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.res.Resources
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -68,6 +69,7 @@ internal class ServerDeliveryClient(
     private val currentReceipt: (SafeLibraryArtifact) -> Boolean = { true },
     private val services: (() -> ServiceAvailability)? = null,
     private val pdfReader: (File) -> StagedPdfReader = ::AndroidReportPdf,
+    private val resources: (() -> Resources)? = null,
 ) {
     private val http =
         transport
@@ -565,7 +567,11 @@ internal class ServerDeliveryClient(
             maybeAccepted = true,
         )
     } else {
-        val reason = error?.let { transportIssue(it) }?.let(::connectionProblem) ?: "无法完整读取文件，请检查连接后重试"
+        val reason =
+            error
+                ?.let { transportIssue(it) }
+                ?.let { issue -> resources?.invoke()?.let { connectionProblem(it, issue) } }
+                ?: "无法完整读取文件，请检查连接后重试"
         ApiException(reason, retryable = true)
     }
 
@@ -575,7 +581,12 @@ internal class ServerDeliveryClient(
     ) = when (code) {
         401 -> ApiException("登录已失效。请重新连接。", code)
         403 -> ApiException(DENIED, code)
-        429 -> ApiException(connectionProblem(ServiceIssue.RATE_LIMITED), code)
+        429 ->
+            ApiException(
+                resources?.invoke()?.let { connectionProblem(it, ServiceIssue.RATE_LIMITED) }
+                    ?: ServiceIssue.RATE_LIMITED.name,
+                code,
+            )
         404, 405, 501 -> ApiException("文件不存在或当前服务不支持此操作", code)
         409 -> ApiException("当前工作区不支持此操作", code)
         413 -> ApiException("文件超过大小限制，请在原会话让 Bot 压缩图片或拆分文件", code)

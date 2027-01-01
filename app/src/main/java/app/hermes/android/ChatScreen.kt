@@ -61,8 +61,10 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -333,7 +335,7 @@ internal fun ChatScreen(
     val latestAllowChat by rememberUpdatedState(allowChat)
     val latestLocationSharingRoom by rememberUpdatedState(locationSharingRoom)
     val latestPhoneAssistAccount by rememberUpdatedState(phoneAssistAccount)
-    val invalidFillMessage = hermesResource(R.string.reply_fill_source_changed)
+    val invalidFillMessage = stringResource(R.string.reply_fill_source_changed)
     val editing = session.rewrite?.takeIf { allowHistory && !session.previewUnavailable }
     val savedRewrite =
         session.rewriteText?.takeIf {
@@ -1024,8 +1026,13 @@ internal fun ChatScreen(
     val pick =
         if (picking && sharing != null) {
             val speaker = assistantProfile ?: appDisplayName()
+            val shareResources = LocalResources.current
+            val attachmentLabel: (String) -> String = { shareResources.getString(R.string.parity_share_attachment, it) }
+            val untitledAttachment: (Int) -> String = {
+                shareResources.getString(R.string.transcript_untitled_attachment, it)
+            }
             val entries =
-                remember(locationSharingRoom, groupHistory?.events, timeline, speaker) {
+                remember(locationSharingRoom, groupHistory?.events, timeline, speaker, shareResources) {
                     if (locationSharingRoom == null) {
                         privateTranscript(
                             timeline.filter { row ->
@@ -1036,9 +1043,16 @@ internal fun ChatScreen(
                             },
                             speaker,
                             sharing = true,
+                            attachmentLabel = attachmentLabel,
+                            untitledAttachment = untitledAttachment,
                         )
                     } else {
-                        groupTranscript(locationSharingRoom, groupHistory?.events.orEmpty().filter { it.canShareMessage() })
+                        groupTranscript(
+                            locationSharingRoom,
+                            groupHistory?.events.orEmpty().filter { it.canShareMessage() },
+                            attachmentLabel = attachmentLabel,
+                            untitledAttachment = untitledAttachment,
+                        )
                     }
                 }
             rememberTranscriptPick(entries, transcriptRequest.origin, sharing.allowed, sharing.sources)
@@ -1942,7 +1956,13 @@ internal fun ChatScreen(
                 locationSharingRoom == null &&
                 !session.directoryViewOnly &&
                 sessionChoices != null
-        val pendingHint = choice?.pending?.hint?.takeUnless { choiceBarVisible }
+        val pendingResources = LocalResources.current
+        val pendingLocale = LocalHermesLocale.current
+        val pendingHint =
+            choice
+                ?.pending
+                ?.hint { reasoningEffortLabel(it, pendingResources, pendingLocale) }
+                ?.takeUnless { choiceBarVisible }
         val rawVisibleHint = pendingNotice?.text ?: hint ?: choice?.notice ?: pendingHint
         val queueOwnedIssue =
             pendingNotice?.issue == null ||
@@ -2773,7 +2793,7 @@ private fun MinimalMessageContainer(
         remember(listeningSession, listeningProfile, m.serverId, m.sentAt, speakableBody) {
             m.speechMessageKey(listeningSession, listeningProfile, speakableBody)
         }
-    val fillLabel = hermesResource(R.string.reply_fill_other_app)
+    val fillLabel = stringResource(R.string.reply_fill_other_app)
     val fillAction: (() -> Unit)? =
         if (onFillReply != null && replyBody != null && speakableBody.isNotBlank()) {
             { onFillReply(speakableBody, workgroup != null) }

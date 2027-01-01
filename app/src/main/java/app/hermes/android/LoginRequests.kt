@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import android.content.res.Resources
+import androidx.annotation.StringRes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -12,17 +14,21 @@ import okhttp3.OkHttpClient
 
 internal const val HTTPS_LOGIN_REQUIRED = "登录需要 HTTPS。请使用服务器的 HTTPS 地址。"
 
-internal fun connectionProblemKey(issue: ServiceIssue?): AppStringKey =
+@StringRes
+internal fun connectionProblemKey(issue: ServiceIssue?): Int =
     when (issue) {
-        ServiceIssue.AUTHENTICATION -> AppStringKey.START_LINK_AUTH
-        ServiceIssue.PERMISSION -> AppStringKey.START_LINK_PERMISSION
-        ServiceIssue.UNSUPPORTED -> AppStringKey.START_LINK_UNSUPPORTED
-        ServiceIssue.REJECTED -> AppStringKey.START_LINK_REJECTED
-        ServiceIssue.INVALID_RESPONSE -> AppStringKey.START_LINK_RESPONSE
-        else -> guidanceReadKey(issue) ?: AppStringKey.START_LINK_FAILED
+        ServiceIssue.AUTHENTICATION -> R.string.parity_start_link_auth
+        ServiceIssue.PERMISSION -> R.string.parity_start_link_permission
+        ServiceIssue.UNSUPPORTED -> R.string.parity_start_link_unsupported
+        ServiceIssue.REJECTED -> R.string.parity_start_link_rejected
+        ServiceIssue.INVALID_RESPONSE -> R.string.parity_start_link_response
+        else -> guidanceReadKey(issue) ?: R.string.parity_start_link_failed
     }
 
-internal fun connectionProblem(issue: ServiceIssue?): String = AppStrings.resolve(HermesLocale.ZH_CN, connectionProblemKey(issue))
+internal fun connectionProblem(
+    resources: Resources,
+    issue: ServiceIssue?,
+): String = resources.getString(connectionProblemKey(issue))
 
 internal fun discoveryFailure(
     issue: ServiceIssue,
@@ -30,24 +36,36 @@ internal fun discoveryFailure(
     retryAtMs: Long?,
 ): NativeSignInException {
     val unsupported = issue == ServiceIssue.UNSUPPORTED
-    val key = if (unsupported) AppStringKey.START_NOT_SUPPORTED else connectionProblemKey(issue)
-    val message = if (unsupported) "此服务器不支持手机登录。" else connectionProblem(issue)
+    val key = if (unsupported) R.string.parity_start_not_supported else connectionProblemKey(issue)
+    val message = if (unsupported) "此服务器不支持手机登录。" else issue.name
     return NativeSignInException(message, code, issue, retryAtMs = retryAtMs, discoveryLabel = key)
 }
 
-internal fun serverRetryHint(
+internal data class ServerRetryHint(
+    @param:StringRes val resId: Int,
+    val amount: Long,
+) {
+    fun format(resources: Resources): String = resources.getString(resId, amount)
+}
+
+internal fun serverRetryHintRes(
     retryAtMs: Long?,
     now: Long = System.nanoTime() / 1_000_000L,
-    locale: HermesLocale = HermesLocale.ZH_CN,
-): String? {
+): ServerRetryHint? {
     if (retryAtMs == null || retryAtMs <= now) return null
     val seconds = (retryAtMs - now + 999L) / 1_000L
     return if (seconds < 60) {
-        AppStrings.resolve(locale, AppStringKey.START_LINK_SECONDS, seconds)
+        ServerRetryHint(R.string.parity_start_link_seconds, seconds)
     } else {
-        AppStrings.resolve(locale, AppStringKey.START_LINK_MINUTES, (seconds + 59L) / 60L)
+        ServerRetryHint(R.string.parity_start_link_minutes, (seconds + 59L) / 60L)
     }
 }
+
+internal fun serverRetryHint(
+    resources: Resources,
+    retryAtMs: Long?,
+    now: Long = System.nanoTime() / 1_000_000L,
+): String? = serverRetryHintRes(retryAtMs, now)?.format(resources)
 
 internal val DashboardServer.networkPath: ServicePath
     get() {
@@ -75,6 +93,7 @@ internal fun DashboardServer.loginTarget(action: ServiceAction) =
 internal class LoginRequests(
     private val transportForOrigin: (HttpUrl) -> OkHttpClient,
     internal val services: ServiceAvailability = ServiceAvailability(),
+    private val resources: (() -> Resources)? = null,
 ) {
     constructor(
         transport: () -> OkHttpClient,
@@ -104,14 +123,22 @@ internal class LoginRequests(
     private fun denied(target: ServiceTarget): NativeSignInException? {
         val state = services.state(target)
         if (services.shouldCheck(target, manual = true)) return null
-        val retry = serverRetryHint(state.retryAtMs)
-        val message = if (retry == null) connectionProblem(state.issue) else "暂时无法连接。$retry。"
+        val res = resources?.invoke()
+        val message =
+            if (res != null) {
+                val retry = serverRetryHint(res, state.retryAtMs)
+                if (retry == null) connectionProblem(res, state.issue) else "暂时无法连接。$retry。"
+            } else {
+                state.issue?.name ?: ServiceIssue.CONNECTION.name
+            }
         val label = if (target.action == ServiceAction.DISCOVER) connectionProblemKey(state.issue) else null
         return NativeSignInException(message, issue = state.issue, retryAtMs = state.retryAtMs, discoveryLabel = label)
     }
 
     suspend fun discover(server: DashboardServer): List<DashboardAuthProviderOption> {
-        if (server.isCleartextHttp) throw NativeSignInException(HTTPS_LOGIN_REQUIRED, discoveryLabel = AppStringKey.START_LINK_HTTPS)
+        if (server.isCleartextHttp) {
+            throw NativeSignInException(HTTPS_LOGIN_REQUIRED, discoveryLabel = R.string.parity_start_link_https)
+        }
         val target = server.loginTarget(ServiceAction.DISCOVER)
         val route = services.routeEpoch
         return pending.join(scope, target, route) {
@@ -121,7 +148,14 @@ internal class LoginRequests(
                 val result = HermesLoginProtocol(server.origin, transportForOrigin(server.origin)).fetchAuthProviders()
                 currentCoroutineContext().ensureActive()
                 if (route != services.routeEpoch && target.path != ServicePath.LOOPBACK) {
-                    throw NativeSignInException(connectionProblem(ServiceIssue.INTERRUPTED), issue = ServiceIssue.INTERRUPTED)
+                    val message =
+                        resources?.invoke()?.let { connectionProblem(it, ServiceIssue.INTERRUPTED) }
+                            ?: ServiceIssue.INTERRUPTED.name
+                    throw NativeSignInException(
+                        message,
+                        issue = ServiceIssue.INTERRUPTED,
+                        discoveryLabel = connectionProblemKey(ServiceIssue.INTERRUPTED),
+                    )
                 }
                 observation.success()
                 result
@@ -149,7 +183,11 @@ internal class LoginRequests(
     ): String? {
         if (server.isCleartextHttp) return HTTPS_LOGIN_REQUIRED
         val target = server.loginTarget(ServiceAction.POST)
-        if (target.path != ServicePath.LOOPBACK) services.network.accessIssue?.let { return connectionProblem(it) }
+        if (target.path != ServicePath.LOOPBACK) {
+            services.network.accessIssue?.let { issue ->
+                return resources?.invoke()?.let { connectionProblem(it, issue) } ?: issue.name
+            }
+        }
         val state = services.state(target)
         // A corrected password is a new user decision. Only network and rate limits block it.
         if (state.issue in setOf(ServiceIssue.OFFLINE, ServiceIssue.APP_RESTRICTED, ServiceIssue.RATE_LIMITED, ServiceIssue.SERVER)) {

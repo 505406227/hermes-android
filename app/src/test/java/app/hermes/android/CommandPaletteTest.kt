@@ -216,7 +216,7 @@ class CommandPaletteTest {
 
     @Test
     fun unifiedIndexCoversAllSeventeenCategories() {
-        val items = CommandPaletteIndexBuilder.buildItems(sampleSnapshot())
+        val items = CommandPaletteIndexBuilder.buildItems(sampleSnapshot(), TestXmlResources.multiLocaleContext())
         val presentCategories = items.map { it.category }.toSet()
         for (category in CommandPaletteCategory.entries) {
             assertTrue(
@@ -228,7 +228,7 @@ class CommandPaletteTest {
 
     @Test
     fun menuLayoutIsSearchableOfflineByPresetNameOrExperienceLevel() {
-        val items = CommandPaletteIndexBuilder.buildItems(sampleSnapshot(connected = false))
+        val items = CommandPaletteIndexBuilder.buildItems(sampleSnapshot(connected = false), TestXmlResources.multiLocaleContext())
         val engine = CommandPaletteSearchEngine()
         val preset =
             items.single {
@@ -256,9 +256,11 @@ class CommandPaletteTest {
             )
         val snapshot = CommandPaletteDataSourceSnapshot(scope, connected = false)
         val sent = mutableListOf<CommandPaletteItem>()
+        val ctx = TestXmlResources.multiLocaleContext()
         val palette =
             CommandPaletteController(
                 CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()),
+                context = ctx,
                 onDispatchTarget = { _, item -> sent += item },
             )
         palette.updateSnapshot(snapshot)
@@ -301,13 +303,13 @@ class CommandPaletteTest {
             )
         for (query in layoutQueries) {
             checkQuery(query, CommandPaletteSettingRoute.INTERFACE_PRESET)
-            assertEquals(query, "preset", filterLocalSettingsEntries(query).first().localPage)
-            assertFalse(query, filterLocalSettingsEntries(query).any { it.localPage == "mode" })
+            assertEquals(query, "preset", filterLocalSettingsEntries(query, ctx).first().localPage)
+            assertFalse(query, filterLocalSettingsEntries(query, ctx).any { it.localPage == "mode" })
         }
         for (query in listOf("新手教程", "首次使用", "入门指南", "使用指南", "首次进入教程", "新手引导")) {
             checkQuery(query, CommandPaletteSettingRoute.USAGE_GUIDE)
-            assertEquals(query, ParityRoute.OnboardingReplay, filterParityRouteCatalog(query).first().route)
-            assertFalse(query, filterLocalSettingsEntries(query).any { it.localPage == "preset" })
+            assertEquals(query, ParityRoute.OnboardingReplay, filterParityRouteCatalog(query, ctx).first().route)
+            assertFalse(query, filterLocalSettingsEntries(query, ctx).any { it.localPage == "preset" })
         }
         val guide = sent.last()
         val route = mapCommandPaletteSettingRoute((guide.target as CommandPaletteTarget.OpenSetting).route)
@@ -332,8 +334,9 @@ class CommandPaletteTest {
 
     @Test
     fun allSharedPhrasesRemainSearchableInThePaletteAndTheDirectory() {
+        val ctx = TestXmlResources.multiLocaleContext()
         val snapshot = sampleSnapshot(connected = false)
-        val items = CommandPaletteIndexBuilder.buildItems(snapshot)
+        val items = CommandPaletteIndexBuilder.buildItems(snapshot, ctx)
         val engine = CommandPaletteSearchEngine(CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()))
 
         fun hits(query: String) =
@@ -342,12 +345,12 @@ class CommandPaletteTest {
                 .filter { it.item.isAvailable }
                 .mapNotNull { (it.item.target as? CommandPaletteTarget.OpenSetting)?.route }
 
-        for (word in InterfaceSearchTerms.preset + InterfaceSearchTerms.presetKeywords) {
-            assertTrue(word, filterLocalSettingsEntries(word).any { it.localPage == "preset" })
+        for (word in InterfaceSearchTerms.preset(ctx) + InterfaceSearchTerms.presetKeywords(ctx)) {
+            assertTrue(word, filterLocalSettingsEntries(word, ctx).any { it.localPage == "preset" })
             assertTrue(word, CommandPaletteSettingRoute.INTERFACE_PRESET in hits(word))
         }
-        for (word in InterfaceSearchTerms.guide) {
-            assertTrue(word, filterParityRouteCatalog(word).any { it.route == ParityRoute.OnboardingReplay })
+        for (word in InterfaceSearchTerms.guide(ctx)) {
+            assertTrue(word, filterParityRouteCatalog(word, ctx).any { it.route == ParityRoute.OnboardingReplay })
             assertTrue(word, CommandPaletteSettingRoute.USAGE_GUIDE in hits(word))
         }
     }
@@ -355,7 +358,7 @@ class CommandPaletteTest {
     @Test
     fun frequentMenuVisitsDoNotDisplaceExactSectionNames() {
         val snapshot = sampleSnapshot(connected = false)
-        val items = CommandPaletteIndexBuilder.buildItems(snapshot)
+        val items = CommandPaletteIndexBuilder.buildItems(snapshot, TestXmlResources.multiLocaleContext())
         val tracker = CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore())
         val engine = CommandPaletteSearchEngine(tracker)
         val preset =
@@ -376,10 +379,11 @@ class CommandPaletteTest {
 
     @Test
     fun exactSectionNamesOpenTheirOwnGroupsBeforeMenuPreferencesEvenOffline() {
-        val items = CommandPaletteIndexBuilder.buildItems(sampleSnapshot(connected = false))
+        val ctx = TestXmlResources.multiLocaleContext()
+        val items = CommandPaletteIndexBuilder.buildItems(sampleSnapshot(connected = false), ctx)
         val engine = CommandPaletteSearchEngine()
         for (section in SettingsSectionLink.entries) {
-            assertEquals(section.page, filterLocalSettingsEntries(section.title).first().localPage)
+            assertEquals(section.page, filterLocalSettingsEntries(section.title, ctx).first().localPage)
             for (query in listOf(section.title, section.english)) {
                 val first = engine.search(items, query = query, includeUnavailable = false).first().item
                 assertEquals(query, CommandPaletteTarget.OpenSettingsSection(section), first.target)
@@ -390,7 +394,7 @@ class CommandPaletteTest {
 
     @Test
     fun modelSearchParityCoversAllSevenRequiredDestinationsInChineseAndEnglish() {
-        val items = CommandPaletteIndexBuilder.buildItems(sampleSnapshot())
+        val items = CommandPaletteIndexBuilder.buildItems(sampleSnapshot(), TestXmlResources.multiLocaleContext())
         val engine = CommandPaletteSearchEngine()
         val requiredSettingRoutes =
             setOf(
@@ -428,7 +432,7 @@ class CommandPaletteTest {
 
     @Test
     fun exportSearchParityCoversAllFiveRequiredActionsWithoutUnrelatedNoise() {
-        val items = CommandPaletteIndexBuilder.buildItems(sampleSnapshot())
+        val items = CommandPaletteIndexBuilder.buildItems(sampleSnapshot(), TestXmlResources.multiLocaleContext())
         val engine = CommandPaletteSearchEngine()
         val requiredActions =
             setOf(
@@ -461,7 +465,7 @@ class CommandPaletteTest {
 
     @Test
     fun bilingualAliasFuzzySubsequenceAndTypoMatchingWorkCleanly() {
-        val items = CommandPaletteIndexBuilder.buildItems(sampleSnapshot())
+        val items = CommandPaletteIndexBuilder.buildItems(sampleSnapshot(), TestXmlResources.multiLocaleContext())
         val engine = CommandPaletteSearchEngine()
 
         // Cross-lingual query
@@ -533,7 +537,7 @@ class CommandPaletteTest {
                 CommandPaletteSessionEntry("other", prefix + "zzzzz", profileId = "planner"),
             )
         val snapshot = sampleSnapshot(connected = false).copy(sessions = sessions)
-        val items = CommandPaletteIndexBuilder.buildItems(snapshot)
+        val items = CommandPaletteIndexBuilder.buildItems(snapshot, TestXmlResources.multiLocaleContext())
         val result = CommandPaletteSearchEngine().search(items, prefix + "strat", categoryFilter = CommandPaletteCategory.SESSION).single()
         assertEquals("fuzzy_typo", result.matchedBy)
         assertEquals(CommandPaletteExecutionSafety.NAVIGATE_ONLY, result.item.safety)
@@ -551,17 +555,20 @@ class CommandPaletteTest {
 
         val scopeA = CommandPaletteScope(serverOrigin = "https://a.test", accountId = "user-a")
         val scopeB = CommandPaletteScope(serverOrigin = "https://b.test", accountId = "user-b")
+        val ctx = TestXmlResources.multiLocaleContext()
         val itemsA =
             CommandPaletteIndexBuilder.buildItems(
                 sampleSnapshot(isRunning = false, scope = scopeA).copy(
                     activeRun = CommandPaletteActiveRunSnapshot(),
                 ),
+                ctx,
             )
         val itemsB =
             CommandPaletteIndexBuilder.buildItems(
                 sampleSnapshot(isRunning = false, scope = scopeB).copy(
                     activeRun = CommandPaletteActiveRunSnapshot(),
                 ),
+                ctx,
             )
 
         repeat(4) {
@@ -597,6 +604,7 @@ class CommandPaletteTest {
         val controller =
             CommandPaletteController(
                 usageTracker = tracker,
+                context = TestXmlResources.multiLocaleContext(),
                 onDispatchTarget = { target, _ -> dispatched += target },
             )
         controller.updateSnapshot(sampleSnapshot(connected = false, isRunning = true))
@@ -653,7 +661,7 @@ class CommandPaletteTest {
         val tracker = CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore())
         val engine = CommandPaletteSearchEngine(tracker)
         val snap = sampleSnapshot(isRunning = true)
-        val items = CommandPaletteIndexBuilder.buildItems(snap)
+        val items = CommandPaletteIndexBuilder.buildItems(snap, TestXmlResources.multiLocaleContext())
         tracker.recordUse(snap.scope.storageKey, "action:new_chat", 1_700_000_000_000L)
 
         val emptyHits = engine.search(items, "", scopeKey = snap.scope.storageKey, nowMs = 1_700_000_001_000L)
@@ -673,6 +681,7 @@ class CommandPaletteTest {
         val controller =
             CommandPaletteController(
                 CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()),
+                context = TestXmlResources.multiLocaleContext(),
                 onDispatchTarget = { target, _ -> fired.add(target) },
             )
         val base = sampleSnapshot()
@@ -736,6 +745,7 @@ class CommandPaletteTest {
         val controller =
             CommandPaletteController(
                 CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()),
+                context = TestXmlResources.multiLocaleContext(),
                 onDispatchTarget = { target, _ -> selected.add(target) },
             )
         val first =
@@ -781,6 +791,7 @@ class CommandPaletteTest {
         val controller =
             CommandPaletteController(
                 CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()),
+                context = TestXmlResources.multiLocaleContext(),
                 onDispatchTarget = { _, _ -> error("ineligible action") },
             )
         controller.updateSnapshot(
@@ -809,6 +820,7 @@ class CommandPaletteTest {
         val controller =
             CommandPaletteController(
                 usageTracker = tracker,
+                context = TestXmlResources.multiLocaleContext(),
                 onDispatchTarget = { target, _ -> dispatched += target },
             )
 
@@ -859,24 +871,25 @@ class CommandPaletteTest {
 
     @Test
     fun bothSearchSurfacesRecognizeTheSameArabicLabelsBeforeTheInterfaceIsSwitched() {
+        val ctx = TestXmlResources.multiLocaleContext()
         val snapshot = sampleSnapshot(connected = false)
-        val items = CommandPaletteIndexBuilder.buildItems(snapshot)
+        val items = CommandPaletteIndexBuilder.buildItems(snapshot, ctx)
         val engine = CommandPaletteSearchEngine()
         val preset = CommandPaletteSettingRoute.INTERFACE_PRESET
         val guide = CommandPaletteSettingRoute.USAGE_GUIDE
         for (query in listOf("الإعدادات السريعة", "تخطيط القائمة", "مبسط", "متقدم", "كامل", "Simple", "新手模式")) {
             val hits = engine.search(items, query, limit = Int.MAX_VALUE)
             assertEquals(query, 1, hits.count { (it.item.target as? CommandPaletteTarget.OpenSetting)?.route == preset })
-            assertTrue(query, filterLocalSettingsEntries(query).any { it.localPage == "preset" })
+            assertTrue(query, filterLocalSettingsEntries(query, ctx).any { it.localPage == "preset" })
         }
         for (query in listOf("دليل الاستخدام", "مراجعة النصائح", "دليل البدء", "Quick start", "Getting started", "首次使用")) {
             val hits = engine.search(items, query, limit = Int.MAX_VALUE)
             assertEquals(query, 1, hits.count { (it.item.target as? CommandPaletteTarget.OpenSetting)?.route == guide })
-            assertTrue(query, filterParityRouteCatalog(query).any { it.route == ParityRoute.OnboardingReplay })
+            assertTrue(query, filterParityRouteCatalog(query, ctx).any { it.route == ParityRoute.OnboardingReplay })
         }
         val names = mapOf("الإعدادات العامة" to SettingsSectionLink.General, "الإعدادات المتقدمة" to SettingsSectionLink.Advanced)
         for ((query, section) in names) {
-            assertEquals(query, section.page, filterLocalSettingsEntries(query).first().localPage)
+            assertEquals(query, section.page, filterLocalSettingsEntries(query, ctx).first().localPage)
             assertEquals(
                 query,
                 CommandPaletteTarget.OpenSettingsSection(section),
@@ -892,10 +905,12 @@ class CommandPaletteTest {
     fun aLanguageChangeRefreshesLabelsAndInvalidatesAnOldSubmitWithoutChangingTheQuery() {
         val sent = mutableListOf<CommandPaletteItem>()
         val scope = CommandPaletteScope(accountId = "local", audience = PaletteAudience(1, 2, emptyMap(), null, 1))
-        val snapshot = CommandPaletteDataSourceSnapshot(scope = scope, connected = false, locale = HermesLocale.AR)
+        var activeLocale = HermesLocale.AR
+        val snapshot = CommandPaletteDataSourceSnapshot(scope = scope, connected = false, locale = activeLocale)
         val palette =
             CommandPaletteController(
                 CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()),
+                context = TestXmlResources.multiLocaleContext { activeLocale },
                 onDispatchTarget = { _, item -> sent += item },
             )
         palette.updateSnapshot(snapshot)
@@ -918,7 +933,8 @@ class CommandPaletteTest {
         val previous = palette.retainFirstSubmission()
         val before = palette.currentHits().first().item
         assertEquals(CommandPaletteSettingRoute.INTERFACE_PRESET, (before.target as CommandPaletteTarget.OpenSetting).route)
-        palette.updateSnapshot(snapshot.copy(locale = HermesLocale.EN))
+        activeLocale = HermesLocale.EN
+        palette.updateSnapshot(snapshot.copy(locale = activeLocale))
         previous()
         assertTrue(sent.isEmpty())
         assertEquals("تخطيط القائمة", palette.query)
@@ -934,10 +950,11 @@ class CommandPaletteTest {
 
     @Test
     fun localizedLayoutGuideAndSectionNamesStaySearchableOfflineAfterChangingLanguage() {
+        val ctx = TestXmlResources.multiLocaleContext(HermesLocale.ZH_CN)
         val tracker = CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore())
         val engine = CommandPaletteSearchEngine(tracker)
         val snapshot = sampleSnapshot(connected = false).copy(locale = HermesLocale.ZH_CN)
-        val items = CommandPaletteIndexBuilder.buildItems(snapshot)
+        val items = CommandPaletteIndexBuilder.buildItems(snapshot, ctx)
 
         fun route(query: String): CommandPaletteTarget {
             val first = engine.search(items, query, snapshot.scope.storageKey).first().item
@@ -946,20 +963,20 @@ class CommandPaletteTest {
         }
         for (source in HermesLocale.explicitLocales) {
             for (section in SettingsSectionLink.entries) {
-                val query = AppStrings.resolve(source, section.titleKey)
+                val query = TestXmlResources.getString(source, section.titleRes)
                 assertEquals(query, CommandPaletteTarget.OpenSettingsSection(section), route(query))
-                assertEquals(query, section.page, filterLocalSettingsEntries(query).first().localPage)
+                assertEquals(query, section.page, filterLocalSettingsEntries(query, ctx).first().localPage)
             }
-            for (key in listOf(AppStringKey.PRESET_QUICK, AppStringKey.PRESET_LAYOUT)) {
-                val query = AppStrings.resolve(source, key)
+            for (resId in listOf(R.string.parity_preset_quick, R.string.parity_preset_layout)) {
+                val query = TestXmlResources.getString(source, resId)
                 val target = route(query) as CommandPaletteTarget.OpenSetting
                 assertEquals(query, CommandPaletteSettingRoute.INTERFACE_PRESET, target.route)
-                assertEquals(query, "preset", filterLocalSettingsEntries(query).first().localPage)
+                assertEquals(query, "preset", filterLocalSettingsEntries(query, ctx).first().localPage)
             }
-            val guide = AppStrings.resolve(source, AppStringKey.START_GUIDE)
+            val guide = TestXmlResources.getString(source, R.string.parity_start_guide)
             val target = route(guide) as CommandPaletteTarget.OpenSetting
             assertEquals(guide, CommandPaletteSettingRoute.USAGE_GUIDE, target.route)
-            assertEquals(guide, ParityRoute.OnboardingReplay, filterParityRouteCatalog(guide).first().route)
+            assertEquals(guide, ParityRoute.OnboardingReplay, filterParityRouteCatalog(guide, ctx).first().route)
         }
         val chat = route("会话内的右上角菜单") as CommandPaletteTarget.OpenSetting
         assertEquals(CommandPaletteSettingRoute.INTERFACE_PRESET, chat.route)
@@ -972,17 +989,18 @@ class CommandPaletteTest {
         val tracker = CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore())
         val engine = CommandPaletteSearchEngine(tracker)
         for (locale in listOf(HermesLocale.EN, HermesLocale.AR, HermesLocale.ZH_CN, HermesLocale.JA)) {
+            val ctx = TestXmlResources.multiLocaleContext(locale)
             val snapshot = sampleSnapshot(connected = false).copy(locale = locale)
-            val items = CommandPaletteIndexBuilder.buildItems(snapshot)
+            val items = CommandPaletteIndexBuilder.buildItems(snapshot, ctx)
             val key = snapshot.scope.storageKey
             repeat(15) { tracker.recordUse(key, "setting:interface_preset") }
             for (section in SettingsSectionLink.entries) {
-                for (query in section.searchTitles) {
+                for (query in section.searchTitles(ctx)) {
                     val first = engine.search(items, query, key).first().item
                     assertEquals(query, CommandPaletteTarget.OpenSettingsSection(section), first.target)
-                    assertEquals(query, AppStrings.resolve(locale, section.titleKey), first.title)
-                    assertEquals(query, AppStrings.resolve(locale, section.summaryKey), first.subtitle)
-                    assertEquals(query, section.page, filterLocalSettingsEntries(query, locale).first().localPage)
+                    assertEquals(query, TestXmlResources.getString(locale, section.titleRes), first.title)
+                    assertEquals(query, TestXmlResources.getString(locale, section.summaryRes), first.subtitle)
+                    assertEquals(query, section.page, filterLocalSettingsEntries(query, ctx, locale).first().localPage)
                 }
             }
         }

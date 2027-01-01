@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.res.Resources
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,7 +36,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,7 +91,7 @@ internal fun SessionToolsSheet(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = if (title.isBlank()) hermesString(AppStringKey.CHAT_NEW) else title,
+                    text = if (title.isBlank()) stringResource(R.string.parity_chat_new) else title,
                     style = typography.titleLargeEmphasized,
                     color = scheme.onSurface,
                     maxLines = 1,
@@ -101,9 +104,10 @@ internal fun SessionToolsSheet(
 
             if (parameterState != null && parameterState.visible && onOpenModelParameters != null) {
                 val locale = LocalHermesLocale.current
+                val resources = LocalResources.current
                 val modelLabel =
                     if (parameterState.model.isBlank()) {
-                        hermesString(AppStringKey.TOOLS_NO_MODEL)
+                        stringResource(R.string.parity_tools_no_model)
                     } else {
                         locale.isolateTitle(shortModelDisplayName(parameterState.model))
                     }
@@ -111,10 +115,11 @@ internal fun SessionToolsSheet(
                     buildList {
                         add(modelLabel)
                         if (parameterState.canSwitchReasoning) {
-                            add(hermesString(AppStringKey.TOOLS_REASONING, reasoningEffortLabel(parameterState.reasoningEffort, locale)))
+                            val effort = reasoningEffortLabel(parameterState.reasoningEffort, resources, locale)
+                            add(stringResource(R.string.parity_tools_reasoning, effort))
                         }
                         if (parameterState.canToggleFast && parameterState.serviceTier.equals("fast", ignoreCase = true)) {
-                            add(hermesString(AppStringKey.TOOLS_FAST))
+                            add(stringResource(R.string.parity_tools_fast))
                         }
                     }.joinToString(" · ")
                 SegmentedListItem(
@@ -166,7 +171,7 @@ internal fun SessionToolsSheet(
                     },
                 ) {
                     Text(
-                        text = hermesString(AppStringKey.TOOLS_PARAMS),
+                        text = stringResource(R.string.parity_tools_params),
                         style = typography.titleSmallEmphasized,
                     )
                 }
@@ -178,7 +183,7 @@ internal fun SessionToolsSheet(
                     baseToolActions +
                         ConversationAction(
                             id = ConversationActionId.ContextUsage,
-                            subtitle = contextSummary.toolsUsageLabel(LocalHermesLocale.current),
+                            subtitle = contextSummary.toolsUsageLabel(LocalResources.current, LocalHermesLocale.current),
                             onClick = onOpenContextUsage,
                         )
                 } else {
@@ -186,7 +191,7 @@ internal fun SessionToolsSheet(
                 }
             if (toolActions.isNotEmpty()) {
                 ToolActionGridSection(
-                    title = hermesString(ConversationActionSection.Tools.titleKey),
+                    title = stringResource(ConversationActionSection.Tools.titleRes),
                     actions = toolActions,
                     onDismiss = onDismiss,
                 )
@@ -201,7 +206,7 @@ internal fun SessionToolsSheet(
                 val sectionActions = actions.filter { it.section == section }
                 if (sectionActions.isNotEmpty()) {
                     SegmentedActionSection(
-                        title = hermesString(section.titleKey),
+                        title = stringResource(section.titleRes),
                         actions = sectionActions,
                         onDismiss = onDismiss,
                     )
@@ -215,8 +220,8 @@ internal fun SessionToolsSheet(
 private fun DisplayModeSection(settings: TranscriptDisplaySettings) {
     val modes = TranscriptDisplayMode.entries
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SheetSectionLabel(hermesString(AppStringKey.TOOLS_MESSAGES))
-        val labels = modes.map { hermesString(it.labelKey) }
+        SheetSectionLabel(stringResource(R.string.parity_tools_messages))
+        val labels = modes.map { stringResource(it.labelKey) }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val density = LocalDensity.current
             val measure = rememberTextMeasurer()
@@ -317,7 +322,7 @@ private fun ToolActionGridSection(
                             }
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = hermesString(action.id.labelKey),
+                                    text = stringResource(action.id.labelRes),
                                     style = typography.titleSmallEmphasized,
                                     color = scheme.onSurface,
                                 )
@@ -423,7 +428,7 @@ private fun SegmentedActionSection(
                     },
                 ) {
                     Text(
-                        text = hermesString(action.id.labelKey),
+                        text = stringResource(action.id.labelRes),
                         style = typography.titleSmallEmphasized,
                     )
                 }
@@ -446,23 +451,26 @@ private fun SheetSectionLabel(text: String) {
 
 @Composable
 private fun ConversationAction.localizedSubtitle(): String? =
-    id.subtitleKey?.let { hermesString(it) } ?: subtitle?.takeIf(String::isNotBlank)
+    id.subtitleRes?.let { stringResource(it) } ?: subtitle?.takeIf(String::isNotBlank)
 
-internal fun SessionContextSummary.toolsUsageLabel(locale: HermesLocale): String {
+internal fun SessionContextSummary.toolsUsageLabel(
+    resources: Resources,
+    locale: HermesLocale,
+): String {
     fun isolate(value: String): String = if (locale.isRtl) "\u2066$value\u2069" else value
 
     if (knownUsedTokens == null) {
-        val unknown = AppStrings.resolve(locale, AppStringKey.TOOLS_USAGE_UNKNOWN)
+        val unknown = resources.getString(R.string.parity_tools_usage_unknown)
         if (maxTokens <= 0) return unknown
-        val capacity = AppStrings.resolve(locale, AppStringKey.TOOLS_CAPACITY, isolate(formatTokenCount(maxTokens)))
+        val capacity = resources.getString(R.string.parity_tools_capacity, isolate(formatTokenCount(maxTokens)))
         return "$unknown · $capacity"
     }
     val percent = usagePercent
     if (percent == null) {
-        val usedKey = if (estimated) AppStringKey.TOOLS_ESTIMATED else AppStringKey.TOOLS_USED
-        return AppStrings.resolve(locale, usedKey, isolate(formatTokenCount(usedTokens)))
+        val usedRes = if (estimated) R.string.parity_tools_estimated else R.string.parity_tools_used
+        return resources.getString(usedRes, isolate(formatTokenCount(usedTokens)))
     }
-    val key = if (estimated) AppStringKey.TOOLS_USAGE_ESTIMATE else AppStringKey.TOOLS_USAGE
+    val res = if (estimated) R.string.parity_tools_usage_estimate else R.string.parity_tools_usage
     val ratio = isolate("${formatTokenCount(usedTokens)} / ${formatTokenCount(maxTokens)}")
-    return AppStrings.resolve(locale, key, isolate("$percent%"), ratio)
+    return resources.getString(res, isolate("$percent%"), ratio)
 }

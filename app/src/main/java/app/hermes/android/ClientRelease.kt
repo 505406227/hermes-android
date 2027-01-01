@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.res.Resources
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -139,20 +140,20 @@ private fun formatDisplayVersion(versionName: String): String = versionName.trim
 
 internal fun resolveCurrentVersionLabel(
     currentVersionName: String,
-    locale: HermesLocale = HermesLocale.ZH_CN,
-): String = AppStrings.resolve(locale, AppStringKey.UPDATE_CURRENT_VERSION, formatDisplayVersion(currentVersionName))
+    resources: Resources,
+): String = resources.getString(R.string.parity_update_current_version, formatDisplayVersion(currentVersionName))
 
 internal fun resolveNewVersionTitle(
     versionName: String,
-    locale: HermesLocale = HermesLocale.ZH_CN,
-): String = AppStrings.resolve(locale, AppStringKey.UPDATE_NEW_VERSION_TITLE, formatDisplayVersion(versionName))
+    resources: Resources,
+): String = resources.getString(R.string.parity_update_new_version_title, formatDisplayVersion(versionName))
 
 internal fun resolveUpdateVersionLabels(
     currentVersionName: String,
     currentVersionCode: Long,
     latestVersionName: String,
     latestVersionCode: Long,
-    locale: HermesLocale = HermesLocale.ZH_CN,
+    resources: Resources,
 ): UpdateVersionLabels {
     val latestDisplay = formatDisplayVersion(latestVersionName)
     val sameRevision =
@@ -165,30 +166,34 @@ internal fun resolveUpdateVersionLabels(
     if (!sameRevision) {
         return UpdateVersionLabels(
             isSameUpstreamRevision = false,
-            currentLabel = resolveCurrentVersionLabel(currentVersionName, locale),
-            offerTitle = AppStrings.resolve(locale, AppStringKey.UPDATE_NEW_VERSION_TITLE, latestDisplay),
+            currentLabel = resolveCurrentVersionLabel(currentVersionName, resources),
+            offerTitle = resources.getString(R.string.parity_update_new_version_title, latestDisplay),
             offerDetail = null,
-            bannerAvailableLabel = AppStrings.resolve(locale, AppStringKey.UPDATE_BANNER_NEW_VERSION, latestDisplay),
-            bannerReadyLabel = AppStrings.resolve(locale, AppStringKey.UPDATE_BANNER_NEW_VERSION_READY, latestDisplay),
+            bannerAvailableLabel = resources.getString(R.string.parity_update_banner_new_version, latestDisplay),
+            bannerReadyLabel = resources.getString(R.string.parity_update_banner_new_version_ready, latestDisplay),
             overviewBadge = "v$latestDisplay",
         )
     }
     val currentDisplay = formatDisplayVersion(currentVersionName)
-    val revisionName = AppStrings.resolve(locale, AppStringKey.UPDATE_REVISION_LABEL, latestDisplay)
+    val revisionName = resources.getString(R.string.parity_update_revision_label, latestDisplay)
     return UpdateVersionLabels(
         isSameUpstreamRevision = true,
-        currentLabel = AppStrings.resolve(locale, AppStringKey.UPDATE_CURRENT_WITH_BUILD, currentDisplay, currentVersionCode),
-        offerTitle = AppStrings.resolve(locale, AppStringKey.UPDATE_AVAILABLE_TITLE),
+        currentLabel =
+            resources.getString(
+                R.string.parity_update_current_with_build,
+                currentDisplay,
+                currentVersionCode,
+            ),
+        offerTitle = resources.getString(R.string.parity_update_available_title),
         offerDetail =
-            AppStrings.resolve(
-                locale,
-                AppStringKey.UPDATE_REVISION_DETAIL,
+            resources.getString(
+                R.string.parity_update_revision_detail,
                 revisionName,
                 currentVersionCode,
                 latestVersionCode,
             ),
-        bannerAvailableLabel = AppStrings.resolve(locale, AppStringKey.UPDATE_BANNER_REVISION, revisionName),
-        bannerReadyLabel = AppStrings.resolve(locale, AppStringKey.UPDATE_BANNER_REVISION_READY, revisionName),
+        bannerAvailableLabel = resources.getString(R.string.parity_update_banner_revision, revisionName),
+        bannerReadyLabel = resources.getString(R.string.parity_update_banner_revision_ready, revisionName),
         overviewBadge = revisionName,
     )
 }

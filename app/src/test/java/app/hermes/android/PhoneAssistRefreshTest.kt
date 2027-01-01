@@ -59,89 +59,94 @@ class PhoneAssistRefreshTest {
 
     @Test
     fun switchStateTracksAccessibilityTransitionsAcrossGrantHealthStates() {
+        val activeOff =
+            computePhoneControlSwitchState(
+                grantActive = true,
+                accessibilityEnabled = false,
+                returnedWithoutAccessibility = false,
+                grantHealth = PhoneControlGrantHealth.FullActive,
+            )
+        val activeOn =
+            computePhoneControlSwitchState(
+                grantActive = true,
+                accessibilityEnabled = true,
+                returnedWithoutAccessibility = false,
+                grantHealth = PhoneControlGrantHealth.FullActive,
+            )
+        val activeOffAgain =
+            computePhoneControlSwitchState(
+                grantActive = true,
+                accessibilityEnabled = false,
+                returnedWithoutAccessibility = false,
+                grantHealth = PhoneControlGrantHealth.FullActive,
+            )
+        assertFalse(activeOff.checked)
+        assertEquals(R.string.parity_control_need_access, activeOff.subtitleRes)
+        assertTrue(activeOn.checked)
+        assertEquals(R.string.parity_control_active, activeOn.subtitleRes)
+        assertFalse(activeOffAgain.checked)
+        assertEquals(R.string.parity_control_need_access, activeOffAgain.subtitleRes)
+
+        val declinedOff =
+            computePhoneControlSwitchState(
+                grantActive = false,
+                accessibilityEnabled = false,
+                returnedWithoutAccessibility = true,
+                grantHealth = PhoneControlGrantHealth.Inactive,
+            )
+        val declinedOn =
+            computePhoneControlSwitchState(
+                grantActive = false,
+                accessibilityEnabled = true,
+                returnedWithoutAccessibility = true,
+                grantHealth = PhoneControlGrantHealth.Inactive,
+            )
+        val clearedOff =
+            computePhoneControlSwitchState(
+                grantActive = false,
+                accessibilityEnabled = false,
+                returnedWithoutAccessibility = false,
+                grantHealth = PhoneControlGrantHealth.Inactive,
+            )
+        assertFalse(declinedOff.checked)
+        assertEquals(R.string.parity_control_need_access, declinedOff.subtitleRes)
+        assertFalse(declinedOn.checked)
+        assertEquals(R.string.parity_control_off, declinedOn.subtitleRes)
+        assertFalse(clearedOff.checked)
+        assertEquals(R.string.parity_control_off, clearedOff.subtitleRes)
+
+        val stoppedOff =
+            computePhoneControlSwitchState(
+                grantActive = false,
+                accessibilityEnabled = false,
+                returnedWithoutAccessibility = false,
+                grantHealth = PhoneControlGrantHealth.StoppedByUser,
+            )
+        val stoppedOn =
+            computePhoneControlSwitchState(
+                grantActive = false,
+                accessibilityEnabled = true,
+                returnedWithoutAccessibility = false,
+                grantHealth = PhoneControlGrantHealth.StoppedByUser,
+            )
+        assertFalse(stoppedOff.checked)
+        assertEquals(R.string.parity_control_paused, stoppedOff.subtitleRes)
+        assertFalse(stoppedOn.checked)
+        assertEquals(R.string.parity_control_paused, stoppedOn.subtitleRes)
+
         for (locale in listOf(HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR)) {
-            val activeOff =
-                computePhoneControlSwitchState(
-                    grantActive = true,
-                    accessibilityEnabled = false,
-                    returnedWithoutAccessibility = false,
-                    grantHealth = PhoneControlGrantHealth.FullActive,
-                    locale = locale,
-                )
-            val activeOn =
-                computePhoneControlSwitchState(
-                    grantActive = true,
-                    accessibilityEnabled = true,
-                    returnedWithoutAccessibility = false,
-                    grantHealth = PhoneControlGrantHealth.FullActive,
-                    locale = locale,
-                )
-            val activeOffAgain =
-                computePhoneControlSwitchState(
-                    grantActive = true,
-                    accessibilityEnabled = false,
-                    returnedWithoutAccessibility = false,
-                    grantHealth = PhoneControlGrantHealth.FullActive,
-                    locale = locale,
-                )
-            assertFalse(activeOff.checked)
-            assertEquals(AppStrings.resolve(locale, AppStringKey.CONTROL_NEED_ACCESS), activeOff.subtitle)
-            assertTrue(activeOn.checked)
-            assertEquals(AppStrings.resolve(locale, AppStringKey.CONTROL_ACTIVE), activeOn.subtitle)
-            assertFalse(activeOffAgain.checked)
-            assertEquals(AppStrings.resolve(locale, AppStringKey.CONTROL_NEED_ACCESS), activeOffAgain.subtitle)
-
-            val declinedOff =
-                computePhoneControlSwitchState(
-                    grantActive = false,
-                    accessibilityEnabled = false,
-                    returnedWithoutAccessibility = true,
-                    grantHealth = PhoneControlGrantHealth.Inactive,
-                    locale = locale,
-                )
-            val declinedOn =
-                computePhoneControlSwitchState(
-                    grantActive = false,
-                    accessibilityEnabled = true,
-                    returnedWithoutAccessibility = true,
-                    grantHealth = PhoneControlGrantHealth.Inactive,
-                    locale = locale,
-                )
-            val clearedOff =
-                computePhoneControlSwitchState(
-                    grantActive = false,
-                    accessibilityEnabled = false,
-                    returnedWithoutAccessibility = false,
-                    grantHealth = PhoneControlGrantHealth.Inactive,
-                    locale = locale,
-                )
-            assertFalse(declinedOff.checked)
-            assertEquals(AppStrings.resolve(locale, AppStringKey.CONTROL_NEED_ACCESS), declinedOff.subtitle)
-            assertFalse(declinedOn.checked)
-            assertEquals(AppStrings.resolve(locale, AppStringKey.CONTROL_OFF), declinedOn.subtitle)
-            assertFalse(clearedOff.checked)
-            assertEquals(AppStrings.resolve(locale, AppStringKey.CONTROL_OFF), clearedOff.subtitle)
-
-            val stoppedOff =
-                computePhoneControlSwitchState(
-                    grantActive = false,
-                    accessibilityEnabled = false,
-                    returnedWithoutAccessibility = false,
-                    grantHealth = PhoneControlGrantHealth.StoppedByUser,
-                    locale = locale,
-                )
-            val stoppedOn =
-                computePhoneControlSwitchState(
-                    grantActive = false,
-                    accessibilityEnabled = true,
-                    returnedWithoutAccessibility = false,
-                    grantHealth = PhoneControlGrantHealth.StoppedByUser,
-                    locale = locale,
-                )
-            assertFalse(stoppedOff.checked)
-            assertEquals(AppStrings.resolve(locale, AppStringKey.CONTROL_PAUSED), stoppedOff.subtitle)
-            assertFalse(stoppedOn.checked)
-            assertEquals(AppStrings.resolve(locale, AppStringKey.CONTROL_PAUSED), stoppedOn.subtitle)
+            for (resId in listOf(
+                activeOff.subtitleRes,
+                activeOn.subtitleRes,
+                declinedOn.subtitleRes,
+                stoppedOff.subtitleRes,
+            )) {
+                val text = TestXmlResources.getString(locale, resId)
+                assertTrue(text.isNotBlank())
+                if (locale != HermesLocale.ZH_CN) {
+                    assertFalse("$locale $resId leaked Han: $text", text.any { it in '一'..'龥' })
+                }
+            }
         }
     }
 }

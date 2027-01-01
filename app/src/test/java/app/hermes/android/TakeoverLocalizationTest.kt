@@ -10,68 +10,68 @@ import java.util.Locale
 class TakeoverLocalizationTest {
     private val takeoverKeys =
         listOf(
-            AppStringKey.GUIDE_NOTICE_CHANNEL_NAME,
-            AppStringKey.GUIDE_NOTICE_READY,
-            AppStringKey.GUIDE_NOTICE_WATCHING,
-            AppStringKey.GUIDE_NOTICE_OPERATING,
-            AppStringKey.PHONE_CONTROL_PAUSED_TITLE,
-            AppStringKey.PHONE_CONTROL_PAUSE,
-            AppStringKey.PHONE_CONTROL_RESUME,
-            AppStringKey.GUIDE_NOTICE_END,
-            AppStringKey.GUIDE_NOTICE_OPTION_TITLE,
-            AppStringKey.GUIDE_NOTICE_OPTION_ENABLE,
-            AppStringKey.PHONE_CONTROL_PAUSE_REASON_MANUAL,
-            AppStringKey.PHONE_CONTROL_PAUSE_REASON_USER_TOUCH,
-            AppStringKey.PHONE_CONTROL_PAUSE_REASON_USER_INTERACTION,
-            AppStringKey.PHONE_CONTROL_PAUSE_REASON_GESTURE_CANCELLED,
-            AppStringKey.PHONE_ASSIST_MOVE_HANDLE,
-            AppStringKey.PHONE_ASSIST_FILL_HERE,
-            AppStringKey.PHONE_ASSIST_READ_PAGE,
-            AppStringKey.PHONE_ASSIST_COLLECT,
-            AppStringKey.PHONE_CONTROL_STOP,
+            R.string.parity_guide_notice_channel_name,
+            R.string.parity_guide_notice_ready,
+            R.string.parity_guide_notice_watching,
+            R.string.parity_guide_notice_operating,
+            R.string.parity_phone_control_paused_title,
+            R.string.parity_phone_control_pause,
+            R.string.parity_phone_control_resume,
+            R.string.parity_guide_notice_end,
+            R.string.parity_guide_notice_option_title,
+            R.string.parity_guide_notice_option_enable,
+            R.string.parity_phone_control_pause_reason_manual,
+            R.string.parity_phone_control_pause_reason_user_touch,
+            R.string.parity_phone_control_pause_reason_user_interaction,
+            R.string.parity_phone_control_pause_reason_gesture_cancelled,
+            R.string.parity_phone_assist_move_handle,
+            R.string.parity_phone_assist_fill_here,
+            R.string.parity_phone_assist_read_page,
+            R.string.parity_phone_assist_collect,
+            R.string.parity_phone_control_stop,
         )
 
     private val liveBannerKeys =
         listOf(
-            AppStringKey.MOBILE_LIVE_BANNER_OPEN_GRANTS,
-            AppStringKey.MOBILE_LIVE_BANNER_STOP_DESC,
-            AppStringKey.MOBILE_CAPABILITY_CALENDAR,
-            AppStringKey.MOBILE_CAPABILITY_REMINDERS,
-            AppStringKey.MOBILE_CAPABILITY_LOCATION,
-            AppStringKey.MOBILE_CAPABILITY_CONTACTS,
-            AppStringKey.MOBILE_CAPABILITY_HEALTH,
-            AppStringKey.MOBILE_CAPABILITY_FILES,
-            AppStringKey.MOBILE_CAPABILITY_NOTIFICATIONS,
-            AppStringKey.MOBILE_CAPABILITY_DEVICE_EXECUTION,
-            AppStringKey.MOBILE_STATUS_QUEUED,
-            AppStringKey.MOBILE_STATUS_AWAITING_CONFIRMATION,
-            AppStringKey.MOBILE_STATUS_RUNNING,
-            AppStringKey.MOBILE_STATUS_SUCCEEDED,
-            AppStringKey.MOBILE_STATUS_FAILED,
-            AppStringKey.MOBILE_STATUS_DENIED,
-            AppStringKey.MOBILE_STATUS_CANCELLED_BY_REVOCATION,
-            AppStringKey.MOBILE_STATUS_CANCELLED_BY_USER,
-            AppStringKey.MOBILE_STATUS_TIMED_OUT,
-            AppStringKey.MOBILE_OP_VIEW_CALENDAR,
-            AppStringKey.MOBILE_OP_CREATE_EVENT,
-            AppStringKey.MOBILE_OP_LIST_CALENDARS,
-            AppStringKey.MOBILE_OP_FIND_EVENTS,
-            AppStringKey.MOBILE_OP_RESCHEDULE_EVENT,
-            AppStringKey.MOBILE_OP_UPDATE_EVENT,
-            AppStringKey.MOBILE_OP_DELETE_EVENT,
-            AppStringKey.MOBILE_OP_LIST_REMINDERS,
-            AppStringKey.MOBILE_OP_CREATE_REMINDER,
-            AppStringKey.MOBILE_OP_COMPLETE_REMINDER,
-            AppStringKey.MOBILE_OP_UPDATE_REMINDER,
-            AppStringKey.MOBILE_OP_LIST_ALARMS,
-            AppStringKey.MOBILE_OP_CREATE_ALARM,
-            AppStringKey.MOBILE_OP_CANCEL_ALARM,
-            AppStringKey.MOBILE_OP_START_TIMER,
-            AppStringKey.MOBILE_OP_READ_LOCATION,
-            AppStringKey.MOBILE_OP_SEARCH_CONTACTS,
-            AppStringKey.MOBILE_OP_READ_HEALTH,
-            AppStringKey.MOBILE_OP_LOG_HEALTH,
-            AppStringKey.MOBILE_OP_GENERIC,
+            R.string.parity_mobile_live_banner_open_grants,
+            R.string.parity_mobile_live_banner_stop_desc,
+            R.string.parity_mobile_capability_calendar,
+            R.string.parity_mobile_capability_reminders,
+            R.string.parity_mobile_capability_location,
+            R.string.parity_mobile_capability_contacts,
+            R.string.parity_mobile_capability_health,
+            R.string.parity_mobile_capability_files,
+            R.string.parity_mobile_capability_notifications,
+            R.string.parity_mobile_capability_device_execution,
+            R.string.parity_mobile_status_queued,
+            R.string.parity_mobile_status_awaiting_confirmation,
+            R.string.parity_mobile_status_running,
+            R.string.parity_mobile_status_succeeded,
+            R.string.parity_mobile_status_failed,
+            R.string.parity_mobile_status_denied,
+            R.string.parity_mobile_status_cancelled_by_revocation,
+            R.string.parity_mobile_status_cancelled_by_user,
+            R.string.parity_mobile_status_timed_out,
+            R.string.parity_mobile_op_view_calendar,
+            R.string.parity_mobile_op_create_event,
+            R.string.parity_mobile_op_list_calendars,
+            R.string.parity_mobile_op_find_events,
+            R.string.parity_mobile_op_reschedule_event,
+            R.string.parity_mobile_op_update_event,
+            R.string.parity_mobile_op_delete_event,
+            R.string.parity_mobile_op_list_reminders,
+            R.string.parity_mobile_op_create_reminder,
+            R.string.parity_mobile_op_complete_reminder,
+            R.string.parity_mobile_op_update_reminder,
+            R.string.parity_mobile_op_list_alarms,
+            R.string.parity_mobile_op_create_alarm,
+            R.string.parity_mobile_op_cancel_alarm,
+            R.string.parity_mobile_op_start_timer,
+            R.string.parity_mobile_op_read_location,
+            R.string.parity_mobile_op_search_contacts,
+            R.string.parity_mobile_op_read_health,
+            R.string.parity_mobile_op_log_health,
+            R.string.parity_mobile_op_generic,
         )
 
     private val knownOperations =
@@ -114,20 +114,25 @@ class TakeoverLocalizationTest {
 
     @Test
     fun guideNoticeStatusesAndPauseReasonsLocalizeAcrossZhEnArAndJa() {
-        assertEquals("已允许操作手机", GuideNoticeStatus.Ready.localizedTitle(HermesLocale.ZH_CN))
-        assertEquals("正在查看屏幕", GuideNoticeStatus.Watching.localizedTitle(HermesLocale.ZH_CN))
-        assertEquals("正在帮你操作", GuideNoticeStatus.Operating.localizedTitle(HermesLocale.ZH_CN))
-        assertEquals("手机操作已暂停", GuideNoticeStatus.Paused.localizedTitle(HermesLocale.ZH_CN))
+        val zhCtx = TestXmlResources.contextFor(HermesLocale.ZH_CN)
+        val enCtx = TestXmlResources.contextFor(HermesLocale.EN)
+        val arCtx = TestXmlResources.contextFor(HermesLocale.AR)
+        val jaCtx = TestXmlResources.contextFor(HermesLocale.JA)
 
-        assertEquals("Phone control allowed", GuideNoticeStatus.Ready.localizedTitle(HermesLocale.EN))
-        assertEquals("Viewing screen", GuideNoticeStatus.Watching.localizedTitle(HermesLocale.EN))
-        assertEquals("Performing actions for you", GuideNoticeStatus.Operating.localizedTitle(HermesLocale.EN))
-        assertEquals("Phone control paused", GuideNoticeStatus.Paused.localizedTitle(HermesLocale.EN))
+        assertEquals("已允许操作手机", GuideNoticeStatus.Ready.localizedTitle(zhCtx, HermesLocale.ZH_CN))
+        assertEquals("正在查看屏幕", GuideNoticeStatus.Watching.localizedTitle(zhCtx, HermesLocale.ZH_CN))
+        assertEquals("正在帮你操作", GuideNoticeStatus.Operating.localizedTitle(zhCtx, HermesLocale.ZH_CN))
+        assertEquals("手机操作已暂停", GuideNoticeStatus.Paused.localizedTitle(zhCtx, HermesLocale.ZH_CN))
+
+        assertEquals("Phone control allowed", GuideNoticeStatus.Ready.localizedTitle(enCtx, HermesLocale.EN))
+        assertEquals("Viewing screen", GuideNoticeStatus.Watching.localizedTitle(enCtx, HermesLocale.EN))
+        assertEquals("Performing actions for you", GuideNoticeStatus.Operating.localizedTitle(enCtx, HermesLocale.EN))
+        assertEquals("Phone control paused", GuideNoticeStatus.Paused.localizedTitle(enCtx, HermesLocale.EN))
 
         for (status in GuideNoticeStatus.entries) {
-            val en = status.localizedTitle(HermesLocale.EN)
-            val ar = status.localizedTitle(HermesLocale.AR)
-            val ja = status.localizedTitle(HermesLocale.JA)
+            val en = status.localizedTitle(enCtx, HermesLocale.EN)
+            val ar = status.localizedTitle(arCtx, HermesLocale.AR)
+            val ja = status.localizedTitle(jaCtx, HermesLocale.JA)
             assertTrue("EN $status must not contain Han: $en", !containsHan(en))
             assertTrue("AR $status must not contain Han: $ar", !containsHan(ar))
             assertTrue("AR $status must use Arabic script: $ar", containsArabic(ar))
@@ -136,10 +141,10 @@ class TakeoverLocalizationTest {
         }
 
         for (reason in GuidePauseReason.entries) {
-            val zh = reason.localizedLabel(HermesLocale.ZH_CN)
-            val en = reason.localizedLabel(HermesLocale.EN)
-            val ar = reason.localizedLabel(HermesLocale.AR)
-            val ja = reason.localizedLabel(HermesLocale.JA)
+            val zh = reason.localizedLabel(zhCtx, HermesLocale.ZH_CN)
+            val en = reason.localizedLabel(enCtx, HermesLocale.EN)
+            val ar = reason.localizedLabel(arCtx, HermesLocale.AR)
+            val ja = reason.localizedLabel(jaCtx, HermesLocale.JA)
             assertTrue("ZH $reason blank", zh.isNotBlank())
             assertFalse("EN $reason leaked Han: $en", containsHan(en))
             assertFalse("AR $reason leaked Han: $ar", containsHan(ar))
@@ -151,45 +156,45 @@ class TakeoverLocalizationTest {
 
     @Test
     fun pauseResumeStopAndOverlayActionsHaveZeroChineseLeakOutsideZhAndJa() {
-        assertEquals("暂停", AppStrings.resolve(HermesLocale.ZH_CN, AppStringKey.PHONE_CONTROL_PAUSE))
-        assertEquals("继续操作", AppStrings.resolve(HermesLocale.ZH_CN, AppStringKey.PHONE_CONTROL_RESUME))
-        assertEquals("结束", AppStrings.resolve(HermesLocale.ZH_CN, AppStringKey.GUIDE_NOTICE_END))
-        assertEquals("停止", AppStrings.resolve(HermesLocale.ZH_CN, AppStringKey.PHONE_CONTROL_STOP))
-        assertEquals("填入此处", AppStrings.resolve(HermesLocale.ZH_CN, AppStringKey.PHONE_ASSIST_FILL_HERE))
-        assertEquals("读取本页", AppStrings.resolve(HermesLocale.ZH_CN, AppStringKey.PHONE_ASSIST_READ_PAGE))
-        assertEquals("连读", AppStrings.resolve(HermesLocale.ZH_CN, AppStringKey.PHONE_ASSIST_COLLECT))
-        assertEquals("完成 · 3", AppStrings.resolve(HermesLocale.ZH_CN, AppStringKey.PHONE_ASSIST_COLLECT_DONE, 3))
+        assertEquals("暂停", TestXmlResources.getString(HermesLocale.ZH_CN, R.string.parity_phone_control_pause))
+        assertEquals("继续操作", TestXmlResources.getString(HermesLocale.ZH_CN, R.string.parity_phone_control_resume))
+        assertEquals("结束", TestXmlResources.getString(HermesLocale.ZH_CN, R.string.parity_guide_notice_end))
+        assertEquals("停止", TestXmlResources.getString(HermesLocale.ZH_CN, R.string.parity_phone_control_stop))
+        assertEquals("填入此处", TestXmlResources.getString(HermesLocale.ZH_CN, R.string.parity_phone_assist_fill_here))
+        assertEquals("读取本页", TestXmlResources.getString(HermesLocale.ZH_CN, R.string.parity_phone_assist_read_page))
+        assertEquals("连读", TestXmlResources.getString(HermesLocale.ZH_CN, R.string.parity_phone_assist_collect))
+        assertEquals("完成 · 3", TestXmlResources.getString(HermesLocale.ZH_CN, R.string.parity_phone_assist_collect_done, 3))
 
-        assertEquals("Pause", AppStrings.resolve(HermesLocale.EN, AppStringKey.PHONE_CONTROL_PAUSE))
-        assertEquals("Resume", AppStrings.resolve(HermesLocale.EN, AppStringKey.PHONE_CONTROL_RESUME))
-        assertEquals("End", AppStrings.resolve(HermesLocale.EN, AppStringKey.GUIDE_NOTICE_END))
-        assertEquals("Stop", AppStrings.resolve(HermesLocale.EN, AppStringKey.PHONE_CONTROL_STOP))
-        assertEquals("Fill here", AppStrings.resolve(HermesLocale.EN, AppStringKey.PHONE_ASSIST_FILL_HERE))
-        assertEquals("Read page", AppStrings.resolve(HermesLocale.EN, AppStringKey.PHONE_ASSIST_READ_PAGE))
-        assertEquals("Keep reading", AppStrings.resolve(HermesLocale.EN, AppStringKey.PHONE_ASSIST_COLLECT))
-        assertEquals("Done · 3", AppStrings.resolve(HermesLocale.EN, AppStringKey.PHONE_ASSIST_COLLECT_DONE, 3))
+        assertEquals("Pause", TestXmlResources.getString(HermesLocale.EN, R.string.parity_phone_control_pause))
+        assertEquals("Resume", TestXmlResources.getString(HermesLocale.EN, R.string.parity_phone_control_resume))
+        assertEquals("End", TestXmlResources.getString(HermesLocale.EN, R.string.parity_guide_notice_end))
+        assertEquals("Stop", TestXmlResources.getString(HermesLocale.EN, R.string.parity_phone_control_stop))
+        assertEquals("Fill here", TestXmlResources.getString(HermesLocale.EN, R.string.parity_phone_assist_fill_here))
+        assertEquals("Read page", TestXmlResources.getString(HermesLocale.EN, R.string.parity_phone_assist_read_page))
+        assertEquals("Keep reading", TestXmlResources.getString(HermesLocale.EN, R.string.parity_phone_assist_collect))
+        assertEquals("Done · 3", TestXmlResources.getString(HermesLocale.EN, R.string.parity_phone_assist_collect_done, 3))
 
-        assertEquals("一時停止", AppStrings.resolve(HermesLocale.JA, AppStringKey.PHONE_CONTROL_PAUSE))
-        assertEquals("操作を再開", AppStrings.resolve(HermesLocale.JA, AppStringKey.PHONE_CONTROL_RESUME))
-        assertEquals("終了", AppStrings.resolve(HermesLocale.JA, AppStringKey.GUIDE_NOTICE_END))
-        assertEquals("停止", AppStrings.resolve(HermesLocale.JA, AppStringKey.PHONE_CONTROL_STOP))
-        assertEquals("ここに入力", AppStrings.resolve(HermesLocale.JA, AppStringKey.PHONE_ASSIST_FILL_HERE))
-        assertEquals("このページを読み取る", AppStrings.resolve(HermesLocale.JA, AppStringKey.PHONE_ASSIST_READ_PAGE))
-        assertEquals("連続読み取り", AppStrings.resolve(HermesLocale.JA, AppStringKey.PHONE_ASSIST_COLLECT))
-        assertEquals("完了 · 3", AppStrings.resolve(HermesLocale.JA, AppStringKey.PHONE_ASSIST_COLLECT_DONE, 3))
+        assertEquals("一時停止", TestXmlResources.getString(HermesLocale.JA, R.string.parity_phone_control_pause))
+        assertEquals("操作を再開", TestXmlResources.getString(HermesLocale.JA, R.string.parity_phone_control_resume))
+        assertEquals("終了", TestXmlResources.getString(HermesLocale.JA, R.string.parity_guide_notice_end))
+        assertEquals("停止", TestXmlResources.getString(HermesLocale.JA, R.string.parity_phone_control_stop))
+        assertEquals("ここに入力", TestXmlResources.getString(HermesLocale.JA, R.string.parity_phone_assist_fill_here))
+        assertEquals("このページを読み取る", TestXmlResources.getString(HermesLocale.JA, R.string.parity_phone_assist_read_page))
+        assertEquals("連続読み取り", TestXmlResources.getString(HermesLocale.JA, R.string.parity_phone_assist_collect))
+        assertEquals("完了 · 3", TestXmlResources.getString(HermesLocale.JA, R.string.parity_phone_assist_collect_done, 3))
 
         for (locale in HermesLocale.explicitLocales) {
-            for (key in takeoverKeys) {
-                val text = AppStrings.resolve(locale, key)
-                assertTrue("$locale $key must not be blank", text.isNotBlank())
+            for (resId in takeoverKeys) {
+                val text = TestXmlResources.getString(locale, resId)
+                assertTrue("$locale $resId must not be blank", text.isNotBlank())
                 if (locale != HermesLocale.ZH_CN && locale != HermesLocale.JA) {
-                    assertFalse("$locale $key leaked Han: $text", containsHan(text))
+                    assertFalse("$locale $resId leaked Han: $text", containsHan(text))
                 }
                 if (locale == HermesLocale.AR) {
-                    assertTrue("AR $key must use Arabic script: $text", containsArabic(text))
+                    assertTrue("AR $resId must use Arabic script: $text", containsArabic(text))
                 }
             }
-            val done = AppStrings.resolve(locale, AppStringKey.PHONE_ASSIST_COLLECT_DONE, 3)
+            val done = TestXmlResources.getString(locale, R.string.parity_phone_assist_collect_done, 3)
             assertTrue("$locale PHONE_ASSIST_COLLECT_DONE missing formatted count: $done", done.contains("3") || done.contains("٣"))
             if (locale != HermesLocale.ZH_CN && locale != HermesLocale.JA) {
                 assertFalse("$locale PHONE_ASSIST_COLLECT_DONE leaked Han: $done", containsHan(done))
@@ -206,9 +211,9 @@ class TakeoverLocalizationTest {
         val empty = resolveEffectiveLocale(HermesLocale.SYSTEM, listOf(Locale.ROOT))
         assertEquals(HermesLocale.EN, unsupported)
         assertEquals(HermesLocale.EN, empty)
-        for (key in takeoverKeys + liveBannerKeys) {
-            assertFalse("Fallback $key leaked Han", containsHan(AppStrings.resolve(unsupported, key)))
-            assertFalse("Empty fallback $key leaked Han", containsHan(AppStrings.resolve(empty, key)))
+        for (resId in takeoverKeys + liveBannerKeys) {
+            assertFalse("Fallback $resId leaked Han", containsHan(TestXmlResources.getString(unsupported, resId)))
+            assertFalse("Empty fallback $resId leaked Han", containsHan(TestXmlResources.getString(empty, resId)))
         }
     }
 
@@ -216,28 +221,29 @@ class TakeoverLocalizationTest {
     fun liveBannerKeysLocalizeAcrossZhEnArAndJaWithPlaceholdersReplaced() {
         val localizedLocales = listOf(HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR, HermesLocale.JA)
         for (locale in HermesLocale.explicitLocales) {
-            for (key in liveBannerKeys) {
-                val text = AppStrings.resolve(locale, key)
-                assertTrue("$locale $key must not be blank", text.isNotBlank())
+            for (resId in liveBannerKeys) {
+                val text = TestXmlResources.getString(locale, resId)
+                assertTrue("$locale $resId must not be blank", text.isNotBlank())
                 if (locale != HermesLocale.ZH_CN && locale != HermesLocale.JA) {
-                    assertFalse("$locale $key leaked Han: $text", containsHan(text))
+                    assertFalse("$locale $resId leaked Han: $text", containsHan(text))
                 }
                 if (locale == HermesLocale.AR) {
-                    assertTrue("AR $key must use Arabic script: $text", containsArabic(text))
+                    assertTrue("AR $resId must use Arabic script: $text", containsArabic(text))
                 }
             }
         }
-        for (key in liveBannerKeys) {
+        for (resId in liveBannerKeys) {
             assertNotEquals(
-                "JA $key must be localized rather than English fallback",
-                AppStrings.resolve(HermesLocale.EN, key),
-                AppStrings.resolve(HermesLocale.JA, key),
+                "JA $resId must be localized rather than English fallback",
+                TestXmlResources.getString(HermesLocale.EN, resId),
+                TestXmlResources.getString(HermesLocale.JA, resId),
             )
         }
         for (locale in localizedLocales) {
-            val capability = localizedCapabilityLabel(MobileCapability.CALENDAR, locale)
-            val operation = localizedMobileOperation("phone_calendar.list", locale)
-            val desc = AppStrings.resolve(locale, AppStringKey.MOBILE_LIVE_BANNER_STOP_DESC, "default", capability, operation)
+            val ctx = TestXmlResources.contextFor(locale)
+            val capability = localizedCapabilityLabel(ctx, MobileCapability.CALENDAR, locale)
+            val operation = localizedMobileOperation(ctx, "phone_calendar.list", locale)
+            val desc = TestXmlResources.getString(locale, R.string.parity_mobile_live_banner_stop_desc, "default", capability, operation)
             assertTrue("$locale stop desc missing bot name: $desc", desc.contains("default"))
             assertTrue("$locale stop desc missing capability: $desc", desc.contains(capability))
             assertTrue("$locale stop desc missing operation: $desc", desc.contains(operation))
@@ -255,11 +261,15 @@ class TakeoverLocalizationTest {
 
     @Test
     fun localizedCapabilityStatusAndOperationHelpersCoverAllEntriesWithoutCjkLeak() {
+        val zhCtx = TestXmlResources.contextFor(HermesLocale.ZH_CN)
+        val enCtx = TestXmlResources.contextFor(HermesLocale.EN)
+        val arCtx = TestXmlResources.contextFor(HermesLocale.AR)
+        val jaCtx = TestXmlResources.contextFor(HermesLocale.JA)
         for (capability in MobileCapability.entries) {
-            assertEquals(capability.label, localizedCapabilityLabel(capability, HermesLocale.ZH_CN))
-            val en = localizedCapabilityLabel(capability, HermesLocale.EN)
-            val ar = localizedCapabilityLabel(capability, HermesLocale.AR)
-            val ja = localizedCapabilityLabel(capability, HermesLocale.JA)
+            assertEquals(capability.label, localizedCapabilityLabel(zhCtx, capability, HermesLocale.ZH_CN))
+            val en = localizedCapabilityLabel(enCtx, capability, HermesLocale.EN)
+            val ar = localizedCapabilityLabel(arCtx, capability, HermesLocale.AR)
+            val ja = localizedCapabilityLabel(jaCtx, capability, HermesLocale.JA)
             assertTrue("EN $capability blank", en.isNotBlank())
             assertFalse("EN $capability leaked Han: $en", containsHan(en))
             assertFalse("AR $capability leaked Han: $ar", containsHan(ar))
@@ -267,10 +277,10 @@ class TakeoverLocalizationTest {
             assertNotEquals("JA $capability fell back to EN", en, ja)
         }
         for (status in MobileExecutionStatus.entries) {
-            assertEquals(status.label, localizedExecutionStatusLabel(status, HermesLocale.ZH_CN))
-            val en = localizedExecutionStatusLabel(status, HermesLocale.EN)
-            val ar = localizedExecutionStatusLabel(status, HermesLocale.AR)
-            val ja = localizedExecutionStatusLabel(status, HermesLocale.JA)
+            assertEquals(status.label, localizedExecutionStatusLabel(zhCtx, status, HermesLocale.ZH_CN))
+            val en = localizedExecutionStatusLabel(enCtx, status, HermesLocale.EN)
+            val ar = localizedExecutionStatusLabel(arCtx, status, HermesLocale.AR)
+            val ja = localizedExecutionStatusLabel(jaCtx, status, HermesLocale.JA)
             assertTrue("EN $status blank", en.isNotBlank())
             assertFalse("EN $status leaked Han: $en", containsHan(en))
             assertFalse("AR $status leaked Han: $ar", containsHan(ar))
@@ -278,10 +288,10 @@ class TakeoverLocalizationTest {
             assertNotEquals("JA $status fell back to EN", en, ja)
         }
         for (operation in knownOperations) {
-            assertEquals(describeMobileOperation(operation), localizedMobileOperation(operation, HermesLocale.ZH_CN))
-            val en = localizedMobileOperation(operation, HermesLocale.EN)
-            val ar = localizedMobileOperation(operation, HermesLocale.AR)
-            val ja = localizedMobileOperation(operation, HermesLocale.JA)
+            assertEquals(describeMobileOperation(operation), localizedMobileOperation(zhCtx, operation, HermesLocale.ZH_CN))
+            val en = localizedMobileOperation(enCtx, operation, HermesLocale.EN)
+            val ar = localizedMobileOperation(arCtx, operation, HermesLocale.AR)
+            val ja = localizedMobileOperation(jaCtx, operation, HermesLocale.JA)
             assertTrue("EN $operation blank", en.isNotBlank())
             assertFalse("EN $operation leaked Han: $en", containsHan(en))
             assertFalse("AR $operation leaked Han: $ar", containsHan(ar))
@@ -289,16 +299,16 @@ class TakeoverLocalizationTest {
             assertNotEquals("JA $operation fell back to EN", en, ja)
         }
         assertEquals(
-            localizedMobileOperation("phone_calendar.list", HermesLocale.EN),
-            localizedMobileOperation("  PHONE_CALENDAR.LIST  ", HermesLocale.EN),
+            localizedMobileOperation(enCtx, "phone_calendar.list", HermesLocale.EN),
+            localizedMobileOperation(enCtx, "  PHONE_CALENDAR.LIST  ", HermesLocale.EN),
         )
         assertEquals(
             describeMobileOperation("custom.unknown"),
-            localizedMobileOperation("custom.unknown", HermesLocale.ZH_CN),
+            localizedMobileOperation(zhCtx, "custom.unknown", HermesLocale.ZH_CN),
         )
         for (locale in listOf(HermesLocale.EN, HermesLocale.AR, HermesLocale.JA)) {
-            val generic = localizedMobileOperation("custom.unknown", locale)
-            assertEquals(AppStrings.resolve(locale, AppStringKey.MOBILE_OP_GENERIC), generic)
+            val generic = localizedMobileOperation(TestXmlResources.contextFor(locale), "custom.unknown", locale)
+            assertEquals(TestXmlResources.getString(locale, R.string.parity_mobile_op_generic), generic)
             if (locale != HermesLocale.JA) {
                 assertFalse("$locale generic leaked Han: $generic", containsHan(generic))
             }

@@ -27,6 +27,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -348,7 +349,7 @@ internal fun MobileReminderCancellationReview(
                         }
                     }
                 },
-            ) { Text(hermesString(AppStringKey.ACTION_RETRY)) }
+            ) { Text(stringResource(R.string.parity_action_retry)) }
         } else if (other && current()) {
             ReminderReviewNotice(otherAccountReminderWarning(locale))
         }
@@ -428,7 +429,7 @@ internal fun MobileReminderList(
     if (!current()) return
     if (readFailed) {
         Text(reminderReviewUnavailable(LocalHermesLocale.current), style = MaterialTheme.typography.bodySmall)
-        TextButton(onClick = { revision++ }) { Text(hermesString(AppStringKey.ACTION_RETRY)) }
+        TextButton(onClick = { revision++ }) { Text(stringResource(R.string.parity_action_retry)) }
         return
     }
     problem?.let { Text(it, style = MaterialTheme.typography.bodySmall) }

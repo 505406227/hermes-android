@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.content.Intent
+import android.content.res.Resources
 import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -45,8 +46,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -75,7 +78,7 @@ internal fun rememberAppUpdates(): AppUpdates? {
 
 @Composable
 internal fun AboutClientLabel(compact: Boolean = false) {
-    Text(hermesString(if (compact) AppStringKey.START_ABOUT else AppStringKey.SETUP_ABOUT))
+    Text(stringResource(if (compact) R.string.parity_start_about else R.string.parity_setup_about))
     UpdateDot(Modifier.padding(start = 6.dp))
 }
 
@@ -116,15 +119,15 @@ internal fun SidebarUpdateBanner(
     if (state.stage == UpdateStage.Blocked) return
     val scheme = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(14.dp)
-    val locale = LocalHermesLocale.current
+    val resources = LocalResources.current
     val versionLabels =
-        remember(target.version, target.code, activeUpdates.installedVersionCode, locale) {
+        remember(target.version, target.code, activeUpdates.installedVersionCode, resources) {
             resolveUpdateVersionLabels(
                 currentVersionName = BuildConfig.VERSION_NAME,
                 currentVersionCode = activeUpdates.installedVersionCode,
                 latestVersionName = target.version,
                 latestVersionCode = target.code,
-                locale = locale,
+                resources = resources,
             )
         }
     val label =
@@ -168,14 +171,17 @@ internal fun updateAccessHint(
     route: NetworkEnvironment,
     state: ServiceState,
     action: String,
+    resources: Resources,
 ): String? =
     when {
         route.accessIssue == ServiceIssue.APP_RESTRICTED -> "此应用联网受限。请检查系统联网设置。"
         route.kind == RouteKind.NONE -> "手机离线。联网后重试。"
         route.captive -> "请先完成网络登录。"
         route.internet == false -> "当前网络无法访问互联网。请切换网络。"
-        state.issue == ServiceIssue.RATE_LIMITED -> "GitHub ${action}请求已达上限。${serverRetryHint(state.retryAtMs) ?: "请稍后重试"}。"
-        state.issue == ServiceIssue.SERVER -> "GitHub ${action}暂时无法响应。${serverRetryHint(state.retryAtMs) ?: "请稍后重试"}。"
+        state.issue == ServiceIssue.RATE_LIMITED ->
+            "GitHub ${action}请求已达上限。${serverRetryHint(resources, state.retryAtMs) ?: "请稍后重试"}。"
+        state.issue == ServiceIssue.SERVER ->
+            "GitHub ${action}暂时无法响应。${serverRetryHint(resources, state.retryAtMs) ?: "请稍后重试"}。"
         state.issue == ServiceIssue.DNS -> "无法解析 GitHub 地址。请检查网络。"
         state.issue == ServiceIssue.TLS -> "无法安全连接 GitHub。请检查网络和系统时间。"
         state.issue == ServiceIssue.TIMEOUT -> "连接 GitHub 超时。请重试。"
@@ -255,16 +261,16 @@ private fun AppUpdateSheet(
     val browser = LocalUriHandler.current
     val scheme = MaterialTheme.colorScheme
     val target = state.release
-    val locale = LocalHermesLocale.current
+    val resources = LocalResources.current
     val versionLabels =
-        remember(target?.version, target?.code, updates.installedVersionCode, locale) {
+        remember(target?.version, target?.code, updates.installedVersionCode, resources) {
             target?.let {
                 resolveUpdateVersionLabels(
                     currentVersionName = BuildConfig.VERSION_NAME,
                     currentVersionCode = updates.installedVersionCode,
                     latestVersionName = it.version,
                     latestVersionCode = it.code,
-                    locale = locale,
+                    resources = resources,
                 )
             }
         }
@@ -323,7 +329,7 @@ private fun AppUpdateSheet(
                 Column(Modifier.weight(1f)) {
                     Text("应用更新", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        versionLabels?.currentLabel ?: resolveCurrentVersionLabel(BuildConfig.VERSION_NAME, locale),
+                        versionLabels?.currentLabel ?: resolveCurrentVersionLabel(BuildConfig.VERSION_NAME, resources),
                         color = scheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodyMedium.tabular(),
                     )
@@ -345,7 +351,7 @@ private fun AppUpdateSheet(
                     val unavailable = feedback == CheckStatus.Unavailable
                     val message =
                         when {
-                            unavailable -> updateAccessHint(route, metadata, "版本接口") ?: "暂时无法检查更新。请稍后重试。"
+                            unavailable -> updateAccessHint(route, metadata, "版本接口", resources) ?: "暂时无法检查更新。请稍后重试。"
                             target == null -> "已是最新版本"
                             else -> null
                         }
@@ -361,7 +367,7 @@ private fun AppUpdateSheet(
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.weight(1f)) {
-                            val offerTitle = versionLabels?.offerTitle ?: resolveNewVersionTitle(target.version, locale)
+                            val offerTitle = versionLabels?.offerTitle ?: resolveNewVersionTitle(target.version, resources)
                             Text(
                                 offerTitle,
                                 style = MaterialTheme.typography.titleMedium,
@@ -731,9 +737,11 @@ private fun UpdatePackageActions(
             state.issue == UpdateIssue.Missing -> "找不到安装包，请重新下载" to HermesBadgeTone.Danger
             state.issue == UpdateIssue.Move -> "未能保存安装包" to HermesBadgeTone.Danger
             recheck -> "未能确认安装包是否完整" to HermesBadgeTone.Warning
-            !mayDownload -> (updateAccessHint(route, observed, "下载") ?: "暂时无法下载。请稍后重试。") to HermesBadgeTone.Warning
+            !mayDownload ->
+                (updateAccessHint(route, observed, "下载", LocalResources.current) ?: "暂时无法下载。请稍后重试。") to
+                    HermesBadgeTone.Warning
             state.stage == UpdateStage.Retry -> {
-                val retryHint = updateAccessHint(route, observed, "下载")
+                val retryHint = updateAccessHint(route, observed, "下载", LocalResources.current)
                 when {
                     retryHint != null -> retryHint to HermesBadgeTone.Warning
                     !resume -> "下载未完成" to HermesBadgeTone.Danger

@@ -1,6 +1,8 @@
 package app.hermes.android
 
+import android.content.res.Resources
 import androidx.activity.compose.BackHandler
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,7 +49,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.password
@@ -116,15 +120,15 @@ internal fun restorableServerAddress(input: String): String {
 internal class LoginDiscoveryProblem(
     private val issue: ServiceIssue?,
     private val detail: String? = null,
-    private val label: AppStringKey? = if (issue == ServiceIssue.TLS) AppStringKey.GUIDE_TLS else null,
+    @param:StringRes private val label: Int? = if (issue == ServiceIssue.TLS) R.string.parity_guide_tls else null,
 ) {
     constructor(failure: NativeSignInException) : this(failure.issue, failure.message, failure.discoveryLabel)
 
-    fun message(locale: HermesLocale): String =
+    fun message(resources: Resources): String =
         when {
-            label != null -> AppStrings.resolve(locale, label)
-            detail != null -> detail
-            else -> AppStrings.resolve(locale, connectionProblemKey(issue))
+            label != null -> resources.getString(label)
+            !detail.isNullOrBlank() -> detail
+            else -> resources.getString(connectionProblemKey(issue))
         }
 }
 
@@ -159,6 +163,8 @@ internal fun NousLoginScreen(
     val reducedMotion = rememberReducedMotion()
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
+    val resources = LocalResources.current
+    val currentResources by rememberUpdatedState(resources)
     var address by rememberSaveable(stateSaver = serverAddressSaver) { mutableStateOf(activeServer?.display.orEmpty()) }
     val parsed = remember(address) { enteredDashboardAddress(input = address, allowConfirmedPrivateHttp = false) }
     val target = (parsed as? DashboardServerInput.Valid)?.server
@@ -279,7 +285,10 @@ internal fun NousLoginScreen(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: NativeSignInException) {
-                    error = failure.message?.takeIf(String::isNotBlank) ?: "本机暂时无法保存或清除登录状态，请重试。"
+                    error =
+                        failure.discoveryLabel?.let { currentResources.getString(it) }
+                            ?: failure.message?.takeIf(String::isNotBlank)
+                            ?: "本机暂时无法保存或清除登录状态，请重试。"
                 } finally {
                     secretChars.fill('\u0000')
                     if (job === coroutineContext[Job]) job = null
@@ -292,10 +301,10 @@ internal fun NousLoginScreen(
 
     removal?.let { server ->
         SettingsConfirmDialog(
-            title = hermesString(AppStringKey.START_REMOVE_SITE),
-            impact = serverRemovalExplanation(server.display, LocalHermesLocale.current),
-            cancelLabel = hermesString(AppStringKey.ACTION_CANCEL),
-            confirmLabel = hermesString(AppStringKey.START_REMOVE_CONFIRM),
+            title = stringResource(R.string.parity_start_remove_site),
+            impact = serverRemovalExplanation(server.display, LocalHermesLocale.current, resources),
+            cancelLabel = stringResource(R.string.parity_action_cancel),
+            confirmLabel = stringResource(R.string.parity_start_remove_confirm),
             destructive = true,
             onConfirm = {
                 if (job != null && (server == activeServer || server == target)) cancel()
@@ -351,7 +360,7 @@ internal fun NousLoginScreen(
             )
             if (sharedCount > 0) {
                 SettingsNoticeCard(
-                    hermesString(AppStringKey.START_LOGIN_SHARED, sharedCount),
+                    stringResource(R.string.parity_start_login_shared, sharedCount),
                     tone = HermesBadgeTone.Secondary,
                     iconRes = R.drawable.ic_share,
                 )
@@ -367,7 +376,7 @@ internal fun NousLoginScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        hermesString(AppStringKey.START_SIGN_IN),
+                        stringResource(R.string.parity_start_sign_in),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = scheme.onSurface,
@@ -379,7 +388,7 @@ internal fun NousLoginScreen(
                             error = null
                         },
                         modifier = Modifier.fillMaxWidth().testTag("login-address"),
-                        label = { Text(hermesString(AppStringKey.START_ADDRESS)) },
+                        label = { Text(stringResource(R.string.parity_start_address)) },
                         placeholder = { Text("https://hermes.example.com") },
                         singleLine = true,
                         enabled = !pending,
@@ -393,7 +402,7 @@ internal fun NousLoginScreen(
                                     { Text(target.display) }
                                 }
                                 address.isEmpty() -> {
-                                    { Text(hermesString(AppStringKey.START_ADDRESS_HINT)) }
+                                    { Text(stringResource(R.string.parity_start_address_hint)) }
                                 }
                                 else -> null
                             },
@@ -407,7 +416,7 @@ internal fun NousLoginScreen(
                             tone = HermesBadgeTone.Warning,
                         )
                         HermesButton(
-                            text = hermesString(AppStringKey.START_USE_HTTPS),
+                            text = stringResource(R.string.parity_start_use_https),
                             onClick = {
                                 address = target.display.replaceFirst("http://", "https://")
                                 confirmed = null
@@ -424,7 +433,7 @@ internal fun NousLoginScreen(
                                 tone = HermesBadgeTone.Warning,
                             )
                             HermesButton(
-                                text = hermesString(AppStringKey.START_USE_HTTPS),
+                                text = stringResource(R.string.parity_start_use_https),
                                 onClick = {
                                     address = suggestion.display.replaceFirst("http://", "https://")
                                     error = null
@@ -434,7 +443,12 @@ internal fun NousLoginScreen(
                             )
                         } else {
                             TextButton(onClick = { address = suggestion.display }) {
-                                Text(hermesString(AppStringKey.START_SUGGEST, LocalHermesLocale.current.isolateTitle(suggestion.display)))
+                                Text(
+                                    stringResource(
+                                        R.string.parity_start_suggest,
+                                        LocalHermesLocale.current.isolateTitle(suggestion.display),
+                                    ),
+                                )
                             }
                         }
                     }
@@ -445,7 +459,7 @@ internal fun NousLoginScreen(
                         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("login-continue"),
                     ) {
                         Text(
-                            hermesString(AppStringKey.ACTION_CONNECT),
+                            stringResource(R.string.parity_action_connect),
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -475,13 +489,13 @@ internal fun NousLoginScreen(
                         onClick = ::editAddress,
                         enabled = !pending,
                         modifier = Modifier.heightIn(min = HandTarget),
-                    ) { Text(hermesString(AppStringKey.START_EDIT_ADDRESS)) }
+                    ) { Text(stringResource(R.string.parity_start_edit_address)) }
                 }
 
                 when {
                     discoveryError != null ->
                         SettingsNoticeCard(
-                            text = discoveryError?.message(LocalHermesLocale.current).orEmpty(),
+                            text = discoveryError?.message(resources).orEmpty(),
                             tone = HermesBadgeTone.Danger,
                         )
                     providers == null ->
@@ -499,12 +513,12 @@ internal fun NousLoginScreen(
                         }
                     !modeState.supportsNous && !modeState.supportsPassword ->
                         SettingsNoticeCard(
-                            text = hermesString(AppStringKey.START_NOT_SUPPORTED),
+                            text = stringResource(R.string.parity_start_not_supported),
                             tone = HermesBadgeTone.Neutral,
                         )
                     pending && activeTab == LoginAuthTab.NOUS ->
                         SettingsNoticeCard(
-                            text = hermesString(AppStringKey.START_WAIT_NOUS),
+                            text = stringResource(R.string.parity_start_wait_nous),
                             tone = HermesBadgeTone.Secondary,
                         )
                 }
@@ -512,7 +526,7 @@ internal fun NousLoginScreen(
 
             if (modeState.showModeSwitcher && loginSite != null) {
                 HermesSegmentedControl(
-                    options = listOf("Nous", hermesString(AppStringKey.START_PASSWORD)),
+                    options = listOf("Nous", stringResource(R.string.parity_start_password)),
                     selectedIndex = if (activeTab == LoginAuthTab.PASSWORD) 1 else 0,
                     enabled = !pending,
                     onSelect = { idx ->
@@ -535,7 +549,7 @@ internal fun NousLoginScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        hermesString(AppStringKey.START_PASSWORD_HINT),
+                        stringResource(R.string.parity_start_password_hint),
                         color = scheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -546,7 +560,7 @@ internal fun NousLoginScreen(
                             error = null
                         },
                         modifier = Modifier.fillMaxWidth().testTag("login-username"),
-                        label = { Text(hermesString(AppStringKey.START_ACCOUNT)) },
+                        label = { Text(stringResource(R.string.parity_start_account)) },
                         singleLine = true,
                         enabled = !pending,
                         keyboardOptions =
@@ -568,15 +582,19 @@ internal fun NousLoginScreen(
                                 .testTag("login-password")
                                 .then(if (!passwordVisible) Modifier.semantics { password() } else Modifier)
                                 .blockSecretCopyCut(active = !passwordVisible),
-                        label = { Text(hermesString(AppStringKey.START_PASSWORD)) },
+                        label = { Text(stringResource(R.string.parity_start_password)) },
                         singleLine = true,
                         enabled = !pending,
                         visualTransformation =
                             if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = {
                             val visibility =
-                                hermesString(
-                                    if (passwordVisible) AppStringKey.START_PASSWORD_VISIBLE else AppStringKey.START_PASSWORD_HIDDEN,
+                                stringResource(
+                                    if (passwordVisible) {
+                                        R.string.parity_start_password_visible
+                                    } else {
+                                        R.string.parity_start_password_hidden
+                                    },
                                 )
                             TextButton(
                                 enabled = !pending,
@@ -587,8 +605,12 @@ internal fun NousLoginScreen(
                                     },
                             ) {
                                 Text(
-                                    hermesString(
-                                        if (passwordVisible) AppStringKey.START_HIDE_PASSWORD else AppStringKey.START_SHOW_PASSWORD,
+                                    stringResource(
+                                        if (passwordVisible) {
+                                            R.string.parity_start_hide_password
+                                        } else {
+                                            R.string.parity_start_show_password
+                                        },
                                     ),
                                 )
                             }
@@ -626,7 +648,7 @@ internal fun NousLoginScreen(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("login-retry"),
                 ) {
                     Text(
-                        retryHint ?: hermesString(AppStringKey.ACTION_RETRY),
+                        retryHint ?: stringResource(R.string.parity_action_retry),
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -635,7 +657,13 @@ internal fun NousLoginScreen(
                 val canSubmit = canSubmitPasswordLogin(target, username, password, pending, modeState)
                 if (!pending && !canSubmit && (username.isNotBlank() || password.isNotEmpty())) {
                     Text(
-                        hermesString(if (username.isBlank()) AppStringKey.START_NEED_ACCOUNT else AppStringKey.START_NEED_PASSWORD),
+                        stringResource(
+                            if (username.isBlank()) {
+                                R.string.parity_start_need_account
+                            } else {
+                                R.string.parity_start_need_password
+                            },
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant,
                     )
@@ -651,7 +679,10 @@ internal fun NousLoginScreen(
                         Spacer(Modifier.width(8.dp))
                     }
                     Text(
-                        text = hermesString(if (pending) AppStringKey.START_SIGNING_IN else AppStringKey.START_USE_PASSWORD),
+                        text =
+                            stringResource(
+                                if (pending) R.string.parity_start_signing_in else R.string.parity_start_use_password,
+                            ),
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -668,7 +699,10 @@ internal fun NousLoginScreen(
                         Spacer(Modifier.width(8.dp))
                     }
                     Text(
-                        text = hermesString(if (pending) AppStringKey.START_SIGNING_IN else AppStringKey.START_USE_NOUS),
+                        text =
+                            stringResource(
+                                if (pending) R.string.parity_start_signing_in else R.string.parity_start_use_nous,
+                            ),
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -676,11 +710,11 @@ internal fun NousLoginScreen(
             }
             if (pending) {
                 TextButton(onClick = ::cancel, modifier = Modifier.fillMaxWidth()) {
-                    Text(hermesString(AppStringKey.START_CANCEL_LOGIN))
+                    Text(stringResource(R.string.parity_start_cancel_login))
                 }
             }
             if (servers.isNotEmpty()) {
-                SettingsSectionHeader(hermesString(AppStringKey.START_SAVED))
+                SettingsSectionHeader(stringResource(R.string.parity_start_saved))
                 SettingsSegmentedGroup {
                     servers.forEachIndexed { index, server ->
                         Row(
@@ -705,8 +739,8 @@ internal fun NousLoginScreen(
                             HermesIconButton(
                                 icon = AppIconName.Trash,
                                 contentDescription =
-                                    hermesString(
-                                        AppStringKey.START_REMOVE_FROM_LIST,
+                                    stringResource(
+                                        R.string.parity_start_remove_from_list,
                                         LocalHermesLocale.current.isolateTitle(server.display),
                                     ),
                                 onClick = { removal = server },

@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.res.Resources
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 
@@ -42,11 +43,22 @@ internal class RpcActionDeferred(
     val epochChanged: Boolean = false,
     val target: ServiceTarget? = null,
 ) : ApiException(
-        message = rpcActionDeferredMessage(issue, retryAtMs, epochChanged),
+        message = rpcActionDeferredMessage(issue, epochChanged),
         httpCode = rpcActionDeferredHttpCode(issue),
         retryable = false,
         maybeAccepted = false,
-    )
+    ) {
+    fun localizedMessage(
+        resources: Resources,
+        now: Long = System.nanoTime() / 1_000_000L,
+    ): String =
+        when {
+            epochChanged -> "网络已变化，未发送。请重新核对后再试。"
+            else ->
+                serverRetryHint(resources, retryAtMs, now)?.let { "暂缓执行。$it。" }
+                    ?: connectionProblem(resources, issue)
+        }
+}
 
 private fun rpcActionDeferredHttpCode(issue: ServiceIssue): Int =
     when (issue) {
@@ -59,12 +71,11 @@ private fun rpcActionDeferredHttpCode(issue: ServiceIssue): Int =
 
 private fun rpcActionDeferredMessage(
     issue: ServiceIssue,
-    retryAtMs: Long?,
     epochChanged: Boolean,
 ): String =
     when {
         epochChanged -> "网络已变化，未发送。请重新核对后再试。"
-        else -> serverRetryHint(retryAtMs)?.let { "暂缓执行。$it。" } ?: connectionProblem(issue)
+        else -> issue.name
     }
 
 private val attachmentUploadRpcMethods =

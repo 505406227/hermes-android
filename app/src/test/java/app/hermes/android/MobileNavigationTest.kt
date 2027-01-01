@@ -17,16 +17,17 @@ import org.junit.Test
 class MobileNavigationTest {
     @Test
     fun directoryDistinguishesMenuLayoutFromTutorialAndPrivateChatMode() {
+        val ctx = TestXmlResources.multiLocaleContext()
         for (query in listOf("完整功能设置", "进阶模式", "新手模式", "会话右上角菜单", "快捷设置", "右上角菜单", "kjsz")) {
-            assertEquals(query, "preset", filterLocalSettingsEntries(query).first().localPage)
-            assertFalse(query, filterParityRouteCatalog(query).any { it.route == ParityRoute.OnboardingReplay })
+            assertEquals(query, "preset", filterLocalSettingsEntries(query, ctx).first().localPage)
+            assertFalse(query, filterParityRouteCatalog(query, ctx).any { it.route == ParityRoute.OnboardingReplay })
         }
         for (query in listOf("新手教程", "首次使用", "入门指南", "使用指南")) {
-            assertEquals(query, ParityRoute.OnboardingReplay, filterParityRouteCatalog(query).first().route)
-            assertFalse(query, filterLocalSettingsEntries(query).any { it.localPage == "mode" || it.localPage == "preset" })
+            assertEquals(query, ParityRoute.OnboardingReplay, filterParityRouteCatalog(query, ctx).first().route)
+            assertFalse(query, filterLocalSettingsEntries(query, ctx).any { it.localPage == "mode" || it.localPage == "preset" })
         }
         for (query in listOf("标准界面", "极简私聊")) {
-            assertEquals(query, "mode", filterLocalSettingsEntries(query).first().localPage)
+            assertEquals(query, "mode", filterLocalSettingsEntries(query, ctx).first().localPage)
         }
     }
 
@@ -34,7 +35,7 @@ class MobileNavigationTest {
     fun directorySearchOpensTheChosenLocalPageAfterTabSelectionAndRecreation() {
         val navigation = MobileNavigation(HomePage.Chat, "user", 9)
         val saver = MobileNavigation.saver("user", 9)
-        assertTrue(filterLocalSettingsEntries("快捷设置").any { it.localPage == "preset" })
+        assertTrue(filterLocalSettingsEntries("快捷设置", TestXmlResources.multiLocaleContext()).any { it.localPage == "preset" })
         for (entry in LOCAL_SETTINGS_SEARCH_ENTRIES) {
             navigation.overlay = NavigationOverlay.Directory
             navigation.openDirectorySetting(entry.localPage, "user", 9) { tab ->
@@ -95,7 +96,7 @@ class MobileNavigationTest {
     fun boardQuotesKeepTheVisibleChatAndExplainOnlyTheCurrentProblem() {
         val nav = MobileNavigation(HomePage.Chat)
         val target = SessionState("original")
-        val notices = mutableListOf<AppStringKey>()
+        val notices = mutableListOf<Int>()
         val held = SteeringPrompt(QueuedPrompt("one", "question"), null, keptDraft = true)
         target.setSavedComposer(ComposerQueue(steering = held), "mine")
 
@@ -127,10 +128,10 @@ class MobileNavigationTest {
         assertEquals(ComposerQueue(), target.queue)
         assertEquals(
             listOf(
-                AppStringKey.GUIDE_DEST_BUSY,
-                AppStringKey.GUIDE_DEST_BUSY,
-                AppStringKey.DRAFT_CHAT_CHANGED,
-                AppStringKey.GUIDE_DEST_READ_ONLY,
+                R.string.parity_guide_dest_busy,
+                R.string.parity_guide_dest_busy,
+                R.string.parity_draft_chat_changed,
+                R.string.parity_guide_dest_read_only,
             ),
             notices,
         )
@@ -160,7 +161,7 @@ class MobileNavigationTest {
         target.feedback.report(SessionIssue.Stop, "other", "stop")
         target.feedback.report(SessionIssue.DraftStore, "paused", "queue")
         val warning = target.queueFeedback
-        val notices = mutableListOf<AppStringKey>()
+        val notices = mutableListOf<Int>()
 
         fun quote(leave: Boolean) =
             nav.appendKanbanQuote(board, target, target, "quote", true, { true }, { leave }, nav::showLinkedConversation, notices::add)
@@ -170,7 +171,7 @@ class MobileNavigationTest {
         assertTrue(refuse)
         assertFalse(quote(true))
         assertFalse(refuse)
-        assertEquals(listOf(AppStringKey.SETUP_SCHEDULE_BUSY, AppStringKey.DRAFT_SAVE_FAILED), notices)
+        assertEquals(listOf(R.string.parity_setup_schedule_busy, R.string.parity_draft_save_failed), notices)
         assertTrue(target.queueFeedback === warning)
         assertEquals(listOf("paused", "other"), store.readIssues(slot).map { it.text })
         assertEquals("mine", store.read(slot))
@@ -461,13 +462,15 @@ class MobileNavigationTest {
     fun activityRequiresAnAuthorizedCompleteReadBeforeAnEmptyStateIsTruthful() {
         val complete = SessionDirectory(stored = emptyList())
 
+        val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
+
         fun problem(
             denied: Boolean = false,
             verified: Boolean = true,
             configured: Boolean = true,
             failed: Boolean = false,
             directory: SessionDirectory = complete,
-        ) = activityReadProblem(denied, verified, configured, failed, directory, null)
+        ) = activityReadProblem(denied, verified, configured, failed, directory, null, zhRes)
 
         assertNull(problem())
         assertTrue(problem(denied = true, failed = true)!!.contains("无权"))
@@ -533,9 +536,10 @@ class MobileNavigationTest {
         val feedWithCompleted = buildActivityFeed(emptyList(), emptyList(), listOf(completed))
         assertFalse(shouldShowActivityEmptyState(readProblem = null, checkingProfiles = false, feed = feedWithCompleted))
 
-        assertNull(resourcesReadProblem(denied = false, verified = true, configured = true, profileError = false, issue = null))
+        val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
+        assertNull(resourcesReadProblem(denied = false, verified = true, configured = true, profileError = false, issue = null, zhRes))
         assertTrue(
-            resourcesReadProblem(denied = true, verified = true, configured = true, profileError = false, issue = null)!!.contains("无权"),
+            resourcesReadProblem(denied = true, verified = true, configured = true, profileError = false, issue = null, zhRes)!!.contains("无权"),
         )
         assertTrue(
             resourcesReadProblem(
@@ -544,6 +548,7 @@ class MobileNavigationTest {
                 configured = true,
                 profileError = false,
                 issue = null,
+                resources = zhRes,
             )!!.contains("正在加载"),
         )
         assertTrue(
@@ -553,10 +558,18 @@ class MobileNavigationTest {
                 configured = false,
                 profileError = false,
                 issue = null,
+                resources = zhRes,
             )!!.contains("没有可用"),
         )
         assertTrue(
-            resourcesReadProblem(denied = false, verified = true, configured = true, profileError = true, issue = null)!!.contains("暂时无法"),
+            resourcesReadProblem(
+                denied = false,
+                verified = true,
+                configured = true,
+                profileError = true,
+                issue = null,
+                resources = zhRes,
+            )!!.contains("暂时无法"),
         )
     }
 
@@ -591,7 +604,11 @@ class MobileNavigationTest {
         val routes = PARITY_ROUTE_CATALOG.map { it.route }
         assertEquals(routes.size, routes.toSet().size)
         assertEquals(outsideManagement, routes.filter { it.placement().group == null }.toSet())
-        assertTrue(routes.map { it.placement().title }.all { it.isNotBlank() })
+        assertTrue(
+            routes
+                .map { TestXmlResources.getString(HermesLocale.ZH_CN, it.placement().titleRes) }
+                .all { it.isNotBlank() },
+        )
         assertEquals(ManagementGroup.entries.toSet(), routes.mapNotNull { it.placement().group }.toSet())
         assertEquals(
             setOf(
@@ -614,7 +631,10 @@ class MobileNavigationTest {
             ),
             ManagementGroup.entries.filterNot { it.isSubgroupPage }.toSet(),
         )
-        assertEquals("使用指南", ParityRoute.OnboardingReplay.placement().title)
+        assertEquals(
+            "使用指南",
+            TestXmlResources.getString(HermesLocale.ZH_CN, ParityRoute.OnboardingReplay.placement().titleRes),
+        )
         assertEquals(null, ParityRoute.OnboardingReplay.placement().group)
     }
 
@@ -780,7 +800,9 @@ class MobileNavigationTest {
         val session = SessionState("private")
         val origin = navigation.captureOrigin(session)
 
-        val searchLabel = ExternalShortcutAction.SearchInConversation::shortcutTitle
+        val searchLabel: (android.content.res.Resources) -> String = { res ->
+            ExternalShortcutAction.SearchInConversation.shortcutTitle(res)
+        }
 
         fun request() = StandardModeDestination(searchLabel, session, origin) { error("Stale operation") }
 
@@ -813,7 +835,7 @@ class MobileNavigationTest {
         assertTrue(available())
         val missing = ExternalShortcutAction.SwitchBotIndex(8)
         assertEquals(
-            AppStringKey.START_UNAVAILABLE,
+            R.string.parity_start_unavailable,
             missing.shortcutIssue(null, roster, { error("No selected assistant") }) { error("No transcript lookup") },
         )
         val reordered = pending()
@@ -850,7 +872,7 @@ class MobileNavigationTest {
         val request =
             StandardModeDestination(action::shortcutTitle, session, origin, { issue() == null }) { error("Unexpected reader") }
         readable = false
-        assertEquals(AppStringKey.TOOLS_UNAVAILABLE, issue())
+        assertEquals(R.string.parity_tools_unavailable, issue())
         request.continueOnce(navigation, session) { error("Mode changed after losing the transcript") }
         readable = true
         request.continueOnce(navigation, session) { error("Expired request was reused") }

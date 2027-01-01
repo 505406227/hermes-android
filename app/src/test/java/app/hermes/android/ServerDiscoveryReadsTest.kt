@@ -616,7 +616,7 @@ class ServerDiscoveryReadsTest {
                 if (failure === deferred) assertSame(deferred, error)
                 if (failure === backoff) {
                     assertEquals(42_000L, (error as AuthRefreshBackoffApiException).retryAfterMs)
-                    val notice = error.cloudActionProblem(CloudOperation.Connect, now)
+                    val notice = error.cloudActionProblem(TestXmlResources.resourcesFor(HermesLocale.ZH_CN), CloudOperation.Connect, now)
                     assertTrue(notice.contains("登录") && notice.contains("42 秒") && notice.contains("未发送连接请求"))
                 }
             }
@@ -647,7 +647,8 @@ class ServerDiscoveryReadsTest {
                         true
                     }
                 val failure = requireNotNull(wake(page).exceptionOrNull())
-                val message = failure.cloudActionProblem(CloudOperation.Wake, now)
+                val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
+                val message = failure.cloudActionProblem(zhRes, CloudOperation.Wake, now)
                 assertTrue(message, message.contains("45 秒"))
                 assertTrue(message, message.contains(if (status == 409) "操作冲突" else "未收到云端唤醒结果"))
                 assertEquals(status != 409, (failure as ApiException).maybeAccepted)
@@ -656,7 +657,7 @@ class ServerDiscoveryReadsTest {
                 val reopened = cache.CloudPage(auth, { true }, {}) { agents }
                 val held = requireNotNull(wake(reopened).exceptionOrNull())
                 assertTrue(held is ServiceReadDeferred)
-                assertTrue(held.cloudActionProblem(CloudOperation.Wake, now).contains("35 秒"))
+                assertTrue(held.cloudActionProblem(zhRes, CloudOperation.Wake, now).contains("35 秒"))
                 assertTrue(reopened.perform(CloudOperation.Connect, "vm", null, { it }) { true }.getOrThrow())
                 now += 35_001L
                 runCurrent()
@@ -963,7 +964,10 @@ class ServerDiscoveryReadsTest {
                 assertSame(signal, failure)
             }
             val error = ApiException("暂时无法连接。", 409, retryAfterHeader = "15")
-            assertEquals("暂时无法连接。15 秒后重试", error.cloudActionProblem(CloudOperation.Connect, now))
+            assertEquals(
+                "暂时无法连接。15 秒后重试",
+                error.cloudActionProblem(TestXmlResources.resourcesFor(HermesLocale.ZH_CN), CloudOperation.Connect, now),
+            )
         }
 
     @Test fun perEndpointCooldownAppliesToManualReadsAndActionsWithoutSchedulingARetry() =
@@ -1013,13 +1017,14 @@ class ServerDiscoveryReadsTest {
                     if (busy) throw ApiException("slow down", 429, retryAfterHeader = "90")
                     true
                 }
+            val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
             val first = wake().exceptionOrNull()
             assertTrue(first is ApiException && first.retryAfterHeader == "90" && !first.maybeAccepted)
-            assertTrue(requireNotNull(first).cloudActionProblem(CloudOperation.Wake, now).contains("2 分钟"))
+            assertTrue(requireNotNull(first).cloudActionProblem(zhRes, CloudOperation.Wake, now).contains("2 分钟"))
             val paused = requireNotNull(wake().exceptionOrNull())
             assertTrue(paused is ServiceReadDeferred)
-            assertTrue(paused.cloudActionProblem(CloudOperation.Wake, now).contains("未发送唤醒请求"))
-            assertTrue(paused.cloudActionProblem(CloudOperation.Wake, now).contains("2 分钟"))
+            assertTrue(paused.cloudActionProblem(zhRes, CloudOperation.Wake, now).contains("未发送唤醒请求"))
+            assertTrue(paused.cloudActionProblem(zhRes, CloudOperation.Wake, now).contains("2 分钟"))
             now += 90_001L
             runCurrent()
             assertEquals(listOf("agents", "agents", "wake"), calls)

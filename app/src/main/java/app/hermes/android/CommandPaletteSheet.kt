@@ -125,6 +125,7 @@ internal sealed interface CommandPaletteDispatchResult {
  */
 internal class CommandPaletteController(
     private val usageTracker: CommandPaletteUsageTracker,
+    private val context: Context? = null,
     private val engine: CommandPaletteSearchEngine = CommandPaletteSearchEngine(usageTracker),
     private val onDispatchTarget: (CommandPaletteTarget, CommandPaletteItem) -> Unit,
     private val nowProvider: () -> Long = System::currentTimeMillis,
@@ -235,7 +236,7 @@ internal class CommandPaletteController(
             resumeQuery = false
         }
         currentSnapshot = snapshot
-        indexedItems = CommandPaletteIndexBuilder.buildItems(snapshot)
+        indexedItems = context?.let { CommandPaletteIndexBuilder.buildItems(snapshot, it) }.orEmpty()
         if (scopeChanged) {
             pendingConfirmation = null
             blockedNotice = null

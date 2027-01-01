@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.content.Context
+import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -32,7 +33,7 @@ private const val LINE_GAP = 32
 private class PrintedMessage(
     val entry: ExcerptMessage?,
     val pieces: List<TranscriptPiece>,
-    private val locale: HermesLocale = HermesLocale.ZH_CN,
+    private val resources: Resources,
 ) {
     val measurement =
         TranscriptMeasure(
@@ -54,7 +55,11 @@ private class PrintedMessage(
         if (entry != null) {
             val label = font(34, if (mine) secondary else accent, true)
             val speaker =
-                if (slice.parts.first == 0) entry.speaker else AppStrings.resolve(locale, AppStringKey.SHARE_CONTINUED, entry.speaker)
+                if (slice.parts.first == 0) {
+                    entry.speaker
+                } else {
+                    resources.getString(R.string.parity_share_continued, entry.speaker)
+                }
             val name = TextUtils.ellipsize(speaker, label, INNER - 96f, TextUtils.TruncateAt.END).toString()
             val xName = if (mine) SHEET_WIDTH - MARGIN - label.measureText(name) else x + 28f
             if (!mine) drawRoundRect(x.toFloat(), y + 9f, x + 9f, y + 47f, 5f, 5f, pen(accent))
@@ -151,6 +156,7 @@ private fun documentPhotoPiece(
 
 private suspend fun ExcerptMessage.toPrint(
     context: Context,
+    resources: Resources,
     selected: Map<TranscriptSlot, File>,
     locale: HermesLocale,
     reserve: () -> File,
@@ -188,9 +194,9 @@ private suspend fun ExcerptMessage.toPrint(
                                             null
                                         }
                                     if (svg != null) {
-                                        add(TranscriptInk.svgPiece(svg, width, locale))
+                                        add(TranscriptInk.svgPiece(svg, width, resources, locale))
                                     } else if (part.format == WebFormat.SVG && part.source.length > SVG_MAX_CHARS) {
-                                        add(TranscriptInk.documentFallbackPiece(WebFormat.SVG, width, locale))
+                                        add(TranscriptInk.documentFallbackPiece(resources, WebFormat.SVG, width, locale))
                                     } else {
                                         val bitmaps = rasterizeDocument(part.format, part.source, (width - 24).coerceAtLeast(1))
                                         if (bitmaps.isNotEmpty()) {
@@ -208,7 +214,7 @@ private suspend fun ExcerptMessage.toPrint(
                                                 bitmaps.forEach { if (!it.isRecycled) it.recycle() }
                                             }
                                         } else {
-                                            add(TranscriptInk.documentFallbackPiece(part.format, width, locale))
+                                            add(TranscriptInk.documentFallbackPiece(resources, part.format, width, locale))
                                         }
                                     }
                                 }
@@ -222,11 +228,17 @@ private suspend fun ExcerptMessage.toPrint(
                 if (image != null) {
                     add(photoPiece(context, image, width))
                 } else {
-                    addAll(text(AppStrings.resolve(locale, AppStringKey.SHARE_ATTACHMENT, file), width, font(36, secondary)))
+                    addAll(
+                        text(
+                            resources.getString(R.string.parity_share_attachment, file),
+                            width,
+                            font(36, secondary),
+                        ),
+                    )
                 }
             }
         }
-    return PrintedMessage(this, parts, locale)
+    return PrintedMessage(this, parts, resources)
 }
 
 internal suspend fun renderTranscript(
@@ -236,12 +248,13 @@ internal suspend fun renderTranscript(
     reserve: () -> File,
     rasterizeDocument: TranscriptDocumentRasterizer = { fmt, src, w -> renderOfflineDocumentBitmaps(context, fmt, src, w) },
 ): List<TranscriptPage> {
+    val resources = context.forHermesLocale(excerpt.locale).resources
     val messages =
         buildList {
-            excerpt.title?.let { add(PrintedMessage(null, text(it, INNER, font(57, weight = true), gap = 12))) }
+            excerpt.title?.let { add(PrintedMessage(null, text(it, INNER, font(57, weight = true), gap = 12), resources)) }
             for (message in excerpt.messages) {
                 coroutineContext.ensureActive()
-                add(message.toPrint(context, selected, excerpt.locale, reserve, rasterizeDocument))
+                add(message.toPrint(context, resources, selected, excerpt.locale, reserve, rasterizeDocument))
             }
         }
     val pages = transcriptPages(messages.map { it.measurement }, CONTENT_HEIGHT, LINE_GAP)

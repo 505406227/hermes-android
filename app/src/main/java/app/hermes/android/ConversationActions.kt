@@ -1,34 +1,35 @@
 package app.hermes.android
 
 import androidx.annotation.DrawableRes
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 
 /** Strongly-typed IDs for actions surfaced in the Session Hub bottom sheet and conversation menus. */
 internal enum class ConversationActionId(
-    val labelKey: AppStringKey,
-    val subtitleKey: AppStringKey? = null,
+    @param:StringRes val labelRes: Int,
+    @param:StringRes val subtitleRes: Int? = null,
 ) {
-    Search(AppStringKey.MENU_SEARCH),
-    Share(AppStringKey.ACTION_SHARE),
-    Reference(AppStringKey.MENU_REFERENCE),
-    Branches(AppStringKey.MENU_BRANCHES),
-    InviteGroup(AppStringKey.TOOLS_INVITE),
-    IndependentReview(AppStringKey.TOOLS_REVIEW, AppStringKey.TOOLS_REVIEW_HINT),
-    Delegate(AppStringKey.TOOLS_DELEGATE, AppStringKey.TOOLS_DELEGATE_HINT),
-    ViewGroup(AppStringKey.TOOLS_MEMBERS),
-    RenameGroup(AppStringKey.TOOLS_RENAME_ROOM),
-    StopGroup(AppStringKey.TOOLS_STOP_GROUP),
-    DisbandGroup(AppStringKey.TOOLS_DISBAND),
-    ContextUsage(AppStringKey.TOOLS_CONTEXT),
+    Search(R.string.parity_menu_search),
+    Share(R.string.parity_action_share),
+    Reference(R.string.parity_menu_reference),
+    Branches(R.string.parity_menu_branches),
+    InviteGroup(R.string.parity_tools_invite),
+    IndependentReview(R.string.parity_tools_review, R.string.parity_tools_review_hint),
+    Delegate(R.string.parity_tools_delegate, R.string.parity_tools_delegate_hint),
+    ViewGroup(R.string.parity_tools_members),
+    RenameGroup(R.string.parity_tools_rename_room),
+    StopGroup(R.string.parity_tools_stop_group),
+    DisbandGroup(R.string.parity_tools_disband),
+    ContextUsage(R.string.parity_tools_context),
 }
 
 /** Grouping sections inside the Session Hub bottom sheet. */
 internal enum class ConversationActionSection(
-    val titleKey: AppStringKey,
+    @param:StringRes val titleRes: Int,
 ) {
-    Tools(AppStringKey.MENU_TOOLS),
-    Collaboration(AppStringKey.TOOLS_TOGETHER),
-    GroupManage(AppStringKey.TOOLS_GROUP_MANAGE),
+    Tools(R.string.parity_menu_tools),
+    Collaboration(R.string.parity_tools_together),
+    GroupManage(R.string.parity_tools_group_manage),
 }
 
 /** Single action entry rendered in the Session Hub bottom sheet. */

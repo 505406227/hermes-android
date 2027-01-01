@@ -70,22 +70,22 @@ internal class PhoneAssistOverlay(
                 }
             }
         val locale = resolveLocale()
+        val localized = context.forHermesLocale(locale)
         activeLocale = locale
-        grip.contentDescription = AppStrings.resolve(locale, AppStringKey.PHONE_ASSIST_MOVE_HANDLE)
+        grip.contentDescription = localized.getString(R.string.parity_phone_assist_move_handle)
         column.addView(grip, LinearLayout.LayoutParams(dp(36), dp(48)))
         display.handle(grip)
         button(
-            AppStrings.resolve(
-                locale,
-                if (fill) AppStringKey.PHONE_ASSIST_FILL_HERE else AppStringKey.PHONE_ASSIST_READ_PAGE,
+            localized.getString(
+                if (fill) R.string.parity_phone_assist_fill_here else R.string.parity_phone_assist_read_page,
             ),
             onApply,
         )
         if (onCollect != null) {
-            button(AppStrings.resolve(locale, AppStringKey.PHONE_ASSIST_COLLECT), onCollect)
+            button(localized.getString(R.string.parity_phone_assist_collect), onCollect)
             progress = column.getChildAt(column.childCount - 1) as Button
         }
-        button(AppStrings.resolve(locale, AppStringKey.PHONE_CONTROL_STOP), onStop)
+        button(localized.getString(R.string.parity_phone_control_stop), onStop)
         if (!display.attach()) {
             activeLocale = null
             return false
@@ -95,7 +95,10 @@ internal class PhoneAssistOverlay(
     }
 
     fun collecting(count: Int) {
-        progress?.text = AppStrings.resolve(activeLocale ?: resolveLocale(), AppStringKey.PHONE_ASSIST_COLLECT_DONE, count)
+        progress?.text =
+            context
+                .forHermesLocale(activeLocale ?: resolveLocale())
+                .getString(R.string.parity_phone_assist_collect_done, count)
         window?.root?.getChildAt(1)?.visibility = View.GONE
     }
 

@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -164,7 +165,7 @@ internal fun ShareNoticeDialog(
         onDismissRequest = dismiss,
         title = { Text(ShareText.TITLE.localized(locale)) },
         text = { Text(message.localized(locale)) },
-        confirmButton = { TextButton(onClick = dismiss) { Text(hermesString(AppStringKey.MENU_DISMISS)) } },
+        confirmButton = { TextButton(onClick = dismiss) { Text(stringResource(R.string.parity_menu_dismiss)) } },
     )
 }
 
@@ -250,7 +251,8 @@ internal fun SharedContentDestination(
             val currentOwner = current.botProfile?.let(access::owner)
             val currentEditor = intake.dropOwner(current)
             if (currentOwner != null && currentEditor != null && canEdit(current, directory)) {
-                val label = currentRoom?.name ?: current.displayTitle.ifBlank { AppStrings.resolve(locale, AppStringKey.CHAT_NEW) }
+                val label =
+                    currentRoom?.name ?: current.displayTitle.ifBlank { stringResource(R.string.parity_chat_new) }
                 val id = ShareRecipient(currentId, currentOwner, editor = currentEditor, group = currentRoom)
                 add(
                     ShareChoice(id, "${ShareText.CURRENT.localized(locale)} · ${locale.isolateTitle(label)}") {
@@ -447,7 +449,13 @@ internal fun SharedContentDestination(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TextButton(onClick = dismiss) {
-                    Text(if (batch.isFirstQuestion) ShareText.LATER.localized(locale) else hermesString(AppStringKey.ACTION_CANCEL))
+                    Text(
+                        if (batch.isFirstQuestion) {
+                            ShareText.LATER.localized(locale)
+                        } else {
+                            stringResource(R.string.parity_action_cancel)
+                        },
+                    )
                 }
                 HermesButton(
                     text = (if (library?.busy == true) ShareText.READING else ShareText.ADD).localized(locale),

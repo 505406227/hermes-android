@@ -19,7 +19,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
@@ -34,7 +33,6 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.createBitmap
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -208,7 +206,15 @@ class TranscriptVisualRenderDeviceTest {
         assertEquals(TranscriptFormat.Picture, flow.format)
         val entry = TranscriptEntry("m-rich", "Hermes", false, richAssistantBody, body = richAssistantBody)
         val selection = ExcerptSelection("Visual Share Check", listOf(TranscriptRound(listOf(entry))))
-        val excerpt = transcriptExcerpt(selection.title, selection.rounds, hideNames = false, locale = HermesLocale.EN)
+        val enResources = context.forHermesLocale(HermesLocale.EN).resources
+        val excerpt =
+            transcriptExcerpt(
+                selection.title,
+                selection.rounds,
+                hideNames = false,
+                locale = HermesLocale.EN,
+                strings = TranscriptExcerptStrings.from(enResources),
+            )
 
         // Direct offscreen export check (real AndroidSVG + real air-gapped WebView + real Math Canvas).
         assertNull(
@@ -301,7 +307,7 @@ class TranscriptVisualRenderDeviceTest {
         flow.review(selection) { true }
         ui.setContent {
             HermesTheme {
-                CompositionLocalProvider(LocalHermesLocale provides HermesLocale.ZH_CN) {
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = HermesLocale.ZH_CN) {
                     Box(
                         Modifier
                             .width(360.dp)
@@ -330,7 +336,7 @@ class TranscriptVisualRenderDeviceTest {
         val pick = TranscriptPick(listOf(entry), flow, { true }) { true }
         ui.setContent {
             HermesTheme {
-                CompositionLocalProvider(LocalHermesLocale provides HermesLocale.ZH_CN) {
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = HermesLocale.ZH_CN) {
                     Box(Modifier.width(360.dp).padding(12.dp).testTag("share-picker-root")) {
                         ShareMessage(pick, entry)
                     }
@@ -406,10 +412,7 @@ class TranscriptVisualRenderDeviceTest {
             )
         assertEquals(HermesLocale.explicitLocales.toSet(), labels.keys)
         ui.setContent {
-            CompositionLocalProvider(
-                LocalHermesLocale provides language,
-                LocalLayoutDirection provides if (language.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
-            ) {
+            ProvideHermesLocaleLayoutDirection(effectiveLocale = language) {
                 HermesTheme {
                     Column(Modifier.width(300.dp).verticalScroll(rememberScrollState())) {
                         ShareMessage(pick, entry)
@@ -470,30 +473,29 @@ class TranscriptVisualRenderDeviceTest {
             var showDialog by mutableStateOf(false)
             ui.setContent {
                 HermesTheme {
-                    CompositionLocalProvider(
-                        LocalHermesLocale provides HermesLocale.ZH_CN,
-                        LocalInterfacePreferences provides prefs,
-                    ) {
-                        if (showDialog) {
-                            InterfacePresetDialog {}
-                        } else {
-                            Box(Modifier.width(360.dp).padding(8.dp).testTag("settings-preset-root")) {
-                                ManagementOverview(
-                                    server = "本机",
-                                    profile = "测试伙伴",
-                                    mode = UsageMode.Standard,
-                                    scroll = rememberScrollState(),
-                                    showCapabilities = true,
-                                    showStorage = true,
-                                    showUsage = true,
-                                    changeMode = true,
-                                    status = {},
-                                    onOpenLocal = {},
-                                    onBack = {},
-                                    onOpenArchive = {},
-                                    onSearch = {},
-                                    onOpenModule = {},
-                                )
+                    ProvideHermesLocaleLayoutDirection(effectiveLocale = HermesLocale.ZH_CN) {
+                        CompositionLocalProvider(LocalInterfacePreferences provides prefs) {
+                            if (showDialog) {
+                                InterfacePresetDialog {}
+                            } else {
+                                Box(Modifier.width(360.dp).padding(8.dp).testTag("settings-preset-root")) {
+                                    ManagementOverview(
+                                        server = "本机",
+                                        profile = "测试伙伴",
+                                        mode = UsageMode.Standard,
+                                        scroll = rememberScrollState(),
+                                        showCapabilities = true,
+                                        showStorage = true,
+                                        showUsage = true,
+                                        changeMode = true,
+                                        status = {},
+                                        onOpenLocal = {},
+                                        onBack = {},
+                                        onOpenArchive = {},
+                                        onSearch = {},
+                                        onOpenModule = {},
+                                    )
+                                }
                             }
                         }
                     }
@@ -513,7 +515,7 @@ class TranscriptVisualRenderDeviceTest {
                 ui.runOnIdle {
                     assertTrue(prefs.edit().putString("standard_menu_preset", mode.name).commit())
                 }
-                val label = AppStrings.resolve(HermesLocale.ZH_CN, mode.labelKey)
+                val label = context.forHermesLocale(HermesLocale.ZH_CN).getString(mode.labelKey)
                 val stem = "settings_${mode.name.lowercase()}"
                 ui.onNodeWithTag("manage-ServersAndConnections").performScrollTo()
                 ui.onNodeWithTag("interface-preset").performScrollTo().assertIsDisplayed()
@@ -548,7 +550,7 @@ class TranscriptVisualRenderDeviceTest {
     fun welcomeStaysCleanWithoutTutorialOrPreset() {
         ui.setContent {
             HermesTheme {
-                CompositionLocalProvider(LocalHermesLocale provides HermesLocale.ZH_CN) {
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = HermesLocale.ZH_CN) {
                     Box(Modifier.width(360.dp).fillMaxHeight().testTag("welcome-clean-root")) {
                         ProjectWelcome(sharedCount = 0, onContinue = {})
                     }
@@ -568,7 +570,7 @@ class TranscriptVisualRenderDeviceTest {
     fun connectionHeaderStaysCleanWithoutInlineGuide() {
         ui.setContent {
             HermesTheme {
-                CompositionLocalProvider(LocalHermesLocale provides HermesLocale.ZH_CN) {
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = HermesLocale.ZH_CN) {
                     Box(Modifier.width(360.dp).padding(16.dp).testTag("connection-clean-root")) {
                         Column(Modifier.fillMaxWidth()) {
                             ConnectionHeader(local = true, enabled = true, onAbout = {}, switch = {})

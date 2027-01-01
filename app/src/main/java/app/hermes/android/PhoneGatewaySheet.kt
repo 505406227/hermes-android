@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import androidx.activity.compose.BackHandler
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -55,6 +56,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.password
@@ -109,11 +111,11 @@ internal fun PhoneServerRow(
 ) {
     Column(Modifier.fillMaxWidth().hermesSegmentedCard(index, count).padding(horizontal = 4.dp, vertical = 2.dp)) {
         HermesListRow(
-            title = if (entry.isCurrent) entry.name else hermesString(AppStringKey.TOP_RUN_PHONE),
+            title = if (entry.isCurrent) entry.name else stringResource(R.string.parity_top_run_phone),
             icon = AppIconName.Server,
             trailingContent = {
                 if (entry.isCurrent) {
-                    Text(hermesString(AppStringKey.TOP_RUNNING), color = MaterialTheme.colorScheme.primary)
+                    Text(stringResource(R.string.parity_top_running), color = MaterialTheme.colorScheme.primary)
                 } else {
                     AppIcon(AppIconName.ChevronRight, size = 16.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -143,23 +145,24 @@ internal fun phoneEntryAddressProblem(
     }
 }
 
-private fun phoneFailure(reason: String): AppStringKey =
+@StringRes
+private fun phoneFailure(reason: String): Int =
     when (reason) {
-        "storage" -> AppStringKey.START_SETUP_SPACE
-        "archive" -> AppStringKey.START_SETUP_ARCHIVE
-        "config" -> AppStringKey.START_SETUP_CONFIG
-        "denied" -> AppStringKey.START_SETUP_DENIED
-        "expired" -> AppStringKey.START_SETUP_EXPIRED
-        "login" -> AppStringKey.START_SETUP_LOGIN
-        "offline" -> AppStringKey.START_SETUP_OFFLINE
-        "network_restricted" -> AppStringKey.START_SETUP_LIMIT
-        "changed" -> AppStringKey.START_SETUP_CHANGED
-        "directory" -> AppStringKey.START_SETUP_DIRECTORY
-        "launch" -> AppStringKey.START_SETUP_LAUNCH
-        "timeout" -> AppStringKey.START_SETUP_TIMEOUT
-        "startup", "exited" -> AppStringKey.START_SETUP_FAILED
-        "bind_cancelled" -> AppStringKey.START_SETUP_CANCELLED
-        else -> AppStringKey.START_SETUP_UNAVAILABLE
+        "storage" -> R.string.parity_start_setup_space
+        "archive" -> R.string.parity_start_setup_archive
+        "config" -> R.string.parity_start_setup_config
+        "denied" -> R.string.parity_start_setup_denied
+        "expired" -> R.string.parity_start_setup_expired
+        "login" -> R.string.parity_start_setup_login
+        "offline" -> R.string.parity_start_setup_offline
+        "network_restricted" -> R.string.parity_start_setup_limit
+        "changed" -> R.string.parity_start_setup_changed
+        "directory" -> R.string.parity_start_setup_directory
+        "launch" -> R.string.parity_start_setup_launch
+        "timeout" -> R.string.parity_start_setup_timeout
+        "startup", "exited" -> R.string.parity_start_setup_failed
+        "bind_cancelled" -> R.string.parity_start_setup_cancelled
+        else -> R.string.parity_start_setup_unavailable
     }
 
 @Composable
@@ -200,7 +203,7 @@ internal fun ConnectionHeader(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text(
-                        hermesString(AppStringKey.START_CLIENT),
+                        stringResource(R.string.parity_start_client),
                         style = styles.bodySmall,
                         color = colors.onSurfaceVariant,
                         modifier = Modifier.fillMaxWidth(),
@@ -275,7 +278,11 @@ internal fun ConnectionHeader(
         if (switch != null) {
             val index = if (local) 0 else 1
             HermesSegmentedControl(
-                options = listOf(hermesString(AppStringKey.START_LOCAL_TAB), hermesString(AppStringKey.START_SERVER_TAB)),
+                options =
+                    listOf(
+                        stringResource(R.string.parity_start_local_tab),
+                        stringResource(R.string.parity_start_server_tab),
+                    ),
                 selectedIndex = index,
                 onSelect = { if (it != index) switch() },
                 modifier = Modifier.fillMaxWidth().testTag("connection-mode"),
@@ -294,8 +301,8 @@ internal fun PhoneConnectionRecovery(
     onRemote: (() -> Unit)?,
 ) {
     val error =
-        problem?.let { hermesString(phoneFailure(it)) }
-            ?: hermesString(AppStringKey.START_PHONE_STOPPED).takeIf { lostPhone }
+        problem?.let { stringResource(phoneFailure(it)) }
+            ?: stringResource(R.string.parity_start_phone_stopped).takeIf { lostPhone }
     if (error != null) {
         SettingsNoticeCard(
             text = error,
@@ -306,14 +313,14 @@ internal fun PhoneConnectionRecovery(
     if (onRetry != null) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             HermesButton(
-                text = hermesString(AppStringKey.START_RECONNECT),
+                text = stringResource(R.string.parity_start_reconnect),
                 onClick = onRetry,
                 style = HermesButtonStyle.Tonal,
                 modifier = Modifier.fillMaxWidth(),
             )
             if (onRemote != null) {
                 HermesButton(
-                    text = hermesString(AppStringKey.START_SIGN_IN),
+                    text = stringResource(R.string.parity_start_sign_in),
                     onClick = onRemote,
                     style = HermesButtonStyle.Text,
                     modifier = Modifier.fillMaxWidth(),
@@ -693,15 +700,15 @@ internal fun PhoneGatewaySheet(
 
     if (confirmForget) {
         SettingsConfirmDialog(
-            title = hermesString(AppStringKey.START_REMOVE_LOCAL, LocalHermesLocale.current.isolateTitle(name)),
+            title = stringResource(R.string.parity_start_remove_local, LocalHermesLocale.current.isolateTitle(name)),
             impact =
                 if (account == null) {
-                    hermesString(AppStringKey.START_REMOVE_KEY)
+                    stringResource(R.string.parity_start_remove_key)
                 } else {
-                    hermesString(AppStringKey.START_REMOVE_LOGIN, LocalHermesLocale.current.isolateTitle(name))
+                    stringResource(R.string.parity_start_remove_login, LocalHermesLocale.current.isolateTitle(name))
                 },
-            cancelLabel = hermesString(AppStringKey.ACTION_CANCEL),
-            confirmLabel = hermesString(AppStringKey.START_REMOVE),
+            cancelLabel = stringResource(R.string.parity_action_cancel),
+            confirmLabel = stringResource(R.string.parity_start_remove),
             destructive = true,
             onConfirm = {
                 confirmForget = false
@@ -724,7 +731,7 @@ internal fun PhoneGatewaySheet(
     val catalogState = rememberServiceState(services, catalog)
     val startDisabled =
         if (authTab == 1 && account == null) {
-            hermesString(AppStringKey.START_AUTH_REQUIRED)
+            stringResource(R.string.parity_start_auth_required)
         } else {
             phoneStartRequirement(missing, model, catalogState.issue, locale)
         }
@@ -815,7 +822,9 @@ internal fun PhoneGatewaySheet(
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("local-start"),
                             ) {
                                 Text(
-                                    hermesString(if (problem == null) AppStringKey.START_LAUNCH else AppStringKey.START_RELAUNCH),
+                                    stringResource(
+                                        if (problem == null) R.string.parity_start_launch else R.string.parity_start_relaunch,
+                                    ),
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.SemiBold,
                                 )
@@ -842,7 +851,7 @@ internal fun PhoneGatewaySheet(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             if (!standalone) {
-                Text(hermesString(AppStringKey.START_LOCAL_RUN), style = MaterialTheme.typography.headlineSmall)
+                Text(stringResource(R.string.parity_start_local_run), style = MaterialTheme.typography.headlineSmall)
             } else if (!resuming) {
                 ConnectionHeader(
                     local = true,
@@ -981,7 +990,7 @@ internal fun PhoneGatewaySheet(
                 if (!reconnect) {
                     if (questions != null && questions.unassignedCount > 0) {
                         SettingsNoticeCard(
-                            text = hermesString(AppStringKey.START_LOCAL_SHARED, questions.unassignedCount),
+                            text = stringResource(R.string.parity_start_local_shared, questions.unassignedCount),
                             tone = HermesBadgeTone.Secondary,
                             iconRes = R.drawable.ic_share,
                         )
@@ -997,7 +1006,7 @@ internal fun PhoneGatewaySheet(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(
-                            text = hermesString(AppStringKey.START_LOCAL_AUTH),
+                            text = stringResource(R.string.parity_start_local_auth),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = scheme.onSurface,
@@ -1005,8 +1014,8 @@ internal fun PhoneGatewaySheet(
                         HermesSegmentedControl(
                             options =
                                 listOf(
-                                    hermesString(AppStringKey.START_API_KEY),
-                                    hermesString(AppStringKey.START_SUBSCRIPTION),
+                                    stringResource(R.string.parity_start_api_key),
+                                    stringResource(R.string.parity_start_subscription),
                                 ),
                             selectedIndex = authTab,
                             onSelect = { nextTab ->
@@ -1035,7 +1044,7 @@ internal fun PhoneGatewaySheet(
                                 OutlinedTextField(
                                     value = label,
                                     onValueChange = { updateForm(form.editLabel(it)) },
-                                    label = { Text(hermesString(AppStringKey.START_PROVIDER_NAME)) },
+                                    label = { Text(stringResource(R.string.parity_start_provider_name)) },
                                     placeholder = { Text(name) },
                                     singleLine = true,
                                     shape = fieldShape,
@@ -1054,7 +1063,7 @@ internal fun PhoneGatewaySheet(
                                         updateForm(next)
                                         problem = null
                                     },
-                                    label = { Text(hermesString(AppStringKey.START_SERVICE_ADDRESS)) },
+                                    label = { Text(stringResource(R.string.parity_start_service_address)) },
                                     placeholder = { Text("https://example.com/v1") },
                                     singleLine = true,
                                     isError = base.isNotEmpty() && endpoint == null,
@@ -1085,7 +1094,7 @@ internal fun PhoneGatewaySheet(
                                     if (invalidKey) {
                                         {
                                             Text(
-                                                hermesString(AppStringKey.START_INVALID_KEY),
+                                                stringResource(R.string.parity_start_invalid_key),
                                                 Modifier.testTag("local-requirement"),
                                             )
                                         }
@@ -1175,7 +1184,7 @@ internal fun PhoneGatewaySheet(
 
                     if (selected != null && endpoint?.toString() == selected.address) {
                         HermesButton(
-                            text = hermesString(AppStringKey.START_REMOVE_SETUP),
+                            text = stringResource(R.string.parity_start_remove_setup),
                             onClick = { confirmForget = true },
                             style = HermesButtonStyle.Text,
                             destructive = true,
@@ -1200,6 +1209,7 @@ internal fun PhoneModelPicker(
     discover: suspend () -> List<String>,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val context = LocalContext.current
     val locale = LocalHermesLocale.current
     val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
@@ -1236,7 +1246,7 @@ internal fun PhoneModelPicker(
             itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = hermesString(AppStringKey.START_DEFAULT_MODEL),
+                text = stringResource(R.string.parity_start_default_model),
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = scheme.onSurface,
@@ -1244,10 +1254,10 @@ internal fun PhoneModelPicker(
             HermesButton(
                 text =
                     when {
-                        request != null -> hermesString(AppStringKey.START_CANCEL_LIST)
+                        request != null -> stringResource(R.string.parity_start_cancel_list)
                         !admitted && retry != null -> retry
-                        visibleChoices.isNotEmpty() -> hermesString(AppStringKey.START_REFRESH_LIST)
-                        else -> hermesString(AppStringKey.START_FETCH_LIST)
+                        visibleChoices.isNotEmpty() -> stringResource(R.string.parity_start_refresh_list)
+                        else -> stringResource(R.string.parity_start_fetch_list)
                     },
                 onClick = read@{
                     if (request !== displayedRequest) return@read
@@ -1285,17 +1295,18 @@ internal fun PhoneModelPicker(
         val invalidModel = model.isNotBlank() && !PhoneProtocol.modelId.matches(model.trim())
         val description =
             phoneModelPickerHint(
+                context = context,
                 loading = request != null,
                 issue = state.issue,
                 usable = usable,
                 model = model,
-                result = if (denied) catalogProblem(state.issue, locale) else result?.message(locale),
+                result = if (denied) catalogProblem(context, state.issue, locale) else result?.message(context, locale),
                 locale = locale,
             )
         when {
             invalidModel -> {
                 Text(
-                    text = hermesString(AppStringKey.START_INVALID_MODEL),
+                    text = stringResource(R.string.parity_start_invalid_model),
                     modifier = Modifier.testTag("local-requirement"),
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.error,
@@ -1352,7 +1363,7 @@ internal fun PhoneStartupStatus(
                     else -> "本机已就绪"
                 }
             resuming && phase != PhoneStartupPhase.UNPACK && phase != PhoneStartupPhase.CANCEL ->
-                hermesString(AppStringKey.START_OPENING_LOCAL_CHAT)
+                stringResource(R.string.parity_start_opening_local_chat)
             else -> phase.label(locale)
         }
     val note = phoneStartupStatusNote(phase, resuming, readyForChat, locale)
@@ -1400,9 +1411,9 @@ internal fun PhoneStartupStatus(
                     ) {
                         Text(
                             when {
-                                readyForChat -> hermesString(AppStringKey.START_BACK_SETUP)
-                                phase == PhoneStartupPhase.BIND -> hermesString(AppStringKey.START_CANCEL_LIST)
-                                else -> hermesString(AppStringKey.START_CANCEL)
+                                readyForChat -> stringResource(R.string.parity_start_back_setup)
+                                phase == PhoneStartupPhase.BIND -> stringResource(R.string.parity_start_cancel_list)
+                                else -> stringResource(R.string.parity_start_cancel)
                             },
                             style = styles.labelLarge,
                         )
@@ -1419,7 +1430,7 @@ internal fun PhoneStartupStatus(
                             ),
                         modifier = Modifier.heightIn(min = minRowHeight).testTag("local-status-enter"),
                     ) {
-                        Text(hermesString(AppStringKey.START_OPEN_CHAT), style = styles.labelLarge)
+                        Text(stringResource(R.string.parity_start_open_chat), style = styles.labelLarge)
                     }
                 }
             },
@@ -1625,6 +1636,7 @@ internal fun PhoneLocalSetupPreview(
     onStart: () -> Unit = {},
 ) {
     val scheme = MaterialTheme.colorScheme
+    val context = LocalContext.current
     val locale = LocalHermesLocale.current
     val cardShape = RoundedCornerShape(16.dp)
     val fieldShape = RoundedCornerShape(14.dp)
@@ -1671,7 +1683,7 @@ internal fun PhoneLocalSetupPreview(
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("local-start"),
             ) {
                 Text(
-                    hermesString(AppStringKey.START_LAUNCH),
+                    stringResource(R.string.parity_start_launch),
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -1693,7 +1705,7 @@ internal fun PhoneLocalSetupPreview(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    text = hermesString(AppStringKey.START_LOCAL_AUTH),
+                    text = stringResource(R.string.parity_start_local_auth),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = scheme.onSurface,
@@ -1701,8 +1713,8 @@ internal fun PhoneLocalSetupPreview(
                 HermesSegmentedControl(
                     options =
                         listOf(
-                            hermesString(AppStringKey.START_API_KEY),
-                            hermesString(AppStringKey.START_SUBSCRIPTION),
+                            stringResource(R.string.parity_start_api_key),
+                            stringResource(R.string.parity_start_subscription),
                         ),
                     selectedIndex = authTab,
                     onSelect = { authTab = it },
@@ -1763,7 +1775,7 @@ internal fun PhoneLocalApiKeyField(
         onValueChange = { onValueChange(sanitizeSingleLineSecretInput(it)) },
         singleLine = true,
         label = {
-            Text(hermesString(if (reuse) AppStringKey.START_SAVED_KEY else AppStringKey.START_API_KEY))
+            Text(stringResource(if (reuse) R.string.parity_start_saved_key else R.string.parity_start_api_key))
         },
         isError = isError,
         supportingText = supportingText,

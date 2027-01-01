@@ -66,40 +66,41 @@ class TopBarRenameRaceDeviceTest {
     private fun mountEditor() {
         ui.setContent {
             HermesTheme {
-                CompositionLocalProvider(
-                    LocalSoftwareKeyboardController provides null,
-                    LocalHermesLocale provides displayLocale,
-                ) {
-                    val shown = row
-                    TopBar(
-                        title = shown.title,
-                        instance = "本机",
-                        onOpenSidebar = {},
-                        onSearch = {},
-                        onBackToMessages = null,
-                        minimal = false,
-                        splitOpen = false,
-                        onToggleSplit = null,
-                        compactHeight = false,
-                        botLabel = "助手",
-                        execution = null,
-                        botIdentity = null,
-                        renameSessionKey = resolveSidebarPhysicalSessionId(shown),
-                        renameTitle = shown.title,
-                        retainRename = {
-                            val owner = ChatMenuTarget(shown, mutations.retainEdit)
-                            val retained = { owner.accepts(row) }
-                            retained
-                        },
-                        renamePause = issue.renamePause(),
-                        onRenameTitle =
-                            if (issue == null) {
-                                { saveChatTitle(shown, row, mutations, it) }
-                            } else {
-                                null
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = displayLocale) {
+                    CompositionLocalProvider(
+                        LocalSoftwareKeyboardController provides null,
+                    ) {
+                        val shown = row
+                        TopBar(
+                            title = shown.title,
+                            instance = "本机",
+                            onOpenSidebar = {},
+                            onSearch = {},
+                            onBackToMessages = null,
+                            minimal = false,
+                            splitOpen = false,
+                            onToggleSplit = null,
+                            compactHeight = false,
+                            botLabel = "助手",
+                            execution = null,
+                            botIdentity = null,
+                            renameSessionKey = resolveSidebarPhysicalSessionId(shown),
+                            renameTitle = shown.title,
+                            retainRename = {
+                                val owner = ChatMenuTarget(shown, mutations.retainEdit)
+                                val retained = { owner.accepts(row) }
+                                retained
                             },
-                        overflow = {},
-                    )
+                            renamePause = issue.renamePause(),
+                            onRenameTitle =
+                                if (issue == null) {
+                                    { saveChatTitle(shown, row, mutations, it) }
+                                } else {
+                                    null
+                                },
+                            overflow = {},
+                        )
+                    }
                 }
             }
         }
@@ -215,7 +216,11 @@ class TopBarRenameRaceDeviceTest {
         val names = mutableListOf<String>()
         val search =
             CommandPaletteController(
-                CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()),
+                usageTracker = CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()),
+                context =
+                    androidx.test.platform.app.InstrumentationRegistry
+                        .getInstrumentation()
+                        .targetContext,
                 onDispatchTarget = { _, _ -> error("Unexpected navigation") },
             )
         var title by mutableStateOf("原始标题")

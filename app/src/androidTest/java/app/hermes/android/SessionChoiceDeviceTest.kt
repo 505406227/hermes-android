@@ -71,36 +71,38 @@ class SessionChoiceDeviceTest {
     ) {
         ui.setContent {
             val density = LocalDensity.current.density
-            CompositionLocalProvider(LocalDensity provides Density(density, fontScale), LocalHermesLocale provides locale) {
-                HermesTheme {
-                    var menu by remember { mutableStateOf<SessionMenu?>(null) }
-                    val state =
-                        draft?.let {
-                            firstTurnParameters("default", FirstTurnCapabilities(true, true), it, null)
-                        } ?: SessionParameterState(
-                            visible = true,
-                            provider = "b",
-                            model = selected,
-                            canSwitchModel = true,
-                            reasoningEffort = "low",
-                            canSwitchReasoning = true,
-                        ).forCatalog(catalog)
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-                        SessionChoiceBar(
-                            SessionChoiceControls(
-                                state = if (restriction == null) state else state.withRestrictions(restriction, null),
-                                menu = menu,
-                                catalog = catalog,
-                                summary = summary,
-                                busy = running,
-                                open = { menu = it },
-                                dismiss = { menu = null },
-                                selectModel = { p, m -> calls.add("$p/$m") },
-                                selectEffort = { calls.add(it) },
-                            ),
-                            Modifier.width(234.dp),
-                            style = style,
-                        )
+            ProvideHermesLocaleLayoutDirection(effectiveLocale = locale) {
+                CompositionLocalProvider(LocalDensity provides Density(density, fontScale)) {
+                    HermesTheme {
+                        var menu by remember { mutableStateOf<SessionMenu?>(null) }
+                        val state =
+                            draft?.let {
+                                firstTurnParameters("default", FirstTurnCapabilities(true, true), it, null)
+                            } ?: SessionParameterState(
+                                visible = true,
+                                provider = "b",
+                                model = selected,
+                                canSwitchModel = true,
+                                reasoningEffort = "low",
+                                canSwitchReasoning = true,
+                            ).forCatalog(catalog)
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                            SessionChoiceBar(
+                                SessionChoiceControls(
+                                    state = if (restriction == null) state else state.withRestrictions(restriction, null),
+                                    menu = menu,
+                                    catalog = catalog,
+                                    summary = summary,
+                                    busy = running,
+                                    open = { menu = it },
+                                    dismiss = { menu = null },
+                                    selectModel = { p, m -> calls.add("$p/$m") },
+                                    selectEffort = { calls.add(it) },
+                                ),
+                                Modifier.width(234.dp),
+                                style = style,
+                            )
+                        }
                     }
                 }
             }

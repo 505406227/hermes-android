@@ -113,6 +113,7 @@ internal fun HermesLocale.receiptStatus(stage: ReceiptPrompt): String =
     }
 
 internal fun receiptTitle(
+    context: Context,
     locale: HermesLocale,
     label: String,
     focus: MobileReceiptFocus,
@@ -125,7 +126,7 @@ internal fun receiptTitle(
     return buildList {
         add(locale.isolateTitle(sanitizeBubbleApprovalText(label).replace('\n', ' ')))
         if (entry != null) {
-            add(localizedMobileOperation(entry.actionName, locale))
+            add(localizedMobileOperation(context, entry.actionName, locale))
             val instant = Instant.ofEpochMilli(entry.startedAtWallMs).atZone(ZoneId.systemDefault())
             add(locale.isolateTitle(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT).withLocale(language).format(instant)))
         }
@@ -273,7 +274,7 @@ internal fun MobileChatReceiptBanner(
                 }
             }
         }
-        val title = receiptTitle(locale, label, focus, entries, index + 1, rows.size)
+        val title = receiptTitle(LocalContext.current, locale, label, focus, entries, index + 1, rows.size)
         val closeLabel = locale.receiptText("关闭此条提示", "Dismiss this notice", "إغلاق هذا التنبيه")
         HermesStateBanner(
             title = title,

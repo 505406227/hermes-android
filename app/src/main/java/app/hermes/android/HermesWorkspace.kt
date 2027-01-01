@@ -13,6 +13,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.window.Dialog
@@ -227,8 +228,8 @@ internal fun WorkspaceLayer(
                 when (page) {
                     is HermesWorkspace.Settings -> HomeTab.Management.localizedTitle()
                     is HermesWorkspace.Directory -> page.tab.localizedTitle()
-                    is HermesWorkspace.Schedule -> hermesString(AppStringKey.NAV_ROUTINES)
-                    is HermesWorkspace.Library -> hermesString(AppStringKey.NAV_FILES)
+                    is HermesWorkspace.Schedule -> stringResource(R.string.parity_nav_routines)
+                    is HermesWorkspace.Library -> stringResource(R.string.parity_nav_files)
                 }
             // Root tabs switch in place. Keep pointer input out of the covered chat or drawer.
             WorkspaceSurface(Modifier.clipToBounds().pointerInput(Unit) {}.semantics { paneTitle = title }) {

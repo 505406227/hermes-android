@@ -19,7 +19,6 @@ import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
@@ -37,11 +36,11 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityOptionsCompat
 import androidx.core.graphics.createBitmap
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesTheme
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
@@ -128,12 +127,12 @@ class TranscriptShareDeviceTest {
         val pick = TranscriptPick(listOf(entry), flow, { true }) { true }
         ui.setContent {
             HermesTheme {
-                CompositionLocalProvider(
-                    LocalHermesLocale provides HermesLocale.AR,
-                    LocalLayoutDirection provides LayoutDirection.Rtl,
-                    LocalDensity provides Density(LocalDensity.current.density, 1.5f),
-                ) {
-                    Column(Modifier.widthIn(max = 300.dp).verticalScroll(rememberScrollState())) { ShareMessage(pick, entry) }
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = HermesLocale.AR) {
+                    CompositionLocalProvider(
+                        LocalDensity provides Density(LocalDensity.current.density, 1.5f),
+                    ) {
+                        Column(Modifier.widthIn(max = 300.dp).verticalScroll(rememberScrollState())) { ShareMessage(pick, entry) }
+                    }
                 }
             }
         }
@@ -155,7 +154,7 @@ class TranscriptShareDeviceTest {
         val pick = TranscriptPick(listOf(long), flow, { allowed.value }) { true }
         ui.setContent {
             HermesTheme {
-                CompositionLocalProvider(LocalHermesLocale provides HermesLocale.EN) {
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = HermesLocale.EN) {
                     Column(Modifier.widthIn(max = 300.dp).verticalScroll(rememberScrollState())) {
                         if (pick.allowed()) ShareMessage(pick, long)
                     }
@@ -194,7 +193,18 @@ class TranscriptShareDeviceTest {
     fun simultaneousSaveTapsOpenOneFakePickerAndAnOldTapCannotSaveAfterHidingNames() {
         val picker = SavePicker()
         val selection = ExcerptSelection("Private", listOf(TranscriptRound(listOf(entry))))
-        val excerpt = transcriptExcerpt(selection.title, selection.rounds)
+        val zhResources =
+            InstrumentationRegistry
+                .getInstrumentation()
+                .targetContext
+                .forHermesLocale(HermesLocale.ZH_CN)
+                .resources
+        val excerpt =
+            transcriptExcerpt(
+                selection.title,
+                selection.rounds,
+                strings = TranscriptExcerptStrings.from(zhResources),
+            )
         flow.format = TranscriptFormat.Markdown
         val result = PreparedTranscript(excerpt, flow.format, excerpt.markdown(), emptyList(), emptyList())
         flow.review(selection) { true }
@@ -202,11 +212,10 @@ class TranscriptShareDeviceTest {
         try {
             ui.setContent {
                 HermesTheme {
-                    CompositionLocalProvider(
-                        LocalActivityResultRegistryOwner provides picker,
-                        LocalHermesLocale provides HermesLocale.EN,
-                    ) {
-                        Column { TranscriptExportActions(result, approved) }
+                    ProvideHermesLocaleLayoutDirection(effectiveLocale = HermesLocale.EN) {
+                        CompositionLocalProvider(LocalActivityResultRegistryOwner provides picker) {
+                            Column { TranscriptExportActions(result, approved) }
+                        }
                     }
                 }
             }
@@ -253,11 +262,7 @@ class TranscriptShareDeviceTest {
         flow.review(review) { true }
         ui.setContent {
             HermesTheme {
-                val rtl = locale.value == HermesLocale.AR
-                CompositionLocalProvider(
-                    LocalHermesLocale provides locale.value,
-                    LocalLayoutDirection provides if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
-                ) {
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = locale.value) {
                     Column(Modifier.widthIn(max = 320.dp)) {
                         TranscriptPreview(review, flow, { _, _ -> image }, flow.outputFor(review))
                     }
@@ -274,9 +279,10 @@ class TranscriptShareDeviceTest {
             assertEquals(1, calls.get())
             locale.value = HermesLocale.AR
         }
-        ui.onNodeWithText(AppStrings.resolve(HermesLocale.AR, AppStringKey.GUIDE_OFFLINE)).assertExists()
+        val arContext = InstrumentationRegistry.getInstrumentation().targetContext.forHermesLocale(HermesLocale.AR)
+        ui.onNodeWithText(arContext.getString(R.string.parity_guide_offline)).assertExists()
         assertEquals(1, calls.get())
-        ui.onNodeWithText(AppStrings.resolve(HermesLocale.AR, AppStringKey.ACTION_RETRY)).performScrollTo().performClick()
+        ui.onNodeWithText(arContext.getString(R.string.parity_action_retry)).performScrollTo().performClick()
         ui.waitUntil(timeoutMillis = 10_000) { calls.get() == 2 }
     }
 }

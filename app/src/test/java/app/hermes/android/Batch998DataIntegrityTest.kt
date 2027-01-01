@@ -194,10 +194,11 @@ class Batch998DataIntegrityTest {
             retainedPendingCameraCaptureAttachmentIds(mapOf(KEY_PENDING_CAMERA_CAPTURES to "{broken")).isEmpty(),
         )
 
-        val legacyHits = filterLocalSettingsEntries("清理旧记录", HermesLocale.ZH_CN)
+        val ctx = TestXmlResources.multiLocaleContext(HermesLocale.ZH_CN)
+        val legacyHits = filterLocalSettingsEntries("清理旧记录", ctx, HermesLocale.ZH_CN)
         assertEquals(STORAGE_LEGACY_PAGE, legacyHits.first().localPage)
         assertEquals("storage-legacy", STORAGE_LEGACY_PAGE)
-        val usageHits = filterLocalSettingsEntries("存储空间占用", HermesLocale.ZH_CN)
+        val usageHits = filterLocalSettingsEntries("存储空间占用", ctx, HermesLocale.ZH_CN)
         assertEquals(STORAGE_USAGE_PAGE, usageHits.first().localPage)
         assertEquals("storage-usage", STORAGE_USAGE_PAGE)
         assertFalse(legacyHits.first().localPage == "storage")

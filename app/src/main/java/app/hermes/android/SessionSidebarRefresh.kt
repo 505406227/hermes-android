@@ -24,6 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -53,7 +54,7 @@ internal fun SessionSidebarRefresh(
     val showProgress = refreshing || keepProgressUntilHidden
 
     if (showProgress) {
-        val description = hermesString(AppStringKey.SIDEBAR_REFRESHING)
+        val description = stringResource(R.string.parity_sidebar_refreshing)
         if (reducedMotion) {
             PullToRefreshDefaults.IndicatorBox(
                 state = state,
@@ -110,7 +111,7 @@ internal fun SessionSidebarRefresh(
                     color = scheme.primary,
                 )
                 Text(
-                    text = hermesString(AppStringKey.SIDEBAR_RELEASE),
+                    text = stringResource(R.string.parity_sidebar_release),
                     color = scheme.onSurface,
                     style = MaterialTheme.typography.labelMedium,
                     maxLines = 1,

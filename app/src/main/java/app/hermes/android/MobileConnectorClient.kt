@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.res.Resources
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -83,6 +84,7 @@ internal class MobileConnectorClient(
     private val api: Api,
     private val profile: String,
     private val guard: () -> Unit,
+    private val resources: (() -> Resources)? = null,
 ) {
     private val owner = requireNotNull(api.identity)
     private val generation = api.nativeGateway.authenticationGeneration
@@ -221,6 +223,9 @@ internal class MobileConnectorClient(
         return next
     }
 
+    private fun issueMessage(issue: ServiceIssue?): String =
+        resources?.invoke()?.let { connectionProblem(it, issue) } ?: issue?.name ?: ServiceIssue.CONNECTION.name
+
     private fun checkRegisterAllowed(binding: MobileBinding) {
         val services = api.services
         val target = services.rest(base.encodedPath + "devices/${binding.id}", "PUT", profile)
@@ -228,7 +233,7 @@ internal class MobileConnectorClient(
         if (services.isServerDelayed(target)) {
             val remaining = services.remainingRetryAfterMs(target)
             throw MobileConnectorBusyException(
-                connectionProblem(services.state(target).issue),
+                issueMessage(services.state(target).issue),
                 retryAfterMs = remaining,
             )
         }
@@ -255,7 +260,7 @@ internal class MobileConnectorClient(
         }
         if (!services.mayRead(target)) {
             val remaining = services.remainingRetryAfterMs(target)
-            throw MobileConnectorBusyException(connectionProblem(state.issue), retryAfterMs = remaining)
+            throw MobileConnectorBusyException(issueMessage(state.issue), retryAfterMs = remaining)
         }
     }
 

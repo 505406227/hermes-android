@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.Context
 import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
@@ -122,7 +123,11 @@ internal class CommandPaletteUsageTracker(
  * export/backup actions, slash commands, and active run actions.
  */
 internal object CommandPaletteIndexBuilder {
-    fun buildItems(snapshot: CommandPaletteDataSourceSnapshot): List<CommandPaletteItem> {
+    fun buildItems(
+        snapshot: CommandPaletteDataSourceSnapshot,
+        context: Context,
+    ): List<CommandPaletteItem> {
+        val localized = context.forHermesLocale(snapshot.locale)
         val items = mutableListOf<CommandPaletteItem>()
         val scope = snapshot.scope
         val offlineReason = if (snapshot.connected) null else "当前未连接到服务器"
@@ -622,10 +627,10 @@ internal object CommandPaletteIndexBuilder {
                 CommandPaletteItem(
                     id = "setting:section:" + section.page,
                     category = CommandPaletteCategory.SETTING,
-                    title = AppStrings.resolve(snapshot.locale, section.titleKey),
+                    title = localized.getString(section.titleRes),
                     englishTitle = section.english,
-                    subtitle = AppStrings.resolve(snapshot.locale, section.summaryKey),
-                    aliases = section.searchTitles,
+                    subtitle = localized.getString(section.summaryRes),
+                    aliases = section.searchTitles(context),
                     icon = AppIconName.Settings,
                     target = CommandPaletteTarget.OpenSettingsSection(section),
                     scope = scope,
@@ -635,10 +640,10 @@ internal object CommandPaletteIndexBuilder {
             settingItem(
                 id = "setting:interface_preset",
                 route = CommandPaletteSettingRoute.INTERFACE_PRESET,
-                title = AppStrings.resolve(snapshot.locale, AppStringKey.PRESET_LAYOUT),
-                subtitle = AppStrings.resolve(snapshot.locale, AppStringKey.PRESET_SUMMARY),
-                aliases = InterfaceSearchTerms.preset,
-                keywords = InterfaceSearchTerms.presetKeywords,
+                title = localized.getString(R.string.parity_preset_layout),
+                subtitle = localized.getString(R.string.parity_preset_summary),
+                aliases = InterfaceSearchTerms.preset(context),
+                keywords = InterfaceSearchTerms.presetKeywords(context),
                 icon = AppIconName.Menu,
                 scope = scope,
             )
@@ -646,9 +651,9 @@ internal object CommandPaletteIndexBuilder {
             settingItem(
                 id = "setting:usage_guide",
                 route = CommandPaletteSettingRoute.USAGE_GUIDE,
-                title = AppStrings.resolve(snapshot.locale, AppStringKey.START_GUIDE),
-                subtitle = AppStrings.resolve(snapshot.locale, AppStringKey.SETUP_GUIDE_HINT),
-                aliases = InterfaceSearchTerms.guide,
+                title = localized.getString(R.string.parity_start_guide),
+                subtitle = localized.getString(R.string.parity_setup_guide_hint),
+                aliases = InterfaceSearchTerms.guide(context),
                 icon = AppIconName.Help,
                 scope = scope,
             )
@@ -1577,9 +1582,16 @@ internal class CommandPaletteSearchEngine(
 
         // A section name is also a discovery keyword for menu preferences. Respect the full name even after frequent use.
         val exactSection =
-            SettingsSectionLink.entries
-                .firstOrNull { section -> section.searchTitles.any { normalizeText(it) == normalizedQuery } }
-                ?.let { CommandPaletteTarget.OpenSettingsSection(it) }
+            scoped
+                .firstOrNull { item ->
+                    item.isAvailable &&
+                        item.target is CommandPaletteTarget.OpenSettingsSection &&
+                        (
+                            normalizeText(item.title) == normalizedQuery ||
+                                normalizeText(item.englishTitle) == normalizedQuery ||
+                                item.aliases.any { normalizeText(it) == normalizedQuery }
+                        )
+                }?.target
         return hits
             .sortedWith(
                 compareByDescending<CommandPaletteSearchHit> { it.item.isAvailable && it.item.target == exactSection }

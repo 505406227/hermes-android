@@ -282,7 +282,7 @@ internal fun UnreadBadge(
                     attachedToBridge = false,
                     detachedArmed = false,
                 )
-                GuidanceHint(target, if (all) AppStringKey.HINT_ALL else null)
+                GuidanceHint(target, if (all) R.string.parity_hint_all else null)
             } else {
                 // Keep identical resting anchor layout footprint while rendering unclipped waterdrop overlay.
                 Box(Modifier.graphicsLayer { alpha = 0f }) {

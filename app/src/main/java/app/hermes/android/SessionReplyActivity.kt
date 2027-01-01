@@ -58,11 +58,12 @@ class SessionReplyActivity : ComponentActivity() {
         configureSheetWindow()
         setFinishOnTouchOutside(true)
         setContent {
-            val host = SessionBubbleHost.editing(ticket)
-            if (host == null) {
-                LaunchedEffect(Unit) { finish() }
-                return@setContent
-            }
+            ProvideActivityHermesLocale {
+                val host = SessionBubbleHost.editing(ticket)
+                if (host == null) {
+                    LaunchedEffect(Unit) { finish() }
+                    return@ProvideActivityHermesLocale
+                }
             SelfAppControlGuard.ProtectScreen()
             BackHandler { finish() }
             HermesTheme(host.appearance) {
@@ -285,6 +286,7 @@ class SessionReplyActivity : ComponentActivity() {
                         }
                     }
                 }
+            }
             }
         }
         configureSheetWindow()

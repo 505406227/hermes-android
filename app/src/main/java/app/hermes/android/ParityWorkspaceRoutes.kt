@@ -598,7 +598,7 @@ internal fun ParityRouteHost(
     onboardingStore: OnboardingStore,
     helpState: androidx.compose.runtime.saveable.SaveableStateHolder,
     guideDestination: ExampleDestination?,
-    onUseExample: (ExampleDestination, String) -> AppStringKey?,
+    onUseExample: (ExampleDestination, String) -> Int?,
     onManageBot: (String) -> String?,
     mobileGrantStore: MobileGrantStore,
     mobileCoordinator: MobileExecutionCoordinator,
@@ -1327,7 +1327,7 @@ internal fun ParityRouteHost(
                     val destination = requireNotNull(guideDestination)
                     val bots = authorizedBots.filter { profiles.canStartChat(it.first) }
                     val botGrants = bots.mapNotNull { (id, _) -> profiles.avatarGrant(id)?.let { id to it } }.toMap()
-                    val readProgress: (suspend () -> AppStringKey)? =
+                    val readProgress: (suspend () -> Int)? =
                         if (activeProfile == "default" && allowed) {
                             {
                                 val caller = buildGatewayRpcCaller(api, activeProfile)
@@ -1345,10 +1345,10 @@ internal fun ParityRouteHost(
                                     }
                                 check(stillAuthorized())
                                 when {
-                                    progress.skipped -> AppStringKey.GUIDE_DESKTOP_SKIPPED
-                                    progress.activeRunId != null -> AppStringKey.GUIDE_DESKTOP_RUNNING
-                                    progress.completed -> AppStringKey.GUIDE_DESKTOP_DONE
-                                    else -> AppStringKey.GUIDE_DESKTOP_OPEN
+                                    progress.skipped -> R.string.parity_guide_desktop_skipped
+                                    progress.activeRunId != null -> R.string.parity_guide_desktop_running
+                                    progress.completed -> R.string.parity_guide_desktop_done
+                                    else -> R.string.parity_guide_desktop_open
                                 }
                             }
                         } else {
@@ -1362,7 +1362,7 @@ internal fun ParityRouteHost(
                         exampleDestination = destination,
                         exampleIssue = destination.rejection(session, uiAuth, activeProfile, grant, profiles.canStartChat(activeProfile)),
                         onUseExample = use@{ prompt ->
-                            if (!isCurrentPage()) return@use AppStringKey.GUIDE_REOPEN
+                            if (!isCurrentPage()) return@use R.string.parity_guide_reopen
                             val issue = onUseExample(destination, prompt)
                             if (issue == null) onDismiss()
                             issue

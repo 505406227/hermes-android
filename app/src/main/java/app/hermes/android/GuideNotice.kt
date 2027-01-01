@@ -12,12 +12,14 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Resources
 import android.os.LocaleList
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.core.app.NotificationCompat
 import java.util.Locale
 import java.util.UUID
@@ -60,15 +62,18 @@ private fun LocaleList.toNonEmptyLocales(): List<Locale> =
     }
 
 internal enum class GuideNoticeStatus(
-    val titleStringKey: AppStringKey,
+    @param:StringRes val titleResId: Int,
 ) {
-    Ready(AppStringKey.GUIDE_NOTICE_READY),
-    Watching(AppStringKey.GUIDE_NOTICE_WATCHING),
-    Operating(AppStringKey.GUIDE_NOTICE_OPERATING),
-    Paused(AppStringKey.PHONE_CONTROL_PAUSED_TITLE),
+    Ready(R.string.parity_guide_notice_ready),
+    Watching(R.string.parity_guide_notice_watching),
+    Operating(R.string.parity_guide_notice_operating),
+    Paused(R.string.parity_phone_control_paused_title),
     ;
 
-    fun localizedTitle(locale: HermesLocale): String = AppStrings.resolve(locale, titleStringKey)
+    fun localizedTitle(
+        context: Context,
+        locale: HermesLocale,
+    ): String = context.forHermesLocale(locale).getString(titleResId)
 }
 
 internal enum class GuideNoticeCommand { Pause, Resume, Stop }
@@ -242,12 +247,12 @@ internal class GuideNotice(
             val pauseReasonText =
                 ticket.pauseReason
                     ?.takeIf { ticket.status == GuideNoticeStatus.Paused }
-                    ?.let { localized.getString(it.labelStringKey.resId) }
+                    ?.let { localized.getString(it.labelResId) }
             val notification =
                 NotificationCompat
                     .Builder(app, GUIDE_NOTICE_CHANNEL)
                     .setSmallIcon(R.drawable.ic_phone_assist_page)
-                    .setContentTitle(localized.getString(ticket.status.titleStringKey.resId))
+                    .setContentTitle(localized.getString(ticket.status.titleResId))
                     .apply {
                         if (pauseReasonText != null) {
                             setContentText(pauseReasonText)
@@ -338,8 +343,8 @@ internal fun GuideNoticeOption() {
     val available = remember(context, resumed, revision) { notificationAvailable(context, GUIDE_NOTICE_CHANNEL) }
     if (!available) {
         ProfileSettingsRow(
-            hermesString(AppStringKey.GUIDE_NOTICE_OPTION_TITLE),
-            hermesString(AppStringKey.GUIDE_NOTICE_OPTION_ENABLE),
+            stringResource(R.string.parity_guide_notice_option_title),
+            stringResource(R.string.parity_guide_notice_option_enable),
             iconRes = R.drawable.ic_phone_assist_page,
             onClick = request,
         )

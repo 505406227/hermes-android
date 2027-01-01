@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalResources
 import kotlinx.coroutines.delay
 import java.util.WeakHashMap
 
@@ -46,12 +47,13 @@ internal fun ProtectSetupSecrets(active: Boolean) {
 @Composable
 internal fun rememberServerRetryHint(retryAtMs: Long?): String? {
     val locale = LocalHermesLocale.current
-    var hint by remember(retryAtMs, locale) { mutableStateOf(serverRetryHint(retryAtMs, locale = locale)) }
-    LaunchedEffect(retryAtMs, locale) {
+    val resources = LocalResources.current
+    var hint by remember(retryAtMs, locale, resources) { mutableStateOf(serverRetryHint(resources, retryAtMs)) }
+    LaunchedEffect(retryAtMs, locale, resources) {
         if (retryAtMs == null) return@LaunchedEffect
         while (true) {
             val now = System.nanoTime() / 1_000_000L
-            hint = serverRetryHint(retryAtMs, now, locale) ?: break
+            hint = serverRetryHint(resources, retryAtMs, now) ?: break
             val remaining = retryAtMs - now
             delay(minOf(remaining, if (remaining < 60_000L) 1_000L else 60_000L))
         }

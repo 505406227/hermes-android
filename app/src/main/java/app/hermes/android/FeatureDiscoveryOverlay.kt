@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import androidx.annotation.StringRes
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Column
@@ -21,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
@@ -66,7 +68,9 @@ internal fun ContextualHelp(
                     TextButton(onClick = onAction) { Text(actionLabel) }
                 }
             }
-            if (onDismiss != null) HermesIconButton(AppIconName.Close, hermesString(AppStringKey.HINT_DISMISS), onDismiss)
+            if (onDismiss != null) {
+                HermesIconButton(AppIconName.Close, stringResource(R.string.parity_hint_dismiss), onDismiss)
+            }
         }
     }
 }
@@ -87,7 +91,7 @@ internal fun guidanceAccent(target: GuidanceTarget?): Color {
 @Composable
 internal fun GuidanceHint(
     target: GuidanceTarget?,
-    message: AppStringKey? = null,
+    @StringRes message: Int? = null,
 ) {
     if (target == null || target.stage != GuidanceStage.Hint) return
     val geometry = HermesDesign.dimens
@@ -96,15 +100,16 @@ internal fun GuidanceHint(
     val label =
         when {
             message != null -> message
-            target.cue == GuidanceCue.Activity && LocalLayoutDirection.current == LayoutDirection.Rtl -> AppStringKey.START_SWIPE_RIGHT
-            else -> target.cue.message
+            target.cue == GuidanceCue.Activity && LocalLayoutDirection.current == LayoutDirection.Rtl ->
+                R.string.parity_start_swipe_right
+            else -> target.cue.messageRes
         }
     Popup(
         popupPositionProvider = position,
         properties = PopupProperties(focusable = false, dismissOnBackPress = false, dismissOnClickOutside = false),
     ) {
         ContextualHelp(
-            message = hermesString(label),
+            message = stringResource(label),
             modifier = Modifier.widthIn(max = geometry.sizes.coachCardWidth).testTag("guide-${target.cue.id}"),
             onDismiss = target::dismiss,
         )

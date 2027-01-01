@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -398,7 +399,7 @@ internal fun LibraryArtifactsScreen(
                             keptOnly = false
                         }
                     }
-                    network?.accessIssue?.let { FileHint(connectionProblem(it)) }
+                    network?.accessIssue?.let { FileHint(connectionProblem(LocalResources.current, it)) }
                 }
             } else {
                 key(selectedKind, searchQuery, keptOnly) {
@@ -584,7 +585,7 @@ internal fun LibraryArtifactPreviewSheet(
                 )
             }
             if (artifact.group?.file != null || reference != null) {
-                network?.accessIssue?.let { FileHint(connectionProblem(it)) }
+                network?.accessIssue?.let { FileHint(connectionProblem(LocalResources.current, it)) }
             }
 
             saved?.let { OpenSavedDelivery(it) { reason -> Toast.makeText(context, reason, Toast.LENGTH_SHORT).show() } }

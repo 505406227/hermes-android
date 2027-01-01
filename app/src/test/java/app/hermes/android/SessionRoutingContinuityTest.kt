@@ -1066,7 +1066,7 @@ class SessionRoutingContinuityTest {
             assertFalse(row.matchesPendingApproval(setOf(other)))
             val guarded = row.withActivityGuards(setOf(other))
             assertFalse(guarded.hasPendingApproval)
-            assertFalse(guarded.deletionBlockedReason.isNullOrEmpty())
+            assertEquals(R.string.parity_delete_blocked_related, guarded.deletionBlockedReasonRes)
             assertEquals(setOf(root, tip), guarded.deletionReviewKeys())
             assertTrue(guarded.allowsSessionAccess("alpha") { _, id -> id == other.rawSessionId() })
             assertFalse(guarded.allowsSessionAccess("alpha") { _, id -> id == self.rawSessionId() })

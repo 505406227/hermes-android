@@ -63,27 +63,30 @@ class AppLocaleTest {
                 "Context usage",
             )
         val ids = ConversationActionId.entries
-        assertEquals(expected, ids.map { AppStrings.resolve(HermesLocale.EN, it.labelKey) })
+        assertEquals(expected, ids.map { TestXmlResources.getString(HermesLocale.EN, it.labelRes) })
         assertEquals(ConversationActionSection.Tools, defaultConversationActionSection(ConversationActionId.ContextUsage))
         assertEquals(R.drawable.ic_info, defaultConversationActionIcon(ConversationActionId.ContextUsage))
         for (locale in listOf(HermesLocale.EN, HermesLocale.AR)) {
-            val keys =
-                ids.map { it.labelKey } +
-                    ids.mapNotNull { it.subtitleKey } +
-                    ConversationActionSection.entries.map { it.titleKey } +
+            val resIds =
+                ids.map { it.labelRes } +
+                    ids.mapNotNull { it.subtitleRes } +
+                    ConversationActionSection.entries.map { it.titleRes } +
                     TranscriptDisplayMode.entries.map { it.labelKey }
-            for (key in keys) {
-                val label = AppStrings.resolve(locale, key)
+            for (resId in resIds) {
+                val label = TestXmlResources.getString(locale, resId)
                 assertTrue(label.isNotBlank())
                 assertFalse(label.any { it in '一'..'龥' })
             }
-            assertEquals(ids.size, ids.map { AppStrings.resolve(locale, it.labelKey) }.distinct().size)
+            assertEquals(ids.size, ids.map { TestXmlResources.getString(locale, it.labelRes) }.distinct().size)
         }
-        assertEquals("high", reasoningEffortLabel(" HIGH ", HermesLocale.EN))
-        assertEquals("极高", reasoningEffortLabel("xhigh"))
-        assertEquals("مرتفع جدا", reasoningEffortLabel("xhigh", HermesLocale.AR))
-        assertEquals("new-level", reasoningEffortLabel(" new-level ", HermesLocale.EN))
-        assertEquals("\u2068new-level\u2069", reasoningEffortLabel("new-level", HermesLocale.AR))
+        val enRes = TestXmlResources.resourcesFor(HermesLocale.EN)
+        val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
+        val arRes = TestXmlResources.resourcesFor(HermesLocale.AR)
+        assertEquals("high", reasoningEffortLabel(" HIGH ", enRes, HermesLocale.EN))
+        assertEquals("极高", reasoningEffortLabel("xhigh", zhRes, HermesLocale.ZH_CN))
+        assertEquals("مرتفع جدا", reasoningEffortLabel("xhigh", arRes, HermesLocale.AR))
+        assertEquals("new-level", reasoningEffortLabel(" new-level ", enRes, HermesLocale.EN))
+        assertEquals("\u2068new-level\u2069", reasoningEffortLabel("new-level", arRes, HermesLocale.AR))
     }
 
     @Test
@@ -91,17 +94,20 @@ class AppLocaleTest {
         val measured = SessionContextSummary(250L, 1000L, percent = 0)
         val unknown = measured.copy(usageKnown = false)
         val en = HermesLocale.EN
-        assertEquals("25% used · 250 / 1,000", measured.toolsUsageLabel(en))
-        assertEquals("0% used · 0 / 1,000", measured.copy(usedTokens = 0L).toolsUsageLabel(en))
-        assertEquals("About 25% used · 250 / 1,000", measured.copy(estimated = true).toolsUsageLabel(en))
-        assertEquals("Usage unknown · Capacity 1,000", unknown.toolsUsageLabel(en))
-        assertEquals("Usage unknown", unknown.copy(maxTokens = 0L).toolsUsageLabel(en))
-        assertEquals("250 tokens used", measured.copy(maxTokens = 0L).toolsUsageLabel(en))
-        assertEquals("About 250 tokens used", measured.copy(estimated = true, maxTokens = -1L).toolsUsageLabel(en))
-        assertEquals("Usage unknown · Capacity 1,000", measured.copy(usedTokens = -1L).toolsUsageLabel(en))
-        assertEquals("已用约 25% · 250 / 1,000", measured.copy(estimated = true).toolsUsageLabel(HermesLocale.ZH_CN))
-        assertEquals("المستخدم \u206625%\u2069 · \u2066250 / 1,000\u2069", measured.toolsUsageLabel(HermesLocale.AR))
-        assertFalse(unknown.toolsUsageLabel(HermesLocale.AR).contains("250"))
+        val enRes = TestXmlResources.resourcesFor(en)
+        val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
+        val arRes = TestXmlResources.resourcesFor(HermesLocale.AR)
+        assertEquals("25% used · 250 / 1,000", measured.toolsUsageLabel(enRes, en))
+        assertEquals("0% used · 0 / 1,000", measured.copy(usedTokens = 0L).toolsUsageLabel(enRes, en))
+        assertEquals("About 25% used · 250 / 1,000", measured.copy(estimated = true).toolsUsageLabel(enRes, en))
+        assertEquals("Usage unknown · Capacity 1,000", unknown.toolsUsageLabel(enRes, en))
+        assertEquals("Usage unknown", unknown.copy(maxTokens = 0L).toolsUsageLabel(enRes, en))
+        assertEquals("250 tokens used", measured.copy(maxTokens = 0L).toolsUsageLabel(enRes, en))
+        assertEquals("About 250 tokens used", measured.copy(estimated = true, maxTokens = -1L).toolsUsageLabel(enRes, en))
+        assertEquals("Usage unknown · Capacity 1,000", measured.copy(usedTokens = -1L).toolsUsageLabel(enRes, en))
+        assertEquals("已用约 25% · 250 / 1,000", measured.copy(estimated = true).toolsUsageLabel(zhRes, HermesLocale.ZH_CN))
+        assertEquals("المستخدم \u206625%\u2069 · \u2066250 / 1,000\u2069", measured.toolsUsageLabel(arRes, HermesLocale.AR))
+        assertFalse(unknown.toolsUsageLabel(arRes, HermesLocale.AR).contains("250"))
     }
 
     @Test
@@ -128,8 +134,8 @@ class AppLocaleTest {
     fun firstUseDisclosureSharedCountAndServerRemovalKeepTheirMeaning() {
         val site = "https://fixture.invalid/a%20b"
         for (locale in listOf(HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR)) {
-            for (key in listOf(AppStringKey.START_UNOFFICIAL, AppStringKey.START_UNOFFICIAL_SHORT)) {
-                val label = AppStrings.resolve(locale, key)
+            for (resId in listOf(R.string.parity_start_unofficial, R.string.parity_start_unofficial_short)) {
+                val label = TestXmlResources.getString(locale, resId)
                 assertTrue(label, label.contains("Hermes Agent"))
                 val independent =
                     when (locale) {
@@ -139,23 +145,23 @@ class AppLocaleTest {
                     }
                 assertTrue(label, label.contains(independent))
             }
-            val shared = AppStrings.resolve(locale, AppStringKey.START_SHARED_COUNT, 12)
+            val shared = TestXmlResources.getString(locale, R.string.parity_start_shared_count, 12)
             assertTrue(shared, shared.contains("12") || shared.contains("١٢"))
-            val impact = serverRemovalExplanation(site, locale)
+            val impact = serverRemovalExplanation(site, locale, TestXmlResources.resourcesFor(locale))
             assertTrue(impact, site in impact)
             assertFalse(impact, "%1\$s" in impact)
         }
-        val en = serverRemovalExplanation(site, HermesLocale.EN)
+        val en = serverRemovalExplanation(site, HermesLocale.EN, TestXmlResources.resourcesFor(HermesLocale.EN))
         for (part in listOf("phone", "background", "folder", "drafts", "chats", "device registration")) {
             assertTrue(en, en.contains(part, ignoreCase = true))
         }
-        val ar = serverRemovalExplanation(site, HermesLocale.AR)
+        val ar = serverRemovalExplanation(site, HermesLocale.AR, TestXmlResources.resourcesFor(HermesLocale.AR))
         for (part in listOf("الهاتف", "الخلفية", "المجلدات", "المسودات", "المحادثات", "تسجيل الجهاز")) {
             assertTrue(ar, ar.contains(part))
         }
         assertEquals(
             "移除「$site」的地址和登录，并停用此账号的手机、后台和文件夹授权。保留草稿和会话。远端设备登记仍需在原站撤销。",
-            serverRemovalExplanation(site, HermesLocale.ZH_CN),
+            serverRemovalExplanation(site, HermesLocale.ZH_CN, TestXmlResources.resourcesFor(HermesLocale.ZH_CN)),
         )
     }
 
@@ -307,37 +313,48 @@ class AppLocaleTest {
         assertEquals("en", HermesLocale.SYSTEM.pinnedResourceLocale().toLanguageTag())
 
         // Localized system-settings CTA exists across EN/AR/JA/etc.
-        assertEquals("Android App Language Settings", AppStrings.resolve(HermesLocale.EN, AppStringKey.LANGUAGE_OPEN_SYSTEM_SETTINGS))
-        assertEquals("إعدادات لغة التطبيق في Android", AppStrings.resolve(HermesLocale.AR, AppStringKey.LANGUAGE_OPEN_SYSTEM_SETTINGS))
-        assertEquals("Android アプリの言語設定", AppStrings.resolve(HermesLocale.JA, AppStringKey.LANGUAGE_OPEN_SYSTEM_SETTINGS))
+        assertEquals(
+            "Android App Language Settings",
+            TestXmlResources.getString(HermesLocale.EN, R.string.parity_language_open_system_settings),
+        )
+        assertEquals(
+            "إعدادات لغة التطبيق في Android",
+            TestXmlResources.getString(HermesLocale.AR, R.string.parity_language_open_system_settings),
+        )
+        assertEquals(
+            "Android アプリの言語設定",
+            TestXmlResources.getString(HermesLocale.JA, R.string.parity_language_open_system_settings),
+        )
     }
 
     @Test
-    fun appStringsResolvesAllKeysAcrossZhCnEnArAndExtraLocalesWithoutFormatErrors() {
-        for (key in AppStringKey.entries) {
-            val zh = AppStrings.resolve(HermesLocale.ZH_CN, key)
-            val en = AppStrings.resolve(HermesLocale.EN, key)
-            val ar = AppStrings.resolve(HermesLocale.AR, key)
-            assertTrue("Empty zh-CN for $key", zh.isNotBlank())
-            assertTrue("Empty en for $key", en.isNotBlank())
-            assertTrue("Empty ar for $key", ar.isNotBlank())
+    fun xmlStringsResolveAllParityKeysAcrossZhCnEnArAndExtraLocalesWithoutFormatErrors() {
+        val parityKeys = parseStringResources(File(TestXmlResources.resDir, "values/strings_parity.xml")).keys
+        assertEquals(813, parityKeys.size)
+        for (name in parityKeys) {
+            val zh = TestXmlResources.getStringByName(HermesLocale.ZH_CN, name)
+            val en = TestXmlResources.getStringByName(HermesLocale.EN, name)
+            val ar = TestXmlResources.getStringByName(HermesLocale.AR, name)
+            assertTrue("Empty zh-CN for $name", zh.isNotBlank())
+            assertTrue("Empty en for $name", en.isNotBlank())
+            assertTrue("Empty ar for $name", ar.isNotBlank())
         }
 
-        assertTrue(AppStrings.resolve(HermesLocale.ZH_CN, AppStringKey.CHAT_AUTO_ARCHIVE_DAYS, 14).contains("14"))
-        assertTrue(AppStrings.resolve(HermesLocale.EN, AppStringKey.CHAT_AUTO_ARCHIVE_DAYS, 14).contains("14"))
-        val arArchiveDays = AppStrings.resolve(HermesLocale.AR, AppStringKey.CHAT_AUTO_ARCHIVE_DAYS, 14)
+        assertTrue(TestXmlResources.getString(HermesLocale.ZH_CN, R.string.parity_chat_auto_archive_days, 14).contains("14"))
+        assertTrue(TestXmlResources.getString(HermesLocale.EN, R.string.parity_chat_auto_archive_days, 14).contains("14"))
+        val arArchiveDays = TestXmlResources.getString(HermesLocale.AR, R.string.parity_chat_auto_archive_days, 14)
         assertTrue(arArchiveDays.contains("14") || arArchiveDays.contains("١٤"))
         assertTrue(
-            AppStrings
-                .resolve(HermesLocale.EN, AppStringKey.ERROR_RETRY_COUNTDOWN, "3m 10s", "14:20")
+            TestXmlResources
+                .getString(HermesLocale.EN, R.string.parity_error_retry_countdown, "3m 10s", "14:20")
                 .contains("3m 10s"),
         )
-        assertEquals("チャット", AppStrings.resolve(HermesLocale.JA, AppStringKey.NAV_CHATS))
-        assertEquals("채팅", AppStrings.resolve(HermesLocale.KO, AppStringKey.NAV_CHATS))
-        assertEquals("Einstellungen", AppStrings.resolve(HermesLocale.DE, AppStringKey.NAV_SETTINGS))
-        assertEquals("Paramètres", AppStrings.resolve(HermesLocale.FR, AppStringKey.NAV_SETTINGS))
-        assertEquals("Configuración", AppStrings.resolve(HermesLocale.ES, AppStringKey.NAV_SETTINGS))
-        assertEquals("Configurações", AppStrings.resolve(HermesLocale.PT_BR, AppStringKey.NAV_SETTINGS))
+        assertEquals("チャット", TestXmlResources.getString(HermesLocale.JA, R.string.parity_nav_chats))
+        assertEquals("채팅", TestXmlResources.getString(HermesLocale.KO, R.string.parity_nav_chats))
+        assertEquals("Einstellungen", TestXmlResources.getString(HermesLocale.DE, R.string.parity_nav_settings))
+        assertEquals("Paramètres", TestXmlResources.getString(HermesLocale.FR, R.string.parity_nav_settings))
+        assertEquals("Configuración", TestXmlResources.getString(HermesLocale.ES, R.string.parity_nav_settings))
+        assertEquals("Configurações", TestXmlResources.getString(HermesLocale.PT_BR, R.string.parity_nav_settings))
     }
 
     @Test
@@ -358,12 +375,13 @@ class AppLocaleTest {
             return maxOf(maxIndexed, unindexed)
         }
 
-        for (key in AppStringKey.entries) {
-            val zhTemplate = AppStrings.resolve(HermesLocale.ZH_CN, key)
+        val parityKeys = parseStringResources(File(TestXmlResources.resDir, "values/strings_parity.xml")).keys
+        for (name in parityKeys) {
+            val zhTemplate = TestXmlResources.getStringByName(HermesLocale.ZH_CN, name)
             val expected = arguments(zhTemplate)
             for (locale in HermesLocale.explicitLocales) {
-                val text = AppStrings.resolve(locale, key)
-                val context = "$locale $key"
+                val text = TestXmlResources.getStringByName(locale, name)
+                val context = "$locale $name"
                 assertTrue(context, text.isNotBlank())
                 assertEquals(context, expected, arguments(text))
                 // Japanese labels legitimately share Han characters with Chinese.
@@ -373,8 +391,8 @@ class AppLocaleTest {
                 val arity = sampleCount(zhTemplate)
                 if (arity > 0) {
                     val samples = Array(arity) { (it + 1) * 17 }
-                    val formatted = String.format(locale.toJavaLocale() ?: Locale.ROOT, text, *samples)
-                    assertEquals(context, formatted, AppStrings.resolve(locale, key, *samples))
+                    val formatted = String.format(locale.pinnedResourceLocale(), text, *samples)
+                    assertEquals(context, formatted, TestXmlResources.getStringByName(locale, name, *samples))
                 }
             }
         }
@@ -382,7 +400,7 @@ class AppLocaleTest {
 
     @Test
     fun xmlResourceCatalogsAndLocalesConfigMaintainStrictKeyAndPlaceholderParity() {
-        val resDir = locateResDir()
+        val resDir = TestXmlResources.resDir
         val localesConfig = File(resDir, "xml/locales_config.xml")
         assertTrue("Missing res/xml/locales_config.xml", localesConfig.isFile)
         val configDoc = parseXml(localesConfig)
@@ -398,9 +416,8 @@ class AppLocaleTest {
         val enStrings = parseStringResources(File(resDir, "values-en/strings_parity.xml"))
         val arStrings = parseStringResources(File(resDir, "values-ar/strings_parity.xml"))
 
-        val enumNames = AppStringKey.entries.map { it.resourceName }.toSet()
-        assertEquals("default EN XML keys must match AppStringKey enum", enumNames, enDefaultStrings.keys)
-        assertEquals("zh-Hans XML keys must match AppStringKey enum", enumNames, zhStrings.keys)
+        assertEquals("default EN XML must contain all 813 parity keys", 813, enDefaultStrings.size)
+        assertEquals("zh-Hans XML keys must match default EN keys", enDefaultStrings.keys, zhStrings.keys)
         assertEquals("en XML keys must match default EN keys", enDefaultStrings.keys, enStrings.keys)
         assertEquals("default EN XML must equal values-en XML", enDefaultStrings, enStrings)
         assertEquals("ar XML keys must match default EN keys", enDefaultStrings.keys, arStrings.keys)
@@ -429,6 +446,8 @@ class AppLocaleTest {
                 "workspace_widget.xml",
                 "strings_backup_import.xml",
                 "strings_dictation.xml",
+                "strings_composer.xml",
+                "strings_transcript.xml",
             )
         val baseValues =
             baseFiles
@@ -496,8 +515,7 @@ class AppLocaleTest {
             }
         }
 
-        // Verify all 6 partial extra-locale XML catalogs match exact #1697 counts, placeholder sets, and AppStrings.kt parity.
-        val keyByResource = AppStringKey.entries.associateBy { it.resourceName }
+        // Verify all 6 partial extra-locale XML catalogs match exact #1697 counts, placeholder sets, and Han guardrails.
         val partialSpecs =
             listOf(
                 Triple(HermesLocale.JA, "values-ja", 444),
@@ -514,13 +532,8 @@ class AppLocaleTest {
             val entries = parseStringResources(file)
             assertEquals("$dirName key count mismatch", expectedCount, entries.size)
             for ((name, rawXml) in entries) {
-                val enumKey = checkNotNull(keyByResource[name]) { "Unknown key $name in $dirName" }
-                val unescaped = unescapeAndroidXml(rawXml)
-                assertEquals(
-                    "$dirName/$name drifted from AppStrings.resolve",
-                    AppStrings.resolve(locale, enumKey),
-                    unescaped,
-                )
+                assertTrue("Unknown key $name in $dirName", enDefaultStrings.containsKey(name))
+                val unescaped = TestXmlResources.unescapeAndroidXml(rawXml)
                 assertEquals(
                     "$dirName/$name placeholder mismatch",
                     placeholderSet(enDefaultStrings.getValue(name)),
@@ -538,41 +551,43 @@ class AppLocaleTest {
         assertEquals("Total translated key*locale pairs must match #1697", 4803, totalTranslatedPairs)
         val arRaw = File(resDir, "values-ar/strings_parity.xml").readText(Charsets.UTF_8)
         assertEquals("values-ar/strings_parity.xml must preserve both LRM marks", 2, arRaw.count { it == '\u200e' })
-    }
 
-    private fun unescapeAndroidXml(value: String): String {
-        val out = StringBuilder(value.length)
-        var i = 0
-        while (i < value.length) {
-            val ch = value[i]
-            if (ch == '\\' && i + 1 < value.length) {
-                val nxt = value[i + 1]
-                when (nxt) {
-                    'n' -> out.append('\n')
-                    't' -> out.append('\t')
-                    '\'', '"', '@', '?', '\\' -> out.append(nxt)
-                    else -> {
-                        out.append('\\')
-                        out.append(nxt)
-                    }
-                }
-                i += 2
-            } else {
-                out.append(ch)
-                i++
-            }
+        // Verify <plurals> parity and Arabic CLDR categories across widget plural resources.
+        val enDefaultPlurals = parsePluralResources(File(resDir, "values/workspace_widget.xml"))
+        val zhPlurals = parsePluralResources(File(resDir, "values-b+zh+Hans/workspace_widget.xml"))
+        val enPlurals = parsePluralResources(File(resDir, "values-en/strings.xml"))
+        val arPlurals = parsePluralResources(File(resDir, "values-ar/strings.xml"))
+        assertEquals(setOf("workspace_widget_messages_unread"), enDefaultPlurals.keys)
+        assertEquals(enDefaultPlurals, enPlurals)
+        assertEquals(enDefaultPlurals.keys, zhPlurals.keys)
+        assertEquals(enDefaultPlurals.keys, arPlurals.keys)
+        assertEquals(setOf("one", "other"), enDefaultPlurals.getValue("workspace_widget_messages_unread").keys)
+        assertEquals(setOf("other"), zhPlurals.getValue("workspace_widget_messages_unread").keys)
+        assertEquals(
+            setOf("zero", "one", "two", "few", "many", "other"),
+            arPlurals.getValue("workspace_widget_messages_unread").keys,
+        )
+        for ((qty, value) in arPlurals.getValue("workspace_widget_messages_unread")) {
+            assertTrue("Empty AR plural item $qty", value.isNotBlank())
+            assertFalse("AR plural $qty leaked Han: $value", value.any { it in '一'..'龥' })
         }
-        return out.toString()
-    }
-
-    private fun locateResDir(): File {
-        val candidates =
-            listOf(
-                File("src/main/res"),
-                File("app/src/main/res"),
+        for (n in listOf(0, 1, 2, 3, 11, 100)) {
+            assertTrue(
+                TestXmlResources
+                    .getQuantityString(HermesLocale.ZH_CN, R.plurals.workspace_widget_messages_unread, n, n)
+                    .contains("$n"),
             )
-        return candidates.firstOrNull { it.isDirectory }
-            ?: error("Could not locate app/src/main/res from ${File(".").absolutePath}")
+            assertTrue(
+                TestXmlResources
+                    .getQuantityString(HermesLocale.EN, R.plurals.workspace_widget_messages_unread, n, n)
+                    .contains("$n"),
+            )
+            assertTrue(
+                TestXmlResources
+                    .getQuantityString(HermesLocale.AR, R.plurals.workspace_widget_messages_unread, n, n)
+                    .isNotBlank(),
+            )
+        }
     }
 
     private fun parseXml(file: File) = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file)
@@ -588,6 +603,30 @@ class AppLocaleTest {
                 assertTrue("Blank string name in ${file.path}", name.isNotBlank())
                 assertFalse("Duplicate key $name in ${file.path}", containsKey(name))
                 put(name, el.textContent.orEmpty())
+            }
+        }
+    }
+
+    private fun parsePluralResources(file: File): Map<String, Map<String, String>> {
+        assertTrue("Missing XML resource file: ${file.path}", file.isFile)
+        val doc = parseXml(file)
+        val nodes = doc.getElementsByTagName("plurals")
+        return buildMap {
+            for (i in 0 until nodes.length) {
+                val el = nodes.item(i) as Element
+                val name = el.getAttribute("name")
+                assertTrue("Blank plurals name in ${file.path}", name.isNotBlank())
+                assertFalse("Duplicate plurals $name in ${file.path}", containsKey(name))
+                val items = el.getElementsByTagName("item")
+                put(
+                    name,
+                    buildMap {
+                        for (j in 0 until items.length) {
+                            val item = items.item(j) as Element
+                            put(item.getAttribute("quantity"), item.textContent.orEmpty())
+                        }
+                    },
+                )
             }
         }
     }
@@ -608,7 +647,7 @@ class AppLocaleTest {
 
     @Test
     fun quickSettingsAndFirstUseHaveTheSameLabelsInTheCatalogAndInResources() {
-        val base = locateResDir()
+        val base = TestXmlResources.resDir
         val catalog =
             mapOf(
                 HermesLocale.ZH_CN to "values-b+zh+Hans",
@@ -617,42 +656,48 @@ class AppLocaleTest {
             )
         val prefixes =
             listOf(
-                "PRESET_",
-                "MENU_",
-                "START_",
-                "GUIDE_",
-                "SETUP_",
-                "TOOLS_",
-                "TOOL_",
-                "SIDEBAR_",
-                "EFFORT_",
-                "TOP_",
-                "FIND_",
-                "SITE_",
-                "CONTROL_",
-                "SHARE_",
-                "DELETE_",
-                "KEYS_",
-                "MODE_REVIEW_",
-                "LANGUAGE_",
+                "parity_preset_",
+                "parity_menu_",
+                "parity_start_",
+                "parity_guide_",
+                "parity_setup_",
+                "parity_tools_",
+                "parity_tool_",
+                "parity_sidebar_",
+                "parity_effort_",
+                "parity_top_",
+                "parity_find_",
+                "parity_site_",
+                "parity_control_",
+                "parity_share_",
+                "parity_delete_",
+                "parity_keys_",
+                "parity_mode_review_",
+                "parity_language_",
             )
         val placeholderRegex = Regex("%\\d+\\$[sd]")
+        val zhAll = parseStringResources(File(base, "values-b+zh+Hans/strings_parity.xml"))
         for ((locale, folder) in catalog) {
             val resources = parseStringResources(File(base, "$folder/strings_parity.xml"))
-            val labels = AppStringKey.entries.filter { entry -> prefixes.any(entry.name::startsWith) }
-            val names = labels.map { it.name }
-            for (key in listOf("PRESET_LAYOUT_VALUE", "PRESET_SIMPLE", "START_CONNECT", "MENU_MORE", "SETUP_GENERAL")) {
-                assertTrue("Missing $key for $locale", key in names)
+            val labels = resources.keys.filter { name -> prefixes.any(name::startsWith) }
+            for (name in listOf(
+                "parity_preset_layout_value",
+                "parity_preset_simple",
+                "parity_start_connect",
+                "parity_menu_more",
+                "parity_setup_general",
+            )) {
+                assertTrue("Missing $name for $locale", name in labels)
             }
-            for (key in labels) {
-                val value = AppStrings.resolve(locale, key)
-                assertEquals("$locale $key", resources[key.resourceName], value)
-                assertTrue("$locale $key", value.isNotBlank())
-                if (locale != HermesLocale.ZH_CN) assertFalse("$locale $key", value.any { it in '一'..'龥' })
+            for (name in labels) {
+                val value = TestXmlResources.getStringByName(locale, name)
+                assertEquals("$locale $name", TestXmlResources.unescapeAndroidXml(resources.getValue(name)), value)
+                assertTrue("$locale $name", value.isNotBlank())
+                if (locale != HermesLocale.ZH_CN) assertFalse("$locale $name", value.any { it in '一'..'龥' })
                 if (locale != HermesLocale.ZH_CN) {
                     val expectedTokens =
                         placeholderRegex
-                            .findAll(AppStrings.resolve(HermesLocale.ZH_CN, key))
+                            .findAll(zhAll.getValue(name))
                             .map { it.value }
                             .sorted()
                             .toList()
@@ -662,13 +707,13 @@ class AppLocaleTest {
                             .map { it.value }
                             .sorted()
                             .toList()
-                    assertEquals("$locale $key placeholders", expectedTokens, actualTokens)
+                    assertEquals("$locale $name placeholders", expectedTokens, actualTokens)
                 }
             }
         }
         assertTrue(
             "Arabic CONTROL_SCOPE must state conditional activation",
-            AppStrings.resolve(HermesLocale.AR, AppStringKey.CONTROL_SCOPE).startsWith("عند التفعيل"),
+            TestXmlResources.getString(HermesLocale.AR, R.string.parity_control_scope).startsWith("عند التفعيل"),
         )
         val blocked =
             SessionSidebarItem(
@@ -680,12 +725,9 @@ class AppLocaleTest {
                 onSelect = {},
                 sessionIds = setOf("a:1"),
                 reviewAliases = setOf("a:2"),
-            ).withActivityGuards(emptySet(), running = setOf("a:2"), locale = HermesLocale.EN)
-        assertEquals(
-            AppStrings.resolve(HermesLocale.EN, AppStringKey.DELETE_BLOCKED_RELATED),
-            blocked.deletionBlockedReason,
-        )
-        assertFalse(blocked.deletionBlockedReason.orEmpty().any { it in '一'..'龥' })
+            ).withActivityGuards(emptySet(), running = setOf("a:2"))
+        assertEquals(R.string.parity_delete_blocked_related, blocked.deletionBlockedReasonRes)
+        assertFalse(TestXmlResources.getString(HermesLocale.EN, blocked.deletionBlockedReasonRes!!).any { it in '一'..'龥' })
         val localFallback =
             resolveEffectiveSidebarServers(
                 savedServers = emptyList(),
@@ -715,13 +757,14 @@ class AppLocaleTest {
             HermesLocale.AR to listOf("الإعدادات السريعة", "تخطيط القائمة", "مبسط", "متقدم", "كامل"),
         )
         ) {
+            val ctx = TestXmlResources.multiLocaleContext(locale)
             for (term in terms + modes) {
-                val item = filterLocalSettingsEntries(term, locale).single { it.localPage == "preset" }
-                assertEquals(AppStrings.resolve(locale, AppStringKey.PRESET_LAYOUT), item.title)
-                assertEquals(AppStrings.resolve(locale, AppStringKey.SETUP_GENERAL), item.groupLabel)
+                val item = filterLocalSettingsEntries(term, ctx, locale).single { it.localPage == "preset" }
+                assertEquals(R.string.parity_preset_layout, item.titleRes)
+                assertEquals(R.string.parity_setup_general, item.groupLabelRes)
             }
-            val advanced = AppStrings.resolve(locale, AppStringKey.SETUP_ADVANCED)
-            assertEquals("advanced", filterLocalSettingsEntries(advanced, locale).first().localPage)
+            val advanced = TestXmlResources.getString(locale, R.string.parity_setup_advanced)
+            assertEquals("advanced", filterLocalSettingsEntries(advanced, ctx, locale).first().localPage)
         }
     }
 
@@ -737,26 +780,26 @@ class AppLocaleTest {
                 HermesLocale.PT_BR to "Configurações rápidas",
             )
         for ((locale, title) in settings) {
-            fun label(key: AppStringKey): String = AppStrings.resolve(locale, key)
-            assertEquals(title, label(AppStringKey.PRESET_QUICK))
+            fun label(resId: Int): String = TestXmlResources.getString(locale, resId)
+            assertEquals(title, label(R.string.parity_preset_quick))
             val labels = InterfaceMode.entries.map { label(it.labelKey) }
             assertEquals(3, labels.distinct().size)
             val descriptions = InterfaceMode.entries.map { label(it.descriptionKey) }
             assertEquals(3, descriptions.distinct().size)
             for (mode in InterfaceMode.entries) {
                 val option = label(mode.labelKey)
-                val value = AppStrings.resolve(locale, AppStringKey.PRESET_LAYOUT_VALUE, option)
-                assertTrue(value, option in value && label(AppStringKey.PRESET_LAYOUT) in value && '%' !in value)
-                assertTrue(option, option in label(AppStringKey.PRESET_SUMMARY))
+                val value = TestXmlResources.getString(locale, R.string.parity_preset_layout_value, option)
+                assertTrue(value, option in value && label(R.string.parity_preset_layout) in value && '%' !in value)
+                assertTrue(option, option in label(R.string.parity_preset_summary))
                 val detail = label(mode.descriptionKey)
                 assertTrue(mode.name, detail.isNotBlank() && detail.length <= 42)
-                assertTrue(mode.name, detail != AppStrings.resolve(HermesLocale.EN, mode.descriptionKey))
+                assertTrue(mode.name, detail != TestXmlResources.getString(HermesLocale.EN, mode.descriptionKey))
             }
-            for (key in listOf(AppStringKey.NAV_SETTINGS, AppStringKey.START_GUIDE, AppStringKey.START_REVIEW_TIPS)) {
-                assertTrue(key.name, label(key) in label(AppStringKey.START_REPLAY))
+            for (resId in listOf(R.string.parity_nav_settings, R.string.parity_start_guide, R.string.parity_start_review_tips)) {
+                assertTrue("$resId", label(resId) in label(R.string.parity_start_replay))
             }
-            for (key in listOf(AppStringKey.START_CONNECT_HINT, AppStringKey.START_CHAT_HINT, AppStringKey.START_PHONE_HINT)) {
-                assertTrue(key.name, label(key).isNotBlank() && label(key) != AppStrings.resolve(HermesLocale.EN, key))
+            for (resId in listOf(R.string.parity_start_connect_hint, R.string.parity_start_chat_hint, R.string.parity_start_phone_hint)) {
+                assertTrue("$resId", label(resId).isNotBlank() && label(resId) != TestXmlResources.getString(HermesLocale.EN, resId))
             }
         }
     }
@@ -783,28 +826,36 @@ class AppLocaleTest {
         assertTrue(allowed.canDelete)
         assertFalse(blocked.canDelete)
         for (locale in HermesLocale.explicitLocales) {
-            fun label(key: AppStringKey): String = AppStrings.resolve(locale, key)
-            val overwrite = AppStrings.resolve(locale, AppStringKey.TOP_OVERWRITE, title)
+            val res = TestXmlResources.resourcesFor(locale)
+            val ctx = TestXmlResources.multiLocaleContext(locale)
+            fun label(resId: Int): String = TestXmlResources.getString(locale, resId)
+            val overwrite = TestXmlResources.getString(locale, R.string.parity_top_overwrite, title)
             assertTrue(overwrite, title in overwrite)
             if (locale != HermesLocale.EN) {
-                for (key in listOf(AppStringKey.TOP_BACK, AppStringKey.TOP_SEARCH, AppStringKey.TOP_RENAME, AppStringKey.TOP_OPEN_SPLIT)) {
-                    assertTrue(key.name, label(key) != AppStrings.resolve(HermesLocale.EN, key))
+                for (resId in listOf(
+                    R.string.parity_top_back,
+                    R.string.parity_top_search,
+                    R.string.parity_top_rename,
+                    R.string.parity_top_open_split,
+                )) {
+                    assertTrue("$resId", label(resId) != TestXmlResources.getString(HermesLocale.EN, resId))
                 }
             }
-            val impact = allowed.warningText(locale)
+            val impact = allowed.warningText(res, locale)
             assertTrue(impact, title in impact)
-            assertTrue(impact, blocked.warningText(locale).endsWith(label(AppStringKey.MENU_HANDLE_DRAFT)))
-            val add = AppStrings.resolve(locale, AppStringKey.START_ADD_DRAFT, title, assistant)
+            assertTrue(impact, blocked.warningText(res, locale).endsWith(label(R.string.parity_menu_handle_draft)))
+            val add = TestXmlResources.getString(locale, R.string.parity_start_add_draft, title, assistant)
             assertTrue(add, title in add && assistant in add)
-            assertTrue(assistant, assistant in AppStrings.resolve(locale, AppStringKey.START_ACTIVE, assistant))
-            assertTrue(locale.name, label(AppStringKey.START_ACTIVITY_HINT) != label(AppStringKey.START_ACTIVITY_RTL))
+            assertTrue(assistant, assistant in TestXmlResources.getString(locale, R.string.parity_start_active, assistant))
+            assertTrue(locale.name, label(R.string.parity_start_activity_hint) != label(R.string.parity_start_activity_rtl))
             for (mode in InterfaceMode.entries) {
                 val term = label(mode.labelKey)
-                assertTrue(term, filterLocalSettingsEntries(term, locale).any { it.localPage == "preset" })
+                assertTrue(term, filterLocalSettingsEntries(term, ctx, locale).any { it.localPage == "preset" })
             }
             if (locale != HermesLocale.EN) {
-                assertFalse(locale.name, impact == allowed.warningText(HermesLocale.EN))
-                assertFalse(locale.name, add == AppStrings.resolve(HermesLocale.EN, AppStringKey.START_ADD_DRAFT, title, assistant))
+                val enRes = TestXmlResources.resourcesFor(HermesLocale.EN)
+                assertFalse(locale.name, impact == allowed.warningText(enRes, HermesLocale.EN))
+                assertFalse(locale.name, add == TestXmlResources.getString(HermesLocale.EN, R.string.parity_start_add_draft, title, assistant))
             }
         }
     }
@@ -812,20 +863,17 @@ class AppLocaleTest {
     @Test
     fun starterMessagesKeepTheirIdentityAndNeverRequestImmediateScheduling() {
         val original = OnboardingDefaults.starterIdeas
-        val english = OnboardingDefaults.starterIdeas(HermesLocale.EN)
-        val arabic = OnboardingDefaults.starterIdeas(HermesLocale.AR)
         assertEquals(listOf("plan_day", "explain_code", "summarize_doc", "automate_routine"), original.map { it.id })
         for (locale in HermesLocale.entries) {
-            val list = OnboardingDefaults.starterIdeas(locale)
-            assertEquals(original.map { it.id }, list.map { it.id })
-            assertEquals(4, list.map { it.prompt }.distinct().size)
-            assertTrue(list.all { it.title.isNotBlank() && it.prompt.isNotBlank() })
+            val prompts = original.map { TestXmlResources.getString(locale, it.promptRes) }
+            val titles = original.map { TestXmlResources.getString(locale, it.titleRes) }
+            assertEquals(4, prompts.distinct().size)
+            assertTrue(titles.all { it.isNotBlank() } && prompts.all { it.isNotBlank() })
         }
-        assertEquals(original, OnboardingDefaults.starterIdeas(HermesLocale.SYSTEM))
-        assertTrue(original.last().prompt.endsWith("暂不创建任务。"))
-        assertTrue(english.last().prompt.endsWith("Do not create a task yet."))
-        assertTrue(arabic.last().prompt.endsWith("ولا تنشئ مهمة الآن."))
-        assertEquals("تخطيط القائمة · متقدم", AppStrings.resolve(HermesLocale.AR, AppStringKey.PRESET_LAYOUT_VALUE, "متقدم"))
+        assertTrue(TestXmlResources.getString(HermesLocale.ZH_CN, original.last().promptRes).endsWith("暂不创建任务。"))
+        assertTrue(TestXmlResources.getString(HermesLocale.EN, original.last().promptRes).endsWith("Do not create a task yet."))
+        assertTrue(TestXmlResources.getString(HermesLocale.AR, original.last().promptRes).endsWith("ولا تنشئ مهمة الآن."))
+        assertEquals("تخطيط القائمة · متقدم", TestXmlResources.getString(HermesLocale.AR, R.string.parity_preset_layout_value, "متقدم"))
     }
 
     @Test
@@ -834,8 +882,14 @@ class AppLocaleTest {
             locale: HermesLocale,
             vararg expected: String,
         ) {
-            val ideas = OnboardingDefaults.starterIdeas(locale)
-            assertEquals(locale.name, expected.toList(), ideas.flatMap { listOf(it.title, it.prompt) })
+            val actual =
+                OnboardingDefaults.starterIdeas.flatMap {
+                    listOf(
+                        TestXmlResources.getString(locale, it.titleRes),
+                        TestXmlResources.getString(locale, it.promptRes),
+                    )
+                }
+            assertEquals(locale.name, expected.toList(), actual)
         }
 
         verify(
@@ -923,36 +977,41 @@ class AppLocaleTest {
             )
         val review = assessSessionDelete(item, null)
         assertTrue(review.canDelete)
-        assertTrue(review.warningText.contains("永久删除「$title」"))
-        assertTrue(review.warningText(HermesLocale.EN).contains("permanently deletes “$title”"))
-        assertTrue(review.warningText(HermesLocale.AR).contains("\u2068${title}\u2069"))
+        val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
+        val enRes = TestXmlResources.resourcesFor(HermesLocale.EN)
+        val arRes = TestXmlResources.resourcesFor(HermesLocale.AR)
+        assertTrue(review.warningText(zhRes, HermesLocale.ZH_CN).contains("永久删除「$title」"))
+        assertTrue(review.warningText(enRes, HermesLocale.EN).contains("permanently deletes “$title”"))
+        assertTrue(review.warningText(arRes, HermesLocale.AR).contains("\u2068${title}\u2069"))
         val blocked = assessSessionDelete(item.copy(hasLocalDraft = true), null)
         assertFalse(blocked.canDelete)
-        assertTrue(blocked.warningText.endsWith("请先处理尚未发送的草稿。"))
-        assertTrue(blocked.warningText(HermesLocale.EN).endsWith("Review your unsent draft first."))
-        assertTrue(blocked.warningText(HermesLocale.AR).endsWith("راجع المسودة غير المرسلة أولا."))
+        assertTrue(blocked.warningText(zhRes, HermesLocale.ZH_CN).endsWith("请先处理尚未发送的草稿。"))
+        assertTrue(blocked.warningText(enRes, HermesLocale.EN).endsWith("Review your unsent draft first."))
+        assertTrue(blocked.warningText(arRes, HermesLocale.AR).endsWith("راجع المسودة غير المرسلة أولا."))
     }
 
     @Test
     fun directoryFindsEveryDisplayedModuleNameAndPreservesItsGroupAndTarget() {
-        val entries = filterParityRouteCatalog("")
+        val entries = filterParityRouteCatalog("", TestXmlResources.multiLocaleContext())
         assertTrue(entries.any { it.route == ParityRoute.OnboardingReplay })
         assertTrue(entries.any { it.route == ParityRoute.SkillCurator })
         for (locale in listOf(HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR)) {
+            val ctx = TestXmlResources.multiLocaleContext(locale)
             for (entry in entries) {
                 val placement = entry.route.placement()
-                val name = placement.localizedTitle(locale)
+                val name = TestXmlResources.getString(locale, placement.titleRes)
+                val zhName = TestXmlResources.getString(HermesLocale.ZH_CN, placement.titleRes)
                 assertTrue(name.isNotBlank())
                 if (locale != HermesLocale.ZH_CN) assertFalse(name, name.any { it in '一'..'龥' })
-                assertTrue(name, entry in filterParityRouteCatalog("  $name  ", entry.group, locale))
-                assertTrue(name, entry in filterParityRouteCatalog(placement.title, locale = locale))
+                assertTrue(name, entry in filterParityRouteCatalog("  $name  ", ctx, entry.group, locale))
+                assertTrue(name, entry in filterParityRouteCatalog(zhName, ctx, locale = locale))
                 val other = ParityRouteGroup.entries.first { it != entry.group }
-                assertFalse(name, entry in filterParityRouteCatalog(name, other, locale))
+                assertFalse(name, entry in filterParityRouteCatalog(name, ctx, other, locale))
             }
         }
-        val results = filterParityRouteCatalog("تثبيت المهارات وإدارتها", locale = HermesLocale.AR)
+        val results = filterParityRouteCatalog("تثبيت المهارات وإدارتها", TestXmlResources.multiLocaleContext(HermesLocale.AR), locale = HermesLocale.AR)
         assertEquals(ParityRoute.SkillCurator, results.single().route)
-        val group = filterParityRouteCatalog("Memory and skills", locale = HermesLocale.EN)
+        val group = filterParityRouteCatalog("Memory and skills", TestXmlResources.multiLocaleContext(HermesLocale.EN), locale = HermesLocale.EN)
         assertTrue(group.any { it.route == ParityRoute.SkillCurator })
         assertTrue(group.any { it.route == ParityRoute.MemoryEditor })
     }
@@ -963,22 +1022,22 @@ class AppLocaleTest {
         val keys = ServiceIssue.entries.map { requireNotNull(guidanceReadKey(it)) }
         assertEquals(ServiceIssue.entries.size, keys.toSet().size)
         for (locale in listOf(HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR)) {
-            assertEquals(keys.size, keys.map { AppStrings.resolve(locale, it) }.toSet().size)
+            assertEquals(keys.size, keys.map { TestXmlResources.getString(locale, it) }.toSet().size)
         }
-        assertEquals(AppStringKey.GUIDE_OFFLINE, guidanceReadKey(ServiceIssue.OFFLINE))
-        assertEquals(AppStringKey.GUIDE_APP_RESTRICTED, guidanceReadKey(ServiceIssue.APP_RESTRICTED))
-        assertEquals(AppStringKey.GUIDE_PERMISSION, guidanceReadKey(ServiceIssue.PERMISSION))
-        assertEquals(AppStringKey.GUIDE_AUTHENTICATION, guidanceReadKey(ServiceIssue.AUTHENTICATION))
+        assertEquals(R.string.parity_guide_offline, guidanceReadKey(ServiceIssue.OFFLINE))
+        assertEquals(R.string.parity_guide_app_restricted, guidanceReadKey(ServiceIssue.APP_RESTRICTED))
+        assertEquals(R.string.parity_guide_permission, guidanceReadKey(ServiceIssue.PERMISSION))
+        assertEquals(R.string.parity_guide_authentication, guidanceReadKey(ServiceIssue.AUTHENTICATION))
         val session = SessionState("guide").apply { botProfile = "test" }
         val target = ExampleDestination(session, 1, "test", 9L)
         assertEquals(null, target.rejection(session, 1, "test", 9L, true))
         session.input = "keep"
-        assertEquals(AppStringKey.GUIDE_DEST_DRAFT, target.rejection(session, 1, "test", 9L, true))
-        assertEquals(AppStringKey.GUIDE_DEST_CHANGED, target.rejection(session, 1, "test", 10L, true))
+        assertEquals(R.string.parity_guide_dest_draft, target.rejection(session, 1, "test", 9L, true))
+        assertEquals(R.string.parity_guide_dest_changed, target.rejection(session, 1, "test", 10L, true))
         assertEquals("keep", session.input)
         session.input = ""
         session.forkQuarantined = true
-        assertEquals(AppStringKey.GUIDE_DEST_READ_ONLY, target.rejection(session, 1, "test", 9L, true))
+        assertEquals(R.string.parity_guide_dest_read_only, target.rejection(session, 1, "test", 9L, true))
         assertTrue(session.input.isEmpty())
     }
 
@@ -992,15 +1051,18 @@ class AppLocaleTest {
                 HermesThemeMode.entries.map { mode -> theme.copy(themePack = palette, themeMode = mode) }
             }
         val expected = names.flatMap { name -> modes.map { "$name · $it" } }.toSet()
-        assertEquals(expected, all.map { it.settingsAppearance(HermesLocale.EN) }.toSet())
-        assertEquals(all.size, all.map { it.settingsAppearance(HermesLocale.AR) }.toSet().size)
+        val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
+        val enRes = TestXmlResources.resourcesFor(HermesLocale.EN)
+        val arRes = TestXmlResources.resourcesFor(HermesLocale.AR)
+        assertEquals(expected, all.map { it.settingsAppearance(enRes, HermesLocale.EN) }.toSet())
+        assertEquals(all.size, all.map { it.settingsAppearance(arRes, HermesLocale.AR) }.toSet().size)
         for (spec in all) {
-            assertEquals("${spec.themePack.label} · ${spec.themeMode.label}", spec.settingsAppearance(HermesLocale.ZH_CN))
-            assertFalse(spec.settingsAppearance(HermesLocale.AR).any { it in '一'..'龥' })
+            assertEquals("${spec.themePack.label} · ${spec.themeMode.label}", spec.settingsAppearance(zhRes, HermesLocale.ZH_CN))
+            assertFalse(spec.settingsAppearance(arRes, HermesLocale.AR).any { it in '一'..'龥' })
         }
         val custom = theme.copy(name = "Text size · 100% · 窗光", themeMode = HermesThemeMode.Dark)
-        assertEquals("Text size · 100% · 窗光 · Dark", custom.settingsAppearance(HermesLocale.EN))
-        assertEquals("\u2068Text size · 100% · 窗光\u2069 · داكن", custom.settingsAppearance(HermesLocale.AR))
+        assertEquals("Text size · 100% · 窗光 · Dark", custom.settingsAppearance(enRes, HermesLocale.EN))
+        assertEquals("\u2068Text size · 100% · 窗光\u2069 · داكن", custom.settingsAppearance(arRes, HermesLocale.AR))
         assertEquals("Text size · 100% · 窗光", custom.name)
     }
 
@@ -1008,29 +1070,30 @@ class AppLocaleTest {
     fun directoryKeepsTheTypedTitleAndTargetWhenTheDisplayLanguageChanges() {
         val languages = listOf(HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR)
         for (source in HermesLocale.entries) {
-            val settings = AppStrings.resolve(source, AppStringKey.NAV_SETTINGS)
-            val pages = filterLocalSettingsEntries(settings, HermesLocale.AR).map { it.localPage }
+            val settings = TestXmlResources.getString(source, R.string.parity_nav_settings)
+            val pages = filterLocalSettingsEntries(settings, TestXmlResources.multiLocaleContext(HermesLocale.AR), HermesLocale.AR).map { it.localPage }
             assertTrue(settings, "general" in pages && "advanced" in pages)
         }
-        val modules = filterParityRouteCatalog("")
+        val modules = filterParityRouteCatalog("", TestXmlResources.multiLocaleContext())
         for (typed in languages) {
             for (displayed in languages) {
+                val ctx = TestXmlResources.multiLocaleContext(displayed)
                 for (entry in modules) {
-                    val name = entry.route.placement().localizedTitle(typed)
-                    val hits = filterParityRouteCatalog("  $name  ", entry.group, displayed)
+                    val name = TestXmlResources.getString(typed, entry.route.placement().titleRes)
+                    val hits = filterParityRouteCatalog("  $name  ", ctx, entry.group, displayed)
                     assertEquals("$typed → $displayed · $name", 1, hits.count { it.route == entry.route })
                     val other = ParityRouteGroup.entries.first { it != entry.group }
-                    assertFalse(name, entry in filterParityRouteCatalog(name, other, displayed))
+                    assertFalse(name, entry in filterParityRouteCatalog(name, ctx, other, displayed))
                 }
                 for (page in LOCAL_SETTINGS_SEARCH_ENTRIES) {
-                    val name = AppStrings.resolve(typed, page.titleKey)
-                    val hits = filterLocalSettingsEntries(" $name ", displayed)
+                    val name = TestXmlResources.getString(typed, page.titleRes)
+                    val hits = filterLocalSettingsEntries(" $name ", ctx, displayed)
                     val target = hits.single { it.localPage == page.localPage }
                     assertEquals("$typed → $displayed · $name", page.localPage, hits.first().localPage)
-                    assertEquals(AppStrings.resolve(displayed, page.titleKey), target.title)
-                    assertEquals(AppStrings.resolve(displayed, page.groupLabelKey), target.groupLabel)
+                    assertEquals(page.titleRes, target.titleRes)
+                    assertEquals(page.groupLabelRes, target.groupLabelRes)
                 }
-                val group = filterParityRouteCatalog(AppStrings.resolve(typed, AppStringKey.SETUP_MEMORY), locale = displayed)
+                val group = filterParityRouteCatalog(TestXmlResources.getString(typed, R.string.parity_setup_memory), ctx, locale = displayed)
                 assertTrue(group.any { it.route == ParityRoute.SkillCurator })
                 assertTrue(group.any { it.route == ParityRoute.MemoryEditor })
             }

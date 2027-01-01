@@ -88,6 +88,42 @@ class BuildWithReceiptTest(unittest.TestCase):
                 zf.writestr("classes.dex", b"dex")
             mod._verify_apk_zip_integrity(complete)
 
+            truncated = base / "truncated.apk"
+            truncated.write_bytes(complete.read_bytes()[:20])
+            with self.assertRaisesRegex(ValueError, "Corrupt or unreadable APK"):
+                mod._verify_apk_zip_integrity(truncated)
+
+    def test_publish_verified_receipt_stages_and_cleans_on_corrupt_apk(self) -> None:
+        mod = _load_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            complete = base / "complete.apk"
+            with zipfile.ZipFile(complete, "w") as zf:
+                zf.writestr("AndroidManifest.xml", b"xml")
+                zf.writestr("classes.dex", b"dex")
+            corrupt = base / "corrupt.apk"
+            corrupt.write_bytes(b"PK\x03\x04truncated")
+            staged = base / ".receipt.json.tmp"
+            target = base / "receipt.json"
+
+            staged.write_text('{"schema":"bad"}', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Corrupt or unreadable APK"):
+                mod._publish_verified_receipt(staged, target, corrupt, complete)
+            self.assertFalse(staged.exists())
+            self.assertFalse(target.exists())
+
+            target.write_text('{"schema":"prior-good"}', encoding="utf-8")
+            staged.write_text('{"schema":"bad"}', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Corrupt or unreadable APK"):
+                mod._publish_verified_receipt(staged, target, complete, corrupt)
+            self.assertFalse(staged.exists())
+            self.assertEqual('{"schema":"prior-good"}', target.read_text(encoding="utf-8"))
+
+            staged.write_text('{"schema":"new-good"}', encoding="utf-8")
+            mod._publish_verified_receipt(staged, target, complete, complete)
+            self.assertFalse(staged.exists())
+            self.assertEqual('{"schema":"new-good"}', target.read_text(encoding="utf-8"))
+
     def test_dry_run_prints_collect_build_receipt_and_test_rerun(self) -> None:
         proc = subprocess.run(
             [sys.executable, str(SCRIPT), "--repo", str(ROOT), "--python", sys.executable, "--dry-run"],

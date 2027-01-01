@@ -56,6 +56,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
@@ -93,7 +94,9 @@ internal fun WorkspaceHeader(
         modifier = modifier,
         subtitle = instance,
         navigation = { HermesIconTouchButton(HermesIcon.Back, navigationBackLabel(), onBack) },
-        trailingExtra = { HermesIconTouchButton(HermesIcon.Search, hermesString(AppStringKey.SETUP_SEARCH), onSearch) },
+        trailingExtra = {
+            HermesIconTouchButton(HermesIcon.Search, stringResource(R.string.parity_setup_search), onSearch)
+        },
     )
 }
 
@@ -166,8 +169,8 @@ internal fun DirectoryRow(
         }
     val expansion =
         when (expanded) {
-            true -> hermesString(AppStringKey.SETUP_EXPANDED)
-            false -> hermesString(AppStringKey.SETUP_COLLAPSED)
+            true -> stringResource(R.string.parity_setup_expanded)
+            false -> stringResource(R.string.parity_setup_collapsed)
             null -> null
         }
     val accent = ensureMinimumContrast(if (problem) colors.error else colors.primary, background)
@@ -229,10 +232,11 @@ internal fun activityReadProblem(
     profileError: Boolean,
     directory: SessionDirectory,
     issue: ServiceIssue?,
+    resources: android.content.res.Resources,
 ): String? =
     when {
         denied -> "当前账号无权查看伙伴。"
-        profileError || !verified && issue != null -> guidanceReadProblem(issue) ?: "暂时无法读取伙伴列表。"
+        profileError || !verified && issue != null -> guidanceReadProblem(resources, issue) ?: "暂时无法读取伙伴列表。"
         !verified -> "正在加载伙伴…"
         !configured -> "当前实例还没有可用的伙伴。"
         directory.error != null -> if (directory.hasResult) "刷新失败。仍可查看上次载入的动态。" else "暂时无法读取动态。"
@@ -247,10 +251,11 @@ internal fun resourcesReadProblem(
     configured: Boolean,
     profileError: Boolean,
     issue: ServiceIssue?,
+    resources: android.content.res.Resources,
 ): String? =
     when {
         denied -> "当前账号无权查看伙伴。"
-        profileError || !verified && issue != null -> guidanceReadProblem(issue) ?: "暂时无法读取伙伴列表。"
+        profileError || !verified && issue != null -> guidanceReadProblem(resources, issue) ?: "暂时无法读取伙伴列表。"
         !verified -> "正在加载成果…"
         !configured -> "当前实例还没有可用的伙伴。"
         else -> null
@@ -640,6 +645,7 @@ internal fun WorkspaceDirectory(
     val rosterState = rememberServiceState(services, roster)
     val activeState = rememberServiceState(services, active)
     val issue = rosterState.issue ?: activeState.issue
+    val directoryResources = androidx.compose.ui.platform.LocalResources.current
     val activityUnavailable =
         activityReadProblem(
             profiles.directoryDenied,
@@ -648,6 +654,7 @@ internal fun WorkspaceDirectory(
             profiles.directoryError.isNotBlank(),
             directory,
             issue,
+            directoryResources,
         )
     val resourcesUnavailable =
         resourcesReadProblem(
@@ -656,6 +663,7 @@ internal fun WorkspaceDirectory(
             bots.isNotEmpty(),
             profiles.directoryError.isNotBlank(),
             issue,
+            directoryResources,
         )
     val activityLoading =
         isActivityLoading(

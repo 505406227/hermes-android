@@ -162,7 +162,10 @@ internal object AgentProgressCopy {
                 }
         }
 
-    fun stopLabel(locale: HermesLocale): String = AppStrings.resolve(locale, AppStringKey.ACTION_STOP)
+    fun stopLabel(
+        context: Context,
+        locale: HermesLocale,
+    ): String = context.forHermesLocale(locale).getString(R.string.parity_action_stop)
 
     fun toolCallsLabel(
         count: Int,
@@ -1629,7 +1632,7 @@ internal class AgentProgressNotificationPublisher(
         if (spec.canStop && spec.activeCount <= 1 && stopIntent != null) {
             builder.addAction(
                 Notification.Action
-                    .Builder(null, AgentProgressCopy.stopLabel(spec.locale), stopIntent)
+                    .Builder(null, AgentProgressCopy.stopLabel(appContext, spec.locale), stopIntent)
                     .build(),
             )
         }

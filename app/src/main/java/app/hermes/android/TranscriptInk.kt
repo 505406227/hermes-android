@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.res.Resources
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -220,6 +221,7 @@ internal object TranscriptInk {
     internal fun svgPiece(
         svg: SVG,
         width: Int,
+        resources: Resources,
         locale: HermesLocale = HermesLocale.ZH_CN,
     ): TranscriptPiece {
         val pad = 16
@@ -233,7 +235,7 @@ internal object TranscriptInk {
                 style = Paint.Style.STROKE
                 strokeWidth = 2f
             }
-        val fallbackLabel = documentFallbackLabel(WebFormat.SVG, locale)
+        val fallbackLabel = documentFallbackLabel(resources, WebFormat.SVG)
         val fallbackPaint = font(32, secondary, weight = true)
         return TranscriptPiece(cardH + PARAGRAPH_GAP) {
             val rect = RectF(0f, 0f, width.toFloat(), cardH.toFloat())
@@ -255,53 +257,32 @@ internal object TranscriptInk {
     }
 
     internal fun documentLabel(
+        resources: Resources,
         format: WebFormat,
-        locale: HermesLocale,
     ): String {
         if (format.bitmap) return format.name
-        val svg = format == WebFormat.SVG
-        return when (locale) {
-            HermesLocale.SYSTEM, HermesLocale.ZH_CN -> if (svg) "SVG 图" else "HTML 网页预览"
-            HermesLocale.EN -> if (svg) "SVG graphic" else "HTML preview"
-            HermesLocale.AR -> if (svg) "رسم SVG" else "معاينة HTML"
-            HermesLocale.JA -> if (svg) "SVG 画像" else "HTML プレビュー"
-            HermesLocale.KO -> if (svg) "SVG 이미지" else "HTML 미리보기"
-            HermesLocale.DE -> if (svg) "SVG-Grafik" else "HTML-Vorschau"
-            HermesLocale.FR -> if (svg) "Image SVG" else "Aperçu HTML"
-            HermesLocale.ES -> if (svg) "Imagen SVG" else "Vista previa HTML"
-            HermesLocale.PT_BR -> if (svg) "Imagem SVG" else "Prévia de HTML"
-        }
+        return resources.getString(
+            if (format == WebFormat.SVG) R.string.transcript_doc_svg_label else R.string.transcript_doc_html_label,
+        )
     }
 
     internal fun documentFallbackLabel(
+        resources: Resources,
         format: WebFormat,
-        locale: HermesLocale = HermesLocale.ZH_CN,
-    ): String {
-        val type = format.name
-        return when (locale) {
-            HermesLocale.SYSTEM, HermesLocale.ZH_CN ->
-                when (format) {
-                    WebFormat.SVG -> "SVG 图预览暂不可用"
-                    WebFormat.HTML -> "HTML 网页预览暂不可用"
-                    else -> "$type 图片预览暂不可用"
-                }
-            HermesLocale.EN -> "$type preview unavailable"
-            HermesLocale.AR -> "تعذّر عرض معاينة $type"
-            HermesLocale.JA -> "$type をプレビューできません"
-            HermesLocale.KO -> "$type 미리보기를 표시할 수 없습니다"
-            HermesLocale.DE -> "$type-Vorschau nicht verfügbar"
-            HermesLocale.FR -> "Aperçu $type indisponible"
-            HermesLocale.ES -> "Vista previa $type no disponible"
-            HermesLocale.PT_BR -> "Prévia de $type indisponível"
+    ): String =
+        when (format) {
+            WebFormat.SVG -> resources.getString(R.string.transcript_doc_svg_fallback)
+            WebFormat.HTML -> resources.getString(R.string.transcript_doc_html_fallback)
+            else -> resources.getString(R.string.transcript_doc_type_fallback, format.name)
         }
-    }
 
     internal fun documentFallbackPiece(
+        resources: Resources,
         format: WebFormat,
         width: Int,
         locale: HermesLocale = HermesLocale.ZH_CN,
     ): TranscriptPiece {
-        val label = documentFallbackLabel(format, locale)
+        val label = documentFallbackLabel(resources, format)
         val paint = font(34, secondary, weight = true)
         val height = 104
         val cardBg = pen(codePaper)
@@ -349,6 +330,7 @@ internal object TranscriptInk {
     fun reply(
         value: String,
         width: Int,
+        resources: Resources,
         locale: HermesLocale = HermesLocale.ZH_CN,
         renderDocument: ((WebFormat, String, Int) -> List<TranscriptPiece>)? = null,
     ): List<TranscriptPiece> {
@@ -367,10 +349,11 @@ internal object TranscriptInk {
                         if (renderDocument != null) {
                             renderDocument(part.format, part.source, width)
                         } else if (part.format == WebFormat.SVG) {
-                            parseAssistantSvg(part.source, darkInk = null)?.let { listOf(svgPiece(it, width, locale)) }
-                                ?: listOf(documentFallbackPiece(part.format, width, locale))
+                            parseAssistantSvg(part.source, darkInk = null)?.let {
+                                listOf(svgPiece(it, width, resources, locale))
+                            } ?: listOf(documentFallbackPiece(resources, part.format, width, locale))
                         } else {
-                            listOf(documentFallbackPiece(part.format, width, locale))
+                            listOf(documentFallbackPiece(resources, part.format, width, locale))
                         }
                 }
             }

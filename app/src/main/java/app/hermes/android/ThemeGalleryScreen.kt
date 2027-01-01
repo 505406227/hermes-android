@@ -48,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -580,6 +581,7 @@ private fun VsCodeMarketplaceSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
+    val resources = LocalResources.current
     val fallbackServices =
         if (services == null && client === VsCodeMarketplaceClient.shared) {
             rememberPublicServices()
@@ -684,8 +686,8 @@ private fun VsCodeMarketplaceSheet(
 
             if (!tabPaste && (galleryState.issue != null || !canSearch)) {
                 val base =
-                    serverRetryHint(galleryState.retryAtMs)
-                        ?: connectionProblem(galleryState.issue ?: ServiceIssue.CONNECTION)
+                    serverRetryHint(resources, galleryState.retryAtMs)
+                        ?: connectionProblem(resources, galleryState.issue ?: ServiceIssue.CONNECTION)
                 Text(
                     text = "$base 恢复联网后不会自动重发。",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -897,7 +899,9 @@ private fun VsCodeMarketplaceSheet(
                         }
                         if (itemState.issue != null && !canDownload) {
                             Text(
-                                text = serverRetryHint(itemState.retryAtMs) ?: connectionProblem(itemState.issue),
+                                text =
+                                    serverRetryHint(resources, itemState.retryAtMs)
+                                        ?: connectionProblem(resources, itemState.issue),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

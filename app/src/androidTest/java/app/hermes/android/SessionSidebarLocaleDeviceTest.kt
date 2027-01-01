@@ -3,9 +3,7 @@ package app.hermes.android
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.rememberDrawerState
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
@@ -14,7 +12,6 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.unit.LayoutDirection
 import app.hermes.android.designsystem.HermesTheme
 import org.junit.Rule
 import org.junit.Test
@@ -28,10 +25,7 @@ class SessionSidebarLocaleDeviceTest {
         val status = mutableStateOf(SessionDisplayStatus.Unconfirmed)
         ui.setContent {
             HermesTheme {
-                CompositionLocalProvider(
-                    LocalHermesLocale provides locale.value,
-                    LocalLayoutDirection provides if (locale.value.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
-                ) {
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = locale.value) {
                     Column {
                         TranscriptDisplayTitle("A", "", null, false, status.value, false)
                         SidebarSessionRow(
@@ -57,10 +51,7 @@ class SessionSidebarLocaleDeviceTest {
         val locale = mutableStateOf(HermesLocale.EN)
         ui.setContent {
             HermesTheme {
-                CompositionLocalProvider(
-                    LocalHermesLocale provides locale.value,
-                    LocalLayoutDirection provides if (locale.value.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
-                ) {
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = locale.value) {
                     SessionDrawer(
                         palette = LocalPalette.current,
                         state = state,

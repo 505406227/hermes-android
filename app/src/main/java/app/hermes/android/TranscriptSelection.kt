@@ -13,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 
 internal fun quotedPassage(text: String): String = text.lineSequence().joinToString("\n") { "> $it" } + "\n\n"
 
@@ -102,7 +103,7 @@ internal fun TranscriptItemMenu(
                 }
             }
             if (fillReply != null) {
-                ContextActionItem(hermesResource(R.string.reply_fill_other_app), simpleIcon(AppIconName.FillApp)) {
+                ContextActionItem(stringResource(R.string.reply_fill_other_app), simpleIcon(AppIconName.FillApp)) {
                     dismiss()
                     fillReply()
                 }

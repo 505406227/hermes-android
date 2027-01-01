@@ -441,18 +441,19 @@ class ChatMenuTargetTest {
     @Test
     fun hiddenConversationTitlesCannotFallBackToTheOpeningMessageInTheToolsSheet() {
         val session = SessionState("private")
-        val locale = HermesLocale.EN
+        val enRes = TestXmlResources.resourcesFor(HermesLocale.EN)
+        val arRes = TestXmlResources.resourcesFor(HermesLocale.AR)
         session.messages = listOf(ChatMsg("user", listOf(Part.Text("Secret first turn"))))
-        assertEquals("Secret first turn", session.visiblePrivateTitle(true, locale))
-        assertEquals("Chat unavailable", session.visiblePrivateTitle(false, locale))
+        assertEquals("Secret first turn", session.visiblePrivateTitle(true, enRes))
+        assertEquals("Chat unavailable", session.visiblePrivateTitle(false, enRes))
         session.title = "Secret server title"
-        assertEquals("Secret server title", session.visiblePrivateTitle(true, locale))
-        assertEquals("Chat unavailable", session.visiblePrivateTitle(false, locale))
+        assertEquals("Secret server title", session.visiblePrivateTitle(true, enRes))
+        assertEquals("Chat unavailable", session.visiblePrivateTitle(false, enRes))
         session.previewUnavailable = true
-        assertEquals("Chat unavailable", session.visiblePrivateTitle(true, locale))
+        assertEquals("Chat unavailable", session.visiblePrivateTitle(true, enRes))
         session.previewUnavailable = false
         session.forkQuarantined = true
-        assertEquals("المحادثة غير متاحة حاليا", session.visiblePrivateTitle(true, HermesLocale.AR))
+        assertEquals("المحادثة غير متاحة حاليا", session.visiblePrivateTitle(true, arRes))
         assertEquals("Secret server title", session.title)
     }
 

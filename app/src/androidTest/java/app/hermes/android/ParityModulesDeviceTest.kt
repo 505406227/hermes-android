@@ -353,6 +353,10 @@ class ParityModulesDeviceTest {
         val controller =
             CommandPaletteController(
                 usageTracker = tracker,
+                context =
+                    androidx.test.platform.app.InstrumentationRegistry
+                        .getInstrumentation()
+                        .targetContext,
                 onDispatchTarget = { target, item -> dispatched += target to item },
             )
         controller.updateSnapshot(
@@ -448,7 +452,11 @@ class ParityModulesDeviceTest {
         val dispatches = mutableListOf<CommandPaletteItem>()
         val controller =
             CommandPaletteController(
-                CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()),
+                usageTracker = CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()),
+                context =
+                    androidx.test.platform.app.InstrumentationRegistry
+                        .getInstrumentation()
+                        .targetContext,
                 onDispatchTarget = { _, item -> dispatches.add(item) },
             )
         val scope = CommandPaletteScope("https://hermes.invalid", "demo", "work", "s1", SessionModelOwner())

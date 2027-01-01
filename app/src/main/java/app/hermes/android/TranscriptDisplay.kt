@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.content.SharedPreferences
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -10,14 +11,11 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.edit
 
 internal enum class TranscriptDisplayMode(
-    val labelKey: AppStringKey,
+    @param:StringRes val labelKey: Int,
 ) {
-    Expanded(AppStringKey.TOOLS_EXPAND),
-    Partial(AppStringKey.TOOLS_PARTIAL),
-    Collapsed(AppStringKey.TOOLS_COLLAPSE),
-    ;
-
-    val label: String get() = AppStrings.resolve(HermesLocale.ZH_CN, labelKey)
+    Expanded(R.string.parity_tools_expand),
+    Partial(R.string.parity_tools_partial),
+    Collapsed(R.string.parity_tools_collapse),
 }
 
 internal data class TranscriptDisplayChoice(

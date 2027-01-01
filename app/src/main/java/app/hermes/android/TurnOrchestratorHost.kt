@@ -325,7 +325,6 @@ internal interface TurnSettlementPorts {
     val state: ChatState
     val scope: CoroutineScope
     val prefs: SharedPreferences
-    val accountKey: String
     val ownerIdentity: () -> String
 
     fun artifactSourceVerified(

@@ -21,7 +21,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -74,9 +76,22 @@ internal fun TranscriptToolDialog(
     onClose: () -> Unit,
     initialQuery: String = "",
 ) {
+    val resources = LocalResources.current
+    val locale = LocalHermesLocale.current
     val entries =
-        remember(timeline, assistant, room, group?.events) {
-            if (room != null) groupTranscript(room, group?.events.orEmpty()) else privateTranscript(timeline, assistant)
+        remember(timeline, assistant, room, group?.events, resources, locale) {
+            val attachmentLabel: (String) -> String = { resources.getString(R.string.parity_share_attachment, it) }
+            val untitledAttachment: (Int) -> String = { resources.getString(R.string.transcript_untitled_attachment, it) }
+            if (room != null) {
+                groupTranscript(room, group?.events.orEmpty(), attachmentLabel, untitledAttachment)
+            } else {
+                privateTranscript(
+                    timeline,
+                    assistant,
+                    attachmentLabel = attachmentLabel,
+                    untitledAttachment = untitledAttachment,
+                )
+            }
         }
     val partial =
         if (room != null) {
@@ -124,13 +139,13 @@ internal fun TranscriptToolDialog(
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        hermesString(AppStringKey.FIND_TITLE),
+                        stringResource(R.string.parity_find_title),
                         Modifier.weight(1f),
                         color = LocalPalette.current.ink,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    TextButton(onClick = onClose) { Text(hermesString(AppStringKey.ACTION_CLOSE)) }
+                    TextButton(onClick = onClose) { Text(stringResource(R.string.parity_action_close)) }
                 }
                 if (partial && room == null && !waiting && (stalled || reload)) {
                     key(target, reload) {
@@ -144,12 +159,16 @@ internal fun TranscriptToolDialog(
                                 if (reload) onRetryHistory() else retry++
                             },
                         ) {
-                            Text(hermesString(if (reload) AppStringKey.FIND_RELOAD else AppStringKey.FIND_RETRY))
+                            Text(
+                                stringResource(
+                                    if (reload) R.string.parity_find_reload else R.string.parity_find_retry,
+                                ),
+                            )
                         }
                     }
                 } else if (partial) {
-                    val status = if (room == null) AppStringKey.FIND_LOADING else AppStringKey.FIND_GROUP_LIMIT
-                    Text(hermesString(status), color = LocalPalette.current.ink2, fontSize = 13.sp)
+                    val status = if (room == null) R.string.parity_find_loading else R.string.parity_find_group_limit
+                    Text(stringResource(status), color = LocalPalette.current.ink2, fontSize = 13.sp)
                 }
             }
         }

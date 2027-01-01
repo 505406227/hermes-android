@@ -400,12 +400,15 @@ class ClientReleaseTest {
         assertFalse(isSameUpstreamRevision("-debug", 53L, "-preview", 54L))
         assertFalse(isSameUpstreamRevision("", 53L, "", 54L))
 
-        val debugRevision = resolveUpdateVersionLabels("1.1.2-debug", 53L, "1.1.2", 54L, HermesLocale.ZH_CN)
+        val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
+        val enRes = TestXmlResources.resourcesFor(HermesLocale.EN)
+        val arRes = TestXmlResources.resourcesFor(HermesLocale.AR)
+        val debugRevision = resolveUpdateVersionLabels("1.1.2-debug", 53L, "1.1.2", 54L, zhRes)
         assertTrue(debugRevision.isSameUpstreamRevision)
         assertEquals("当前 v1.1.2-debug（构建 53）", debugRevision.currentLabel)
         assertEquals("1.1.2 修订版 · 构建 53 → 54", debugRevision.offerDetail)
 
-        val zhRevision = resolveUpdateVersionLabels("1.1.2", 53L, "1.1.2", 54L, HermesLocale.ZH_CN)
+        val zhRevision = resolveUpdateVersionLabels("1.1.2", 53L, "1.1.2", 54L, zhRes)
         assertTrue(zhRevision.isSameUpstreamRevision)
         assertEquals("当前 v1.1.2（构建 53）", zhRevision.currentLabel)
         assertEquals("有可用更新", zhRevision.offerTitle)
@@ -414,7 +417,7 @@ class ClientReleaseTest {
         assertEquals("1.1.2 修订版已就绪 · 安装", zhRevision.bannerReadyLabel)
         assertEquals("1.1.2 修订版", zhRevision.overviewBadge)
 
-        val enRevision = resolveUpdateVersionLabels("1.1.2", 53L, "1.1.2", 54L, HermesLocale.EN)
+        val enRevision = resolveUpdateVersionLabels("1.1.2", 53L, "1.1.2", 54L, enRes)
         assertTrue(enRevision.isSameUpstreamRevision)
         assertEquals("Current v1.1.2 (build 53)", enRevision.currentLabel)
         assertEquals("Update available", enRevision.offerTitle)
@@ -423,7 +426,7 @@ class ClientReleaseTest {
         assertEquals("1.1.2 revision ready · Install", enRevision.bannerReadyLabel)
         assertEquals("1.1.2 revision", enRevision.overviewBadge)
 
-        val arRevision = resolveUpdateVersionLabels("1.1.2", 53L, "1.1.2", 54L, HermesLocale.AR)
+        val arRevision = resolveUpdateVersionLabels("1.1.2", 53L, "1.1.2", 54L, arRes)
         assertTrue(arRevision.isSameUpstreamRevision)
         assertEquals("تحديث متاح", arRevision.offerTitle)
         assertEquals("مراجعة 1.1.2", arRevision.overviewBadge)
@@ -451,7 +454,7 @@ class ClientReleaseTest {
             assertFalse("Unexpected Han text: $value", value.any { it in '一'..'龥' })
         }
 
-        val zhNextVersion = resolveUpdateVersionLabels("1.1.2", 53L, "1.2.0", 60L, HermesLocale.ZH_CN)
+        val zhNextVersion = resolveUpdateVersionLabels("1.1.2", 53L, "1.2.0", 60L, zhRes)
         assertFalse(zhNextVersion.isSameUpstreamRevision)
         assertEquals("当前 v1.1.2", zhNextVersion.currentLabel)
         assertEquals("新版本 v1.2.0", zhNextVersion.offerTitle)
@@ -460,7 +463,7 @@ class ClientReleaseTest {
         assertEquals("v1.2.0 已就绪 · 安装", zhNextVersion.bannerReadyLabel)
         assertEquals("v1.2.0", zhNextVersion.overviewBadge)
 
-        val enNextVersion = resolveUpdateVersionLabels("1.1.2", 53L, "1.2.0", 60L, HermesLocale.EN)
+        val enNextVersion = resolveUpdateVersionLabels("1.1.2", 53L, "1.2.0", 60L, enRes)
         assertFalse(enNextVersion.isSameUpstreamRevision)
         assertEquals("Current v1.1.2", enNextVersion.currentLabel)
         assertEquals("New version v1.2.0", enNextVersion.offerTitle)
@@ -469,7 +472,7 @@ class ClientReleaseTest {
         assertEquals("v1.2.0 ready · Install", enNextVersion.bannerReadyLabel)
         assertEquals("v1.2.0", enNextVersion.overviewBadge)
 
-        val arNextVersion = resolveUpdateVersionLabels("1.1.2", 53L, "1.2.0", 60L, HermesLocale.AR)
+        val arNextVersion = resolveUpdateVersionLabels("1.1.2", 53L, "1.2.0", 60L, arRes)
         assertFalse(arNextVersion.isSameUpstreamRevision)
         assertEquals("الحالي v1.1.2", arNextVersion.currentLabel)
         assertEquals("إصدار جديد v1.2.0", arNextVersion.offerTitle)
@@ -478,26 +481,26 @@ class ClientReleaseTest {
         assertEquals("الإصدار v1.2.0 جاهز · تثبيت", arNextVersion.bannerReadyLabel)
         assertEquals("v1.2.0", arNextVersion.overviewBadge)
 
-        assertEquals("当前 v1.1.2", resolveCurrentVersionLabel("1.1.2", HermesLocale.ZH_CN))
-        assertEquals("当前 v1.1.2", resolveCurrentVersionLabel("v1.1.2", HermesLocale.ZH_CN))
-        assertEquals("当前 v1.1.2", resolveCurrentVersionLabel("V1.1.2", HermesLocale.ZH_CN))
-        assertEquals("当前 v1.1.2", resolveCurrentVersionLabel(" 1.1.2 ", HermesLocale.ZH_CN))
-        assertEquals("新版本 v1.2.0", resolveNewVersionTitle("V1.2.0", HermesLocale.ZH_CN))
-        val enCurrentPlain = resolveCurrentVersionLabel("1.1.2", HermesLocale.EN)
-        val enCurrentPrefixed = resolveCurrentVersionLabel("v1.1.2", HermesLocale.EN)
-        val enCurrentUpper = resolveCurrentVersionLabel("V1.1.2", HermesLocale.EN)
-        val enCurrentSpaced = resolveCurrentVersionLabel(" 1.1.2 ", HermesLocale.EN)
-        val enOfferUpper = resolveNewVersionTitle("V1.2.0", HermesLocale.EN)
+        assertEquals("当前 v1.1.2", resolveCurrentVersionLabel("1.1.2", zhRes))
+        assertEquals("当前 v1.1.2", resolveCurrentVersionLabel("v1.1.2", zhRes))
+        assertEquals("当前 v1.1.2", resolveCurrentVersionLabel("V1.1.2", zhRes))
+        assertEquals("当前 v1.1.2", resolveCurrentVersionLabel(" 1.1.2 ", zhRes))
+        assertEquals("新版本 v1.2.0", resolveNewVersionTitle("V1.2.0", zhRes))
+        val enCurrentPlain = resolveCurrentVersionLabel("1.1.2", enRes)
+        val enCurrentPrefixed = resolveCurrentVersionLabel("v1.1.2", enRes)
+        val enCurrentUpper = resolveCurrentVersionLabel("V1.1.2", enRes)
+        val enCurrentSpaced = resolveCurrentVersionLabel(" 1.1.2 ", enRes)
+        val enOfferUpper = resolveNewVersionTitle("V1.2.0", enRes)
         assertEquals("Current v1.1.2", enCurrentPlain)
         assertEquals("Current v1.1.2", enCurrentPrefixed)
         assertEquals("Current v1.1.2", enCurrentUpper)
         assertEquals("Current v1.1.2", enCurrentSpaced)
         assertEquals("New version v1.2.0", enOfferUpper)
-        val arCurrentPlain = resolveCurrentVersionLabel("1.1.2", HermesLocale.AR)
-        val arCurrentPrefixed = resolveCurrentVersionLabel("v1.1.2", HermesLocale.AR)
-        val arCurrentUpper = resolveCurrentVersionLabel("V1.1.2", HermesLocale.AR)
-        val arCurrentSpaced = resolveCurrentVersionLabel(" 1.1.2 ", HermesLocale.AR)
-        val arOfferUpper = resolveNewVersionTitle("V1.2.0", HermesLocale.AR)
+        val arCurrentPlain = resolveCurrentVersionLabel("1.1.2", arRes)
+        val arCurrentPrefixed = resolveCurrentVersionLabel("v1.1.2", arRes)
+        val arCurrentUpper = resolveCurrentVersionLabel("V1.1.2", arRes)
+        val arCurrentSpaced = resolveCurrentVersionLabel(" 1.1.2 ", arRes)
+        val arOfferUpper = resolveNewVersionTitle("V1.2.0", arRes)
         assertEquals("الحالي v1.1.2", arCurrentPlain)
         assertEquals("الحالي v1.1.2", arCurrentPrefixed)
         assertEquals("الحالي v1.1.2", arCurrentUpper)
@@ -533,15 +536,15 @@ class ClientReleaseTest {
 
         assertEquals(
             "搜索设置、密钥、声音、账单、日志…",
-            AppStrings.resolve(HermesLocale.ZH_CN, AppStringKey.SETUP_SEARCH_HINT),
+            TestXmlResources.getString(HermesLocale.ZH_CN, R.string.parity_setup_search_hint),
         )
         assertEquals(
             "Search settings, keys, voice, billing, logs…",
-            AppStrings.resolve(HermesLocale.EN, AppStringKey.SETUP_SEARCH_HINT),
+            TestXmlResources.getString(HermesLocale.EN, R.string.parity_setup_search_hint),
         )
         assertEquals(
             "البحث في الإعدادات والمفاتيح والصوت والفوترة والسجلات…",
-            AppStrings.resolve(HermesLocale.AR, AppStringKey.SETUP_SEARCH_HINT),
+            TestXmlResources.getString(HermesLocale.AR, R.string.parity_setup_search_hint),
         )
     }
 

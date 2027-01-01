@@ -271,8 +271,9 @@ private fun ModelSlotEditor(
     )
     ModelSettingField("服务商 ID", slot.provider, enabled) { change(slot.copy(provider = it)) }
     ModelSettingField("模型 ID", slot.model, enabled) { change(slot.copy(model = it)) }
+    val effortLabel = slot.reasoningEffort?.let { reasoningEffortLabel(it) } ?: "默认"
     TextButton({ showEffort = !showEffort }) {
-        Text("思考等级 · ${slot.reasoningEffort?.let(::reasoningEffortLabel) ?: "默认"}")
+        Text("思考等级 · $effortLabel")
     }
     if (showEffort) ModelEffortChoices(slot.reasoningEffort, enabled) { change(slot.copy(reasoningEffort = it)) }
 }

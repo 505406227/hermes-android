@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.res.Resources
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -9,10 +10,12 @@ import java.net.UnknownHostException
 internal fun groupPeerNotice(
     error: Exception,
     service: String = "对端",
+    resources: Resources? = null,
 ): String =
     when {
         error is GroupPeerProblem -> error.notice
-        error is ServiceReadDeferred -> "$service · ${connectionProblem(error.issue)}"
+        error is ServiceReadDeferred ->
+            "$service · ${resources?.let { connectionProblem(it, error.issue) } ?: error.issue.name}"
         error is ApiException && error.httpCode == 401 -> "请重新登录${service}服务器，再核对成员。"
         error is ApiException &&
             error.httpCode == 403 ||
@@ -44,6 +47,7 @@ internal class GroupPeerCoordinator(
     private val groups: HostedGroups,
     private val profiles: BotProfileStore,
     private val current: DeliveryPermission,
+    private val resources: (() -> Resources)? = null,
 ) {
     private val account = dashboard.account
     private val revision = dashboard.credentialRevision
@@ -159,7 +163,7 @@ internal class GroupPeerCoordinator(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
-                    "未确认连接。${groupPeerNotice(error)}"
+                    "未确认连接。${groupPeerNotice(error, resources = resources?.invoke())}"
                 }
             checkAccess(permitted())
             onResult(choice, result)

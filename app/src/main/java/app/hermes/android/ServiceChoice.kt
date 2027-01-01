@@ -44,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -284,7 +285,7 @@ internal fun LocalModelChoice(
         OutlinedTextField(
             value = model,
             onValueChange = { onChange(it) },
-            label = { Text(hermesString(AppStringKey.START_MODEL)) },
+            label = { Text(stringResource(R.string.parity_start_model)) },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
             isError = model.isNotEmpty() && !PhoneProtocol.modelId.matches(model.trim()),
@@ -296,7 +297,7 @@ internal fun LocalModelChoice(
                 } else if (!loading && models.isNotEmpty()) {
                     HermesIconButton(
                         AppIconName.ChevronDown,
-                        hermesString(AppStringKey.START_CHOOSE_MODEL),
+                        stringResource(R.string.parity_start_choose_model),
                         {
                             focus.clearFocus()
                             sheetOpen = true
@@ -364,7 +365,7 @@ internal fun LocalModelOptions(
                     query = it
                     position.requestScrollToItem(0)
                 },
-                placeholder = hermesString(AppStringKey.START_FIND_MODEL),
+                placeholder = stringResource(R.string.parity_start_find_model),
                 modifier = Modifier.background(scheme.surfaceContainer).padding(vertical = 6.dp),
                 inputModifier = Modifier.testTag("local-model-query"),
                 onSearch = { focus.clearFocus() },
@@ -377,7 +378,7 @@ internal fun LocalModelOptions(
         ) {
             item {
                 Text(
-                    text = hermesString(AppStringKey.START_CHOOSE_MODEL),
+                    text = stringResource(R.string.parity_start_choose_model),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = scheme.onSurface,
@@ -394,7 +395,7 @@ internal fun LocalModelOptions(
             if (matching.isEmpty()) {
                 item {
                     Text(
-                        text = hermesString(AppStringKey.START_NO_MODEL),
+                        text = stringResource(R.string.parity_start_no_model),
                         style = MaterialTheme.typography.bodyMedium,
                         color = scheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 16.dp),

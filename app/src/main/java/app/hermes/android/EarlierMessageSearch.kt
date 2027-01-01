@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.res.Resources
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -25,6 +26,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -109,6 +111,7 @@ internal sealed interface EarlierSearchIssue {
     ) : EarlierSearchIssue
 
     fun message(
+        resources: Resources,
         locale: HermesLocale,
         now: Long = System.nanoTime() / 1_000_000L,
     ): String? {
@@ -140,10 +143,11 @@ internal sealed interface EarlierSearchIssue {
                     "هذه المحادثة غير متاحة. ربما حُذفت أو تغيّرت صلاحيات الوصول إليها.",
                 )
             is Deferred ->
-                serverRetryHint(retryAtMs, now, locale)?.let { text("暂缓读取。$it。", "Loading paused. $it.", "توقّف التحميل مؤقتًا. $it.") }
-                    ?: AppStrings.resolve(locale, connectionProblemKey(issue))
+                serverRetryHint(resources, retryAtMs, now)?.let {
+                    text("暂缓读取。$it。", "Loading paused. $it.", "توقّف التحميل مؤقتًا. $it.")
+                } ?: resources.getString(connectionProblemKey(issue))
             is History -> {
-                val wait = serverRetryHint(retryAtMs, now, locale)
+                val wait = serverRetryHint(resources, retryAtMs, now)
                 val hint =
                     when {
                         renewingLogin -> {
@@ -169,15 +173,16 @@ internal sealed interface EarlierSearchIssue {
 }
 
 internal fun EarlierSearchIssue.panelMessage(
+    resources: Resources,
     locale: HermesLocale,
     ui: EarlierSearchUiState,
     now: Long = System.nanoTime() / 1_000_000L,
 ): String? {
-    if (this is EarlierSearchIssue.Deferred && serverRetryHint(retryAtMs, now, locale) == null) {
+    if (this is EarlierSearchIssue.Deferred && serverRetryHint(resources, retryAtMs, now) == null) {
         if (ui.restricted && issue == ServiceIssue.APP_RESTRICTED) return null
         if (!ui.restricted && !ui.online && issue == ServiceIssue.OFFLINE) return null
     }
-    return message(locale, now)
+    return message(resources, locale, now)
 }
 
 internal fun SessionMessagesOutcome.Failure.earlierSearchIssue(): EarlierSearchIssue {
@@ -656,6 +661,7 @@ internal fun EarlierMessageSearchPanel(
     modifier: Modifier = Modifier,
 ) {
     val locale = LocalHermesLocale.current
+    val resources = LocalResources.current
     val labels = locale.sidebarLabels
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
@@ -784,7 +790,9 @@ internal fun EarlierMessageSearchPanel(
                         Text(text, style = typography.bodySmall, color = colors.onSurfaceVariant)
                     }
                     is EarlierSearchPhase.Failed -> {
-                        phase.issue.panelMessage(locale, ui)?.let { Text(it, style = typography.bodySmall, color = colors.error) }
+                        phase.issue.panelMessage(resources, locale, ui)?.let {
+                            Text(it, style = typography.bodySmall, color = colors.error)
+                        }
                     }
                     EarlierSearchPhase.Idle -> Unit
                 }
@@ -880,6 +888,7 @@ private fun EarlierTargetRow(
     onClick: () -> Unit,
 ) {
     val locale = LocalHermesLocale.current
+    val resources = LocalResources.current
     val labels = locale.sidebarLabels
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography

@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.graphics.BitmapFactory
+import androidx.annotation.StringRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -43,6 +44,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -88,14 +90,14 @@ private fun PictureChoice(
     fun ready() = shown.all { slot -> options.singleOrNull { it.slot == slot }?.source?.available() == true }
     val groupFiles = options.count { it.source.fromGroup && it.slot in draft }
     HermesConfirmDialog(
-        title = hermesString(AppStringKey.SHARE_CHOOSE_IMAGES),
+        title = stringResource(R.string.parity_share_choose_images),
         confirmLabel =
             if (groupFiles > 0) {
-                hermesString(AppStringKey.SHARE_READ_GROUP, groupFiles)
+                stringResource(R.string.parity_share_read_group, groupFiles)
             } else {
-                hermesString(AppStringKey.ACTION_CONFIRM)
+                stringResource(R.string.parity_action_confirm)
             },
-        cancelLabel = hermesString(AppStringKey.ACTION_CANCEL),
+        cancelLabel = stringResource(R.string.parity_action_cancel),
         confirmEnabled = ready(),
         onConfirm = { if (draft == shown && ready()) onPick(shown) },
         onDismiss = close,
@@ -135,12 +137,12 @@ private fun PictureChoice(
                         }
                         Column(Modifier.weight(1f)) {
                             Text(option.name, fontSize = 14.sp)
-                            val slot = hermesString(AppStringKey.SHARE_SLOT, option.round, option.slot.index + 1)
+                            val slot = stringResource(R.string.parity_share_slot, option.round, option.slot.index + 1)
                             Text(
                                 if (!available) {
-                                    hermesString(AppStringKey.SHARE_UNAVAILABLE_SLOT, slot)
+                                    stringResource(R.string.parity_share_unavailable_slot, slot)
                                 } else if (option.source.fromGroup) {
-                                    hermesString(AppStringKey.SHARE_REMOTE_SLOT, slot)
+                                    stringResource(R.string.parity_share_remote_slot, slot)
                                 } else {
                                     slot
                                 },
@@ -168,8 +170,13 @@ internal fun ColumnScope.TranscriptPreview(
     val hide = flow.hideNames
     // Translate controls live. Keep the reviewed document stable until the next explicit preview.
     val locale = LocalHermesLocale.current
+    val context = LocalContext.current
     val language = remember(selection) { locale }
-    val excerpt = remember(selection, hide) { transcriptExcerpt(selection.title, selection.rounds, hide, language) }
+    val strings =
+        remember(selection) {
+            TranscriptExcerptStrings.from(context.forHermesLocale(language).resources)
+        }
+    val excerpt = remember(selection, hide) { transcriptExcerpt(selection.title, selection.rounds, hide, language, strings) }
     val options =
         remember(selection, pictures, photos != null) {
             if (pictures) selection.pictureOptions(photos) else emptyList()
@@ -186,7 +193,7 @@ internal fun ColumnScope.TranscriptPreview(
             itemVerticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            TextButton(onClick = flow::back) { Text(hermesString(AppStringKey.SHARE_EDIT)) }
+            TextButton(onClick = flow::back) { Text(stringResource(R.string.parity_share_edit)) }
             Row(
                 Modifier
                     .heightIn(min = HandTarget)
@@ -197,26 +204,28 @@ internal fun ColumnScope.TranscriptPreview(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 ShareCheck(hide)
-                Text(hermesString(AppStringKey.SHARE_HIDE), fontSize = 14.sp, color = LocalPalette.current.ink)
+                Text(stringResource(R.string.parity_share_hide), fontSize = 14.sp, color = LocalPalette.current.ink)
             }
         }
         HermesSegmentedControl(
-            TranscriptFormat.entries.map { hermesString(it.labelKey) },
+            TranscriptFormat.entries.map { stringResource(it.labelKey) },
             format.ordinal,
             { flow.format = TranscriptFormat.entries[it] },
             Modifier.fillMaxWidth(),
         )
         if (options.isNotEmpty()) {
-            TextButton(onClick = { if (allowed()) picking = true }) { Text(hermesString(AppStringKey.SHARE_CHOOSE_IMAGES)) }
+            TextButton(onClick = { if (allowed()) picking = true }) {
+                Text(stringResource(R.string.parity_share_choose_images))
+            }
         }
-        if (hide) Hint(hermesString(AppStringKey.SHARE_CHECK_PRIVATE))
-        if (excerpt.hasFiles && !pictures) Hint(hermesString(AppStringKey.SHARE_FILENAMES))
+        if (hide) Hint(stringResource(R.string.parity_share_check_private))
+        if (excerpt.hasFiles && !pictures) Hint(stringResource(R.string.parity_share_filenames))
         if (pictures && excerpt.hasFiles) {
             Hint(
                 when {
-                    images.isNotEmpty() -> hermesString(AppStringKey.SHARE_CHOSEN_IMAGES, images.size)
-                    options.isEmpty() -> hermesString(AppStringKey.SHARE_ONLY_NAMES)
-                    else -> hermesString(AppStringKey.SHARE_SKIPPED_IMAGES)
+                    images.isNotEmpty() -> stringResource(R.string.parity_share_chosen_images, images.size)
+                    options.isEmpty() -> stringResource(R.string.parity_share_only_names)
+                    else -> stringResource(R.string.parity_share_skipped_images)
                 },
             )
         }
@@ -232,8 +241,8 @@ internal fun ColumnScope.TranscriptPreview(
     }
     if (pictures && (selected.size != images.size || images.values.any { !it.available() })) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            Text(hermesString(AppStringKey.SHARE_LOST_IMAGE), color = MaterialTheme.colorScheme.error)
-            TextButton(onClick = { selected = emptySet() }) { Text(hermesString(AppStringKey.SHARE_NAMES_ONLY)) }
+            Text(stringResource(R.string.parity_share_lost_image), color = MaterialTheme.colorScheme.error)
+            TextButton(onClick = { selected = emptySet() }) { Text(stringResource(R.string.parity_share_names_only)) }
             controls()
         }
         return
@@ -241,9 +250,9 @@ internal fun ColumnScope.TranscriptPreview(
     if (groupFiles > 0 && !readRequested) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             TextButton(onClick = { if (allowed()) readRequested = true }) {
-                Text(hermesString(AppStringKey.SHARE_RELOAD_GROUP, groupFiles))
+                Text(stringResource(R.string.parity_share_reload_group, groupFiles))
             }
-            TextButton(onClick = { selected = emptySet() }) { Text(hermesString(AppStringKey.SHARE_NAMES_ONLY)) }
+            TextButton(onClick = { selected = emptySet() }) { Text(stringResource(R.string.parity_share_names_only)) }
             controls()
         }
         return
@@ -260,6 +269,27 @@ private fun Hint(message: String) {
     Text(message, Modifier.padding(vertical = 2.dp), fontSize = 12.sp, color = LocalPalette.current.ink2)
 }
 
+@StringRes
+private fun serviceIssueStringRes(issue: ServiceIssue): Int =
+    when (issue) {
+        ServiceIssue.OFFLINE -> R.string.parity_guide_offline
+        ServiceIssue.APP_RESTRICTED -> R.string.parity_guide_app_restricted
+        ServiceIssue.CAPTIVE_PORTAL -> R.string.parity_guide_captive_portal
+        ServiceIssue.DNS -> R.string.parity_guide_dns
+        ServiceIssue.CONNECTION -> R.string.parity_guide_connection
+        ServiceIssue.TLS -> R.string.parity_guide_tls
+        ServiceIssue.TIMEOUT -> R.string.parity_guide_timeout
+        ServiceIssue.INTERRUPTED -> R.string.parity_guide_interrupted
+        ServiceIssue.AUTHENTICATION -> R.string.parity_guide_authentication
+        ServiceIssue.PERMISSION -> R.string.parity_guide_permission
+        ServiceIssue.RATE_LIMITED -> R.string.parity_guide_rate_limited
+        ServiceIssue.GATEWAY_STOPPED -> R.string.parity_guide_gateway_stopped
+        ServiceIssue.SERVER -> R.string.parity_guide_server
+        ServiceIssue.UNSUPPORTED -> R.string.parity_guide_unsupported
+        ServiceIssue.REJECTED -> R.string.parity_guide_rejected
+        ServiceIssue.INVALID_RESPONSE -> R.string.parity_guide_invalid_response
+    }
+
 @Composable
 private fun ColumnScope.PreparePreview(
     excerpt: TranscriptExcerpt,
@@ -271,7 +301,7 @@ private fun ColumnScope.PreparePreview(
 ) {
     val context = LocalContext.current
     var ready by remember { mutableStateOf<PreparedTranscript?>(null) }
-    var issue by remember { mutableStateOf<AppStringKey?>(null) }
+    var issue by remember { mutableStateOf<Int?>(null) }
     var retry by remember { mutableIntStateOf(0) }
     val permission by rememberUpdatedState(allowed)
     LaunchedEffect(retry) {
@@ -285,13 +315,13 @@ private fun ColumnScope.PreparePreview(
             awaitCancellation()
         } catch (cancelled: CancellationException) {
             currentCoroutineContext().ensureActive()
-            issue = AppStringKey.SHARE_INTERRUPTED
+            issue = R.string.parity_share_interrupted
         } catch (failure: Exception) {
             issue =
                 when {
-                    failure is ServiceReadDeferred -> guidanceReadKey(failure.issue)
-                    images.isEmpty() -> AppStringKey.SHARE_STORAGE
-                    else -> AppStringKey.SHARE_READ_ERROR
+                    failure is ServiceReadDeferred -> serviceIssueStringRes(failure.issue)
+                    images.isEmpty() -> R.string.parity_share_storage
+                    else -> R.string.parity_share_read_error
                 }
         } finally {
             owner?.close()
@@ -311,15 +341,17 @@ private fun ColumnScope.PreparePreview(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(hermesString(message), color = LocalPalette.current.ink2)
-                        TextButton(onClick = { if (permission()) retry++ }) { Text(hermesString(AppStringKey.ACTION_RETRY)) }
+                        Text(stringResource(message), color = LocalPalette.current.ink2)
+                        TextButton(onClick = { if (permission()) retry++ }) {
+                            Text(stringResource(R.string.parity_action_retry))
+                        }
                         if (images.isNotEmpty()) {
                             TextButton(
                                 onClick = flowBack@{
                                     if (!permission()) return@flowBack
                                     withoutImages()
                                 },
-                            ) { Text(hermesString(AppStringKey.SHARE_NAMES_ONLY)) }
+                            ) { Text(stringResource(R.string.parity_share_names_only)) }
                         }
                     }
                 } else if (format == TranscriptFormat.Picture) {
@@ -373,8 +405,8 @@ private fun ColumnScope.PreparePreview(
     Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
         controls()
         if (result != null) {
-            if (result.text != null && result.asFile) Hint(hermesString(AppStringKey.SHARE_LONG, format.extension))
-            if (result.pages.size > 1) Hint(hermesString(AppStringKey.SHARE_PAGES, result.pages.size))
+            if (result.text != null && result.asFile) Hint(stringResource(R.string.parity_share_long, format.extension))
+            if (result.pages.size > 1) Hint(stringResource(R.string.parity_share_pages, result.pages.size))
             TranscriptExportActions(result, allowed)
         }
     }
@@ -408,12 +440,16 @@ private fun SheetPreview(
     if (image == null) {
         if (failed) {
             Box(area.background(MaterialTheme.colorScheme.surfaceContainer), contentAlignment = Alignment.Center) {
-                Text(hermesString(AppStringKey.SHARE_PAGE_LOST))
+                Text(stringResource(R.string.parity_share_page_lost))
             }
         } else {
             HermesShimmerBox(modifier = area, shape = RoundedCornerShape(12.dp))
         }
     } else {
-        Image(image, hermesString(AppStringKey.SHARE_PAGE, index + 1, total), area.testTag("excerpt-page-${index + 1}"))
+        Image(
+            image,
+            stringResource(R.string.parity_share_page, index + 1, total),
+            area.testTag("excerpt-page-${index + 1}"),
+        )
     }
 }

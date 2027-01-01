@@ -51,7 +51,11 @@ class RoutingDeliveryDeviceTest {
         val searches = mutableListOf<String>()
         val controller =
             CommandPaletteController(
-                CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()),
+                usageTracker = CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()),
+                context =
+                    androidx.test.platform.app.InstrumentationRegistry
+                        .getInstrumentation()
+                        .targetContext,
                 onDispatchTarget = { target, _ -> dispatched.add(target) },
             )
         val model = CommandPaletteModelEntry("private-model", "银河", "demo", "示例")

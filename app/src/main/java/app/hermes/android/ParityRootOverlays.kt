@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.widget.Toast
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -295,15 +296,16 @@ internal fun NavigationOverlay.Page.targetsDraft(
         file.artifact.sessionId == (editor.historySessionId ?: editor.sessionId)
 }
 
+@StringRes
 private fun SessionState.preparedDraftIssue(
     current: SessionState,
     canEdit: (SessionState) -> Boolean,
-): AppStringKey? =
+): Int? =
     when {
-        this !== current || stale -> AppStringKey.DRAFT_CHAT_CHANGED
-        !canEdit(this) -> AppStringKey.GUIDE_DEST_READ_ONLY
+        this !== current || stale -> R.string.parity_draft_chat_changed
+        !canEdit(this) -> R.string.parity_guide_dest_read_only
         replacement.writing || workflow.writing || sideImageDispatch != null || queue.steering?.keptDraft == true ->
-            AppStringKey.GUIDE_DEST_BUSY
+            R.string.parity_guide_dest_busy
         else -> null
     }
 
@@ -317,21 +319,23 @@ internal fun MobileNavigation.appendKanbanQuote(
     canEdit: (SessionState) -> Boolean,
     canLeave: () -> Boolean,
     revealChat: () -> Unit,
-    notify: (AppStringKey) -> Unit,
+    notify: (Int) -> Unit,
 ): Boolean {
     if (text.isBlank() || overlay !== origin) return false
     val leave = workspace != null || page != HomePage.Chat
     if (origin == null && leave || origin != null && origin.route != ParityRoute.Kanban) return false
 
-    fun reject(reason: AppStringKey): Boolean {
+    fun reject(
+        @StringRes reason: Int,
+    ): Boolean {
         notify(reason)
         return false
     }
-    if (!original) return reject(AppStringKey.DRAFT_CHAT_CHANGED)
+    if (!original) return reject(R.string.parity_draft_chat_changed)
     target.preparedDraftIssue(current, canEdit)?.let { return reject(it) }
-    if (target.pendingDraftEdit) return reject(AppStringKey.GUIDE_PENDING_EDIT)
-    if (leave && !canLeave()) return reject(AppStringKey.SETUP_SCHEDULE_BUSY)
-    if (!target.appendToDraft(text, reportQueueIssue = false)) return reject(AppStringKey.DRAFT_SAVE_FAILED)
+    if (target.pendingDraftEdit) return reject(R.string.parity_guide_pending_edit)
+    if (leave && !canLeave()) return reject(R.string.parity_setup_schedule_busy)
+    if (!target.appendToDraft(text, reportQueueIssue = false)) return reject(R.string.parity_draft_save_failed)
     if (leave && overlay === origin) revealChat()
     return true
 }
@@ -477,6 +481,7 @@ internal fun rememberParityRootState(
         val paletteController =
             CommandPaletteController(
                 usageTracker = usageTracker,
+                context = appCtx,
                 onDispatchTarget = { target, item -> stateRef.onCommandPaletteTarget?.invoke(target, item) },
             )
         val retryStore = SharedPreferencesRetryAfterTaskStore(appCtx.accountPreferences("retry_after_tasks", accountKey))
@@ -802,7 +807,7 @@ internal fun ParityRootOverlaysHost(
     taskTools: SubagentControlClient,
     onTaskAction: (CommandCenterAction) -> Unit,
     webDraft: WebDraftDelivery?,
-    onUseExample: (ExampleDestination, String) -> AppStringKey?,
+    onUseExample: (ExampleDestination, String) -> Int?,
     onOpenSession: (profile: String, sessionId: String) -> Unit,
     onStopTurn: (TaskLocation) -> TaskReceipt,
     timelineReading: TimelineReading,

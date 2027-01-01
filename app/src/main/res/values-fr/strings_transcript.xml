@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="transcript_doc_svg_label">Image SVG</string>
+    <string name="transcript_doc_html_label">Aperçu HTML</string>
+    <string name="transcript_doc_svg_fallback">Aperçu SVG indisponible</string>
+    <string name="transcript_doc_html_fallback">Aperçu HTML indisponible</string>
+    <string name="transcript_doc_type_fallback">Aperçu %1$s indisponible</string>
+    <string name="transcript_untitled_attachment">Pièce jointe %1$d</string>
+</resources>

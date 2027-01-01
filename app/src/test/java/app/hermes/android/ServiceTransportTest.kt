@@ -105,9 +105,10 @@ class ServiceTransportTest {
         val restricted = NetworkEnvironment(RouteKind.WIFI, blocked = true)
         val noNetwork = NetworkEnvironment(RouteKind.NONE)
         val unknown = ServiceState(ServiceStatus.UNKNOWN)
-        assertTrue(updateAccessHint(restricted, unknown, "下载")!!.contains("应用联网受限"))
-        assertTrue(updateAccessHint(noNetwork, unknown, "下载")!!.contains("手机离线"))
-        assertNull(updateAccessHint(NetworkEnvironment(), unknown, "下载"))
+        val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
+        assertTrue(updateAccessHint(restricted, unknown, "下载", zhRes)!!.contains("应用联网受限"))
+        assertTrue(updateAccessHint(noNetwork, unknown, "下载", zhRes)!!.contains("手机离线"))
+        assertNull(updateAccessHint(NetworkEnvironment(), unknown, "下载", zhRes))
     }
 
     @Test

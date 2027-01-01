@@ -348,10 +348,11 @@ class AgentAndSubagentWiringTest {
     @Test
     fun capabilityErrorsNeverExposePrivateConfigurationOrProviderText() {
         val sensitive = "/srv/sensitive/config.yaml"
-        assertEquals("读取失败", capabilityActionNotice(IllegalArgumentException(sensitive), "读取失败"))
-        assertEquals(LOGIN_EXPIRED_MESSAGE, capabilityActionNotice(ApiException(sensitive, 401), "读取失败"))
-        assertFalse(capabilityActionNotice(ApiException(sensitive, 403), "读取失败").contains(sensitive))
-        assertTrue(capabilityActionNotice(ApiException(sensitive, 503, maybeAccepted = true), "失败").contains("未确认"))
+        val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
+        assertEquals("读取失败", capabilityActionNotice(zhRes, IllegalArgumentException(sensitive), "读取失败"))
+        assertEquals(LOGIN_EXPIRED_MESSAGE, capabilityActionNotice(zhRes, ApiException(sensitive, 401), "读取失败"))
+        assertFalse(capabilityActionNotice(zhRes, ApiException(sensitive, 403), "读取失败").contains(sensitive))
+        assertTrue(capabilityActionNotice(zhRes, ApiException(sensitive, 503, maybeAccepted = true), "失败").contains("未确认"))
     }
 
     @Test

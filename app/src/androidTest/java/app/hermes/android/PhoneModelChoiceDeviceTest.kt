@@ -20,6 +20,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesTheme
 import app.hermes.android.gateway.PhoneProtocol
 import app.hermes.android.gateway.Provider
@@ -118,6 +119,7 @@ class PhoneModelChoiceDeviceTest {
     fun aQueuedCatalogClickRechecksTheDestinationBeforeReading() {
         var stillDisplayed = true
         var reads = 0
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
         val network = NetworkEnvironment(RouteKind.WIFI, internet = true, validated = true)
         val services = ServiceAvailability(routes = MutableStateFlow(network))
         val target = catalogTarget("test", PhoneProtocol.endpoint(PhoneProtocol.OLLAMA), Provider.API_MODE_CHAT_COMPLETIONS)
@@ -153,6 +155,7 @@ class PhoneModelChoiceDeviceTest {
 
     @Test
     fun changingLanguageKeepsTheLoadedChoicesAndARevokedGrantClearsThemWithoutAnotherRequest() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
         val network = NetworkEnvironment(RouteKind.WIFI, internet = true, validated = true)
         val services = ServiceAvailability(routes = MutableStateFlow(network))
         val target = catalogTarget("sample", PhoneProtocol.endpoint(PhoneProtocol.OLLAMA), Provider.API_MODE_CHAT_COMPLETIONS)
@@ -171,11 +174,12 @@ class PhoneModelChoiceDeviceTest {
         ui.onNodeWithTag("local-discover").performClick()
         ui.onNodeWithText("已读取 2 个可选模型").assertIsDisplayed()
         ui.runOnIdle { locale.value = HermesLocale.JA }
-        ui.onNodeWithText(AppStrings.resolve(locale.value, AppStringKey.PHONE_LOADED, 2)).assertIsDisplayed()
+        val loadedText = context.forHermesLocale(locale.value).getString(R.string.parity_phone_loaded, 2)
+        ui.onNodeWithText(loadedText).assertIsDisplayed()
         ui.onNodeWithTag("local-choices").assertIsDisplayed()
         ui.runOnIdle { services.begin(target).failure(ServiceIssue.PERMISSION) }
         ui.onNodeWithTag("local-choices").assertDoesNotExist()
-        ui.onNodeWithText(catalogProblem(ServiceIssue.PERMISSION, locale.value)).assertIsDisplayed()
+        ui.onNodeWithText(catalogProblem(context, ServiceIssue.PERMISSION, locale.value)).assertIsDisplayed()
         ui.runOnIdle { services.forget(target) }
         ui.onNodeWithTag("local-choices").assertDoesNotExist()
         ui.onNodeWithTag("local-model").assertTextContains("manual")

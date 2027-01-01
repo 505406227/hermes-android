@@ -16,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollToNode
+import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -31,6 +32,7 @@ class PaletteFilterRaceDeviceTest {
     private val controller =
         CommandPaletteController(
             usageTracker = CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()),
+            context = InstrumentationRegistry.getInstrumentation().targetContext,
             onDispatchTarget = { _, item -> routed += item.id },
         )
     private val snapshot =

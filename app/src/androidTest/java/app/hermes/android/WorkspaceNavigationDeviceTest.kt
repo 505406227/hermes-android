@@ -201,8 +201,14 @@ class WorkspaceNavigationDeviceTest {
                 .performClick()
             ui.runOnIdle { assertTrue(!SelfAppControlGuard.isProtected) }
             for (route in placements.filter { it.placement().group == group }) {
+                val title =
+                    androidx.test.platform.app.InstrumentationRegistry
+                        .getInstrumentation()
+                        .targetContext
+                        .forHermesLocale(HermesLocale.ZH_CN)
+                        .getString(route.placement().titleRes)
                 ui
-                    .onNodeWithText(route.placement().title)
+                    .onNodeWithText(title)
                     .performScrollTo()
                     .assertIsDisplayed()
                     .performClick()

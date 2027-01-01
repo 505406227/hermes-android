@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -179,9 +180,7 @@ class GuideNoticeTest {
 
     @Test
     fun allGuideNoticeAndPauseReasonKeysExistInXmlAcrossCoreLocales() {
-        val resDir =
-            listOf(File("src/main/res"), File("app/src/main/res")).firstOrNull(File::isDirectory)
-                ?: error("Could not locate app/src/main/res")
+        val resDir = TestXmlResources.resDir
         val locales =
             listOf(
                 "values" to HermesLocale.EN,
@@ -192,12 +191,12 @@ class GuideNoticeTest {
             )
         val keys =
             buildList {
-                add(AppStringKey.GUIDE_NOTICE_CHANNEL_NAME)
-                add(AppStringKey.PHONE_CONTROL_PAUSE)
-                add(AppStringKey.PHONE_CONTROL_RESUME)
-                add(AppStringKey.GUIDE_NOTICE_END)
-                GuideNoticeStatus.entries.forEach { add(it.titleStringKey) }
-                GuidePauseReason.entries.forEach { add(it.labelStringKey) }
+                add(R.string.parity_guide_notice_channel_name to "parity_guide_notice_channel_name")
+                add(R.string.parity_phone_control_pause to "parity_phone_control_pause")
+                add(R.string.parity_phone_control_resume to "parity_phone_control_resume")
+                add(R.string.parity_guide_notice_end to "parity_guide_notice_end")
+                GuideNoticeStatus.entries.forEach { add(it.titleResId to it.titleResId.resourceKey()) }
+                GuidePauseReason.entries.forEach { add(it.labelResId to it.labelResId.resourceKey()) }
             }.distinct()
         for ((folder, locale) in locales) {
             val file = File(resDir, "$folder/strings_parity.xml")
@@ -207,14 +206,30 @@ class GuideNoticeTest {
                 buildMap {
                     for (i in 0 until nodes.length) {
                         val el = nodes.item(i) as Element
-                        put(el.getAttribute("name"), el.textContent.orEmpty())
+                        put(el.getAttribute("name"), TestXmlResources.unescapeAndroidXml(el.textContent.orEmpty()))
                     }
                 }
-            for (key in keys) {
-                val xmlValue = map[key.resourceName]
-                assertTrue("Missing ${key.resourceName} in $folder", !xmlValue.isNullOrBlank())
-                assertEquals("$folder ${key.resourceName}", AppStrings.resolve(locale, key), xmlValue)
+            for ((resId, name) in keys) {
+                val xmlValue = map[name]
+                assertTrue("Missing $name in $folder", !xmlValue.isNullOrBlank())
+                assertEquals("$folder $name", TestXmlResources.getString(locale, resId), xmlValue)
+                if (locale != HermesLocale.ZH_CN && locale != HermesLocale.JA) {
+                    assertFalse("$folder $name leaked Han", xmlValue!!.any { it in '一'..'龥' })
+                }
             }
         }
     }
+
+    private fun Int.resourceKey(): String =
+        when (this) {
+            R.string.parity_guide_notice_ready -> "parity_guide_notice_ready"
+            R.string.parity_guide_notice_watching -> "parity_guide_notice_watching"
+            R.string.parity_guide_notice_operating -> "parity_guide_notice_operating"
+            R.string.parity_phone_control_paused_title -> "parity_phone_control_paused_title"
+            R.string.parity_phone_control_pause_reason_manual -> "parity_phone_control_pause_reason_manual"
+            R.string.parity_phone_control_pause_reason_user_touch -> "parity_phone_control_pause_reason_user_touch"
+            R.string.parity_phone_control_pause_reason_user_interaction -> "parity_phone_control_pause_reason_user_interaction"
+            R.string.parity_phone_control_pause_reason_gesture_cancelled -> "parity_phone_control_pause_reason_gesture_cancelled"
+            else -> error("Unexpected resource id: $this")
+        }
 }

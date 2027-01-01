@@ -2,7 +2,9 @@ package app.hermes.android
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.res.Resources
 import android.widget.Toast
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -47,6 +49,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -181,20 +184,20 @@ internal fun toolIsRunning(part: Part.Tool): Boolean {
     return !terminal
 }
 
+@StringRes
+internal fun toolDisplayStateRes(part: Part.Tool): Int =
+    when {
+        toolIsRunning(part) -> R.string.parity_top_running
+        toolIsPaused(part) -> R.string.parity_tool_paused
+        toolIsDeclined(part) -> R.string.parity_mobile_status_denied
+        toolIsFailed(part) -> R.string.parity_mobile_status_failed
+        else -> R.string.parity_tool_done
+    }
+
 internal fun toolDisplayStateLabel(
     part: Part.Tool,
-    locale: HermesLocale = HermesLocale.ZH_CN,
-): String =
-    AppStrings.resolve(
-        locale,
-        when {
-            toolIsRunning(part) -> AppStringKey.TOP_RUNNING
-            toolIsPaused(part) -> AppStringKey.TOOL_PAUSED
-            toolIsDeclined(part) -> AppStringKey.MOBILE_STATUS_DENIED
-            toolIsFailed(part) -> AppStringKey.MOBILE_STATUS_FAILED
-            else -> AppStringKey.TOOL_DONE
-        },
-    )
+    resources: Resources,
+): String = resources.getString(toolDisplayStateRes(part))
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -225,7 +228,8 @@ fun ToolBlock(
     val link = part.name == LinkReaderTool
     val action = part.action()
     val locale = LocalHermesLocale.current
-    val mcp = remember(part.name, part.preview, locale) { part.mcpLabel(locale) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val mcp = remember(part.name, part.preview, locale, context) { part.mcpLabel(context, locale) }
     val toolName = mcp ?: action.title(locale)
     val sourceHost = remember(link, part.preview) { if (link) linkHost(part.preview) else null }
     val reading =
@@ -249,10 +253,11 @@ fun ToolBlock(
             failed -> semantic.danger
             else -> semantic.success
         }
-    val stateText = toolDisplayStateLabel(part, locale)
+    val stateText = stringResource(toolDisplayStateRes(part))
     val target = LocalToolLocations.current.resolve(part.target())
     val description = toolHeaderDescription(locale, toolName, target, stateText)
-    val actionText = hermesString(if (open) AppStringKey.TOOL_HIDE_DETAILS else AppStringKey.TOOL_SHOW_DETAILS)
+    val actionText =
+        stringResource(if (open) R.string.parity_tool_hide_details else R.string.parity_tool_show_details)
     // Expanded details retain the command, error, and result. Never put raw wire data in a one-line preview.
     val summary =
         if (!open && link && display.mode == TranscriptDisplayMode.Partial) {
@@ -354,7 +359,7 @@ fun ToolBlock(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (mcp != null) {
-                    DetailLabel(p, hermesString(AppStringKey.TOOL_NAME))
+                    DetailLabel(p, stringResource(R.string.parity_tool_name))
                     Text(part.name, color = p.ink2, style = typography.bodySmall)
                 }
                 if (sourceHost != null) {
@@ -393,7 +398,7 @@ fun ToolBlock(
                         if (expandedFull) {
                             HermesIconButton(
                                 icon = AppIconName.Copy,
-                                contentDescription = hermesString(AppStringKey.TOOL_COPY_FULL_OUTPUT),
+                                contentDescription = stringResource(R.string.parity_tool_copy_full_output),
                                 compact = true,
                                 tint = if (copiedFlash > 0) actionAccent else Color.Unspecified,
                                 onClick = {
@@ -491,7 +496,7 @@ fun ToolBlock(
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = hermesString(AppStringKey.TOOL_FULL_OUTPUT, locale.isolateTitle(toolName)),
+                        text = stringResource(R.string.parity_tool_full_output, locale.isolateTitle(toolName)),
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f),
@@ -500,7 +505,7 @@ fun ToolBlock(
                     )
                     HermesIconButton(
                         icon = AppIconName.Copy,
-                        contentDescription = hermesString(AppStringKey.TOOL_COPY_FULL_OUTPUT),
+                        contentDescription = stringResource(R.string.parity_tool_copy_full_output),
                         compact = true,
                         tint = if (copiedFlash > 0) actionAccent else Color.Unspecified,
                         onClick = {

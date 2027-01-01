@@ -66,26 +66,22 @@ class ParityWiringTest {
         assertEquals(ParityRouteGroup.entries.toSet(), representedGroups)
 
         // Bilingual search reaches both Chinese and English queries
-        assertTrue(filterParityRouteCatalog("terminal").any { it.route == ParityRoute.Terminal })
-        assertTrue(filterParityRouteCatalog("星图").any { it.route == ParityRoute.StarMap })
-        assertTrue(filterParityRouteCatalog("rtl").any { it.route == ParityRoute.LanguageSettings })
-        assertTrue(filterParityRouteCatalog("git", ParityRouteGroup.DEVELOPER_TOOLS).any { it.route == ParityRoute.GitReview })
-        assertTrue(filterParityRouteCatalog("git", ParityRouteGroup.ACCOUNT_AND_CONNECTION).isEmpty())
-        assertTrue(filterParityRouteCatalog("密钥").any { it.route == ParityRoute.Providers })
-        assertTrue(filterParityRouteCatalog("账单").any { it.route == ParityRoute.Analytics })
-        assertTrue(filterParityRouteCatalog("忘记").any { it.route == ParityRoute.MemoryEditor })
-        assertTrue(filterParityRouteCatalog("黑夜").any { it.route == ParityRoute.ThemeGallery })
-        assertTrue(filterParityRouteCatalog("调大字").any { it.route == ParityRoute.ThemeGallery })
-        assertTrue(filterLocalSettingsEntries("没声音").any { it.localPage == "voice" })
-        assertTrue(filterLocalSettingsEntries("文件夹").any { it.localPage == "assist" })
-        assertEquals("高级环境配置", ParityRoute.VaultAndConfig().placement().title)
-        assertFalse(
-            ParityRoute
-                .VaultAndConfig()
-                .placement()
-                .title
-                .contains("密钥"),
-        )
+        val ctx = TestXmlResources.multiLocaleContext()
+        assertTrue(filterParityRouteCatalog("terminal", ctx).any { it.route == ParityRoute.Terminal })
+        assertTrue(filterParityRouteCatalog("星图", ctx).any { it.route == ParityRoute.StarMap })
+        assertTrue(filterParityRouteCatalog("rtl", ctx).any { it.route == ParityRoute.LanguageSettings })
+        assertTrue(filterParityRouteCatalog("git", ctx, ParityRouteGroup.DEVELOPER_TOOLS).any { it.route == ParityRoute.GitReview })
+        assertTrue(filterParityRouteCatalog("git", ctx, ParityRouteGroup.ACCOUNT_AND_CONNECTION).isEmpty())
+        assertTrue(filterParityRouteCatalog("密钥", ctx).any { it.route == ParityRoute.Providers })
+        assertTrue(filterParityRouteCatalog("账单", ctx).any { it.route == ParityRoute.Analytics })
+        assertTrue(filterParityRouteCatalog("忘记", ctx).any { it.route == ParityRoute.MemoryEditor })
+        assertTrue(filterParityRouteCatalog("黑夜", ctx).any { it.route == ParityRoute.ThemeGallery })
+        assertTrue(filterParityRouteCatalog("调大字", ctx).any { it.route == ParityRoute.ThemeGallery })
+        assertTrue(filterLocalSettingsEntries("没声音", ctx).any { it.localPage == "voice" })
+        assertTrue(filterLocalSettingsEntries("文件夹", ctx).any { it.localPage == "assist" })
+        val vaultTitle = TestXmlResources.getString(HermesLocale.ZH_CN, ParityRoute.VaultAndConfig().placement().titleRes)
+        assertEquals("高级环境配置", vaultTitle)
+        assertFalse(vaultTitle.contains("密钥"))
     }
 
     @Test
@@ -654,10 +650,11 @@ class ParityWiringTest {
 
     @Test
     fun unifiedAppearanceEntryAndTransferRoutesStayReachable() {
-        assertEquals("外观与主题", ParityRoute.ThemeGallery.placement().title)
-        assertTrue(filterParityRouteCatalog("外观").any { it.route == ParityRoute.ThemeGallery })
-        assertTrue(filterParityRouteCatalog("主题库").any { it.route == ParityRoute.ThemeGallery })
-        assertTrue(filterParityRouteCatalog("壁纸").any { it.route == ParityRoute.ThemeGallery })
+        val ctx = TestXmlResources.multiLocaleContext()
+        assertEquals("外观与主题", TestXmlResources.getString(HermesLocale.ZH_CN, ParityRoute.ThemeGallery.placement().titleRes))
+        assertTrue(filterParityRouteCatalog("外观", ctx).any { it.route == ParityRoute.ThemeGallery })
+        assertTrue(filterParityRouteCatalog("主题库", ctx).any { it.route == ParityRoute.ThemeGallery })
+        assertTrue(filterParityRouteCatalog("壁纸", ctx).any { it.route == ParityRoute.ThemeGallery })
         assertEquals(ParityRoute.ThemeGallery, mapCommandPaletteSettingRoute(CommandPaletteSettingRoute.APPEARANCE_AND_THEME))
         assertEquals(ParityRoute.ThemeGallery, mapCommandPaletteSystemAction(CommandPaletteSystemAction.EXPORT_THEME))
         assertEquals(ParityRoute.ThemeGallery, mapCommandPaletteSystemAction(CommandPaletteSystemAction.IMPORT_THEME))

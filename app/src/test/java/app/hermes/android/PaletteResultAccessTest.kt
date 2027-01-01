@@ -25,6 +25,7 @@ class PaletteResultAccessTest {
     private val controller =
         CommandPaletteController(
             usageTracker = CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()),
+            context = TestXmlResources.multiLocaleContext(),
             onDispatchTarget = { _, _ -> error("No command should execute") },
         ).apply {
             updateSnapshot(snapshot)

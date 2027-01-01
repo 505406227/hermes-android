@@ -25,39 +25,42 @@ class PhoneSetupLocaleTest {
     fun pickerUsesTheSelectedLanguageForItsControlsAndReadStates() {
         val controls =
             listOf(
-                AppStringKey.START_MODEL,
-                AppStringKey.START_CHOOSE_MODEL,
-                AppStringKey.START_FIND_MODEL,
-                AppStringKey.START_NO_MODEL,
-                AppStringKey.START_DEFAULT_MODEL,
-                AppStringKey.START_CANCEL_LIST,
-                AppStringKey.START_REFRESH_LIST,
-                AppStringKey.START_FETCH_LIST,
-                AppStringKey.START_INVALID_MODEL,
+                R.string.parity_start_model,
+                R.string.parity_start_choose_model,
+                R.string.parity_start_find_model,
+                R.string.parity_start_no_model,
+                R.string.parity_start_default_model,
+                R.string.parity_start_cancel_list,
+                R.string.parity_start_refresh_list,
+                R.string.parity_start_fetch_list,
+                R.string.parity_start_invalid_model,
             )
         for (locale in HermesLocale.explicitLocales) {
-            for (key in controls) {
-                val text = AppStrings.resolve(locale, key)
-                assertTrue("$locale $key", text.isNotBlank())
+            val ctx = TestXmlResources.contextFor(locale)
+            for (resId in controls) {
+                val text = TestXmlResources.getString(locale, resId)
+                assertTrue("$locale $resId", text.isNotBlank())
                 if (locale !in listOf(HermesLocale.EN, HermesLocale.ZH_CN)) {
-                    assertFalse("$locale $key", text == AppStrings.resolve(HermesLocale.EN, key))
+                    assertFalse("$locale $resId", text == TestXmlResources.getString(HermesLocale.EN, resId))
                 }
             }
 
-            fun states(language: HermesLocale): List<String?> =
-                listOf(
-                    phoneModelPickerHint(true, null, true, "m", null, language),
-                    phoneModelPickerHint(false, ServiceIssue.OFFLINE, true, "m", null, language),
-                    phoneModelPickerHint(false, ServiceIssue.APP_RESTRICTED, false, "", null, language),
-                    catalogProblem(null, language),
-                ) + ServiceIssue.entries.map { catalogProblem(it, language) }
+            fun states(language: HermesLocale): List<String?> {
+                val langCtx = TestXmlResources.contextFor(language)
+                return listOf(
+                    phoneModelPickerHint(langCtx, true, null, true, "m", null, language),
+                    phoneModelPickerHint(langCtx, false, ServiceIssue.OFFLINE, true, "m", null, language),
+                    phoneModelPickerHint(langCtx, false, ServiceIssue.APP_RESTRICTED, false, "", null, language),
+                    catalogProblem(langCtx, null, language),
+                ) + ServiceIssue.entries.map { catalogProblem(langCtx, it, language) }
+            }
             val selected = states(locale)
             assertTrue(locale.name, selected.all { !it.isNullOrBlank() })
             if (locale != HermesLocale.ZH_CN) {
                 val chinese = states(HermesLocale.ZH_CN)
                 for (index in selected.indices) assertFalse("$locale $index", selected[index] == chinese[index])
             }
-            assertEquals("chosen", phoneModelPickerHint(false, null, true, "", "chosen", locale))
+            assertEquals("chosen", phoneModelPickerHint(ctx, false, null, true, "", "chosen", locale))
         }
     }
 
@@ -66,6 +69,7 @@ class PhoneSetupLocaleTest {
         val ollama = "https://ollama.com/v1".toHttpUrl()
         val other = "https://api.example.com/v1".toHttpUrl()
         for (locale in listOf(HermesLocale.EN, HermesLocale.AR)) {
+            val ctx = TestXmlResources.contextFor(locale)
             for (phase in PhoneStartupPhase.entries) {
                 assertNoCjk("phase.${phase.name}($locale)", phase.label(locale))
                 for (resuming in listOf(false, true)) {
@@ -88,13 +92,13 @@ class PhoneSetupLocaleTest {
             assertNoCjk("req.badModel($locale)", phoneStartRequirement(null, "bad model", null, locale))
             assertNoCjk("notice.key($locale)", phoneReceiverNotice(ollama, null, "Ollama Cloud", sendsKey = true, locale = locale))
             assertNoCjk("notice.plain($locale)", phoneReceiverNotice(ollama, null, "Ollama Cloud", sendsKey = false, locale = locale))
-            assertNoCjk("picker.loading($locale)", phoneModelPickerHint(true, null, true, "m", null, locale))
-            assertNoCjk("picker.offline($locale)", phoneModelPickerHint(false, ServiceIssue.OFFLINE, true, "m", null, locale))
-            assertNoCjk("picker.restricted($locale)", phoneModelPickerHint(false, ServiceIssue.APP_RESTRICTED, false, "", null, locale))
+            assertNoCjk("picker.loading($locale)", phoneModelPickerHint(ctx, true, null, true, "m", null, locale))
+            assertNoCjk("picker.offline($locale)", phoneModelPickerHint(ctx, false, ServiceIssue.OFFLINE, true, "m", null, locale))
+            assertNoCjk("picker.restricted($locale)", phoneModelPickerHint(ctx, false, ServiceIssue.APP_RESTRICTED, false, "", null, locale))
             assertNoCjk("custom($locale)", customServiceName(locale))
             assertNoCjk("entryPort($locale)", phoneEntryAddressProblem("https://example.com:/v1", "fallback", locale))
             for (issue in ServiceIssue.entries + listOf(null)) {
-                assertNoCjk("catalog.${issue?.name ?: "null"}($locale)", catalogProblem(issue, locale))
+                assertNoCjk("catalog.${issue?.name ?: "null"}($locale)", catalogProblem(ctx, issue, locale))
             }
             localServiceTemplates.forEach { template ->
                 assertNoCjk("template.${template.baseUrl}($locale)", template.displayLabel(locale))

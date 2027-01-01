@@ -633,10 +633,10 @@ private fun WelcomeConnections(
     val space = HermesDesign.dimens.spacing
     val sizes = HermesDesign.dimens.sizes
     val type = HermesDesign.typography
-    val localTitle = hermesString(AppStringKey.START_LOCAL_CHOICE)
-    val localDetail = hermesString(AppStringKey.START_LOCAL_DETAIL)
-    val remoteTitle = hermesString(AppStringKey.START_SERVER_CHOICE)
-    val remoteDetail = hermesString(AppStringKey.START_SERVER_DETAIL)
+    val localTitle = stringResource(R.string.parity_start_local_choice)
+    val localDetail = stringResource(R.string.parity_start_local_detail)
+    val remoteTitle = stringResource(R.string.parity_start_server_choice)
+    val remoteDetail = stringResource(R.string.parity_start_server_detail)
     val text = rememberTextMeasurer()
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         // Measure the actual typeface and scale, including Android's non-linear large-text sizes.
@@ -842,7 +842,9 @@ internal fun ProjectWelcome(
             Column(verticalArrangement = Arrangement.spacedBy(if (compactHeight) space.xs else space.sm)) {
                 ProjectIdentity(welcome = true)
                 Text(
-                    hermesString(if (compactHeight) AppStringKey.START_UNOFFICIAL_SHORT else AppStringKey.START_UNOFFICIAL),
+                    stringResource(
+                        if (compactHeight) R.string.parity_start_unofficial_short else R.string.parity_start_unofficial,
+                    ),
                     modifier = Modifier.testTag("project-disclosure"),
                     style = styles.bodyLarge,
                 )
@@ -850,7 +852,7 @@ internal fun ProjectWelcome(
             WelcomeConnections(compactHeight, handleContinue)
             if (sharedCount > 0) {
                 Text(
-                    hermesString(AppStringKey.START_SHARED_COUNT, sharedCount),
+                    stringResource(R.string.parity_start_shared_count, sharedCount),
                     modifier = Modifier.fillMaxWidth(),
                     style = styles.bodyMedium,
                     color = colors.onSurfaceVariant,
@@ -889,13 +891,13 @@ internal fun ProjectWelcome(
             ) {
                 ProjectMark()
                 Text(
-                    hermesString(AppStringKey.START_CREDIT),
+                    stringResource(R.string.parity_start_credit),
                     modifier = Modifier.fillMaxWidth().semantics { heading() },
                     style = styles.titleMedium,
                     color = colors.onSurface,
                 )
                 Text(
-                    hermesString(AppStringKey.START_OFFICIAL),
+                    stringResource(R.string.parity_start_official),
                     style = styles.bodyMedium,
                     color = colors.onSurfaceVariant,
                 )
@@ -905,7 +907,7 @@ internal fun ProjectWelcome(
                 onClick = { about = true },
                 modifier = Modifier.align(Alignment.CenterHorizontally).heightIn(min = HermesDesign.dimens.sizes.minTouchTarget),
             ) {
-                Text(hermesString(AppStringKey.SETUP_ABOUT))
+                Text(stringResource(R.string.parity_setup_about))
             }
         }
     }
@@ -1568,7 +1570,7 @@ private fun FirstLaunchCapabilitiesSection(
                         permissionHarness == null &&
                         remember(context, refreshTick) { context.microphonePermission() } == RuntimePermissionState.PERMANENTLY_DENIED
                     ) {
-                        val settingsUnavailable = hermesResource(R.string.dictation_settings_unavailable)
+                        val settingsUnavailable = stringResource(R.string.dictation_settings_unavailable)
                         TextButton(
                             enabled = !queue.isActive && !startingQueue,
                             onClick = {
@@ -1580,7 +1582,7 @@ private fun FirstLaunchCapabilitiesSection(
                                 }
                             },
                         ) {
-                            Text(hermesResource(R.string.dictation_open_settings))
+                            Text(stringResource(R.string.dictation_open_settings))
                         }
                     }
                 }

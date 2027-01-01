@@ -219,6 +219,11 @@ internal class LocalMobileActionDevice(
         return items.joinToString("\n") { it.summary(zone, now, elapsed) }
     }
 
+    override suspend fun describeWeekdays(action: MobileAction): List<String> =
+        withContext(Dispatchers.IO) {
+            if (action is MobileAction.Cancel) entries(action).firstOrNull()?.weekdays.orEmpty().toList() else emptyList()
+        }
+
     override suspend fun describe(
         action: MobileAction,
         zone: ZoneId,

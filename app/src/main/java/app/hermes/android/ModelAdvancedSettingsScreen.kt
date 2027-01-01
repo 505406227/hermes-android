@@ -18,6 +18,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -468,12 +469,14 @@ internal fun ModelEffortChoices(
     enabled: Boolean,
     change: (String?) -> Unit,
 ) {
+    val resources = LocalResources.current
+    val locale = LocalHermesLocale.current
     ModelSettingChoices(
         "思考等级",
         listOf("") + MODEL_PREF_REASONING_EFFORTS,
         value,
         enabled,
-        { if (it.isEmpty()) "跟随默认" else reasoningEffortLabel(it) },
+        { if (it.isEmpty()) "跟随默认" else reasoningEffortLabel(it, resources, locale) },
     ) { change(it.ifBlank { null }) }
 }
 

@@ -34,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -62,7 +63,7 @@ internal fun GuideRunningRow(currentAccountIdentity: String? = null) {
         when {
             source == null -> null
             !isLocal && sanitizedOrigin != null -> sanitizedOrigin
-            accountDiffers -> if (isLocal) hermesString(AppStringKey.TOP_THIS_PHONE) else sanitizedOrigin
+            accountDiffers -> if (isLocal) stringResource(R.string.parity_top_this_phone) else sanitizedOrigin
             else -> null
         }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -265,7 +266,7 @@ internal fun GuideSetup(
         if (!serviceEnabled) {
             ProfileSettingsRow(
                 "开启无障碍服务",
-                hermesResource(R.string.phone_assist_label),
+                stringResource(R.string.phone_assist_label),
                 iconRes = R.drawable.ic_settings,
                 onClick = openSettings,
             )

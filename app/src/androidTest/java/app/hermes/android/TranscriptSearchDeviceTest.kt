@@ -7,7 +7,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
@@ -18,7 +17,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.hermes.android.designsystem.HermesTheme
@@ -60,7 +58,7 @@ class TranscriptSearchDeviceTest {
         val opened = mutableListOf<String>()
         ui.setContent {
             HermesTheme {
-                CompositionLocalProvider(LocalHermesLocale provides HermesLocale.EN) {
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = HermesLocale.EN) {
                     Column {
                         TranscriptSearch(
                             entries = entries,
@@ -97,8 +95,7 @@ class TranscriptSearchDeviceTest {
         val opened = mutableListOf<String>()
         ui.setContent {
             HermesTheme {
-                val direction = if (locale.value == HermesLocale.AR) LayoutDirection.Rtl else LayoutDirection.Ltr
-                CompositionLocalProvider(LocalHermesLocale provides locale.value, LocalLayoutDirection provides direction) {
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = locale.value) {
                     Column(Modifier.widthIn(max = 300.dp)) {
                         TranscriptSearch(
                             entries = page.value,
@@ -139,7 +136,7 @@ class TranscriptSearchDeviceTest {
             }
         ui.setContent {
             HermesTheme {
-                CompositionLocalProvider(LocalHermesLocale provides locale.value) {
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = locale.value) {
                     TranscriptToolDialog(
                         session = session,
                         timeline = emptyList(),
@@ -181,18 +178,17 @@ class TranscriptSearchDeviceTest {
         val short = mutableStateOf(true)
         ui.setContent {
             val density = LocalDensity.current
-            CompositionLocalProvider(
-                LocalDensity provides Density(density.density, fontScale = 2f),
-                LocalHermesLocale provides HermesLocale.EN,
-            ) {
-                HermesTheme {
-                    Column(Modifier.size(300.dp, if (short.value) 220.dp else 520.dp)) {
-                        TranscriptSearch(
-                            entries = entries,
-                            onReveal = { opened.add(it.key) },
-                            initialQuery = "needle",
-                            dispatcher = Dispatchers.Unconfined,
-                        )
+            ProvideHermesLocaleLayoutDirection(effectiveLocale = HermesLocale.EN) {
+                CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 2f)) {
+                    HermesTheme {
+                        Column(Modifier.size(300.dp, if (short.value) 220.dp else 520.dp)) {
+                            TranscriptSearch(
+                                entries = entries,
+                                onReveal = { opened.add(it.key) },
+                                initialQuery = "needle",
+                                dispatcher = Dispatchers.Unconfined,
+                            )
+                        }
                     }
                 }
             }
@@ -237,7 +233,7 @@ class TranscriptSearchDeviceTest {
         val opened = mutableListOf<String>()
         ui.setContent {
             HermesTheme {
-                CompositionLocalProvider(LocalHermesLocale provides HermesLocale.EN) {
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = HermesLocale.EN) {
                     TranscriptSearch(
                         entries = page.value,
                         onReveal = { opened.add(it.key) },
@@ -286,7 +282,7 @@ class TranscriptSearchDeviceTest {
         ui.setContent {
             val visible = source.value
             HermesTheme {
-                CompositionLocalProvider(LocalHermesLocale provides HermesLocale.EN) {
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = HermesLocale.EN) {
                     TranscriptToolDialog(
                         session = visible,
                         timeline = emptyList(),
@@ -340,7 +336,7 @@ class TranscriptSearchDeviceTest {
             }
         ui.setContent {
             HermesTheme {
-                CompositionLocalProvider(LocalHermesLocale provides HermesLocale.EN) {
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = HermesLocale.EN) {
                     TranscriptToolDialog(
                         session = session,
                         timeline = emptyList(),
@@ -373,7 +369,7 @@ class TranscriptSearchDeviceTest {
             }
         ui.setContent {
             HermesTheme {
-                CompositionLocalProvider(LocalHermesLocale provides HermesLocale.EN) {
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = HermesLocale.EN) {
                     TranscriptToolDialog(
                         session = session,
                         timeline = emptyList(),

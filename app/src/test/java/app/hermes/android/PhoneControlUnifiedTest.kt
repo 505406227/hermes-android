@@ -95,7 +95,7 @@ class PhoneControlUnifiedTest {
         assertEquals(
             PhoneControlSwitchState(
                 checked = true,
-                subtitle = "已开启",
+                subtitleRes = R.string.parity_control_active,
                 grantActive = true,
                 accessibilityEnabled = true,
             ),
@@ -108,7 +108,7 @@ class PhoneControlUnifiedTest {
         assertEquals(
             PhoneControlSwitchState(
                 checked = false,
-                subtitle = "请在系统设置中开启无障碍服务。",
+                subtitleRes = R.string.parity_control_need_access,
                 grantActive = true,
                 accessibilityEnabled = false,
             ),
@@ -121,7 +121,7 @@ class PhoneControlUnifiedTest {
         assertEquals(
             PhoneControlSwitchState(
                 checked = false,
-                subtitle = "已关闭",
+                subtitleRes = R.string.parity_control_off,
                 grantActive = false,
                 accessibilityEnabled = false,
             ),
@@ -439,7 +439,7 @@ class PhoneControlUnifiedTest {
                 grantHealth = eval.health,
             )
         assertFalse(switchOnAccessibility.checked)
-        assertEquals("已有受限授权。开启将替换现有授权。", switchOnAccessibility.subtitle)
+        assertEquals(R.string.parity_control_legacy, switchOnAccessibility.subtitleRes)
 
         val switchNoAccessibility =
             computePhoneControlSwitchState(
@@ -449,7 +449,7 @@ class PhoneControlUnifiedTest {
                 grantHealth = eval.health,
             )
         assertFalse(switchNoAccessibility.checked)
-        assertEquals("需开启无障碍服务。开启后将替换受限授权。", switchNoAccessibility.subtitle)
+        assertEquals(R.string.parity_control_need_limited, switchNoAccessibility.subtitleRes)
 
         // Reconciliation never silently widens narrow legacy grants or toggles allowSystemUiControl on them.
         val reconciled =
@@ -729,7 +729,7 @@ class PhoneControlUnifiedTest {
                 grantHealth = result.health,
             )
         assertFalse(offState.checked)
-        assertEquals("已关闭", offState.subtitle)
+        assertEquals(R.string.parity_control_off, offState.subtitleRes)
     }
 
     @Test
@@ -863,7 +863,7 @@ class PhoneControlUnifiedTest {
                 grantHealth = evalPaused.health,
             )
         assertFalse(pausedSwitch.checked)
-        assertEquals("已暂停。开启将重新授权。", pausedSwitch.subtitle)
+        assertEquals(R.string.parity_control_paused, pausedSwitch.subtitleRes)
 
         // User taps ON again -> creates fresh grant & clears paused state immediately.
         val (reopened, reopenedGuide) =
@@ -903,7 +903,7 @@ class PhoneControlUnifiedTest {
                 grantHealth = evalActive.health,
             )
         assertTrue(activeSwitch.checked)
-        assertEquals("已开启", activeSwitch.subtitle)
+        assertEquals(R.string.parity_control_active, activeSwitch.subtitleRes)
     }
 
     @Test
@@ -1567,7 +1567,7 @@ class PhoneControlUnifiedTest {
                 activeScopedHint = true,
             )
         assertFalse(liveScopedState.checked)
-        assertEquals("限时或部分授权生效中。开启将替换现有授权。", liveScopedState.subtitle)
+        assertEquals(R.string.parity_control_limited, liveScopedState.subtitleRes)
     }
 
     @Test
@@ -1644,18 +1644,18 @@ class PhoneControlUnifiedTest {
                             false,
                             PhoneControlGrantHealth.LegacyRestricted,
                             activeScopedHint = scoped,
-                            locale = locale,
                         )
                     val expected =
                         when {
-                            !available -> AppStringKey.CONTROL_NEED_LIMITED
-                            scoped -> AppStringKey.CONTROL_LIMITED
-                            else -> AppStringKey.CONTROL_LEGACY
+                            !available -> R.string.parity_control_need_limited
+                            scoped -> R.string.parity_control_limited
+                            else -> R.string.parity_control_legacy
                         }
-                    assertEquals(AppStrings.resolve(locale, expected), state.subtitle)
+                    assertEquals(expected, state.subtitleRes)
+                    assertTrue(TestXmlResources.getString(locale, state.subtitleRes).isNotBlank())
                     assertFalse(state.checked)
                     assertFalse(state.grantActive)
-                    val scope = AppStrings.resolve(locale, AppStringKey.CONTROL_SCOPE, "writer")
+                    val scope = TestXmlResources.getString(locale, R.string.parity_control_scope, "writer")
                     assertTrue(scope.contains("writer"))
                     assertFalse(scope.contains("%1"))
                 }

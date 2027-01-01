@@ -195,12 +195,13 @@ class ActivationStateTest {
         val paused = projectServerHealth("site", JSONObject().put("gateway_state", "stopped"), 1L)
         assertEquals(ServerHealthState.GATEWAY_STOPPED, paused.state)
         assertEquals("网关服务已停止", paused.state.label)
+        val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
         val settings = SettingsServerEntry("site", "Lab", "https://site.invalid", health = paused)
         val quick = SidebarServerQuickOption("site", "Lab", health = paused)
-        assertEquals(paused.state.label, settings.connectionStatus(HermesLocale.ZH_CN).text)
-        assertEquals(paused.state.label, quick.connectionStatus(HermesLocale.ZH_CN).text)
-        assertNull(serverRetryHint(90_000L, 90_000L))
-        assertEquals("1 秒后重试", serverRetryHint(90_000L, 89_002L))
+        assertEquals(paused.state.label, settings.connectionStatus(zhRes).text)
+        assertEquals(paused.state.label, quick.connectionStatus(zhRes).text)
+        assertNull(serverRetryHint(zhRes, 90_000L, 90_000L))
+        assertEquals("1 秒后重试", serverRetryHint(zhRes, 90_000L, 89_002L))
     }
 
     @Test
@@ -281,29 +282,33 @@ class ActivationStateTest {
             )
         val settings = SettingsServerEntry("a", "Cloud", "https://a.invalid")
         val quick = SidebarServerQuickOption("a", "Cloud")
+        val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
+        val enRes = TestXmlResources.resourcesFor(HermesLocale.EN)
+        val arRes = TestXmlResources.resourcesFor(HermesLocale.AR)
         for (state in ServerHealthState.entries) {
             val sample = ServerHealthSnapshot("a", state, latencyMs = 23L, checkedAt = 1L)
             for (locale in listOf(HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR)) {
-                val actual = settings.copy(health = sample).connectionStatus(locale)
-                assertEquals(actual, quick.copy(health = sample).connectionStatus(locale))
+                val res = TestXmlResources.resourcesFor(locale)
+                val actual = settings.copy(health = sample).connectionStatus(res)
+                assertEquals(actual, quick.copy(health = sample).connectionStatus(res))
                 assertEquals(tones.getValue(state), actual.tone)
                 assertEquals(state == ServerHealthState.HEALTHY, actual.text.contains("23") || actual.text.contains("٢٣"))
             }
         }
         val online = ServerHealthSnapshot("a", ServerHealthState.HEALTHY, latencyMs = 0L)
-        assertEquals("Online · 0 ms", quick.copy(health = online).connectionStatus(HermesLocale.EN).text)
-        assertEquals("Online", quick.copy(health = online.copy(latencyMs = -1L)).connectionStatus(HermesLocale.EN).text)
+        assertEquals("Online · 0 ms", quick.copy(health = online).connectionStatus(enRes).text)
+        assertEquals("Online", quick.copy(health = online.copy(latencyMs = -1L)).connectionStatus(enRes).text)
 
         val webappOnly = projectServerHealth("a", JSONObject().put("ok", true).put("gateway_running", false), 5L)
         assertEquals(ServerHealthState.GATEWAY_STOPPED, webappOnly.state)
         assertTrue(webappOnly.webappConnected)
-        val webappStatusEn = quick.copy(health = webappOnly).connectionStatus(HermesLocale.EN)
+        val webappStatusEn = quick.copy(health = webappOnly).connectionStatus(enRes)
         assertEquals(HermesStateTone.Neutral, webappStatusEn.tone)
         assertEquals("Connected · gateway off", webappStatusEn.text)
-        val webappStatusZh = settings.copy(health = webappOnly).connectionStatus(HermesLocale.ZH_CN)
+        val webappStatusZh = settings.copy(health = webappOnly).connectionStatus(zhRes)
         assertEquals(HermesStateTone.Neutral, webappStatusZh.tone)
         assertEquals("已连接 · 后台网关未运行", webappStatusZh.text)
-        val webappStatusAr = settings.copy(health = webappOnly).connectionStatus(HermesLocale.AR)
+        val webappStatusAr = settings.copy(health = webappOnly).connectionStatus(arRes)
         assertEquals(HermesStateTone.Neutral, webappStatusAr.tone)
         assertFalse(webappStatusAr.text.isBlank())
 
@@ -314,7 +319,7 @@ class ActivationStateTest {
                 5L,
             )
         assertFalse(degradedWhileOff.webappConnected)
-        assertEquals(HermesStateTone.Warn, quick.copy(health = degradedWhileOff).connectionStatus(HermesLocale.EN).tone)
+        assertEquals(HermesStateTone.Warn, quick.copy(health = degradedWhileOff).connectionStatus(enRes).tone)
 
         val errorStateWhileOff =
             projectServerHealth(
@@ -331,13 +336,13 @@ class ActivationStateTest {
                 5L,
             )
         assertFalse(explicitStopped.webappConnected)
-        assertEquals(HermesStateTone.Warn, quick.copy(health = explicitStopped).connectionStatus(HermesLocale.EN).tone)
+        assertEquals(HermesStateTone.Warn, quick.copy(health = explicitStopped).connectionStatus(enRes).tone)
 
         val trulyStopped = projectServerHealth("a", JSONObject().put("ok", false).put("gateway_running", false), 5L)
         assertEquals(ServerHealthState.GATEWAY_STOPPED, trulyStopped.state)
         assertFalse(trulyStopped.webappConnected)
-        assertEquals(HermesStateTone.Warn, quick.copy(health = trulyStopped).connectionStatus(HermesLocale.EN).tone)
-        assertEquals("Gateway stopped", quick.copy(health = trulyStopped).connectionStatus(HermesLocale.EN).text)
+        assertEquals(HermesStateTone.Warn, quick.copy(health = trulyStopped).connectionStatus(enRes).tone)
+        assertEquals("Gateway stopped", quick.copy(health = trulyStopped).connectionStatus(enRes).text)
     }
 
     @Test
@@ -348,7 +353,7 @@ class ActivationStateTest {
         val failed = ServerCheck(issue = ServiceIssue.TIMEOUT)
         val checking = ServerCheck(checking = true)
         val fresh = ServerCheck()
-        val english = HermesLocale.EN
+        val english = TestXmlResources.resourcesFor(HermesLocale.EN)
         for (check in listOf(checking, failed, fresh)) {
             assertEquals(
                 settings.copy(healthCheck = check).connectionStatus(english),
@@ -365,18 +370,18 @@ class ActivationStateTest {
         )
         assertEquals(
             "检查失败 · 上次检测为在线",
-            settings.copy(healthCheck = failed).connectionStatus(HermesLocale.ZH_CN).text,
+            settings.copy(healthCheck = failed).connectionStatus(TestXmlResources.resourcesFor(HermesLocale.ZH_CN)).text,
         )
         assertEquals(
             "تعذر التحقق · آخر تحقق — متصل",
-            settings.copy(healthCheck = failed).connectionStatus(HermesLocale.AR).text,
+            settings.copy(healthCheck = failed).connectionStatus(TestXmlResources.resourcesFor(HermesLocale.AR)).text,
         )
         assertEquals("Online · 23 ms", quick.copy(healthCheck = fresh).connectionStatus(english).text)
     }
 
     @Test
     fun unknownForeignAndLocalSamplesNeverMasqueradeAsAHealthyRemote() {
-        val locale = HermesLocale.EN
+        val locale = TestXmlResources.resourcesFor(HermesLocale.EN)
         val unknown = ServerConnectionStatus("Not checked", HermesStateTone.Neutral)
         val quick = SidebarServerQuickOption("a", "Same")
         val old = ServerHealthSnapshot("b", ServerHealthState.HEALTHY, checkedAt = 1L)
@@ -408,7 +413,7 @@ class ActivationStateTest {
             ).single()
         assertEquals("https://a.invalid", fallback.originKey)
         assertEquals(null, fallback.health)
-        assertEquals("Check failed", fallback.connectionStatus(HermesLocale.EN).text)
+        assertEquals("Check failed", fallback.connectionStatus(TestXmlResources.resourcesFor(HermesLocale.EN)).text)
     }
 
     @Test

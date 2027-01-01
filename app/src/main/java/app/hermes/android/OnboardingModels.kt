@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import org.json.JSONObject
 
@@ -69,13 +70,14 @@ internal class ExampleDestination(
     private val sessionId = session.historySessionId
     private val originalProfile = session.botProfile
 
+    @StringRes
     fun rejection(
         current: SessionState,
         generation: Int,
         activeProfile: String,
         currentGrant: Long?,
         editable: Boolean,
-    ): AppStringKey? =
+    ): Int? =
         when {
             current !== session ||
                 generation != auth ||
@@ -85,24 +87,24 @@ internal class ExampleDestination(
                 profile != activeProfile ||
                 current.botProfile != originalProfile ||
                 grant != currentGrant ->
-                AppStringKey.GUIDE_DEST_CHANGED
+                R.string.parity_guide_dest_changed
             grant == null ||
                 !editable ||
                 current.directoryViewOnly ||
                 current.forkQuarantined ||
                 current.stale ||
                 current.previewUnavailable ||
-                current.placeholderSid -> AppStringKey.GUIDE_DEST_READ_ONLY
-            current.hostedRoomKey != null -> AppStringKey.GUIDE_DEST_GROUP
+                current.placeholderSid -> R.string.parity_guide_dest_read_only
+            current.hostedRoomKey != null -> R.string.parity_guide_dest_group
             current.running ||
                 current.preparingPhonePrompt ||
                 current.directoryOpening ||
                 current.pendingText.isNotEmpty() ||
                 current.nativePending != null ||
                 current.observedNative != null ||
-                current.holdingQueue -> AppStringKey.GUIDE_DEST_BUSY
+                current.holdingQueue -> R.string.parity_guide_dest_busy
             current.hasComposerDraft || current.rewrite != null || current.pendingInquiry != null ->
-                AppStringKey.GUIDE_DEST_DRAFT
+                R.string.parity_guide_dest_draft
             else -> null
         }
 }
@@ -110,34 +112,32 @@ internal class ExampleDestination(
 @Immutable
 internal data class OnboardingStarterIdea(
     val id: String,
-    val title: String,
-    val prompt: String,
+    @param:StringRes val titleRes: Int,
+    @param:StringRes val promptRes: Int,
 )
 
 internal object OnboardingDefaults {
-    val starterIdeas: List<OnboardingStarterIdea> = starterIdeas(HermesLocale.ZH_CN)
-
-    fun starterIdeas(locale: HermesLocale): List<OnboardingStarterIdea> =
+    val starterIdeas: List<OnboardingStarterIdea> =
         listOf(
             OnboardingStarterIdea(
                 id = "plan_day",
-                title = AppStrings.resolve(locale, AppStringKey.START_PLAN),
-                prompt = AppStrings.resolve(locale, AppStringKey.START_PLAN_TEXT),
+                titleRes = R.string.parity_start_plan,
+                promptRes = R.string.parity_start_plan_text,
             ),
             OnboardingStarterIdea(
                 id = "explain_code",
-                title = AppStrings.resolve(locale, AppStringKey.START_EXPLAIN),
-                prompt = AppStrings.resolve(locale, AppStringKey.START_EXPLAIN_TEXT),
+                titleRes = R.string.parity_start_explain,
+                promptRes = R.string.parity_start_explain_text,
             ),
             OnboardingStarterIdea(
                 id = "summarize_doc",
-                title = AppStrings.resolve(locale, AppStringKey.START_SUMMARIZE),
-                prompt = AppStrings.resolve(locale, AppStringKey.START_SUMMARIZE_TEXT),
+                titleRes = R.string.parity_start_summarize,
+                promptRes = R.string.parity_start_summarize_text,
             ),
             OnboardingStarterIdea(
                 id = "automate_routine",
-                title = AppStrings.resolve(locale, AppStringKey.START_ROUTINE),
-                prompt = AppStrings.resolve(locale, AppStringKey.START_ROUTINE_TEXT),
+                titleRes = R.string.parity_start_routine,
+                promptRes = R.string.parity_start_routine_text,
             ),
         )
 }

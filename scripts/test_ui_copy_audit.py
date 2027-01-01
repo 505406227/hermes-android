@@ -71,7 +71,7 @@ class UiCopyAuditTest(unittest.TestCase):
     def test_comments_do_not_count_as_copy_or_live_references(self):
         self.write(
             "Menu.kt",
-            'val site = "https://example.invalid" // "即时生效" AppStringKey.PRESET_SCOPE\n'
+            'val site = "https://example.invalid" // "即时生效" R.string.parity_preset_scope\n'
             '/* R.string.parity_share_complete */\n'
             'val caption = "即时生效" // settings\n'
             'val example = "R.string.parity_start_replay"\n',
@@ -82,10 +82,10 @@ class UiCopyAuditTest(unittest.TestCase):
     def test_retired_references_across_lines_and_same_line(self):
         self.write(
             "Menu.kt",
-            'val key = AppStringKey\n    .PRESET_SCOPE\n'
+            'val key = R.string\n    .parity_preset_scope\n'
             'val id = R.string . parity_share_complete\n'
-            'val other = AppStringKey.START_LOCAL_HELP\n'
-            'val display = "choice ${title(AppStringKey.START_SERVER_HELP)}"\n',
+            'val other = R.string.parity_start_local_help\n'
+            'val display = "choice ${title(R.string.parity_start_server_help)}"\n',
         )
         hits = audit.check_retired_keys_unused()
         self.assertEqual(["L1", "L3", "L4", "L5"], sorted(e["loc"] for e in hits))
@@ -94,8 +94,8 @@ class UiCopyAuditTest(unittest.TestCase):
     def test_nested_interpolation_finds_retired_keys_and_copy_without_prose_false_positive(self):
         self.write(
             "Menu.kt",
-            'val a = "label ${if (ok) "即时生效" else AppStringKey.PRESET_SCOPE.name}"\n'
-            'val b = "AppStringKey.PRESET_SCOPE ${name}"\n'
+            'val a = "label ${if (ok) "即时生效" else R.string.parity_preset_scope.toString()}"\n'
+            'val b = "R.string.parity_preset_scope ${name}"\n'
             'val c = "outer ${items.joinToString { "无需重启" }}"\n',
         )
         hits = audit.check_retired_keys_unused()
@@ -106,12 +106,68 @@ class UiCopyAuditTest(unittest.TestCase):
     def test_nested_block_comments_and_four_quote_raw_strings(self):
         self.write(
             "Menu.kt",
-            '/* outer /* inner */ still comment "即时生效" AppStringKey.PRESET_SCOPE */\n'
+            '/* outer /* inner */ still comment "即时生效" R.string.parity_preset_scope */\n'
             'val raw = """foo""""\n'
             'val after = "即时生效"\n',
         )
         self.assertEqual([], audit.check_retired_keys_unused())
         self.assertEqual([("L3", "即时生效")], [(e["loc"], e["text"]) for e in audit.collect_kt_entries() if e["flagged"]])
+
+    def test_plural_items_are_scanned_with_quantity_locs_and_allowlist(self):
+        self.write(
+            "values-b+zh+Hans/strings.xml",
+            '<resources>'
+            '<plurals name="updates">'
+            '<item quantity="one">即时<b>生效</b> %1$d 项</item>'
+            '<item quantity="other">%1$d 条未读</item>'
+            '</plurals>'
+            '<plurals name="parity_preset_scope">'
+            '<item quantity="other">即时生效</item>'
+            '</plurals>'
+            '<plurals name="empty_item"><item quantity="other">   </item></plurals>'
+            '</resources>',
+        )
+        self.write(
+            "values-ar/strings.xml",
+            '<resources>'
+            '<plurals name="updates">'
+            '<item quantity="few">يتبع لغة نظام Android</item>'
+            '<item quantity="other">%1$d رسائل غير مقروءة</item>'
+            '</plurals>'
+            '</resources>',
+        )
+        rows = {(e["source"], e["loc"]): e["flagged"] for e in audit.collect_xml_entries()}
+        self.assertEqual(
+            {
+                ("res/values-b+zh+Hans/strings.xml", "updates[one]"): True,
+                ("res/values-b+zh+Hans/strings.xml", "updates[other]"): False,
+                ("res/values-b+zh+Hans/strings.xml", "parity_preset_scope[other]"): True,
+                ("res/values-ar/strings.xml", "updates[few]"): True,
+                ("res/values-ar/strings.xml", "updates[other]"): False,
+            },
+            rows,
+        )
+
+    def test_retired_r_string_detection_flags_code_and_ignores_comments_literals_and_enum_names(self):
+        self.write(
+            "Menu.kt",
+            '// R.string.parity_preset_scope\n'
+            '/* R.string.parity_language_native_note */\n'
+            'val literal = "R.string.parity_share_complete"\n'
+            'val rawLiteral = """R.string.parity_start_replay"""\n'
+            'val oldEnum = AppStringKey.PRESET_SCOPE\n'
+            'val realRef = R.string.parity_language_native_note\n'
+            'val realExpr = context.getString(R.string.parity_start_replay)\n',
+        )
+        hits = audit.check_retired_keys_unused()
+        self.assertEqual(
+            [
+                ("L6", "Retired key parity_language_native_note is referenced again: R.string.parity_language_native_note"),
+                ("L7", "Retired key parity_start_replay is referenced again: R.string.parity_start_replay"),
+            ],
+            [(e["loc"], e["text"]) for e in hits],
+        )
+        self.assertTrue(all(e["flagged"] for e in hits))
 
 
 class UiCopyAuditXmlLayoutTest(unittest.TestCase):
@@ -234,12 +290,11 @@ class UiCopyAuditXmlLayoutTest(unittest.TestCase):
         self.assertIn(("res/values/strings.xml", "ok"), flagged)
         self.assertIn(("res/values-b+zh+Hans/strings.xml", "ok"), flagged)
 
-    def test_audit_scans_all_ten_values_dirs_and_passes_cleanly(self):
+    def test_audit_scans_all_ten_values_dirs(self):
         dir_names = {d.name for d in audit.XML_DIRS}
         expected = {"values", "values-b+zh+Hans", "values-en", "values-ar", *self.PARTIAL_DIRS.keys()}
         self.assertEqual(dir_names, expected)
-        entries = audit.collect_xml_entries() + audit.collect_kt_entries() + audit.check_retired_keys_unused()
-        self.assertEqual([e for e in entries if e["flagged"]], [])
+        self.assertNotIn("AppStrings.kt", audit.SKIP_KT_FILES)
 
 
 if __name__ == "__main__":

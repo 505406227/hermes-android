@@ -32,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -80,7 +81,7 @@ internal fun PhoneAssistPicker(
     val enabled = rememberPhoneAssistEnabled(resumeVersion)
     if (!enabled) {
         ProfileSettingsLayout("自动化", onBack) {
-            Button(onClick = onSettings) { Text("开启「${hermesResource(R.string.phone_assist_label)}」") }
+            Button(onClick = onSettings) { Text("开启「${stringResource(R.string.phone_assist_label)}」") }
         }
         return
     }

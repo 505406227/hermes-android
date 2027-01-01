@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="transcript_doc_svg_label">SVG 이미지</string>
+    <string name="transcript_doc_html_label">HTML 미리보기</string>
+    <string name="transcript_doc_svg_fallback">SVG 미리보기를 표시할 수 없습니다</string>
+    <string name="transcript_doc_html_fallback">HTML 미리보기를 표시할 수 없습니다</string>
+    <string name="transcript_doc_type_fallback">%1$s 미리보기를 표시할 수 없습니다</string>
+    <string name="transcript_untitled_attachment">첨부 파일 %1$d</string>
+</resources>

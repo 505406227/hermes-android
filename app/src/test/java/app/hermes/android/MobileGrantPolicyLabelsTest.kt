@@ -204,6 +204,7 @@ class MobileGrantPolicyLabelsTest {
         assertEquals("取消应用闹钟或倒计时", operationLabelFor(MobileCapability.REMINDERS, MobileOperationType.DELETE))
         val detail =
             buildGrantConfirmationDetail(
+                TestXmlResources.contextFor(HermesLocale.ZH_CN),
                 MobileGrantDecision.RequireConfirmation(
                     reason = ConfirmationReason.USER_ALWAYS_ASK,
                     grant = null,

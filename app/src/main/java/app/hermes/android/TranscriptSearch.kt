@@ -35,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -107,7 +108,7 @@ internal fun TranscriptSearch(
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    label = { Text(hermesString(AppStringKey.FIND_TEXT)) },
+                    label = { Text(stringResource(R.string.parity_find_text)) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
@@ -123,9 +124,9 @@ internal fun TranscriptSearch(
                         onOpen = { if (current()) onReveal(entry) },
                     )
                 } else if (term.isNotBlank()) {
-                    val message = if (results.value == null) AppStringKey.FIND_BUSY else AppStringKey.FIND_EMPTY
+                    val message = if (results.value == null) R.string.parity_find_busy else R.string.parity_find_empty
                     Text(
-                        hermesString(message),
+                        stringResource(message),
                         Modifier.padding(vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite },
                         color = LocalPalette.current.ink2,
                     )
@@ -151,7 +152,7 @@ private fun TranscriptSearchNavigation(
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(
-            hermesString(AppStringKey.FIND_COUNT, index + 1, hits.size),
+            stringResource(R.string.parity_find_count, index + 1, hits.size),
             Modifier
                 .align(Alignment.CenterVertically)
                 .testTag("transcript-match-count")
@@ -160,10 +161,10 @@ private fun TranscriptSearchNavigation(
             fontWeight = FontWeight.Medium,
         )
         TextButton(onClick = { onSelect(hits[index - 1]) }, enabled = index > 0) {
-            Text(hermesString(AppStringKey.FIND_PREVIOUS))
+            Text(stringResource(R.string.parity_find_previous))
         }
         TextButton(onClick = { onSelect(hits[index + 1]) }, enabled = index < hits.lastIndex) {
-            Text(hermesString(AppStringKey.FIND_NEXT))
+            Text(stringResource(R.string.parity_find_next))
         }
     }
     val rounds = remember(entries) { transcriptRounds(entries) }
@@ -174,7 +175,7 @@ private fun TranscriptSearchNavigation(
     if (question != null && question.key != entry.key) {
         val preview = remember(question.text) { transcriptQuestionPreview(question.text) }
         Text(
-            hermesString(AppStringKey.FIND_QUESTION, preview),
+            stringResource(R.string.parity_find_question, preview),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             color = LocalPalette.current.ink2,
@@ -183,7 +184,7 @@ private fun TranscriptSearchNavigation(
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
-            if (entry.mine) hermesString(AppStringKey.FIND_YOU) else entry.speaker,
+            if (entry.mine) stringResource(R.string.parity_find_you) else entry.speaker,
             Modifier.weight(1f),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -192,7 +193,7 @@ private fun TranscriptSearchNavigation(
         )
         if (entry.row != null || entry.groupEvent != null) {
             TextButton(onClick = onOpen) {
-                Text(hermesString(AppStringKey.FIND_ORIGINAL))
+                Text(stringResource(R.string.parity_find_original))
             }
         }
     }

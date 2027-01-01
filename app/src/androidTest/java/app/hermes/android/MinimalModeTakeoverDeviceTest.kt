@@ -130,20 +130,20 @@ class MinimalModeTakeoverDeviceTest {
                 composerEditor.setTextAndPlaceCursorAtEnd(draftText)
             }
         val actionName = "phone_calendar.list"
-        val capabilityLabel = localizedCapabilityLabel(MobileCapability.CALENDAR, locale)
-        val statusLabel = localizedExecutionStatusLabel(MobileExecutionStatus.RUNNING, locale)
-        val operationLabel = localizedMobileOperation(actionName, locale)
+        val localized = storage.forHermesLocale(locale)
+        val capabilityLabel = localizedCapabilityLabel(storage, MobileCapability.CALENDAR, locale)
+        val statusLabel = localizedExecutionStatusLabel(storage, MobileExecutionStatus.RUNNING, locale)
+        val operationLabel = localizedMobileOperation(storage, actionName, locale)
         val bannerText = "$capabilityLabel · $statusLabel"
-        val stopLabel = AppStrings.resolve(locale, AppStringKey.PHONE_CONTROL_STOP)
+        val stopLabel = localized.getString(R.string.parity_phone_control_stop)
         val stopDescription =
-            AppStrings.resolve(
-                locale,
-                AppStringKey.MOBILE_LIVE_BANNER_STOP_DESC,
+            localized.getString(
+                R.string.parity_mobile_live_banner_stop_desc,
                 "default",
                 capabilityLabel,
                 operationLabel,
             )
-        val openGrantsLabel = AppStrings.resolve(locale, AppStringKey.MOBILE_LIVE_BANNER_OPEN_GRANTS)
+        val openGrantsLabel = localized.getString(R.string.parity_mobile_live_banner_open_grants)
         val bannerBodyMatcher =
             SemanticsMatcher("has onClick label '$openGrantsLabel'") { node ->
                 node.config.getOrNull(SemanticsActions.OnClick)?.label == openGrantsLabel
@@ -158,21 +158,20 @@ class MinimalModeTakeoverDeviceTest {
                     val host = rememberParityRootState(storage, api, scope.identity, navigation)
                     SideEffect { root = host }
                     HermesTheme(HermesThemePackSpec(themePack = HermesThemePack.Window, themeMode = HermesThemeMode.Light)) {
-                        CompositionLocalProvider(
-                            LocalContext provides storage,
-                            LocalHermesLocale provides locale,
-                        ) {
-                            ParityChatInlineBanners(
-                                parity = host,
-                                api = api,
-                                dashboardAccount = account,
-                                activeProfile = "default",
-                                session = session,
-                                commandCenterSnapshot = CommandCenterSnapshot(),
-                                minimal = minimal,
-                                onJumpToCommandCenterItem = {},
-                                onRequestStop = {},
-                            )
+                        CompositionLocalProvider(LocalContext provides storage) {
+                            ProvideHermesLocaleLayoutDirection(effectiveLocale = locale) {
+                                ParityChatInlineBanners(
+                                    parity = host,
+                                    api = api,
+                                    dashboardAccount = account,
+                                    activeProfile = "default",
+                                    session = session,
+                                    commandCenterSnapshot = CommandCenterSnapshot(),
+                                    minimal = minimal,
+                                    onJumpToCommandCenterItem = {},
+                                    onRequestStop = {},
+                                )
+                            }
                         }
                     }
                 }

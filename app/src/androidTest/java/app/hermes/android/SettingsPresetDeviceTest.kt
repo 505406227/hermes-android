@@ -3,6 +3,7 @@ package app.hermes.android
 import android.content.Context
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.annotation.StringRes
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -25,7 +26,8 @@ import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
-import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -90,8 +92,8 @@ class SettingsPresetDeviceTest {
     private var screen by mutableStateOf(Screen.Home)
     private var locale by mutableStateOf(HermesLocale.ZH_CN)
     private var direction by mutableStateOf<LayoutDirection?>(null)
-    private var submitExample: (String) -> AppStringKey? = { error("Unexpected draft") }
-    private var readProgress: (suspend () -> AppStringKey)? = null
+    private var submitExample: (String) -> Int? = { error("Unexpected draft") }
+    private var readProgress: (suspend () -> Int)? = null
     private var serverEntry by mutableStateOf<SettingsServerEntry?>(null)
     private var overviewTheme by mutableStateOf(HermesThemePackSpec())
     private var wide by mutableStateOf(false)
@@ -122,12 +124,11 @@ class SettingsPresetDeviceTest {
                 // Keep density constant across the resize, including on a phone-sized host.
                 val scale = minOf(constraints.maxWidth / 800f, constraints.maxHeight / 560f)
                 val layout = direction ?: if (locale.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
-                CompositionLocalProvider(
-                    LocalInterfacePreferences provides prefs,
-                    LocalDensity provides Density(scale, if (largeType) 1.8f else 1f),
-                    LocalHermesLocale provides locale,
-                    LocalLayoutDirection provides layout,
-                ) {
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = locale, layoutDirection = layout) {
+                    CompositionLocalProvider(
+                        LocalInterfacePreferences provides prefs,
+                        LocalDensity provides Density(scale, if (largeType) 1.8f else 1f),
+                    ) {
                     HermesTheme(overviewTheme) {
                         val width =
                             when {
@@ -203,7 +204,8 @@ class SettingsPresetDeviceTest {
         tap("interface-preset")
         tap("preset-${mode.name}")
         ui.onNodeWithTag("preset-Simple").assertDoesNotExist()
-        ui.onNodeWithTag("interface-preset").assert(hasText(AppStrings.resolve(HermesLocale.ZH_CN, mode.labelKey)))
+        val expectedLabel = target.forHermesLocale(HermesLocale.ZH_CN).getString(mode.labelKey)
+        ui.onNodeWithTag("interface-preset").assert(hasText(expectedLabel))
         ui.runOnIdle { assertEquals(mapOf("standard_menu_preset" to mode.name), prefs.all) }
     }
 
@@ -327,7 +329,7 @@ class SettingsPresetDeviceTest {
         locale = HermesLocale.EN
         submitExample = {
             attempts++
-            AppStringKey.GUIDE_SAVE_DRAFT
+            R.string.parity_guide_save_draft
         }
         mount()
         ui.onNodeWithText("Try a sample message").performScrollTo().performClick()
@@ -353,7 +355,7 @@ class SettingsPresetDeviceTest {
 
     @Test
     fun anExplicitDesktopCheckFollowsLocaleChangesWithoutStartingAnotherRead() {
-        val outcome = kotlinx.coroutines.CompletableDeferred<AppStringKey>()
+        val outcome = kotlinx.coroutines.CompletableDeferred<Int>()
         var reads = 0
         screen = Screen.Guide
         locale = HermesLocale.EN
@@ -370,7 +372,7 @@ class SettingsPresetDeviceTest {
             locale = HermesLocale.AR
         }
         ui.onNodeWithText("جار التحميل").performScrollTo().assertIsDisplayed()
-        ui.runOnIdle { assertTrue(outcome.complete(AppStringKey.GUIDE_DESKTOP_RUNNING)) }
+        ui.runOnIdle { assertTrue(outcome.complete(R.string.parity_guide_desktop_running)) }
         ui.onNodeWithText("إعداد نسخة سطح المكتب جارٍ.").performScrollTo().assertIsDisplayed()
         ui.runOnIdle { locale = HermesLocale.ZH_CN }
         ui.onNodeWithText("桌面端引导进行中。").performScrollTo().assertIsDisplayed()
@@ -383,16 +385,20 @@ class SettingsPresetDeviceTest {
         tap("interface-preset")
         for (language in HermesLocale.explicitLocales) {
             ui.runOnIdle { locale = language }
-            val title = AppStrings.resolve(language, AppStringKey.PRESET_LAYOUT)
+            val localized = target.forHermesLocale(language)
+            val title = localized.getString(R.string.parity_preset_layout)
             ui.onNode(hasText(title) and isHeading()).performScrollTo().assertIsDisplayed()
             for (mode in InterfaceMode.entries) {
                 val row = ui.onNodeWithTag("preset-${mode.name}").performScrollTo().assertIsDisplayed()
-                row.assert(hasText(AppStrings.resolve(language, mode.labelKey)))
-                row.assert(hasText(AppStrings.resolve(language, mode.descriptionKey)))
+                row.assert(hasText(localized.getString(mode.labelKey)))
+                row.assert(hasText(localized.getString(mode.descriptionKey)))
                 if (mode == InterfaceMode.Simple) row.assertIsSelected() else row.assertIsNotSelected()
             }
         }
-        ui.onNodeWithText(AppStrings.resolve(locale, AppStringKey.ACTION_CANCEL)).assertIsDisplayed().performClick()
+        ui
+            .onNodeWithText(target.forHermesLocale(locale).getString(R.string.parity_action_cancel))
+            .assertIsDisplayed()
+            .performClick()
         ui.runOnIdle { assertTrue(prefs.all.isEmpty()) }
     }
 
@@ -403,7 +409,7 @@ class SettingsPresetDeviceTest {
         ui.setContent {
             ProvideHermesLocaleLayoutDirection(locale) {
                 HermesTheme(overviewTheme) {
-                    val title = hermesString(AppStringKey.NAV_SETTINGS)
+                    val title = stringResource(R.string.parity_nav_settings)
                     if (workspace) {
                         WorkspaceHeader(title, null, { presses++ }, { error("Back must not open search") })
                     } else {
@@ -419,9 +425,11 @@ class SettingsPresetDeviceTest {
                     locale = language
                     workspace = directory
                 }
-                val back = AppStrings.resolve(language, AppStringKey.TOP_BACK)
+                val localized = target.forHermesLocale(language)
+                val back = localized.getString(R.string.parity_top_back)
                 if (directory) {
-                    ui.onNodeWithContentDescription(AppStrings.resolve(language, AppStringKey.SETUP_SEARCH)).assertIsDisplayed()
+                    val searchLabel = localized.getString(R.string.parity_setup_search)
+                    ui.onNodeWithContentDescription(searchLabel).assertIsDisplayed()
                 }
                 ui.onNodeWithContentDescription(back).assertIsDisplayed().performClick()
                 expected++
@@ -435,7 +443,7 @@ class SettingsPresetDeviceTest {
         mount()
         ui.onNodeWithText("常规设置").assertExists()
         for (query in listOf("快捷设置", "新手", "进阶", "完整功能", "会话菜单")) {
-            assertEquals(1, filterLocalSettingsEntries(query).count { it.localPage == "preset" })
+            assertEquals(1, filterLocalSettingsEntries(query, target).count { it.localPage == "preset" })
         }
         checkRows(memory = false, channels = false, system = false)
         tap("interface-preset")
@@ -446,10 +454,11 @@ class SettingsPresetDeviceTest {
         ui.onNodeWithTag("preset-Simple").assert(hasText("仅显示常用操作", substring = true))
         ui.onNodeWithTag("preset-Advanced").assert(hasText("常用操作与记忆、技能", substring = true))
         ui.onNodeWithTag("preset-Full").assert(hasText("展开全部操作与设置分组", substring = true))
+        val zhContext = target.forHermesLocale(HermesLocale.ZH_CN)
         for (mode in InterfaceMode.entries) {
             val option = ui.onNodeWithTag("preset-${mode.name}").performScrollTo().assertIsDisplayed()
-            option.assert(hasText(AppStrings.resolve(HermesLocale.ZH_CN, mode.labelKey)))
-            option.assert(hasText(AppStrings.resolve(HermesLocale.ZH_CN, mode.descriptionKey)))
+            option.assert(hasText(zhContext.getString(mode.labelKey)))
+            option.assert(hasText(zhContext.getString(mode.descriptionKey)))
             assertEquals(Role.RadioButton, option.fetchSemanticsNode().config[SemanticsProperties.Role])
         }
         ui.onNodeWithText("取消").performClick()
@@ -645,8 +654,8 @@ class SettingsPresetDeviceTest {
         val selected = mutableListOf<String>()
         ui.setContent {
             HermesTheme {
-                CompositionLocalProvider(LocalHermesLocale provides locale) {
-                    val name = hermesString(AppStringKey.TOP_THIS_PHONE)
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = locale) {
+                    val name = stringResource(R.string.parity_top_this_phone)
                     val entry = SettingsServerEntry(origin, name, name, isLocal = true, isCurrent = active, signedIn = active)
                     Column {
                         ConversationRecipient(name, null)
@@ -830,7 +839,10 @@ class SettingsPresetDeviceTest {
         for (mode in listOf(InterfaceMode.Advanced, InterfaceMode.Full, InterfaceMode.Simple)) {
             ui.onNodeWithTag("interface-preset").assertIsDisplayed().performClick()
             tap("preset-${mode.name}")
-            ui.onNodeWithTag("interface-preset").assertIsDisplayed().assert(hasText(AppStrings.resolve(HermesLocale.ZH_CN, mode.labelKey)))
+            ui
+                .onNodeWithTag("interface-preset")
+                .assertIsDisplayed()
+                .assert(hasText(target.forHermesLocale(HermesLocale.ZH_CN).getString(mode.labelKey)))
             ui.onNodeWithText("常规设置").assertIsDisplayed()
             ui.onNodeWithTag("manage-Assistants").assertDoesNotExist()
             ui.runOnIdle { assertEquals("settings-detail", page.value) }
@@ -1004,20 +1016,18 @@ class SettingsPresetDeviceTest {
         val pages = mutableListOf<String>()
         locale = HermesLocale.AR
         ui.setContent {
-            CompositionLocalProvider(
-                LocalInterfacePreferences provides prefs,
-                LocalHermesLocale provides locale,
-                LocalLayoutDirection provides if (locale.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
-            ) {
-                HermesTheme {
-                    WorkspaceIndex(
-                        keyboardHelp = false,
-                        onOpenRoute = { visits += it },
-                        onOpenCommandPalette = { error("Unexpected palette") },
-                        onBack = { error("Unexpected back") },
-                        onNavigate = { error("Unexpected tab") },
-                        onOpenLocal = { pages += it },
-                    )
+            ProvideHermesLocaleLayoutDirection(effectiveLocale = locale) {
+                CompositionLocalProvider(LocalInterfacePreferences provides prefs) {
+                    HermesTheme {
+                        WorkspaceIndex(
+                            keyboardHelp = false,
+                            onOpenRoute = { visits += it },
+                            onOpenCommandPalette = { error("Unexpected palette") },
+                            onBack = { error("Unexpected back") },
+                            onNavigate = { error("Unexpected tab") },
+                            onOpenLocal = { pages += it },
+                        )
+                    }
                 }
             }
         }
@@ -1224,10 +1234,14 @@ class SettingsPresetDeviceTest {
     fun compactAdvancedSummaryKeepsItsLastShortDestinationTogether() {
         mount()
 
-        fun label(key: AppStringKey) = AppStrings.resolve(HermesLocale.ZH_CN, key)
-        val last = label(AppStringKey.SETUP_SYSTEM)
+        val zhContext = target.forHermesLocale(HermesLocale.ZH_CN)
+
+        fun label(
+            @StringRes key: Int,
+        ) = zhContext.getString(key)
+        val last = label(R.string.parity_setup_system)
         val text =
-            listOf(label(AppStringKey.SETUP_MEMORY), label(AppStringKey.SETUP_CHANNELS), last)
+            listOf(label(R.string.parity_setup_memory), label(R.string.parity_setup_channels), last)
                 .joinToString(HermesLocale.ZH_CN.listSeparator())
 
         // The 360 dp preview has an 8 dp inset on both sides.
@@ -1277,28 +1291,36 @@ class SettingsPresetDeviceTest {
         for (language in listOf(HermesLocale.EN, HermesLocale.AR)) {
             ui.runOnIdle { locale = language }
 
-            fun name(key: AppStringKey) = AppStrings.resolve(language, key)
+            val localized = target.forHermesLocale(language)
+
+            fun name(
+                @StringRes key: Int,
+            ) = localized.getString(key)
             val prior =
-                AppStrings.resolve(
-                    language,
-                    AppStringKey.SITE_PRIOR,
-                    name(AppStringKey.SITE_FAILED),
-                    name(AppStringKey.SITE_ONLINE),
+                localized.getString(
+                    R.string.parity_site_prior,
+                    name(R.string.parity_site_failed),
+                    name(R.string.parity_site_online),
                 )
             checkLabel(prior, multiline = true)
-            checkLabel(name(AppStringKey.PRESET_LAYOUT))
-            checkLabel(name(AppStringKey.PRESET_SIMPLE))
-            val system = name(AppStringKey.SETUP_MODE_SYSTEM)
-            val preset = name(AppStringKey.SETUP_PACK_WINDOW)
+            checkLabel(name(R.string.parity_preset_layout))
+            checkLabel(name(R.string.parity_preset_simple))
+            val system = name(R.string.parity_setup_mode_system)
+            val preset = name(R.string.parity_setup_pack_window)
             checkLabel("$preset · $system")
-            val custom = name(AppStringKey.SETUP_FONT) + " · 100%"
+            val custom = name(R.string.parity_setup_font) + " · 100%"
             ui.runOnIdle { overviewTheme = overviewTheme.copy(name = custom) }
             val nameAndMode = "${language.isolateTitle(custom)} · $system"
             checkLabel(nameAndMode, multiline = true)
             ui.runOnIdle { overviewTheme = HermesThemePackSpec() }
-            checkLabel(name(AppStringKey.SETUP_MODE))
-            checkLabel(name(AppStringKey.SETUP_STANDARD))
-            val groups = listOf(AppStringKey.SETUP_MEMORY, AppStringKey.SETUP_CHANNELS, AppStringKey.SETUP_SYSTEM)
+            checkLabel(name(R.string.parity_setup_mode))
+            checkLabel(name(R.string.parity_setup_standard))
+            val groups =
+                listOf(
+                    R.string.parity_setup_memory,
+                    R.string.parity_setup_channels,
+                    R.string.parity_setup_system,
+                )
             checkLabel(groups.joinToString(language.listSeparator(), transform = ::name), multiline = true)
         }
         ui.runOnIdle {
@@ -1373,10 +1395,7 @@ class SettingsPresetDeviceTest {
         var state by mutableStateOf(b)
         locale = HermesLocale.EN
         ui.setContent {
-            CompositionLocalProvider(
-                LocalHermesLocale provides locale,
-                LocalLayoutDirection provides if (locale.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
-            ) {
+            ProvideHermesLocaleLayoutDirection(effectiveLocale = locale) {
                 HermesTheme(HermesThemePackSpec()) {
                     SidebarServerQuickSwitcherPanel(
                         servers = listOf(a, state),
@@ -1411,18 +1430,17 @@ class SettingsPresetDeviceTest {
         val visits = mutableListOf<String>()
         ui.setContent {
             val density = LocalDensity.current
-            CompositionLocalProvider(
-                LocalDensity provides Density(density.density, fontScale = 1.8f),
-                LocalHermesLocale provides HermesLocale.EN,
-            ) {
-                HermesTheme(HermesThemePackSpec()) {
-                    Box(Modifier.size(280.dp, 240.dp)) {
-                        DrawerServerSwitcher(
-                            servers = servers,
-                            onSelectServer = { visits.add(it) },
-                            onOpenServerSettings = { visits.add("settings") },
-                            onDismiss = { error("Unexpected dismissal") },
-                        )
+            ProvideHermesLocaleLayoutDirection(effectiveLocale = HermesLocale.EN) {
+                CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 1.8f)) {
+                    HermesTheme(HermesThemePackSpec()) {
+                        Box(Modifier.size(280.dp, 240.dp)) {
+                            DrawerServerSwitcher(
+                                servers = servers,
+                                onSelectServer = { visits.add(it) },
+                                onOpenServerSettings = { visits.add("settings") },
+                                onDismiss = { error("Unexpected dismissal") },
+                            )
+                        }
                     }
                 }
             }
@@ -1446,15 +1464,12 @@ class SettingsPresetDeviceTest {
         locale = HermesLocale.EN
         ui.setContent {
             val density = LocalDensity.current
-            val direction = if (locale.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
-            CompositionLocalProvider(
-                LocalHermesLocale provides locale,
-                LocalLayoutDirection provides direction,
-                LocalDensity provides Density(density.density, fontScale = 1.8f),
-            ) {
-                HermesTheme {
-                    Column(Modifier.size(280.dp, 360.dp).verticalScroll(rememberScrollState())) {
-                        KeyboardHelp()
+            ProvideHermesLocaleLayoutDirection(effectiveLocale = locale) {
+                CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 1.8f)) {
+                    HermesTheme {
+                        Column(Modifier.size(280.dp, 360.dp).verticalScroll(rememberScrollState())) {
+                            KeyboardHelp()
+                        }
                     }
                 }
             }
@@ -1472,7 +1487,7 @@ class SettingsPresetDeviceTest {
         for (language in listOf(HermesLocale.EN, HermesLocale.AR)) {
             ui.runOnIdle { locale = language }
             for (action in listOf(ExternalShortcutAction.SearchInConversation, ExternalShortcutAction.OpenWorkspaceFiles)) {
-                val title = action.shortcutTitle(language)
+                val title = action.shortcutTitle(target, language)
                 val chord =
                     ExternalKeyboardShortcutRegistry.bindings
                         .single { it.action == action }
@@ -1497,28 +1512,28 @@ class SettingsPresetDeviceTest {
             }
         locale = HermesLocale.EN
         ui.setContent {
-            CompositionLocalProvider(
-                LocalHermesLocale provides locale,
-                LocalLayoutDirection provides if (locale.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
-            ) {
+            ProvideHermesLocaleLayoutDirection(effectiveLocale = locale) {
                 HermesTheme {
                     StandardModeRequest(
-                        message = target.message(LocalHermesLocale.current),
+                        message = target.message(LocalResources.current),
                         onCancel = { cancelled++ },
                         onContinue = { error("No confirmation") },
                     )
                 }
             }
         }
+        val testContext = this@SettingsPresetDeviceTest.target
         for (language in listOf(HermesLocale.EN, HermesLocale.AR)) {
             ui.runOnIdle { locale = language }
-            ui.onNodeWithText(AppStrings.resolve(language, AppStringKey.MODE_REVIEW_TITLE)).assertIsDisplayed()
-            ui.onNodeWithText(AppStrings.resolve(language, AppStringKey.FIND_TITLE), substring = true).assertIsDisplayed()
-            ui.onNodeWithText(AppStrings.resolve(language, AppStringKey.MODE_REVIEW_ACCEPT)).assertIsDisplayed()
+            val localized = testContext.forHermesLocale(language)
+            ui.onNodeWithText(localized.getString(R.string.parity_mode_review_title)).assertIsDisplayed()
+            ui.onNodeWithText(localized.getString(R.string.parity_find_title), substring = true).assertIsDisplayed()
+            ui.onNodeWithText(localized.getString(R.string.parity_mode_review_accept)).assertIsDisplayed()
             ui.runOnIdle { assertEquals(0, cancelled) }
         }
         ui.onNodeWithText("Switch and continue").assertDoesNotExist()
-        ui.onNodeWithText(AppStrings.resolve(HermesLocale.AR, AppStringKey.ACTION_CANCEL)).performClick()
+        val arCancel = testContext.forHermesLocale(HermesLocale.AR).getString(R.string.parity_action_cancel)
+        ui.onNodeWithText(arCancel).performClick()
         ui.runOnIdle {
             assertEquals(1, cancelled)
             assertEquals("已有草稿", session.input)
@@ -1532,10 +1547,7 @@ class SettingsPresetDeviceTest {
         locale = HermesLocale.EN
         val opened = mutableListOf<HomeTab>()
         ui.setContent {
-            CompositionLocalProvider(
-                LocalHermesLocale provides locale,
-                LocalLayoutDirection provides if (locale.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
-            ) {
+            ProvideHermesLocaleLayoutDirection(effectiveLocale = locale) {
                 HermesTheme {
                     WorkspaceIndex(
                         keyboardHelp = keyboardOnly,
@@ -1608,7 +1620,7 @@ class SettingsPresetDeviceTest {
         val opened = mutableListOf<String>()
         locale = HermesLocale.EN
         ui.setContent {
-            CompositionLocalProvider(LocalHermesLocale provides locale) {
+            ProvideHermesLocaleLayoutDirection(effectiveLocale = locale) {
                 HermesTheme {
                     WorkspaceIndex(
                         keyboardHelp = false,
@@ -1624,7 +1636,7 @@ class SettingsPresetDeviceTest {
         }
         val input = ui.onNodeWithTag("directory-search")
         val activity = ui.onNodeWithTag("index-Activity")
-        val notice = ui.onNodeWithText(AppStrings.resolve(locale, AppStringKey.SETUP_SCHEDULE_BUSY))
+        val notice = ui.onNodeWithText(target.forHermesLocale(locale).getString(R.string.parity_setup_schedule_busy))
         activity.performScrollTo().assertIsNotEnabled()
         notice.performScrollTo().assertIsDisplayed()
         input.performScrollTo().performClick().performTextReplacement("Ctrl+F")
@@ -1653,15 +1665,15 @@ class SettingsPresetDeviceTest {
         ui.setContent {
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val scale = minOf(constraints.maxWidth / 300f, constraints.maxHeight / 220f)
-                CompositionLocalProvider(
-                    LocalInterfacePreferences provides prefs,
-                    LocalHermesLocale provides locale,
-                    LocalLayoutDirection provides if (locale.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
-                    LocalDensity provides Density(scale, 2f),
-                ) {
-                    HermesTheme {
-                        Box(Modifier.size(300.dp, if (compact) 112.dp else 220.dp)) {
-                            InterfacePresetPanel(rememberPresetResponse { dismissals++ })
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = locale) {
+                    CompositionLocalProvider(
+                        LocalInterfacePreferences provides prefs,
+                        LocalDensity provides Density(scale, 2f),
+                    ) {
+                        HermesTheme {
+                            Box(Modifier.size(300.dp, if (compact) 112.dp else 220.dp)) {
+                                InterfacePresetPanel(rememberPresetResponse { dismissals++ })
+                            }
                         }
                     }
                 }
@@ -1672,8 +1684,12 @@ class SettingsPresetDeviceTest {
             ui.runOnIdle { locale = language }
             for (small in listOf(false, true)) {
                 ui.runOnIdle { compact = small }
-                val cancel = ui.onNodeWithText(AppStrings.resolve(language, AppStringKey.ACTION_CANCEL))
-                ui.onNodeWithText(AppStrings.resolve(language, AppStringKey.PRESET_LAYOUT)).performScrollTo().assertIsDisplayed()
+                val localized = target.forHermesLocale(language)
+                val cancel = ui.onNodeWithText(localized.getString(R.string.parity_action_cancel))
+                ui
+                    .onNodeWithText(localized.getString(R.string.parity_preset_layout))
+                    .performScrollTo()
+                    .assertIsDisplayed()
                 for (choice in listOf(InterfaceMode.Full, InterfaceMode.Simple, InterfaceMode.Advanced)) {
                     val row = ui.onNodeWithTag("preset-${choice.name}")
                     row.performScrollTo().assertIsDisplayed()
@@ -1717,22 +1733,23 @@ class SettingsPresetDeviceTest {
             SideEffect { input = manager }
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val scale = minOf(constraints.maxWidth / 300f, constraints.maxHeight / 220f)
-                CompositionLocalProvider(
-                    LocalInterfacePreferences provides prefs,
-                    LocalHermesLocale provides HermesLocale.ZH_CN,
-                    LocalDensity provides Density(scale, 2f),
-                ) {
-                    HermesTheme {
-                        Box(Modifier.size(300.dp, 220.dp)) {
-                            if (visible) {
-                                val finish =
-                                    rememberPresetResponse {
-                                        dismissed++
-                                        visible = false
-                                    }
-                                InterfacePresetPanel(finish)
-                            } else {
-                                TextButton(onClick = { visible = true }) { Text("open") }
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = HermesLocale.ZH_CN) {
+                    CompositionLocalProvider(
+                        LocalInterfacePreferences provides prefs,
+                        LocalDensity provides Density(scale, 2f),
+                    ) {
+                        HermesTheme {
+                            Box(Modifier.size(300.dp, 220.dp)) {
+                                if (visible) {
+                                    val finish =
+                                        rememberPresetResponse {
+                                            dismissed++
+                                            visible = false
+                                        }
+                                    InterfacePresetPanel(finish)
+                                } else {
+                                    TextButton(onClick = { visible = true }) { Text("open") }
+                                }
                             }
                         }
                     }
@@ -1742,7 +1759,7 @@ class SettingsPresetDeviceTest {
 
         fun assertFocus(choice: InterfaceMode) {
             ui.onNodeWithTag("preset-${choice.name}").assertIsDisplayed().assertIsFocused()
-            val label = AppStrings.resolve(HermesLocale.ZH_CN, choice.labelKey)
+            val label = target.forHermesLocale(HermesLocale.ZH_CN).getString(choice.labelKey)
             val name =
                 ui
                     .onNodeWithText(label, useUnmergedTree = true)
@@ -1806,16 +1823,19 @@ class SettingsPresetDeviceTest {
         val preference = "standard_menu_preset"
         assertTrue(prefs.edit().putString(preference, "Advanced").commit())
         ui.setContent {
-            CompositionLocalProvider(LocalInterfacePreferences provides prefs, LocalHermesLocale provides HermesLocale.ZH_CN) {
-                HermesTheme { InterfacePresetRow() }
+            ProvideHermesLocaleLayoutDirection(effectiveLocale = HermesLocale.ZH_CN) {
+                CompositionLocalProvider(LocalInterfacePreferences provides prefs) {
+                    HermesTheme { InterfacePresetRow() }
+                }
             }
         }
+        val zhContext = target.forHermesLocale(HermesLocale.ZH_CN)
         val open = ui.onNodeWithTag("interface-preset")
         val full = ui.onNodeWithTag("preset-Full")
         val simple = ui.onNodeWithTag("preset-Simple")
-        val cancel = ui.onNodeWithText(AppStrings.resolve(HermesLocale.ZH_CN, AppStringKey.ACTION_CANCEL))
+        val cancel = ui.onNodeWithText(zhContext.getString(R.string.parity_action_cancel))
         open.performTouchInput { click() }
-        ui.onNode(hasText(AppStrings.resolve(HermesLocale.ZH_CN, AppStringKey.PRESET_LAYOUT)) and isHeading()).assertIsDisplayed()
+        ui.onNode(hasText(zhContext.getString(R.string.parity_preset_layout)) and isHeading()).assertIsDisplayed()
         full.assertIsNotFocused()
         val discarded = requireNotNull(full.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
         val close = requireNotNull(cancel.fetchSemanticsNode().config[SemanticsActions.OnClick].action)

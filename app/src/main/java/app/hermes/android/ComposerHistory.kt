@@ -33,6 +33,7 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -126,7 +127,8 @@ internal class HistoryTransport(
         states.add(rememberServiceState(owner, target(read)))
         if (canAttempt(read)) return null
         val issue = states.firstOrNull { it.retryAtMs != null || it.issue != null }
-        return serverRetryHint(issue?.retryAtMs) ?: connectionProblem(issue?.issue)
+        val resources = LocalResources.current
+        return serverRetryHint(resources, issue?.retryAtMs) ?: connectionProblem(resources, issue?.issue)
     }
 }
 

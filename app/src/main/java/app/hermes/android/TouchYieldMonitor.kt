@@ -3,6 +3,7 @@ package app.hermes.android
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
+import android.content.Context
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.os.Looper
@@ -12,20 +13,24 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import androidx.annotation.StringRes
 import org.json.JSONObject
 
 internal enum class GuidePauseReason(
     val wireName: String,
     val label: String,
-    val labelStringKey: AppStringKey,
+    @param:StringRes val labelResId: Int,
 ) {
-    Manual("manual", "已手动暂停", AppStringKey.PHONE_CONTROL_PAUSE_REASON_MANUAL),
-    UserTouch("user_touch", "检测到你的触碰", AppStringKey.PHONE_CONTROL_PAUSE_REASON_USER_TOUCH),
-    UserInteraction("user_interaction", "检测到页面操作", AppStringKey.PHONE_CONTROL_PAUSE_REASON_USER_INTERACTION),
-    GestureCancelled("gesture_cancelled", "手势已被打断", AppStringKey.PHONE_CONTROL_PAUSE_REASON_GESTURE_CANCELLED),
+    Manual("manual", "已手动暂停", R.string.parity_phone_control_pause_reason_manual),
+    UserTouch("user_touch", "检测到你的触碰", R.string.parity_phone_control_pause_reason_user_touch),
+    UserInteraction("user_interaction", "检测到页面操作", R.string.parity_phone_control_pause_reason_user_interaction),
+    GestureCancelled("gesture_cancelled", "手势已被打断", R.string.parity_phone_control_pause_reason_gesture_cancelled),
     ;
 
-    fun localizedLabel(locale: HermesLocale): String = AppStrings.resolve(locale, labelStringKey)
+    fun localizedLabel(
+        context: Context,
+        locale: HermesLocale,
+    ): String = context.forHermesLocale(locale).getString(labelResId)
 }
 
 internal enum class ScreenActionKind(

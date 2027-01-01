@@ -22,11 +22,12 @@ class FirstTurnReasoningTest {
                 "ultra" to "超强",
                 "persistent" to "持久",
             )
+        val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
         assertEquals(sessionReasoningEfforts, labels.keys)
-        for ((effort, label) in labels) assertEquals(label, reasoningEffortLabel(effort))
-        assertEquals("关", reasoningEffortLabel("off"))
-        assertEquals("中等", reasoningEffortLabel(" MEDIUM "))
-        assertEquals("custom", reasoningEffortLabel("custom"))
+        for ((effort, label) in labels) assertEquals(label, reasoningEffortLabel(effort, zhRes, HermesLocale.ZH_CN))
+        assertEquals("关", reasoningEffortLabel("off", zhRes, HermesLocale.ZH_CN))
+        assertEquals("中等", reasoningEffortLabel(" MEDIUM ", zhRes, HermesLocale.ZH_CN))
+        assertEquals("custom", reasoningEffortLabel("custom", zhRes, HermesLocale.ZH_CN))
     }
 
     private val levels = listOf("none", "low", "high", "max")
@@ -87,9 +88,10 @@ class FirstTurnReasoningTest {
         assertEquals(listOf("high"), provider.declaredEfforts(models)["a"])
         remote.put("persistent_reasoning", true).put("reasoning", false)
         assertNull(provider.declaredEfforts(models)["a"])
-        assertEquals("未知", reasoningEffortLabel(null))
-        assertEquals("关", reasoningEffortLabel("none"))
-        assertEquals("持久", reasoningEffortLabel("persistent"))
+        val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
+        assertEquals("未知", reasoningEffortLabel(null, zhRes, HermesLocale.ZH_CN))
+        assertEquals("关", reasoningEffortLabel("none", zhRes, HermesLocale.ZH_CN))
+        assertEquals("持久", reasoningEffortLabel("persistent", zhRes, HermesLocale.ZH_CN))
     }
 
     @Test

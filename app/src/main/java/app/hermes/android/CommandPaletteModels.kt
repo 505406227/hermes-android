@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import android.content.Context
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 
 /**
@@ -105,10 +107,41 @@ internal enum class CommandPaletteSettingRoute(
 
 /** The feature directory and command palette should resolve the same words to the same destinations. */
 internal object InterfaceSearchTerms {
-    private fun labels(vararg keys: AppStringKey): List<String> =
+    val presetLabelResIds: List<Int> =
+        listOf(
+            R.string.parity_preset_quick,
+            R.string.parity_preset_layout,
+        )
+
+    val presetKeywordResIds: List<Int> =
+        listOf(
+            R.string.parity_preset_simple,
+            R.string.parity_preset_advanced,
+            R.string.parity_preset_full,
+        )
+
+    val guideLabelResIds: List<Int> =
+        listOf(
+            R.string.parity_start_guide,
+            R.string.parity_start_review_tips,
+            R.string.parity_start_intro,
+        )
+
+    fun resolveLabels(
+        context: Context,
+        @StringRes resIds: List<Int>,
+    ): List<String> =
         HermesLocale.explicitLocales
-            .flatMap { locale -> keys.map { AppStrings.resolve(locale, it) } }
-            .distinct()
+            .flatMap { locale ->
+                val localized = context.forHermesLocale(locale)
+                resIds.map(localized::getString)
+            }.distinct()
+
+    fun preset(context: Context): List<String> = preset + resolveLabels(context, presetLabelResIds)
+
+    fun presetKeywords(context: Context): List<String> = presetKeywords + resolveLabels(context, presetKeywordResIds)
+
+    fun guide(context: Context): List<String> = guide + resolveLabels(context, guideLabelResIds)
 
     val preset =
         listOf(
@@ -148,7 +181,7 @@ internal object InterfaceSearchTerms {
             "interface preset",
             "preset",
             "kjsz",
-        ) + labels(AppStringKey.PRESET_QUICK, AppStringKey.PRESET_LAYOUT)
+        )
     val presetKeywords =
         listOf(
             "新手",
@@ -162,7 +195,7 @@ internal object InterfaceSearchTerms {
             "beginner",
             "advanced",
             "full",
-        ) + labels(AppStringKey.PRESET_SIMPLE, AppStringKey.PRESET_ADVANCED, AppStringKey.PRESET_FULL)
+        )
     val guide =
         listOf(
             "新手教程",
@@ -189,7 +222,7 @@ internal object InterfaceSearchTerms {
             "getting started",
             "tutorial",
             "user guide",
-        ) + labels(AppStringKey.START_GUIDE, AppStringKey.START_REVIEW_TIPS, AppStringKey.START_INTRO)
+        )
 }
 
 internal enum class CommandPaletteSystemAction(

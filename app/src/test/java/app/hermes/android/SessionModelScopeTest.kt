@@ -61,7 +61,8 @@ class SessionModelScopeTest {
         assertEquals("b", models.single { it.isCurrent }.providerSlug)
         assertEquals("a", models.single { it.isDefault }.providerSlug)
         assertEquals("model-250", models.single { it.isFavorite }.modelId)
-        val items = CommandPaletteIndexBuilder.buildItems(CommandPaletteDataSourceSnapshot(models = models))
+        val ctx = TestXmlResources.multiLocaleContext()
+        val items = CommandPaletteIndexBuilder.buildItems(CommandPaletteDataSourceSnapshot(models = models), ctx)
         val hits = CommandPaletteSearchEngine().search(items, "model-250")
         assertTrue(hits.any { (it.item.target as? CommandPaletteTarget.SelectModel)?.modelId == "model-250" })
     }
@@ -72,6 +73,7 @@ class SessionModelScopeTest {
         val controller =
             CommandPaletteController(
                 CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()),
+                context = TestXmlResources.multiLocaleContext(),
                 onDispatchTarget = { target, _ -> dispatched.add(target) },
             )
 

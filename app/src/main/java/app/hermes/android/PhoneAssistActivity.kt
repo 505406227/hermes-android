@@ -30,12 +30,13 @@ class PhoneAssistActivity : ComponentActivity() {
             return
         }
         setContent {
-            // Anti-self-escalation guard: block automated reads/clicks while this setup/preview screen is open.
-            SelfAppControlGuard.ProtectScreen()
-            if (!permitted(page)) {
-                LaunchedEffect(Unit) { finishInvalidOrClose(page) }
-                return@setContent
-            }
+            ProvideActivityHermesLocale {
+                // Anti-self-escalation guard: block automated reads/clicks while this setup/preview screen is open.
+                SelfAppControlGuard.ProtectScreen()
+                if (!permitted(page)) {
+                    LaunchedEffect(Unit) { finishInvalidOrClose(page) }
+                    return@ProvideActivityHermesLocale
+                }
             HermesAppTheme(remember { HermesThemePreferences.create(applicationContext) }) {
                 when (page) {
                     is PhoneAssistPage.Preview ->
@@ -128,6 +129,7 @@ class PhoneAssistActivity : ComponentActivity() {
                         }
                     }
                 }
+            }
             }
         }
     }

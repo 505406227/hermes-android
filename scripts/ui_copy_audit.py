@@ -2,7 +2,7 @@
 """Full-app UI copy scanner and declutter gate for Hermes Android.
 
 Scans:
-1. app/src/main/res/values{,-b+zh+Hans,-en,-ar,-ja,-ko,-de,-fr,-es,-pt-rBR}/*.xml (direct <string> resources)
+1. app/src/main/res/values{,-b+zh+Hans,-en,-ar,-ja,-ko,-de,-fr,-es,-pt-rBR}/*.xml (<string> and <plurals> <item> resources)
 2. app/src/main/java/app/hermes/android/**/*.kt (Han text inventory and flagged Chinese, English and Arabic literals)
 3. Verifies retired meta-info XML keys stay unreferenced in app/src/main Kotlin code.
 
@@ -37,11 +37,9 @@ XML_DIRS = [
 KT_DIR = ROOT / "app/src/main/java/app/hermes/android"
 
 # Files intentionally excluded from literal scans:
-# - AppStrings.kt mirrors values*/strings_parity.xml (checked via XML)
 # - PhoneContextPrompt.kt / MobileReadingPreset.kt are objective prompt/model templates
 # - AboutHermes.kt carries mandatory attribution, origin story, and upstream licenses
 SKIP_KT_FILES = {
-    "AppStrings.kt",
     "PhoneContextPrompt.kt",
     "MobileReadingPreset.kt",
     "AboutHermes.kt",
@@ -230,14 +228,14 @@ EN_AR_DECLUTTER_RE = re.compile(
 )
 
 # XML keys retained in strings_parity.xml purely for catalog/resource parity.
-# --check enforces that NONE of these AppStringKey enum names are referenced in app/src/main.
-RETIRED_XML_TO_KEY = {
-    "parity_preset_scope": "PRESET_SCOPE",
-    "parity_language_native_note": "LANGUAGE_NATIVE_NOTE",
-    "parity_share_complete": "SHARE_COMPLETE",
-    "parity_start_replay": "START_REPLAY",
-    "parity_start_local_help": "START_LOCAL_HELP",
-    "parity_start_server_help": "START_SERVER_HELP",
+# --check enforces that NONE of these R.string.* names are referenced in app/src/main.
+RETIRED_XML_NAMES = {
+    "parity_preset_scope",
+    "parity_language_native_note",
+    "parity_share_complete",
+    "parity_start_replay",
+    "parity_start_local_help",
+    "parity_start_server_help",
 }
 
 # XML keys permitted to remain detailed (mandatory confirmations, disclosures, and on-demand Usage Guide).
@@ -283,8 +281,13 @@ ALLOW_KT_ENTRIES = (
 )
 
 
-def is_allowed_xml(name: str) -> bool:
-    if name in ALLOW_XML_NAMES or name in RETIRED_XML_TO_KEY:
+def is_allowed_xml(
+    name: str,
+    kind: str = "string",
+) -> bool:
+    if name in ALLOW_XML_NAMES:
+        return True
+    if kind == "string" and name in RETIRED_XML_NAMES:
         return True
     return name.startswith(ALLOW_XML_PREFIXES)
 
@@ -298,20 +301,17 @@ def check_retired_keys_unused() -> list[dict]:
     needles = [
         (
             xml_name,
-            key,
-            re.compile(rf"\bAppStringKey\s*\.\s*{re.escape(key)}\b|\bR\s*\.\s*string\s*\.\s*{re.escape(xml_name)}\b"),
+            re.compile(rf"\bR\s*\.\s*string\s*\.\s*{re.escape(xml_name)}\b"),
         )
-        for xml_name, key in sorted(RETIRED_XML_TO_KEY.items())
+        for xml_name in sorted(RETIRED_XML_NAMES)
     ]
 
     for path in sorted(KT_DIR.rglob("*.kt")):
-        if path.name == "AppStrings.kt":
-            continue
         raw = path.read_text(encoding="utf-8")
-        if not any(xml_name in raw or key in raw for xml_name, key, _ in needles):
+        if not any(xml_name in raw for xml_name, _ in needles):
             continue
         body, _ = _scan_kotlin(raw)
-        for xml_name, enum_name, pattern in needles:
+        for xml_name, pattern in needles:
             for match in pattern.finditer(body):
                 idx = 1 + body.count("\n", 0, match.start())
                 reference = " ".join(match[0].split())
@@ -319,7 +319,7 @@ def check_retired_keys_unused() -> list[dict]:
                     {
                         "source": path.relative_to(KT_DIR).as_posix(),
                         "loc": f"L{idx}",
-                        "text": f"Retired key {xml_name} ({enum_name}) is referenced again: {reference}",
+                        "text": f"Retired key {xml_name} is referenced again: {reference}",
                         "length": len(reference),
                         "flagged": True,
                         "long": False,
@@ -342,7 +342,7 @@ def collect_xml_entries() -> list[dict]:
                 text = "".join(elem.itertext()).strip()
                 if not text:
                     continue
-                flagged = bool(pattern.search(text)) and not is_allowed_xml(name)
+                flagged = bool(pattern.search(text)) and not is_allowed_xml(name, kind="string")
                 entries.append(
                     {
                         "source": f"res/{xml_dir.name}/{path.name}",
@@ -353,6 +353,24 @@ def collect_xml_entries() -> list[dict]:
                         "long": is_zh and len(text) >= 24,
                     }
                 )
+            for elem in root.findall("plurals"):
+                name = elem.attrib.get("name", "")
+                for item in elem.findall("item"):
+                    quantity = item.attrib.get("quantity", "")
+                    text = "".join(item.itertext()).strip()
+                    if not text:
+                        continue
+                    flagged = bool(pattern.search(text)) and not is_allowed_xml(name, kind="plurals")
+                    entries.append(
+                        {
+                            "source": f"res/{xml_dir.name}/{path.name}",
+                            "loc": f"{name}[{quantity}]",
+                            "text": text,
+                            "length": len(text),
+                            "flagged": flagged,
+                            "long": is_zh and len(text) >= 24,
+                        }
+                    )
     return entries
 
 
@@ -395,7 +413,7 @@ def write_dump(entries: list[dict], out_path: pathlib.Path) -> None:
     lines = [
         "# Hermes Android UI 文案全量巡检清单",
         "",
-        f"- 扫描总条目（9 语 XML 字符串 + Kotlin 中含汉字且 ≥18 字的字符串或三语命中项 + 已退役键复查）：`{len(entries)}`",
+        f"- 扫描总条目（9 语 XML 字符串与复数条目 + Kotlin 中含汉字且 ≥18 字的字符串或三语命中项 + 已退役键复查）：`{len(entries)}`",
         f"- **拦截项（命中废话/免责声明/技术炫耀或已退役键复活）**：`{len(flagged)}`",
         f"- 较长提示项（仅供人工抽查，非阻断）：`{len(long_items)}`",
         "",

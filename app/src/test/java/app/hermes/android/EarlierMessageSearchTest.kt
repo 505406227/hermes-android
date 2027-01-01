@@ -262,7 +262,7 @@ class EarlierMessageSearchTest {
         testScope.advanceUntilIdle()
         assertEquals(3, callIndex)
         val interrupted = controller.state.phase as EarlierSearchPhase.Failed
-        assertNull(interrupted.issue.message(HermesLocale.EN))
+        assertNull(interrupted.issue.message(TestXmlResources.resourcesFor(HermesLocale.EN), HermesLocale.EN))
         assertTrue(interrupted.retryable)
 
         // Reconnecting does NOT auto-fire a fetch.
@@ -271,7 +271,7 @@ class EarlierMessageSearchTest {
         assertEquals(3, callIndex)
         assertEquals(interrupted, controller.state.phase)
         assertEquals(target.key, controller.state.selectedTargetKey)
-        assertNull(interrupted.issue.message(HermesLocale.AR))
+        assertNull(interrupted.issue.message(TestXmlResources.resourcesFor(HermesLocale.AR), HermesLocale.AR))
     }
 
     @Test
@@ -304,21 +304,24 @@ class EarlierMessageSearchTest {
             return (controller.state.phase as EarlierSearchPhase.Failed).issue
         }
 
+        val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
+        val enRes = TestXmlResources.resourcesFor(HermesLocale.EN)
+        val arRes = TestXmlResources.resourcesFor(HermesLocale.AR)
         val pause = load()
-        assertEquals("暂缓读取。2 分钟后重试。", pause.message(HermesLocale.ZH_CN, 1_000L))
-        assertEquals("Loading paused. Retry in 1 s.", pause.message(HermesLocale.EN, 61_001L))
-        val retry = serverRetryHint(62_000L, 41_000L, HermesLocale.AR)
-        assertTrue(pause.message(HermesLocale.AR, 41_000L).orEmpty().contains(requireNotNull(retry)))
-        assertEquals(AppStrings.resolve(HermesLocale.EN, AppStringKey.GUIDE_RATE_LIMITED), pause.message(HermesLocale.EN, 62_000L))
+        assertEquals("暂缓读取。2 分钟后重试。", pause.message(zhRes, HermesLocale.ZH_CN, 1_000L))
+        assertEquals("Loading paused. Retry in 1 s.", pause.message(enRes, HermesLocale.EN, 61_001L))
+        val retry = serverRetryHint(arRes, 62_000L, 41_000L)
+        assertTrue(pause.message(arRes, HermesLocale.AR, 41_000L).orEmpty().contains(requireNotNull(retry)))
+        assertEquals(TestXmlResources.getString(HermesLocale.EN, R.string.parity_guide_rate_limited), pause.message(enRes, HermesLocale.EN, 62_000L))
         assertEquals(1, calls)
         val limited = load()
-        assertTrue(limited.message(HermesLocale.AR).orEmpty().contains("\u2068$hint\u2069"))
-        assertEquals("$hint，本机已加载结果和草稿不受影响。", limited.message(HermesLocale.ZH_CN))
+        assertTrue(limited.message(arRes, HermesLocale.AR).orEmpty().contains("\u2068$hint\u2069"))
+        assertEquals("$hint，本机已加载结果和草稿不受影响。", limited.message(zhRes, HermesLocale.ZH_CN))
         val failed = load()
-        assertEquals("暂时无法读取历史消息，本机已加载结果和草稿不受影响。", failed.message(HermesLocale.ZH_CN))
-        assertFalse(failed.message(HermesLocale.EN).orEmpty().contains("private"))
-        assertTrue(load().message(HermesLocale.EN).orEmpty().startsWith("Sign in again"))
-        assertTrue(load().message(HermesLocale.AR).orEmpty().startsWith("هذه المحادثة"))
+        assertEquals("暂时无法读取历史消息，本机已加载结果和草稿不受影响。", failed.message(zhRes, HermesLocale.ZH_CN))
+        assertFalse(failed.message(enRes, HermesLocale.EN).orEmpty().contains("private"))
+        assertTrue(load().message(enRes, HermesLocale.EN).orEmpty().startsWith("Sign in again"))
+        assertTrue(load().message(arRes, HermesLocale.AR).orEmpty().startsWith("هذه المحادثة"))
         assertTrue(target.key in controller.state.deniedTargets)
         assertNull(controller.state.selectedTargetKey)
         assertEquals(5, calls)
@@ -328,22 +331,25 @@ class EarlierMessageSearchTest {
     fun dashboardErrorsKeepRetryTimingWithoutFreezingTheSearchLanguage() {
         fun ApiException.issue() = historyFailure(now = 1_000L).earlierSearchIssue()
 
+        val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
+        val enRes = TestXmlResources.resourcesFor(HermesLocale.EN)
+        val arRes = TestXmlResources.resourcesFor(HermesLocale.AR)
         val busy = DashboardHttpFailure(429, null, null).issue()
-        assertTrue(busy.message(HermesLocale.EN).orEmpty().startsWith("The server is busy. Try again later"))
-        assertTrue(busy.message(HermesLocale.AR).orEmpty().startsWith("الخادم مشغول"))
+        assertTrue(busy.message(enRes, HermesLocale.EN).orEmpty().startsWith("The server is busy. Try again later"))
+        assertTrue(busy.message(arRes, HermesLocale.AR).orEmpty().startsWith("الخادم مشغول"))
         val response = DashboardHttpFailure(429, "Wed, 21 Oct 2015 07:29:01 GMT", "Wed, 21 Oct 2015 07:28:00 GMT", now = 1_000L)
         val timed = response.historyFailure(now = 1_500L).earlierSearchIssue()
-        assertTrue(timed.message(HermesLocale.ZH_CN, 1_500L).orEmpty().contains("2 分钟后重试"))
-        assertTrue(timed.message(HermesLocale.EN, 61_001L).orEmpty().contains("Retry in 1 s"))
-        assertEquals(busy.message(HermesLocale.EN), timed.message(HermesLocale.EN, 62_000L))
+        assertTrue(timed.message(zhRes, HermesLocale.ZH_CN, 1_500L).orEmpty().contains("2 分钟后重试"))
+        assertTrue(timed.message(enRes, HermesLocale.EN, 61_001L).orEmpty().contains("Retry in 1 s"))
+        assertEquals(busy.message(enRes, HermesLocale.EN), timed.message(enRes, HermesLocale.EN, 62_000L))
 
         val pause = ServiceReadDeferred(ServiceIssue.RATE_LIMITED, 62_000L)
         assertEquals(EarlierSearchIssue.Deferred(pause.issue, pause.retryAtMs), pause.issue())
         for (code in listOf(429, 503)) {
             val login = AuthRefreshBackoffApiException(AuthRefreshBackoffException(code, 61_000L, "private")).issue()
-            assertTrue(login.message(HermesLocale.EN, 61_001L).orEmpty().startsWith("Couldn't refresh your sign-in. Retry in 1 s"))
-            assertFalse(login.message(HermesLocale.AR, 1_000L).orEmpty().contains("private"))
-            assertFalse(login.message(HermesLocale.EN, 62_000L).orEmpty().contains("Retry in"))
+            assertTrue(login.message(enRes, HermesLocale.EN, 61_001L).orEmpty().startsWith("Couldn't refresh your sign-in. Retry in 1 s"))
+            assertFalse(login.message(arRes, HermesLocale.AR, 1_000L).orEmpty().contains("private"))
+            assertFalse(login.message(enRes, HermesLocale.EN, 62_000L).orEmpty().contains("Retry in"))
         }
     }
 
@@ -423,63 +429,66 @@ class EarlierMessageSearchTest {
 
     @Test
     fun panelMessageDeduplicatesMatchingDeferredOfflineAndRestrictedBannersOnly() {
+        val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
+        val enRes = TestXmlResources.resourcesFor(HermesLocale.EN)
+        val arRes = TestXmlResources.resourcesFor(HermesLocale.AR)
         val online = EarlierSearchUiState(online = true, restricted = false)
         val offline = EarlierSearchUiState(online = false, restricted = false)
         val restricted = EarlierSearchUiState(online = false, restricted = true)
         val restrictedOnline = EarlierSearchUiState(online = true, restricted = true)
 
         val deferredOffline = EarlierSearchIssue.Deferred(ServiceIssue.OFFLINE, retryAtMs = null)
-        assertNull(deferredOffline.panelMessage(HermesLocale.ZH_CN, offline, now = 1_000L))
-        assertNull(deferredOffline.panelMessage(HermesLocale.EN, offline, now = 1_000L))
-        assertNull(deferredOffline.panelMessage(HermesLocale.AR, offline, now = 1_000L))
+        assertNull(deferredOffline.panelMessage(zhRes, HermesLocale.ZH_CN, offline, now = 1_000L))
+        assertNull(deferredOffline.panelMessage(enRes, HermesLocale.EN, offline, now = 1_000L))
+        assertNull(deferredOffline.panelMessage(arRes, HermesLocale.AR, offline, now = 1_000L))
         assertEquals(
-            AppStrings.resolve(HermesLocale.ZH_CN, AppStringKey.GUIDE_OFFLINE),
-            deferredOffline.panelMessage(HermesLocale.ZH_CN, online, now = 1_000L),
+            TestXmlResources.getString(HermesLocale.ZH_CN, R.string.parity_guide_offline),
+            deferredOffline.panelMessage(zhRes, HermesLocale.ZH_CN, online, now = 1_000L),
         )
         assertEquals(
-            AppStrings.resolve(HermesLocale.EN, AppStringKey.GUIDE_OFFLINE),
-            deferredOffline.panelMessage(HermesLocale.EN, online, now = 1_000L),
+            TestXmlResources.getString(HermesLocale.EN, R.string.parity_guide_offline),
+            deferredOffline.panelMessage(enRes, HermesLocale.EN, online, now = 1_000L),
         )
         assertEquals(
-            AppStrings.resolve(HermesLocale.AR, AppStringKey.GUIDE_OFFLINE),
-            deferredOffline.panelMessage(HermesLocale.AR, online, now = 1_000L),
+            TestXmlResources.getString(HermesLocale.AR, R.string.parity_guide_offline),
+            deferredOffline.panelMessage(arRes, HermesLocale.AR, online, now = 1_000L),
         )
         assertEquals(
-            AppStrings.resolve(HermesLocale.EN, AppStringKey.GUIDE_OFFLINE),
-            deferredOffline.panelMessage(HermesLocale.EN, restricted, now = 1_000L),
+            TestXmlResources.getString(HermesLocale.EN, R.string.parity_guide_offline),
+            deferredOffline.panelMessage(enRes, HermesLocale.EN, restricted, now = 1_000L),
         )
 
         val deferredRestricted = EarlierSearchIssue.Deferred(ServiceIssue.APP_RESTRICTED, retryAtMs = null)
-        assertNull(deferredRestricted.panelMessage(HermesLocale.ZH_CN, restricted, now = 1_000L))
-        assertNull(deferredRestricted.panelMessage(HermesLocale.EN, restrictedOnline, now = 1_000L))
-        assertNull(deferredRestricted.panelMessage(HermesLocale.AR, restricted, now = 1_000L))
+        assertNull(deferredRestricted.panelMessage(zhRes, HermesLocale.ZH_CN, restricted, now = 1_000L))
+        assertNull(deferredRestricted.panelMessage(enRes, HermesLocale.EN, restrictedOnline, now = 1_000L))
+        assertNull(deferredRestricted.panelMessage(arRes, HermesLocale.AR, restricted, now = 1_000L))
         assertEquals(
-            AppStrings.resolve(HermesLocale.EN, AppStringKey.GUIDE_APP_RESTRICTED),
-            deferredRestricted.panelMessage(HermesLocale.EN, offline, now = 1_000L),
+            TestXmlResources.getString(HermesLocale.EN, R.string.parity_guide_app_restricted),
+            deferredRestricted.panelMessage(enRes, HermesLocale.EN, offline, now = 1_000L),
         )
         assertEquals(
-            AppStrings.resolve(HermesLocale.ZH_CN, AppStringKey.GUIDE_APP_RESTRICTED),
-            deferredRestricted.panelMessage(HermesLocale.ZH_CN, online, now = 1_000L),
+            TestXmlResources.getString(HermesLocale.ZH_CN, R.string.parity_guide_app_restricted),
+            deferredRestricted.panelMessage(zhRes, HermesLocale.ZH_CN, online, now = 1_000L),
         )
 
         // Active wait durations must never be folded even if the banner matches; expired waits fold cleanly.
         val timedOffline = EarlierSearchIssue.Deferred(ServiceIssue.OFFLINE, retryAtMs = 62_000L)
-        assertTrue(timedOffline.panelMessage(HermesLocale.EN, offline, now = 41_000L).orEmpty().contains("Retry in 21 s"))
-        assertNull(timedOffline.panelMessage(HermesLocale.EN, offline, now = 62_000L))
+        assertTrue(timedOffline.panelMessage(enRes, HermesLocale.EN, offline, now = 41_000L).orEmpty().contains("Retry in 21 s"))
+        assertNull(timedOffline.panelMessage(enRes, HermesLocale.EN, offline, now = 62_000L))
         val timedRestricted = EarlierSearchIssue.Deferred(ServiceIssue.APP_RESTRICTED, retryAtMs = 62_000L)
-        val expectedArRetry = requireNotNull(serverRetryHint(62_000L, 41_000L, HermesLocale.AR))
-        assertTrue(timedRestricted.panelMessage(HermesLocale.AR, restricted, now = 41_000L).orEmpty().contains(expectedArRetry))
-        assertNull(timedRestricted.panelMessage(HermesLocale.AR, restricted, now = 62_000L))
+        val expectedArRetry = requireNotNull(serverRetryHint(arRes, 62_000L, 41_000L))
+        assertTrue(timedRestricted.panelMessage(arRes, HermesLocale.AR, restricted, now = 41_000L).orEmpty().contains(expectedArRetry))
+        assertNull(timedRestricted.panelMessage(arRes, HermesLocale.AR, restricted, now = 62_000L))
 
         // Non-matching errors must never be swallowed while offline or restricted.
         val rateLimited = EarlierSearchIssue.Deferred(ServiceIssue.RATE_LIMITED, retryAtMs = null)
         assertEquals(
-            AppStrings.resolve(HermesLocale.EN, AppStringKey.GUIDE_RATE_LIMITED),
-            rateLimited.panelMessage(HermesLocale.EN, offline, now = 1_000L),
+            TestXmlResources.getString(HermesLocale.EN, R.string.parity_guide_rate_limited),
+            rateLimited.panelMessage(enRes, HermesLocale.EN, offline, now = 1_000L),
         )
         assertEquals(
-            AppStrings.resolve(HermesLocale.EN, AppStringKey.GUIDE_RATE_LIMITED),
-            rateLimited.panelMessage(HermesLocale.EN, restricted, now = 1_000L),
+            TestXmlResources.getString(HermesLocale.EN, R.string.parity_guide_rate_limited),
+            rateLimited.panelMessage(enRes, HermesLocale.EN, restricted, now = 1_000L),
         )
         for (other in listOf(
             EarlierSearchIssue.Denied,
@@ -491,9 +500,9 @@ class EarlierMessageSearchTest {
             EarlierSearchIssue.History(httpCode = 503, retryAtMs = 62_000L),
             EarlierSearchIssue.History(httpCode = 503, renewingLogin = true),
         )) {
-            assertEquals(other.message(HermesLocale.ZH_CN, 1_000L), other.panelMessage(HermesLocale.ZH_CN, offline, 1_000L))
-            assertEquals(other.message(HermesLocale.EN, 1_000L), other.panelMessage(HermesLocale.EN, restricted, 1_000L))
-            assertEquals(other.message(HermesLocale.AR, 1_000L), other.panelMessage(HermesLocale.AR, restricted, 1_000L))
+            assertEquals(other.message(zhRes, HermesLocale.ZH_CN, 1_000L), other.panelMessage(zhRes, HermesLocale.ZH_CN, offline, 1_000L))
+            assertEquals(other.message(enRes, HermesLocale.EN, 1_000L), other.panelMessage(enRes, HermesLocale.EN, restricted, 1_000L))
+            assertEquals(other.message(arRes, HermesLocale.AR, 1_000L), other.panelMessage(arRes, HermesLocale.AR, restricted, 1_000L))
         }
     }
 }

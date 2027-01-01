@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import android.content.res.Resources
+
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.browser.customtabs.CustomTabsIntent
@@ -45,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.password
 import androidx.compose.ui.semantics.semantics
@@ -98,6 +101,7 @@ internal fun BotProfileCapabilities(
     BackHandler(onBack = onBack)
     val api = LocalPhoneApi.current?.takeIf { profile == "default" && it.phone?.identity != null }
     val context = LocalContext.current
+    val resources = LocalResources.current
     val grant = store?.avatarGrant(profile)
     val phone =
         remember(store, api, grant) {
@@ -164,7 +168,7 @@ internal fun BotProfileCapabilities(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (err: Exception) {
-                    remoteSkillsError = capabilityActionNotice(err, "无法读取技能列表。下拉重试。")
+                    remoteSkillsError = capabilityActionNotice(resources, err, "无法读取技能列表。下拉重试。")
                 } finally {
                     remoteSkillsLoading = false
                 }
@@ -393,6 +397,7 @@ private fun RemoteSkillsManagementSection(
     onOpenWriteApproval: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val resources = LocalResources.current
     var query by remember(profile, initialSkill) { mutableStateOf(initialSkill.orEmpty()) }
     var busySkill by remember(profile) { mutableStateOf<String?>(null) }
     var actionError by remember(profile) { mutableStateOf<String?>(null) }
@@ -486,7 +491,7 @@ private fun RemoteSkillsManagementSection(
                                         } catch (cancelled: CancellationException) {
                                             throw cancelled
                                         } catch (err: Exception) {
-                                            actionError = capabilityActionNotice(err, "状态未确认。请刷新核对。")
+                                            actionError = capabilityActionNotice(resources, err, "状态未确认。请刷新核对。")
                                         } finally {
                                             busySkill = null
                                         }
@@ -522,6 +527,7 @@ private fun RemoteMcpManagementSection(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val resources = LocalResources.current
     var servers by remember(profile) { mutableStateOf<List<McpServerEntry>?>(null) }
     var loading by remember(profile) { mutableStateOf(true) }
     var busy by remember(profile) { mutableStateOf(false) }
@@ -546,7 +552,7 @@ private fun RemoteMcpManagementSection(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (err: Exception) {
-                error = capabilityActionNotice(err, "无法读取 MCP 服务。下拉重试。")
+                error = capabilityActionNotice(resources, err, "无法读取 MCP 服务。下拉重试。")
             } finally {
                 loading = false
             }
@@ -631,7 +637,7 @@ private fun RemoteMcpManagementSection(
                                         } catch (cancelled: CancellationException) {
                                             throw cancelled
                                         } catch (err: Exception) {
-                                            error = capabilityActionNotice(err, "状态未确认。请刷新核对。")
+                                            error = capabilityActionNotice(resources, err, "状态未确认。请刷新核对。")
                                         } finally {
                                             busy = false
                                         }
@@ -681,6 +687,7 @@ private fun AddRemoteMcpDialog(
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val resources = LocalResources.current
     var transportTab by remember { mutableStateOf(0) } // 0=HTTP, 1=stdio
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
@@ -842,7 +849,7 @@ private fun AddRemoteMcpDialog(
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (err: Exception) {
-                            error = capabilityActionNotice(err, "未能添加。请核对名称和连接方式。")
+                            error = capabilityActionNotice(resources, err, "未能添加。请核对名称和连接方式。")
                         } finally {
                             busy = false
                         }
@@ -889,6 +896,7 @@ internal fun applyMcpOAuthCancelResult(
 }
 
 internal fun applyMcpOAuthPollError(
+    resources: Resources,
     current: McpOAuthFlowState?,
     flowId: String,
     error: Exception,
@@ -901,13 +909,13 @@ internal fun applyMcpOAuthPollError(
     if (error is ApiException && error.httpCode in setOf(401, 403, 409)) {
         return current.copy(
             status = "error",
-            error = capabilityActionNotice(error, "授权状态核对已停止"),
+            error = capabilityActionNotice(resources, error, "授权状态核对已停止"),
         ) to true
     }
     if (consecutiveTransientErrors >= 5) {
         return current.copy(
             status = "error",
-            error = capabilityActionNotice(error, "授权状态多次核对失败，请重试"),
+            error = capabilityActionNotice(resources, error, "授权状态多次核对失败，请重试"),
         ) to true
     }
     return current to false
@@ -934,6 +942,7 @@ private fun RemoteMcpDetailDialog(
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val resources = LocalResources.current
     var testResult by remember(profile, client, server.name) { mutableStateOf<McpServerTestResult?>(null) }
     var oauthFlow by remember(profile, client, server.name) { mutableStateOf<McpOAuthFlowState?>(null) }
     var oauthOpSeq by remember(profile, client, server.name) { mutableLongStateOf(0L) }
@@ -999,7 +1008,8 @@ private fun RemoteMcpDetailDialog(
                 if (oauthFlow?.flowId != activeFlowId || oauthOpSeq != gen) break
                 val isLocalDefer = err is ServiceReadDeferred
                 if (!isLocalDefer) consecutivePollErrors++
-                val (nextState, shouldStop) = applyMcpOAuthPollError(oauthFlow, activeFlowId, err, consecutivePollErrors)
+                val (nextState, shouldStop) =
+                    applyMcpOAuthPollError(resources, oauthFlow, activeFlowId, err, consecutivePollErrors)
                 if (shouldStop) {
                     oauthFlow = nextState
                     break
@@ -1050,7 +1060,7 @@ private fun RemoteMcpDetailDialog(
                                     } catch (cancelled: CancellationException) {
                                         throw cancelled
                                     } catch (err: Exception) {
-                                        error = capabilityActionNotice(err, "连接失败。请检查地址和授权。")
+                                        error = capabilityActionNotice(resources, err, "连接失败。请检查地址和授权。")
                                     } finally {
                                         busy = false
                                     }
@@ -1077,7 +1087,7 @@ private fun RemoteMcpDetailDialog(
                                         } catch (cancelled: CancellationException) {
                                             throw cancelled
                                         } catch (err: Exception) {
-                                            error = capabilityActionNotice(err, "无法发起授权。请核对服务设置。")
+                                            error = capabilityActionNotice(resources, err, "无法发起授权。请核对服务设置。")
                                             if (oauthFlow?.status in setOf("starting", "authorization_required")) {
                                                 pollRestartSeq++
                                             }
@@ -1132,7 +1142,7 @@ private fun RemoteMcpDetailDialog(
                                                 throw cancelled
                                             } catch (err: Exception) {
                                                 if (oauthOpSeq == gen) {
-                                                    error = capabilityActionNotice(err, "取消授权失败，请核对当前授权状态")
+                                                    error = capabilityActionNotice(resources, err, "取消授权失败，请核对当前授权状态")
                                                     if (oauthFlow?.status in setOf("starting", "authorization_required")) {
                                                         pollRestartSeq++
                                                     }
@@ -1234,7 +1244,7 @@ private fun RemoteMcpDetailDialog(
                                         } catch (cancelled: CancellationException) {
                                             throw cancelled
                                         } catch (err: Exception) {
-                                            error = capabilityActionNotice(err, "筛选未确认。请刷新核对。")
+                                            error = capabilityActionNotice(resources, err, "筛选未确认。请刷新核对。")
                                         } finally {
                                             busy = false
                                         }
@@ -1271,7 +1281,7 @@ private fun RemoteMcpDetailDialog(
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
                                 } catch (err: Exception) {
-                                    error = capabilityActionNotice(err, "删除未确认。请刷新核对。")
+                                    error = capabilityActionNotice(resources, err, "删除未确认。请刷新核对。")
                                 } finally {
                                     busy = false
                                 }
@@ -1408,16 +1418,19 @@ private fun MemorySummarySection(
 // Native replies may contain configuration fragments, local paths or provider errors.
 // Render only known status codes and messages authored by the client.
 internal fun capabilityActionNotice(
+    resources: Resources,
     failure: Exception,
     fallback: String,
 ): String =
     when {
         failure is CancellationException -> throw failure
-        failure is ServiceReadDeferred -> serverRetryHint(failure.retryAtMs) ?: connectionProblem(failure.issue)
+        failure is ServiceReadDeferred ->
+            serverRetryHint(resources, failure.retryAtMs) ?: connectionProblem(resources, failure.issue)
         failure is ApiException && failure.maybeAccepted -> "结果未确认。请先刷新核对。"
         failure is ApiException && failure.httpCode == 401 -> LOGIN_EXPIRED_MESSAGE
         failure is ApiException && failure.httpCode == 403 -> "无权访问。请核对 Bot 权限。"
-        failure is ApiException && failure.httpCode in setOf(408, 429, 504) -> connectionProblem(httpIssue(failure.httpCode))
+        failure is ApiException && failure.httpCode in setOf(408, 429, 504) ->
+            connectionProblem(resources, httpIssue(failure.httpCode))
         else -> fallback
     }
 

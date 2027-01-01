@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import androidx.annotation.StringRes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -82,7 +83,7 @@ internal class NativeSignInException(
     val issue: ServiceIssue? = httpCode.takeIf { it > 0 }?.let(::httpIssue),
     val retryAfterMs: Long? = null,
     val retryAtMs: Long? = null,
-    val discoveryLabel: AppStringKey? = null,
+    @param:StringRes val discoveryLabel: Int? = null,
 ) : IOException(message)
 
 internal class AuthRefreshBackoffException(
@@ -101,7 +102,7 @@ private fun Response.loginFailure() =
 
 private fun IOException.loginTransportFailure(): NativeSignInException {
     val issue = transportIssue(this) ?: ServiceIssue.CONNECTION
-    return NativeSignInException(connectionProblem(issue), issue = issue)
+    return NativeSignInException(issue.name, issue = issue, discoveryLabel = connectionProblemKey(issue))
 }
 
 internal fun JSONObject.matchesNativeAccount(

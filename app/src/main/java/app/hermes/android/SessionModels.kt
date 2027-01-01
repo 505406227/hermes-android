@@ -2004,7 +2004,7 @@ class LiveTurn(
             parts = parts + info.toPart()
         } else if (previous.resolved == null) {
             val updated = info.toPart()
-            if (previous.copy(expiresAt = updated.expiresAt) != updated) {
+            if (!previous.matchesUpstreamApproval(updated)) {
                 resolveApproval(info.requestId, "invalid")
                 return
             }
@@ -2049,6 +2049,31 @@ class LiveTurn(
         if (text.isBlank()) return
         parts = parts + Part.Note(text, replayGap)
     }
+}
+
+private fun Part.Approval.matchesUpstreamApproval(other: Part.Approval): Boolean {
+    val editApproval = edit != null || editUnavailable || other.edit != null || other.editUnavailable
+    return requestId == other.requestId &&
+        command == other.command &&
+        (editApproval || description == other.description) &&
+        choices == other.choices &&
+        edit == other.edit &&
+        editUnavailable == other.editUnavailable &&
+        allowPermanent == other.allowPermanent &&
+        kind == other.kind &&
+        path == other.path &&
+        access == other.access &&
+        host == other.host &&
+        risk == other.risk &&
+        toolName == other.toolName &&
+        device == other.device &&
+        runsOn == other.runsOn &&
+        boundary == other.boundary &&
+        why == other.why &&
+        ruleProposal == other.ruleProposal &&
+        effect == other.effect &&
+        jobs == other.jobs &&
+        jobsUnavailable == other.jobsUnavailable
 }
 
 internal fun togglePartDetail(

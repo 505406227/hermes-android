@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.res.Resources
 import android.media.MediaPlayer
 import android.net.Uri
 import android.view.SurfaceHolder
@@ -41,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -550,6 +552,7 @@ internal class RichEmbedMetadataClient(
     private val allowLoopbackForTest: Boolean = false,
     dnsDelegate: Dns = Dns.SYSTEM,
     private val services: ServiceAvailability = ServiceAvailability(),
+    private val resources: (() -> Resources)? = null,
 ) {
     private val safeDns =
         Dns { hostname ->
@@ -749,7 +752,9 @@ internal class RichEmbedMetadataClient(
                         return@consumeRead RichEmbedFetchResult.Blocked("网站要求跳转。可自行打开链接。")
                     }
                     if (!response.isSuccessful) {
-                        return@consumeRead RichEmbedFetchResult.Failed(connectionProblem(httpIssue(response.code)))
+                        val issue = httpIssue(response.code)
+                        val message = resources?.invoke()?.let { connectionProblem(it, issue) } ?: issue.name
+                        return@consumeRead RichEmbedFetchResult.Failed(message)
                     }
                     val source = response.body.source()
                     source.request(RICH_EMBED_MAX_META_BYTES + 1)
@@ -776,7 +781,12 @@ internal class RichEmbedMetadataClient(
         } catch (deferred: ServiceReadDeferred) {
             RichEmbedFetchResult.Failed(deferred.message.orEmpty())
         } catch (error: IOException) {
-            RichEmbedFetchResult.Failed(connectionProblem(transportIssue(error)))
+            val issue = transportIssue(error)
+            val message =
+                resources?.invoke()?.let { connectionProblem(it, issue) }
+                    ?: issue?.name
+                    ?: ServiceIssue.CONNECTION.name
+            RichEmbedFetchResult.Failed(message)
         } finally {
             val evictedOnRelease =
                 synchronized(cacheLock) {
@@ -1077,6 +1087,7 @@ internal fun TranscriptMediaCard(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     val revision = consentStore.revision(accountKey)
@@ -1156,7 +1167,7 @@ internal fun TranscriptMediaCard(
             when (issue) {
                 ServiceIssue.INVALID_RESPONSE -> "无法读取此媒体。请检查格式或链接。"
                 null -> "无法播放。请检查媒体格式或重试。"
-                else -> connectionProblem(issue)
+                else -> connectionProblem(resources, issue)
             }
     }
 

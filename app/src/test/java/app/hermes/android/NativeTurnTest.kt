@@ -21,6 +21,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NativeTurnTest {
+    private val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
     private val turn = LiveTurn()
     private val stream =
         NativeTurnStream(NativeCheckpoint("epoch-1", 4L, "admission-1")).also {
@@ -576,14 +577,14 @@ class NativeTurnTest {
             assertEquals("paused", part.status)
             assertTrue(toolIsPaused(part))
             assertFalse(toolIsRunning(part))
-            assertEquals("已暂停", toolDisplayStateLabel(part))
+            assertEquals("已暂停", toolDisplayStateLabel(part, zhRes))
         }
 
         val notAllowedPart =
             mappedTool(toolRow(109, "tool_name", "computer_use", """{"ok":false,"code":"not_allowed"}""", isError = false))
         assertTrue(notAllowedPart.failed)
         assertEquals("failed", notAllowedPart.status)
-        assertEquals("失败", toolDisplayStateLabel(notAllowedPart))
+        assertEquals("失败", toolDisplayStateLabel(notAllowedPart, zhRes))
 
         // 2. Normal computer_use success stays completed.
         for (row in listOf(
@@ -593,7 +594,7 @@ class NativeTurnTest {
             val part = mappedTool(row)
             assertFalse(part.failed)
             assertEquals("completed", part.status)
-            assertEquals("完成", toolDisplayStateLabel(part))
+            assertEquals("完成", toolDisplayStateLabel(part, zhRes))
         }
 
         // 3. Cronjob declined -> reopen and guardrail refusals stay non-failed yet display neutral "已拒绝" (never green "完成").
@@ -608,7 +609,7 @@ class NativeTurnTest {
             assertEquals("declined", part.status)
             assertTrue(toolIsDeclined(part))
             assertFalse(toolIsRunning(part))
-            assertEquals("已拒绝", toolDisplayStateLabel(part))
+            assertEquals("已拒绝", toolDisplayStateLabel(part, zhRes))
             assertTrue(discoverArtifactsFromMessage("", listOf(part), messageId = row.getLong("id")).isEmpty())
             assertNull(ServerDelivery.from(part))
         }
@@ -626,7 +627,7 @@ class NativeTurnTest {
         val liveDeclined = turn.parts.filterIsInstance<Part.Tool>().single { it.callId == "cron-declined-live" }
         assertFalse(liveDeclined.failed)
         assertEquals("declined", liveDeclined.status)
-        assertEquals("已拒绝", toolDisplayStateLabel(liveDeclined))
+        assertEquals("已拒绝", toolDisplayStateLabel(liveDeclined, zhRes))
 
         val orderedParts =
             orderedAssistantParts(
@@ -637,7 +638,7 @@ class NativeTurnTest {
         val orderedPaused = orderedParts.filterIsInstance<Part.Tool>().single()
         assertTrue(orderedPaused.failed)
         assertEquals("paused", orderedPaused.status)
-        assertEquals("已暂停", toolDisplayStateLabel(orderedPaused))
+        assertEquals("已暂停", toolDisplayStateLabel(orderedPaused, zhRes))
 
         // 4. Nested meta.isError on non-computer_use tools never marks failure (incl. patch success:true).
         val patchNestedJson = """{"success":true,"diff":"...","meta":{"isError":true}}"""
@@ -651,7 +652,7 @@ class NativeTurnTest {
             val part = mappedTool(row)
             assertFalse("Expected non-computer_use tool not failed for id=${row.getLong("id")}", part.failed)
             assertEquals("completed", part.status)
-            assertEquals("完成", toolDisplayStateLabel(part))
+            assertEquals("完成", toolDisplayStateLabel(part, zhRes))
         }
         assertTrue(mappedTool(toolRow(136, "tool_name", "computer_use", declinedJson, isError = true)).failed)
 
@@ -726,7 +727,7 @@ class NativeTurnTest {
             ).single().parts.filterIsInstance<Part.Tool>().single()
         assertFalse(legacyDeclined.failed)
         assertEquals("declined", legacyDeclined.status)
-        assertEquals("已拒绝", toolDisplayStateLabel(legacyDeclined))
+        assertEquals("已拒绝", toolDisplayStateLabel(legacyDeclined, zhRes))
 
         val legacyPaused =
             mapHistory(
@@ -744,7 +745,7 @@ class NativeTurnTest {
             ).single().parts.filterIsInstance<Part.Tool>().single()
         assertTrue(legacyPaused.failed)
         assertEquals("paused", legacyPaused.status)
-        assertEquals("已暂停", toolDisplayStateLabel(legacyPaused))
+        assertEquals("已暂停", toolDisplayStateLabel(legacyPaused, zhRes))
 
         // 8. M4: ServerDelivery.from(SessionMessage) accepts clean image_generate
         // and rejects declined, guardrail_refusal, and non-completed status.
@@ -798,7 +799,7 @@ class NativeTurnTest {
         assertEquals(12L, mergedTool.durationMs)
         assertFalse(mergedTool.failed)
         assertEquals("declined", mergedTool.status)
-        assertEquals("已拒绝", toolDisplayStateLabel(mergedTool))
+        assertEquals("已拒绝", toolDisplayStateLabel(mergedTool, zhRes))
     }
 
     @Test
@@ -845,25 +846,25 @@ class NativeTurnTest {
         val failedNoDetail = roundTripTool(flatToolRow(201L, "read_file", "没有详情", isError = true))
         assertTrue(failedNoDetail.failed)
         assertEquals("failed", failedNoDetail.status)
-        assertEquals("失败", toolDisplayStateLabel(failedNoDetail))
+        assertEquals("失败", toolDisplayStateLabel(failedNoDetail, zhRes))
 
         val okDocWithErrorWord = roundTripTool(flatToolRow(202L, "read_file", docErrorFalseJson, isError = false))
         assertFalse(okDocWithErrorWord.failed)
         assertEquals("completed", okDocWithErrorWord.status)
-        assertEquals("完成", toolDisplayStateLabel(okDocWithErrorWord))
+        assertEquals("完成", toolDisplayStateLabel(okDocWithErrorWord, zhRes))
 
         // 2. Flat cronjob declined and computer_use paused_by_user survive preview round-trip verbatim.
         val declinedCron = roundTripTool(flatToolRow(203L, "cronjob", cronDeclinedJson, isError = false))
         assertFalse(declinedCron.failed)
         assertEquals("declined", declinedCron.status)
-        assertEquals("已拒绝", toolDisplayStateLabel(declinedCron))
+        assertEquals("已拒绝", toolDisplayStateLabel(declinedCron, zhRes))
         assertTrue(discoverArtifactsFromMessage("", listOf(declinedCron), messageId = 203L).isEmpty())
         assertNull(ServerDelivery.from(declinedCron))
 
         val pausedCu = roundTripTool(flatToolRow(204L, "computer_use", pausedJson, isError = false))
         assertTrue(pausedCu.failed)
         assertEquals("paused", pausedCu.status)
-        assertEquals("已暂停", toolDisplayStateLabel(pausedCu))
+        assertEquals("已暂停", toolDisplayStateLabel(pausedCu, zhRes))
 
         // 3. Truncated rows preserve judged is_error flag across preview round-trip.
         val truncFailed = roundTripTool(flatToolRow(205L, "read_file", "没有详情", isError = true, truncated = true))
@@ -940,10 +941,10 @@ class NativeTurnTest {
         assertEquals(listOf("o-paused", "o-declined", "o-failed", "o-ok"), orderedRestored.keys.toList())
         assertTrue(orderedRestored.getValue("o-paused").failed)
         assertEquals("paused", orderedRestored.getValue("o-paused").status)
-        assertEquals("已暂停", toolDisplayStateLabel(orderedRestored.getValue("o-paused")))
+        assertEquals("已暂停", toolDisplayStateLabel(orderedRestored.getValue("o-paused"), zhRes))
         assertFalse(orderedRestored.getValue("o-declined").failed)
         assertEquals("declined", orderedRestored.getValue("o-declined").status)
-        assertEquals("已拒绝", toolDisplayStateLabel(orderedRestored.getValue("o-declined")))
+        assertEquals("已拒绝", toolDisplayStateLabel(orderedRestored.getValue("o-declined"), zhRes))
         assertTrue(orderedRestored.getValue("o-failed").failed)
         assertEquals("failed", orderedRestored.getValue("o-failed").status)
         assertFalse(orderedRestored.getValue("o-ok").failed)

@@ -160,7 +160,7 @@ class DesignIntegrationDeviceTest {
                             onUseExample = {
                                 if (failOnce) {
                                     failOnce = false
-                                    AppStringKey.GUIDE_SAVE_DRAFT
+                                    R.string.parity_guide_save_draft
                                 } else {
                                     drafts.add(it)
                                     null
@@ -179,7 +179,7 @@ class DesignIntegrationDeviceTest {
                             onRefreshBots = { error("No implicit reads") },
                             onReadProgress = {
                                 readProgress++
-                                AppStringKey.GUIDE_DESKTOP_RUNNING
+                                R.string.parity_guide_desktop_running
                             },
                             onClose = {},
                         )
@@ -200,11 +200,12 @@ class DesignIntegrationDeviceTest {
             ui.onNodeWithText("选择助手开始对话").performScrollTo().performClick()
             ui.onNodeWithText("出行助手").performScrollTo().performClick()
             ui.onNodeWithText("试用对话示例").performScrollTo().performClick()
+            val zhContext = context.forHermesLocale(HermesLocale.ZH_CN)
             for (idea in OnboardingDefaults.starterIdeas) {
                 ui
                     .onNodeWithTag("use-example-${idea.id}")
                     .assertHasClickAction()
-                    .assertContentDescriptionEquals("将「${idea.title}」加入资料助手的草稿")
+                    .assertContentDescriptionEquals("将「${zhContext.getString(idea.titleRes)}」加入资料助手的草稿")
             }
             val example = ui.onNodeWithTag("use-example-plan_day")
             example.performScrollTo().performClick()
@@ -218,7 +219,10 @@ class DesignIntegrationDeviceTest {
                 assertEquals(1, managed)
                 assertEquals(1, switches)
                 assertEquals(1, readProgress)
-                assertEquals(listOf(OnboardingDefaults.starterIdeas.first().prompt), drafts)
+                assertEquals(
+                    listOf(zhContext.getString(OnboardingDefaults.starterIdeas.first().promptRes)),
+                    drafts,
+                )
                 assertEquals(listOf(ParityRoute.Providers, ParityRoute.MobileGrants, ParityRoute.ThemeGallery), destinations)
                 assertTrue(
                     store.state.value.seenCueIds

@@ -909,6 +909,7 @@ class MobileConfirmationConsistencyBatch1033Test {
                 reason = ConfirmationReason.USER_ALWAYS_ASK,
                 reasonDetail = "需确认",
                 existing = "晨跑 · 2026-12-28 07:00 Z · 每周一、周三、周五（取消将停用整组重复提醒）",
+                existingWeekdays = listOf("monday", "wednesday", "friday"),
             )
         assertEquals("取消整组重复提醒？", cancelReview.title)
         assertNotNull(cancelReview.details)

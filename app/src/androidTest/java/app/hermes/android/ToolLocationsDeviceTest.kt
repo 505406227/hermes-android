@@ -70,12 +70,13 @@ class ToolLocationsDeviceTest {
         val prompt = mutableStateOf(Part.Approval("approval", "测试命令", "", listOf("once", "deny"), toolName = "terminal"))
         ui.setContent {
             HermesTheme {
-                CompositionLocalProvider(
-                    LocalHermesLocale provides locale.value,
-                    LocalDensity provides Density(LocalDensity.current.density, 1.5f),
-                ) {
-                    Column(Modifier.width(280.dp)) {
-                        ApprovalCard(LocalPalette.current, prompt.value, busy = false) {}
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = locale.value) {
+                    CompositionLocalProvider(
+                        LocalDensity provides Density(LocalDensity.current.density, 1.5f),
+                    ) {
+                        Column(Modifier.width(280.dp)) {
+                            ApprovalCard(LocalPalette.current, prompt.value, busy = false) {}
+                        }
                     }
                 }
             }
@@ -92,15 +93,16 @@ class ToolLocationsDeviceTest {
     fun languageChangesUpdateTheVisibleAndSpokenMcpActionInPlace() {
         val call = host.copy(name = "mcp__Office_1__phone_act", preview = """{"action":"click"}""")
         ui.setContent {
-            CompositionLocalProvider(LocalHermesLocale provides locale.value) {
+            ProvideHermesLocaleLayoutDirection(effectiveLocale = locale.value) {
                 HermesTheme { ToolBlock(LocalPalette.current, call) {} }
             }
         }
         for (language in listOf(HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR)) {
             ui.runOnIdle { locale.value = language }
-            val label = requireNotNull(call.mcpLabel(language))
+            val label = requireNotNull(call.mcpLabel(context, language))
             ui.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()
-            val spoken = toolHeaderDescription(language, label, null, toolDisplayStateLabel(call, language))
+            val stateLabel = toolDisplayStateLabel(call, context.forHermesLocale(language).resources)
+            val spoken = toolHeaderDescription(language, label, null, stateLabel)
             ui.onNodeWithContentDescription(spoken).assertIsDisplayed()
         }
     }
@@ -142,19 +144,20 @@ class ToolLocationsDeviceTest {
         val open = mutableStateOf(false)
         val locations = ToolLocations { (id, name) -> id == tool.callId && name == tool.name }
         ui.setContent {
-            CompositionLocalProvider(
-                LocalHermesLocale provides locale.value,
-                LocalDensity provides Density(LocalDensity.current.density, 1.55f),
-                LocalToolLocations provides locations,
-            ) {
-                HermesTheme {
-                    Column(Modifier.width(268.dp)) {
-                        val p = LocalPalette.current
-                        ProcessSummary(p, group, open.value) { open.value = !open.value }
-                        if (open.value) {
-                            ToolBlock(p, tool) {}
-                            ToolBlock(p, failed) {}
-                            ToolBlock(p, remote) {}
+            ProvideHermesLocaleLayoutDirection(effectiveLocale = locale.value) {
+                CompositionLocalProvider(
+                    LocalDensity provides Density(LocalDensity.current.density, 1.55f),
+                    LocalToolLocations provides locations,
+                ) {
+                    HermesTheme {
+                        Column(Modifier.width(268.dp)) {
+                            val p = LocalPalette.current
+                            ProcessSummary(p, group, open.value) { open.value = !open.value }
+                            if (open.value) {
+                                ToolBlock(p, tool) {}
+                                ToolBlock(p, failed) {}
+                                ToolBlock(p, remote) {}
+                            }
                         }
                     }
                 }
@@ -173,13 +176,25 @@ class ToolLocationsDeviceTest {
             val summary = ui.onNodeWithText(group.processSummaryText(language))
             summary.assert(hasStateDescription(collapsed)).performClick()
             summary.assert(hasStateDescription(expanded))
-            val detail = toolHeaderDescription(language, failed.action().title(language), null, toolDisplayStateLabel(failed, language))
+            val localizedResources = context.forHermesLocale(language).resources
+            val detail =
+                toolHeaderDescription(
+                    language,
+                    failed.action().title(language),
+                    null,
+                    toolDisplayStateLabel(failed, localizedResources),
+                )
             ui.onNodeWithContentDescription(detail).assertIsDisplayed()
             ui.onAllNodesWithText(ToolDevice.Phone.label(language, true), useUnmergedTree = true).assertCountEquals(0)
             assertCompleteBadge(ToolDevice.Phone)
             assertCompleteBadge(ToolDevice.User)
             val spoken =
-                toolHeaderDescription(language, tool.action().title(language), ToolDevice.Phone, toolDisplayStateLabel(tool, language))
+                toolHeaderDescription(
+                    language,
+                    tool.action().title(language),
+                    ToolDevice.Phone,
+                    toolDisplayStateLabel(tool, localizedResources),
+                )
             ui.onNodeWithContentDescription(spoken).assertIsDisplayed()
         }
     }

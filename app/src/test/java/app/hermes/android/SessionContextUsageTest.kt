@@ -19,7 +19,7 @@ class SessionContextUsageTest {
             assertNull(unknown.contextPercentLabel(zh))
             assertEquals("— / 100", unknown.contextTokenCounts(zh))
             assertEquals("— / —", unknown.copy(maxTokens = 0).contextTokenCounts(zh))
-            assertEquals("上下文用量未知 · 容量 100", unknown.toolsUsageLabel(zh))
+            assertEquals("上下文用量未知 · 容量 100", unknown.toolsUsageLabel(TestXmlResources.resourcesFor(zh), zh))
             assertTrue(computeContextBarLayout(unknown).segments.isEmpty())
         }
     }

@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.Configuration
+import android.content.res.Resources
 import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.os.SystemClock
@@ -13,6 +14,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.annotation.StringRes
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,7 +51,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.util.Consumer
 import androidx.core.view.WindowInsetsControllerCompat
@@ -2475,7 +2479,6 @@ internal fun Root(
                 override val state: ChatState = state
                 override val scope: CoroutineScope = scope
                 override val prefs: SharedPreferences = prefs
-                override val accountKey: String = accountKey
                 override val ownerIdentity: () -> String = ownerId
 
                 override fun artifactSourceVerified(
@@ -2783,7 +2786,6 @@ internal fun Root(
                 override val state: ChatState = state
                 override val scope: CoroutineScope = scope
                 override val prefs: SharedPreferences = prefs
-                override val accountKey: String = accountKey
                 override val ownerIdentity: () -> String = ownerId
 
                 override fun gatewayAuthGeneration(profile: String): Long = api.nativeGateway.withProfile(profile).authenticationGeneration
@@ -3061,17 +3063,21 @@ internal fun Root(
                     firstTurn: FirstTurnModel?,
                     current: () -> Boolean,
                     allowed: (NativeAttachment) -> Boolean,
-                ): PreparedProjectSession =
-                    opening.prepare(
+                ): PreparedProjectSession {
+                    val activeLocale = activity.localeManager.effectiveLocale.value
+                    return opening.prepare(
                         api.nativeGateway,
                         sprint.sessionControl,
                         prefs,
                         profiles,
                         hasAttachments,
+                        resources = activity.forHermesLocale(activeLocale).resources,
+                        locale = activeLocale,
                         firstTurn = firstTurn,
                         current = current,
                         allowed = allowed,
                     )
+                }
 
                 override fun persistNewSessionDraft(
                     key: String,
@@ -3837,560 +3843,70 @@ internal fun Root(
         }
     }
     if (state.logged) {
-        LaunchedEffect(activity, api, state.authGeneration) {
-            val generation = state.authGeneration
-            activity.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                if (!withContext(Dispatchers.IO) { api.hasSession() }) handle401(generation)
-            }
-        }
-        LaunchedEffect(resultInbox) {
-            resultInbox.start()
-        }
-        LaunchedEffect(profiles, inviteGroup) { restoreDefaultBot() }
-        LaunchedEffect(profiles, profiles.loginExpired, profiles.directoryDenied) {
-            if (profiles.loginExpired) {
-                handle401(state.authGeneration)
-            } else if (profiles.directoryDenied) {
-                organization.retainProfiles(emptySet())
-                readingPositions.retainProfiles(emptySet())
-                capabilityReads.retain(emptySet())
-                resultInbox.retainProfiles(emptySet())
-                groups.retainProfiles(emptySet())
-                sprint.clearRemoteState()
-                workspaces.retain(setOf(null))
-                state.directory = state.directory.copy(stored = state.directory.stored?.filter { it.sessionId.sessionProfile() == null })
-                localSearch.retainProfiles(emptySet())
-            }
-        }
-        LaunchedEffect(localSearch) {
-            val preview = localSearch.directoryPreview()
-            val current = state.directory
-            val loaded = current.sessions().mapNotNull { it.sessionId.sessionProfile() }.toSet() + sprint.archivedEntries.keys
-            val cached =
-                preview.filter {
-                    val profile = it.sessionId.sessionProfile()
-                    canListSessions(profile) &&
-                        (
-                            !current.hasResult ||
-                                profile in current.failedProfiles &&
-                                profile !in loaded ||
-                                current.loading &&
-                                profile !in loaded
-                        )
-                }
-            if (state.logged && cached.isNotEmpty()) {
-                val (archived, active) = cached.partition { it.archived }
-                for ((owner, rows) in archived.groupBy { it.sessionId.sessionProfile() }) {
-                    if (owner != null) sprint.archivedEntries[owner] = rows
-                }
-                state.directory = current.copy(stored = (current.sessions() + active).sortedByDescending { it.lastActiveAt })
-            }
-        }
-        LaunchedEffect(profiles, wave2, botDirectory, profiles.directoryVerified, profiles.directoryDenied) {
-            clearRevokedProfileHistory(state.sessions.values, profiles.awaitingDirectoryCheck, state.turnExecution, ::canDisplayProfile)
-            historyLoader.evictRevokedProfiles()
-            if (detachedSearchMatch?.let { !canDisplayProfile(it.botProfile) } == true) detachedSearchMatch = null
-            if (cachedLocation != null && !canDisplayProfile(state.current.botProfile)) cachedLocation = null
-            if (state.logged) {
-                state.sessions.values.toList().forEach { s ->
-                    if (canChat(s.botProfile) &&
-                        !s.previewUnavailable &&
-                        !personalAccess.awaitingRecovery(s) &&
-                        s.live == null &&
-                        !state.turnExecution.hasActiveOwner(s) &&
-                        !s.preparingPhonePrompt &&
-                        (
-                            s.nativePending != null ||
-                                s.observedNative != null ||
-                                coldStartRestore.hasDeferredDraft(s) ||
-                                (s.lastCreateKey.isNotBlank() && !s.sessionId.isNullOrBlank() && !s.placeholderSid)
-                        )
-                    ) {
-                        coldStartRestore.restorePending(s)
-                    }
-                }
-                resumeAllowedSubagentWatches(state.sessions.values, ::canDisplayProfile, ::watchSubagents)
-            }
-            val found = botDirectory ?: return@LaunchedEffect
-            if (!profiles.directoryVerified) return@LaunchedEffect
-            val allowed = found.profiles.toSet()
-            resultInbox.retainProfiles(allowed)
-            if (nextProfile != null && nextProfile !in allowed) {
-                botPreferences.select(null)
-                nextProfile = null
-            }
-            groups.retainProfiles(allowed)
-            sprint.retainProfiles(allowed)
-            // An unverified directory has no active routes yet. Only the verified roster can remove bookmarks.
-            wave2.retainAuthorizedProfiles(allowed)
-            if (selectedBotFilter != null && selectedBotFilter !in allowed) selectedBotFilter = null
-            organization.retainProfiles(allowed)
-            readingPositions.retainProfiles(allowed, found.defaultProfile)
-            capabilityReads.retain(allowed)
-            workspaces.retain(verifiedRoutes.toSet() + null)
-            localSearch.retainProfiles(allowed)
-            if (!state.logged) return@LaunchedEffect
-            restoreDefaultBot()
-        }
-        LaunchedEffect(
-            state.logged,
-            state.directory.checkedThrough,
-            state.directory.stored,
-            personalAccess.pending.takeIf { personalAccess.recovering },
-        ) {
-            if (!state.logged) return@LaunchedEffect
-            val released = personalAccess.takeReleased(state.sessions)
-            state.sessions.values.forEach { s ->
-                val observed = s in released && s.observedNative != null && s.nativePending == null
-                if ((!s.directoryViewOnly || observed) &&
-                    canChat(s.botProfile) &&
-                    !s.previewUnavailable &&
-                    !personalAccess.awaitingRecovery(s) &&
-                    s.live == null &&
-                    s.runJob?.isActive != true &&
-                    !s.preparingPhonePrompt &&
-                    (
-                        observed ||
-                            s.nativePending != null ||
-                            coldStartRestore.hasDeferredDraft(s) ||
-                            (s.lastCreateKey.isNotBlank() && !s.sessionId.isNullOrBlank() && !s.placeholderSid)
-                    )
-                ) {
-                    coldStartRestore.restorePending(s)
-                }
-            }
-            resumeAllowedSubagentWatches(released, ::canDisplayProfile, ::watchSubagents)
-        }
-
-        val preferredBot by rememberUpdatedState(nextProfile)
-        val recoveryReady = !personalAccess.recovering || (state.queueRestoreReady && profiles.directoryVerified)
-        LaunchedEffect(
-            activity,
-            historyLoader,
-            profiles.directoryVerified,
-            botDirectory?.profiles,
-            profiles.grantRevision,
-            networkRevision,
-            personalAccess,
-            recoveryReady,
-        ) {
-            if (!recoveryReady) return@LaunchedEffect
-            activity.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                for (sid in personalAccess.pending) {
-                    if (!personalAccess.recovering) {
-                        if (canDisplayProfile(sid.sessionProfile())) historyLoader.loadHistoryPage(sid, 0)
-                        continue
-                    }
-                    val profile = sid.sessionProfile() ?: continue
-                    // Listing a directory and reading one known physical conversation are separate grants.
-                    if (!canDisplayProfile(profile) || sprint.isPhysicalSessionDenied(profile, sid)) continue
-                    val grant = profiles.avatarGrant(profile) ?: continue
-                    val owner = historyLoader.sourceAt(profile)
-                    val auth = state.authGeneration
-
-                    fun current() =
-                        state.logged &&
-                            state.authGeneration == auth &&
-                            state.queueRestoreReady &&
-                            profiles.directoryVerified &&
-                            profiles.avatarGrant(profile) == grant &&
-                            historyLoader.sourceAt(profile) == owner &&
-                            canDisplayProfile(profile) &&
-                            !sprint.isPhysicalSessionDenied(profile, sid)
-                    val result = historyLoader.fetchExactHistoryPage(sid, 0, grant, owner, manual = false, stillCurrent = ::current)
-                    if (result is SessionMessagesOutcome.Success && current()) {
-                        personalAccess.verifiedPhysical(sid, state.sessions.values)
-                        latestOnSessionAvailable(sid)
-                    }
-                }
-            }
-        }
-        // Only the selected instance needs a version read before the user opens the server list.
-        val selectedOrigin = activity.dashboard.servers.firstOrNull { it.origin == api.origin }
-        val connected = !instanceUsesRoute || (network.kind != RouteKind.UNKNOWN && !network.disconnected)
-        val lastObservedNetwork = remember(wave2, state.authGeneration) { mutableStateOf(networkRevision) }
-        LaunchedEffect(activity, wave2, state.authGeneration, networkRevision, selectedOrigin, connected) {
-            if (!connected) return@LaunchedEffect
-            val selected = selectedOrigin ?: return@LaunchedEffect
-            val auth = state.authGeneration
-            activity.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                val changed = lastObservedNetwork.value != networkRevision
-                lastObservedNetwork.value = networkRevision
-                wave2.refreshServerHealth(listOf(selected), auth, force = changed)
-            }
-        }
-        val instanceRevision = if (instanceUsesRoute) networkRevision else 0
-        val readServices = api.services
-        val scheduleProfile =
-            (state.current.botProfile ?: profiles.directory?.defaultProfile)
-                ?.takeIf { profiles.directoryVerified && it in profiles.directory?.profiles.orEmpty() }
-        LaunchedEffect(activity, workspaces, readServices, scheduleProfile, instanceRevision, connected) {
-            val profile = scheduleProfile ?: return@LaunchedEffect
-            if (!connected) return@LaunchedEffect
-            val auth = state.authGeneration
-            val jobs = readServices.rest("/api/cron/jobs", profile = profile)
-            activity.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                pollWorkspaceReads(750, 60_000, { handle401(auth) }, readServices, { listOf(jobs) }) {
-                    prewarmScheduledTasks(api.scheduledTasks(profile, automaticReads = true), workspaces.forProfile(profile))
-                    scheduleCacheRevision++
-                }
-            }
-        }
-        LaunchedEffect(activity, profiles, readServices, instanceRevision, connected) {
-            if (!connected) return@LaunchedEffect
-            val auth = state.authGeneration
-            val directory = listOf(readServices.rest("/api/profiles"), readServices.rest("/api/profiles/active"))
-            activity.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                launch {
-                    pollWorkspaceReads(0, 60_000, { handle401(auth) }, readServices, { directory }) {
-                        profiles.refreshInForeground(preferredBot)
-                    }
-                }
-                launch {
-                    try {
-                        val target = readServices.rest("/api/auth/me")
-                        if (!readServices.local) readServices.awaitRead(target)
-                        val epoch = readServices.epochFor(target)
-                        val info = api.capabilities.accountInfo()
-                        if (state.logged &&
-                            state.authGeneration == auth &&
-                            readServices === api.services &&
-                            readServices.epochFor(target) == epoch
-                        ) {
-                            accountInfo = info
-                            if (info != null) connectionStatus = ServerHealthState.HEALTHY
-                        }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (error: ApiException) {
-                        if (error.httpCode == 401) {
-                            handle401(auth)
-                        } else if (state.logged && state.authGeneration == auth) {
-                            connectionStatus = ServerHealthState.UNKNOWN
-                        }
-                    } catch (_: Exception) {
-                        if (state.logged && state.authGeneration == auth) {
-                            connectionStatus = ServerHealthState.UNREACHABLE
-                        }
-                    }
-                }
-            }
-        }
-        LaunchedEffect(activity, groups, verifiedRoutes, profiles.directoryVerified, readServices, instanceRevision, connected) {
-            if (!connected || !profiles.directoryVerified || verifiedRoutes.isEmpty()) return@LaunchedEffect
-            val auth = state.authGeneration
-            activity.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                for (host in verifiedRoutes) {
-                    val gateway = readServices.gatewayReads(host)
-                    launch {
-                        val seats = gateway + readServices.rpc("groups.capabilities", host)
-                        pollWorkspaceReads(150, 60_000, { handle401(auth) }, readServices, { seats }) { groups.seats(host) }
-                    }
-                    launch {
-                        val rooms = gateway + readServices.rpc("groups.list", host)
-                        pollWorkspaceReads(400, 45_000, { handle401(auth) }, readServices, { rooms }) {
-                            groups.refreshRooms(host, manual = false)
-                        }
-                    }
-                }
-            }
-        }
-        LaunchedEffect(activity, workspaces, verifiedRoutes, readServices, instanceRevision, connected) {
-            if (!connected) return@LaunchedEffect
-            val auth = state.authGeneration
-            activity.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                for ((index, profile) in verifiedRoutes.withIndex()) {
-                    launch {
-                        // A comparison uses REST history only. No ticket, socket, attach or session activation.
-                        pollWorkspaceReads(1_500 + index * 250L, 90_000, { handle401(auth) }, readServices, { emptyList() }) {
-                            prewarmParallelComparisons(
-                                ParallelStore(branchPrefs(profile)),
-                                api.parallelBackend(api.nativeGateway.forSession(profile)),
-                                workspaces.forProfile(profile),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        val queueRoute = remember(state, api, state.authGeneration) { QueueRouteGuard(taskAccess.routeEpoch) }
-        DisposableEffect(activity, transcripts, directoryPolling, verifiedRoutes, networkRevision, network.epoch) {
-            val auth = state.authGeneration
-            val dispatchRoute = taskAccess.routeEpoch
-            queueRoute.changed(dispatchRoute, state.sessions.values + state.composer)
-            val lifecycle = activity.lifecycle
-            var visible by mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
-            val observer =
-                LifecycleEventObserver { owner, _ ->
-                    visible = owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-                }
-            lifecycle.addObserver(observer)
-            // One dispatcher for the composer and bubble. Directory polling still stops with the activity.
-            val worker =
-                state.appScope.launch {
-                    fun dispatchFor(s: SessionState): QueueDispatch? {
-                        if (s.queue.entries.isEmpty() ||
-                            !canChat(s.botProfile) ||
-                            isSessionDenied(s) ||
-                            taskAccess.routeEpoch != dispatchRoute ||
-                            sprint.serverQueueHeld[s.key] == true ||
-                            sprint.serverQueueResuming[s.key] == true
-                        ) {
-                            return null
-                        }
-                        // Keep FIFO through the last explicit bubble reply, even if its window has since closed.
-                        if (!visible && s.queue.entries.none { it.fromBubble }) return null
-                        val states = state.directory.activities
-                        val verified = activeProfiles[s.botProfile]
-                        if (verified == null && !s.queueIdleConfirmed && s.attachmentState != AttachmentState.Detached) return null
-                        val known = verified == true
-                        val index = directoryRouter.identityIndex()
-                        if (index.crossesForkBoundary(s)) return null
-                        val status = index.sessionActivity(s, states)
-                        if (status != null) return s.queueDispatch(known, status)
-                        val row = index.findDirectoryEntry(s)
-                        return s.queueDispatch(known, row?.activityIn(states, index.forkChildKeys))
-                    }
-                    snapshotFlow {
-                        if (!state.queueRestoreReady) return@snapshotFlow emptyList()
-                        state.sessions.values.mapNotNull(::dispatchFor)
-                    }.collect { candidates ->
-                        for (candidate in candidates) {
-                            val (s, head, verifyIdle) = candidate
-                            if (!state.logged || state.authGeneration != auth || state.sessions[s.key] !== s) continue
-                            if (dispatchFor(s) != candidate) continue
-                            s.live?.takeIf { it.finished }?.let { commitTurn(s, it) }
-                            if (verifyIdle) {
-                                // session.resume opens a conversation and may clear notifications.
-                                // Wait for the already running activity stream. If the server
-                                // cannot verify the target, leave the original queue for review.
-                                if (s.attachmentState == AttachmentState.Detached || activeProfiles[s.botProfile] == false) {
-                                    s.pausePendingQueue("请打开原会话，核对队列后继续发送。")
-                                }
-                            } else {
-                                startNative(s, head.text, head.id, fromQueue = true, attachments = head.attachments)
-                            }
-                        }
-                    }
-                }
-            onDispose {
-                worker.cancel()
-                lifecycle.removeObserver(observer)
-            }
-        }
-        LaunchedEffect(activity, transcripts, directoryPolling, verifiedRoutes, networkRevision) {
-            val auth = state.authGeneration
-            val gatewayAuth = api.nativeGateway.authenticationGeneration
-            activity.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                try {
-                    for (profile in verifiedRoutes) {
-                        launch {
-                            api.nativeGateway
-                                .forSession(profile)
-                                .directoryChanges
-                                .collect { change ->
-                                    if (change.profile == profile && state.logged && state.authGeneration == auth) {
-                                        directoryPolling.hinted(change)
-                                    }
-                                }
-                        }
-                        launch {
-                            api.nativeGateway
-                                .forSession(profile)
-                                .groupChanges
-                                .collectRoomRefreshes(profile, notify = { groups.handleGroupChangeHint(it) }) { rooms ->
-                                    if (!state.logged ||
-                                        state.authGeneration != auth ||
-                                        readServices !== api.services ||
-                                        gatewayAuth != api.nativeGateway.authenticationGeneration
-                                    ) {
-                                        return@collectRoomRefreshes
-                                    }
-                                    try {
-                                        groups.refreshRooms(profile, rooms, manual = false)
-                                    } catch (cancelled: CancellationException) {
-                                        throw cancelled
-                                    } catch (_: Exception) {
-                                        // Best-effort room refresh.
-                                    }
-                                }
-                        }
-                        launch {
-                            api.nativeGateway
-                                .forSession(profile)
-                                .btwEvents
-                                .collect { signal -> sprint.onBtwNotification(signal) }
-                        }
-                        launch {
-                            api.nativeGateway
-                                .forSession(profile)
-                                .backgroundEvents
-                                .collect { signal -> wave2.onBackgroundEvent(signal) }
-                        }
-                        launch {
-                            api.nativeGateway
-                                .forSession(profile)
-                                .moaEvents
-                                .collect { signal -> wave2.onMoaEvent(signal) }
-                        }
-                        launch {
-                            api.nativeGateway
-                                .forSession(profile)
-                                .reactionEvents
-                                .collect { signal -> wave2.onReactionEvent(signal) }
-                        }
-                    }
-                    for (profile in verifiedRoutes) {
-                        suspend fun watchActivity(activityGrant: Long) {
-                            try {
-                                api.nativeGateway.forSession(profile).watchSessionActivity(
-                                    gatewayAuth,
-                                    isRelevant = { id ->
-                                        val qualified = profileSessionKey(profile, id)
-                                        val forkChildKeys = currentForkChildKeys()
-                                        val forkParents = currentForkParentMap()
-                                        state.directory.sessions().any {
-                                            val row = it.normalizedForForks(forkChildKeys, forkParents)
-                                            qualified in row.aliases ||
-                                                qualified == row.storedSessionId ||
-                                                qualified == row.sessionId
-                                        } ||
-                                            state.sessions.values.any {
-                                                it.botProfile == profile &&
-                                                    it.sessionId == id &&
-                                                    it.live?.native != null
-                                            }
-                                    },
-                                ) { snapshot ->
-                                    if (state.authGeneration == auth &&
-                                        state.logged &&
-                                        gatewayAuth == api.nativeGateway.authenticationGeneration &&
-                                        profiles.directoryVerified &&
-                                        profiles.avatarGrant(profile) == activityGrant
-                                    ) {
-                                        val reconnected = activeProfiles[profile] != true && snapshot != null
-                                        val observed = observedActivity(profile)
-                                        if (reconnected && activeProfiles[profile] == false) {
-                                            observed?.invalidateDirectory()
-                                            directoryPolling.changed(profile)
-                                        }
-                                        activeProfiles[profile] = snapshot != null
-                                        if (profile == primaryBot) directoryPolling.setChangeEventsAvailable(snapshot?.changeEvents == true)
-                                        if (snapshot == null) {
-                                            observed?.receiveSnapshot(state.sessions.values, null, ::canObserve)
-                                        } else {
-                                            val before = state.directory.activities.filterKeys { it.sessionProfile() == profile }
-                                            val updated = snapshot.states.mapKeys { profileSessionKey(profile, it.key) }
-                                            if (before != updated) {
-                                                val started =
-                                                    updated.any { (id, status) ->
-                                                        status != NativeSessionActivity.Idle &&
-                                                            (before[id] == null || before[id] == NativeSessionActivity.Idle)
-                                                    }
-                                                if (started) observed?.invalidateDirectory()
-                                                directoryPolling.changed(profile)
-                                            }
-                                            val otherProfiles = state.directory.activities.filterKeys { it.sessionProfile() != profile }
-                                            state.directory =
-                                                state.directory.copy(
-                                                    activities =
-                                                        otherProfiles + updated,
-                                                )
-                                            if (observed != null) {
-                                                observed.receiveSnapshot(state.sessions.values, updated, ::canObserve)
-                                                reconcileObservedActivity(observed)
-                                            }
-                                            for (s in state.sessions.values) {
-                                                if (s.botProfile != profile) continue
-                                                val id = s.sessionId ?: continue
-                                                val turn = s.live ?: continue
-                                                val status = snapshot.states[id]
-                                                if ((reconnected || before[profileSessionKey(profile, id)] != status) &&
-                                                    turn.native?.recoveryAction == NativeRecoveryAction.Reconnect &&
-                                                    s.runJob?.isActive != true &&
-                                                    s.nativePending?.hasSubmissionRisk == true
-                                                ) {
-                                                    inspectInterrupted(s, turn, manual = false)
-                                                }
-                                                if (status == null || status == NativeSessionActivity.Idle) {
-                                                    turn.native?.checkAfterSilence(turn)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            } catch (error: ApiException) {
-                                if (error.httpCode == 401) handle401(auth)
-                            }
-                        }
-
-                        launch {
-                            snapshotFlow {
-                                // The revision tracks mutations of the grant map. Only this profile's value restarts its reader.
-                                profiles.grantRevision
-                                profiles.avatarGrant(profile)
-                            }.collectLatest { grant ->
-                                if (activeProfiles.remove(profile) != null) {
-                                    observationCoordinator.resetActivity(profile)
-                                    directoryPolling.changed(profile)
-                                }
-                                if (grant != null) watchActivity(grant)
-                            }
-                        }
-                    }
-                    launch {
-                        var lastDirectoryCheck = 0L
-                        snapshotFlow { Triple(state.directory.checkedThrough, visibleSessions, state.directory.activities) }
-                            .collect { (checkedThrough, visible, _) ->
-                                val rows = state.directory.sessions()
-                                val selected = state.current
-                                val previewIndex = directoryRouter.identityIndex()
-                                val forkChildKeys = previewIndex.forkChildKeys
-                                rows.firstOrNull { previewIndex.findLocalSession(it, listOf(selected)) === selected }?.let { entry ->
-                                    if (!isSessionDenied(selected) && (selected.live?.finished != false || selected.messages.isEmpty())) {
-                                        directorySession(entry)
-                                        historyLoader.requestSessionHistory(selected)
-                                    }
-                                }
-                                val candidates =
-                                    state.directory.previewCandidates(visible, forkChildKeys) { row ->
-                                        val owner = row.sessionId.sessionProfile()
-                                        owner != null &&
-                                            canListSessions(owner) &&
-                                            profiles.avatarGrant(owner) != null &&
-                                            row.allKnownKeys().all { key ->
-                                                key.sessionProfile() == owner && !taskAccess.sessionHidden(owner, key.rawSessionId())
-                                            }
-                                    }
-                                transcripts.prefetch(
-                                    candidates.mapNotNull { entry ->
-                                        val s = previewIndex.findLocalSession(entry, state.sessions.values)
-                                        val version = entry.transcriptFingerprint()
-                                        version.takeUnless {
-                                            s?.appliedHistory == it || (s?.live?.finished == false && s.messages.isNotEmpty())
-                                        }
-                                    },
-                                    retryFailed = checkedThrough > lastDirectoryCheck,
-                                )
-                                lastDirectoryCheck = checkedThrough
-                            }
-                    }
-                    // Waiting for the verified Bot list is not a failed directory request.
-                    if (verifiedRoutes.isNotEmpty()) directoryPolling.whileVisible()
-                } finally {
-                    activeProfiles.clear()
-                    observationCoordinator.resetActivity()
-                    state.sessions.values.forEach {
-                        it.queueIdleConfirmed = false
-                        if (it.live == null && it.runJob?.isActive != true && it.attachmentState == AttachmentState.Attached) {
-                            it.attachmentState = AttachmentState.Detached
-                        }
-                    }
-                    directoryPolling.setChangeEventsAvailable(false)
-                    transcripts.pausePrefetch()
-                }
-            }
-        }
+        RootLoggedEffects(
+            activity = activity,
+            state = state,
+            api = api,
+            profiles = profiles,
+            groups = groups,
+            sprint = sprint,
+            workspaces = workspaces,
+            localSearch = localSearch,
+            organization = organization,
+            readingPositions = readingPositions,
+            capabilityReads = capabilityReads,
+            resultInbox = resultInbox,
+            wave2 = wave2,
+            botDirectory = botDirectory,
+            botPreferences = botPreferences,
+            coldStartRestore = coldStartRestore,
+            historyLoader = historyLoader,
+            personalAccess = personalAccess,
+            directoryRouter = directoryRouter,
+            directoryPolling = directoryPolling,
+            observationCoordinator = observationCoordinator,
+            transcripts = transcripts,
+            taskAccess = taskAccess,
+            network = network,
+            networkRevision = networkRevision,
+            instanceUsesRoute = instanceUsesRoute,
+            verifiedRoutes = verifiedRoutes,
+            activeProfiles = activeProfiles,
+            primaryBot = primaryBot,
+            inviteGroup = inviteGroup,
+            getVisibleSessions = { visibleSessions },
+            getDetachedSearchMatch = { detachedSearchMatch },
+            clearDetachedSearchMatch = { detachedSearchMatch = null },
+            getCachedLocation = { cachedLocation },
+            clearCachedLocation = { cachedLocation = null },
+            getNextProfile = { nextProfile },
+            clearNextProfile = { nextProfile = null },
+            getSelectedBotFilter = { selectedBotFilter },
+            clearSelectedBotFilter = { selectedBotFilter = null },
+            onScheduleCacheUpdated = { scheduleCacheRevision++ },
+            onAccountInfo = { accountInfo = it },
+            onConnectionStatus = { connectionStatus = it },
+            latestOnSessionAvailable = latestOnSessionAvailable,
+            canDisplayProfile = ::canDisplayProfile,
+            canChat = ::canChat,
+            canListSessions = ::canListSessions,
+            isSessionDenied = ::isSessionDenied,
+            canObserve = ::canObserve,
+            handle401 = ::handle401,
+            watchSubagents = ::watchSubagents,
+            commitTurn = ::commitTurn,
+            startNative = { s, text, key, fromQueue, attachments ->
+                startNative(s, text, key, fromQueue = fromQueue, attachments = attachments)
+            },
+            inspectInterrupted = { s, turn, manual -> inspectInterrupted(s, turn, manual = manual) },
+            restoreDefaultBot = ::restoreDefaultBot,
+            directorySession = ::directorySession,
+            observedActivity = ::observedActivity,
+            reconcileObservedActivity = ::reconcileObservedActivity,
+            currentForkChildKeys = ::currentForkChildKeys,
+            currentForkParentMap = ::currentForkParentMap,
+            branchPrefs = ::branchPrefs,
+        )
     }
 
     LaunchedEffect(state.logged) {
@@ -5049,179 +4565,26 @@ internal fun Root(
         if (opened) reads.entering(state.current, snapshot)
         opened
     }
-    LaunchedEffect(activity.pendingQuickReplyReturn, profiles.directoryVerified, state.logged) {
-        val record = activity.pendingQuickReplyReturn ?: return@LaunchedEffect
-        if (!state.logged || !profiles.directoryVerified) return@LaunchedEffect
-        if (!activity.consumeQuickReplyReturn(record)) return@LaunchedEffect
-        val activeAccount = dashboardAccount
-        val matchesAccount =
-            activeAccount != null &&
-                externalHandoffAccountHash(activeAccount.storage.identity) == record.accountKeyHash &&
-                activeAccount.api.origin
-                    .toString()
-                    .trimEnd('/') == record.origin.trimEnd('/')
-        if (!matchesAccount ||
-            !canListSessions(record.profile) ||
-            taskAccess.sessionHidden(record.profile, record.sessionId)
-        ) {
-            Toast.makeText(ctx, "请连接原账号后打开原会话核对草稿。", Toast.LENGTH_LONG).show()
-            return@LaunchedEffect
-        }
-        val opened =
-            openWorkspaceSession(record.sessionId, profile = record.profile) { target, directory ->
-                target.botProfile == record.profile &&
-                    target.hostedRoomKey == null &&
-                    !target.previewUnavailable &&
-                    !isSessionDenied(target) &&
-                    directory?.archived != true &&
-                    directory?.allKnownKeys()?.any { taskAccess.sessionHidden(record.profile, it) } != true
-            }
-        if (opened) {
-            val current = state.current
-            if (current.botProfile == record.profile &&
-                current.sessionId == record.sessionId &&
-                current.hostedRoomKey == null &&
-                !current.placeholderSid &&
-                !current.previewUnavailable &&
-                !isSessionDenied(current) &&
-                !taskAccess.sessionHidden(record.profile, record.sessionId)
-            ) {
-                current.absorbPendingExternalDrafts(
-                    state.drafts,
-                    localSessionSlot(record.profile, record.sessionId, localArchive = false),
-                )
-            }
-        }
-    }
-    val currentProgressJumpLocale by rememberUpdatedState(LocalHermesLocale.current)
-    LaunchedEffect(
-        activity.pendingAgentProgressJump,
-        profiles.directoryVerified,
-        profiles.directoryDenied,
-        state.logged,
-        state.restored,
-        parity.agentProgressPublisher,
-    ) {
-        val route = activity.pendingAgentProgressJump ?: return@LaunchedEffect
-        if (!state.logged) {
-            if (activity.consumeAgentProgressJump(route)) {
-                Toast.makeText(ctx, AgentProgressCopy.staleJumpNoAccount(currentProgressJumpLocale), Toast.LENGTH_LONG).show()
-            }
-            return@LaunchedEffect
-        }
-        if (profiles.directoryDenied) {
-            if (activity.consumeAgentProgressJump(route)) {
-                Toast.makeText(ctx, AgentProgressCopy.staleJumpDenied(currentProgressJumpLocale), Toast.LENGTH_LONG).show()
-            }
-            return@LaunchedEffect
-        }
-        if (!state.restored || !profiles.directoryVerified) return@LaunchedEffect
-        if (!activity.consumeAgentProgressJump(route)) return@LaunchedEffect
-        val authorizedSet =
-            filterAuthorizedProgressProfiles(
-                profiles = verifiedRoutes,
-                isDirectoryDenied = { prof -> !canListSessions(prof) },
-            )
-        val localCandidates =
-            buildList {
-                addAll(state.sessions.values)
-                if (state.sessions[state.composer.key] !== state.composer) add(state.composer)
-            }
-        val localMatches =
-            localCandidates.filter { target ->
-                target.botProfile == route.profileKey &&
-                    target.hostedRoomKey == null &&
-                    !target.stale &&
-                    !target.archivedKnown &&
-                    !isSessionDenied(target) &&
-                    (
-                        target.sessionId == route.sessionKey ||
-                            target.storedSessionId == route.sessionKey ||
-                            target.key == route.sessionKey
-                    )
-            }
-        val localTarget = localMatches.singleOrNull()
-        val dirKey = profileSessionKey(route.profileKey, route.sessionKey)
-        val dirMatches =
-            state.directory.sessions().filter { row ->
-                row.sessionId == dirKey || row.storedSessionId == dirKey
-            }
-        val dirTarget = dirMatches.singleOrNull()
-        val validation =
-            validateAgentProgressJumpRoute(
-                route = route,
-                activeAccountId = accountKey,
-                activeServerOrigin = api.origin.toString(),
-                authorizedProfiles = authorizedSet,
-                isExpiredOrDismissed = parity.agentProgressPublisher.isRouteDismissedOrSuperseded(route),
-                isSessionValid = { profileKey, sessionKey, runKey ->
-                    when {
-                        localMatches.size > 1 || dirMatches.size > 1 -> false
-                        localTarget != null -> {
-                            val live = localTarget.live
-                            val runValid =
-                                isAgentProgressLocalRunValid(
-                                    routeRunKey = runKey,
-                                    routeSessionKey = sessionKey,
-                                    liveRunKey = live?.startedAt?.toString(),
-                                    liveFinished = live?.finished == true,
-                                )
-                            val dirBlocked =
-                                dirTarget != null &&
-                                    (
-                                        dirTarget.archived ||
-                                            !dirTarget.allowsWorkspaceTarget(profileKey) {
-                                                taskAccess.sessionHidden(profileKey, it)
-                                            }
-                                    )
-                            runValid && !dirBlocked
-                        }
-                        dirTarget != null ->
-                            !dirTarget.archived &&
-                                dirTarget.allowsWorkspaceTarget(profileKey) {
-                                    taskAccess.sessionHidden(profileKey, it)
-                                } &&
-                                !taskAccess.sessionHidden(profileKey, sessionKey)
-                        else -> false
-                    }
-                },
-            )
-        if (validation !is AgentProgressJumpValidation.Valid) {
-            Toast.makeText(ctx, AgentProgressCopy.staleJumpDenied(currentProgressJumpLocale), Toast.LENGTH_LONG).show()
-            return@LaunchedEffect
-        }
-        if (!scheduleNavigation.canLeaveWorkspace() || !scheduleNavigation.canLeavePane()) {
-            Toast.makeText(ctx, AgentProgressCopy.staleJumpFinishEdit(currentProgressJumpLocale), Toast.LENGTH_LONG).show()
-            return@LaunchedEffect
-        }
-        val opened =
-            when {
-                localTarget != null ->
-                    openLocalEntry(
-                        ConversationReads.Entry(localTarget, localSnapshot(localTarget)),
-                    )
-                dirTarget != null -> {
-                    val sid = dirTarget.sessionId.rawSessionId().ifBlank { route.sessionKey }
-                    openWorkspaceSession(
-                        id = sid,
-                        profile = route.profileKey,
-                    ) { target, directory ->
-                        target.botProfile == route.profileKey &&
-                            target.hostedRoomKey == null &&
-                            !target.previewUnavailable &&
-                            !isSessionDenied(target) &&
-                            directory?.archived != true &&
-                            directory?.allKnownKeys()?.any {
-                                taskAccess.sessionHidden(route.profileKey, it)
-                            } != true
-                    }
-                }
-                else -> false
-            }
-        if (!opened) {
-            Toast.makeText(ctx, AgentProgressCopy.staleJumpOpenFailed(currentProgressJumpLocale), Toast.LENGTH_LONG).show()
-        }
-    }
+    RootQuickReplyAndProgressJumpEffects(
+        activity = activity,
+        ctx = ctx,
+        state = state,
+        api = api,
+        accountKey = accountKey,
+        dashboardAccount = dashboardAccount,
+        profiles = profiles,
+        parity = parity,
+        taskAccess = taskAccess,
+        scheduleNavigation = scheduleNavigation,
+        verifiedRoutes = verifiedRoutes,
+        canListSessions = ::canListSessions,
+        isSessionDenied = ::isSessionDenied,
+        localSnapshot = ::localSnapshot,
+        openLocalEntry = ::openLocalEntry,
+        openWorkspaceSession = { id, profile, beforeOpen ->
+            openWorkspaceSession(id, profile = profile, beforeOpen = beforeOpen)
+        },
+    )
 
     fun reviewTask(
         item: CommandCenterItem,
@@ -5400,106 +4763,6 @@ internal fun Root(
             tap.target(visibleResults, receipts.entries)
         }
     val requestedSource = requestedItem?.source
-    var retryNotice by remember(activeResult) { mutableStateOf(false) }
-    val hiddenResult =
-        requestedSource?.takeIf { source ->
-            minimal &&
-                !profiles.directoryDenied &&
-                !profiles.loginExpired &&
-                source.confirmStandardMode(
-                    verified = profiles.directoryVerified && source.profile in verifiedRoutes,
-                    refreshFailed = !profiles.directoryVerified && !profiles.directoryDenied && profiles.directoryError.isNotBlank(),
-                    cachedGrant = source.profile?.let(profiles::avatarGrant) != null,
-                )
-        }
-    val canOpenResult = requestedResult == null || scheduleNavigation.canLeaveWorkspace() && scheduleNavigation.canLeavePane()
-    ResultNoticeEffect(
-        requestedResult,
-        { requestedResult },
-        activeResult,
-        state.logged,
-        requestedSource,
-        retryNotice,
-        profiles.directoryVerified,
-        profiles.directoryDenied,
-        profiles.directoryError,
-        minimal,
-        canOpenResult,
-    ) { tap ->
-        if (activeResult == null || !resultLock.unlocked() || !resultInbox.validNotification(tap)) {
-            requestedResult = null
-            return@ResultNoticeEffect
-        }
-        val key = tap.key
-        if (!canOpenResult || retryNotice) return@ResultNoticeEffect
-        if (!state.logged || hiddenResult != null) return@ResultNoticeEffect
-        if (!profiles.directoryVerified && !profiles.directoryDenied && profiles.directoryError.isBlank()) return@ResultNoticeEffect
-        val account = dashboardAccount
-        if (account == null ||
-            requestedItem == null ||
-            requestedSource == null ||
-            !requestedSource.visibleTo(resultProfiles) ||
-            profiles.directoryDenied ||
-            minimal &&
-            requestedSource.kind != ResultKind.Native
-        ) {
-            requestedResult = null
-            state.hint = "此结果目前无法访问"
-            return@ResultNoticeEffect
-        }
-        val generation = state.authGeneration
-        val review =
-            reviewResultNotice(account, requestedItem, profiles, sprint, groups, ::evictUnavailablePhysicalSession) {
-                requestedResult === tap &&
-                    noticeOpenings.permitted() &&
-                    state.logged &&
-                    state.authGeneration == generation &&
-                    activity.dashboard.account === account &&
-                    resultInbox.validNotification(tap) &&
-                    resultLock.unlocked()
-            }
-        currentCoroutineContext().ensureActive()
-        if (requestedResult !== tap) return@ResultNoticeEffect
-        if (!noticeOpenings.permitted()) {
-            requestedResult = null
-            return@ResultNoticeEffect
-        }
-        if (review.access == ResultNoticeAccess.Retry && resultInbox.validNotification(tap)) {
-            retryNotice = true
-            return@ResultNoticeEffect
-        }
-        requestedResult = null
-        if (review.result == null || !resultInbox.validNotification(tap)) {
-            resultInbox.invalidateDeniedNotifications()
-            state.hint = "无法核实这条通知，请回到消息列表查看"
-            return@ResultNoticeEffect
-        }
-        cachedNotice = key.takeIf { review.access == ResultNoticeAccess.Cached }
-        if (resultInbox.currentResult(requestedItem, resultEpoch)) {
-            openResult = ResultReadingTarget(requestedItem, resultEpoch, review.result)
-        }
-    }
-    if (activeResult != null && state.logged && canOpenResult && !minimal && requestedSource?.kind == ResultKind.Group) {
-        GroupNoticeProgress(
-            retryNotice,
-            onRetry = { if (requestedResult === activeResult) retryNotice = false },
-            onDismiss = { if (requestedResult === activeResult) requestedResult = null },
-        )
-    }
-    val displayed = openResult
-    val shownEntry =
-        displayed?.let { target ->
-            resultEntries.singleOrNull { entry ->
-                target.stored.key == entry.key &&
-                    target.display(entry) != null &&
-                    noticeOpenings.permitted() &&
-                    resultInbox.currentResult(entry, target.epoch)
-            }
-        }
-    LaunchedEffect(displayed, shownEntry) {
-        if (displayed != null && openResult === displayed && shownEntry == null) openResult = null
-    }
-
     fun openResultDiscussion(
         item: TaskResult,
         generation: Int,
@@ -5556,73 +4819,39 @@ internal fun Root(
         return true
     }
 
-    if (displayed != null && shownEntry != null) {
-        val entry = shownEntry
-        val item = requireNotNull(displayed.display(entry))
-        val source = item.source
-        val storageSession =
-            state.sessions.values.singleOrNull {
-                item.storageIssue != null &&
-                    source.kind == ResultKind.Native &&
-                    source.profile == it.botProfile &&
-                    source.owner == it.sessionId &&
-                    !it.previewUnavailable &&
-                    !isSessionDenied(it)
-            }
-        val checkAuth = state.authGeneration
-        ResultDialog(
-            item,
-            resultProfiles,
-            cachedOnly = cachedNotice == item.key,
-            onRead = {
-                if (entry.unread) {
-                    resultInbox.readVisibleBatch(
-                        displayed.epoch,
-                        listOf(entry),
-                        allowed = {
-                            state.logged &&
-                                state.authGeneration == checkAuth &&
-                                openResult === displayed &&
-                                noticeOpenings.permitted() &&
-                                resultLock.unlocked() &&
-                                canPresentResult(entry.source)
-                        },
-                        markNotes = {},
-                    )
-                }
-            },
-            onSource =
-                if (cachedNotice != item.key &&
-                    (source.kind == ResultKind.Native || source.kind == ResultKind.Group) &&
-                    source.profile != null &&
-                    canDisplayProfile(source.profile)
-                ) {
-                    {
-                        if (openResultDiscussion(item, checkAuth, entry, displayed.epoch, displayed)) {
-                            openResult = null
-                        } else {
-                            state.hint = "无法核实原讨论，请回到消息列表查看"
-                        }
-                    }
-                } else {
-                    null
-                },
-            onDismiss = { if (openResult === displayed) openResult = null },
-            onCheckStorage =
-                storageSession?.takeUnless { cachedNotice == item.key }?.let { original ->
-                    suspend {
-                        resultInbox.checkReplyStorage(item, original, sprint, checkAuth) {
-                            state.logged &&
-                                state.authGeneration == checkAuth &&
-                                openResult === displayed &&
-                                resultInbox.currentResult(entry, displayed.epoch) &&
-                                state.sessions[original.key] === original &&
-                                canDisplayProfile(source.profile)
-                        }
-                    }
-                },
-        )
-    }
+    RootResultNoticeHost(
+        activity = activity,
+        state = state,
+        dashboardAccount = dashboardAccount,
+        profiles = profiles,
+        sprint = sprint,
+        groups = groups,
+        resultInbox = resultInbox,
+        noticeOpenings = noticeOpenings,
+        resultLock = resultLock,
+        resultProfiles = resultProfiles,
+        resultEntries = resultEntries,
+        resultEpoch = resultEpoch,
+        minimal = minimal,
+        activeResult = activeResult,
+        requestedResult = requestedResult,
+        getRequestedResult = { requestedResult },
+        setRequestedResult = { requestedResult = it },
+        requestedItem = requestedItem,
+        requestedSource = requestedSource,
+        hiddenResult = hiddenResult,
+        canOpenResult = canOpenResult,
+        openResult = openResult,
+        getOpenResult = { openResult },
+        setOpenResult = { openResult = it },
+        cachedNotice = cachedNotice,
+        setCachedNotice = { cachedNotice = it },
+        canDisplayProfile = ::canDisplayProfile,
+        isSessionDenied = ::isSessionDenied,
+        canPresentResult = ::canPresentResult,
+        evictUnavailablePhysicalSession = ::evictUnavailablePhysicalSession,
+        openResultDiscussion = ::openResultDiscussion,
+    )
     LaunchedEffect(requestedPrompt, inboxItems) {
         val target = requestedPrompt ?: return@LaunchedEffect
         if (target.section == null &&
@@ -5668,93 +4897,32 @@ internal fun Root(
         if (resultInbox.currentResult(current, resultEpoch)) openResult = ResultReadingTarget(current, resultEpoch)
     }
 
-    parity.review?.let { selection ->
-        val source = selection.item.source
-        val owner = source.owner
-        val targetProfile = source.profile
-
-        fun currentReview() =
-            parity.review === selection &&
-                taskAccess.active &&
-                navigation.overlay == selection.origin.overlay &&
-                navigation.workspace == selection.origin.workspace &&
-                state.current.key == selection.origin.sessionKey
-        TemporaryTaskSheet(
-            selection = selection,
-            access = taskAccess,
-            scope = scope,
-            markers = markers,
-            artifacts = accountLibrary.visible,
-            onOpenArtifact = { artifact ->
-                if (currentReview() && navigation.isCurrentOrigin(selection.origin, state.current) && accountLibrary.canRead(artifact)) {
-                    parity.review = null
-                    parity.activeRoute = null
-                    navigation.showDetail(HermesWorkspace.Library(artifact.profile, artifact.id))
-                }
-            },
-            allowSessionApproval = canChat(targetProfile) && isPrivateAuthorityContract(chatContracts[targetProfile]),
-            progressiveLongerApproval = minimal,
-            current = ::currentReview,
-            onStop = { item ->
-                if (currentReview()) {
-                    parity.review = null
-                    parity.chooseStop(state.current, source.location, item)
-                }
-            },
-            onEnter = enter@{ item ->
-                if (!currentReview() ||
-                    !navigation.isCurrentOrigin(selection.origin, state.current) ||
-                    owner == null ||
-                    !taskAccess.retains(owner, source.sessionId?.takeIf(String::isNotBlank)) ||
-                    !scheduleNavigation.canLeaveWorkspace() ||
-                    !scheduleNavigation.canLeavePane()
-                ) {
-                    parity.review = null
-                    state.hint = "原页面已变化。请重新选择任务。"
-                    return@enter
-                }
-                val exact = taskAccess.resolve(source.location, true)
-                val sid = source.sessionId
-                val entered =
-                    when {
-                        exact != null -> openLocalEntry(ConversationReads.Entry(exact, localSnapshot(exact)))
-                        source.location != null || sid.isNullOrBlank() -> false
-                        else ->
-                            openWorkspaceSession(
-                                sid,
-                                profile = targetProfile,
-                                sourceHint = if (source.schedule != null) "cron" else null,
-                            ) { target, entry ->
-                                taskAccess.retains(owner, sid) &&
-                                    target.botProfile == targetProfile &&
-                                    !isSessionDenied(target) &&
-                                    !target.previewUnavailable &&
-                                    entry?.allKnownKeys()?.none { taskAccess.sessionHidden(targetProfile, it) } != false
-                            }
-                    }
-                parity.review = null
-                if (!entered) {
-                    state.hint = "无法核实原对话。请刷新后查看。"
-                    return@enter
-                }
-                parity.activeRoute = null
-                if (exact != null && item.source.pendingCard(exact) != null) {
-                    requestedPrompt = InboxTarget.Prompt(exact.key, exact.live?.startedAt, source.prompt?.promptSection())
-                }
-            },
-            onDismiss = { if (parity.review === selection) parity.review = null },
-            approvalJobSelections = approvalJobSelections,
-            approvalAccountKey = accountKey,
-        )
-    }
-
-    if (showResults && state.logged) {
-        ResultHistoryDialog(
-            onDismiss = { showResults = false },
-            results = resultEntries,
-            onResult = ::showResultDetails,
-        )
-    }
+    RootTemporaryTaskSheetHost(
+        state = state,
+        parity = parity,
+        taskAccess = taskAccess,
+        navigation = navigation,
+        scheduleNavigation = scheduleNavigation,
+        scope = scope,
+        markers = markers,
+        accountLibrary = accountLibrary,
+        chatContracts = chatContracts,
+        minimal = minimal,
+        showResults = showResults,
+        onDismissResults = { showResults = false },
+        resultEntries = resultEntries,
+        onShowResultDetails = ::showResultDetails,
+        setRequestedPrompt = { requestedPrompt = it },
+        canChat = ::canChat,
+        isSessionDenied = ::isSessionDenied,
+        localSnapshot = ::localSnapshot,
+        openLocalEntry = ::openLocalEntry,
+        openWorkspaceSession = { id, profile, sourceHint, beforeOpen ->
+            openWorkspaceSession(id, profile = profile, sourceHint = sourceHint, beforeOpen = beforeOpen)
+        },
+        approvalJobSelections = approvalJobSelections,
+        accountKey = accountKey,
+    )
     var memberApproval by remember(profiles, currentRoom?.key) { mutableStateOf<GroupSeatApproval?>(null) }
     val approvalMemberId = memberApproval?.member?.id
 
@@ -5973,10 +5141,12 @@ internal fun Root(
     val homeMotion = rememberSlidingMotion(navigation.tab.ordinal)
     var pendingStandard by remember(navigation, usageMode) { mutableStateOf<StandardModeDestination?>(null) }
 
-    fun actionLabel(key: AppStringKey): (HermesLocale) -> String = { AppStrings.resolve(it, key) }
+    fun actionLabel(
+        @StringRes resId: Int,
+    ): (Resources) -> String = { it.getString(resId) }
 
     fun inStandardMode(
-        label: (HermesLocale) -> String,
+        label: (Resources) -> String,
         shortcutOrigin: NavigationOrigin? = null,
         ready: () -> Boolean = { true },
         open: () -> Unit,
@@ -5985,9 +5155,9 @@ internal fun Root(
         if (minimal) pendingStandard = StandardModeDestination(label, state.current, shortcutOrigin, ready, open) else open()
     }
 
-    fun openSearch() = inStandardMode(actionLabel(AppStringKey.SETUP_SEARCH)) { parity.commandPaletteController.open() }
+    fun openSearch() = inStandardMode(actionLabel(R.string.parity_setup_search)) { parity.commandPaletteController.open() }
 
-    fun openDirectory() = inStandardMode(actionLabel(AppStringKey.MENU_DIRECTORY), open = parity::openDirectory)
+    fun openDirectory() = inStandardMode(actionLabel(R.string.parity_menu_directory), open = parity::openDirectory)
 
     fun canChangeTab(): Boolean = scheduleNavigation.canLeaveWorkspace() && scheduleNavigation.canLeavePane()
 
@@ -6007,7 +5177,7 @@ internal fun Root(
             ::canChangeTab,
             ::revealDestinationChat,
         ) { reason ->
-            val message = AppStrings.resolve(activity.localeManager.effectiveLocale.value, reason)
+            val message = activity.forHermesLocale(activity.localeManager.effectiveLocale.value).getString(reason)
             Toast.makeText(activity, message, Toast.LENGTH_SHORT).show()
         }
 
@@ -6021,7 +5191,7 @@ internal fun Root(
             scope.launch(start = CoroutineStart.UNDISPATCHED) { drawer.snapTo(DrawerValue.Closed) }
             navigation.selectTab(tab, nextRoute())
         }
-        if (tab == HomeTab.Management) select() else inStandardMode(actionLabel(tab.titleKey), open = ::select)
+        if (tab == HomeTab.Management) select() else inStandardMode(actionLabel(tab.titleRes), open = ::select)
     }
 
     fun chooseRecentPrivate() = sessionNavigation.chooseRecentPrivate()
@@ -6058,7 +5228,7 @@ internal fun Root(
 
     pendingStandard?.let { target ->
         StandardModeRequest(
-            target.message(LocalHermesLocale.current),
+            target.message(LocalResources.current),
             onCancel = { if (pendingStandard === target) pendingStandard = null },
             onContinue = {
                 if (pendingStandard === target) {
@@ -6073,173 +5243,63 @@ internal fun Root(
         )
     }
 
-    if (hiddenResult != null) {
-        StandardModeRequest(
-            hermesString(if (hiddenResult.kind == ResultKind.Group) AppStringKey.MODE_REVIEW_GROUP else AppStringKey.MODE_REVIEW_TASK),
-            onCancel = { if (requestedResult === activeResult) requestedResult = null },
-            onContinue = {
-                if (requestedResult === activeResult &&
-                    activeResult != null &&
-                    noticeOpenings.permitted() &&
-                    resultInbox.validNotification(activeResult)
-                ) {
-                    changeMode(UsageMode.Standard)
-                }
-            },
-        )
-    } else if (minimal) {
-        requestedRooms?.let { keys ->
-            val pending = pendingGroups.filter { it.room.key in keys }
-            val only = pending.singleOrNull()
-            if (pending.isEmpty()) {
-                LaunchedEffect(keys) { requestedRooms = null }
-            } else {
-                StandardModeRequest(
-                    only?.let { hermesString(AppStringKey.MODE_REVIEW_ROOM, LocalHermesLocale.current.isolateTitle(it.room.name)) }
-                        ?: hermesString(AppStringKey.MODE_REVIEW_ROOMS),
-                    onCancel = { requestedRooms = null },
-                    onContinue = {
-                        requestedRooms = null
-                        if (only != null && groups.canReadRoom(only.room) && canDisplayProfile(only.room.profile)) {
-                            changeMode(UsageMode.Standard, keepDestination = true)
-                            openGroup(only.room)
-                            requestedGroupAction = only
-                        } else if (pending.size > 1) {
-                            changeMode(UsageMode.Standard)
-                            navigation.page = HomePage.Messages
-                            navigation.groups = true
-                        }
-                    },
-                )
-            }
-        }
-    }
-
-    var startupModeChecked by remember(state, accountKey, state.authGeneration) { mutableStateOf(false) }
-    LaunchedEffect(state.restored, profiles.directoryVerified, usageMode, state.directory.hasResult, state.directory.error) {
-        if (!startupModeChecked && state.restored && profiles.directoryVerified) {
-            val savedNewChat = prefs.getString("mo_current_editor:$accountKey", null) != null && state.current === state.composer
-            if (minimal &&
-                navigation.page == HomePage.Chat &&
-                initialPage == null &&
-                !savedNewChat &&
-                requestedResult == null &&
-                requestedPrompt == null &&
-                requestedGroupAction == null &&
-                requestedLocation == null &&
-                openResult == null
-            ) {
-                if (!state.directory.hasResult &&
-                    state.directory.error == null &&
-                    state.current === state.composer &&
-                    !state.composer.hasComposerDraft
-                ) {
-                    return@LaunchedEffect
-                }
-                chooseRecentPrivate()
-            }
-            startupModeChecked = true
-        }
-    }
-    LaunchedEffect(
-        state.logged,
-        state.queueRestoreReady,
-        startupModeChecked,
-        state.currentKey,
-        state.composer.botProfile,
-        state.composer.hasComposerDraft,
-    ) {
-        if (startupModeChecked || state.composer.hasComposerDraft) savePhoneEditor()
-    }
-    val openedAtInteraction = remember(dashboardAccount) { activity.lastInteractionAt }
-    LaunchedEffect(
-        dashboardAccount,
-        state.logged,
-        state.queueRestoreReady,
-        state.currentKey,
-        state.current.botProfile,
-        profiles.directoryVerified,
-        profiles.directoryDenied,
-        foreground,
-    ) {
-        val account = dashboardAccount ?: return@LaunchedEffect
-        val handoff = account.startupHandoff ?: return@LaunchedEffect
-        if (!state.logged ||
-            activity.dashboard.account !== account ||
-            api.phone?.identity?.userId != handoff.home ||
-            activity.lastInteractionAt != openedAtInteraction ||
-            startupProfiles?.phonePreviewEpoch(handoff.bot) != handoff.previewEpoch ||
-            foreground != Lifecycle.State.RESUMED ||
-            !resultLock.unlocked()
-        ) {
-            account.startupHandoff = null
-            return@LaunchedEffect
-        }
-        if (!state.queueRestoreReady || state.current !== session) return@LaunchedEffect
-        if (state.current === state.composer && state.current.botProfile == null && !profiles.directoryDenied) {
-            return@LaunchedEffect
-        }
-        account.startupHandoff = null
-        val (_, readingApplied) =
-            applyPhoneStartupHandoff(
-                handoff = handoff,
-                accountKey = accountKey,
-                current = state.current,
-                isComposer = state.current === state.composer,
-                canDisplay = { bot ->
-                    bot != null &&
-                        canDisplayProfile(bot) &&
-                        bot in
-                        api.nativeGateway.knownDirectory
-                            ?.profiles
-                            .orEmpty() &&
-                        !sprint.isDirectoryDenied(bot)
-                },
-                sessionDenied = { target ->
-                    isSessionDenied(target) ||
-                        target.knownSessionKeys().any { it in personalAccess.pending || taskAccess.sessionHidden(target.botProfile, it) } ||
-                        roomSlot(target)?.let(groups::roomForDraft) != null
-                },
-            )
-        if (readingApplied) saveReadingPositionNow(state.current)
-    }
-    LaunchedEffect(dashboardAccount, startupModeChecked, profiles.directoryVerified) {
-        val account = dashboardAccount ?: return@LaunchedEffect
-        val destination = account.taskDestination ?: return@LaunchedEffect
-        if (!startupModeChecked || !profiles.directoryVerified || activity.dashboard.account !== account) return@LaunchedEffect
-        account.taskDestination = null
-        val profile = destination.owner.profile
-        val sid = destination.sessionId
-        val owner = taskAccess.owner(profile)
-        if (owner == null ||
-            owner.account != destination.owner.account ||
-            !taskAccess.retains(owner, sid) ||
-            navigation.workspace != null ||
-            navigation.overlay != null ||
-            !scheduleNavigation.canLeavePane() ||
-            !scheduleNavigation.canLeaveWorkspace() ||
-            requestedResult != null ||
-            requestedPrompt != null ||
-            openResult != null
-        ) {
-            state.hint = "未打开原任务。请在动态中重新选择。"
-            return@LaunchedEffect
-        }
-        val opened =
-            openWorkspaceSession(sid, profile = profile, sourceHint = if (destination.scheduled) "cron" else null) { target, entry ->
-                taskAccess.retains(owner, sid) &&
-                    target.botProfile == profile &&
-                    !isSessionDenied(target) &&
-                    !target.previewUnavailable &&
-                    entry?.allKnownKeys()?.none { taskAccess.sessionHidden(profile, it) } != false
-            }
-        if (!opened) state.hint = "无法核对原任务。请在动态中刷新。"
-    }
-    LaunchedEffect(navigation.page, workspace) {
-        val listVisible = navigation.page == HomePage.Messages || navigation.page == HomePage.History
-        val activityVisible = (workspace as? HermesWorkspace.Directory)?.tab == HomeTab.Activity
-        directoryPolling.drawer(listVisible && workspace == null || activityVisible || drawer.isOpen)
-    }
+    RootStandardModeRequests(
+        hiddenResult = hiddenResult,
+        activeResult = activeResult,
+        getRequestedResult = { requestedResult },
+        setRequestedResult = { requestedResult = it },
+        noticeOpenings = noticeOpenings,
+        resultInbox = resultInbox,
+        minimal = minimal,
+        requestedRooms = requestedRooms,
+        clearRequestedRooms = { requestedRooms = null },
+        pendingGroups = pendingGroups,
+        groups = groups,
+        navigation = navigation,
+        canDisplayProfile = ::canDisplayProfile,
+        changeMode = { mode, keepDestination -> changeMode(mode, keepDestination = keepDestination) },
+        openGroup = ::openGroup,
+        setRequestedGroupAction = { requestedGroupAction = it },
+    )
+    RootStartupModeAndHandoffEffects(
+        activity = activity,
+        state = state,
+        api = api,
+        prefs = prefs,
+        accountKey = accountKey,
+        dashboardAccount = dashboardAccount,
+        session = session,
+        profiles = profiles,
+        startupProfiles = startupProfiles,
+        sprint = sprint,
+        groups = groups,
+        personalAccess = personalAccess,
+        taskAccess = taskAccess,
+        navigation = navigation,
+        scheduleNavigation = scheduleNavigation,
+        directoryPolling = directoryPolling,
+        drawer = drawer,
+        workspace = workspace,
+        resultLock = resultLock,
+        usageMode = usageMode,
+        minimal = minimal,
+        initialPage = initialPage,
+        foreground = foreground,
+        getRequestedResult = { requestedResult },
+        getRequestedPrompt = { requestedPrompt },
+        getRequestedGroupAction = { requestedGroupAction },
+        getRequestedLocation = { requestedLocation },
+        getOpenResult = { openResult },
+        canDisplayProfile = ::canDisplayProfile,
+        isSessionDenied = ::isSessionDenied,
+        roomSlot = ::roomSlot,
+        chooseRecentPrivate = ::chooseRecentPrivate,
+        savePhoneEditor = ::savePhoneEditor,
+        saveReadingPositionNow = ::saveReadingPositionNow,
+        openWorkspaceSession = { id, profile, sourceHint, beforeOpen ->
+            openWorkspaceSession(id, profile = profile, sourceHint = sourceHint, beforeOpen = beforeOpen)
+        },
+    )
 
     fun evictDeletedSessions(
         profile: String,
@@ -6444,7 +5504,7 @@ internal fun Root(
                 workspace == null,
         onSelect = ::navigateTab,
         onSearch = ::openSearch,
-        onDirectory = { inStandardMode(actionLabel(AppStringKey.SETUP_SHORTCUTS), open = parity::openKeyboardHelp) },
+        onDirectory = { inStandardMode(actionLabel(R.string.parity_setup_shortcuts), open = parity::openKeyboardHelp) },
         allowShortcuts = {
             !hasPendingReview() &&
                 !parity.commandPaletteController.visible &&
@@ -6611,7 +5671,7 @@ internal fun Root(
                     shelfIssue = shelves::issue,
                 )
             val currentServerOriginKey = api.origin.toString()
-            val localPhoneName = hermesString(AppStringKey.TOP_THIS_PHONE)
+            val localPhoneName = stringResource(R.string.parity_top_this_phone)
             val savedSidebarServers =
                 activity.dashboard.phoneQuickEntry(localPhoneName) +
                     activity.dashboard.servers.map { srv ->
@@ -7664,7 +6724,7 @@ internal fun Root(
                                                 transcriptTarget?.canOpen(state.current, transcriptRequest) == true
                                             }
                                         if (issue == null) return true
-                                        state.hint = AppStrings.resolve(shortcutLocale, issue)
+                                        state.hint = activity.forHermesLocale(shortcutLocale).getString(issue)
                                         return false
                                     }
                                     if (!ready()) return@hermesExternalKeyboardShortcuts true
@@ -7691,7 +6751,10 @@ internal fun Root(
                                                 ) {
                                                     openBotDraft(target, uiAuth)
                                                 } else {
-                                                    state.hint = AppStrings.resolve(shortcutLocale, AppStringKey.START_UNAVAILABLE)
+                                                    state.hint =
+                                                        activity
+                                                            .forHermesLocale(shortcutLocale)
+                                                            .getString(R.string.parity_start_unavailable)
                                                 }
                                             },
                                             onTranscriptTool = ::openTranscriptTool,
@@ -8810,7 +7873,10 @@ internal fun Root(
                                             }
                                         val visibleChatTitle =
                                             currentRoom?.name
-                                                ?: session.visiblePrivateTitle(showVerifiedHistory, LocalHermesLocale.current)
+                                                ?: session.visiblePrivateTitle(
+                                                    showVerifiedHistory,
+                                                    LocalResources.current,
+                                                )
                                         TopBar(
                                             title = visibleChatTitle,
                                             instance = currentInstanceName,
@@ -11704,7 +10770,7 @@ internal fun Root(
                             }
                             val capabilitySnap = settingsProfile?.let(capabilitySnapshots::get) ?: ProfileCapabilitySnapshot()
                             val activeOriginKey = api.origin.toString()
-                            val localServerLabel = hermesString(AppStringKey.TOP_THIS_PHONE)
+                            val localServerLabel = stringResource(R.string.parity_top_this_phone)
                             val settingsServerEntries =
                                 activity.dashboard.phoneSettingsEntry(localServerLabel) +
                                     activity.dashboard.servers.map { srv ->
@@ -13043,7 +12109,7 @@ internal fun Root(
             webDraft = webDraft,
             onUseExample = use@{ destination, text ->
                 if (!state.logged || parity.activeRoute != ParityRoute.OnboardingReplay) {
-                    return@use AppStringKey.GUIDE_SIGN_IN_CHANGED
+                    return@use R.string.parity_guide_sign_in_changed
                 }
                 val current = state.current
                 val profile = current.botProfile ?: profiles.directory?.defaultProfile
@@ -13051,9 +12117,9 @@ internal fun Root(
                 val editable = canEditTarget(current) && !crossesForkBoundary(current)
                 destination.rejection(current, state.authGeneration, profile.orEmpty(), grant, editable)?.let { return@use it }
                 if (!scheduleNavigation.canLeaveWorkspace() || !scheduleNavigation.canLeavePane()) {
-                    return@use AppStringKey.GUIDE_PENDING_EDIT
+                    return@use R.string.parity_guide_pending_edit
                 }
-                if (!current.appendToDraft(text)) return@use AppStringKey.GUIDE_SAVE_DRAFT
+                if (!current.appendToDraft(text)) return@use R.string.parity_guide_save_draft
                 revealDestinationChat()
                 null
             },

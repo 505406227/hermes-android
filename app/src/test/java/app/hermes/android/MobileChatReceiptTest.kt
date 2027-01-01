@@ -177,16 +177,17 @@ class MobileChatReceiptTest {
                 summary = "private result",
             )
         for (locale in listOf(HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR)) {
-            val title = receiptTitle(locale, "Rose", focus, listOf(entry), 1, 2)
-            assertTrue(title.contains(localizedMobileOperation(first.operation, locale)))
+            val ctx = TestXmlResources.contextFor(locale)
+            val title = receiptTitle(ctx, locale, "Rose", focus, listOf(entry), 1, 2)
+            assertTrue(title.contains(localizedMobileOperation(ctx, first.operation, locale)))
             assertTrue(title.contains("Rose"))
             assertFalse(title.contains("private"))
             assertFalse(title.contains(first.id))
-            val unknown = receiptTitle(locale, "Rose", focus, emptyList(), 1, 2)
+            val unknown = receiptTitle(ctx, locale, "Rose", focus, emptyList(), 1, 2)
             val otherBot = entry.copy(subject = subject.copy(botProfile = "other"))
-            assertEquals(unknown, receiptTitle(locale, "Rose", focus, listOf(otherBot), 1, 2))
-            assertEquals(unknown, receiptTitle(locale, "Rose", focus, listOf(entry, entry), 1, 2))
-            assertNotEquals(unknown, receiptTitle(locale, "Rose", focus, emptyList(), 2, 2))
+            assertEquals(unknown, receiptTitle(ctx, locale, "Rose", focus, listOf(otherBot), 1, 2))
+            assertEquals(unknown, receiptTitle(ctx, locale, "Rose", focus, listOf(entry, entry), 1, 2))
+            assertNotEquals(unknown, receiptTitle(ctx, locale, "Rose", focus, emptyList(), 2, 2))
             if (locale == HermesLocale.AR) assertTrue(title.contains("\u2068Rose\u2069"))
         }
     }

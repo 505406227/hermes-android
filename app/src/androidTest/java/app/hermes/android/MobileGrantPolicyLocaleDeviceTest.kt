@@ -1,22 +1,28 @@
 package app.hermes.android
 
+import android.content.res.Configuration
+import android.os.LocaleList
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.unit.LayoutDirection
+import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesTheme
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
+import java.util.Locale
 
 class MobileGrantPolicyLocaleDeviceTest {
     @get:Rule
@@ -51,10 +57,7 @@ class MobileGrantPolicyLocaleDeviceTest {
 
         ui.setContent {
             HermesTheme {
-                CompositionLocalProvider(
-                    LocalHermesLocale provides locale.value,
-                    LocalLayoutDirection provides if (locale.value.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
-                ) {
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = locale.value) {
                     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                         MobileGrantPolicyOverview(
                             subject = subject,
@@ -98,5 +101,36 @@ class MobileGrantPolicyLocaleDeviceTest {
         ui.onNodeWithText("أذونات النظام").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("إذن قراءة التقويم").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("حفظ الإذن").assertIsDisplayed()
+    }
+
+    @Test
+    fun germanWithChineseOsSecondaryFallsBackToEnglishNotChinese() {
+        val base = InstrumentationRegistry.getInstrumentation().targetContext
+        val multiConfig =
+            Configuration(base.resources.configuration).apply {
+                setLocales(LocaleList(Locale.GERMAN, Locale.SIMPLIFIED_CHINESE))
+            }
+        val multiLocaleContext = base.createConfigurationContext(multiConfig)
+        // Confirm the unpinned multi-locale configuration leaks zh-Hans for a DE-missing key.
+        assertEquals("已归档 · 只读", multiLocaleContext.getString(R.string.composer_archived))
+        val pinnedContext = multiLocaleContext.forHermesLocale(HermesLocale.DE)
+        assertEquals("Transkribieren", pinnedContext.getString(R.string.composer_transcribe))
+        assertEquals("Archived · Read-only", pinnedContext.getString(R.string.composer_archived))
+
+        ui.setContent {
+            CompositionLocalProvider(LocalContext provides multiLocaleContext) {
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = HermesLocale.DE) {
+                    HermesTheme {
+                        Column {
+                            Text(stringResource(R.string.composer_transcribe))
+                            Text(stringResource(R.string.composer_archived))
+                        }
+                    }
+                }
+            }
+        }
+        ui.onNodeWithText("Transkribieren").assertIsDisplayed()
+        ui.onNodeWithText("Archived · Read-only").assertIsDisplayed()
+        ui.onNodeWithText("已归档 · 只读").assertDoesNotExist()
     }
 }

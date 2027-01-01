@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
 
 /** Resolve a list editor again at the tap. Search-only rows need not occur in the most recent page. */
 internal class SessionEditRows(
@@ -152,8 +153,8 @@ internal fun SessionListEditDialog(
     editingId: Pair<String, String>?,
     mutations: SidebarMutationCallbacks,
     organization: SessionOrganization?,
-    deleteTitle: String = hermesString(AppStringKey.MENU_ASK_DELETE),
-    deleteLabel: String = hermesString(AppStringKey.ACTION_DELETE),
+    deleteTitle: String = stringResource(R.string.parity_menu_ask_delete),
+    deleteLabel: String = stringResource(R.string.parity_action_delete),
     forkChildKeys: Set<String> = LocalShelfForkKeys.current,
     dismiss: () -> Unit,
 ) {

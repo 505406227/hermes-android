@@ -45,7 +45,8 @@ class TranscriptVisualRenderTest {
         assertEquals(listOf("kotlin"), codes.map { it.language })
         assertTrue(blocks.any { it is ExcerptBlock.Prose })
 
-        val display = sharePickerDisplay(sample, listOf("note.txt"), HermesLocale.EN)
+        val enAttachment = TranscriptExcerptStrings.from(TestXmlResources.resourcesFor(HermesLocale.EN)).attachmentLabel
+        val display = sharePickerDisplay(sample, listOf("note.txt"), attachmentLabel = enAttachment)
         assertEquals(2, display.documents.size)
         assertEquals(WebFormat.SVG, display.documents[0].format)
         assertEquals(WebFormat.HTML, display.documents[1].format)
@@ -59,7 +60,7 @@ class TranscriptVisualRenderTest {
 
         // Plain-text messages without documents or math stay byte-for-byte intact.
         val plain = "Price is $1,250.00 today."
-        val plainDisplay = sharePickerDisplay(plain, emptyList(), HermesLocale.EN)
+        val plainDisplay = sharePickerDisplay(plain, emptyList(), attachmentLabel = enAttachment)
         assertEquals(plain, plainDisplay.text)
         assertTrue(plainDisplay.documents.isEmpty())
     }
@@ -103,9 +104,10 @@ class TranscriptVisualRenderTest {
         val tex = """e^{x\ln x}"""
         val formula = "\\($tex\\)"
         val message = "See $formula, then `$formula`."
-        val display = sharePickerDisplay(message, emptyList(), HermesLocale.EN)
+        val enAttachment = TranscriptExcerptStrings.from(TestXmlResources.resourcesFor(HermesLocale.EN)).attachmentLabel
+        val display = sharePickerDisplay(message, emptyList(), attachmentLabel = enAttachment)
         assertEquals("See e^(x ln x), then `$formula`.", display.text)
-        assertEquals(message, sharePickerDisplay(message, emptyList(), HermesLocale.EN, mine = true).text)
+        assertEquals(message, sharePickerDisplay(message, emptyList(), mine = true, attachmentLabel = enAttachment).text)
         val unknown = """\[x^{a\unknown b}\]"""
         assertEquals(unknown, flattenInlineMathForPicker(unknown))
         val parsed = parseLatexExpression(tex) as LatexParseResult.Parsed
@@ -115,8 +117,9 @@ class TranscriptVisualRenderTest {
     @Test
     fun documentFallbackPieceNeverDumpsMarkupAndLocalizes() {
         for (locale in listOf(HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR)) {
-            val svgLabel = TranscriptInk.documentFallbackLabel(WebFormat.SVG, locale)
-            val htmlLabel = TranscriptInk.documentFallbackLabel(WebFormat.HTML, locale)
+            val res = TestXmlResources.resourcesFor(locale)
+            val svgLabel = TranscriptInk.documentFallbackLabel(res, WebFormat.SVG)
+            val htmlLabel = TranscriptInk.documentFallbackLabel(res, WebFormat.HTML)
             assertTrue(svgLabel.isNotBlank())
             assertTrue(htmlLabel.isNotBlank())
             assertFalse(svgLabel == htmlLabel)
@@ -125,7 +128,7 @@ class TranscriptVisualRenderTest {
                 assertFalse(svgLabel.any { it in '\u4e00'..'\u9fff' })
                 assertFalse(htmlLabel.any { it in '\u4e00'..'\u9fff' })
             }
-            val piece = TranscriptInk.documentFallbackPiece(WebFormat.HTML, 800, locale)
+            val piece = TranscriptInk.documentFallbackPiece(res, WebFormat.HTML, 800, locale)
             assertTrue(piece.height in 1..3996)
         }
     }
@@ -155,9 +158,10 @@ class TranscriptVisualRenderTest {
             )
         assertEquals(HermesLocale.explicitLocales.toSet(), expected.keys)
         for (locale in HermesLocale.entries) {
+            val res = TestXmlResources.resourcesFor(locale)
             val (svg, html) = expected.getValue(if (locale == HermesLocale.SYSTEM) HermesLocale.ZH_CN else locale)
-            assertEquals(svg, TranscriptInk.documentFallbackLabel(WebFormat.SVG, locale))
-            assertEquals(html, TranscriptInk.documentFallbackLabel(WebFormat.HTML, locale))
+            assertEquals(svg, TranscriptInk.documentFallbackLabel(res, WebFormat.SVG))
+            assertEquals(html, TranscriptInk.documentFallbackLabel(res, WebFormat.HTML))
         }
     }
 
@@ -207,7 +211,12 @@ class TranscriptVisualRenderTest {
 
                 ${'$'}c${'$'} + ${'$'}d${'$'}
             """.trimIndent()
-        val display = sharePickerDisplay(sample, emptyList(), HermesLocale.EN)
+        val display =
+            sharePickerDisplay(
+                sample,
+                emptyList(),
+                attachmentLabel = TranscriptExcerptStrings.from(TestXmlResources.resourcesFor(HermesLocale.EN)).attachmentLabel,
+            )
         assertEquals(1, display.documents.size)
         assertTrue("    ${'$'}a${'$'} + ${'$'}b${'$'}" in display.text)
         assertTrue("    ${'$'}c${'$'} + ${'$'}d${'$'}" in display.text)
@@ -229,7 +238,8 @@ class TranscriptVisualRenderTest {
             $$
             ```
             """.trimIndent()
-        val display = sharePickerDisplay(assistant, emptyList(), HermesLocale.EN)
+        val enAttachment = TranscriptExcerptStrings.from(TestXmlResources.resourcesFor(HermesLocale.EN)).attachmentLabel
+        val display = sharePickerDisplay(assistant, emptyList(), attachmentLabel = enAttachment)
         val proseOnly = display.text.substringBefore("```tex")
         assertTrue("Before" in proseOnly)
         assertEquals("Before\n\nx^x=e^(x ln x)", proseOnly.trim())
@@ -240,7 +250,7 @@ class TranscriptVisualRenderTest {
         assertTrue("\\boxed{keep}" in display.text)
 
         val userLiteral = "$$\n\\boxed{\\,x^{x}=e^{x\\ln x}\\,}\n$$"
-        val userDisplay = sharePickerDisplay(userLiteral, emptyList(), HermesLocale.EN, mine = true)
+        val userDisplay = sharePickerDisplay(userLiteral, emptyList(), mine = true, attachmentLabel = enAttachment)
         assertEquals(userLiteral, userDisplay.text)
     }
 
@@ -270,13 +280,14 @@ class TranscriptVisualRenderTest {
             echo ${'$'}HOME to ${'$'}PATH
             ```
             """.trimIndent()
-        val display = sharePickerDisplay(assistant, listOf("invoice_${'$'}10_${'$'}20.pdf"), HermesLocale.EN)
+        val enAttachment = TranscriptExcerptStrings.from(TestXmlResources.resourcesFor(HermesLocale.EN)).attachmentLabel
+        val display = sharePickerDisplay(assistant, listOf("invoice_${'$'}10_${'$'}20.pdf"), attachmentLabel = enAttachment)
         assertTrue("Inline math 0 and code `echo ${'$'}a ${'$'}b` stay clean." in display.text)
         assertTrue("echo ${'$'}HOME to ${'$'}PATH" in display.text)
         assertTrue("invoice_${'$'}10_${'$'}20.pdf" in display.text)
 
         val userRaw = "<svg><rect/></svg> and <html><body>hi</body></html> and price $0$"
-        val userDisplay = sharePickerDisplay(userRaw, listOf("a_${'$'}b.txt"), HermesLocale.EN, mine = true)
+        val userDisplay = sharePickerDisplay(userRaw, listOf("a_${'$'}b.txt"), mine = true, attachmentLabel = enAttachment)
         assertEquals(0, userDisplay.documents.size)
         assertTrue(userRaw in userDisplay.text)
         assertTrue("a_${'$'}b.txt" in userDisplay.text)

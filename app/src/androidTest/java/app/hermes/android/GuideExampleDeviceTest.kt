@@ -61,7 +61,7 @@ class GuideExampleDeviceTest {
     private val guide = OnboardingStore(prefs, "synthetic")
     private var opening by mutableStateOf(0)
     private var language by mutableStateOf(HermesLocale.ZH_CN)
-    private var issue by mutableStateOf<AppStringKey?>(null)
+    private var issue by mutableStateOf<Int?>(null)
     private var fail = false
     private val session = SessionState("synthetic").apply { botProfile = "alpha" }
     private var grant: Long? = 8L
@@ -75,6 +75,12 @@ class GuideExampleDeviceTest {
     fun cleanup() {
         context.deleteSharedPreferences(name)
     }
+
+    private fun OnboardingStarterIdea.title(locale: HermesLocale = HermesLocale.ZH_CN): String =
+        context.forHermesLocale(locale).getString(titleRes)
+
+    private fun OnboardingStarterIdea.prompt(locale: HermesLocale = HermesLocale.ZH_CN): String =
+        context.forHermesLocale(locale).getString(promptRes)
 
     private val desktopRead = "查看桌面端引导状态"
 
@@ -197,40 +203,41 @@ class GuideExampleDeviceTest {
         ui.setContent {
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val scale = minOf(constraints.maxWidth / 340f, constraints.maxHeight / 480f)
-                CompositionLocalProvider(
-                    LocalInterfacePreferences provides prefs,
-                    LocalHermesLocale provides language,
-                    LocalDensity provides Density(scale, fontScale),
-                ) {
-                    HermesTheme {
-                        Box(Modifier.size(330.dp, 448.dp)) {
-                            key(opening) {
-                                OnboardingFlowScreen(
-                                    store = guide,
-                                    activeBot = label,
-                                    availableBots = listOf("alpha" to label),
-                                    exampleDestination = destination,
-                                    exampleIssue = issue,
-                                    onUseExample = {
-                                        attempts += it
-                                        val rejection = destination.rejection(session, 3, "alpha", grant, true)
-                                        when {
-                                            rejection != null -> rejection
-                                            fail -> AppStringKey.GUIDE_SAVE_DRAFT
-                                            else -> {
-                                                drafts += it
-                                                null
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = language) {
+                    CompositionLocalProvider(
+                        LocalInterfacePreferences provides prefs,
+                        LocalDensity provides Density(scale, fontScale),
+                    ) {
+                        HermesTheme {
+                            Box(Modifier.size(330.dp, 448.dp)) {
+                                key(opening) {
+                                    OnboardingFlowScreen(
+                                        store = guide,
+                                        activeBot = label,
+                                        availableBots = listOf("alpha" to label),
+                                        exampleDestination = destination,
+                                        exampleIssue = issue,
+                                        onUseExample = {
+                                            attempts += it
+                                            val rejection = destination.rejection(session, 3, "alpha", grant, true)
+                                            when {
+                                                rejection != null -> rejection
+                                                fail -> R.string.parity_guide_save_draft
+                                                else -> {
+                                                    drafts += it
+                                                    null
+                                                }
                                             }
-                                        }
-                                    },
-                                    onSelectBot = { error("Unexpected switch") },
-                                    onManageBot = { error("Unexpected settings") },
-                                    onOpen = { error("Unexpected navigation") },
-                                    onSwitchServer = { error("Unexpected switch") },
-                                    onRefreshBots = { error("Unexpected refresh") },
-                                    onReadProgress = null,
-                                    onClose = { error("Unexpected dismissal") },
-                                )
+                                        },
+                                        onSelectBot = { error("Unexpected switch") },
+                                        onManageBot = { error("Unexpected settings") },
+                                        onOpen = { error("Unexpected navigation") },
+                                        onSwitchServer = { error("Unexpected switch") },
+                                        onRefreshBots = { error("Unexpected refresh") },
+                                        onReadProgress = null,
+                                        onClose = { error("Unexpected dismissal") },
+                                    )
+                                }
                             }
                         }
                     }
@@ -243,7 +250,7 @@ class GuideExampleDeviceTest {
         ui.onNodeWithText("试用对话示例").performScrollTo().performClick()
     }
 
-    private fun button(idea: OnboardingStarterIdea) = ui.onNodeWithContentDescription("将「${idea.title}」加入${label}的草稿")
+    private fun button(idea: OnboardingStarterIdea) = ui.onNodeWithContentDescription("将「${idea.title()}」加入${label}的草稿")
 
     private fun announcement(message: String) =
         ui.onNode(
@@ -435,7 +442,7 @@ class GuideExampleDeviceTest {
         }
         expand()
         button(idea).performScrollTo().performClick()
-        ui.runOnIdle { assertEquals(listOf(idea.prompt), drafts) }
+        ui.runOnIdle { assertEquals(listOf(idea.prompt()), drafts) }
     }
 
     @Test
@@ -487,7 +494,7 @@ class GuideExampleDeviceTest {
         ui.runOnIdle { assertEquals(listOf(alpha, beta), selected) }
         expand()
         val idea = OnboardingDefaults.starterIdeas.first()
-        ui.onNodeWithContentDescription("将「${idea.title}」加入${active}的草稿").performScrollTo().assertIsEnabled()
+        ui.onNodeWithContentDescription("将「${idea.title()}」加入${active}的草稿").performScrollTo().assertIsEnabled()
     }
 
     @Test
@@ -510,7 +517,7 @@ class GuideExampleDeviceTest {
                 .performClick()
             for (other in ideas) button(other).assertIsNotEnabled()
             ui.runOnIdle {
-                assertEquals(ideas.take(index + 1).map { it.prompt }, drafts)
+                assertEquals(ideas.take(index + 1).map { it.prompt() }, drafts)
                 assertEquals(drafts, attempts)
             }
         }
@@ -524,16 +531,19 @@ class GuideExampleDeviceTest {
         val locales = HermesLocale.entries.filterNot { it in primary }
         assertTrue(locales.isNotEmpty())
         for (locale in locales) {
-            val ideas = OnboardingDefaults.starterIdeas(locale)
+            val localized = context.forHermesLocale(locale)
+            val ideas = OnboardingDefaults.starterIdeas
             for (idea in ideas) {
                 ui.runOnIdle {
                     language = locale
                     opening++
                 }
-                ui.onNodeWithText(AppStrings.resolve(locale, AppStringKey.START_EXAMPLE)).performScrollTo().performClick()
-                ui.onNodeWithText(idea.title).performScrollTo().assertIsDisplayed()
-                ui.onNodeWithText(idea.prompt).performScrollTo().assertIsDisplayed()
-                val caption = AppStrings.resolve(locale, AppStringKey.START_DRAFT)
+                ui.onNodeWithText(localized.getString(R.string.parity_start_example)).performScrollTo().performClick()
+                val title = idea.title(locale)
+                val prompt = idea.prompt(locale)
+                ui.onNodeWithText(title).performScrollTo().assertIsDisplayed()
+                ui.onNodeWithText(prompt).performScrollTo().assertIsDisplayed()
+                val caption = localized.getString(R.string.parity_start_draft)
                 val tag = hasTestTag("use-example-${idea.id}")
                 val text = mutableListOf<TextLayoutResult>()
                 ui
@@ -546,13 +556,16 @@ class GuideExampleDeviceTest {
                 assertFalse(layout.isLineEllipsized(layout.lineCount - 1))
                 assertEquals(caption.length, layout.getLineEnd(layout.lineCount - 1, visibleEnd = true))
                 ui.runOnIdle { assertEquals(expected, attempts) }
-                val action = ui.onNodeWithContentDescription(AppStrings.resolve(locale, AppStringKey.START_ADD_DRAFT, idea.title, label))
+                val action =
+                    ui.onNodeWithContentDescription(
+                        localized.getString(R.string.parity_start_add_draft, title, label),
+                    )
                 action
                     .performScrollTo()
                     .assertIsDisplayed()
                     .assertIsEnabled()
                     .performClick()
-                expected += idea.prompt
+                expected += prompt
                 ui.runOnIdle {
                     assertEquals(expected, attempts)
                     assertEquals(expected, drafts)
@@ -594,20 +607,22 @@ class GuideExampleDeviceTest {
 
         val original = readClick()
         ui.runOnIdle { language = HermesLocale.JA }
-        val japanese = OnboardingDefaults.starterIdeas(HermesLocale.JA).first()
-        ui.onNodeWithText(japanese.prompt).performScrollTo().assertIsDisplayed()
+        val jaContext = context.forHermesLocale(HermesLocale.JA)
+        val japanese = OnboardingDefaults.starterIdeas.first()
+        val japanesePrompt = japanese.prompt(HermesLocale.JA)
+        ui.onNodeWithText(japanesePrompt).performScrollTo().assertIsDisplayed()
         val translated = readClick()
         ui.runOnIdle {
             invokeDetached(original)
             assertTrue(attempts.isEmpty())
         }
-        ui.onNodeWithText(AppStrings.resolve(HermesLocale.JA, AppStringKey.START_HIDE_EXAMPLE)).performScrollTo().performClick()
+        ui.onNodeWithText(jaContext.getString(R.string.parity_start_hide_example)).performScrollTo().performClick()
         action.assertDoesNotExist()
         ui.runOnIdle {
             invokeDetached(translated)
             assertTrue(attempts.isEmpty())
         }
-        val show = ui.onNodeWithText(AppStrings.resolve(HermesLocale.JA, AppStringKey.START_EXAMPLE))
+        val show = ui.onNodeWithText(jaContext.getString(R.string.parity_start_example))
         show.performScrollTo().performClick()
         val closed = readClick()
         ui.runOnIdle { opening++ }
@@ -620,7 +635,7 @@ class GuideExampleDeviceTest {
             assertTrue(attempts.isEmpty())
             assertTrue(current())
             assertTrue(current())
-            assertEquals(listOf(japanese.prompt), attempts)
+            assertEquals(listOf(japanesePrompt), attempts)
             assertEquals(attempts, drafts)
         }
     }
@@ -641,15 +656,15 @@ class GuideExampleDeviceTest {
         assertNotEquals(previous, repeated)
         retry.assertIsDisplayed().assertIsEnabled()
         ui.runOnIdle {
-            assertEquals(List(2) { last.prompt }, attempts)
+            assertEquals(List(2) { last.prompt() }, attempts)
             assertEquals(emptyList<String>(), drafts)
             fail = false
         }
         retry.performClick()
         ui.onNodeWithText(failure).assertDoesNotExist()
         ui.runOnIdle {
-            assertEquals(List(3) { last.prompt }, attempts)
-            assertEquals(listOf(last.prompt), drafts)
+            assertEquals(List(3) { last.prompt() }, attempts)
+            assertEquals(listOf(last.prompt()), drafts)
         }
     }
 
@@ -662,12 +677,12 @@ class GuideExampleDeviceTest {
         ui.runOnIdle { label = "同名助手" }
         button(idea).assertIsNotEnabled()
         ui.runOnIdle {
-            assertEquals(listOf(idea.prompt), drafts)
+            assertEquals(listOf(idea.prompt()), drafts)
             grant = 9L
             destination = ExampleDestination(session, 3, "alpha", grant)
         }
         button(idea).assertIsEnabled()
-        ui.runOnIdle { assertEquals(listOf(idea.prompt), attempts) }
+        ui.runOnIdle { assertEquals(listOf(idea.prompt()), attempts) }
     }
 
     @Test
@@ -681,7 +696,7 @@ class GuideExampleDeviceTest {
         button.performClick()
         announcement("对话或权限已变更。请重新打开使用指南。").assertIsDisplayed()
         ui.runOnIdle {
-            assertEquals(listOf(idea.prompt), attempts)
+            assertEquals(listOf(idea.prompt()), attempts)
             assertTrue(drafts.isEmpty())
             assertEquals("", session.input)
         }
@@ -696,12 +711,12 @@ class GuideExampleDeviceTest {
         button(idea).performScrollTo().performClick()
         ui.onNodeWithText(failure).assertIsDisplayed()
         val changed = "对话或权限已变更。请重新打开使用指南。"
-        ui.runOnIdle { issue = AppStringKey.GUIDE_DEST_CHANGED }
+        ui.runOnIdle { issue = R.string.parity_guide_dest_changed }
         ui.onNodeWithText(changed).performScrollTo().assertIsDisplayed()
         ui.onNodeWithText(failure).assertDoesNotExist()
         for (other in OnboardingDefaults.starterIdeas) button(other).assertDoesNotExist()
         ui.runOnIdle {
-            assertEquals(listOf(idea.prompt), attempts)
+            assertEquals(listOf(idea.prompt()), attempts)
             assertEquals(emptyList<String>(), drafts)
         }
     }

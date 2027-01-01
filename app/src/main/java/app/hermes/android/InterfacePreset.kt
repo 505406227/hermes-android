@@ -2,6 +2,7 @@ package app.hermes.android
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -42,6 +43,7 @@ import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
@@ -52,16 +54,17 @@ import androidx.core.content.edit
 import app.hermes.android.designsystem.HermesIcon
 
 internal enum class InterfaceMode(
-    val labelKey: AppStringKey,
-    val descriptionKey: AppStringKey,
+    @param:StringRes val labelKey: Int,
+    @param:StringRes val descriptionKey: Int,
 ) {
-    Simple(AppStringKey.PRESET_SIMPLE, AppStringKey.PRESET_SIMPLE_HINT),
-    Advanced(AppStringKey.PRESET_ADVANCED, AppStringKey.PRESET_ADVANCED_HINT),
-    Full(AppStringKey.PRESET_FULL, AppStringKey.PRESET_FULL_HINT),
+    Simple(R.string.parity_preset_simple, R.string.parity_preset_simple_hint),
+    Advanced(R.string.parity_preset_advanced, R.string.parity_preset_advanced_hint),
+    Full(R.string.parity_preset_full, R.string.parity_preset_full_hint),
 }
 
 @Composable
-internal fun InterfaceMode.layoutValue(): String = hermesString(AppStringKey.PRESET_LAYOUT_VALUE, hermesString(labelKey))
+internal fun InterfaceMode.layoutValue(): String =
+    stringResource(R.string.parity_preset_layout_value, stringResource(labelKey))
 
 internal fun HermesLocale.listSeparator(): String =
     when (this) {
@@ -106,9 +109,9 @@ internal fun InterfacePresetRow() {
     val mode = rememberInterfaceMode()
     var open by rememberSaveable { mutableStateOf(false) }
     SettingsHomeRow(
-        title = hermesString(AppStringKey.PRESET_LAYOUT),
+        title = stringResource(R.string.parity_preset_layout),
         icon = HermesIcon.Mode.drawableRes,
-        value = hermesString(mode.labelKey),
+        value = stringResource(mode.labelKey),
         modifier = Modifier.testTag("interface-preset"),
         onClick = { open = true },
     )
@@ -146,7 +149,7 @@ internal fun InterfacePresetDialog(onDismiss: () -> Unit) {
 
 @Composable
 internal fun InterfacePresetPanel(finish: (InterfaceMode?) -> Unit) {
-    val title = hermesString(AppStringKey.PRESET_LAYOUT)
+    val title = stringResource(R.string.parity_preset_layout)
     Surface(
         modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth().semantics { paneTitle = title },
         shape = MaterialTheme.shapes.extraLarge,
@@ -158,7 +161,7 @@ internal fun InterfacePresetPanel(finish: (InterfaceMode?) -> Unit) {
             val cancel: @Composable () -> Unit = {
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
                     TextButton(onClick = { finish(null) }, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text(hermesString(AppStringKey.ACTION_CANCEL))
+                        Text(stringResource(R.string.parity_action_cancel))
                     }
                 }
             }
@@ -246,10 +249,10 @@ private fun PresetOption(
                 onClick = null,
                 modifier = Modifier.testTag("preset-mark-${option.name}"),
             )
-            Text(hermesString(option.labelKey), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            Text(stringResource(option.labelKey), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
         }
         Text(
-            hermesString(option.descriptionKey),
+            stringResource(option.descriptionKey),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -260,11 +263,23 @@ private fun PresetOption(
 internal fun QuickStartGuide() {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val heading = Modifier.semantics { heading() }
-        Text(hermesString(AppStringKey.START_CONNECT), modifier = heading, style = MaterialTheme.typography.titleSmall)
-        Text(hermesString(AppStringKey.START_CONNECT_HINT))
-        Text(hermesString(AppStringKey.START_CHAT), modifier = heading, style = MaterialTheme.typography.titleSmall)
-        Text(hermesString(AppStringKey.START_CHAT_HINT))
-        Text(hermesString(AppStringKey.START_PHONE), modifier = heading, style = MaterialTheme.typography.titleSmall)
-        Text(hermesString(AppStringKey.START_PHONE_HINT))
+        Text(
+            stringResource(R.string.parity_start_connect),
+            modifier = heading,
+            style = MaterialTheme.typography.titleSmall,
+        )
+        Text(stringResource(R.string.parity_start_connect_hint))
+        Text(
+            stringResource(R.string.parity_start_chat),
+            modifier = heading,
+            style = MaterialTheme.typography.titleSmall,
+        )
+        Text(stringResource(R.string.parity_start_chat_hint))
+        Text(
+            stringResource(R.string.parity_start_phone),
+            modifier = heading,
+            style = MaterialTheme.typography.titleSmall,
+        )
+        Text(stringResource(R.string.parity_start_phone_hint))
     }
 }

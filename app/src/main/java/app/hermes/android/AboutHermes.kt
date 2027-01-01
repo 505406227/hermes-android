@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.content.res.Resources
 import android.content.pm.PackageManager
 import android.os.Build
 import android.widget.Toast
@@ -34,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -100,8 +102,10 @@ internal fun remoteDiagnosticHint(
     }
 }
 
-private fun diagnosticProblem(issue: ServiceIssue): String =
-    if (issue == ServiceIssue.OFFLINE) "上次检查时网络不可用。请检查联网设置。" else connectionProblem(issue)
+private fun diagnosticProblem(
+    resources: Resources,
+    issue: ServiceIssue,
+): String = if (issue == ServiceIssue.OFFLINE) "上次检查时网络不可用。请检查联网设置。" else connectionProblem(resources, issue)
 
 internal class ClientBuild(
     private val name: String,
@@ -123,6 +127,7 @@ internal class ClientBuild(
         }
 
     fun diagnostics(
+        resources: Resources,
         android: String,
         signedIn: Boolean,
         server: SettingsServerEntry?,
@@ -167,8 +172,8 @@ internal class ClientBuild(
             when {
                 checking -> appendLine("正在检查连接")
                 check.issue != null -> {
-                    appendLine("本次检查　${diagnosticProblem(check.issue)}")
-                    serverRetryHint(check.retryAtMs, now)?.let { appendLine("连接检查　$it") }
+                    appendLine("本次检查　${diagnosticProblem(resources, check.issue)}")
+                    serverRetryHint(resources, check.retryAtMs, now)?.let { appendLine("连接检查　$it") }
                 }
             }
 
@@ -182,8 +187,8 @@ internal class ClientBuild(
                 pending -> append("正在获取登录方式")
                 failed -> {
                     append("登录方式获取失败")
-                    login.issue?.let { append("　${diagnosticProblem(it)}") }
-                    serverRetryHint(login.retryAtMs, now)?.let { append("\n登录方式　$it") }
+                    login.issue?.let { append("　${diagnosticProblem(resources, it)}") }
+                    serverRetryHint(resources, login.retryAtMs, now)?.let { append("\n登录方式　$it") }
                 }
                 knownProviders -> append("已获取登录方式")
                 selected?.discoveryChecked == true -> append("未发现手机登录方式")
@@ -309,6 +314,7 @@ internal fun AboutHermes(
     links: ProjectLinks = rememberProjectLinks(),
 ) {
     val ctx = LocalContext.current
+    val resources = LocalResources.current
     val build = remember(ctx) { ctx.versionInfo() }
     val repository = stringResource(R.string.client_repository)
     val scroll = rememberScrollState()
@@ -322,8 +328,8 @@ internal fun AboutHermes(
             val healthWait = rememberServerRetryHint(remote?.healthCheck?.retryAtMs)
             val loginWait = rememberServerRetryHint(remote?.loginCheck?.retryAtMs)
             val summary =
-                remember(build, signedIn, current, healthWait, loginWait) {
-                    build.diagnostics(Build.VERSION.RELEASE, signedIn, current)
+                remember(build, resources, signedIn, current, healthWait, loginWait) {
+                    build.diagnostics(resources, Build.VERSION.RELEASE, signedIn, current)
                 }
             val export = rememberDiagnosticExport(summary)
             ProfileSettingsLayout("诊断信息", back) {

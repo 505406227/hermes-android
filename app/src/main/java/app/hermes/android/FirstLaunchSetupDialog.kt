@@ -44,6 +44,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -368,7 +369,7 @@ internal fun FirstLaunchSetupDialog(
                                     primaryActionLabel =
                                         when {
                                             groupSummary.grantedCount == groupSummary.totalCount -> null
-                                            openMicSettings -> hermesResource(R.string.dictation_open_settings)
+                                            openMicSettings -> stringResource(R.string.dictation_open_settings)
                                             groupPending.isNotEmpty() -> "允许"
                                             else -> null
                                         },
@@ -517,13 +518,13 @@ internal fun FirstLaunchSetupDialog(
                                 verticalArrangement = Arrangement.spacedBy(space.xs),
                             ) {
                                 Text(
-                                    text = hermesString(AppStringKey.START_CREDIT),
+                                    text = stringResource(R.string.parity_start_credit),
                                     modifier = Modifier.semantics { heading() },
                                     style = MaterialTheme.typography.titleSmall,
                                     color = scheme.onSurface,
                                 )
                                 Text(
-                                    text = hermesString(AppStringKey.START_OFFICIAL),
+                                    text = stringResource(R.string.parity_start_official),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = scheme.onSurfaceVariant,
                                 )
@@ -564,7 +565,7 @@ private fun FirstLaunchHeader(
                 color = scheme.onSurface,
             )
             Text(
-                text = hermesString(AppStringKey.START_UNOFFICIAL),
+                text = stringResource(R.string.parity_start_unofficial),
                 style = MaterialTheme.typography.bodySmall,
                 color = scheme.onSurfaceVariant,
             )

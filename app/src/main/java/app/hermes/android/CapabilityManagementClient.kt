@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.res.Resources
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import okhttp3.HttpUrl
@@ -103,6 +104,7 @@ internal class IdentityCapabilityAccess(
     private val activeTargetToken: () -> Any? = { null },
     private val routeEpoch: () -> Long = { 0L },
     private val isDisconnected: () -> Boolean = { false },
+    private val resources: (() -> Resources)? = null,
 ) : CapabilityAccess {
     override fun serverPrimaryProfile(): String? =
         serverPrimary()?.takeIf { primary ->
@@ -445,7 +447,10 @@ internal fun parityCapabilityAccess(
                                 throw ApiException("当前账号无权执行此操作", 403)
                             ServiceIssue.RATE_LIMITED ->
                                 throw ApiException(
-                                    serverRetryHint(admission.retryAtMs)?.let { "请求过于频繁。$it。" }
+                                    resources
+                                        ?.invoke()
+                                        ?.let { serverRetryHint(it, admission.retryAtMs) }
+                                        ?.let { "请求过于频繁。$it。" }
                                         ?: "请求过于频繁，请稍后再试",
                                     429,
                                     retryable = false,
@@ -455,7 +460,10 @@ internal fun parityCapabilityAccess(
                             else ->
                                 if (kind.isWrite) {
                                     throw ApiException(
-                                        serverRetryHint(admission.retryAtMs)?.let { "暂缓执行。$it。" }
+                                        resources
+                                            ?.invoke()
+                                            ?.let { serverRetryHint(it, admission.retryAtMs) }
+                                            ?.let { "暂缓执行。$it。" }
                                             ?: "当前网络或服务不可用，操作未发送；恢复后不会自动重发",
                                         503,
                                         retryable = true,

@@ -14,6 +14,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -59,7 +60,11 @@ internal fun FileFeedback(
 ) {
     val modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
     if (connectivity != null) {
-        Text(connectionProblem(connectivity), modifier, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            connectionProblem(LocalResources.current, connectivity),
+            modifier,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
     page.operation?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
     page.transferProgress?.let { Text(it, color = MaterialTheme.colorScheme.primary) }

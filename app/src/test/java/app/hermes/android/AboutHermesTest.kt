@@ -7,11 +7,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AboutHermesTest {
+    private val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
+
     @Test
     fun publicVersionKeepsTheBuildNumberWithoutAnEngineeringLabel() {
         val release = ClientBuild("1.0.4", 42L, false)
         assertEquals("1.0.4（42）", release.displayVersion)
-        assertTrue(release.diagnostics("14", false, null).contains("正式构建"))
+        assertTrue(release.diagnostics(zhRes, "14", false, null).contains("正式构建"))
     }
 
     @Test
@@ -57,16 +59,16 @@ class AboutHermesTest {
                 isCurrent = true,
                 signedIn = true,
             )
-        val text = build.diagnostics("14.0", true, server)
+        val text = build.diagnostics(zhRes, "14.0", true, server)
         assertTrue(text.contains("1.2.3") && text.contains("55") && text.contains("Debug"))
         assertTrue(text.contains("Android 14\n"))
         assertTrue(text.contains("服务已停止"))
         assertTrue(text.contains("检测时间"))
         assertTrue(text.contains("登录方式获取失败"))
         assertFalse(text.contains(secret))
-        assertEquals(build.diagnostics("14", true, null), build.diagnostics("14", true, server.copy(isCurrent = false)))
-        val local = build.diagnostics("14", false, null)
-        assertEquals(local, build.diagnostics("14", false, server))
+        assertEquals(build.diagnostics(zhRes, "14", true, null), build.diagnostics(zhRes, "14", true, server.copy(isCurrent = false)))
+        val local = build.diagnostics(zhRes, "14", false, null)
+        assertEquals(local, build.diagnostics(zhRes, "14", false, server))
         assertTrue(local.contains("未登录"))
         assertFalse(local.contains("服务已停止"))
     }
@@ -75,7 +77,7 @@ class AboutHermesTest {
 
     @Test
     fun discoveryAndLocalStatusDistinguishUnknownPendingAbsentAndNotApplicable() {
-        fun summary(server: SettingsServerEntry) = build.diagnostics("14", true, server)
+        fun summary(server: SettingsServerEntry) = build.diagnostics(zhRes, "14", true, server)
         assertTrue(summary(current).endsWith("登录方式未检测"))
         assertTrue(summary(current.copy(discoveryPending = true)).endsWith("正在获取登录方式"))
         assertTrue(summary(current.copy(loginCheck = ServerCheck(checking = true))).endsWith("正在获取登录方式"))
@@ -99,6 +101,7 @@ class AboutHermesTest {
             )
         val pending =
             build.diagnostics(
+                zhRes,
                 "14",
                 true,
                 cached.copy(healthCheck = ServerCheck(checking = true), discoveryPending = true),
@@ -114,27 +117,27 @@ class AboutHermesTest {
                 discoveryError = "Bearer $secret",
                 loginCheck = ServerCheck(issue = ServiceIssue.PERMISSION, retryAtMs = 61_000L),
             )
-        val text = build.diagnostics("14", true, failed, now = 1_000L)
+        val text = build.diagnostics(zhRes, "14", true, failed, now = 1_000L)
         assertTrue(text.contains("上次站点检测　服务受限"))
         assertTrue(text.contains("检测时间"))
-        assertTrue(text.contains("本次检查　" + connectionProblem(ServiceIssue.RATE_LIMITED)))
+        assertTrue(text.contains("本次检查　" + connectionProblem(zhRes, ServiceIssue.RATE_LIMITED)))
         assertTrue(text.contains("连接检查　3 秒后重试"))
-        assertTrue(text.contains("登录方式获取失败　" + connectionProblem(ServiceIssue.PERMISSION)))
+        assertTrue(text.contains("登录方式获取失败　" + connectionProblem(zhRes, ServiceIssue.PERMISSION)))
         assertTrue(text.contains("登录方式　1 分钟后重试"))
         assertFalse(text.contains(secret))
-        val elapsed = build.diagnostics("14", true, failed, now = 61_000L)
+        val elapsed = build.diagnostics(zhRes, "14", true, failed, now = 61_000L)
         assertFalse(elapsed.contains("秒后重试"))
         assertFalse(elapsed.contains("分钟后重试"))
-        assertFalse(build.diagnostics("14", true, failed.copy(isCurrent = false)).contains("服务受限"))
+        assertFalse(build.diagnostics(zhRes, "14", true, failed.copy(isCurrent = false)).contains("服务受限"))
         val mismatched = failed.copy(health = ServerHealthSnapshot("other", ServerHealthState.HEALTHY))
-        assertFalse(build.diagnostics("14", true, mismatched).contains("在线正常"))
+        assertFalse(build.diagnostics(zhRes, "14", true, mismatched).contains("在线正常"))
     }
 
     @Test
     fun sideBySidePreviewNeverReportsItselfAsASignedRelease() {
         val preview = ClientBuild("1.0.4-preview", 27, false)
         assertEquals("1.0.4-preview（27） · 预览", preview.version)
-        val summary = preview.diagnostics("14", false, null)
+        val summary = preview.diagnostics(zhRes, "14", false, null)
         assertTrue(summary.contains(preview.version))
         assertFalse(summary.contains("正式构建"))
         assertEquals("1.0.0（23） · 正式构建", ClientBuild("1.0.0", 23, false).version)

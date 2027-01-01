@@ -12,6 +12,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -63,7 +64,7 @@ internal fun TranscriptDisplayTitle(
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             Text(
-                title.ifBlank { hermesString(AppStringKey.CHAT_NEW) },
+                title.ifBlank { stringResource(R.string.parity_chat_new) },
                 Modifier.weight(1f, fill = false),
                 style = if (compactHeight || narrow) typography.titleSmall else typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,

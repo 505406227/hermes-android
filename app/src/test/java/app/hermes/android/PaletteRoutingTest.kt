@@ -15,7 +15,12 @@ class PaletteRoutingTest {
     private val scope = CommandPaletteScope(owner.server, owner.account, owner.profile, audience = audience)
     private val tracker = CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore())
     private val sent = mutableListOf<CommandPaletteItem>()
-    private val palette = CommandPaletteController(tracker, onDispatchTarget = { _, item -> sent.add(item) })
+    private val palette =
+        CommandPaletteController(
+            tracker,
+            context = TestXmlResources.multiLocaleContext(),
+            onDispatchTarget = { _, item -> sent.add(item) },
+        )
 
     private fun row(
         profile: String,
@@ -123,7 +128,11 @@ class PaletteRoutingTest {
         val second = first.copy(parts = listOf(Part.Text("将要替换的行")))
         val session = tracked(listOf(first, second))
         val rows = history(session).messagesForSearch()
-        val index = CommandPaletteIndexBuilder.buildItems(CommandPaletteDataSourceSnapshot(scope, messages = rows))
+        val index =
+            CommandPaletteIndexBuilder.buildItems(
+                CommandPaletteDataSourceSnapshot(scope, messages = rows),
+                TestXmlResources.multiLocaleContext(),
+            )
         assertEquals(2, index.count { it.category == CommandPaletteCategory.MESSAGE })
         assertNull(session.locateHistoryMessage(first))
         assertNull(session.locateHistoryMessage(second))
@@ -194,7 +203,7 @@ class PaletteRoutingTest {
 
     @Test
     fun pendingApprovalsLeadToTaskReviewAndDoNotAdvertiseTheScheduleOnlyInbox() {
-        val items = CommandPaletteIndexBuilder.buildItems(CommandPaletteDataSourceSnapshot(scope))
+        val items = CommandPaletteIndexBuilder.buildItems(CommandPaletteDataSourceSnapshot(scope), TestXmlResources.multiLocaleContext())
         val delivery = items.single { it.id == "action:open_inbox" }
         assertEquals("打开定时收件箱", delivery.title)
         assertFalse("审批" in delivery.aliases || "审批" in delivery.subtitle)
@@ -205,14 +214,15 @@ class PaletteRoutingTest {
 
     @Test
     fun commandVocabularyMatchesTheComposerAndOnlyStopCanEnterTaskControls() {
-        val index = CommandPaletteIndexBuilder.buildItems(CommandPaletteDataSourceSnapshot(scope))
+        val ctx = TestXmlResources.multiLocaleContext()
+        val index = CommandPaletteIndexBuilder.buildItems(CommandPaletteDataSourceSnapshot(scope), ctx)
         val quick = index.filter { it.category == CommandPaletteCategory.QUICK_COMMAND }
         val insertions = quick.mapNotNull { it.target as? CommandPaletteTarget.RunQuickCommand }
         val expected = SLASH_CATALOG.filter { it.id != SlashCommandId.Stop }
         assertEquals(expected.map { it.command }.toSet(), insertions.map { it.command }.toSet())
         assertTrue(insertions.all { it.insertOnly && it.slashId != null })
         assertTrue(quick.single { it.id == "cmd:/stop" }.target is CommandPaletteTarget.RunActiveRunAction)
-        val full = CommandPaletteIndexBuilder.buildItems(CommandPaletteDataSourceSnapshot(scope, commandIssue = "已有草稿"))
+        val full = CommandPaletteIndexBuilder.buildItems(CommandPaletteDataSourceSnapshot(scope, commandIssue = "已有草稿"), ctx)
         assertTrue(full.filter { it.target is CommandPaletteTarget.RunQuickCommand }.all { !it.isAvailable })
     }
 

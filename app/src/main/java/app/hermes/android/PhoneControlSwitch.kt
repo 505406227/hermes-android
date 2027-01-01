@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +29,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
@@ -40,7 +42,7 @@ import java.util.UUID
 
 internal data class PhoneControlSwitchState(
     val checked: Boolean,
-    val subtitle: String,
+    @param:StringRes val subtitleRes: Int,
     val grantActive: Boolean,
     val accessibilityEnabled: Boolean,
     val grantHealth: PhoneControlGrantHealth =
@@ -60,7 +62,6 @@ internal fun computePhoneControlSwitchState(
     grantHealth: PhoneControlGrantHealth =
         if (grantActive) PhoneControlGrantHealth.FullActive else PhoneControlGrantHealth.Inactive,
     activeScopedHint: Boolean = false,
-    locale: HermesLocale = HermesLocale.ZH_CN,
 ): PhoneControlSwitchState =
     when {
         !accessibilityEnabled &&
@@ -71,15 +72,12 @@ internal fun computePhoneControlSwitchState(
             ) ->
             PhoneControlSwitchState(
                 checked = false,
-                subtitle =
-                    AppStrings.resolve(
-                        locale,
-                        if (grantHealth == PhoneControlGrantHealth.LegacyRestricted) {
-                            AppStringKey.CONTROL_NEED_LIMITED
-                        } else {
-                            AppStringKey.CONTROL_NEED_ACCESS
-                        },
-                    ),
+                subtitleRes =
+                    if (grantHealth == PhoneControlGrantHealth.LegacyRestricted) {
+                        R.string.parity_control_need_limited
+                    } else {
+                        R.string.parity_control_need_access
+                    },
                 grantActive = grantHealth == PhoneControlGrantHealth.FullActive,
                 accessibilityEnabled = false,
                 grantHealth = grantHealth,
@@ -87,7 +85,7 @@ internal fun computePhoneControlSwitchState(
         grantHealth == PhoneControlGrantHealth.FullActive && accessibilityEnabled ->
             PhoneControlSwitchState(
                 checked = true,
-                subtitle = AppStrings.resolve(locale, AppStringKey.CONTROL_ACTIVE),
+                subtitleRes = R.string.parity_control_active,
                 grantActive = true,
                 accessibilityEnabled = true,
                 grantHealth = PhoneControlGrantHealth.FullActive,
@@ -95,11 +93,11 @@ internal fun computePhoneControlSwitchState(
         grantHealth == PhoneControlGrantHealth.LegacyRestricted ->
             PhoneControlSwitchState(
                 checked = false,
-                subtitle =
+                subtitleRes =
                     if (activeScopedHint) {
-                        AppStrings.resolve(locale, AppStringKey.CONTROL_LIMITED)
+                        R.string.parity_control_limited
                     } else {
-                        AppStrings.resolve(locale, AppStringKey.CONTROL_LEGACY)
+                        R.string.parity_control_legacy
                     },
                 grantActive = false,
                 accessibilityEnabled = accessibilityEnabled,
@@ -108,7 +106,7 @@ internal fun computePhoneControlSwitchState(
         grantHealth == PhoneControlGrantHealth.StoppedByUser ->
             PhoneControlSwitchState(
                 checked = false,
-                subtitle = AppStrings.resolve(locale, AppStringKey.CONTROL_PAUSED),
+                subtitleRes = R.string.parity_control_paused,
                 grantActive = false,
                 accessibilityEnabled = accessibilityEnabled,
                 grantHealth = PhoneControlGrantHealth.StoppedByUser,
@@ -116,7 +114,7 @@ internal fun computePhoneControlSwitchState(
         else ->
             PhoneControlSwitchState(
                 checked = false,
-                subtitle = AppStrings.resolve(locale, AppStringKey.CONTROL_OFF),
+                subtitleRes = R.string.parity_control_off,
                 grantActive = false,
                 accessibilityEnabled = accessibilityEnabled,
                 grantHealth = PhoneControlGrantHealth.Inactive,
@@ -522,7 +520,6 @@ internal fun InlinePhoneControlSwitchRow(
             returnedWithoutAccessibility = returnedWithoutAccessibility,
             grantHealth = grantHealth,
             activeScopedHint = activeScopedHint,
-            locale = LocalHermesLocale.current,
         )
 
     fun onToggle(nextChecked: Boolean) {
@@ -573,7 +570,7 @@ internal fun PhoneControlSwitchBody(
     val owner = bot?.trim()?.takeIf { it.isNotEmpty() && canControl }
     val enabled = owner != null
     val checked = enabled && switchState.checked
-    val limited = hermesString(AppStringKey.CONTROL_LIMITED_STATE)
+    val limited = stringResource(R.string.parity_control_limited_state)
     Row(
         modifier =
             modifier
@@ -614,20 +611,20 @@ internal fun PhoneControlSwitchBody(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
-                text = hermesString(AppStringKey.CONTROL_TITLE),
+                text = stringResource(R.string.parity_control_title),
                 color = if (enabled) scheme.onSurface else scheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.Medium,
             )
             Text(
-                text = if (enabled) switchState.subtitle else hermesString(AppStringKey.CONTROL_CHOOSE),
+                text = stringResource(if (enabled) switchState.subtitleRes else R.string.parity_control_choose),
                 modifier = Modifier.testTag("phone-control-status"),
                 color = if (checked) scheme.primary else scheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
             )
             if (owner != null) {
                 Text(
-                    text = hermesString(AppStringKey.CONTROL_SCOPE, "\u2068$owner\u2069"),
+                    text = stringResource(R.string.parity_control_scope, "\u2068$owner\u2069"),
                     modifier = Modifier.testTag("phone-control-scope"),
                     color = scheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,

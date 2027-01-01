@@ -1,7 +1,6 @@
 package app.hermes.android
 
 import android.view.KeyEvent
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -101,7 +100,7 @@ class ReplyFillRestoreDeviceTest {
         val sample = ChatMsg(role = "assistant", parts = listOf(Part.Text("可以帮你整理这段回复。")), serverId = 11L)
 
         ui.setContent {
-            CompositionLocalProvider(LocalHermesLocale provides locale) {
+            ProvideHermesLocaleLayoutDirection(effectiveLocale = locale) {
                 HermesTheme {
                     TranscriptItemActions(
                         message = sample,

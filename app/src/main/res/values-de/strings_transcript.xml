@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="transcript_doc_svg_label">SVG-Grafik</string>
+    <string name="transcript_doc_html_label">HTML-Vorschau</string>
+    <string name="transcript_doc_svg_fallback">SVG-Vorschau nicht verfügbar</string>
+    <string name="transcript_doc_html_fallback">HTML-Vorschau nicht verfügbar</string>
+    <string name="transcript_doc_type_fallback">%1$s-Vorschau nicht verfügbar</string>
+    <string name="transcript_untitled_attachment">Anhang %1$d</string>
+</resources>

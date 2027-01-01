@@ -1,5 +1,8 @@
 package app.hermes.android
 
+import android.content.res.Resources
+import androidx.annotation.StringRes
+
 /** A new login or a new grant for the same Bot cannot inherit an earlier title request. */
 internal fun Api.captureTitleAccess(
     profile: String?,
@@ -26,27 +29,28 @@ internal fun ServiceAvailability.captureTitleRoute(): () -> Boolean {
 
 internal fun SessionState.visiblePrivateTitle(
     verified: Boolean,
-    locale: HermesLocale,
+    resources: Resources,
 ): String =
     if (verified && !previewUnavailable && !forkQuarantined) {
         displayTitle
     } else {
-        AppStrings.resolve(locale, AppStringKey.TOOLS_UNAVAILABLE)
+        resources.getString(R.string.parity_tools_unavailable)
     }
 
 internal class ChatTitleProblem(
-    val key: AppStringKey,
-) : IllegalStateException(AppStrings.resolve(HermesLocale.ZH_CN, key))
+    @param:StringRes val messageRes: Int,
+) : IllegalStateException()
 
-internal fun ControlIssue?.renamePauseKey(): AppStringKey? =
+@StringRes
+internal fun ControlIssue?.renamePauseRes(): Int? =
     when (this) {
-        ControlIssue.Offline -> AppStringKey.MENU_PAUSE_OFFLINE
-        ControlIssue.Restricted -> AppStringKey.MENU_PAUSE_NETWORK
-        ControlIssue.Unknown -> AppStringKey.MENU_PAUSE_UNKNOWN
+        ControlIssue.Offline -> R.string.parity_menu_pause_offline
+        ControlIssue.Restricted -> R.string.parity_menu_pause_network
+        ControlIssue.Unknown -> R.string.parity_menu_pause_unknown
         else -> null
     }
 
-internal fun ControlIssue?.renamePause(): ControlIssue? = this?.takeIf { it.renamePauseKey() != null }
+internal fun ControlIssue?.renamePause(): ControlIssue? = this?.takeIf { it.renamePauseRes() != null }
 
 /** A shared root or compression alias cannot authorize writing to a different stored session. */
 internal fun SessionSidebarItem.targetsHistory(session: SessionState): Boolean {
@@ -131,8 +135,8 @@ internal suspend fun saveChatTitle(
         rename == null ||
         !resolveSidebarRowActionPolicy(current, false, mutations, null).canRename
     ) {
-        return Result.failure(ChatTitleProblem(AppStringKey.TOP_CHANGED))
+        return Result.failure(ChatTitleProblem(R.string.parity_top_changed))
     }
-    if (current.title != shown.title) return Result.failure(ChatTitleProblem(AppStringKey.TOP_REVIEW))
+    if (current.title != shown.title) return Result.failure(ChatTitleProblem(R.string.parity_top_review))
     return rename(current, newTitle)
 }

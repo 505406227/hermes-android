@@ -202,7 +202,6 @@ internal fun rememberMessageFeed(
                     pendingApprovalSessionKeys,
                     runningSessionIds,
                     identityIndex.forkChildKeys,
-                    LocalHermesLocale.current,
                 )
             val guardedItem =
                 guarded.copy(

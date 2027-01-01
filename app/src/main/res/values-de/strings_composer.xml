@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="composer_clear_paused_queue">Warteschlange auf diesem Gerät leeren?</string>
+    <string name="composer_clear_waiting">Warteschlange auf diesem Gerät leeren?</string>
+    <string name="composer_confirm_clear">Warteschlange leeren</string>
+    <string name="composer_retained_draft_and_unconfirmed">Entwurf und unbestätigte Nachrichten</string>
+    <string name="composer_retained_draft">Entwurf</string>
+    <string name="composer_clear_paused_impact">Aus der Warteschlange dieses Chats entfernen: %1$s. Beibehalten: %2$s.</string>
+    <string name="composer_clear_waiting_impact">Entfernt %1$s aus der Warteschlange dieses Chats. Entwurf, unbestätigte Nachrichten und Serverwarteschlange bleiben.</string>
+    <string name="composer_insert_question">Frage einfügen</string>
+    <string name="composer_live_transcript">Live-Transkription…</string>
+    <string name="composer_transcribing">Aufnahme wird transkribiert…</string>
+    <string name="composer_release_to_cancel">Loslassen zum Abbrechen</string>
+    <string name="composer_transcribe">Transkribieren</string>
+    <string name="composer_retry">Erneut versuchen</string>
+    <string name="composer_discard">Verwerfen</string>
+    <string name="composer_transcript_not_saved">Entwurf weder gespeichert noch gesendet. Kopiere den Text.</string>
+    <string name="composer_action_mic">Spracheingabe</string>
+    <string name="composer_action_mic_auto_send">Spracheingabe, nach der Transkription automatisch senden</string>
+</resources>

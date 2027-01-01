@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
@@ -186,7 +187,7 @@ internal fun TopBar(
                                     if (onRenameTitle != null && shown.retained()) {
                                         onRenameTitle(newTitle)
                                     } else {
-                                        Result.failure(ChatTitleProblem(AppStringKey.TOP_ACCESS))
+                                        Result.failure(ChatTitleProblem(R.string.parity_top_access))
                                     }
                                 },
                                 onSavingChange = { if (editor === shown) renameSaving = it },
@@ -206,12 +207,15 @@ internal fun TopBar(
                             compactHeight = compactHeight,
                             navigation = {
                                 val attentionSuffix =
-                                    if (otherSessionsAttention) hermesString(AppStringKey.TOP_ATTENTION) else ""
+                                    if (otherSessionsAttention) stringResource(R.string.parity_top_attention) else ""
                                 if (onBackToMessages != null) {
                                     Box {
+                                        val backLabel =
+                                            stringResource(R.string.parity_top_back) +
+                                                if (!showSidebar) attentionSuffix else ""
                                         HermesIconButton(
                                             AppIconName.Back,
-                                            hermesString(AppStringKey.TOP_BACK) + if (!showSidebar) attentionSuffix else "",
+                                            backLabel,
                                             onBackToMessages,
                                         )
                                         if (!showSidebar && otherSessionsAttention) {
@@ -227,10 +231,13 @@ internal fun TopBar(
                                 }
                                 if (showSidebar) {
                                     Box {
+                                        val sidebarLabel =
+                                            stringResource(
+                                                if (minimal) R.string.parity_top_history else R.string.parity_menu_recents,
+                                            ) + attentionSuffix
                                         HermesIconButton(
                                             AppIconName.Menu,
-                                            hermesString(if (minimal) AppStringKey.TOP_HISTORY else AppStringKey.MENU_RECENTS) +
-                                                attentionSuffix,
+                                            sidebarLabel,
                                             onOpenSidebar,
                                         )
                                         if (otherSessionsAttention) {
@@ -247,7 +254,7 @@ internal fun TopBar(
                                 if (canShowAvatar) botIdentity?.invoke()
                             },
                             titleContent = {
-                                val renameLabel = hermesString(AppStringKey.TOP_RENAME)
+                                val renameLabel = stringResource(R.string.parity_top_rename)
                                 val titleModifier =
                                     Modifier
                                         .fillMaxWidth()
@@ -275,17 +282,20 @@ internal fun TopBar(
                             },
                             trailingExtra = {
                                 if (showSplit && onToggleSplit != null) {
+                                    val splitLabel =
+                                        stringResource(
+                                            if (splitOpen) R.string.parity_menu_close_split else R.string.parity_top_open_split,
+                                        )
                                     HermesIconButton(
                                         icon = AppIconName.SplitV,
-                                        contentDescription =
-                                            hermesString(if (splitOpen) AppStringKey.MENU_CLOSE_SPLIT else AppStringKey.TOP_OPEN_SPLIT),
+                                        contentDescription = splitLabel,
                                         selected = splitOpen,
                                         onClick = onToggleSplit,
                                     )
                                 }
                                 HermesIconButton(
                                     AppIconName.Search,
-                                    hermesString(AppStringKey.TOP_SEARCH),
+                                    stringResource(R.string.parity_top_search),
                                     onSearch,
                                     modifier = Modifier.testTag("chat-search"),
                                 )
@@ -329,9 +339,9 @@ private fun TopBarInlineRenameBar(
     val errorMessage =
         failure?.let { error ->
             if (error is ChatTitleProblem) {
-                hermesString(error.key)
+                stringResource(error.messageRes)
             } else {
-                error.message?.takeIf(String::isNotBlank) ?: hermesString(AppStringKey.TOP_FAILED)
+                error.message?.takeIf(String::isNotBlank) ?: stringResource(R.string.parity_top_failed)
             }
         }
 
@@ -414,7 +424,7 @@ private fun TopBarInlineRenameBar(
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 if (draft.text.isEmpty()) {
                     Text(
-                        text = hermesString(AppStringKey.TOP_PROMPT),
+                        text = stringResource(R.string.parity_top_prompt),
                         color = scheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodyMedium,
                         maxLines = 1,
@@ -451,7 +461,7 @@ private fun TopBarInlineRenameBar(
                     name = AppIconName.Check,
                     size = 18.dp,
                     tint = if (canConfirm) scheme.primary else scheme.onSurfaceVariant.copy(alpha = 0.4f),
-                    contentDescription = hermesString(AppStringKey.TOP_CONFIRM),
+                    contentDescription = stringResource(R.string.parity_top_confirm),
                 )
             }
             IconButton(
@@ -463,13 +473,17 @@ private fun TopBarInlineRenameBar(
                     name = AppIconName.Close,
                     size = 18.dp,
                     tint = if (!saving) scheme.onSurfaceVariant else scheme.onSurfaceVariant.copy(alpha = 0.4f),
-                    contentDescription = hermesString(AppStringKey.TOP_CANCEL),
+                    contentDescription = stringResource(R.string.parity_top_cancel),
                 )
             }
         }
         if (currentTitle != initialTitle && active()) {
             Text(
-                text = hermesString(AppStringKey.TOP_OVERWRITE, LocalHermesLocale.current.isolateTitle(currentTitle)),
+                text =
+                    stringResource(
+                        R.string.parity_top_overwrite,
+                        LocalHermesLocale.current.isolateTitle(currentTitle),
+                    ),
                 color = scheme.onSurface,
                 style = MaterialTheme.typography.labelMedium,
                 maxLines = 2,
@@ -481,7 +495,7 @@ private fun TopBarInlineRenameBar(
                         .testTag("topbar-rename-conflict"),
             )
         }
-        (paused.renamePauseKey()?.let { hermesString(it) } ?: errorMessage)?.let { msg ->
+        (paused.renamePauseRes()?.let { stringResource(it) } ?: errorMessage)?.let { msg ->
             Text(
                 text = msg,
                 color = scheme.error,

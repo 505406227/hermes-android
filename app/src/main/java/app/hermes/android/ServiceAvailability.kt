@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.content.Context
+import android.content.res.Resources
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -49,9 +50,16 @@ internal class ServiceReadDeferred(
     val issue: ServiceIssue,
     val retryAtMs: Long?,
 ) : ApiException(
-        serverRetryHint(retryAtMs)?.let { "暂缓读取。$it。" } ?: connectionProblem(issue),
+        issue.name,
         retryable = true,
-    )
+    ) {
+    fun localizedMessage(
+        resources: Resources,
+        now: Long = System.nanoTime() / 1_000_000L,
+    ): String =
+        serverRetryHint(resources, retryAtMs, now)?.let { "暂缓读取。$it。" }
+            ?: connectionProblem(resources, issue)
+}
 
 internal data class ServiceDecision(
     val status: ServiceStatus,

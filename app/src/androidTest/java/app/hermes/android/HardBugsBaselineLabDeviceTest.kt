@@ -859,7 +859,7 @@ class HardBugsBaselineLabDeviceTest {
             )
         report.put("case1_narrow_legacy_health", c1Health.health.name)
         report.put("case1_narrow_legacy_reports_checked", c1State.checked)
-        report.put("case1_narrow_legacy_subtitle", c1State.subtitle)
+        report.put("case1_narrow_legacy_subtitle", targetCtx.getString(c1State.subtitleRes))
 
         // Case 2: stale DENY on v2 + newer grant on local
         store.upsert(

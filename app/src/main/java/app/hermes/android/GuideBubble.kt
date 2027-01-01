@@ -997,7 +997,7 @@ internal class GuideBubble(
         footerNotice.visibility = if (noticeText != null) View.VISIBLE else View.GONE
         footerNotice.text = noticeText.orEmpty()
         footerNotice.setTextColor(
-            if (!snapshot.statusNoticeIsError || noticeText == "已发送，等待确认") {
+            if (!snapshot.statusNoticeIsError) {
                 scheme.onSurfaceVariant.toArgb()
             } else {
                 scheme.error.toArgb()
@@ -1684,7 +1684,7 @@ internal class GuideBubble(
         val text = inlineInput.text?.toString().orEmpty()
         val blocked = blockedCommandNotice(text)
         val displayError = inlineLocalError ?: blocked ?: snapshot.statusNotice
-        val neutralPending = inlineLocalError == null && blocked == null && displayError == "已发送，等待确认"
+        val neutralPending = inlineLocalError == null && blocked == null && !snapshot.statusNoticeIsError
         inlineError.setTextColor(
             if (neutralPending) activeScheme.onSurfaceVariant.toArgb() else activeScheme.error.toArgb(),
         )

@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.content.SharedPreferences
+import android.content.res.Resources
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -47,6 +48,8 @@ internal suspend fun ProjectOpening.prepare(
     prefs: SharedPreferences,
     profiles: BotProfileStore,
     withFiles: Boolean,
+    resources: Resources,
+    locale: HermesLocale,
     firstTurn: FirstTurnModel? = null,
     current: () -> Boolean,
     allowed: (NativeAttachment) -> Boolean,
@@ -84,7 +87,7 @@ internal suspend fun ProjectOpening.prepare(
         val (attempt, fresh) =
             synchronized(prefs) {
                 val prior = prefs.getString(reservation, null)
-                val reserved = reserve(prefs, connection.contract, firstTurn)
+                val reserved = reserve(prefs, connection.contract, firstTurn, resources, locale)
                 reserved to (prefs.getString(reservation, null) != prior)
             }
         val attached =

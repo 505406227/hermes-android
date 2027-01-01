@@ -20,6 +20,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
@@ -37,15 +38,15 @@ internal fun TranscriptExportActions(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val permission by rememberUpdatedState(allowed)
-    val chooser by rememberUpdatedState(hermesString(AppStringKey.SHARE_CHOOSER))
-    var status by remember(result) { mutableStateOf<AppStringKey?>(null) }
+    val chooser by rememberUpdatedState(stringResource(R.string.parity_share_chooser))
+    var status by remember(result) { mutableStateOf<Int?>(null) }
     var pending by remember(result) { mutableStateOf<PreparedTranscript?>(null) }
     var writing by remember(result) { mutableStateOf(false) }
 
     fun busy() = pending != null || writing
 
     fun permitted() = permission() && result.readable()
-    val stale = AppStringKey.SHARE_SOURCE_CHANGED
+    val stale = R.string.parity_share_source_changed
     val save =
         rememberLauncherForActivityResult(remember(result.mime) { ActivityResultContracts.CreateDocument(result.mime) }) { uri ->
             val requested = pending
@@ -66,11 +67,16 @@ internal fun TranscriptExportActions(
                             result.write(it) { permission() }
                         }
                     }
-                    status = if (permitted()) AppStringKey.SHARE_SAVED else stale
+                    status = if (permitted()) R.string.parity_share_saved else stale
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
-                    status = if (permitted()) AppStringKey.SHARE_WRITE_FAILED else AppStringKey.SHARE_WRITE_STOPPED
+                    status =
+                        if (permitted()) {
+                            R.string.parity_share_write_failed
+                        } else {
+                            R.string.parity_share_write_stopped
+                        }
                 } finally {
                     writing = false
                 }
@@ -98,7 +104,7 @@ internal fun TranscriptExportActions(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                status = if (permitted()) AppStringKey.SHARE_OPEN_FAILED else stale
+                status = if (permitted()) R.string.parity_share_open_failed else stale
             } finally {
                 copy?.discard()
                 writing = false
@@ -106,9 +112,13 @@ internal fun TranscriptExportActions(
         }
     }
 
-    status?.let { key ->
+    status?.let { resId ->
         val message =
-            if (key == AppStringKey.SHARE_SAVED) hermesString(key, hermesString(result.format.labelKey)) else hermesString(key)
+            if (resId == R.string.parity_share_saved) {
+                stringResource(resId, stringResource(result.format.labelKey))
+            } else {
+                stringResource(resId)
+            }
         Text(message, color = LocalPalette.current.ink2, fontSize = 13.sp)
     }
     FlowRow(
@@ -125,15 +135,22 @@ internal fun TranscriptExportActions(
                     val value = result.text ?: result.excerpt.plainText()
                     status =
                         when {
-                            value.length > 256 * 1024 -> AppStringKey.SHARE_COPY_LIMIT
+                            value.length > 256 * 1024 -> R.string.parity_share_copy_limit
                             !permitted() -> stale
-                            copyPlainTextSilently(context, result.excerpt.subject, value) -> AppStringKey.SHARE_COPIED
-                            else -> AppStringKey.SHARE_COPY_FAILED
+                            copyPlainTextSilently(context, result.excerpt.subject, value) ->
+                                R.string.parity_share_copied
+                            else -> R.string.parity_share_copy_failed
                         }
                 }
             },
             enabled = !busy(),
-        ) { Text(hermesString(if (result.text == null) AppStringKey.SHARE_COPY_TEXT else AppStringKey.ACTION_COPY)) }
+        ) {
+            Text(
+                stringResource(
+                    if (result.text == null) R.string.parity_share_copy_text else R.string.parity_action_copy,
+                ),
+            )
+        }
         TextButton(
             onClick = action@{
                 if (busy()) return@action
@@ -146,12 +163,12 @@ internal fun TranscriptExportActions(
                         save.launch(result.name)
                     } catch (_: RuntimeException) {
                         pending = null
-                        status = AppStringKey.SHARE_SAVE_FAILED
+                        status = R.string.parity_share_save_failed
                     }
                 }
             },
             enabled = !busy(),
-        ) { Text(hermesString(AppStringKey.SHARE_SAVE)) }
-        HermesButton(hermesString(AppStringKey.ACTION_SHARE), ::share, enabled = !busy())
+        ) { Text(stringResource(R.string.parity_share_save)) }
+        HermesButton(stringResource(R.string.parity_action_share), ::share, enabled = !busy())
     }
 }

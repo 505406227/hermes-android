@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.Context
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -364,6 +365,7 @@ internal fun phoneReceiverNotice(
 }
 
 internal fun phoneModelPickerHint(
+    context: Context,
     loading: Boolean,
     issue: ServiceIssue?,
     usable: Boolean,
@@ -371,16 +373,17 @@ internal fun phoneModelPickerHint(
     result: String?,
     locale: HermesLocale = HermesLocale.ZH_CN,
 ): String? {
-    if (loading) return AppStrings.resolve(locale, AppStringKey.PHONE_LOADING)
+    val localized = context.forHermesLocale(locale)
+    if (loading) return localized.getString(R.string.parity_phone_loading)
     val reason =
         when (issue) {
-            ServiceIssue.OFFLINE -> AppStringKey.PHONE_OFFLINE
-            ServiceIssue.APP_RESTRICTED -> AppStringKey.PHONE_BLOCKED
+            ServiceIssue.OFFLINE -> R.string.parity_phone_offline
+            ServiceIssue.APP_RESTRICTED -> R.string.parity_phone_blocked
             else -> return result
         }
-    val offline = AppStrings.resolve(locale, reason)
+    val offline = localized.getString(reason)
     return if (usable && model.isNotBlank() && PhoneProtocol.modelId.matches(model.trim())) {
-        AppStrings.resolve(locale, AppStringKey.PHONE_CAN_PREPARE, offline)
+        localized.getString(R.string.parity_phone_can_prepare, offline)
     } else {
         offline
     }
@@ -455,18 +458,19 @@ internal fun catalogTarget(
 )
 
 internal fun catalogProblem(
+    context: Context,
     issue: ServiceIssue?,
     locale: HermesLocale = HermesLocale.ZH_CN,
 ): String {
-    val key =
+    val resId =
         when (issue) {
-            ServiceIssue.AUTHENTICATION -> AppStringKey.PHONE_AUTH
-            ServiceIssue.PERMISSION -> AppStringKey.PHONE_ACCESS
-            ServiceIssue.UNSUPPORTED, ServiceIssue.INVALID_RESPONSE -> AppStringKey.PHONE_LIST_UNSUPPORTED
-            ServiceIssue.REJECTED -> AppStringKey.PHONE_LIST_REJECTED
-            else -> guidanceReadKey(issue) ?: AppStringKey.PHONE_FAILED
+            ServiceIssue.AUTHENTICATION -> R.string.parity_phone_auth
+            ServiceIssue.PERMISSION -> R.string.parity_phone_access
+            ServiceIssue.UNSUPPORTED, ServiceIssue.INVALID_RESPONSE -> R.string.parity_phone_list_unsupported
+            ServiceIssue.REJECTED -> R.string.parity_phone_list_rejected
+            else -> guidanceReadKey(issue) ?: R.string.parity_phone_failed
         }
-    return AppStrings.resolve(locale, key)
+    return context.forHermesLocale(locale).getString(resId)
 }
 
 internal sealed interface PhoneCatalogResult {
@@ -480,17 +484,22 @@ internal sealed interface PhoneCatalogResult {
         val issue: ServiceIssue?,
     ) : PhoneCatalogResult
 
-    fun message(locale: HermesLocale): String =
-        when (this) {
+    fun message(
+        context: Context,
+        locale: HermesLocale,
+    ): String {
+        val localized = context.forHermesLocale(locale)
+        return when (this) {
             is Loaded ->
                 if (names.isEmpty()) {
-                    AppStrings.resolve(locale, AppStringKey.PHONE_EMPTY)
+                    localized.getString(R.string.parity_phone_empty)
                 } else {
-                    AppStrings.resolve(locale, AppStringKey.PHONE_LOADED, names.size)
+                    localized.getString(R.string.parity_phone_loaded, names.size)
                 }
-            RouteChanged -> AppStrings.resolve(locale, AppStringKey.PHONE_ROUTE_CHANGED)
-            is Failed -> catalogProblem(issue, locale)
+            RouteChanged -> localized.getString(R.string.parity_phone_route_changed)
+            is Failed -> catalogProblem(context, issue, locale)
         }
+    }
 
     fun choicesAfter(previous: List<String>): List<String> =
         when {

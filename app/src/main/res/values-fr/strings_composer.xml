@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="composer_clear_paused_queue">Vider la file d’attente de ce téléphone ?</string>
+    <string name="composer_clear_waiting">Vider la file d’attente de ce téléphone ?</string>
+    <string name="composer_confirm_clear">Vider la file</string>
+    <string name="composer_retained_draft_and_unconfirmed">le brouillon et les messages non confirmés</string>
+    <string name="composer_retained_draft">le brouillon</string>
+    <string name="composer_clear_paused_impact">Retirer %1$s de la file de cette discussion et conserver %2$s.</string>
+    <string name="composer_clear_waiting_impact">Retirer %1$s de la file de cette discussion. Conserver le brouillon, les messages non confirmés et la file du serveur.</string>
+    <string name="composer_insert_question">Insérer la question</string>
+    <string name="composer_live_transcript">Transcription en direct…</string>
+    <string name="composer_transcribing">Transcription de l’enregistrement…</string>
+    <string name="composer_release_to_cancel">Relâcher pour annuler</string>
+    <string name="composer_transcribe">Transcrire</string>
+    <string name="composer_retry">Réessayer</string>
+    <string name="composer_discard">Ignorer</string>
+    <string name="composer_transcript_not_saved">Brouillon ni enregistré ni envoyé. Copiez le texte.</string>
+    <string name="composer_action_mic">Dictée</string>
+    <string name="composer_action_mic_auto_send">Dictée, envoi automatique après transcription</string>
+</resources>

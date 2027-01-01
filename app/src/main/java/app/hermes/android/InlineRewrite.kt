@@ -145,7 +145,6 @@ internal fun InlineRewriteComposer(
     var waitingInputNotice by remember(draft, text) { mutableStateOf(false) }
     var rewindChangedFor by remember(draft) { mutableStateOf<String?>(null) }
     val locale = LocalHermesLocale.current
-    val composerLabels = locale.composerLabels
     val rewindChangedText =
         when (locale) {
             HermesLocale.ZH_CN, HermesLocale.SYSTEM -> "内容已变化，请核对后再回退。"
@@ -232,7 +231,7 @@ internal fun InlineRewriteComposer(
                             !valid -> "会话已更新，修改已保留"
                             draft.failed -> "未能发送，修改已保留"
                             showRewindChanged -> rewindChangedText
-                            else -> composerLabels.notice(ComposerBlock.TextUpdating)
+                            else -> androidx.compose.ui.res.stringResource(ComposerBlock.TextUpdating.messageRes)
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = if (!valid || draft.failed) scheme.error else scheme.onSurfaceVariant,

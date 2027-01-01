@@ -108,15 +108,19 @@ internal data class DeferredChoice(
 ) {
     val menu get() = if (effort == null) SessionMenu.Models else SessionMenu.Reasoning
 
-    val hint: String
-        get() {
-            val target = if (effort == null) "模型「${shortModelDisplayName(model).take(48)}」" else "思考等级「${reasoningEffortLabel(effort)}」"
-            return when (review) {
-                ChoiceReview.Waiting -> "已选$target，等当前任务结束后切换"
-                ChoiceReview.Unverified -> "$target 是否生效仍待确认，点此核对"
-                ChoiceReview.Different -> "$target 尚未生效，点此重新选择"
+    fun hint(effortLabel: (String) -> String): String {
+        val target =
+            if (effort == null) {
+                "模型「${shortModelDisplayName(model).take(48)}」"
+            } else {
+                "思考等级「${effortLabel(effort)}」"
             }
+        return when (review) {
+            ChoiceReview.Waiting -> "已选$target，等当前任务结束后切换"
+            ChoiceReview.Unverified -> "$target 是否生效仍待确认，点此核对"
+            ChoiceReview.Different -> "$target 尚未生效，点此重新选择"
         }
+    }
 
     /** A fallback profile model is not a readback of this session's active choice. */
     fun afterRead(

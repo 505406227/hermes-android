@@ -70,19 +70,20 @@ class PhoneGatewayTest {
         val missing = requireNotNull(phoneAddressProblem(ollamaUrl, "", reuse = false))
         assertEquals(missing, phoneStartRequirement(missing, ollama.model, ServiceIssue.OFFLINE))
 
+        val zhCtx = TestXmlResources.contextFor(HermesLocale.ZH_CN)
         for (issue in listOf(ServiceIssue.OFFLINE, ServiceIssue.APP_RESTRICTED)) {
-            val blockedHint = requireNotNull(phoneModelPickerHint(false, issue, usable = false, model = ollama.model, result = null))
+            val blockedHint = requireNotNull(phoneModelPickerHint(zhCtx, false, issue, usable = false, model = ollama.model, result = null))
             assertFalse(blockedHint, blockedHint.contains("打开本机") || blockedHint.contains("启动本机") || blockedHint.contains("输入模型名"))
 
             for (badModel in listOf("", "bad model")) {
                 assertNotNull(phoneStartRequirement(null, badModel, issue))
-                val hint = requireNotNull(phoneModelPickerHint(false, issue, usable = true, model = badModel, result = null))
+                val hint = requireNotNull(phoneModelPickerHint(zhCtx, false, issue, usable = true, model = badModel, result = null))
                 assertFalse(hint, hint.contains("启动本机"))
             }
             assertFalse(requireNotNull(phoneStartRequirement(null, "", issue)).contains("选择模型"))
 
             assertNull(phoneStartRequirement(null, "qwen3:8b", issue))
-            val readyHint = requireNotNull(phoneModelPickerHint(false, issue, usable = true, model = "qwen3:8b", result = null))
+            val readyHint = requireNotNull(phoneModelPickerHint(zhCtx, false, issue, usable = true, model = "qwen3:8b", result = null))
             assertTrue(readyHint, readyHint.contains("启动本机") && readyHint.contains("联网"))
         }
 

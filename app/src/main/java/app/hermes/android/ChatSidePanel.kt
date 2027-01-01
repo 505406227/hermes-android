@@ -60,8 +60,10 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -669,7 +671,7 @@ private fun ChatSidePanelContextCard(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Text(
-                        text = hermesString(AppStringKey.TOOLS_CONTEXT),
+                        text = stringResource(R.string.parity_tools_context),
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.onSurface,
@@ -699,7 +701,7 @@ private fun ChatSidePanelContextCard(
                     }
                 }
                 if (showShimmer) {
-                    val loadingLabel = hermesString(AppStringKey.MENU_LOADING)
+                    val loadingLabel = stringResource(R.string.parity_menu_loading)
                     HermesShimmerBox(
                         modifier =
                             Modifier
@@ -710,7 +712,7 @@ private fun ChatSidePanelContextCard(
                         shape = RoundedCornerShape(6.dp),
                     )
                 } else if (summary != null) {
-                    val usageDescription = summary.toolsUsageLabel(locale)
+                    val usageDescription = summary.toolsUsageLabel(LocalResources.current, locale)
                     Text(
                         text = summary.contextTokenCounts(locale),
                         modifier = Modifier.semantics { contentDescription = usageDescription },
