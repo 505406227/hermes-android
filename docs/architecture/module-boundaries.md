@@ -43,4 +43,4 @@
 
 - 结构调整前后核对 `:app:testDebugUnitTest`、`:app:ktlintCheck`、`:app:reviewKtlintBaseline`、`:app:lintDebug` 和 `python -B scripts/ui_copy_audit.py --check`。文案检查应为 `FLAGGED=0`，保持 `app/ktlint-baseline.sha256` 只读。
 - 涉及导航、草稿、冷启动、回合或路由时，在 Android 14（API 34）复测受影响的入口和恢复路径。例如带草稿切换 Bot，离线重开后再联网，核对接收方、文字、附件、阅读位置和实际发送次数。
-- 按[真实任务验收模板](../mobile-task-acceptance.md)从用户的一句话核对到设备终态，记录回读和用户额外操作。目标明确且授权充分时以零次为目标。[覆盖矩阵](../feature-coverage.md)分层记录验证结果和缺口，范围和发布要求以[任务书](../desktop-feature-parity.md)和[协作约定](../../AGENTS.md)为准。
+- 按[真实任务验收模板](../mobile-task-acceptance.md)从用户的一句话核对到设备终态，记录回读和用户额外操作。目标明确且授权充分时以零次为目标。[覆盖矩阵](../feature-coverage.md)分层记录验证结果和缺口，原始范围和发布要求见其[核心规则与盲审隔离](../feature-coverage.md#核心规则与盲审隔离)与[协作约定](../../AGENTS.md)。

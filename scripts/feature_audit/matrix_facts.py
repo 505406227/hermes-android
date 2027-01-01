@@ -31,13 +31,32 @@ def insist(ok, problem):
         raise ValueError(problem)
 
 
-def tasks(path=ROOT / "docs/product-capabilities.md"):
+TASK_CATALOG_START = "<!-- TASK_CATALOG_START -->"
+TASK_CATALOG_END = "<!-- TASK_CATALOG_END -->"
+
+
+def tasks(path=ROOT / "docs/feature-coverage.md"):
+    text = path.read_text(encoding="utf-8-sig")
+    if TASK_CATALOG_START in text or TASK_CATALOG_END in text:
+        insist(
+            text.count(TASK_CATALOG_START) == 1 and text.count(TASK_CATALOG_END) == 1,
+            f"Malformed task catalog markers in {path}",
+        )
+        start = text.index(TASK_CATALOG_START) + len(TASK_CATALOG_START)
+        end = text.index(TASK_CATALOG_END)
+        insist(start < end, f"Reversed task catalog markers in {path}")
+        outside = text[: text.index(TASK_CATALOG_START)] + text[end + len(TASK_CATALOG_END) :]
+        for line in outside.splitlines():
+            insist(not re.match(r"^\| [A-Z]{2}\d{2} \|", line), f"Task row outside catalog markers: {line}")
+        lines = text[start:end].splitlines()
+    else:
+        lines = text.splitlines()
     result = {}
-    for line in path.read_text(encoding="utf-8-sig").splitlines():
+    for line in lines:
         if re.match(r"^\| [A-Z]{2}\d{2} \|", line):
             parts = [p.strip() for p in line.split("|")]
             key = parts[1]
-            insist(key not in result and len(parts) >= 8, f"Invalid task: {line}")
+            insist(key not in result and len(parts) == 8, f"Invalid task: {line}")
             result[key] = dict(status=parts[2], place=parts[3], goal=parts[4],
                                scope=parts[5], tests=parts[6])
     insist(result, f"Missing task table: {path}")

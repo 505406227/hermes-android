@@ -1,6 +1,6 @@
 # 逐功能审计索引
 
-本目录保存[产品任务](../product-capabilities.md)到源码、网络依赖、引导文案与历史执行记录的明细。业务进度统一维护在[覆盖矩阵](../feature-coverage.md)。
+本目录保存[用户任务与业务边界](../feature-coverage.md#用户任务与业务边界)到源码、网络依赖、引导文案与历史执行记录的明细。业务进度统一维护在[覆盖矩阵](../feature-coverage.md)。
 
 [复跑、导出与独立验收](verification.md) · [共享控件与分工建议](dispatch.md)
 
