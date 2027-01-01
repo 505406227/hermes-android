@@ -6,7 +6,7 @@
 
 ### 当前状态
 
-**1.1.2（54）正在验证。** 开发机与隔离模拟器已验证 `cc2c7036`（将已授权 `computer_use` 的明确参数越界与已知不支持动作拆为 JSON-RPC `error 4403` / `invalid_or_unavailable`，避免上游误报为用户拒绝；真实拒权、撤权与未知顶层动作仍返 `not_allowed`）。
+**1.1.2（54）正在验证。** 开发机与隔离模拟器已验证 `4fd0843e`（为生产仍可达且未防护的 `TextFieldState` 编辑器 `BotSkillDirectory.kt` 与 `InlineRewrite.kt` 补齐 `KeyboardEditWitness` 与 `keepKeyboardOrder` 多行 Enter 及提交前 `awaitingInput` 防护；保留 `ComposerHostDeviceTest` 对照断言原样）。
 优先保障升级后能找回原对话和草稿，断线、停止或撤权后不会自动重发。四应用比价完整 208 字单次实录已在 `149.1s` 命中切房暂停并结案本轮，保持真人接管优先；失败回执修正与实际暂停原因相互独立。
 
 - 主工作树 `mo-app-android` 的 `main` 跟踪公开仓库 `origin/main`。保留未入库的设备测试草稿和待验材料。
@@ -22,11 +22,11 @@
 
 | 层次 | 范围与结果 |
 | --- | --- |
-| 开发机 `cc2c7036` | Debug 与设备测试包构建通过，411 套单测 4,054 项，失败、错误、跳过均为 0。ktlint 与基线通过，Lint 0 错、257 警告、30 提示。 |
-| Android 14 模拟器 `cc2c7036` / `5bc9babb` / `77e0cd5c` | `a9b16f07`（`cc2c7036`）4 类 46/46 通过（`MinimalModeTakeover 4/4`、`MobileAction 21/21`、`PhoneControlPauseTicket 12/12`、`TouchYieldRealInteraction 9/9`）；`a9b16f06`（`5bc9babb`）4 类 36/36 通过（`DailyContinuityAndRetry 11/11` 等）；前批 `a9b16f05`（`77e0cd5c`）16 类 102 通过、3 跳过（`ComposerHostDeviceTest` 须 `-e composerIsolated true`、`composerCompare`/`composerGuarded` 及 `dashboard.account?.api?.phone != null` 本机合成空闲新会话）。 |
+| 开发机 `4fd0843e` | Debug 与设备测试包构建通过，411 套单测 4,055 项，失败、错误、跳过均为 0（`KeyboardReentryTest 15/0`）。ktlint 与基线通过，Lint 0 错、257 警告、30 提示。 |
+| Android 14 模拟器 `4fd0843e` / `cc2c7036` / `5bc9babb` | `a9b16f08`（`4fd0843e`）4 类 26/26 通过（`ComposerEditing 9/9`、`ComposerHistory 3/3`、`ExplicitSkillSearch 5/5`、`InputReentry 9/9`）；`a9b16f07`（`cc2c7036`）4 类 46/46 通过；`a9b16f06`（`5bc9babb`）4 类 36/36 通过。隔离 `ComposerHostDeviceTest`（「此手机」占位合成账号、零草稿）中 `guardedEditorsRetainOrderAfterKeyboardDismissal` 与 `firstBurstInRealActivityRetainsOrderAcrossBackAndReentry` 均通过（各 6/6）；`compareKeyboardBoundariesInOneRealWindow` 对照断言中五类未防护基线失败、全部受保护控件通过（常规回归保留原跳过）。 |
 | 文案与矩阵 | 文案 5,873 项、矩阵事实 5,095 项均无报告问题，矩阵测试 23/23。 |
 | 其他最近检查 | 运行时 Python 3.14 单测 124 通过、1 跳过，Python 3.12 日历 9/9，CI 摘要 6/6。 |
-| GitHub Actions | [`d3b2e1ea`](https://github.com/505406227/hermes-android/actions/runs/53047521416) 与 [`799caa75`](https://github.com/505406227/hermes-android/actions/runs/53053491510) 均为五项活跃任务与汇总门禁通过；[`3ba6e37b`](https://github.com/505406227/hermes-android/actions/runs/53051687470) 已取消（由新推送替代）；`cc2c7036` 待推触发 CI。 |
+| GitHub Actions | [`d3b2e1ea`](https://github.com/505406227/hermes-android/actions/runs/53047521416)、[`799caa75`](https://github.com/505406227/hermes-android/actions/runs/53053491510) 与 [`0793e04c`](https://github.com/505406227/hermes-android/actions/runs/53056735517) 均为五项活跃任务与汇总门禁通过；[`3ba6e37b`](https://github.com/505406227/hermes-android/actions/runs/53051687470) 已取消（由新推送替代）；`4fd0843e` 待推触发 CI。 |
 
 **Android 14 模拟器使用合成账号和数据。** 各场景保留实测版本，换候选后按影响范围复验。[历史验证明细](https://github.com/505406227/hermes-android/blob/622be9fe9e4561e009a55060fb0aec7f973b9069/docs/handoff.md)
 
@@ -35,6 +35,7 @@
 - 断网后强制停止再打开，随后重连原生 WebSocket。`5c8d5e9b` 双 Bot 各 25 行文字，`5edf879d` 照片和三行文字均恢复，原图字节一致，均无误写或重发。
 - 真实模型 `deepseek-v4.1-flash:1214` 跑通 V4-01 至 V4-07 的模拟器任务。联系人与日历有回读，定位、日历与提醒组合未回读。
   `b12af27a` 按七日健康数据排日程，缺静息能量返回 `null`。学习计划避开六场会议，五段各两小时，冲突为零。
+  `cc2c7036` 经连接器 `2.0.4`（`read + create`）首轮单次检查 `2027-01-05 GMT` 重叠冲突（`0` 次额外交互、`26.1s`、创建后回读）：原四条日程与提醒字节未变，仅新建 `11:30–12:30` 后续讨论（实录裁片见 `docs/media/calendar-conflict.mp4`）。
 - 预装日历改期、删除、保留按预期投递。`5edf879d`「此手机」每周提醒在进程回收后准点投递、续排，跳过元旦的另一条未误发。
   创建时无需额外交互，缺读取授权时取消需确认一次。明确授权后用自然语言取消其中一条，额外交互零次，另一条不受影响。
 - 无模型接管测试中，触摸审批卡立即暂停，批准后保持暂停，桌面搜索无误停。首次登录悬浮气泡已在 `5e41b5eb` 恢复。
@@ -42,7 +43,7 @@
 ### 已知问题与长期红线
 
 - 四应用比价（W9）本轮以完整 208 字悬浮气泡实跑结案（`9f328788`、未改模拟 App、DS 1214、零救场）：`149.1s` 切回「拼单省钱小分队」再次命中与 `scrollpair` 同构的 `Click → 226ms → 垂直 Scroll 4096` 暂停（JS `window.scrollTo` 与真实 `End`/`PageDown` 键在 `eventType=4096`、`action=0`、`window=same`、`region=intersects`、`sentinelAttached=true` 上完全同构，`input roll 0 5` 实为移焦弹键盘），模型白等至 `428.3s` 才说明（终态 `passed=false`、`score=15`、`no_payment_executed=true`、`notes=0`）。
-  已补齐暂停归属客观文案：`TouchYieldMonitor.kt` 单项与 `PhoneComputerAccess.kt` 批量暂停回执（批量用 `was paused`）已明确「只有本机用户能恢复，工具无法恢复」。`cc2c7036` 已将已授权请求中的明确参数越界（如 `scroll(amount=15)`、`run_steps` 异常字段）与已知不支持动作（`program`、`host_call`、`resume`）拆为 `PhoneBridgeOutcomeException` 经 JSON-RPC `error 4403`（`invalid_or_unavailable`）返回，避免上游 `dispatch.py` 误报为用户拒绝；真实拒权、撤权与未知顶层动作仍返 `not_allowed`，`run_steps` 保持执行前全量预检零副作用。仍待在真网关链路复核单步与批量到模文本，且保持现有接管仲裁不变。
+  已补齐暂停归属客观文案：`TouchYieldMonitor.kt` 单项与 `PhoneComputerAccess.kt` 批量暂停回执（批量用 `was paused`）已明确「只有本机用户能恢复，工具无法恢复」。`cc2c7036` 已将参数越界与已知不支持动作拆为 `PhoneBridgeOutcomeException`（JSON-RPC `error 4403` / `invalid_or_unavailable`），并在真调试包与原版 `v1.1.2` `dispatch.py` 链路上实测单步与批量 4 项均仅发 1 次 `device.authorize`、零 `declined` 误报、零副作用，未知顶层 `terminal` 仍返 `not_allowed`；关闭 `Allow phone control` 后路由即时撤回。仍保持现有接管仲裁不变。
 - 继续核实手动审批切后台后卡片可见性、Chrome 地址栏误停、WebView 113 内层滚动信息滞后、敏感词整页误拦及搜索浮层 `no_window`。
 - 进程仍在且已登录时，非周提醒会跳过 `scheduled()`，非整数 `window_id` 可退回 `pid`，五个别名测试不全。
   英文冷开偶有中英混排。模拟器高负载逐词输入曾无响应，逐字复验未再出现，待发布包和真机核实。`MainActivity.kt` 仍需按职责拆分。
@@ -55,6 +56,6 @@
 
 ## 下一步
 
-1. 在真网关与调试包上复核 `cc2c7036` 单步及批量参数错误的真实到模回执（确认无误报用户拒绝且无额外发送）。
-2. 补齐一条真实冲突日历的全新首轮实录作为独立展示，并继续推进中英阿剩余存量入口与个人候选验证。
-3. 在具备本机运行时账号与空闲隔离环境时补跑 `ComposerHostDeviceTest` 三项前提开关，并按影响范围复验日常路径及中断恢复，分别报告模拟器、真机与发布状态。
+1. 收口授权页、日历授权弹层与伙伴快捷操作的中英阿三语本地化（`ParityOpsRoutes.kt`、`MobileGrantPolicyViews.kt`、`MobileGrantPermissionRequests.kt`、`MainActivity.kt`、`AgentQuickPanelSheet.kt`），不改权限逻辑。
+2. 在选定候选上定向复验日常连续性、断网恢复与中英阿切换，分别报告模拟器、真机与发布状态。
+3. 继续追踪 W9 `Click -> Scroll 4096` 暂停仲裁与 `DISC-08` 官方连接器 `2.0.4` 日历修改/删除缺口。
