@@ -36,9 +36,19 @@ class PhoneCatalogTest {
             }
         val names = listOf("z", "a", "A")
         assertEquals(names, requireNotNull(result).choicesAfter(listOf("obsolete")))
-        assertEquals("已读取 3 个可选模型", result.message(HermesLocale.ZH_CN))
-        assertEquals("Available models (3)", result.message(HermesLocale.EN))
-        assertTrue(result.message(HermesLocale.AR).contains("النماذج المتاحة"))
+        assertEquals(
+            "已读取 3 个可选模型",
+            result.message(TestXmlResources.contextFor(HermesLocale.ZH_CN), HermesLocale.ZH_CN),
+        )
+        assertEquals(
+            "Available models (3)",
+            result.message(TestXmlResources.contextFor(HermesLocale.EN), HermesLocale.EN),
+        )
+        assertTrue(
+            result
+                .message(TestXmlResources.contextFor(HermesLocale.AR), HermesLocale.AR)
+                .contains("النماذج المتاحة"),
+        )
         assertEquals(1, reads)
         assertEquals(ServiceStatus.AVAILABLE, services.state(target).status)
     }
@@ -105,7 +115,10 @@ class PhoneCatalogTest {
         val previous = listOf("earlier")
         val empty = runBlocking { readPhoneCatalog(services, target, services.routeEpoch) { emptyList() } }
         assertTrue(requireNotNull(empty).choicesAfter(previous).isEmpty())
-        assertEquals("No models found. Enter a model name.", empty.message(HermesLocale.EN))
+        assertEquals(
+            "No models found. Enter a model name.",
+            empty.message(TestXmlResources.contextFor(HermesLocale.EN), HermesLocale.EN),
+        )
         assertEquals(ServiceStatus.PARTIAL, services.state(target).status)
         for (issue in ServiceIssue.entries) {
             val owner = ServiceAvailability(routes = routes)
@@ -118,10 +131,15 @@ class PhoneCatalogTest {
             val denied = issue == ServiceIssue.AUTHENTICATION || issue == ServiceIssue.PERMISSION
             assertEquals(if (denied) emptyList() else previous, requireNotNull(failed).choicesAfter(previous))
             for (locale in HermesLocale.explicitLocales) {
-                val message = failed.message(locale)
+                val message = failed.message(TestXmlResources.contextFor(locale), locale)
                 assertTrue(message, message.isNotBlank())
                 assertFalse(message, message.contains(previous.single()))
-                if (locale != HermesLocale.ZH_CN) assertNotEquals(failed.message(HermesLocale.ZH_CN), message)
+                if (locale != HermesLocale.ZH_CN) {
+                    assertNotEquals(
+                        failed.message(TestXmlResources.contextFor(HermesLocale.ZH_CN), HermesLocale.ZH_CN),
+                        message,
+                    )
+                }
             }
         }
     }

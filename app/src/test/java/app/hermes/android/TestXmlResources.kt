@@ -226,7 +226,7 @@ internal object TestXmlResources {
         override fun getText(
             id: Int,
             def: CharSequence?,
-        ): CharSequence = if (stringNamesById.containsKey(id)) getString(locale, id) else def.orEmpty()
+        ): CharSequence = if (stringNamesById.containsKey(id)) getString(locale, id) else def ?: ""
 
         override fun getQuantityString(
             id: Int,

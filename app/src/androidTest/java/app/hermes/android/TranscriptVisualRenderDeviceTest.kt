@@ -231,7 +231,7 @@ class TranscriptVisualRenderDeviceTest {
         parseAssistantSvg("""<svg width="1e40" height="1e40"><rect width="10" height="10"/></svg>""", darkInk = null)?.let { parsedSvg ->
             assertNull("Expected overflowing width/height without viewBox not to install non-finite viewBox", parsedSvg.documentViewBox)
             assertEquals(1f, parsedSvg.aspectRatio(), 0.0001f)
-            val piece = TranscriptInk.svgPiece(parsedSvg, 200, HermesLocale.EN)
+            val piece = TranscriptInk.svgPiece(parsedSvg, 200, enResources, HermesLocale.EN)
             assertTrue("Expected bounded SVG piece height", piece.height in 1..3996)
             val bmp = createBitmap(200, 240, Bitmap.Config.ARGB_8888)
             try {
