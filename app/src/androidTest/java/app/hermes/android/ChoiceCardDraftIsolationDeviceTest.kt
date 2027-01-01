@@ -101,6 +101,8 @@ class ChoiceCardDraftIsolationDeviceTest {
         val submitCount = AtomicInteger(0)
         val acceptedSubmitCount = AtomicInteger(0)
         val uploadCount = AtomicInteger(0)
+
+        @Volatile var accountIdentity: NativeAccountIdentity? = null
         private val reportWorkingUntilResume = AtomicBoolean(initialWorkingActivity)
         private val nowSec = System.currentTimeMillis() / 1000.0
         private val cert = HeldCertificate.Builder().addSubjectAlternativeName("127.0.0.1").build()
@@ -145,6 +147,23 @@ class ChoiceCardDraftIsolationDeviceTest {
                                 .put("pinned", false)
                         }
                         return when {
+                            path.endsWith("/api/auth/me") -> {
+                                val owner = accountIdentity
+                                if (owner == null) {
+                                    MockResponse().setResponseCode(404)
+                                } else {
+                                    MockResponse()
+                                        .setResponseCode(200)
+                                        .addHeader("Content-Type", "application/json")
+                                        .setBody(
+                                            JSONObject()
+                                                .put("authenticated", true)
+                                                .put("user_id", owner.userId)
+                                                .put("provider", owner.provider)
+                                                .toString(),
+                                        )
+                                }
+                            }
                             path.endsWith("/api/profiles/active") ->
                                 MockResponse()
                                     .setResponseCode(200)
@@ -464,6 +483,7 @@ class ChoiceCardDraftIsolationDeviceTest {
         val hasPrevContinued = introPrefs.contains(ProjectIntroduction.KEY_CONTINUED)
         val prevContinued = introPrefs.getBoolean(ProjectIntroduction.KEY_CONTINUED, false)
         val identity = NativeAccountIdentity(UUID.randomUUID().toString(), "test")
+        server.accountIdentity = identity
         val creds =
             object : NativeCredentialStore {
                 private var value: NativeCredentials? =
