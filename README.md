@@ -2,7 +2,7 @@
 
 在手机上用 [Hermes Agent](https://github.com/NousResearch/hermes-agent)。可以直接在手机上运行，也可以接着用自己服务器上的 Hermes。
 
-这是非官方客户端。**个人自用，按需维护，不提供技术支持。**
+这是独立开发的非官方客户端。**个人自用，按需维护，不提供技术支持。**
 
 **[下载安卓版](https://github.com/505406227/hermes-android/releases/latest)** · [发行说明](RELEASE_NOTES.md) · [核对安装包](docs/android.md#核对安装包)
 
