@@ -1135,8 +1135,8 @@ class AppLocaleTest {
         val ctx = TestXmlResources.multiLocaleContext(HermesLocale.ZH_CN)
         val enFirst = ctx.forHermesLocale(HermesLocale.EN).resources.getString(R.string.parity_setup_general)
         val enSecond = ctx.forHermesLocale(HermesLocale.EN).resources.getString(R.string.parity_setup_general)
-        assertEquals("General", enFirst)
-        assertEquals("General", enSecond)
+        assertEquals("General settings", enFirst)
+        assertEquals("General settings", enSecond)
         assertEquals(
             TestXmlResources.getString(HermesLocale.AR, R.string.parity_setup_general),
             ctx.forHermesLocale(HermesLocale.AR).resources.getString(R.string.parity_setup_general),

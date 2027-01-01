@@ -7,7 +7,9 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import org.json.JSONObject
@@ -283,7 +285,7 @@ class GoalControlTest {
             val resumed =
                 executeInlineGoalAction(
                     owner = owner,
-                    before = paused.updated!!,
+                    before = paused.updated,
                     action = GoalAction.Resume,
                     features = modern,
                 ) { _, block -> block(connection, attached) }
@@ -589,49 +591,53 @@ class GoalControlTest {
     @Test
     fun inlineQueueContinueCallbackNeverUpgradesRecheckToResume() =
         runTest {
-            val origin = "https://example.invalid/".toHttpUrl()
-            val client = OkHttpClient.Builder().addInterceptor { error("No network") }.build()
-            val auth =
-                HermesNativeAuth(
-                    origin,
-                    client,
-                    object : NativeCredentialStore {
-                        override fun read() = NativeCredentials("test", "fixture", 4_000_000_000L, "reader")
-
-                        override fun write(credentials: NativeCredentials?) = error("No writes")
-                    },
-                )
-            val api = Api(origin, client, auth)
-            val state =
-                ChatState(ComposerDraftStore(ChatReadingPositionStoreTest.InMemoryReadingPrefs())).apply {
-                    logged = true
-                }
-            val profiles =
-                BotProfileStore(
-                    BotProfileClient { _, _, _ -> error("No profile requests") },
-                    loadDirectory = { NativeProfileDirectory("default", listOf("default")) },
-                    dispatcher = Dispatchers.Unconfined,
-                )
+            Dispatchers.setMain(Dispatchers.Unconfined)
+            var state: ChatState? = null
+            var profiles: BotProfileStore? = null
+            var api: Api? = null
             try {
-                profiles.refreshDirectory()
+                val origin = "https://example.invalid/".toHttpUrl()
+                val client = OkHttpClient.Builder().addInterceptor { error("No network") }.build()
+                val auth =
+                    HermesNativeAuth(
+                        origin,
+                        client,
+                        object : NativeCredentialStore {
+                            override fun read() = NativeCredentials("test", "fixture", 4_000_000_000L, "reader")
+
+                            override fun write(credentials: NativeCredentials?) = error("No writes")
+                        },
+                    )
+                val localApi = Api(origin, client, auth).also { api = it }
+                val localState =
+                    ChatState(ComposerDraftStore(ChatReadingPositionStoreTest.InMemoryReadingPrefs()))
+                        .apply { logged = true }
+                        .also { state = it }
+                val localProfiles =
+                    BotProfileStore(
+                        BotProfileClient { _, _, _ -> error("No profile requests") },
+                        loadDirectory = { NativeProfileDirectory("default", listOf("default")) },
+                        dispatcher = Dispatchers.Unconfined,
+                    ).also { profiles = it }
+                localProfiles.refreshDirectory()
                 val sprint =
                     SprintWorkspaceController(
                         OfflineComposerFixture(),
-                        api,
-                        requireNotNull(api.taskAccountKey()),
-                        state.appScope,
-                        { state.authGeneration },
-                        { state.logged },
+                        localApi,
+                        requireNotNull(localApi.taskAccountKey()),
+                        localState.appScope,
+                        { localState.authGeneration },
+                        { localState.logged },
                     )
-                val access = TaskAccess(api, state, profiles, sprint)
-                val session = state.trackSession("q-sess", "default", fromNativeCreate = true)
-                state.currentKey = session.key
+                val access = TaskAccess(localApi, localState, localProfiles, sprint)
+                val session = localState.trackSession("q-sess", "default", fromNativeCreate = true)
+                localState.currentKey = session.key
                 val owner =
                     SessionActionOwner(
                         controller = sprint,
                         session = session,
                         profile = "default",
-                        auth = state.authGeneration,
+                        auth = localState.authGeneration,
                         prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs(),
                         onUnauthorized = {},
                         current = { true },
@@ -696,9 +702,10 @@ class GoalControlTest {
                 assertTrue(sprint.serverQueueResuming[session.key] != true)
                 assertNull(session.queueNotice)
             } finally {
-                state.appScope.cancel()
-                profiles.close()
-                api.deactivate()
+                state?.appScope?.cancel()
+                profiles?.close()
+                api?.deactivate()
+                Dispatchers.resetMain()
             }
         }
 
