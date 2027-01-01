@@ -515,10 +515,8 @@ internal fun isSameGroupSendBinding(
                 (
                     currentRoomForSlot.profile == confirmed.profile &&
                         currentRoomForSlot.id == confirmed.id &&
-                        (
-                            currentRoomForSlot.key == confirmed.key ||
-                                currentRoomForSlot.key == sourceRoom.key
-                        )
+                        currentRoomForSlot.created == confirmed.created &&
+                        currentRoomForSlot.key == confirmed.key
                 )
         )
 
@@ -527,6 +525,7 @@ internal fun evaluateGroupSendSettlement(
     sourceRoom: HostedGroupRoom,
     confirmed: HostedGroupRoom,
     origin: GroupSendDraftSnapshot,
+    sentText: String,
     consumeDraft: Boolean,
     session: SessionState,
     composer: SessionState,
@@ -591,24 +590,16 @@ internal fun evaluateGroupSendSettlement(
         session.draftEditVersion == origin.initialDraftEditVersion &&
             session.input == origin.initialInput &&
             session.draftAttachments == origin.initialAttachments
+    val draftMatchesSentText = origin.initialInput.trim() == sentText.trim()
     return GroupSendSettlementPlan(
-        consumeOriginalDraft = consumeDraft && sessionOwnsSend && draftUnmodified,
+        consumeOriginalDraft = consumeDraft && sessionOwnsSend && draftUnmodified && draftMatchesSentText,
         promoteSession = sessionOwnsSend,
         unbindOriginalSlot =
             slot != confirmed.key &&
                 !slotReboundToOtherRoom &&
                 !otherEditorHasContent &&
                 !persistedReplacedOnOriginalSlot,
-        followToConfirmedRoom =
-            currentSession === session &&
-                (
-                    alreadyPromotedOrExisting ||
-                        (
-                            !originalSlotHasNewEditor &&
-                                !persistedReplacedOnOriginalSlot &&
-                                !slotReboundToOtherRoom
-                        )
-                ),
+        followToConfirmedRoom = currentSession === session && sessionOwnsSend,
     )
 }
 
@@ -617,6 +608,7 @@ internal fun settleConfirmedGroupSend(
     sourceRoom: HostedGroupRoom,
     confirmed: HostedGroupRoom,
     origin: GroupSendDraftSnapshot,
+    sentText: String,
     session: SessionState,
     files: List<ComposerAttachment>,
     consumeDraft: Boolean,
@@ -638,6 +630,7 @@ internal fun settleConfirmedGroupSend(
             sourceRoom = sourceRoom,
             confirmed = confirmed,
             origin = origin,
+            sentText = sentText,
             consumeDraft = consumeDraft,
             session = session,
             composer = appState.composer,
@@ -647,10 +640,11 @@ internal fun settleConfirmedGroupSend(
             drafts = appState.drafts,
         )
     if (plan.consumeOriginalDraft) {
+        val remainingText = if (session.input.trim() == sentText.trim()) "" else session.input
         check(
             session.saveComposer(
                 session.queue,
-                "",
+                remainingText,
                 session.draftAttachments - files.toSet(),
             ),
         ) { GROUP_DRAFT_UPDATE_ERROR }
@@ -732,6 +726,7 @@ internal fun sendHostedGroupMessage(
                 sourceRoom = sourceRoom,
                 confirmed = confirmed,
                 origin = origin,
+                sentText = text,
                 session = session,
                 files = files,
                 consumeDraft = consumeDraft,

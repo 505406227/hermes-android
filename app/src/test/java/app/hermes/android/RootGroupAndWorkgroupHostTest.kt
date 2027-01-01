@@ -507,6 +507,7 @@ class RootGroupAndWorkgroupHostTest {
         assertTrue(isSameGroupSendBinding(sourceRoom, sourceRoom, confirmed))
         assertTrue(isSameGroupSendBinding(confirmed, sourceRoom, confirmed))
         assertTrue(isSameGroupSendBinding(confirmedCopy, sourceRoom, confirmed))
+        assertFalse(isSameGroupSendBinding(sourceRoom.copy(created = false, updatedAt = 77L), sourceRoom, confirmed))
         assertFalse(isSameGroupSendBinding(null, sourceRoom, confirmed))
         assertFalse(isSameGroupSendBinding(differentRoom, sourceRoom, confirmed))
 
@@ -530,6 +531,7 @@ class RootGroupAndWorkgroupHostTest {
                     sourceRoom = sourceRoom,
                     confirmed = confirmed,
                     origin = origin,
+                    sentText = "A",
                     session = sessionA,
                     files = listOf(fileA),
                     consumeDraft = true,
@@ -609,6 +611,7 @@ class RootGroupAndWorkgroupHostTest {
                 sourceRoom = sourceRoom,
                 confirmed = confirmed,
                 origin = origin1,
+                sentText = "A",
                 session = sessionA1,
                 files = listOf(fileA),
                 consumeDraft = true,
@@ -671,6 +674,7 @@ class RootGroupAndWorkgroupHostTest {
                 sourceRoom = sourceRoom,
                 confirmed = confirmed,
                 origin = origin2,
+                sentText = "A",
                 session = sessionDiskA,
                 files = listOf(fileA),
                 consumeDraft = true,
@@ -731,6 +735,7 @@ class RootGroupAndWorkgroupHostTest {
                 sourceRoom = sourceRoom,
                 confirmed = confirmed,
                 origin = origin,
+                sentText = "A",
                 session = sessionA,
                 files = listOf(fileA),
                 consumeDraft = true,
@@ -800,6 +805,7 @@ class RootGroupAndWorkgroupHostTest {
                 sourceRoom = sourceRoom,
                 confirmed = confirmed,
                 origin = originA,
+                sentText = "A",
                 session = promotedA,
                 files = listOf(fileA),
                 consumeDraft = true,
@@ -853,6 +859,7 @@ class RootGroupAndWorkgroupHostTest {
                 sourceRoom = sourceRoom,
                 confirmed = confirmed,
                 origin = originB,
+                sentText = "A",
                 session = promotedB,
                 files = listOf(fileA),
                 consumeDraft = true,
@@ -910,6 +917,7 @@ class RootGroupAndWorkgroupHostTest {
                     sourceRoom = confirmed,
                     confirmed = confirmed,
                     origin = origin,
+                    sentText = "收到",
                     session = session,
                     files = emptyList(),
                     consumeDraft = true,
@@ -954,6 +962,91 @@ class RootGroupAndWorkgroupHostTest {
         assertFalse(untouchedPlan.unbindOriginalSlot)
         assertEquals("", untouchedInput)
         assertEquals("", untouchedDisk)
+    }
+
+    @Test
+    fun resumeSendOfOtherTextPreservesCurrentDraftAndRejectsMovedSessionSlotFollow() {
+        val confirmed = room(profile = "bot-a", id = "room-live", created = true)
+
+        // H1: retrying sentText="A" while the live draft is unrelated "B" must preserve "B".
+        val resumePrefs = OfflineComposerFixture().getSharedPreferences("drafts-resume-h1", 0)
+        val resumeDrafts = ComposerDraftStore(resumePrefs)
+        val resumeState = ChatState(resumeDrafts)
+        val resumeSession =
+            SessionState("group:${confirmed.key}").apply {
+                botProfile = "bot-a"
+                hostedRoomKey = confirmed.key
+                bindDraft(resumeDrafts, "group:${confirmed.key}")
+                saveComposer(ComposerQueue(), "B", emptyList())
+            }
+        val resumeOrigin = snapshot(resumeSession)
+        resumeState.sessions[resumeSession.key] = resumeSession
+        resumeState.currentKey = resumeSession.key
+        val resumeBindings = mutableMapOf<String, HostedGroupRoom?>(confirmed.key to confirmed)
+        val resumePlan =
+            settleConfirmedGroupSend(
+                slot = confirmed.key,
+                sourceRoom = confirmed,
+                confirmed = confirmed,
+                origin = resumeOrigin,
+                sentText = "A",
+                session = resumeSession,
+                files = emptyList(),
+                consumeDraft = true,
+                newSend = false,
+                initialReading = null,
+                appState = resumeState,
+                roomForDraft = resumeBindings::get,
+                bindRoom = { key, value -> resumeBindings[key] = value },
+                finishSend = {},
+                reading = { null },
+                saveReading = { _, _, _ -> },
+                hasPendingGroupEvent = { false },
+                persist = {},
+            )
+        assertFalse(resumePlan.consumeOriginalDraft)
+        assertEquals("B", resumeSession.input)
+        assertEquals("B", ComposerDraftStore(resumePrefs).read("group:${confirmed.key}"))
+
+        // M1: session moved away from original slot must not be promoted or hijack currentKey.
+        val originalSlot = newComposerSlot("bot-a")
+        val draftRoom = room(profile = "bot-a", id = "room-moved", created = false)
+        val movedConfirmed = draftRoom.copy(created = true)
+        val movedPrefs = OfflineComposerFixture().getSharedPreferences("drafts-moved-m1", 0)
+        val movedDrafts = ComposerDraftStore(movedPrefs)
+        val movedState = ChatState(movedDrafts)
+        val movedSession = movedState.newChatFor("bot-a")
+        assertEquals(originalSlot, movedSession.composerSlot)
+        movedSession.saveComposer(ComposerQueue(), "A", emptyList())
+        val movedOrigin = snapshot(movedSession)
+        movedSession.bindDraft(movedDrafts, "mo-bot/bot-a/moved")
+        val movedBindings = mutableMapOf<String, HostedGroupRoom?>(originalSlot to movedConfirmed)
+        val movedPlan =
+            settleConfirmedGroupSend(
+                slot = originalSlot,
+                sourceRoom = draftRoom,
+                confirmed = movedConfirmed,
+                origin = movedOrigin,
+                sentText = "A",
+                session = movedSession,
+                files = emptyList(),
+                consumeDraft = true,
+                newSend = true,
+                initialReading = null,
+                appState = movedState,
+                roomForDraft = movedBindings::get,
+                bindRoom = { key, value -> movedBindings[key] = value },
+                finishSend = {},
+                reading = { null },
+                saveReading = { _, _, _ -> fail("Must not clear reading anchor when session does not own send") },
+                hasPendingGroupEvent = { false },
+                persist = {},
+            )
+        assertFalse(movedPlan.consumeOriginalDraft)
+        assertFalse(movedPlan.promoteSession)
+        assertFalse(movedPlan.followToConfirmedRoom)
+        assertEquals(movedSession.key, movedState.currentKey)
+        assertNull(movedSession.hostedRoomKey)
     }
 
     @Test
