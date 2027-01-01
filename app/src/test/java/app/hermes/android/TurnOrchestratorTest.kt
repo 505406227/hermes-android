@@ -3688,18 +3688,45 @@ class TurnOrchestratorTest {
                     assertTrue(session.saveComposer(editedQueue))
                     assertEquals(ChoiceCardPhase.Idle, h.orchestrator.choicePhaseFor(session, partA))
 
-                    // Failed save keeps choiceOrigin and Enqueued phase intact for entryB.
+                    // #1861: failed edit via composerQueueActions uses rollbackOnFailure=true so a later apply()
+                    // never flushes unconfirmed text on reboot, preserving old text and choiceOrigin until retry succeeds.
                     val entryB = session.queue.entries.first { it.choiceOrigin?.cardKey == partB }
-                    val failingPrefs =
-                        object : SharedPreferences by prefs {
-                            override fun edit(): SharedPreferences.Editor =
-                                object : SharedPreferences.Editor by prefs.edit() {
-                                    override fun commit(): Boolean = false
-                                }
-                        }
-                    session.bindDraft(ComposerDraftStore(failingPrefs), localSessionSlot("alpha", "sid-edge", localArchive = false))
-                    assertFalse(session.saveComposer(session.queue.edit(entryB.id, "深圳")))
-                    assertEquals(ChoiceCardPhase.Enqueued(1, entryB.id), h.orchestrator.choicePhaseFor(session, partB))
+                    val tempRoot =
+                        java.nio.file.Files
+                            .createTempDirectory("queue-edit-rollback")
+                            .toFile()
+                    try {
+                        val device = DeliveryPersistenceTest.Device(tempRoot)
+                        val devicePrefs = device.getSharedPreferences("drafts", 0)
+                        val deviceStore = ComposerDraftStore(devicePrefs)
+                        val editSlot = localSessionSlot("alpha", "sid-edge", localArchive = false)
+                        session.bindDraft(deviceStore, editSlot)
+                        assertTrue(session.saveComposer(session.queue))
+
+                        device.failures = 1
+                        composerQueueActions(h.state, session).edit(entryB.id, "深圳")
+                        // Notice/secondary write triggers apply() after failed commit().
+                        devicePrefs.edit().putString("other_key", "other_value").apply()
+                        assertEquals(ChoiceCardPhase.Enqueued(1, entryB.id), h.orchestrator.choicePhaseFor(session, partB))
+                        assertEquals("上海", session.queue.entries.first { it.id == entryB.id }.text)
+
+                        val rebootedPrefs = device.reboot().getSharedPreferences("drafts", 0)
+                        val rebootedEntry =
+                            ComposerDraftStore(rebootedPrefs)
+                                .readQueue(editSlot)
+                                .entries
+                                .first { it.id == entryB.id }
+                        assertEquals("上海", rebootedEntry.text)
+                        assertEquals(partB, rebootedEntry.choiceOrigin?.cardKey)
+
+                        // Retry succeeds and detaches choiceOrigin cleanly.
+                        composerQueueActions(h.state, session).edit(entryB.id, "深圳")
+                        assertEquals(ChoiceCardPhase.Idle, h.orchestrator.choicePhaseFor(session, partB))
+                        assertEquals("深圳", session.queue.entries.first { it.id == entryB.id }.text)
+                        assertNull(session.queue.entries.first { it.id == entryB.id }.choiceOrigin)
+                    } finally {
+                        tempRoot.deleteRecursively()
+                    }
 
                     // #1859(A): loc/adm <-> srv backfill preserves lock, upgrade persists srv key, hist/idx are not persisted.
                     val rekeySession =

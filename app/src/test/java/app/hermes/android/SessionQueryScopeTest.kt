@@ -2,7 +2,10 @@ package app.hermes.android
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -58,6 +61,8 @@ class SessionQueryScopeTest {
         assertNull(hit.copy(entry = raw.copy(aliases = raw.aliases + foreign)).physicalBranchAccessKeys(index))
 
         // Confirmed fork tip excludes denied parent root while still enforcing unresolved aliases and permanent revocation.
+        @OptIn(ExperimentalCoroutinesApi::class)
+        Dispatchers.setMain(Dispatchers.Unconfined)
         val origin = "https://example.invalid/".toHttpUrl()
         val client = OkHttpClient.Builder().addInterceptor { error("No network") }.build()
         val auth =
@@ -117,6 +122,8 @@ class SessionQueryScopeTest {
             assertFalse(beforeTipDeny())
         } finally {
             api.deactivate()
+            @OptIn(ExperimentalCoroutinesApi::class)
+            Dispatchers.resetMain()
         }
     }
 

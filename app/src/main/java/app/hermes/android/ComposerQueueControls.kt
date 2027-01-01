@@ -389,7 +389,7 @@ internal fun composerQueueActions(
             }
         },
         move = { id, target -> if (ownsSession()) session.moveQueuedPrompt(id, target) },
-        edit = { id, text -> if (ownsSession()) session.saveComposer(session.queue.edit(id, text)) },
+        edit = { id, text -> if (ownsSession()) session.saveComposer(session.queue.edit(id, text), rollbackOnFailure = true) },
         remove = {
             if (ownsSession()) session.saveComposer(session.queue.remove(it))
         },
