@@ -1902,7 +1902,7 @@ internal fun ChatScreen(
                             .background(scheme.surfaceContainerHigh)
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                     ) {
-                        SessionIssueRow(session.feedback, pendingNotice, stopReview) {
+                        SessionIssueRow(session.feedback, pendingNotice, stopReview?.label) {
                             if (live != null &&
                                 session.live === live &&
                                 session.feedback.pendingStop() === pendingNotice &&

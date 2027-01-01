@@ -4,12 +4,15 @@ import java.util.UUID
 
 internal enum class MessageStatus { Idle, Working, Waiting, Syncing, Unsent, Failed }
 
+internal enum class MessageWaitingKind { Approval, Question, General }
+
 internal data class MessageSummary(
     val preview: String,
     val time: Long,
     val unread: Int,
     val status: MessageStatus,
     val unreadItems: UnreadSnapshot = UnreadSnapshot(),
+    val waitingKind: MessageWaitingKind? = null,
 )
 
 internal data class MessageRequest(
@@ -119,12 +122,20 @@ private fun composeSummary(
         }
     val notices = distinct.filterNot { read(it.key) }.mapTo(linkedSetOf()) { it.key }
     val count = deliveries.count { it.unread } + notices.size
+    val waitingKind =
+        when {
+            approval -> MessageWaitingKind.Approval
+            distinct.isNotEmpty() -> MessageWaitingKind.Question
+            state == MessageStatus.Waiting -> MessageWaitingKind.General
+            else -> null
+        }
     return MessageSummary(
         summary,
         maxOf(time, recent?.occurred ?: 0, distinct.maxOfOrNull { it.time } ?: 0),
         count,
         state,
         UnreadSnapshot(matching.filter { it.unread }.mapTo(linkedSetOf()) { it.key }, notices, count = count),
+        waitingKind = waitingKind,
     )
 }
 

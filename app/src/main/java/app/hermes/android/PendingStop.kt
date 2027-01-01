@@ -151,7 +151,14 @@ internal fun SessionState.pendingPhoneStop(): StopRecord? {
     return stored.takeIf { it.profile == botProfile && it.sid == sessionId && it.canRevokePhone() }
 }
 
-internal fun SessionState.stopAction(turn: LiveTurn): String? {
+internal enum class PendingStopAction(
+    val label: String,
+) {
+    Check("核对"),
+    Retry("重试停止"),
+}
+
+internal fun SessionState.stopAction(turn: LiveTurn): PendingStopAction? {
     val native = turn.native ?: return null
     val ref = feedback.pendingStop()?.operation?.let(StopRecord::read) ?: return null
     if (!ref.belongsTo(this, turn) || native.stopping || replacement.writing) return null
@@ -160,9 +167,9 @@ internal fun SessionState.stopAction(turn: LiveTurn): String? {
         native.stopCheckedOn === connection &&
         ref.verifiedExecution(this, turn, connection) != null
     ) {
-        "重试停止"
+        PendingStopAction.Retry
     } else {
-        "核对"
+        PendingStopAction.Check
     }
 }
 

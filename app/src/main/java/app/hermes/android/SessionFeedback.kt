@@ -42,6 +42,7 @@ internal class SessionNotice(
     val text: String,
     val issue: SessionIssue? = null,
     val operation: String = "",
+    val stopDispatched: Boolean = false,
 ) {
     val key get() = issue to operation
 }
@@ -57,7 +58,10 @@ internal fun List<SessionNotice>.encodeNotices(): String =
                             "issue",
                             issue.name,
                         ).put("operation", item.operation)
-                        .put("text", item.text),
+                        .put("text", item.text)
+                        .apply {
+                            if (item.stopDispatched) put("stop_dispatched", true)
+                        },
                 )
             }
         }.toString()
@@ -72,7 +76,7 @@ internal fun decodeSessionNotices(raw: String?): List<SessionNotice> {
                     ?: return@mapNotNull null
             val text =
                 (row.opt("text") as? String)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            SessionNotice(text, issue, row.optString("operation"))
+            SessionNotice(text, issue, row.optString("operation"), stopDispatched = row.optBoolean("stop_dispatched", false))
         }.distinctBy { it.key }
 }
 
@@ -115,9 +119,10 @@ internal class SessionFeedback(
         issue: SessionIssue,
         message: String,
         operation: String = "",
+        stopDispatched: Boolean = false,
     ) {
         if (message.isBlank()) return
-        val next = SessionNotice(message, issue, operation)
+        val next = SessionNotice(message, issue, operation, stopDispatched = stopDispatched)
         brief = null
         // A receipt may add the admission and execution IDs to a submission-only
         // stop record. Replace the old target in the same persisted snapshot.

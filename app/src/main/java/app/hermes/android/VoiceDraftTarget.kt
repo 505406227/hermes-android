@@ -1,7 +1,6 @@
 package app.hermes.android
 
 import android.app.Activity
-import android.content.Context
 import android.content.Intent
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -14,7 +13,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
 
 /** Permission, capture, upload, retry and final text all belong to one visible, writable draft. */
 internal class VoiceDraftTarget(
@@ -34,10 +32,10 @@ internal class VoiceDraftTarget(
     private var sendRequested = options.sendFinal && onSend != null && cleanTarget()
     val sendFinal: Boolean get() = sendRequested && cleanTarget()
 
-    fun permissionMessage(context: Context): String {
+    fun permissionMessageResIds(): List<Int> {
         val capture = if (options.liveInput) R.string.dictation_live else R.string.dictation_upload
         val send = if (sendFinal) R.string.dictation_auto_send else R.string.dictation_draft
-        return context.getString(capture) + "\n" + context.getString(send)
+        return listOf(capture, send)
     }
 
     private fun cleanTarget(): Boolean =
@@ -200,7 +198,6 @@ internal fun rememberVoiceInput(
     onSend: (String) -> Unit,
     onUnauthorized: (Int) -> Unit,
 ): VoiceCaptureAction? {
-    val context = LocalContext.current
     val available by rememberUpdatedState(canRecord)
     val options = ListeningVoiceSettings.effective(profile)
     val mode = options.input
@@ -261,7 +258,7 @@ internal fun rememberVoiceInput(
             waiting = target
             microphone(
                 DictationAttempt(
-                    disclosure = target.permissionMessage(context),
+                    disclosureResIds = target.permissionMessageResIds(),
                     current = { waiting === target && target.current() },
                     beforeRequest = { if (!target.sendFinal) target.keepAsDraft() },
                     cancel = {

@@ -274,40 +274,40 @@ internal fun MessageList(
                     }
 
                     val turn = row.local?.live?.takeUnless { it.finished }
-                    val task =
+                    val taskAction =
                         if (turn != null && row.local.feedback.pendingStop() != null) {
-                            "核对停止结果"
+                            MessageRowTaskAction.CheckStop
                         } else if (turn != null && row.local.canRequestStop(turn) && row.summary.status == MessageStatus.Idle) {
-                            "停止任务"
+                            MessageRowTaskAction.StopTask
                         } else {
                             when (row.summary.status) {
                                 MessageStatus.Waiting ->
-                                    when (row.summary.preview) {
-                                        "等待审批" -> "查看审批"
-                                        "等待回答" -> "回答问题"
-                                        else -> "查看待办"
+                                    when (row.summary.waitingKind) {
+                                        MessageWaitingKind.Approval -> MessageRowTaskAction.OpenApproval
+                                        MessageWaitingKind.Question -> MessageRowTaskAction.OpenQuestion
+                                        MessageWaitingKind.General, null -> MessageRowTaskAction.OpenWaiting
                                     }
-                                MessageStatus.Unsent -> "查看未发消息"
+                                MessageStatus.Unsent -> MessageRowTaskAction.OpenUnsent
                                 MessageStatus.Syncing -> null
-                                MessageStatus.Failed -> "查看错误"
+                                MessageStatus.Failed -> MessageRowTaskAction.OpenFailed
                                 MessageStatus.Working ->
                                     if (turn != null && row.local.canRequestStop(turn)) {
-                                        "停止任务"
+                                        MessageRowTaskAction.StopTask
                                     } else {
                                         null
                                     }
                                 MessageStatus.Idle -> null
                             }
                         }
-                    if (task != null) {
+                    if (taskAction != null) {
                         val icon =
                             when (row.summary.status) {
                                 MessageStatus.Working -> R.drawable.ic_stop
                                 MessageStatus.Failed -> R.drawable.ic_info
                                 else -> R.drawable.ic_inbox
                             }
-                        action(task, icon) {
-                            if (task == "停止任务" && turn != null) {
+                        action(taskAction.label, icon) {
+                            if (taskAction == MessageRowTaskAction.StopTask && turn != null) {
                                 actions.stop(row.local, turn)
                             } else {
                                 actions.open(row)
@@ -637,4 +637,16 @@ private fun MessageLine(
             dot = summary.unread == 0,
         )
     }
+}
+
+private enum class MessageRowTaskAction(
+    val label: String,
+) {
+    CheckStop("核对停止结果"),
+    StopTask("停止任务"),
+    OpenApproval("查看审批"),
+    OpenQuestion("回答问题"),
+    OpenWaiting("查看待办"),
+    OpenUnsent("查看未发消息"),
+    OpenFailed("查看错误"),
 }

@@ -56,12 +56,30 @@ internal fun dictationPermissionOnReturn(
     }
 
 internal class DictationAttempt(
-    val disclosure: String? = null,
+    val disclosureResIds: List<Int> = emptyList(),
     val current: () -> Boolean,
     val beforeRequest: () -> Unit = {},
     val cancel: () -> Unit = {},
     val record: () -> Unit,
 )
+
+internal fun dispatchDictationTap(
+    permission: RuntimePermissionState,
+    attempt: DictationAttempt,
+    onExplain: () -> Unit,
+    onRequest: () -> Unit,
+    onSettings: () -> Unit,
+): DictationPermissionStep {
+    val step = dictationPermissionOnTap(permission, attempt.disclosureResIds.isNotEmpty())
+    when (step) {
+        DictationPermissionStep.Record -> attempt.record()
+        DictationPermissionStep.Explain -> onExplain()
+        DictationPermissionStep.Request -> onRequest()
+        DictationPermissionStep.Settings -> onSettings()
+        else -> attempt.cancel()
+    }
+    return step
+}
 
 private class DictationPrompt(
     val attempt: DictationAttempt,
@@ -164,7 +182,16 @@ internal fun rememberDictationPermission(onExternalChange: (Boolean) -> Unit = {
     prompt?.let { shown ->
         val attempt = shown.attempt
         if (attempt.current()) {
-            val explanation = attempt.disclosure ?: hermesResource(R.string.dictation_explanation)
+            val explanation =
+                if (attempt.disclosureResIds.isNotEmpty()) {
+                    val parts = ArrayList<String>(attempt.disclosureResIds.size)
+                    for (resId in attempt.disclosureResIds) {
+                        parts.add(hermesResource(resId))
+                    }
+                    parts.joinToString("\n")
+                } else {
+                    hermesResource(R.string.dictation_explanation)
+                }
             SettingsConfirmDialog(
                 title = hermesResource(R.string.dictation_access),
                 impact =
@@ -207,12 +234,12 @@ internal fun rememberDictationPermission(onExternalChange: (Boolean) -> Unit = {
             attempt.cancel()
             return@start
         }
-        when (dictationPermissionOnTap(context.microphonePermission(), attempt.disclosure != null)) {
-            DictationPermissionStep.Record -> attempt.record()
-            DictationPermissionStep.Explain -> prompt = DictationPrompt(attempt, settings = false)
-            DictationPermissionStep.Request -> request(attempt)
-            DictationPermissionStep.Settings -> prompt = DictationPrompt(attempt, settings = true)
-            else -> attempt.cancel()
-        }
+        dispatchDictationTap(
+            permission = context.microphonePermission(),
+            attempt = attempt,
+            onExplain = { prompt = DictationPrompt(attempt, settings = false) },
+            onRequest = { request(attempt) },
+            onSettings = { prompt = DictationPrompt(attempt, settings = true) },
+        )
     }
 }

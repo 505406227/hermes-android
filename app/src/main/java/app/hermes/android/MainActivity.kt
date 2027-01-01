@@ -4774,7 +4774,7 @@ internal fun Root(
         val connection = native.connection
         val desktop = connection?.contract == NativeChatContract.PlainDesktop
         val target = connection?.let { record.verifiedExecution(s, turn, it) }
-        val confirmed = previous == null || s.stopAction(turn) == "重试停止"
+        val confirmed = previous == null || s.stopAction(turn) == PendingStopAction.Retry
         native.stopCheckedOn = null
         // Revoke before any receipt review, including a stop in the offline
         // gap after the old transport closed. Do not infer a turn from a sid.
@@ -4851,7 +4851,7 @@ internal fun Root(
                             throw NativeTurnUnconfirmed()
                         }
                     }
-                if (current()) s.feedback.report(SessionIssue.Stop, STOP_SENT, key)
+                if (current()) s.feedback.report(SessionIssue.Stop, STOP_SENT, key, stopDispatched = true)
                 if (temporary &&
                     retained() &&
                     (s.live === turn || turn.finished && s.live == null) &&
@@ -14646,7 +14646,7 @@ internal fun Root(
                 stop(target, turn)
                 val pending = target.feedback.pendingStop()
                 when {
-                    pending?.text == STOP_SENT -> TaskReceipt.Acknowledged(STOP_SENT)
+                    pending?.stopDispatched == true -> TaskReceipt.Acknowledged(pending.text)
                     pending != null -> TaskReceipt.Unconfirmed(pending.text)
                     localOnly && target.live !== turn && target.nativePending == null -> TaskReceipt.Completed("已取消本机发送。")
                     else -> TaskReceipt.Unconfirmed("尚未确认任务状态。请核对原会话。")

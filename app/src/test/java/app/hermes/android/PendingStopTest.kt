@@ -1,6 +1,10 @@
 package app.hermes.android
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -108,9 +112,9 @@ class PendingStopTest {
             try {
                 native.connection = connection
                 s.reviewStop(turn, connection, receipt().put("execution_generation", 8))
-                assertEquals("核对", s.stopAction(turn))
+                assertEquals(PendingStopAction.Check, s.stopAction(turn))
                 s.reviewStop(turn, connection, receipt())
-                assertEquals("重试停止", s.stopAction(turn))
+                assertEquals(PendingStopAction.Retry, s.stopAction(turn))
                 assertEquals(listOf("session.resume"), wire.methods)
                 assertFalse(s.canRequestStop(turn))
                 assertTrue(s.queue.paused)
@@ -169,9 +173,9 @@ class PendingStopTest {
             val connection = wire.attach()
             try {
                 native.connection = connection
-                assertEquals("核对", s.stopAction(turn))
+                assertEquals(PendingStopAction.Check, s.stopAction(turn))
                 s.reviewStop(turn, connection, receipt())
-                assertEquals("重试停止", s.stopAction(turn))
+                assertEquals(PendingStopAction.Retry, s.stopAction(turn))
                 s.dismissQueueNotice(guard)
                 s.dismissQueueNotice(requireNotNull(s.queueFeedback))
                 assertFalse(s.canRequestStop(turn))
@@ -180,10 +184,145 @@ class PendingStopTest {
                 s.endStop(turn)
                 assertNull(s.feedback.pendingStop())
                 assertTrue(s.queue.paused)
+                assertNull(s.stopAction(turn))
             } finally {
                 connection.close()
             }
         }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun voiceDraftTargetDisclosurePreservesLiveUploadAndSendDraftCombinations() {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        var chat: ChatState? = null
+        var unreadyChat: ChatState? = null
+        try {
+            val activeChat =
+                ChatState(ComposerDraftStore(ChatReadingPositionStoreTest.InMemoryReadingPrefs())).apply { queueRestoreReady = true }
+            chat = activeChat
+            val target = SessionState("v-1").also { it.botProfile = "default" }
+            val liveAuto =
+                VoiceDraftTarget(activeChat, target, "default", VoiceOptions(streamInput = true, sendFinal = true), {}, { 1L }) { true }
+            val uploadDraft =
+                VoiceDraftTarget(activeChat, target, "default", VoiceOptions(streamInput = false, sendFinal = false), {}, { 1L }) { true }
+            val liveDraft =
+                VoiceDraftTarget(activeChat, target, "default", VoiceOptions(streamInput = true, sendFinal = false), {}, { 1L }) { true }
+            val uploadAuto =
+                VoiceDraftTarget(activeChat, target, "default", VoiceOptions(streamInput = false, sendFinal = true), {}, { 1L }) { true }
+            assertEquals(listOf(R.string.dictation_live, R.string.dictation_auto_send), liveAuto.permissionMessageResIds())
+            assertEquals(listOf(R.string.dictation_upload, R.string.dictation_draft), uploadDraft.permissionMessageResIds())
+            assertEquals(listOf(R.string.dictation_live, R.string.dictation_draft), liveDraft.permissionMessageResIds())
+            assertEquals(listOf(R.string.dictation_upload, R.string.dictation_auto_send), uploadAuto.permissionMessageResIds())
+            assertEquals(
+                listOf(R.string.dictation_live, R.string.dictation_draft),
+                liveAuto.apply { keepAsDraft() }.permissionMessageResIds(),
+            )
+            // Non-empty draft or unready queue must downgrade auto-send disclosure to draft.
+            val dirtyTarget =
+                SessionState("v-2").also {
+                    it.botProfile = "default"
+                    it.input = "existing draft"
+                }
+            val dirtyAuto =
+                VoiceDraftTarget(
+                    activeChat,
+                    dirtyTarget,
+                    "default",
+                    VoiceOptions(streamInput = true, sendFinal = true),
+                    {},
+                    { 1L },
+                ) { true }
+            assertEquals(listOf(R.string.dictation_live, R.string.dictation_draft), dirtyAuto.permissionMessageResIds())
+            val pendingChat = ChatState(ComposerDraftStore(ChatReadingPositionStoreTest.InMemoryReadingPrefs()))
+            unreadyChat = pendingChat
+            val unreadyAuto =
+                VoiceDraftTarget(pendingChat, target, "default", VoiceOptions(streamInput = false, sendFinal = true), {}, { 1L }) { true }
+            assertEquals(listOf(R.string.dictation_upload, R.string.dictation_draft), unreadyAuto.permissionMessageResIds())
+
+            // Real DictationAttempt behavioral checks (#1734): NOT_REQUESTED + IDs -> Explain, cancel never requests/records.
+            var explained = 0
+            var requested = 0
+            var recorded = 0
+            var cancelled = 0
+            val withRes =
+                DictationAttempt(
+                    disclosureResIds = liveDraft.permissionMessageResIds(),
+                    current = { true },
+                    cancel = { cancelled++ },
+                    record = { recorded++ },
+                )
+            assertEquals(
+                DictationPermissionStep.Explain,
+                dispatchDictationTap(
+                    RuntimePermissionState.NOT_REQUESTED,
+                    withRes,
+                    onExplain = { explained++ },
+                    onRequest = { requested++ },
+                    onSettings = {},
+                ),
+            )
+            assertEquals(1, explained)
+            assertEquals(0, requested)
+            assertEquals(0, recorded)
+            withRes.cancel()
+            assertEquals(1, cancelled)
+            assertEquals(0, requested)
+            assertEquals(0, recorded)
+
+            // Empty disclosureResIds preserves local system dictation direct Request on NOT_REQUESTED.
+            val withoutRes = DictationAttempt(current = { true }, record = { recorded++ })
+            assertEquals(
+                DictationPermissionStep.Request,
+                dispatchDictationTap(
+                    RuntimePermissionState.NOT_REQUESTED,
+                    withoutRes,
+                    onExplain = { explained++ },
+                    onRequest = { requested++ },
+                    onSettings = {},
+                ),
+            )
+            assertEquals(1, explained)
+            assertEquals(1, requested)
+            assertEquals(0, recorded)
+
+            assertEquals(
+                DictationPermissionStep.Record,
+                dispatchDictationTap(
+                    RuntimePermissionState.GRANTED,
+                    withRes,
+                    onExplain = { explained++ },
+                    onRequest = { requested++ },
+                    onSettings = {},
+                ),
+            )
+            assertEquals(1, recorded)
+
+            // Structural SessionNotice.stopDispatched survives encode/decode without matching STOP_SENT text (#1735).
+            val roundTripped =
+                decodeSessionNotices(
+                    listOf(SessionNotice("localized stop ack", SessionIssue.Stop, "op-1", stopDispatched = true)).encodeNotices(),
+                ).single()
+            assertTrue(roundTripped.stopDispatched)
+            assertEquals("localized stop ack", roundTripped.text)
+            assertFalse(
+                decodeSessionNotices(listOf(SessionNotice(STOP_SENT, SessionIssue.Stop, "op-2")).encodeNotices()).single().stopDispatched,
+            )
+
+            // Structural MessageSummary.waitingKind distinguishes Approval vs Question independent of preview text (#1735).
+            val dirEntry = DirectorySession("a", setOf("a"), "Row", 0L, false)
+            val sidebarRow = SessionSidebarItem("a", "Row", null, false, 1L, {}, dirEntry, setOf("a"))
+            val approvalSummary =
+                privateMessageSummary(sidebarRow, null, emptyList(), listOf(MessageRequest("k1", "approval:1", 2L)))
+            val questionSummary =
+                privateMessageSummary(sidebarRow, null, emptyList(), listOf(MessageRequest("k2", "clarify:1", 2L)))
+            assertEquals(MessageWaitingKind.Approval, approvalSummary.waitingKind)
+            assertEquals(MessageWaitingKind.Question, questionSummary.waitingKind)
+        } finally {
+            chat?.dispose()
+            unreadyChat?.dispose()
+            Dispatchers.resetMain()
+        }
+    }
 
     @Test fun explicitClickRevalidatesOwnerAtSendAndDoesNotAffectTheNextTask() =
         runBlocking {

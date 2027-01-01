@@ -254,7 +254,7 @@ class InputReentryDeviceTest {
                 assertEquals(listOf(waiting), session.queue.entries)
                 assertEquals("下一条草稿", session.input)
                 assertEquals(otherQueue, other.queue)
-                assertEquals("核对", session.stopAction(original))
+                assertEquals(PendingStopAction.Check, session.stopAction(original))
                 val pending = requireNotNull(session.feedback.pendingStop())
                 val record = requireNotNull(StopRecord.read(pending.operation))
                 assertEquals("active", record.admission)
