@@ -72,21 +72,43 @@ private fun ChoicesCard(
         card.title?.let { Text(it, color = p.ink2, style = typography.labelMedium) }
         card.options.forEachIndexed { index, option ->
             val picked = activeIndex == index
+            val queued = picked && phase is ChoiceCardPhase.Enqueued
+            val uncertain = picked && phase is ChoiceCardPhase.Uncertain
             val badge =
                 when (phase) {
                     is ChoiceCardPhase.Waiting -> if (picked) "…" else null
-                    is ChoiceCardPhase.Enqueued, is ChoiceCardPhase.Accepted -> if (picked) "✓" else null
+                    is ChoiceCardPhase.Enqueued -> if (picked) "⏳" else null
+                    is ChoiceCardPhase.Accepted -> if (picked) "✓" else null
                     is ChoiceCardPhase.Uncertain -> if (picked) "?" else null
                     ChoiceCardPhase.Idle -> null
                 }
+            val containerColor =
+                when {
+                    queued || uncertain -> scheme.secondaryContainer
+                    picked -> scheme.primaryContainer
+                    else -> p.surface
+                }
+            val contentColor =
+                when {
+                    queued || uncertain -> scheme.onSecondaryContainer
+                    picked -> scheme.onPrimaryContainer
+                    enabled -> p.ink
+                    else -> p.ink2
+                }
             val shape = RoundedCornerShape(16.dp)
+            val borderModifier =
+                when {
+                    queued || uncertain -> Modifier.border(1.dp, p.ink2.copy(alpha = 0.4f), shape)
+                    picked -> Modifier.border(1.5.dp, p.accent, shape)
+                    else -> Modifier
+                }
             Row(
                 Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
                     .clip(shape)
-                    .background(if (picked) scheme.primaryContainer else p.surface, shape)
-                    .then(if (picked) Modifier.border(1.5.dp, p.accent, shape) else Modifier)
+                    .background(containerColor, shape)
+                    .then(borderModifier)
                     .clickable(enabled = enabled, role = Role.Button, onClickLabel = "选择：$option") {
                         val current = actions ?: return@clickable
                         if (current.phaseFor(cardKey) !== ChoiceCardPhase.Idle || !current.canChoose) {
@@ -99,16 +121,11 @@ private fun ChoicesCard(
                 Text(
                     option,
                     Modifier.weight(1f),
-                    color =
-                        when {
-                            picked -> scheme.onPrimaryContainer
-                            enabled -> p.ink
-                            else -> p.ink2
-                        },
+                    color = contentColor,
                     style = typography.bodyMedium,
                 )
                 if (badge != null) {
-                    Text(badge, color = scheme.onPrimaryContainer, style = typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text(badge, color = contentColor, style = typography.titleSmall, fontWeight = FontWeight.Bold)
                 }
             }
         }

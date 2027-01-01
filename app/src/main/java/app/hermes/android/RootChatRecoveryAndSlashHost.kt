@@ -4,6 +4,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal fun buildChatSlashCapabilities(
@@ -580,3 +582,70 @@ internal fun RootChatRecoveryActionsHost(
         },
     )
 }
+
+internal fun buildChatRewriteAsNewAction(
+    mayRead: Boolean,
+    toolsEditable: Boolean,
+    session: SessionState,
+    state: ChatState,
+    uiAuth: Int,
+    currentRoom: HostedGroupRoom?,
+    groups: HostedGroups,
+    activeChatProfile: String?,
+    chatContracts: Map<String, NativeChatContract>,
+    scope: CoroutineScope,
+    roomSlot: (SessionState) -> String?,
+    canChat: (String?) -> Boolean,
+    onSendGroup: (SessionState, String, (Boolean) -> Unit) -> Boolean,
+    onStartRewritten: suspend (SessionState, String, String, DraftReply?) -> Boolean,
+): ((String, (Boolean) -> Unit) -> Boolean)? =
+    when {
+        !mayRead || !toolsEditable || session.queue.hasSources -> null
+        currentRoom != null &&
+            groups.pending(currentRoom) == null &&
+            groups.followUp(currentRoom) == null -> (
+            { text, finishEdit ->
+                state.logged &&
+                    uiAuth == state.authGeneration &&
+                    state.current === session &&
+                    groups.canReadRoom(currentRoom) &&
+                    roomSlot(session)?.let(groups::roomForDraft)?.key == currentRoom.key &&
+                    groups.pending(currentRoom) == null &&
+                    groups.followUp(currentRoom) == null &&
+                    onSendGroup(session, text, finishEdit)
+            }
+        )
+        currentRoom == null &&
+            activeChatProfile != null &&
+            chatContracts[activeChatProfile] == NativeChatContract.PlainDesktop -> (
+            { text, finishEdit ->
+                val ok =
+                    state.logged &&
+                        uiAuth == state.authGeneration &&
+                        state.current === session &&
+                        canChat(session.botProfile) &&
+                        session.canSubmitInDirectory() &&
+                        session.live == null &&
+                        session.nativePending == null &&
+                        session.queue.entries.isEmpty()
+                if (ok) {
+                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        var handedOff = false
+                        try {
+                            handedOff =
+                                onStartRewritten(
+                                    session,
+                                    text,
+                                    Api.newIdempotencyKey(),
+                                    session.rewriteReply,
+                                )
+                        } finally {
+                            finishEdit(handedOff)
+                        }
+                    }
+                }
+                ok
+            }
+        )
+        else -> null
+    }

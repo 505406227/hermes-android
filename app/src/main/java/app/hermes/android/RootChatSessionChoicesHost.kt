@@ -361,8 +361,7 @@ internal fun RootChatModelConfirmationHost(
     val choiceState = choices.sessionChoices?.state
     if (activeChatProfile != null &&
         choiceState != null &&
-        confirmation != null &&
-        choices.parameterMenu == SessionMenu.Models
+        confirmation != null
     ) {
         SessionModelConfirmation(
             state = choiceState,

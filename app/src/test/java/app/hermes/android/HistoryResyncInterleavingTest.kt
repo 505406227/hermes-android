@@ -1090,4 +1090,56 @@ class HistoryResyncInterleavingTest {
                 }
             }
         }
+
+    @Test
+    fun evictSessionsInvalidatesLateHistoryGetWithoutBlockingOtherBotSameNamedSession() =
+        runBlocking {
+            val alphaKey = profileSessionKey("alpha", "chat")
+            val betaKey = profileSessionKey("beta", "chat")
+            val available = mutableListOf<String>()
+            withDashboardTestApi { server, api ->
+                withTimeout(15_000L) {
+                    coroutineScope {
+                        val loader =
+                            SessionHistoryLoader(
+                                api,
+                                state,
+                                this,
+                                state.authGeneration,
+                                search,
+                                { allowed },
+                                { error("unexpected authentication change") },
+                                onSessionAvailable = { available += it },
+                                readGrant = { grant },
+                            )
+                        val alphaRead =
+                            async(start = CoroutineStart.UNDISPATCHED) {
+                                loader.fetchHistory(alphaKey, 0)
+                            }
+                        try {
+                            val request =
+                                withContext(Dispatchers.IO) {
+                                    requireNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+                                }
+                            assertEquals("GET", request.method)
+                            assertTrue(request.path.orEmpty().contains("/api/sessions/chat/messages"))
+                            loader.evictSessions(setOf(alphaKey))
+                        } finally {
+                            server.enqueue(response(Transcript(), offset = 0))
+                        }
+                        val alphaOutcome = alphaRead.await()
+                        assertTrue(alphaOutcome is SessionMessagesOutcome.Failure)
+                        assertFalse(alphaKey in available)
+                        assertFalse(alphaKey in search.recorded)
+
+                        // Another bot's same-named session continues cleanly.
+                        server.enqueue(response(Transcript(), offset = 0))
+                        val betaOutcome = loader.fetchHistory(betaKey, 0)
+                        assertTrue(betaOutcome is SessionMessagesOutcome.Success)
+                        assertTrue(betaKey in available)
+                        assertTrue(betaKey in search.recorded)
+                    }
+                }
+            }
+        }
 }

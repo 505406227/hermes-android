@@ -2589,7 +2589,7 @@ class TurnOrchestratorTest {
                             botProfile = "alpha"
                             sessionId = "sid-card"
                             saveComposer(
-                                queue = ComposerQueue(draftReferences = reference, draftReply = reply),
+                                next = ComposerQueue(draftReferences = reference, draftReply = reply),
                                 draft = "北京",
                                 attachments = listOf(attachment),
                             )
@@ -2676,7 +2676,7 @@ class TurnOrchestratorTest {
                             botProfile = "alpha"
                             sessionId = "sid-card-q"
                             saveComposer(
-                                queue =
+                                next =
                                     ComposerQueue(
                                         entries = listOf(existing),
                                         paused = false,
@@ -3111,6 +3111,69 @@ class TurnOrchestratorTest {
                     assertEquals(ChoiceCardPhase.Idle, h.orchestrator.choicePhaseFor(session, "19:0"))
                     assertEquals(0, h.connect.openCalls)
                     assertEquals("keep draft", session.input)
+                } finally {
+                    scope.cancel()
+                }
+            }
+        }
+
+    @Test
+    fun chooseCardOptionRemovalResetsOnlyMatchingEnqueuedCardAndNotDispatch(): Unit =
+        runBlocking {
+            withTimeout(10_000L) {
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                try {
+                    val h = Harness(scope)
+                    val card = AssistantCard.Choices("出发城市", listOf("北京", "上海"))
+                    val existing = QueuedPrompt(id = "q-existing", text = "先发这条")
+                    val session =
+                        SessionState("s-card-remove").apply {
+                            botProfile = "alpha"
+                            sessionId = "sid-card-remove"
+                            saveComposer(ComposerQueue(entries = listOf(existing), paused = false), draft = "保持草稿")
+                        }
+                    h.state.sessions[session.key] = session
+                    h.state.currentKey = session.key
+                    val settled = mutableListOf<ChoiceSelectionOutcome>()
+
+                    assertTrue(h.orchestrator.chooseCardOption(session, "20:0", card, "北京") { settled += it })
+                    assertEquals(listOf(ChoiceSelectionOutcome.Enqueued), settled)
+                    val added = session.queue.entries.last()
+                    assertEquals(
+                        ChoiceCardPhase.Enqueued(0, added.id),
+                        h.orchestrator.choicePhaseFor(session, "20:0"),
+                    )
+
+                    // Removing a different queued prompt must NOT reset this card.
+                    h.orchestrator.onQueuedPromptRemoved(session, existing.id)
+                    assertEquals(
+                        ChoiceCardPhase.Enqueued(0, added.id),
+                        h.orchestrator.choicePhaseFor(session, "20:0"),
+                    )
+
+                    // Explicit removal of the matching queued entry resets the card back to Idle.
+                    assertTrue(session.saveComposer(session.queue.remove(added.id)))
+                    h.orchestrator.onQueuedPromptRemoved(session, added.id)
+                    assertEquals(ChoiceCardPhase.Idle, h.orchestrator.choicePhaseFor(session, "20:0"))
+
+                    // Re-enqueue and dispatch normally: normal dispatch must NOT reset Enqueued to Idle.
+                    assertTrue(h.orchestrator.chooseCardOption(session, "20:0", card, "北京") { settled += it })
+                    val reAdded = session.queue.entries.last()
+                    assertEquals(
+                        ChoiceCardPhase.Enqueued(0, reAdded.id),
+                        h.orchestrator.choicePhaseFor(session, "20:0"),
+                    )
+                    session.saveComposer(session.queue.remove(existing.id))
+                    h.connect.openHook = { _, _, _ ->
+                        throw ApiException("stop after checkpoint", httpCode = 400, maybeAccepted = false)
+                    }
+                    assertTrue(h.orchestrator.dispatchQueued(session, reAdded))
+                    session.runJob?.join()
+                    assertEquals(
+                        ChoiceCardPhase.Enqueued(0, reAdded.id),
+                        h.orchestrator.choicePhaseFor(session, "20:0"),
+                    )
+                    assertEquals("保持草稿", session.input)
                 } finally {
                     scope.cancel()
                 }

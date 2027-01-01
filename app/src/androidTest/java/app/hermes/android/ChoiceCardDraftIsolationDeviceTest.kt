@@ -265,7 +265,11 @@ class ChoiceCardDraftIsolationDeviceTest {
                                                 .put("stored_session_id", sessionId)
                                                 .put("replay_epoch", epoch)
                                                 .put("last_sequence", 0L)
-                                                .put("subscription_id", "sub-$sessionId"),
+                                                .put("subscription_id", "sub-$sessionId")
+                                                .put("pending", JSONArray())
+                                                .put("authority_epoch", 1L)
+                                                .put("execution_generation", 1L)
+                                                .put("queue_held", false),
                                         ),
                                     )
                                 "session.detach" ->
@@ -607,6 +611,7 @@ class ChoiceCardDraftIsolationDeviceTest {
                     ui.waitUntil(5_000L) {
                         runCatching {
                             ui.onNodeWithText("✓").assertDoesNotExist()
+                            ui.onNodeWithText("⏳").assertDoesNotExist()
                             ui.onNodeWithText("?").assertDoesNotExist()
                             ui.onNode(choiceButton).assertIsEnabled()
                         }.isSuccess
@@ -762,8 +767,12 @@ class ChoiceCardDraftIsolationDeviceTest {
                         queued
                     }
                     assertEquals(0, server.submitCount.get())
+                    ui.onNodeWithText("⏳").assertExists()
+                    ui.onNodeWithText("✓").assertDoesNotExist()
 
-                    // Release session.holdQueue(false) so real MainActivity Root dispatches FIFO naturally.
+                    // Wait for real idle activity verification + release session.holdQueue(false)
+                    // so real MainActivity Root dispatches FIFO naturally without poking queueIdleConfirmed.
+                    ui.waitUntil(8_000L) { server.frames.any { it.optString("method") == "session.active_list" } }
                     scenario.onActivity { activity ->
                         val session =
                             checkNotNull(activity.workspaceState())

@@ -1780,28 +1780,42 @@ class RootGroupAndWorkgroupHostTest {
 
     @Test
     fun ensureMarkerReturnsNullOnFailedCommitAndPersistsOnceStorageRecovers() {
-        val delegate = OfflineComposerFixture().getSharedPreferences("drafts-marker-fail", 0)
-        var failCommit = true
-        val failingPrefs =
-            object : SharedPreferences by delegate {
-                override fun edit(): SharedPreferences.Editor {
-                    val editor = delegate.edit()
-                    return object : SharedPreferences.Editor by editor {
-                        override fun commit(): Boolean = if (failCommit) false else editor.commit()
-                    }
+        var failCommits = true
+        val disk = mutableMapOf<String, Any?>()
+        lateinit var prefs: SharedPreferences
+        prefs =
+            ChatReadingPositionStoreTest.InMemoryReadingPrefs {
+                if (failCommits) {
+                    false
+                } else {
+                    disk.clear()
+                    disk.putAll(prefs.all)
+                    true
                 }
             }
-        val drafts = ComposerDraftStore(failingPrefs)
+        val drafts = ComposerDraftStore(prefs)
         val slot = newComposerSlot("bot-a")
 
+        // Android SharedPreferences mutates RAM even when commit() returns false; publish() hides/rolls it back.
         assertNull(drafts.ensureMarker(slot))
         assertNull(drafts.readMarker(slot))
-        assertFalse(delegate.contains("mo_draft_marker:$slot"))
+        assertNull(drafts.ensureMarker(slot))
+        assertNull(drafts.readMarker(slot))
+        assertFalse(disk.containsKey("mo_draft_marker:$slot"))
 
-        failCommit = false
+        failCommits = false
         val marker = requireNotNull(drafts.ensureMarker(slot))
         assertEquals(marker, drafts.readMarker(slot))
-        assertEquals(marker, ComposerDraftStore(delegate).readMarker(slot))
+        assertEquals(marker, disk["mo_draft_marker:$slot"])
+
+        // Simulate process reboot reading only the last successful disk commit.
+        val rebootedPrefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val edit = rebootedPrefs.edit()
+        for ((key, value) in disk) {
+            if (value is String) edit.putString(key, value)
+        }
+        assertTrue(edit.commit())
+        assertEquals(marker, ComposerDraftStore(rebootedPrefs).readMarker(slot))
     }
 
     @Test

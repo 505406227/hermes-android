@@ -105,7 +105,7 @@ internal class ComposerDraftStore(
             val existing = prefs.getString(markerKey(slot), null)
             if (!existing.isNullOrBlank()) return@writing existing
             val created = UUID.randomUUID().toString()
-            if (prefs.edit().putString(markerKey(slot), created).commit()) created else null
+            if (prefs.publish(mapOf(markerKey(slot) to created)) {}) created else null
         }
 
     /** Transfer only text. A failed commit must not leave the appended value visible on reopen. */

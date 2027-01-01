@@ -35,6 +35,7 @@ internal class RootSearchNavigationState(
 
     private val sessionSearchInvalidationEpochs = mutableStateMapOf<String, Long>()
     private var latestSearchRevision: Long = 0L
+    private var cachedLocationCanStillList: (() -> Boolean)? = null
 
     fun syncSearchRevision(revision: Long) {
         latestSearchRevision = revision
@@ -42,7 +43,7 @@ internal class RootSearchNavigationState(
             if (loc.qualifiedSessionKey.isNotBlank() &&
                 loc.invalidationEpoch != currentSearchInvalidationEpoch(loc.qualifiedSessionKey)
             ) {
-                cachedLocation = null
+                clearCachedLocation()
             }
         }
         detachedSearchMatch?.let { detached ->
@@ -78,7 +79,7 @@ internal class RootSearchNavigationState(
                     state.sessions[loc.sessionKey]?.let { profileSessionKey(it.botProfile, loc.storedId) }.orEmpty()
                 }
             if ((locQualified.isNotEmpty() && locQualified in qualifiedKeys) || loc.sessionKey in localSessionKeys) {
-                cachedLocation = null
+                clearCachedLocation()
             }
         }
         detachedSearchMatch?.let { detached ->
@@ -90,10 +91,15 @@ internal class RootSearchNavigationState(
 
     fun clearCachedLocation() {
         cachedLocation = null
+        cachedLocationCanStillList = null
     }
 
-    fun updateCachedLocation(location: CachedSearchLocation?) {
+    fun updateCachedLocation(
+        location: CachedSearchLocation?,
+        canStillList: () -> Boolean = { true },
+    ) {
         cachedLocation = location
+        cachedLocationCanStillList = location?.let { canStillList }
     }
 
     fun updateDetachedSearchMatch(match: DetachedSearchMatch?) {
@@ -101,20 +107,39 @@ internal class RootSearchNavigationState(
     }
 
     fun clearCachedLocationIfOtherSession(sessionKey: String) {
-        if (cachedLocation?.sessionKey != sessionKey) cachedLocation = null
+        if (cachedLocation?.sessionKey != sessionKey) clearCachedLocation()
     }
 
-    fun clearRevokedSearchMatches(canDisplayProfile: (String?) -> Boolean) {
-        if (detachedSearchMatch?.let { !canDisplayProfile(it.botProfile) } == true) {
+    fun clearRevokedSearchMatches(
+        canDisplayProfile: (String?) -> Boolean,
+        canListSessions: (String?) -> Boolean = canDisplayProfile,
+    ) {
+        if (detachedSearchMatch?.let {
+                !canDisplayProfile(it.botProfile) ||
+                    !canListSessions(it.botProfile) ||
+                    !it.canStillList()
+            } == true
+        ) {
             detachedSearchMatch = null
         }
-        if (cachedLocation != null && !canDisplayProfile(state.current.botProfile)) {
-            cachedLocation = null
+        if (cachedLocation != null &&
+            (
+                !canDisplayProfile(state.current.botProfile) ||
+                    !canListSessions(state.current.botProfile) ||
+                    cachedLocationCanStillList?.invoke() == false
+            )
+        ) {
+            clearCachedLocation()
         }
     }
 
-    fun resolveCachedMatchForSession(session: SessionState): ChatMsg? {
+    fun resolveCachedMatchForSession(
+        session: SessionState,
+        canListSessions: (String?) -> Boolean = { true },
+    ): ChatMsg? {
         if (session.previewUnavailable) return null
+        if (!canListSessions(session.botProfile)) return null
+        if (cachedLocationCanStillList?.invoke() == false) return null
         return cachedLocation
             ?.takeIf { loc ->
                 val expectedQualified =
@@ -353,13 +378,21 @@ internal fun rememberRootSearchNavigationHost(
     }
 
     fun openSearchResult(hit: LocalSessionSearchHit) {
-        val hitProfile = hit.entry.sessionId.sessionProfile()
-        if (!canListSessions(hitProfile) || !sessionQuery.canRead(hit)) return
+        val hitProfile = hit.entry.sessionId.sessionProfile() ?: return
+        val hitOwner = taskAccess.owner(hitProfile) ?: return
+        val hitIds =
+            buildSet {
+                add(hit.entry.sessionId)
+                add(hit.entry.storedSessionId)
+                addAll(hit.entry.aliases)
+            }
+        val canStillList = taskAccess.captureDirectoryPermission(hitOwner, hitIds)
+        if (!canListSessions(hitProfile) || !sessionQuery.canRead(hit) || !canStillList()) return
         searchState.clearCachedLocation()
         val destination = directoryRouter.identityIndex().normalizedForRouting(hit.entry)
         selectDirectorySession(destination, destination.archived)
         val target = state.current
-        if (target.botProfile != hitProfile || !sessionQuery.canRead(hit)) return
+        if (target.botProfile != hitProfile || !sessionQuery.canRead(hit) || !canStillList()) return
         val request = TimelineLocation(target.key, hit.messageId).boundTo(target)
         revealDestinationChat()
         val generation = state.authGeneration
@@ -372,6 +405,7 @@ internal fun rememberRootSearchNavigationHost(
                 state.current !== target ||
                 !canListSessions(hitProfile) ||
                 !sessionQuery.canRead(hit) ||
+                !canStillList() ||
                 !request.belongsTo(target) ||
                 target.previewUnavailable ||
                 searchState.currentSearchInvalidationEpoch(qualifiedStoredKey) != startEpoch
@@ -390,6 +424,7 @@ internal fun rememberRootSearchNavigationHost(
                             invalidationEpoch = startEpoch,
                         )
                     },
+                    canStillList = canStillList,
                 )
                 requestLocation(target.locateHistoryRow(msgId))
             } else if (match != null) {
@@ -412,6 +447,7 @@ internal fun rememberRootSearchNavigationHost(
                         message = resolved,
                         qualifiedSessionKey = qualifiedStoredKey,
                         invalidationEpoch = startEpoch,
+                        canStillList = canStillList,
                     ),
                 )
             }

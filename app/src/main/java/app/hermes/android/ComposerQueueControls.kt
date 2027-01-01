@@ -224,6 +224,7 @@ internal suspend fun LocalQueueAction.dispatch(
     sprint: SprintWorkspaceController,
     finish: (SessionState, LiveTurn) -> Unit,
     start: suspend (SessionState, QueuedPrompt, LocalQueueAction?, (Result<Unit>) -> Unit) -> Boolean,
+    onRemoved: (String) -> Unit = {},
 ): TaskReceipt {
     val changed = TaskReceipt.Refused("会话或队列已变化。请核对后再操作。")
     val unavailable = TaskReceipt.Refused("无法保存。请检查手机存储。")
@@ -237,10 +238,14 @@ internal suspend fun LocalQueueAction.dispatch(
         } else {
             unavailable
         }
-        LocalQueueOperation.Remove -> return if (session.saveComposer(queue.remove(requireNotNull(entry).id))) {
-            TaskReceipt.Completed("已移除这条消息。")
-        } else {
-            unavailable
+        LocalQueueOperation.Remove -> {
+            val id = requireNotNull(entry).id
+            return if (session.saveComposer(queue.remove(id))) {
+                onRemoved(id)
+                TaskReceipt.Completed("已移除这条消息。")
+            } else {
+                unavailable
+            }
         }
         LocalQueueOperation.Continue -> {
             if (state.composer !== session || !session.sessionId.isNullOrBlank()) {
@@ -356,6 +361,7 @@ internal fun composerQueueActions(
     session: SessionState,
     onResumeComposer: (QueuedPrompt) -> Unit = {},
     allowSend: () -> Boolean = { true },
+    onRemoved: (String) -> Unit = {},
 ): ComposerQueueActions {
     fun ownsSession() = state.logged && (state.sessions[session.key] === session || state.composer === session)
 
@@ -385,7 +391,11 @@ internal fun composerQueueActions(
         },
         move = { id, target -> if (ownsSession()) session.moveQueuedPrompt(id, target) },
         edit = { id, text -> if (ownsSession()) session.saveComposer(session.queue.edit(id, text)) },
-        remove = { if (ownsSession()) session.saveComposer(session.queue.remove(it)) },
+        remove = {
+            if (ownsSession() && session.saveComposer(session.queue.remove(it))) {
+                onRemoved(it)
+            }
+        },
         toComposer = { if (ownsSession()) session.returnPrompt(it) },
         steerCard = { id, turn ->
             val item = session.queue.entries.firstOrNull { it.id == id }

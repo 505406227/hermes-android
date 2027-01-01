@@ -28,6 +28,7 @@ internal class RootChatTopBarActions(
     val currentChatItem: () -> SessionSidebarItem?,
     val openTitleRename: (ComposerCommand, () -> Boolean) -> Boolean,
     val openTitleRenameOrNotice: (ComposerCommand, () -> Boolean) -> Unit,
+    val openAgentsDestination: (ChatPanelMotion?) -> Unit,
     val openSubagentRequest: (ChatPanelMotion?, SubagentReadingRequest) -> Unit,
 )
 
@@ -664,6 +665,18 @@ internal fun RootChatTopBarAndSplitPanelHost(
                         openTitleRenameOrNotice = { request, sameEditor ->
                             if (!openTitleRename(request, sameEditor)) {
                                 session.queueNotice = "请先刷新对话列表，核对当前会话。"
+                            }
+                        },
+                        openAgentsDestination = { targetPanel ->
+                            when {
+                                targetPanel?.showTasks() == true -> Unit
+                                wave2.splitState.activePane != null &&
+                                    SplitSecondaryPane.SUBAGENT in availableSplitPanes ->
+                                    wave2.selectSplitPane(
+                                        SplitSecondaryPane.SUBAGENT,
+                                        availableSplitPanes,
+                                    )
+                                else -> parity.openRoute(ParityRoute.CommandCenter)
                             }
                         },
                         openSubagentRequest = { targetPanel, request ->

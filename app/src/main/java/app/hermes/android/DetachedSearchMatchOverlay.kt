@@ -6,8 +6,11 @@ internal fun isDetachedSearchMatchVisible(
     match: DetachedSearchMatch,
     canDisplayProfile: (String?) -> Boolean,
     currentEpoch: (String) -> Long,
+    canListSessions: (String?) -> Boolean = { true },
 ): Boolean =
     canDisplayProfile(match.botProfile) &&
+        canListSessions(match.botProfile) &&
+        match.canStillList() &&
         (
             match.qualifiedSessionKey.isBlank() ||
                 match.invalidationEpoch == currentEpoch(match.qualifiedSessionKey)
@@ -17,10 +20,13 @@ internal fun isDetachedSearchMatchAllowed(
     currentMatch: () -> DetachedSearchMatch?,
     match: DetachedSearchMatch,
     currentEpoch: (String) -> Long,
+    canListSessions: (String?) -> Boolean = { true },
 ): Boolean {
     val source = match.qualifiedSessionKey.takeIf { it.sessionProfile() == match.botProfile }
     return currentMatch() === match &&
         source != null &&
+        canListSessions(match.botProfile) &&
+        match.canStillList() &&
         match.invalidationEpoch == currentEpoch(source)
 }
 
@@ -41,6 +47,7 @@ internal fun DetachedSearchMatchOverlay(
     canDisplayProfile: (String?) -> Boolean,
     currentSearchInvalidationEpoch: (String) -> Long,
     onDismissIfCurrent: (DetachedSearchMatch) -> Unit,
+    canListSessions: (String?) -> Boolean = { true },
 ) {
     match
         ?.takeIf { candidate ->
@@ -48,6 +55,7 @@ internal fun DetachedSearchMatchOverlay(
                 match = candidate,
                 canDisplayProfile = canDisplayProfile,
                 currentEpoch = currentSearchInvalidationEpoch,
+                canListSessions = canListSessions,
             )
         }?.let { active ->
             val source = active.qualifiedSessionKey.takeIf { it.sessionProfile() == active.botProfile }
@@ -59,6 +67,7 @@ internal fun DetachedSearchMatchOverlay(
                         currentMatch = currentMatch,
                         match = active,
                         currentEpoch = currentSearchInvalidationEpoch,
+                        canListSessions = canListSessions,
                     )
                 },
             ) {

@@ -23,6 +23,7 @@ internal fun RootQuickReplyReturnEffect(
     state: ChatState,
     profiles: BotProfileStore,
     taskAccess: TaskAccess,
+    scheduleNavigation: ScheduleNavigation,
     noticeOpenings: NoticeOpenings,
     canListSessions: (String?) -> Boolean,
     isSessionDenied: (SessionState) -> Boolean,
@@ -36,6 +37,10 @@ internal fun RootQuickReplyReturnEffect(
     LaunchedEffect(activity.pendingQuickReplyReturn, profiles.directoryVerified, state.logged) {
         val record = activity.pendingQuickReplyReturn ?: return@LaunchedEffect
         if (!state.logged || !profiles.directoryVerified) return@LaunchedEffect
+        if (!scheduleNavigation.canLeaveWorkspace() || !scheduleNavigation.canLeavePane()) {
+            Toast.makeText(ctx, "请先完成当前编辑。", Toast.LENGTH_LONG).show()
+            return@LaunchedEffect
+        }
         if (!activity.consumeQuickReplyReturn(record)) return@LaunchedEffect
         val activeAccount = dashboardAccount
         val matchesAccount =

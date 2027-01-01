@@ -56,7 +56,13 @@ internal class RootAccountSwitchCoordinator(
                     return@launch
                 }
                 val failure = switchTo(target)
-                if (isLogged() && generation == authGeneration() && failure != null) {
+                if (failure != null &&
+                    isLogged() &&
+                    generation == authGeneration() &&
+                    revision == credentialRevision() &&
+                    isAccountCurrent() &&
+                    target in servers()
+                ) {
                     serverNotice = failure
                     onFailureHint(failure)
                 }

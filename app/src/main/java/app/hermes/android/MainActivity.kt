@@ -2121,7 +2121,9 @@ internal fun Root(
             canListSessions = ::canListSessions,
             canChat = ::canChat,
             onRestoreDefaultBot = ::restoreDefaultBot,
-            onClearRevokedSearchMatches = { searchState.clearRevokedSearchMatches(::canDisplayProfile) },
+            onClearRevokedSearchMatches = {
+                searchState.clearRevokedSearchMatches(::canDisplayProfile, ::canListSessions)
+            },
             onClearNextProfile = { nextProfile = null },
             onClearSelectedBotFilter = { selectedBotFilter = null },
             onUnauthorized = ::handle401,
@@ -2719,6 +2721,7 @@ internal fun Root(
         state = state,
         profiles = profiles,
         taskAccess = taskAccess,
+        scheduleNavigation = scheduleNavigation,
         noticeOpenings = inboxState.noticeOpenings,
         canListSessions = ::canListSessions,
         isSessionDenied = ::isSessionDenied,
@@ -5746,62 +5749,39 @@ internal fun Root(
                                                     )
                                                 },
                                                 onRewriteAsNew =
-                                                    when {
-                                                        !mayRead || !toolsEditable || session.queue.hasSources -> null
-                                                        currentRoom != null &&
-                                                            groups.pending(currentRoom) == null &&
-                                                            groups.followUp(currentRoom) == null ->
-                                                            { text, finishEdit ->
-                                                                state.logged &&
-                                                                    uiAuth == state.authGeneration &&
-                                                                    state.current === session &&
-                                                                    groups.canReadRoom(currentRoom) &&
-                                                                    roomSlot(session)?.let(groups::roomForDraft)?.key ==
-                                                                    currentRoom.key &&
-                                                                    groups.pending(currentRoom) == null &&
-                                                                    groups.followUp(currentRoom) == null &&
-                                                                    sendGroup(
-                                                                        session,
-                                                                        text,
-                                                                        emptyList(),
-                                                                        consumeDraft = false,
-                                                                        finishEdit = finishEdit,
-                                                                    )
-                                                            }
-                                                        currentRoom == null &&
-                                                            chatContracts[activeChatProfile] == NativeChatContract.PlainDesktop ->
-                                                            { text, finishEdit ->
-                                                                val ok =
-                                                                    state.logged &&
-                                                                        uiAuth == state.authGeneration &&
-                                                                        state.current === session &&
-                                                                        canChat(session.botProfile) &&
-                                                                        session.canSubmitInDirectory() &&
-                                                                        session.live == null &&
-                                                                        session.nativePending == null &&
-                                                                        session.queue.entries.isEmpty()
-                                                                if (ok) {
-                                                                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                                                        var handedOff = false
-                                                                        try {
-                                                                            handedOff =
-                                                                                turnCommands.startNative(
-                                                                                    session,
-                                                                                    text,
-                                                                                    Api.newIdempotencyKey(),
-                                                                                    attachments = emptyList(),
-                                                                                    consumeDraft = false,
-                                                                                    rewrittenReply = session.rewriteReply,
-                                                                                )
-                                                                        } finally {
-                                                                            finishEdit(handedOff)
-                                                                        }
-                                                                    }
-                                                                }
-                                                                ok
-                                                            }
-                                                        else -> null
-                                                    },
+                                                    buildChatRewriteAsNewAction(
+                                                        mayRead = mayRead,
+                                                        toolsEditable = toolsEditable,
+                                                        session = session,
+                                                        state = state,
+                                                        uiAuth = uiAuth,
+                                                        currentRoom = currentRoom,
+                                                        groups = groups,
+                                                        activeChatProfile = activeChatProfile,
+                                                        chatContracts = chatContracts,
+                                                        scope = scope,
+                                                        roomSlot = ::roomSlot,
+                                                        canChat = ::canChat,
+                                                        onSendGroup = { target, text, finishEdit ->
+                                                            sendGroup(
+                                                                target,
+                                                                text,
+                                                                emptyList(),
+                                                                consumeDraft = false,
+                                                                finishEdit = finishEdit,
+                                                            )
+                                                        },
+                                                        onStartRewritten = { target, text, key, rewrittenReply ->
+                                                            turnCommands.startNative(
+                                                                target,
+                                                                text,
+                                                                key,
+                                                                attachments = emptyList(),
+                                                                consumeDraft = false,
+                                                                rewrittenReply = rewrittenReply,
+                                                            )
+                                                        },
+                                                    ),
                                                 onStop = { turnCommands.stop(session, it) },
                                                 queue = session.queue,
                                                 runningInput = botPreferences.runningInput(),
@@ -5812,6 +5792,7 @@ internal fun Root(
                                                             session = session,
                                                             allowSend = { canChat(session.botProfile) },
                                                             onResumeComposer = { head -> resumeComposerQueue(session, head) },
+                                                            onRemoved = { id -> turnCommands.onQueuedPromptRemoved(session, id) },
                                                         )
                                                     },
                                                 attachmentIntake = attachmentIntake,
@@ -5937,7 +5918,7 @@ internal fun Root(
                                                     },
                                                 forkingRow = forkAction.busyRow,
                                                 displayChoice = displaySettings.choice,
-                                                cachedMatch = searchState.resolveCachedMatchForSession(session),
+                                                cachedMatch = searchState.resolveCachedMatchForSession(session, ::canListSessions),
                                                 sourceToReveal =
                                                     inboxState.requestedLocation?.takeIf {
                                                         it.sessionKey == session.key
@@ -6398,16 +6379,7 @@ internal fun Root(
                                                                 }
                                                             SlashCommandId.Agents ->
                                                                 request.open {
-                                                                    when {
-                                                                        sidePanel?.showTasks() == true -> Unit
-                                                                        wave2.splitState.activePane != null &&
-                                                                            SplitSecondaryPane.SUBAGENT in availableSplitPanes ->
-                                                                            wave2.selectSplitPane(
-                                                                                SplitSecondaryPane.SUBAGENT,
-                                                                                availableSplitPanes,
-                                                                            )
-                                                                        else -> parity.openRoute(ParityRoute.CommandCenter)
-                                                                    }
+                                                                    topBarActions.openAgentsDestination(sidePanel)
                                                                 }
                                                             SlashCommandId.Title -> {
                                                                 topBarActions.openTitleRenameOrNotice(request) {
@@ -6759,6 +6731,7 @@ internal fun Root(
             match = searchState.detachedSearchMatch,
             currentMatch = { searchState.detachedSearchMatch },
             canDisplayProfile = ::canDisplayProfile,
+            canListSessions = ::canListSessions,
             currentSearchInvalidationEpoch = searchState::currentSearchInvalidationEpoch,
             onDismissIfCurrent = searchState::dismissDetachedIfCurrent,
         )
@@ -7284,14 +7257,24 @@ internal fun Root(
                     onUnauthorized = ::handle401,
                     dismiss = dismiss,
                     onAction = { request ->
-                        request.dispatch(state, taskAccess, sprint, turnCommands::commitTurn) { target, item, selected, onResult ->
-                            turnCommands.dispatchQueued(
-                                s = target,
-                                item = item,
-                                singleEntry = selected,
-                                onAdmissionOutcome = onResult,
-                            )
-                        }
+                        val removedTarget = taskAccess.actionable(request.target)
+                        request.dispatch(
+                            state = state,
+                            access = taskAccess,
+                            sprint = sprint,
+                            finish = turnCommands::commitTurn,
+                            start = { target, item, selected, onResult ->
+                                turnCommands.dispatchQueued(
+                                    s = target,
+                                    item = item,
+                                    singleEntry = selected,
+                                    onAdmissionOutcome = onResult,
+                                )
+                            },
+                            onRemoved = { id ->
+                                removedTarget?.let { turnCommands.onQueuedPromptRemoved(it, id) }
+                            },
+                        )
                     },
                 )
             },

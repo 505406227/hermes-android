@@ -728,6 +728,33 @@ internal class TurnDispatchController(
         }
 
     /**
+     * Resets an `Enqueued` choice card back to `Idle` strictly when the user explicitly removes
+     * that matching queued prompt. Normal in-flight queue dispatch never calls this (#1852).
+     */
+    fun onQueuedPromptRemoved(
+        s: SessionState,
+        entryId: String,
+    ) {
+        if (entryId.isBlank()) return
+        val prefix = "${s.key}\u0000"
+        synchronized(choiceTrackerLock) {
+            choicePhases.entries
+                .filter { (key, phase) ->
+                    key.startsWith(prefix) && phase is ChoiceCardPhase.Enqueued && phase.entryId == entryId
+                }.map { it.key }
+                .forEach { key ->
+                    choicePhases[key] = ChoiceCardPhase.Idle
+                }
+            rejectedChoiceEntries.entries
+                .filter { (key, id) -> key.startsWith(prefix) && id == entryId }
+                .map { it.key }
+                .forEach { key ->
+                    rejectedChoiceEntries.remove(key)
+                }
+        }
+    }
+
+    /**
      * Submits, retries an existing returned choice entry via `LocalQueueOperation.SendOne`, or
      * enqueues one `mo-choices` card option strictly isolated from the composer draft,
      * attachments, references, reply target, `pendingInquiry`, and input history

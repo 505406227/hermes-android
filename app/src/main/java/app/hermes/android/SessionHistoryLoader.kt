@@ -18,6 +18,7 @@ internal data class DetachedSearchMatch(
     val message: ChatMsg,
     val qualifiedSessionKey: String = "",
     val invalidationEpoch: Long = 0L,
+    val canStillList: () -> Boolean = { true },
 )
 
 /**
@@ -460,7 +461,7 @@ internal class SessionHistoryLoader(
 
     fun evictSessions(keys: Set<String>) {
         if (keys.isEmpty()) return
-        transcripts.evictWhere { it in keys }
+        invalidateSessionReads(keys)
         lastUnavailableEvictionEpoch.keys.removeAll { key ->
             key in keys || state.sessions[key]?.let { session -> keys.any(session::matchesSessionKey) } != false
         }
