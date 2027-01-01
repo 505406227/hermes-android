@@ -111,7 +111,7 @@ class SavedServerSwitchTest {
                         openServerLogin = openedLogins::add,
                         switchTo = {
                             switched.add(it)
-                            null
+                            DashboardSwitchOutcome(null)
                         },
                         showPhone = {},
                         onFailureHint = hints::add,
@@ -174,7 +174,7 @@ class SavedServerSwitchTest {
                         openServerLogin = openedLogins::add,
                         switchTo = {
                             switched.add(it)
-                            null
+                            DashboardSwitchOutcome(null)
                         },
                         showPhone = {},
                         onFailureHint = {},
@@ -246,7 +246,7 @@ class SavedServerSwitchTest {
                         openServerLogin = openedLogins::add,
                         switchTo = {
                             switched.add(it)
-                            null
+                            DashboardSwitchOutcome(null)
                         },
                         showPhone = {},
                         onFailureHint = {},
@@ -297,7 +297,7 @@ class SavedServerSwitchTest {
                         openServerLogin = openedLogins::add,
                         switchTo = {
                             switched.add(it)
-                            null
+                            DashboardSwitchOutcome(null)
                         },
                         showPhone = {},
                         onFailureHint = {},
@@ -328,7 +328,7 @@ class SavedServerSwitchTest {
                 val generation = AtomicInteger(2)
                 val hints = mutableListOf<String>()
                 val firstEntered = CompletableDeferred<Unit>()
-                val firstGate = CompletableDeferred<String?>()
+                val firstGate = CompletableDeferred<DashboardSwitchOutcome>()
                 val coordinator =
                     RootAccountSwitchCoordinator(
                         scope = scope,
@@ -356,7 +356,7 @@ class SavedServerSwitchTest {
                     scope.coroutineContext.job.children
                         .single()
                 withTimeout(5_000) { firstEntered.await() }
-                firstGate.complete("switch failed")
+                firstGate.complete(DashboardSwitchOutcome("switch failed"))
                 withTimeout(5_000) { firstJob.join() }
 
                 assertFalse(coordinator.isSwitching)
@@ -366,7 +366,7 @@ class SavedServerSwitchTest {
                 coordinator.serverNotice = null
                 hints.clear()
                 val secondEntered = CompletableDeferred<Unit>()
-                val secondGate = CompletableDeferred<String?>()
+                val secondGate = CompletableDeferred<DashboardSwitchOutcome>()
                 val staleCoordinator =
                     RootAccountSwitchCoordinator(
                         scope = scope,
@@ -395,7 +395,7 @@ class SavedServerSwitchTest {
                         .single()
                 withTimeout(5_000) { secondEntered.await() }
                 generation.incrementAndGet()
-                secondGate.complete("late failure")
+                secondGate.complete(DashboardSwitchOutcome("late failure"))
                 withTimeout(5_000) { secondJob.join() }
 
                 assertFalse(staleCoordinator.isSwitching)
@@ -441,7 +441,7 @@ class SavedServerSwitchTest {
                             openServerLogin = {},
                             switchTo = {
                                 entered.complete(Unit)
-                                gate.await()
+                                DashboardSwitchOutcome(gate.await())
                             },
                             showPhone = {},
                             onFailureHint = hints::add,
@@ -475,6 +475,84 @@ class SavedServerSwitchTest {
                     assertNull(case, coordinator.pendingSwitch)
                     assertEquals(case, "newer notice", coordinator.serverNotice)
                     assertTrue(case, hints.isEmpty())
+                } finally {
+                    scope.cancel()
+                }
+            }
+        }
+
+    @Test
+    fun switchOutcome401OwnClearShowsNoticeOnlyWhenBeforeAndAfterRevisionMatch() =
+        runBlocking {
+            data class Case(
+                val name: String,
+                val externalBefore: Int,
+                val externalAfter: Int,
+                val ownClear: Boolean,
+                val errorText: String,
+                val expectShown: Boolean,
+            )
+            val cases =
+                listOf(
+                    Case("ownClearSuccess", 0, 0, true, "目标站登录已失效，请重新登录。", true),
+                    Case("ownClearFailure", 0, 0, true, "目标站登录已失效，暂时无法清除本机凭据。", true),
+                    Case("externalBeforeOwnClear", 1, 0, true, "目标站登录已失效，请重新登录。", false),
+                    Case("externalAfterOwnClear", 0, 1, true, "目标站登录已失效，请重新登录。", false),
+                    Case("non401ExternalIncrement", 0, 1, false, "暂时无法验证目标服务器，已保留当前会话。", false),
+                )
+            for (case in cases) {
+                val scope = eventLoopScope()
+                try {
+                    val revision = AtomicInteger(5)
+                    val hints = mutableListOf<String>()
+                    val coordinator =
+                        RootAccountSwitchCoordinator(
+                            scope = scope,
+                            currentOrigin = first.origin,
+                            phoneOrigin = phoneOrigin,
+                            isLogged = { true },
+                            authGeneration = { 1 },
+                            credentialRevision = revision::get,
+                            selectedServer = { first },
+                            switchingServer = { null },
+                            servers = { listOf(first, second) },
+                            isAccountCurrent = { true },
+                            savedServerCredentialUserId = { "user-2" },
+                            openServerLogin = {},
+                            switchTo = {
+                                if (case.ownClear) {
+                                    revision.addAndGet(case.externalBefore)
+                                    val before = revision.get()
+                                    val after = revision.incrementAndGet()
+                                    revision.addAndGet(case.externalAfter)
+                                    DashboardSwitchOutcome(
+                                        error = case.errorText,
+                                        credentialRevisionBeforeOwnClear = before,
+                                        credentialRevisionAfterOwnClear = after,
+                                    )
+                                } else {
+                                    revision.addAndGet(case.externalAfter)
+                                    DashboardSwitchOutcome(error = case.errorText)
+                                }
+                            },
+                            showPhone = {},
+                            onFailureHint = hints::add,
+                        )
+                    coordinator.serverNotice = "existing notice"
+                    coordinator.switchDashboard(second)
+                    val job =
+                        scope.coroutineContext.job.children
+                            .single()
+                    withTimeout(5_000) { job.join() }
+
+                    assertFalse(case.name, coordinator.isSwitching)
+                    if (case.expectShown) {
+                        assertEquals(case.name, case.errorText, coordinator.serverNotice)
+                        assertEquals(case.name, listOf(case.errorText), hints)
+                    } else {
+                        assertEquals(case.name, "existing notice", coordinator.serverNotice)
+                        assertTrue(case.name, hints.isEmpty())
+                    }
                 } finally {
                     scope.cancel()
                 }

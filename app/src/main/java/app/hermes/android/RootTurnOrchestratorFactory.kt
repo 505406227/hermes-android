@@ -1056,11 +1056,6 @@ internal class RootTurnCommands(
         cardKey: String,
     ): ChoiceCardPhase = orchestrator.choicePhaseFor(s, cardKey)
 
-    fun onQueuedPromptRemoved(
-        s: SessionState,
-        entryId: String,
-    ) = orchestrator.onQueuedPromptRemoved(s, entryId)
-
     fun chooseCardOption(
         s: SessionState,
         cardKey: String,

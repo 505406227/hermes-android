@@ -1013,11 +1013,6 @@ internal class TurnOrchestrator(
         cardKey: String,
     ): ChoiceCardPhase = dispatch.choicePhaseFor(s.key, cardKey)
 
-    fun onQueuedPromptRemoved(
-        s: SessionState,
-        entryId: String,
-    ) = dispatch.onQueuedPromptRemoved(s, entryId)
-
     fun chooseCardOption(
         s: SessionState,
         cardKey: String,

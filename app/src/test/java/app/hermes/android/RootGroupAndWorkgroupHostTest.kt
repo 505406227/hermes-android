@@ -95,12 +95,14 @@ class RootGroupAndWorkgroupHostTest {
         botProfile: String? = "bot-a",
         qualifiedKey: String = profileSessionKey("bot-a", "sid-1"),
         epoch: Long = 3L,
+        canStillList: () -> Boolean = { true },
     ): DetachedSearchMatch =
         DetachedSearchMatch(
             botProfile = botProfile,
             message = ChatMsg(role = "assistant", parts = listOf(Part.Text("match"))),
             qualifiedSessionKey = qualifiedKey,
             invalidationEpoch = epoch,
+            canStillList = canStillList,
         )
 
     @Test
@@ -470,6 +472,16 @@ class RootGroupAndWorkgroupHostTest {
         assertTrue(isDetachedSearchMatchVisible(matchA, { it == "bot-a" }, { 4L }))
         assertFalse(isDetachedSearchMatchVisible(matchA, { false }, { 4L }))
         assertFalse(isDetachedSearchMatchVisible(matchA, { true }, { 5L }))
+        assertFalse(isDetachedSearchMatchVisible(matchA, { true }, { 4L }, canListSessions = { false }))
+
+        var directoryAllowed = true
+        val revocableMatch = detachedMatch(botProfile = "bot-a", epoch = 4L, canStillList = { directoryAllowed })
+        assertTrue(isDetachedSearchMatchVisible(revocableMatch, { true }, { 4L }, canListSessions = { true }))
+        assertTrue(isDetachedSearchMatchAllowed({ revocableMatch }, revocableMatch, currentEpoch = { 4L }, canListSessions = { true }))
+        assertFalse(isDetachedSearchMatchAllowed({ revocableMatch }, revocableMatch, currentEpoch = { 4L }, canListSessions = { false }))
+        directoryAllowed = false
+        assertFalse(isDetachedSearchMatchVisible(revocableMatch, { true }, { 4L }, canListSessions = { true }))
+        assertFalse(isDetachedSearchMatchAllowed({ revocableMatch }, revocableMatch, currentEpoch = { 4L }, canListSessions = { true }))
 
         val unkeyed = detachedMatch(botProfile = "bot-a", qualifiedKey = "", epoch = 9L)
         assertTrue(isDetachedSearchMatchVisible(unkeyed, { true }, { 0L }))

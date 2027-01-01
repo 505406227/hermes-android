@@ -51,19 +51,25 @@ internal fun RemoteSessionSearchHit.searchAnchor(children: Set<String>): String 
     return if (physical in children || root in children) physical else root
 }
 
+internal fun LocalSessionSearchHit.physicalBranchAccessKeys(index: SessionIdentityIndex?): Set<String>? {
+    val profile = entry.sessionId.sessionProfile() ?: return null
+    if (source != null && source.storedId != entry.storedSessionId) return null
+    if (entry.storedSessionId.isBlank()) return null
+    val routed = index?.normalizedForRouting(entry) ?: entry
+    val keys = entry.branchAccessKeys(routed, index?.forkChildKeys.orEmpty(), index?.forkParentsByChild.orEmpty())
+    if (keys.isEmpty()) return null
+    val valid =
+        keys.all { key ->
+            (key.sessionProfile() == null || key.sessionProfile() == profile) &&
+                key.rawSessionId().let { it.isNotBlank() && it.sessionProfile() == null }
+        }
+    return keys.takeIf { valid }
+}
+
 internal fun LocalSessionSearchHit.canReadPhysicalHit(
     index: SessionIdentityIndex?,
     allowed: (String) -> Boolean,
-): Boolean {
-    val profile = entry.sessionId.sessionProfile() ?: return false
-    if (source != null && source.storedId != entry.storedSessionId) return false
-    if (entry.storedSessionId.isBlank()) return false
-    val routed = index?.normalizedForRouting(entry) ?: entry
-    return entry.branchAccessKeys(routed, index?.forkChildKeys.orEmpty(), index?.forkParentsByChild.orEmpty()).all { key ->
-        (key.sessionProfile() == null || key.sessionProfile() == profile) &&
-            key.rawSessionId().let { it.isNotBlank() && it.sessionProfile() == null && allowed(it) }
-    }
-}
+): Boolean = physicalBranchAccessKeys(index)?.all { key -> allowed(key.rawSessionId()) } == true
 
 internal fun SessionSearchDb.findSessionHits(
     owner: String,

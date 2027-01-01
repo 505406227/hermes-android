@@ -380,16 +380,12 @@ internal fun rememberRootSearchNavigationHost(
     fun openSearchResult(hit: LocalSessionSearchHit) {
         val hitProfile = hit.entry.sessionId.sessionProfile() ?: return
         val hitOwner = taskAccess.owner(hitProfile) ?: return
-        val hitIds =
-            buildSet {
-                add(hit.entry.sessionId)
-                add(hit.entry.storedSessionId)
-                addAll(hit.entry.aliases)
-            }
+        val index = sessionQuery.searchIndex
+        val hitIds = hit.physicalBranchAccessKeys(index) ?: return
         val canStillList = taskAccess.captureDirectoryPermission(hitOwner, hitIds)
         if (!canListSessions(hitProfile) || !sessionQuery.canRead(hit) || !canStillList()) return
         searchState.clearCachedLocation()
-        val destination = directoryRouter.identityIndex().normalizedForRouting(hit.entry)
+        val destination = index.normalizedForRouting(hit.entry)
         selectDirectorySession(destination, destination.archived)
         val target = state.current
         if (target.botProfile != hitProfile || !sessionQuery.canRead(hit) || !canStillList()) return

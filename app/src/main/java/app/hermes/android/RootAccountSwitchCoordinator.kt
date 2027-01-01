@@ -23,7 +23,7 @@ internal class RootAccountSwitchCoordinator(
     private val isAccountCurrent: () -> Boolean,
     private val savedServerCredentialUserId: (DashboardServer) -> String?,
     private val openServerLogin: (String) -> Unit,
-    private val switchTo: suspend (DashboardServer) -> String?,
+    private val switchTo: suspend (DashboardServer) -> DashboardSwitchOutcome,
     private val showPhone: () -> Unit,
     private val onFailureHint: (String) -> Unit,
 ) {
@@ -55,11 +55,20 @@ internal class RootAccountSwitchCoordinator(
                     openServerLogin(target.originKey)
                     return@launch
                 }
-                val failure = switchTo(target)
+                val outcome = switchTo(target)
+                val failure = outcome.error
+                val revisionCurrent =
+                    if (outcome.credentialRevisionAfterOwnClear != null) {
+                        outcome.credentialRevisionBeforeOwnClear == revision &&
+                            outcome.credentialRevisionAfterOwnClear == revision + 1 &&
+                            credentialRevision() == outcome.credentialRevisionAfterOwnClear
+                    } else {
+                        credentialRevision() == revision
+                    }
                 if (failure != null &&
                     isLogged() &&
                     generation == authGeneration() &&
-                    revision == credentialRevision() &&
+                    revisionCurrent &&
                     isAccountCurrent() &&
                     target in servers()
                 ) {
@@ -109,7 +118,7 @@ internal fun rememberRootAccountSwitchCoordinator(
             isAccountCurrent = { dashboard.account?.api === api },
             savedServerCredentialUserId = dashboard::savedServerCredentialUserId,
             openServerLogin = { originKey -> latestOpenServerLogin(originKey) },
-            switchTo = { target -> dashboard.switchTo(target) },
+            switchTo = { target -> dashboard.switchToWithOutcome(target) },
             showPhone = dashboard::showPhone,
             onFailureHint = { failure -> latestFailureHint(failure) },
         )

@@ -224,7 +224,6 @@ internal suspend fun LocalQueueAction.dispatch(
     sprint: SprintWorkspaceController,
     finish: (SessionState, LiveTurn) -> Unit,
     start: suspend (SessionState, QueuedPrompt, LocalQueueAction?, (Result<Unit>) -> Unit) -> Boolean,
-    onRemoved: (String) -> Unit = {},
 ): TaskReceipt {
     val changed = TaskReceipt.Refused("会话或队列已变化。请核对后再操作。")
     val unavailable = TaskReceipt.Refused("无法保存。请检查手机存储。")
@@ -241,7 +240,6 @@ internal suspend fun LocalQueueAction.dispatch(
         LocalQueueOperation.Remove -> {
             val id = requireNotNull(entry).id
             return if (session.saveComposer(queue.remove(id))) {
-                onRemoved(id)
                 TaskReceipt.Completed("已移除这条消息。")
             } else {
                 unavailable
@@ -361,7 +359,6 @@ internal fun composerQueueActions(
     session: SessionState,
     onResumeComposer: (QueuedPrompt) -> Unit = {},
     allowSend: () -> Boolean = { true },
-    onRemoved: (String) -> Unit = {},
 ): ComposerQueueActions {
     fun ownsSession() = state.logged && (state.sessions[session.key] === session || state.composer === session)
 
@@ -392,9 +389,7 @@ internal fun composerQueueActions(
         move = { id, target -> if (ownsSession()) session.moveQueuedPrompt(id, target) },
         edit = { id, text -> if (ownsSession()) session.saveComposer(session.queue.edit(id, text)) },
         remove = {
-            if (ownsSession() && session.saveComposer(session.queue.remove(it))) {
-                onRemoved(it)
-            }
+            if (ownsSession()) session.saveComposer(session.queue.remove(it))
         },
         toComposer = { if (ownsSession()) session.returnPrompt(it) },
         steerCard = { id, turn ->
@@ -535,6 +530,7 @@ internal fun steerPrompt(
             val delivery = if (activeTarget()) received else SteerDelivery.Unknown
             val result = session.queue.settleSteer(delivery, session.input, session.draftAttachments.isNotEmpty())
             if (!session.saveComposer(result.queue, result.draft)) return@launch
+            state.onQueuedEntrySteerSettled?.invoke(session, item.id, delivery)
             when (delivery) {
                 SteerDelivery.Rejected -> session.queueNotice = "插话未发出，原文已保留"
                 SteerDelivery.Unknown -> session.feedback.report(SessionIssue.Interjection, "插话可能已送达，请点待核对卡片查看原文", item.id)

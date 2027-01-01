@@ -6,6 +6,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -691,22 +692,61 @@ class ChoiceCardDraftIsolationDeviceTest {
             emitCompleteOnAccept = true,
             uploadRpcMethods = uploadRpcMethods,
         ).use { server ->
-            withRegisteredMainActivity(
-                server,
-                sid,
-                seedSession = { _, session ->
-                    session.holdQueue(true)
-                    session.saveComposer(
-                        ComposerQueue(
-                            entries = listOf(QueuedPrompt(id = "q-first", text = "先发这条")),
-                            paused = false,
-                            draftReply = savedReply,
-                            draftReferences = savedRefs,
-                        ),
-                    )
-                },
-            ) { scenario, _, _ ->
+            withRegisteredMainActivity(server, sid) { scenario, _, _ ->
                 try {
+                    // Attach the session through the real directory sidebar UI so real MainActivity
+                    // executes session.resume -> useDirectoryAttachment (no direct state poking).
+                    ui.waitUntil(10_000L) {
+                        var listed = false
+                        scenario.onActivity { activity ->
+                            val state = activity.workspaceState() ?: return@onActivity
+                            listed =
+                                state.directory
+                                    .sessions()
+                                    .any { it.storedSessionId == profileSessionKey("default", sid) }
+                        }
+                        listed
+                    }
+                    val sidebarLabel = context.getString(R.string.parity_menu_recents)
+                    ui.onNode(hasContentDescription(sidebarLabel, substring = true)).performClick()
+                    ui.waitUntil(8_000L) {
+                        runCatching { ui.onNodeWithText("选择出发城市").assertExists() }.isSuccess
+                    }
+                    ui.onNodeWithText("选择出发城市").performClick()
+                    ui.waitUntil(10_000L) {
+                        var attached = false
+                        scenario.onActivity { activity ->
+                            val session =
+                                activity
+                                    .workspaceState()
+                                    ?.sessions
+                                    ?.values
+                                    ?.firstOrNull { it.sessionId == sid }
+                                    ?: return@onActivity
+                            attached = session.attachmentState == AttachmentState.Attached
+                        }
+                        attached
+                    }
+                    ui.waitUntil(8_000L) {
+                        server.frames.any { it.optString("method") == "session.active_list" }
+                    }
+                    scenario.onActivity { activity ->
+                        val session =
+                            checkNotNull(activity.workspaceState())
+                                .sessions.values
+                                .single { it.sessionId == sid }
+                        session.holdQueue(true)
+                        assertTrue(
+                            session.saveComposer(
+                                ComposerQueue(
+                                    entries = listOf(QueuedPrompt(id = "q-first", text = "先发这条")),
+                                    paused = false,
+                                    draftReply = savedReply,
+                                    draftReferences = savedRefs,
+                                ),
+                            ),
+                        )
+                    }
                     val choiceButton = hasRole(Role.Button) and hasText("北京")
                     ui.waitUntil(10_000L) {
                         runCatching { ui.onNode(choiceButton).assertExists() }.isSuccess
@@ -770,9 +810,8 @@ class ChoiceCardDraftIsolationDeviceTest {
                     ui.onNodeWithText("⏳").assertExists()
                     ui.onNodeWithText("✓").assertDoesNotExist()
 
-                    // Wait for real idle activity verification + release session.holdQueue(false)
+                    // Release session.holdQueue(false) on the already-attached session
                     // so real MainActivity Root dispatches FIFO naturally without poking queueIdleConfirmed.
-                    ui.waitUntil(8_000L) { server.frames.any { it.optString("method") == "session.active_list" } }
                     scenario.onActivity { activity ->
                         val session =
                             checkNotNull(activity.workspaceState())
@@ -788,6 +827,12 @@ class ChoiceCardDraftIsolationDeviceTest {
                     )
                     assertIsolatedChoiceSubmitFrame(submits.last(), sid, "北京", forbidden)
                     assertEquals(0, server.uploadCount.get())
+                    ui.waitUntil(5_000L) {
+                        runCatching {
+                            ui.onNodeWithText("✓").assertExists()
+                            ui.onNodeWithText("⏳").assertDoesNotExist()
+                        }.isSuccess
+                    }
                     scenario.onActivity { activity ->
                         val session =
                             checkNotNull(activity.workspaceState())

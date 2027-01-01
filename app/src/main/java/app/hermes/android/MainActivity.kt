@@ -5792,7 +5792,6 @@ internal fun Root(
                                                             session = session,
                                                             allowSend = { canChat(session.botProfile) },
                                                             onResumeComposer = { head -> resumeComposerQueue(session, head) },
-                                                            onRemoved = { id -> turnCommands.onQueuedPromptRemoved(session, id) },
                                                         )
                                                     },
                                                 attachmentIntake = attachmentIntake,
@@ -7257,7 +7256,6 @@ internal fun Root(
                     onUnauthorized = ::handle401,
                     dismiss = dismiss,
                     onAction = { request ->
-                        val removedTarget = taskAccess.actionable(request.target)
                         request.dispatch(
                             state = state,
                             access = taskAccess,
@@ -7270,9 +7268,6 @@ internal fun Root(
                                     singleEntry = selected,
                                     onAdmissionOutcome = onResult,
                                 )
-                            },
-                            onRemoved = { id ->
-                                removedTarget?.let { turnCommands.onQueuedPromptRemoved(it, id) }
                             },
                         )
                     },

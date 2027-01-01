@@ -527,8 +527,13 @@ internal class DashboardSessions(
     suspend fun switchTo(
         server: DashboardServer,
         expectedSwitchSeq: Long? = null,
-    ): String? =
-        switchToTask(
+    ): String? = switchToWithOutcome(server, expectedSwitchSeq).error
+
+    internal suspend fun switchToWithOutcome(
+        server: DashboardServer,
+        expectedSwitchSeq: Long? = null,
+    ): DashboardSwitchOutcome =
+        switchToTaskOutcome(
             server = server,
             destination = null,
             expectedSwitchSeq = expectedSwitchSeq,
@@ -540,17 +545,28 @@ internal class DashboardSessions(
         destination: TaskDestination?,
         expectedSwitchSeq: Long? = null,
         retained: () -> Boolean,
-    ): String? {
-        val source = account ?: return "原登录已结束。"
-        if (expectedSwitchSeq != null && !switchGate.isCurrent(expectedSwitchSeq)) return SWITCH_CANCELLED
-        if (server == selected) return if (destination == null) null else SWITCH_CANCELLED
-        if (server !in servers) return "目标服务器已移除。"
-        if (server in secondary) return "正在核对此服务器，请稍候。"
+    ): String? = switchToTaskOutcome(server, destination, expectedSwitchSeq, retained).error
+
+    private suspend fun switchToTaskOutcome(
+        server: DashboardServer,
+        destination: TaskDestination?,
+        expectedSwitchSeq: Long? = null,
+        retained: () -> Boolean,
+    ): DashboardSwitchOutcome {
+        val source = account ?: return DashboardSwitchOutcome("原登录已结束。")
+        if (expectedSwitchSeq != null && !switchGate.isCurrent(expectedSwitchSeq)) {
+            return DashboardSwitchOutcome(SWITCH_CANCELLED)
+        }
+        if (server == selected) {
+            return DashboardSwitchOutcome(if (destination == null) null else SWITCH_CANCELLED)
+        }
+        if (server !in servers) return DashboardSwitchOutcome("目标服务器已移除。")
+        if (server in secondary) return DashboardSwitchOutcome("正在核对此服务器，请稍候。")
         if (accountProbeBackoff.isBlocked(server.originKey)) {
-            return "目标服务器暂时冷却中，请稍后再试。"
+            return DashboardSwitchOutcome("目标服务器暂时冷却中，请稍后再试。")
         }
         val request = expectedSwitchSeq ?: switchGate.begin()
-        if (!switchGate.claimOwnerIfCurrent(request)) return SWITCH_CANCELLED
+        if (!switchGate.claimOwnerIfCurrent(request)) return DashboardSwitchOutcome(SWITCH_CANCELLED)
         switching = server
         var candidate: Api? = null
         var probeFailure: ApiException? = null
@@ -560,9 +576,9 @@ internal class DashboardSessions(
         try {
             val target = borrow(server)
             candidate = target
-            val identity = target.identity ?: return "请先登录目标服务器。"
+            val identity = target.identity ?: return DashboardSwitchOutcome("请先登录目标服务器。")
             if (accountProbeBackoff.isBlocked(server.originKey, identity)) {
-                return "目标服务器暂时冷却中，请稍后再试。"
+                return DashboardSwitchOutcome("目标服务器暂时冷却中，请稍后再试。")
             }
             if (destination != null &&
                 (
@@ -572,13 +588,13 @@ internal class DashboardSessions(
                         destination.sessionId.isBlank()
                 )
             ) {
-                return SWITCH_CANCELLED
+                return DashboardSwitchOutcome(SWITCH_CANCELLED)
             }
             val verified = target.capabilities.accountInfo()
             currentCoroutineContext().ensureActive()
-            if (!stillCurrent()) return SWITCH_CANCELLED
+            if (!stillCurrent()) return DashboardSwitchOutcome(SWITCH_CANCELLED)
             if (verified == null || verified.subject != identity.userId || target.identity != identity) {
-                return "无法核对目标站的登录身份，已保留当前会话。"
+                return DashboardSwitchOutcome("无法核对目标站的登录身份，已保留当前会话。")
             }
             accountProbeBackoff.clear(server.originKey, identity)
             val storage = migration.open(server.origin, identity, target.upgradeOwner)
@@ -588,12 +604,12 @@ internal class DashboardSessions(
                     destination.owner.profile !in target.nativeGateway.profileDirectory().profiles ||
                     !destination.owner.matches(target, credentialRevision)
                 ) {
-                    return "原 Bot 或账号权限已变化。请重新选择。"
+                    return DashboardSwitchOutcome("原 Bot 或账号权限已变化。请重新选择。")
                 }
                 next.taskDestination = destination
             }
             val offer = shouldOffer(storage)
-            if (!stillCurrent() || target.identity != identity) return SWITCH_CANCELLED
+            if (!stillCurrent() || target.identity != identity) return DashboardSwitchOutcome(SWITCH_CANCELLED)
             store.select(server)
             secondary.remove(server, target)
             candidate = null
@@ -603,27 +619,36 @@ internal class DashboardSessions(
             api = target
             error = null
             if (offer) legacyOffer = next else enter(next)
-            return null
+            return DashboardSwitchOutcome(null)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: ApiException) {
             probeFailure = failure
-            if (!stillCurrent()) return SWITCH_CANCELLED
+            if (!stillCurrent()) return DashboardSwitchOutcome(SWITCH_CANCELLED)
             if (failure.httpCode == 401) {
-                try {
-                    candidate?.clearSession()
-                } catch (_: Exception) {
-                    return "目标站登录已失效，暂时无法清除本机凭据。"
-                } finally {
-                    credentialRevision++
-                }
-                return "目标站登录已失效，请重新登录。"
+                val beforeOwnClear = credentialRevision
+                var afterOwnClear = beforeOwnClear
+                val message =
+                    try {
+                        candidate?.clearSession()
+                        "目标站登录已失效，请重新登录。"
+                    } catch (_: Exception) {
+                        "目标站登录已失效，暂时无法清除本机凭据。"
+                    } finally {
+                        credentialRevision++
+                        afterOwnClear = credentialRevision
+                    }
+                return DashboardSwitchOutcome(
+                    error = message,
+                    credentialRevisionBeforeOwnClear = beforeOwnClear,
+                    credentialRevisionAfterOwnClear = afterOwnClear,
+                )
             }
-            return "暂时无法验证目标服务器，已保留当前会话。"
+            return DashboardSwitchOutcome("暂时无法验证目标服务器，已保留当前会话。")
         } catch (_: LocalDataMigrationException) {
-            return "暂时无法打开目标账号的本机数据，已保留当前会话。"
+            return DashboardSwitchOutcome("暂时无法打开目标账号的本机数据，已保留当前会话。")
         } catch (_: Exception) {
-            return "无法打开目标服务器，已保留当前会话。"
+            return DashboardSwitchOutcome("无法打开目标服务器，已保留当前会话。")
         } finally {
             candidate?.let {
                 accountProbeBackoff.preserveFrom(server.originKey, it, probeFailure)
@@ -1112,3 +1137,9 @@ internal class DashboardSessions(
             }
     }
 }
+
+internal data class DashboardSwitchOutcome(
+    val error: String?,
+    val credentialRevisionBeforeOwnClear: Int? = null,
+    val credentialRevisionAfterOwnClear: Int? = null,
+)

@@ -18,6 +18,11 @@ internal class TurnDispatchController(
     private val settlement: TurnSettlementController,
     private val connect: TurnConnectController,
 ) {
+    init {
+        ports.state.onQueuedEntriesRemoved = ::onQueuedPromptsRemoved
+        ports.state.onQueuedEntrySteerSettled = ::onQueuedPromptSteerSettled
+    }
+
     suspend fun startNativeGuarded(
         s: SessionState,
         text: String,
@@ -600,11 +605,21 @@ internal class TurnDispatchController(
             return true
         }
         ports.startedForegroundReply(s, turn, restoring)
+        val claimedChoiceEntries = if (fromQueue && !restoring) claimQueuedChoiceForDispatch(s, key) else emptyList()
+        val combinedAdmissionOutcome: ((Result<Unit>) -> Unit)? =
+            if (claimedChoiceEntries.isEmpty()) {
+                onAdmissionOutcome
+            } else {
+                { result ->
+                    settleClaimedChoiceEntries(claimedChoiceEntries, key, classifyAdmissionOutcome(result))
+                    onAdmissionOutcome?.invoke(result)
+                }
+            }
         markLeaseHandedOff()
         connect.connectNative(
             s,
             turn,
-            onAdmissionOutcome = onAdmissionOutcome,
+            onAdmissionOutcome = combinedAdmissionOutcome,
             expectedSessionEpoch = startSessionEpoch,
             prepared = ready,
             singleEntry = singleEntry,
@@ -728,12 +743,37 @@ internal class TurnDispatchController(
         }
 
     /**
-     * Resets an `Enqueued` choice card back to `Idle` strictly when the user explicitly removes
-     * that matching queued prompt. Normal in-flight queue dispatch never calls this (#1852).
+     * Resets `Enqueued` choice cards back to `Idle` strictly when persisted composer state removes
+     * matching queued prompt IDs. Normal in-flight dequeue uses `setSavedComposer` and never fires this.
      */
-    fun onQueuedPromptRemoved(
+    private fun onQueuedPromptsRemoved(
+        s: SessionState,
+        entryIds: List<String>,
+    ) {
+        val ids = entryIds.filterTo(mutableSetOf()) { it.isNotBlank() }
+        if (ids.isEmpty()) return
+        val prefix = "${s.key}\u0000"
+        synchronized(choiceTrackerLock) {
+            choicePhases.entries
+                .filter { (key, phase) ->
+                    key.startsWith(prefix) && phase is ChoiceCardPhase.Enqueued && phase.entryId in ids
+                }.map { it.key }
+                .forEach { key ->
+                    choicePhases[key] = ChoiceCardPhase.Idle
+                }
+            rejectedChoiceEntries.entries
+                .filter { (key, id) -> key.startsWith(prefix) && id in ids }
+                .map { it.key }
+                .forEach { key ->
+                    rejectedChoiceEntries.remove(key)
+                }
+        }
+    }
+
+    private fun onQueuedPromptSteerSettled(
         s: SessionState,
         entryId: String,
+        delivery: SteerDelivery,
     ) {
         if (entryId.isBlank()) return
         val prefix = "${s.key}\u0000"
@@ -741,16 +781,81 @@ internal class TurnDispatchController(
             choicePhases.entries
                 .filter { (key, phase) ->
                     key.startsWith(prefix) && phase is ChoiceCardPhase.Enqueued && phase.entryId == entryId
-                }.map { it.key }
-                .forEach { key ->
-                    choicePhases[key] = ChoiceCardPhase.Idle
+                }.map { (key, phase) -> key to (phase as ChoiceCardPhase.Enqueued).index }
+                .forEach { (key, optionIndex) ->
+                    when (delivery) {
+                        SteerDelivery.Accepted -> {
+                            choicePhases[key] = ChoiceCardPhase.Accepted(optionIndex)
+                            rejectedChoiceEntries.remove(key)
+                        }
+                        SteerDelivery.Unknown -> {
+                            choicePhases[key] = ChoiceCardPhase.Uncertain(optionIndex)
+                            rejectedChoiceEntries.remove(key)
+                        }
+                        SteerDelivery.Rejected -> Unit
+                    }
                 }
-            rejectedChoiceEntries.entries
-                .filter { (key, id) -> key.startsWith(prefix) && id == entryId }
-                .map { it.key }
-                .forEach { key ->
-                    rejectedChoiceEntries.remove(key)
+        }
+    }
+
+    private fun classifyAdmissionOutcome(result: Result<Unit>): ChoiceSelectionOutcome =
+        if (result.isSuccess) {
+            ChoiceSelectionOutcome.Accepted
+        } else {
+            val error = result.exceptionOrNull()
+            val explicitRefusal =
+                (error is ApiException && !error.maybeAccepted) ||
+                    (error is NativeGatewayRpcException && error.isDefinitePreAdmissionRejection())
+            if (explicitRefusal) {
+                ChoiceSelectionOutcome.Rejected
+            } else {
+                ChoiceSelectionOutcome.Uncertain
+            }
+        }
+
+    private fun claimQueuedChoiceForDispatch(
+        s: SessionState,
+        entryId: String,
+    ): List<Pair<String, Int>> {
+        if (entryId.isBlank()) return emptyList()
+        val prefix = "${s.key}\u0000"
+        return synchronized(choiceTrackerLock) {
+            choicePhases.entries
+                .filter { (key, phase) ->
+                    key.startsWith(prefix) && phase is ChoiceCardPhase.Enqueued && phase.entryId == entryId
+                }.map { (key, phase) -> key to (phase as ChoiceCardPhase.Enqueued).index }
+                .onEach { (key, optionIndex) ->
+                    choicePhases[key] = ChoiceCardPhase.Waiting(optionIndex)
                 }
+        }
+    }
+
+    private fun settleClaimedChoiceEntries(
+        claimed: List<Pair<String, Int>>,
+        entryId: String,
+        outcome: ChoiceSelectionOutcome,
+    ) {
+        synchronized(choiceTrackerLock) {
+            for ((trackerKey, optionIndex) in claimed) {
+                when (outcome) {
+                    ChoiceSelectionOutcome.Enqueued -> {
+                        choicePhases[trackerKey] = ChoiceCardPhase.Enqueued(optionIndex, entryId)
+                        rejectedChoiceEntries.remove(trackerKey)
+                    }
+                    ChoiceSelectionOutcome.Accepted -> {
+                        choicePhases[trackerKey] = ChoiceCardPhase.Accepted(optionIndex)
+                        rejectedChoiceEntries.remove(trackerKey)
+                    }
+                    ChoiceSelectionOutcome.Uncertain -> {
+                        choicePhases[trackerKey] = ChoiceCardPhase.Uncertain(optionIndex)
+                        rejectedChoiceEntries.remove(trackerKey)
+                    }
+                    ChoiceSelectionOutcome.Rejected -> {
+                        choicePhases[trackerKey] = ChoiceCardPhase.Idle
+                        rejectedChoiceEntries[trackerKey] = entryId
+                    }
+                }
+            }
         }
     }
 
@@ -807,6 +912,9 @@ internal class TurnDispatchController(
         ) {
             s.feedback.report(SessionIssue.Access, "此记录仅支持查看，请在绑定 Bot 的会话中发送")
             return false
+        }
+        if (s.onQueuedEntriesRemoved == null) {
+            s.onQueuedEntriesRemoved = ::onQueuedPromptsRemoved
         }
         val onlyDrafts = s.onlySavedFirstDrafts
         if (!s.canSubmitInDirectory()) return false
@@ -905,21 +1013,7 @@ internal class TurnDispatchController(
                         consumeDraft = false,
                         singleEntry = singleAction,
                         onAdmissionOutcome = { result ->
-                            val outcome =
-                                if (result.isSuccess) {
-                                    ChoiceSelectionOutcome.Accepted
-                                } else {
-                                    val error = result.exceptionOrNull()
-                                    val explicitRefusal =
-                                        (error is ApiException && !error.maybeAccepted) ||
-                                            (error is NativeGatewayRpcException && error.isDefinitePreAdmissionRejection())
-                                    if (explicitRefusal) {
-                                        ChoiceSelectionOutcome.Rejected
-                                    } else {
-                                        ChoiceSelectionOutcome.Uncertain
-                                    }
-                                }
-                            settle(outcome)
+                            settle(classifyAdmissionOutcome(result))
                         },
                     )
                 if (!started) {
@@ -981,6 +1075,9 @@ internal class TurnDispatchController(
         if (!access.canChat(s.botProfile)) {
             s.feedback.report(SessionIssue.Access, "当前不可对话，草稿已保留")
             return
+        }
+        if (s.onQueuedEntriesRemoved == null) {
+            s.onQueuedEntriesRemoved = ::onQueuedPromptsRemoved
         }
         val onlyDrafts = s.onlySavedFirstDrafts
         if (!s.canSubmitInDirectory() || (s.queue.paused && !onlyDrafts)) return

@@ -243,6 +243,7 @@ class SessionState(
     internal val subagentEditors = SubagentEditors()
     internal var queue by mutableStateOf(ComposerQueue())
         private set
+    internal var onQueuedEntriesRemoved: ((SessionState, List<String>) -> Unit)? = null
     internal val hasComposerDraft by derivedStateOf(structuralEqualityPolicy()) {
         composerEditor.text.isNotEmpty() || draftAttachments.isNotEmpty() || queue != ComposerQueue() || rewriteText != null
     }
@@ -685,6 +686,7 @@ class SessionState(
         rollbackOnFailure: Boolean = false,
         reportQueueIssue: Boolean = true,
     ): Boolean {
+        val previousEntries = queue.entries
         val slot = inputSlot
         val store = inputDraftStore
         if (slot != null && store != null && !store.save(slot, next, draft, attachments, rollbackOnFailure)) {
@@ -698,6 +700,17 @@ class SessionState(
         if (slot != null && store != null) {
             uncommittedEditorApply = false
             confirmedComposer = ConfirmedComposerSnapshot(store, slot, draft, attachments, next)
+        }
+        if (previousEntries.isNotEmpty()) {
+            val retainedIds =
+                buildSet(next.entries.size + 1) {
+                    next.entries.forEach { add(it.id) }
+                    next.steering?.prompt?.id?.let(::add)
+                }
+            val removedIds = previousEntries.mapNotNull { entry -> entry.id.takeIf { it !in retainedIds } }
+            if (removedIds.isNotEmpty()) {
+                onQueuedEntriesRemoved?.invoke(this, removedIds)
+            }
         }
         verifyAutomaticQueue()
         return true
@@ -999,7 +1012,7 @@ class ChatState internal constructor(
         order.clear()
         directory = SessionDirectory()
         returnedDrafts.detach()
-        composer = SessionState("signed-out")
+        composer = createSessionState("signed-out")
         currentKey = composer.key
         nextBot = null
         queueRestoreReady = false
@@ -1008,9 +1021,17 @@ class ChatState internal constructor(
         hint = null
     }
 
+    internal var onQueuedEntriesRemoved: ((SessionState, List<String>) -> Unit)? = null
+    internal var onQueuedEntrySteerSettled: ((SessionState, String, SteerDelivery) -> Unit)? = null
+
+    private fun createSessionState(key: String): SessionState =
+        SessionState(key).also { created ->
+            created.onQueuedEntriesRemoved = { s, ids -> onQueuedEntriesRemoved?.invoke(s, ids) }
+        }
+
     internal var knownForkLinks by mutableStateOf<List<SessionForkLink>>(emptyList())
     private var seq = 0
-    internal var composer by mutableStateOf(SessionState("editor-0"))
+    internal var composer by mutableStateOf(createSessionState("editor-0"))
         private set
     internal var nextBot: String? = null
 
@@ -1170,7 +1191,7 @@ class ChatState internal constructor(
     private fun freshComposer(profile: String?): SessionState {
         val target = profile ?: drafts?.initialProfile
         val slot = drafts?.newSlot(target) ?: newComposerSlot(target)
-        return returnedDrafts.retainedEditor(target, slot) ?: SessionState("editor-${++seq}").also {
+        return returnedDrafts.retainedEditor(target, slot) ?: createSessionState("editor-${++seq}").also {
             it.botProfile = target
             it.bindDraft(drafts, slot)
         }
@@ -1180,7 +1201,7 @@ class ChatState internal constructor(
         current.flushEditorDraft()
         val editor =
             sessions.values.singleOrNull { it.projectStart?.slot == start.slot }
-                ?: SessionState("editor-${++seq}").also {
+                ?: createSessionState("editor-${++seq}").also {
                     it.botProfile = start.project.profile
                     it.bindDraft(drafts, start.slot)
                     sessions[it.key] = it
@@ -1197,7 +1218,7 @@ class ChatState internal constructor(
         promoted: SessionState? = null,
     ): SessionState {
         sessions.values.firstOrNull { it.hostedRoomKey == roomKey }?.let { return it }
-        val target = promoted ?: SessionState("group:$roomKey")
+        val target = promoted ?: createSessionState("group:$roomKey")
         target.botProfile = profile
         target.hostedRoomKey = roomKey
         target.bindDraft(drafts, "group:$roomKey")
@@ -1210,7 +1231,7 @@ class ChatState internal constructor(
     internal fun reserveReview(lane: ReviewLane): SessionState {
         check(lane.awaitingReceipt && lane.session == null && !lane.unavailable && !lane.submitted)
         check(sessions.values.none { it.lastCreateKey == lane.submission })
-        return SessionState("editor-${++seq}").also {
+        return createSessionState("editor-${++seq}").also {
             it.botProfile = lane.profile
             it.bindDraft(drafts, "pending:${lane.submission}")
             check(it.input.isEmpty() && it.draftAttachments.isEmpty() && it.queue == ComposerQueue())
@@ -1250,7 +1271,7 @@ class ChatState internal constructor(
         requestId: String,
         profile: String? = null,
     ): SessionState {
-        val pending = SessionState("editor-${++seq}")
+        val pending = createSessionState("editor-${++seq}")
         pending.botProfile = profile
         pending.lastCreateKey = requestId
         followSubmission(pending)
@@ -1479,7 +1500,7 @@ class ChatState internal constructor(
         initialDraftSlot: String?,
         initialDraftSource: String?,
     ): SessionState {
-        val s = SessionState("s${++seq}")
+        val s = createSessionState("s${++seq}")
         s.botProfile = profile
         s.sessionId = sessionId
         s.placeholderSid = localArchive
@@ -1553,7 +1574,7 @@ class ChatState internal constructor(
         if (owner.queue.entries.isNotEmpty() && !owner.queue.paused) {
             owner.saveComposer(owner.queue.copy(paused = true))
         }
-        return SessionState("s${++seq}").also { s ->
+        return createSessionState("s${++seq}").also { s ->
             s.botProfile = item.botProfile
             s.sessionId = item.sid
             s.placeholderSid = item.localArchive
@@ -1620,7 +1641,7 @@ class ChatState internal constructor(
                     return existing
                 }
             }
-            return SessionState("s${++seq}").also { s ->
+            return createSessionState("s${++seq}").also { s ->
                 s.botProfile = item.botProfile
                 s.sessionId = item.sid
                 s.placeholderSid = item.localArchive
