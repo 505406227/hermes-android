@@ -22,7 +22,14 @@ internal data class PhoneAssistPolicy(
 
     fun permits(page: PhoneAssistPage): Boolean =
         when (page) {
-            is PhoneAssistPage.Pick -> if (page.guide != null) page.reply == null else permitsTask(page.reply)
+            is PhoneAssistPage.Pick ->
+                if (page.guide != null) {
+                    page.reply == null
+                } else if (page.reply != null) {
+                    canFill && page.replySource != null && !page.replySource.isRevoked
+                } else {
+                    canRead
+                }
             is PhoneAssistPage.Preview, is PhoneAssistPage.Return -> canRead
         }
 
@@ -45,10 +52,11 @@ internal data class PhoneAssistPolicy(
         val pageChoices = listOf(1, 3, 5, 10)
         private const val PAGES = "phone_assist_pages"
 
-        fun affectsPolicy(key: String?) = when (key) {
-            null, ENABLED, READ, FILL, SHORTCUT, PAGES -> true
-            else -> false
-        }
+        fun affectsPolicy(key: String?) =
+            when (key) {
+                null, ENABLED, READ, FILL, SHORTCUT, PAGES -> true
+                else -> false
+            }
 
         fun affectsFill(key: String?) = key == null || key == ENABLED || key == FILL
 

@@ -191,6 +191,7 @@ internal class BotProfileStore(
     private val approvalReaders = Semaphore(4)
     private val locks = mutableMapOf<String, Mutex>()
     private val grants = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val deniedGrants = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val grantRevisionState = mutableLongStateOf(0L)
     internal val grantRevision: Long
         get() = grantRevisionState.longValue
@@ -257,7 +258,11 @@ internal class BotProfileStore(
         if (name !in directory?.profiles.orEmpty() || grants[name] != grant) throw BotProfileProblem("此 Bot 已不在可用名单中")
     }
 
-    private fun forget(name: String) {
+    private fun forget(
+        name: String,
+        clearUnavailableRoute: Boolean = true,
+        recordDeniedGrant: Boolean = false,
+    ) {
         if (name == "default") {
             phoneCache?.clear()
             phoneCache = null
@@ -273,7 +278,9 @@ internal class BotProfileStore(
             drafts.remove(name to field)
         }
         synchronized(grants) {
-            grants[name] = (grants[name] ?: 0L) + 1L
+            val next = (grants[name] ?: 0L) + 1L
+            grants[name] = next
+            if (recordDeniedGrant) deniedGrants[name] = next
             grantRevisionState.longValue = grantRevisionState.longValue + 1L
         }
         avatarVersions[name] = (avatarVersions[name] ?: 0) + 1
@@ -282,7 +289,10 @@ internal class BotProfileStore(
         avatarByName.remove(name)
         errorsByName.remove(name)
         avatarErrorsByName.remove(name)
-        unavailableRoutes.remove(name)
+        if (clearUnavailableRoute) {
+            unavailableRoutes.remove(name)
+            deniedGrants.remove(name)
+        }
         cache?.forget(name)
     }
 
@@ -494,8 +504,17 @@ internal class BotProfileStore(
         if (unavailable) unavailableRoutes[profile] = true
     }
 
+    fun wasPermissionDeniedSince(
+        profile: String,
+        previousGrant: Long,
+    ): Boolean {
+        val current = avatarGrant(profile) ?: return false
+        return current == previousGrant + 1L && deniedGrants[profile] == current
+    }
+
     fun retryChat(profile: String) {
         unavailableRoutes.remove(profile)
+        deniedGrants.remove(profile)
     }
 
     suspend fun refresh(preferred: String? = null) = refreshList(preferred, force = true)
@@ -609,7 +628,10 @@ internal class BotProfileStore(
         val latest = detail?.copy(summary = summary)
         if (summary == summariesByName[name] && latest == detailsByName[name]) return
         summariesByName[name] = summary
-        if (latest != null) detailsByName[name] = latest
+        if (latest != null) {
+            detailsByName[name] = latest
+            deniedGrants.remove(name)
+        }
         cache?.save(summary, latest)
     }
 
@@ -655,7 +677,7 @@ internal class BotProfileStore(
             throw e
         }
         if (e.isBotPermissionDenied()) {
-            forget(name)
+            forget(name, clearUnavailableRoute = false, recordDeniedGrant = true)
             artifacts?.deny(name)
             onProfileDenied(name)
             return
@@ -942,6 +964,7 @@ internal class BotProfileStore(
         errorsByName.clear()
         avatarErrorsByName.clear()
         unavailableRoutes.clear()
+        deniedGrants.clear()
     }
 }
 

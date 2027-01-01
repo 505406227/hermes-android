@@ -428,21 +428,21 @@ internal class TurnSettlementController(
         s: SessionState,
         turn: LiveTurn,
         manual: Boolean,
-    ) {
-        if (access.retired || !access.isLogged) return
+    ): Boolean {
+        if (access.retired || !access.isLogged) return false
         if (s.observedNative != null) {
             if (manual && !access.isSessionDenied(s) && access.canDisplayProfile(s.botProfile)) {
-                ports.reviewObservedPrompt(
+                return ports.reviewObservedPrompt(
                     s,
                     turn,
                     finish = { result -> finishNative(s, turn, result, inspectedOnly = true) },
                     unauthorized = { auth -> if (!access.retired) ports.handle401(auth) },
                 )
             }
-            return
+            return false
         }
-        if (access.isSessionDenied(s) || !access.canDisplayProfile(s.botProfile)) return
-        ports.reviewDetachedPrompt(
+        if (access.isSessionDenied(s) || !access.canDisplayProfile(s.botProfile)) return false
+        return ports.reviewDetachedPrompt(
             s = s,
             turn = turn,
             manual = manual,
@@ -599,8 +599,7 @@ internal class TurnSettlementController(
                 return false
             }
             RetryLastPlan.Inspect -> {
-                inspectInterrupted(s, turn, manual = true)
-                return true
+                return inspectInterrupted(s, turn, manual = true)
             }
             is RetryLastPlan.Connect -> {
                 connectNative(s, turn, plan.retrySubmission)

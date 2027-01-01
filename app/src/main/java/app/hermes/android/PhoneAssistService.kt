@@ -723,6 +723,7 @@ class PhoneAssistService : AccessibilityService() {
     private class Task(
         val target: PhoneAssistTarget?,
         val reply: String?,
+        val replySource: PhoneAssistReplySource? = null,
         val owner: DashboardAccount,
         val client: ScreenGuideSession?,
         var durationMs: Long?,
@@ -739,6 +740,7 @@ class PhoneAssistService : AccessibilityService() {
         val opened = SystemClock.elapsedRealtime()
         val authentication = owner.api.nativeGateway.authenticationGeneration
         var revocation: kotlinx.coroutines.DisposableHandle? = null
+        var replyAccessRevocation: kotlinx.coroutines.DisposableHandle? = null
 
         // Exists only during one authorized call. No tree or page history is kept here.
         var window: GuideVisualOwner? = null
@@ -952,6 +954,7 @@ class PhoneAssistService : AccessibilityService() {
         autonomous: Boolean = false,
         autonomousStopKey: String? = null,
         expiresAtWallMs: Long? = null,
+        replySource: PhoneAssistReplySource? = null,
     ): Boolean {
         check(Looper.myLooper() == Looper.getMainLooper())
         val account = DashboardSessions.get(this).account ?: return false
@@ -959,6 +962,12 @@ class PhoneAssistService : AccessibilityService() {
         if (active !== this || task != null) return false
         val grant = client?.grant?.let { it.copy(apps = it.apps.toSet(), controls = it.controls.toSet()) }
         if (client == null && (target == null || !policy.permitsTask(reply))) return false
+        if (client == null &&
+            reply != null &&
+            (replySource == null || replySource.reply != reply || !replySource.isAuthorized(account, policy))
+        ) {
+            return false
+        }
         if (client != null && (reply != null || client.source.account !== account || !client.source.authorized())) return false
         if (!unlocked() || grant != null && !grant.valid) return false
         if (expiresAtWallMs != null && System.currentTimeMillis() >= expiresAtWallMs) return false
@@ -999,6 +1008,7 @@ class PhoneAssistService : AccessibilityService() {
             Task(
                 target = target,
                 reply = reply,
+                replySource = replySource,
                 owner = account,
                 client = client,
                 durationMs = duration,
@@ -1014,6 +1024,20 @@ class PhoneAssistService : AccessibilityService() {
             )
         task = current
         if (duration != null) {
+            if (reply != null && replySource != null) {
+                current.revocation =
+                    replySource.onRevoked {
+                        handler.post { if (task === current) finishInvalidReplyFill() }
+                    }
+                current.replyAccessRevocation =
+                    replySource.profileAccess.onRevoked {
+                        handler.post { if (task === current) finishInvalidReplyFill() }
+                    }
+                if (task !== current || !replySource.isAuthorized(account, policy)) {
+                    if (task === current) finishInvalidReplyFill()
+                    return false
+                }
+            }
             handler.postDelayed(expire, duration)
             scheduleRefresh(250L)
         } else {
@@ -1268,6 +1292,8 @@ class PhoneAssistService : AccessibilityService() {
         touchYield.onSessionStopped(stopSaved)
         touchYieldSentinel.setMonitoringEnabled(false)
         ended?.revocation?.dispose()
+        ended?.replyAccessRevocation?.dispose()
+        ended?.replySource?.let(PhoneAssist::finishReplyFill)
         handler.removeCallbacks(checkGrant)
         handler.removeCallbacks(expire)
         handler.removeCallbacks(refresh)
@@ -1286,11 +1312,43 @@ class PhoneAssistService : AccessibilityService() {
 
     internal fun restrict(policy: PhoneAssistPolicy) {
         val current = task ?: return
-        if (!permitted(current, policy)) return finishSessionInternal(markAutonomousStopped = false)
+        if (!permitted(current, policy)) {
+            if (current.reply != null && !policy.canFill) {
+                finishInvalidReplyFill()
+            } else {
+                finishSessionInternal(markAutonomousStopped = false)
+            }
+            return
+        }
         val duration = current.durationMs?.let(policy::effectiveDuration) ?: return
         current.durationMs = duration
         handler.removeCallbacks(expire)
         handler.postDelayed(expire, duration - (SystemClock.elapsedRealtime() - current.opened))
+    }
+
+    internal fun restrictReplyFill(source: PhoneAssistReplySource? = null) {
+        val current = task ?: return
+        if (current.reply != null && (source == null || current.replySource === source) && !permitted(current)) {
+            finishInvalidReplyFill()
+        }
+    }
+
+    private fun finishInvalidReplyFill() {
+        finishSessionInternal(markAutonomousStopped = false)
+        PhoneAssist.notice(this, getString(R.string.reply_fill_source_changed))
+    }
+
+    private fun finishIfPermittedDenied(current: Task): Boolean {
+        val policy = PhoneAssist.policy(this)
+        if (permitted(current, policy)) return false
+        if (current.reply != null &&
+            current.replySource?.isAuthorized(DashboardSessions.get(this).account, policy) != true
+        ) {
+            finishInvalidReplyFill()
+        } else {
+            finishSession()
+        }
+        return true
     }
 
     internal fun grantPermits(
@@ -1315,6 +1373,7 @@ class PhoneAssistService : AccessibilityService() {
             current.client?.source?.authorized() != false &&
             (current.client == null || grantPermits(current.client)) &&
             (current.grant != null || policy.permitsTask(current.reply)) &&
+            (current.reply == null || current.replySource?.isAuthorized(DashboardSessions.get(this).account, policy) == true) &&
             (
                 current.durationMs?.let { SystemClock.elapsedRealtime() - current.opened in 0L until policy.effectiveDuration(it) }
                     ?: (
@@ -1677,7 +1736,7 @@ class PhoneAssistService : AccessibilityService() {
 
     private fun updateTarget() {
         val current = task ?: return
-        if (!permitted(current)) return finishSession()
+        if (finishIfPermittedDenied(current)) return
         val target = current.target ?: return finishSession()
         val root = activeRoot()
         val pkg = root?.packageName?.toString()
@@ -1723,7 +1782,7 @@ class PhoneAssistService : AccessibilityService() {
     private fun collectPage(current: Task) {
         val pages = current.reading ?: return
         val target = current.target ?: return finishSession()
-        if (!permitted(current)) return finishSession()
+        if (finishIfPermittedDenied(current)) return
         val root = activeRoot() ?: return finishSession()
         try {
             if (current.approvedWindow == null) current.approvedWindow = root.windowId
@@ -1761,7 +1820,7 @@ class PhoneAssistService : AccessibilityService() {
         if (current.reading != null) return toggleCollection(current)
         if (task !== current || current.client != null) return
         val target = current.target ?: return finishSession()
-        if (!permitted(current)) return finishSession()
+        if (finishIfPermittedDenied(current)) return
         val root = activeRoot()
         if (root == null || root.packageName?.toString() != target.pkg) {
             root?.recycle()
@@ -1773,7 +1832,13 @@ class PhoneAssistService : AccessibilityService() {
             if (reply == null) {
                 previewRoot(root, target)
             } else {
-                val result = fillPhoneAssistField(root, target.pkg, reply)
+                val result =
+                    fillPhoneAssistField(
+                        root,
+                        target.pkg,
+                        reply,
+                        beginInput = { task === current && !finishIfPermittedDenied(current) },
+                    )
                 if (result.accepted) finishSession()
                 result.message?.let { PhoneAssist.notice(this, it) }
             }

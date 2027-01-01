@@ -72,12 +72,12 @@ internal fun SessionState.reviewObservedPrompt(
     finish: (NativeCompletion) -> Unit,
     unauthorized: (Int) -> Unit,
     coordinator: TurnExecutionCoordinator? = null,
-) {
-    val checkpoint = observedPrompt(turn) ?: return
-    if (coordinator?.hasActiveOwner(this) ?: (runJob?.isCompleted == false)) return
-    val stream = turn.native ?: return
-    val location = access.locate(this) ?: return
-    val session = location.sessionId?.takeIf(String::isNotBlank) ?: return
+): Boolean {
+    val checkpoint = observedPrompt(turn) ?: return false
+    if (coordinator?.hasActiveOwner(this) ?: (runJob?.isCompleted == false)) return false
+    val stream = turn.native ?: return false
+    val location = access.locate(this) ?: return false
+    val session = location.sessionId?.takeIf(String::isNotBlank) ?: return false
     val route = access.routeEpoch
     val history = historyEpoch
 
@@ -86,7 +86,7 @@ internal fun SessionState.reviewObservedPrompt(
             access.actionable(location) === this &&
             history == historyEpoch &&
             observedPrompt(turn) === checkpoint
-    if (!current()) return
+    if (!current()) return false
     val job =
         scope.launch(start = CoroutineStart.LAZY) {
             if (!current()) return@launch
@@ -109,11 +109,11 @@ internal fun SessionState.reviewObservedPrompt(
     if (coordinator != null) {
         if (coordinator.attachJob(this, ExecutionKind.OBSERVED_REVIEW, job, turn = turn) == null) {
             job.cancel()
-            return
+            return false
         }
     } else {
         runJob = job
         job.invokeOnCompletion { if (runJob === job) runJob = null }
     }
-    job.start()
+    return job.start()
 }

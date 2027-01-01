@@ -14,6 +14,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -245,7 +247,7 @@ class TurnOrchestratorTest {
             turn: LiveTurn,
             finish: (NativeCompletion) -> Unit,
             unauthorized: (Int) -> Unit,
-        ) = Unit
+        ): Boolean = false
 
         override fun reviewDetachedPrompt(
             s: SessionState,
@@ -254,7 +256,7 @@ class TurnOrchestratorTest {
             persist: () -> Boolean,
             finish: (NativeCompletion) -> Unit,
             unauthorized: (Int) -> Unit,
-        ) = Unit
+        ): Boolean = false
 
         override fun serverQueueSupportsHold(sessionKey: String): Boolean = false
 
@@ -1680,6 +1682,187 @@ class TurnOrchestratorTest {
                 job.cancel()
                 job.join()
                 assertEquals("custom-original-notice", native.notice)
+            }
+        }
+
+    @Test
+    fun reloadDescribePermissionDeniedAnd503PreserveChatUnavailableAndEndWait(): Unit =
+        runBlocking {
+            withTimeout(10_000L) {
+                // Subcase 1: profiles.describe returns 403 while roster still lists alpha.
+                val store403 =
+                    BotProfileStore(
+                        client =
+                            BotProfileClient { _, method, _ ->
+                                when (method) {
+                                    "profiles.list" ->
+                                        JSONObject().put("profiles", JSONArray().put(JSONObject().put("name", "alpha")))
+                                    else -> throw ApiException("forbidden", httpCode = 403)
+                                }
+                            },
+                        loadDirectory = { NativeProfileDirectory("alpha", listOf("alpha")) },
+                        dispatcher = Dispatchers.Unconfined,
+                    )
+                try {
+                    store403.refreshDirectory()
+                    val grant0 = requireNotNull(store403.avatarGrant("alpha"))
+                    store403.reportChatRouteFailure("alpha", ApiException("not found", httpCode = 404), expectedGrant = grant0)
+                    assertTrue("alpha" in store403.chatUnavailable)
+
+                    val native = NativeTurnStream(NativeCheckpoint(maybeAccepted = false))
+                    var clearCalls = 0
+                    var inspectCalls = 0
+                    val result =
+                        refreshUnavailableRouteForTurn(
+                            profile = "alpha",
+                            native = native,
+                            recoveryAction = NativeRecoveryAction.BeforeAdmission,
+                            stillOwns = { store403.avatarGrant("alpha") == grant0 },
+                            isPermissionDeniedSince = { store403.wasPermissionDeniedSince("alpha", grant0) },
+                            refreshProfile = { store403.reload(it) },
+                            clearUnavailable = {
+                                clearCalls++
+                                store403.retryChat(it)
+                            },
+                            onInspect = {
+                                inspectCalls++
+                                true
+                            },
+                            onUnauthorized = { error("403 must not sign out") },
+                            formatError = { it.message ?: "error" },
+                        )
+
+                    assertEquals(UnavailableRouteRefreshResult.Failed, result)
+                    assertEquals(0, clearCalls)
+                    assertEquals(0, inspectCalls)
+                    assertTrue("alpha" in store403.chatUnavailable)
+                    assertTrue(store403.wasPermissionDeniedSince("alpha", grant0))
+                    assertEquals("无法读取此 Bot 资料，原路由状态与草稿已保留。", native.notice)
+                } finally {
+                    store403.close()
+                }
+
+                // Subcase 2: profiles.describe returns 503 while roster still lists alpha -> must NOT falsely clear 404.
+                val store503 =
+                    BotProfileStore(
+                        client =
+                            BotProfileClient { _, method, _ ->
+                                when (method) {
+                                    "profiles.list" ->
+                                        JSONObject().put("profiles", JSONArray().put(JSONObject().put("name", "alpha")))
+                                    else -> throw ApiException("service unavailable", httpCode = 503)
+                                }
+                            },
+                        loadDirectory = { NativeProfileDirectory("alpha", listOf("alpha")) },
+                        dispatcher = Dispatchers.Unconfined,
+                    )
+                try {
+                    store503.refreshDirectory()
+                    val grant0 = requireNotNull(store503.avatarGrant("alpha"))
+                    store503.reportChatRouteFailure("alpha", ApiException("not found", httpCode = 404), expectedGrant = grant0)
+
+                    val native = NativeTurnStream(NativeCheckpoint(maybeAccepted = false))
+                    var clearCalls = 0
+                    val result =
+                        refreshUnavailableRouteForTurn(
+                            profile = "alpha",
+                            native = native,
+                            recoveryAction = NativeRecoveryAction.BeforeAdmission,
+                            stillOwns = { store503.avatarGrant("alpha") == grant0 },
+                            isPermissionDeniedSince = { store503.wasPermissionDeniedSince("alpha", grant0) },
+                            refreshProfile = { store503.reload(it) },
+                            clearUnavailable = {
+                                clearCalls++
+                                store503.retryChat(it)
+                            },
+                            onInspect = { true },
+                            onUnauthorized = { error("503 must not sign out") },
+                            formatError = { it.message ?: "error" },
+                        )
+
+                    assertEquals(UnavailableRouteRefreshResult.Failed, result)
+                    assertEquals(0, clearCalls)
+                    assertTrue("alpha" in store503.chatUnavailable)
+                    assertFalse(store503.wasPermissionDeniedSince("alpha", grant0))
+                    assertEquals("刷新失败：网络或服务器暂不可用，请稍后重试。原稿已保留。", native.notice)
+                } finally {
+                    store503.close()
+                }
+
+                // Subcase 3: alpha NOT in chatUnavailable; profiles.describe 403 must NOT broaden into a global chat ban.
+                val storeOnlyProfile403 =
+                    BotProfileStore(
+                        client =
+                            BotProfileClient { _, method, _ ->
+                                when (method) {
+                                    "profiles.list" ->
+                                        JSONObject().put("profiles", JSONArray().put(JSONObject().put("name", "alpha")))
+                                    else -> throw ApiException("forbidden", httpCode = 403)
+                                }
+                            },
+                        loadDirectory = { NativeProfileDirectory("alpha", listOf("alpha")) },
+                        dispatcher = Dispatchers.Unconfined,
+                    )
+                try {
+                    storeOnlyProfile403.refreshDirectory()
+                    val grant0 = requireNotNull(storeOnlyProfile403.avatarGrant("alpha"))
+                    assertFalse("alpha" in storeOnlyProfile403.chatUnavailable)
+                    assertTrue(runCatching { storeOnlyProfile403.reload("alpha") }.isFailure)
+                    assertFalse("alpha" in storeOnlyProfile403.chatUnavailable)
+                    assertTrue(storeOnlyProfile403.wasPermissionDeniedSince("alpha", grant0))
+                } finally {
+                    storeOnlyProfile403.close()
+                }
+
+                // Subcase 4: NativeGatewayRpcException(4003) on Reconnect preserves chatUnavailable and ends wait.
+                val store4003 =
+                    BotProfileStore(
+                        client =
+                            BotProfileClient { _, method, _ ->
+                                when (method) {
+                                    "profiles.list" ->
+                                        JSONObject().put("profiles", JSONArray().put(JSONObject().put("name", "alpha")))
+                                    else -> throw NativeGatewayRpcException(code = 4003, reason = "permission_denied")
+                                }
+                            },
+                        loadDirectory = { NativeProfileDirectory("alpha", listOf("alpha")) },
+                        dispatcher = Dispatchers.Unconfined,
+                    )
+                try {
+                    store4003.refreshDirectory()
+                    val grant0 = requireNotNull(store4003.avatarGrant("alpha"))
+                    store4003.reportChatRouteFailure("alpha", ApiException("not found", httpCode = 404), expectedGrant = grant0)
+                    val native = NativeTurnStream(NativeCheckpoint("0123456789abcdef0123456789abcdef", 1L, "", maybeAccepted = true))
+                    var clearCalls = 0
+                    var inspectCalls = 0
+                    val result =
+                        refreshUnavailableRouteForTurn(
+                            profile = "alpha",
+                            native = native,
+                            recoveryAction = NativeRecoveryAction.Reconnect,
+                            stillOwns = { store4003.avatarGrant("alpha") == grant0 },
+                            isPermissionDeniedSince = { store4003.wasPermissionDeniedSince("alpha", grant0) },
+                            refreshProfile = { store4003.reload(it) },
+                            clearUnavailable = {
+                                clearCalls++
+                                store4003.retryChat(it)
+                            },
+                            onInspect = {
+                                inspectCalls++
+                                true
+                            },
+                            onUnauthorized = { error("4003 must not sign out") },
+                            formatError = { it.message ?: "error" },
+                        )
+                    assertEquals(UnavailableRouteRefreshResult.Failed, result)
+                    assertEquals(0, clearCalls)
+                    assertEquals(0, inspectCalls)
+                    assertTrue("alpha" in store4003.chatUnavailable)
+                    assertTrue(store4003.wasPermissionDeniedSince("alpha", grant0))
+                    assertEquals("无法读取此 Bot 资料，原路由状态与草稿已保留。", native.notice)
+                } finally {
+                    store4003.close()
+                }
             }
         }
 }

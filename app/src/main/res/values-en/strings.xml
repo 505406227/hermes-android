@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="navigate_back">Back</string>
+    <string name="reply_fill_other_app">Fill in another app</string>
+    <string name="reply_fill_source_changed">This reply or its permission changed. Open it again to fill.</string>
     <string name="phone_assist_label">Hermes Android · Phone Assist</string>
     <string name="phone_assist_description">When “Phone control” is enabled and authorized, your chosen Bot can read text and screen captures on demand from foreground apps you allow. Frames captured only for safety checks stay on-device; requested captures are sent to the chosen Bot. View, act, and type scopes are authorized separately. You can also extract text separately. Pause or end from the notification. Dismissing the bubble does not stop control. While paused, you can also resume or end from the bubble when it identifies the target. Control stops automatically when the screen locks; if an autonomous grant remains enabled, valid, and not manually stopped, it may resume after unlock.</string>
     <string name="workspace_widget_name">Hermes Messages</string>

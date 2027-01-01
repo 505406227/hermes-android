@@ -14,6 +14,9 @@ import kotlinx.coroutines.withContext
 
 class PhoneAssistActivity : ComponentActivity() {
     private var resumeVersion by mutableIntStateOf(0)
+    private var activePage: PhoneAssistPage? = null
+    private var handedToService = false
+    private var notifiedInvalidFill = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -21,6 +24,7 @@ class PhoneAssistActivity : ComponentActivity() {
         installSelfAppInputWindowCallback(window)
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         val page = PhoneAssist.page(intent)
+        activePage = page
         if (page !is PhoneAssistPage.Pick && page !is PhoneAssistPage.Preview) {
             finish()
             return
@@ -29,7 +33,7 @@ class PhoneAssistActivity : ComponentActivity() {
             // Anti-self-escalation guard: block automated reads/clicks while this setup/preview screen is open.
             SelfAppControlGuard.ProtectScreen()
             if (!permitted(page)) {
-                LaunchedEffect(Unit) { finish() }
+                LaunchedEffect(Unit) { finishInvalidOrClose(page) }
                 return@setContent
             }
             HermesAppTheme(remember { HermesThemePreferences.create(applicationContext) }) {
@@ -104,6 +108,17 @@ class PhoneAssistActivity : ComponentActivity() {
                                 if (!autonomousActive && route == GuideRouteStatus.Ready) openTarget(target, page, goal)
                             }
                         } else {
+                            val replySource = page.replySource
+                            if (page.reply != null && replySource != null) {
+                                LaunchedEffect(replySource) {
+                                    replySource.awaitRevocation()
+                                    finishInvalidReplyFill()
+                                }
+                                LaunchedEffect(replySource) {
+                                    replySource.profileAccess.awaitRevocation()
+                                    finishInvalidReplyFill()
+                                }
+                            }
                             PhoneAssistPicker(
                                 resumeVersion,
                                 page.reply != null,
@@ -120,18 +135,51 @@ class PhoneAssistActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumeVersion++
-        if (!permitted(PhoneAssist.page(intent))) finish()
+        val page = PhoneAssist.page(intent)
+        if (!permitted(page)) finishInvalidOrClose(page ?: activePage)
+    }
+
+    private fun finishInvalidOrClose(page: PhoneAssistPage?) {
+        if (page is PhoneAssistPage.Pick && page.reply != null) {
+            finishInvalidReplyFill()
+        } else {
+            finish()
+        }
+    }
+
+    private fun finishInvalidReplyFill() {
+        if (!notifiedInvalidFill && !isFinishing) {
+            notifiedInvalidFill = true
+            PhoneAssist.notice(this, getString(R.string.reply_fill_source_changed))
+        }
+        finish()
     }
 
     private fun permitted(page: PhoneAssistPage?): Boolean {
-        if (page == null || PhoneAssist.page(intent) !== page || !PhoneAssist.policy(this).permits(page)) return false
-        val source = (page as? PhoneAssistPage.Pick)?.guide ?: return true
-        return source.account === DashboardSessions.get(this).account &&
-            source.authorized()
+        val currentPolicy = PhoneAssist.policy(this)
+        if (page == null || PhoneAssist.page(intent) !== page || !currentPolicy.permits(page)) return false
+        if (page is PhoneAssistPage.Pick) {
+            page.guide?.let { source ->
+                return source.account === DashboardSessions.get(this).account &&
+                    source.authorized()
+            }
+            if (page.reply != null) {
+                return page.replySource?.isAuthorized(
+                    DashboardSessions.get(this).account,
+                    currentPolicy,
+                ) == true
+            }
+        }
+        return true
     }
 
     override fun onDestroy() {
-        if (isFinishing) PhoneAssist.dismiss(intent)
+        if (isFinishing) {
+            PhoneAssist.dismiss(intent)
+            if (!handedToService) {
+                (activePage as? PhoneAssistPage.Pick)?.replySource?.let(PhoneAssist::revokeReplyFill)
+            }
+        }
         super.onDestroy()
     }
 
@@ -141,7 +189,7 @@ class PhoneAssistActivity : ComponentActivity() {
         grant: GuideGrant? = null,
     ) {
         if (isFinishing || !permitted(page)) {
-            finish()
+            finishInvalidOrClose(page)
             return
         }
         val service = PhoneAssistService.active
@@ -191,20 +239,35 @@ class PhoneAssistActivity : ComponentActivity() {
                 }
                 ScreenGuideSession(service, source, grant)
             }
-        if (!service.begin(target, page.reply, client = controller, action = page.action)) {
-            PhoneAssist.notice(this, "暂时无法打开协助，请重试")
-            resumeVersion++
+        if (!service.begin(target, page.reply, client = controller, action = page.action, replySource = page.replySource)) {
+            if (page.reply != null && !permitted(page)) {
+                finishInvalidReplyFill()
+            } else {
+                PhoneAssist.notice(this, "暂时无法打开协助，请重试")
+                resumeVersion++
+            }
             return
         }
+        handedToService = true
         try {
             target?.launch(this)
             finish()
         } catch (_: android.content.ActivityNotFoundException) {
+            handedToService = false
             service.finishSession()
+            if (page.replySource != null && !PhoneAssist.restoreReplyFill(page.replySource)) {
+                finishInvalidReplyFill()
+                return
+            }
             PhoneAssist.notice(this, "这个应用已不可用")
             resumeVersion++
         } catch (_: SecurityException) {
+            handedToService = false
             service.finishSession()
+            if (page.replySource != null && !PhoneAssist.restoreReplyFill(page.replySource)) {
+                finishInvalidReplyFill()
+                return
+            }
             PhoneAssist.notice(this, "系统未允许打开这个应用")
         }
     }

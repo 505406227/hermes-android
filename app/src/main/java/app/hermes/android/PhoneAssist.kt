@@ -17,7 +17,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.DisposableHandle
+import java.lang.ref.WeakReference
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal data class PhoneAssistDraft(
     val appLabel: String,
@@ -27,11 +31,81 @@ internal data class PhoneAssistDraft(
     val action: PageTask = PageTask.Excerpt,
 )
 
+/**
+ * Revocable origin binding for manual reply fill (#1764 / #1765).
+ * Holds no Activity, Compose state, or SessionState strong reference.
+ */
+internal class PhoneAssistReplySource(
+    val account: DashboardAccount,
+    val profile: String,
+    val sessionKey: String,
+    val messageServerId: Long?,
+    val reply: String,
+    val authentication: Long = account.api.nativeGateway.authenticationGeneration,
+    val profileAccess: PhoneProfileAccess = account.api.nativeGateway.phoneProfileAccess(profile),
+    private val messageRef: WeakReference<ChatMsg>? = null,
+    val allowWorkgroupBody: Boolean = false,
+) {
+    private val revoked = AtomicBoolean(false)
+    private val ended = CompletableDeferred<Unit>()
+    val isRevoked: Boolean get() = revoked.get()
+
+    fun revoke() {
+        if (revoked.compareAndSet(false, true)) ended.complete(Unit)
+    }
+
+    suspend fun awaitRevocation() = ended.await()
+
+    fun onRevoked(action: () -> Unit): DisposableHandle = ended.invokeOnCompletion { action() }
+
+    fun matchesChat(
+        currentAccount: DashboardAccount?,
+        currentProfile: String?,
+        currentSessionKey: String,
+    ): Boolean = currentAccount === account && currentProfile == profile && currentSessionKey == sessionKey
+
+    fun matchesMessage(displayed: List<ChatMsg>): Boolean =
+        displayed.any { candidate ->
+            if (candidate.role != "assistant") return@any false
+            val sameIdentity =
+                if (messageServerId != null) {
+                    candidate.serverId == messageServerId
+                } else {
+                    candidate === messageRef?.get()
+                }
+            if (!sameIdentity) return@any false
+            val body = candidate.replyBodyForActions() ?: return@any false
+            val readable =
+                if (allowWorkgroupBody && "mo-workroom" in body) {
+                    candidate.workgroupMessageAction()?.readableBody ?: body
+                } else {
+                    body
+                }
+            readable == reply
+        }
+
+    fun isAuthorized(
+        currentAccount: DashboardAccount?,
+        policy: PhoneAssistPolicy,
+    ): Boolean {
+        val known = account.api.nativeGateway.knownDirectory
+        return !revoked.get() &&
+            profile.isNotBlank() &&
+            policy.canFill &&
+            currentAccount === account &&
+            account.api.hasSession() &&
+            account.api.nativeGateway.authenticationGeneration == authentication &&
+            profileAccess.current &&
+            (known == null || profile in known.profiles)
+    }
+}
+
 internal sealed interface PhoneAssistPage {
     data class Pick(
         val reply: String?,
         val action: PageTask = PageTask.Excerpt,
         val guide: GuideSource? = null,
+        val replySource: PhoneAssistReplySource? = null,
     ) : PhoneAssistPage
 
     data class Preview(
@@ -53,12 +127,16 @@ internal class PhoneAssistTickets(
     private var page: PhoneAssistPage? = null
     private var expires = 0L
 
-    fun issue(value: PhoneAssistPage): String =
-        UUID.randomUUID().toString().also {
+    fun issue(value: PhoneAssistPage): String {
+        val previous = (page as? PhoneAssistPage.Pick)?.replySource
+        val next = (value as? PhoneAssistPage.Pick)?.replySource
+        if (previous != null && previous !== next) previous.revoke()
+        return UUID.randomUUID().toString().also {
             token = it
             page = value
             expires = elapsed() + 10 * 60_000L
         }
+    }
 
     fun get(id: String?): PhoneAssistPage? {
         if (elapsed() >= expires) clear()
@@ -66,7 +144,16 @@ internal class PhoneAssistTickets(
     }
 
     fun forget(id: String?) {
-        if (id == token) clear()
+        if (id == token) {
+            page = null
+            token = null
+            expires = 0L
+        }
+    }
+
+    fun revokeReplyFill(source: PhoneAssistReplySource) {
+        source.revoke()
+        if ((page as? PhoneAssistPage.Pick)?.replySource === source) clear()
     }
 
     fun restrict(policy: PhoneAssistPolicy) {
@@ -74,6 +161,7 @@ internal class PhoneAssistTickets(
     }
 
     fun clear() {
+        (page as? PhoneAssistPage.Pick)?.replySource?.revoke()
         page = null
         token = null
         expires = 0L
@@ -85,6 +173,9 @@ private const val DRAFT_ACTION = "app.hermes.android.PHONE_ASSIST_DRAFT"
 
 internal object PhoneAssist {
     private val tickets = PhoneAssistTickets(SystemClock::elapsedRealtime)
+
+    @Volatile
+    private var activeReplyFill: PhoneAssistReplySource? = null
 
     fun policy(context: Context): PhoneAssistPolicy {
         val account = DashboardSessions.get(context).account
@@ -113,6 +204,9 @@ internal object PhoneAssist {
         if (DashboardSessions.get(context).account !== owner || !owner.api.hasSession()) return
         val prefs = owner.storage.chatPreferences(context)
         val next = change(PhoneAssistPolicy.load(prefs))
+        if (!next.canFill) {
+            activeReplyFill?.let(::revokeReplyFill)
+        }
         tickets.restrict(next)
         PhoneAssistService.active?.restrict(next)
         if (!next.save(prefs)) {
@@ -120,11 +214,53 @@ internal object PhoneAssist {
         }
     }
 
+    fun revokeReplyFill(source: PhoneAssistReplySource) {
+        if (activeReplyFill === source) activeReplyFill = null
+        tickets.revokeReplyFill(source)
+        PhoneAssistService.active?.restrictReplyFill(source)
+    }
+
+    fun finishReplyFill(source: PhoneAssistReplySource) {
+        if (activeReplyFill === source) activeReplyFill = null
+    }
+
+    fun restoreReplyFill(source: PhoneAssistReplySource): Boolean {
+        if (source.isRevoked) return false
+        if (activeReplyFill == null) activeReplyFill = source
+        return activeReplyFill === source
+    }
+
+    fun syncActiveReplyChat(
+        account: DashboardAccount?,
+        profile: String?,
+        sessionKey: String,
+        displayed: List<ChatMsg>,
+    ) {
+        val current = activeReplyFill ?: return
+        if (!current.matchesChat(account, profile, sessionKey) || !current.matchesMessage(displayed)) {
+            revokeReplyFill(current)
+        }
+    }
+
     @Composable
-    fun rememberReplyFiller(account: DashboardAccount?): ((String) -> Unit)? {
+    fun rememberReplyFiller(
+        account: DashboardAccount?,
+        profile: String?,
+        sessionKey: String,
+    ): ((ChatMsg, String, Boolean) -> Unit)? {
         val context = LocalContext.current
-        if (account == null || DashboardSessions.get(context).account !== account) return null
+        if (account == null || profile.isNullOrBlank() || DashboardSessions.get(context).account !== account) {
+            return null
+        }
         val prefs = remember(context, account) { account.storage.chatPreferences(context) }
+        val capturedAuth =
+            remember(account, profile, sessionKey) {
+                account.api.nativeGateway.authenticationGeneration
+            }
+        val capturedAccess =
+            remember(account, profile, sessionKey) {
+                account.api.nativeGateway.phoneProfileAccess(profile)
+            }
         var allowed by remember(prefs) { mutableStateOf(policy(context).canFill) }
         DisposableEffect(prefs) {
             val listener =
@@ -136,9 +272,22 @@ internal object PhoneAssist {
             onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
         }
         if (!allowed) return null
-        return remember(context, account) {
-            { body: String ->
-                if (DashboardSessions.get(context).account === account) fill(context, body)
+        return remember(context, account, profile, sessionKey, capturedAuth, capturedAccess) {
+            { message: ChatMsg, body: String, allowWorkgroupBody: Boolean ->
+                val source =
+                    PhoneAssistReplySource(
+                        account = account,
+                        profile = profile,
+                        sessionKey = sessionKey,
+                        messageServerId = message.serverId,
+                        reply = body,
+                        authentication = capturedAuth,
+                        profileAccess = capturedAccess,
+                        messageRef = WeakReference(message),
+                        allowWorkgroupBody = allowWorkgroupBody,
+                    )
+                fill(context, source)
+                Unit
             }
         }
     }
@@ -174,17 +323,33 @@ internal object PhoneAssist {
 
     fun fill(
         context: Context,
-        text: String,
-    ) {
-        if (text.isBlank()) return
-        if (text.length > 64_000) {
+        source: PhoneAssistReplySource,
+    ): Boolean {
+        if (source.reply.isBlank()) return false
+        if (source.reply.length > 64_000) {
             notice(context, "回复较长，请复制需要填入的段落")
-            return
+            return false
         }
-        open(context, PhoneAssistPage.Pick(text))
+        val currentPolicy = policy(context)
+        if (!source.isAuthorized(DashboardSessions.get(context).account, currentPolicy)) {
+            notice(context, context.getString(R.string.reply_fill_source_changed))
+            return false
+        }
+        val previous = activeReplyFill
+        if (previous != null && previous !== source) revokeReplyFill(previous)
+        activeReplyFill = source
+        val opened = open(context, PhoneAssistPage.Pick(source.reply, replySource = source))
+        if (!opened && activeReplyFill === source) {
+            activeReplyFill = null
+            source.revoke()
+        }
+        return opened
     }
 
     fun stop() {
+        val previous = activeReplyFill
+        activeReplyFill = null
+        previous?.revoke()
         tickets.clear()
         PhoneAssistService.active?.finishSession()
     }
@@ -209,6 +374,7 @@ internal object PhoneAssist {
         val selection = page(request) as? PhoneAssistPage.Preview ?: return false
         if (text.isBlank()) return false
         val token = tickets.issue(PhoneAssistPage.Return(selection.draft.copy(text = text, action = selection.action)))
+        if (activeReplyFill?.isRevoked == true) activeReplyFill = null
         val intent =
             Intent(context, MainActivity::class.java)
                 .setAction(DRAFT_ACTION)
@@ -227,26 +393,35 @@ internal object PhoneAssist {
     private fun open(
         context: Context,
         page: PhoneAssistPage,
-    ) {
+    ): Boolean {
         if (!policy(context).permits(page)) {
             notice(context, "请先在「自动化」允许本次操作")
-            return
+            return false
         }
         val service = PhoneAssistService.active
         if (service?.guiding == true) {
             if (page !is PhoneAssistPage.Pick || page.guide == null) {
                 notice(context, "请先停止手机操作")
-                return
+                return false
             }
         } else {
             service?.finishSession()
+        }
+        val incomingSource = (page as? PhoneAssistPage.Pick)?.replySource
+        activeReplyFill?.takeIf { it !== incomingSource }?.let {
+            activeReplyFill = null
+            it.revoke()
         }
         val token = tickets.issue(page)
         val intent =
             Intent(context, PhoneAssistActivity::class.java)
                 .putExtra(PHONE_ASSIST_TOKEN, token)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-        if (!launch(context, intent)) tickets.forget(token)
+        if (!launch(context, intent)) {
+            tickets.forget(token)
+            return false
+        }
+        return true
     }
 
     private fun launch(

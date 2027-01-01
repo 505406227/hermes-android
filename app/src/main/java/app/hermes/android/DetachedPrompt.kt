@@ -213,9 +213,9 @@ internal fun SessionState.reviewDetachedPrompt(
     finish: (NativeCompletion) -> Unit,
     unauthorized: (Int) -> Unit,
     coordinator: TurnExecutionCoordinator? = null,
-) {
-    val stream = turn.native ?: return
-    val checkpoint = nativePending ?: return
+): Boolean {
+    val stream = turn.native ?: return false
+    val checkpoint = nativePending ?: return false
     if (turn.finished ||
         live !== turn ||
         (coordinator?.hasActiveOwner(this) ?: (runJob?.isCompleted == false)) ||
@@ -223,17 +223,17 @@ internal fun SessionState.reviewDetachedPrompt(
         !checkpoint.hasSubmissionRisk ||
         checkpoint.plainDesktop
     ) {
-        return
+        return false
     }
     pausePendingQueue("待发消息已暂停。核对本轮后可继续。")
     val pending = if (checkpoint.admissionId.isBlank()) "还不能确认消息是否送达。" else "已受理，结果待核对。"
     stream.notice = pending
     stream.recoveryAction = NativeRecoveryAction.Reconnect
-    val location = access.locate(this) ?: return
-    val sid = location.sessionId?.takeIf(String::isNotBlank) ?: return
+    val location = access.locate(this) ?: return false
+    val sid = location.sessionId?.takeIf(String::isNotBlank) ?: return false
     val route = access.routeEpoch
     val submission = location.submission
-    if (submission.isBlank() || submission != turn.createKey || stream.admissionId != checkpoint.admissionId) return
+    if (submission.isBlank() || submission != turn.createKey || stream.admissionId != checkpoint.admissionId) return false
     val saved = DetachedPrompt(location.owner.profile, sid, submission, checkpoint)
 
     fun current() =
@@ -243,7 +243,7 @@ internal fun SessionState.reviewDetachedPrompt(
             nativePending === checkpoint &&
             stream.connection == null
 
-    if (!current()) return
+    if (!current()) return false
     val job =
         scope.launch(start = CoroutineStart.LAZY) {
             if (!current()) return@launch
@@ -291,11 +291,11 @@ internal fun SessionState.reviewDetachedPrompt(
     if (coordinator != null) {
         if (coordinator.attachJob(this, ExecutionKind.DETACHED_REVIEW, job, turn = turn) == null) {
             job.cancel()
-            return
+            return false
         }
     } else {
         runJob = job
         job.invokeOnCompletion { if (runJob === job) runJob = null }
     }
-    job.start()
+    return job.start()
 }

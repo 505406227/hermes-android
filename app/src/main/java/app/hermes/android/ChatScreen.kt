@@ -297,6 +297,42 @@ internal fun ChatScreen(
     selectableTranscript: Boolean = true,
     debugTranscriptRecompositionCounter: (() -> Unit)? = null,
 ) {
+    val fillContext = androidx.compose.ui.platform.LocalContext.current
+    val fillProfile = session.botProfile
+    val fillSessionKey = session.key
+    val fillSourceEligible =
+        phoneAssistAccount != null &&
+            !fillProfile.isNullOrBlank() &&
+            !minimal &&
+            allowHistory &&
+            allowChat &&
+            !session.directoryViewOnly &&
+            !session.directoryLegacy &&
+            !session.showingPreview &&
+            !session.previewUnavailable &&
+            session.hostedRoomKey == null &&
+            locationSharingRoom == null
+    val fillAccount = phoneAssistAccount.takeIf { fillSourceEligible }
+    val fillReply =
+        PhoneAssist.rememberReplyFiller(
+            account = fillAccount,
+            profile = fillProfile.takeIf { fillSourceEligible },
+            sessionKey = fillSessionKey,
+        )
+    LaunchedEffect(fillAccount, fillProfile, fillSessionKey, fillSourceEligible, session.displayHistory) {
+        PhoneAssist.syncActiveReplyChat(
+            account = fillAccount,
+            profile = fillProfile.takeIf { fillSourceEligible },
+            sessionKey = fillSessionKey,
+            displayed = if (fillSourceEligible) session.displayHistory else emptyList(),
+        )
+    }
+    val latestMinimal by rememberUpdatedState(minimal)
+    val latestAllowHistory by rememberUpdatedState(allowHistory)
+    val latestAllowChat by rememberUpdatedState(allowChat)
+    val latestLocationSharingRoom by rememberUpdatedState(locationSharingRoom)
+    val latestPhoneAssistAccount by rememberUpdatedState(phoneAssistAccount)
+    val invalidFillMessage = hermesResource(R.string.reply_fill_source_changed)
     val editing = session.rewrite?.takeIf { allowHistory && !session.previewUnavailable }
     val savedRewrite =
         session.rewriteText?.takeIf {
@@ -1679,6 +1715,41 @@ internal fun ChatScreen(
                                                     },
                                                 listeningProfile = assistantProfile,
                                                 onSpeakReply = onSpeakReply?.let { speak -> { text -> speak(m, text) } },
+                                                onFillReply =
+                                                    fillReply
+                                                        ?.takeIf {
+                                                            row.historyIndex != null &&
+                                                                m !== visibleCachedMatch &&
+                                                                !session.directoryViewOnly &&
+                                                                !session.directoryLegacy &&
+                                                                !session.showingPreview &&
+                                                                !session.previewUnavailable &&
+                                                                locationSharingRoom == null &&
+                                                                session.hostedRoomKey == null
+                                                        }?.let { fill ->
+                                                            { text, usesWorkgroup ->
+                                                                val stillAllowed =
+                                                                    !latestMinimal &&
+                                                                        latestAllowHistory &&
+                                                                        latestAllowChat &&
+                                                                        latestPhoneAssistAccount === fillAccount &&
+                                                                        latestLocationSharingRoom == null &&
+                                                                        session.botProfile == fillProfile &&
+                                                                        session.key == fillSessionKey &&
+                                                                        m !== currentCachedMatch &&
+                                                                        session.displayedOriginal(m) != null &&
+                                                                        !session.directoryViewOnly &&
+                                                                        !session.directoryLegacy &&
+                                                                        !session.showingPreview &&
+                                                                        !session.previewUnavailable &&
+                                                                        session.hostedRoomKey == null
+                                                                if (stillAllowed) {
+                                                                    fill(m, text, usesWorkgroup)
+                                                                } else {
+                                                                    PhoneAssist.notice(fillContext, invalidFillMessage)
+                                                                }
+                                                            }
+                                                        },
                                                 onBranch = if (branchable) ({ onBranch(m) }) else null,
                                                 forkBusy = forking,
                                                 onOpenBranches = if (minimal) null else onOpenBranches,
@@ -2545,6 +2616,7 @@ private fun MinimalMessageContainer(
     listeningSession: String? = null,
     listeningProfile: String? = null,
     onSpeakReply: ((String) -> Unit)? = null,
+    onFillReply: ((String, Boolean) -> Unit)? = null,
     onBranch: (() -> Unit)? = null,
     forkBusy: Boolean = false,
     onOpenBranches: (() -> Unit)? = null,
@@ -2700,8 +2772,23 @@ private fun MinimalMessageContainer(
         remember(listeningSession, listeningProfile, m.serverId, m.sentAt, speakableBody) {
             m.speechMessageKey(listeningSession, listeningProfile, speakableBody)
         }
+    val fillLabel = hermesResource(R.string.reply_fill_other_app)
+    val fillAction: (() -> Unit)? =
+        if (onFillReply != null && replyBody != null && speakableBody.isNotBlank()) {
+            { onFillReply(speakableBody, workgroup != null) }
+        } else {
+            null
+        }
     val assistantA11yActions =
         buildList {
+            if (fillAction != null) {
+                add(
+                    CustomAccessibilityAction(fillLabel) {
+                        fillAction()
+                        true
+                    },
+                )
+            }
             if (onRegenerate != null && !regenerateBusy) {
                 add(
                     CustomAccessibilityAction("重新生成回答") {
@@ -2812,6 +2899,7 @@ private fun MinimalMessageContainer(
                         branch = if (onBranch != null && (m.serverId ?: 0L) > 0L) onBranch else null,
                         forkBusy = forkBusy,
                         readAlone = if (speakableBody.isNotBlank()) ({ readerText = speakableBody }) else null,
+                        fillReply = fillAction,
                         myReaction = myReaction,
                         onReact = react,
                         modifier = Modifier.testTag("reply-more-${m.serverId ?: "local"}"),

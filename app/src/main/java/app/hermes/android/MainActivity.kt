@@ -2669,7 +2669,7 @@ internal fun Root(
                     turn: LiveTurn,
                     finish: (NativeCompletion) -> Unit,
                     unauthorized: (Int) -> Unit,
-                ) {
+                ): Boolean =
                     s.reviewObservedPrompt(
                         turn,
                         scope,
@@ -2679,7 +2679,6 @@ internal fun Root(
                         unauthorized = unauthorized,
                         coordinator = state.turnExecution,
                     )
-                }
 
                 override fun reviewDetachedPrompt(
                     s: SessionState,
@@ -2688,7 +2687,7 @@ internal fun Root(
                     persist: () -> Boolean,
                     finish: (NativeCompletion) -> Unit,
                     unauthorized: (Int) -> Unit,
-                ) {
+                ): Boolean =
                     s.reviewDetachedPrompt(
                         turn = turn,
                         scope = scope,
@@ -2700,7 +2699,6 @@ internal fun Root(
                         unauthorized = unauthorized,
                         coordinator = state.turnExecution,
                     )
-                }
 
                 override fun serverQueueSupportsHold(sessionKey: String): Boolean = sprint.serverQueueSupportsHold[sessionKey] == true
 
@@ -9742,6 +9740,29 @@ internal fun Root(
                                                                     capturedNative != null &&
                                                                     capturedAction != null
                                                                 ) {
+                                                                    val sameTurn = {
+                                                                        val idx = directoryRouter.identityIndex()
+                                                                        val curAuth =
+                                                                            api.nativeGateway
+                                                                                .withProfile(profile)
+                                                                                .authenticationGeneration
+                                                                        state.logged &&
+                                                                            state.authGeneration == auth &&
+                                                                            curAuth == gatewayAuth &&
+                                                                            api.taskAccountKey() == ownerAccount &&
+                                                                            state.sessions[session.key] === session &&
+                                                                            session.live === capturedTurn &&
+                                                                            !capturedTurn.finished &&
+                                                                            session.botProfile == profile &&
+                                                                            canDisplayProfile(profile) &&
+                                                                            !isSessionDenied(session) &&
+                                                                            !idx.crossesForkBoundary(session) &&
+                                                                            sprint.isSessionEpochCurrent(
+                                                                                session.key,
+                                                                                epoch,
+                                                                            ) &&
+                                                                            !session.directoryViewOnly
+                                                                    }
                                                                     buildUnavailableRouteRefreshAction(
                                                                         profile = profile,
                                                                         native = capturedNative,
@@ -9749,31 +9770,15 @@ internal fun Root(
                                                                         inFlight = routeRefreshInFlight,
                                                                         scope = scope,
                                                                         stillOwns = {
-                                                                            val idx =
-                                                                                directoryRouter.identityIndex()
-                                                                            val curAuth =
-                                                                                api.nativeGateway
-                                                                                    .withProfile(profile)
-                                                                                    .authenticationGeneration
-                                                                            state.logged &&
-                                                                                state.authGeneration == auth &&
-                                                                                curAuth == gatewayAuth &&
-                                                                                api.taskAccountKey() == ownerAccount &&
-                                                                                state.sessions[session.key] ===
-                                                                                session &&
-                                                                                session.live === capturedTurn &&
-                                                                                !capturedTurn.finished &&
-                                                                                session.botProfile == profile &&
-                                                                                profiles.avatarGrant(profile) ==
-                                                                                grant &&
-                                                                                canDisplayProfile(profile) &&
-                                                                                !isSessionDenied(session) &&
-                                                                                !idx.crossesForkBoundary(session) &&
-                                                                                sprint.isSessionEpochCurrent(
-                                                                                    session.key,
-                                                                                    epoch,
-                                                                                ) &&
-                                                                                !session.directoryViewOnly
+                                                                            sameTurn() &&
+                                                                                profiles.avatarGrant(profile) == grant
+                                                                        },
+                                                                        isPermissionDeniedSince = {
+                                                                            sameTurn() &&
+                                                                                profiles.wasPermissionDeniedSince(
+                                                                                    profile,
+                                                                                    grant,
+                                                                                )
                                                                         },
                                                                         refreshProfile = { profiles.reload(it) },
                                                                         clearUnavailable = { profiles.retryChat(it) },

@@ -714,7 +714,13 @@ class SessionContinuityFuzzTest {
                             val s = sessions.getValue(op.bot)
                             val o = oracle.getValue(op.bot)
                             val turn = turns[op.bot]
-                            if (turn != null && turn.finished && coord.claimCommit(turn)) {
+                            if (turn != null && turn.finished && o.hasLiveTurn && o.turnFinished) {
+                                if (!coord.claimCommit(turn)) {
+                                    return@runBlocking DifferentialFailure(
+                                        "CommitTurn:${op.bot}:missed",
+                                        "step $step CommitTurn(${op.bot}) rejected first commit for finished turn",
+                                    )
+                                }
                                 if (coord.claimCommit(turn)) {
                                     return@runBlocking DifferentialFailure(
                                         "CommitTurn:${op.bot}:double",

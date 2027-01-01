@@ -457,7 +457,7 @@ internal interface TurnSettlementPorts {
         turn: LiveTurn,
         finish: (NativeCompletion) -> Unit,
         unauthorized: (Int) -> Unit,
-    )
+    ): Boolean
 
     fun reviewDetachedPrompt(
         s: SessionState,
@@ -466,7 +466,7 @@ internal interface TurnSettlementPorts {
         persist: () -> Boolean,
         finish: (NativeCompletion) -> Unit,
         unauthorized: (Int) -> Unit,
-    )
+    ): Boolean
 
     fun serverQueueSupportsHold(sessionKey: String): Boolean
 

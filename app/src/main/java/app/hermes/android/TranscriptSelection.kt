@@ -56,6 +56,7 @@ internal fun TranscriptItemMenu(
     branch: (() -> Unit)? = null,
     forkBusy: Boolean = false,
     readAlone: (() -> Unit)? = null,
+    fillReply: (() -> Unit)? = null,
     dismiss: () -> Unit,
 ) {
     DisableSelection {
@@ -100,6 +101,12 @@ internal fun TranscriptItemMenu(
                     readAlone()
                 }
             }
+            if (fillReply != null) {
+                ContextActionItem(hermesResource(R.string.reply_fill_other_app), simpleIcon(AppIconName.FillApp)) {
+                    dismiss()
+                    fillReply()
+                }
+            }
             if (share != null) {
                 ContextActionItem("选择消息分享", R.drawable.ic_share, onClick = {
                     dismiss()
@@ -129,6 +136,7 @@ internal fun TranscriptItemActions(
     branch: (() -> Unit)? = null,
     forkBusy: Boolean = false,
     readAlone: (() -> Unit)? = null,
+    fillReply: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     if (share == null &&
@@ -138,6 +146,7 @@ internal fun TranscriptItemActions(
         branches == null &&
         branch == null &&
         readAlone == null &&
+        fillReply == null &&
         onReact == null
     ) {
         return
@@ -168,6 +177,7 @@ internal fun TranscriptItemActions(
                 branch = branch,
                 forkBusy = forkBusy,
                 readAlone = readAlone,
+                fillReply = fillReply,
             ) { opened = false }
         }
     }

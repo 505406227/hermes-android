@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="navigate_back">返回</string>
+    <string name="reply_fill_other_app">填入其他应用</string>
+    <string name="reply_fill_source_changed">原回复或权限已变化，请重新打开填入。</string>
 </resources>

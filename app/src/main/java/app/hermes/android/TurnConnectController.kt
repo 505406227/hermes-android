@@ -1090,6 +1090,7 @@ internal suspend fun refreshUnavailableRouteForTurn(
     native: NativeTurnStream,
     recoveryAction: NativeRecoveryAction,
     stillOwns: () -> Boolean,
+    isPermissionDeniedSince: () -> Boolean = { false },
     refreshProfile: suspend (String) -> Unit,
     clearUnavailable: (String) -> Unit,
     onInspect: () -> Boolean,
@@ -1112,12 +1113,18 @@ internal suspend fun refreshUnavailableRouteForTurn(
         return if (stillOwns()) {
             native.notice = "刷新失败：${formatError(error)}。原稿已保留。"
             UnavailableRouteRefreshResult.Failed
+        } else if (isPermissionDeniedSince()) {
+            native.notice = "无法读取此 Bot 资料，原路由状态与草稿已保留。"
+            UnavailableRouteRefreshResult.Failed
         } else {
             UnavailableRouteRefreshResult.Ignored
         }
     } catch (error: Exception) {
         return if (stillOwns()) {
             native.notice = "刷新失败：${formatError(error)}。原稿已保留。"
+            UnavailableRouteRefreshResult.Failed
+        } else if (isPermissionDeniedSince()) {
+            native.notice = "无法读取此 Bot 资料，原路由状态与草稿已保留。"
             UnavailableRouteRefreshResult.Failed
         } else {
             UnavailableRouteRefreshResult.Ignored
@@ -1151,6 +1158,7 @@ internal fun buildUnavailableRouteRefreshAction(
     inFlight: AtomicBoolean,
     scope: CoroutineScope,
     stillOwns: () -> Boolean,
+    isPermissionDeniedSince: () -> Boolean = { false },
     refreshProfile: suspend (String) -> Unit,
     clearUnavailable: (String) -> Unit,
     onInspect: () -> Boolean,
@@ -1166,6 +1174,7 @@ internal fun buildUnavailableRouteRefreshAction(
                         native = native,
                         recoveryAction = recoveryAction,
                         stillOwns = stillOwns,
+                        isPermissionDeniedSince = isPermissionDeniedSince,
                         refreshProfile = refreshProfile,
                         clearUnavailable = clearUnavailable,
                         onInspect = onInspect,
