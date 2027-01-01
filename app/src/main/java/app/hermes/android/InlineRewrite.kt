@@ -44,6 +44,7 @@ internal class InlineRewrite(
     val originalReply: DraftReply? = if (message?.replyTo == null) null else invalidDraftReply,
 ) {
     val editor = TextFieldState(original)
+    val keyboardEdits = KeyboardEditWitness(editor)
     var submitting by mutableStateOf(false)
     var failed by mutableStateOf(false)
     val hasFiles =
@@ -103,14 +104,36 @@ internal fun InlineRewriteComposer(
     val focus = remember(draft) { FocusRequester() }
     val text = draft.editor.text.toString()
     var confirming by remember(draft) { mutableStateOf(false) }
+    var waitingInputNotice by remember(draft, text) { mutableStateOf(false) }
+    val composerLabels = LocalHermesLocale.current.composerLabels
     LaunchedEffect(draft) { focus.requestFocus() }
     BackHandler(enabled = LocalPaneBackEnabled.current && !draft.submitting) { onCancel() }
 
+    fun holdUnsettledInput(): Boolean {
+        if (draft.keyboardEdits.awaitingInput) {
+            waitingInputNotice = true
+            return true
+        }
+        waitingInputNotice = false
+        return false
+    }
+
     fun send() {
+        if (holdUnsettledInput()) {
+            confirming = false
+            return
+        }
         confirming = false
         if (valid && !draft.submitting && text.isNotBlank()) draft.failed = !submit(text)
     }
-    val hasHeaderInfo = !draft.rewind || draft.originalReply != null || draft.submitting || !valid || draft.failed
+    val showUpdating = waitingInputNotice
+    val hasHeaderInfo =
+        !draft.rewind ||
+            draft.originalReply != null ||
+            draft.submitting ||
+            !valid ||
+            draft.failed ||
+            showUpdating
     Column(Modifier.fillMaxWidth().testTag("inline-rewrite").padding(vertical = 6.dp)) {
         if (hasHeaderInfo) {
             Column(
@@ -139,15 +162,16 @@ internal fun InlineRewriteComposer(
                         color = scheme.onSurfaceVariant,
                     )
                 }
-                if (draft.submitting || !valid || draft.failed) {
+                if (draft.submitting || !valid || draft.failed || showUpdating) {
                     Text(
                         when {
+                            showUpdating -> composerLabels.notice(ComposerBlock.TextUpdating)
                             draft.submitting -> "正在核对，修改已保留"
                             !valid -> "会话已更新，修改已保留"
                             else -> "未能发送，修改已保留"
                         },
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (draft.submitting) scheme.onSurfaceVariant else scheme.error,
+                        color = if (draft.submitting || showUpdating) scheme.onSurfaceVariant else scheme.error,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -157,7 +181,9 @@ internal fun InlineRewriteComposer(
         if (branch != null) {
             HermesButton(
                 "在新分支中另存修改",
-                { branch(text) },
+                {
+                    if (!holdUnsettledInput()) branch(text)
+                },
                 style = HermesButtonStyle.Text,
                 leadingIcon = AppIconName.Branch,
                 enabled = valid && !draft.submitting && text.isNotBlank(),
@@ -180,6 +206,7 @@ internal fun InlineRewriteComposer(
                 editor = {
                     BasicTextField(
                         state = draft.editor,
+                        inputTransformation = draft.keyboardEdits,
                         readOnly = draft.submitting,
                         modifier =
                             Modifier
@@ -187,6 +214,11 @@ internal fun InlineRewriteComposer(
                                 .padding(vertical = 10.dp, horizontal = 4.dp)
                                 .focusRequester(focus)
                                 .onFocusChanged { onFocusChanged?.invoke(it.isFocused) }
+                                .keepKeyboardOrder(
+                                    draft.keyboardEdits,
+                                    allowed = { !draft.submitting },
+                                    multiline = true,
+                                )
                                 .testTag("composer-text"),
                         lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 5),
                         textStyle = inputStyle,
@@ -196,7 +228,10 @@ internal fun InlineRewriteComposer(
                 leading = { HermesIconButton(AppIconName.Close, "取消重写", onClick = onCancel, enabled = !draft.submitting) },
                 trailing = {
                     HermesSendFab(
-                        onClick = { if (draft.rewind) confirming = true else send() },
+                        onClick = {
+                            if (holdUnsettledInput()) return@HermesSendFab
+                            if (draft.rewind) confirming = true else send()
+                        },
                         enabled = valid && !draft.submitting && text.isNotBlank(),
                         contentDescription = if (draft.rewind) "发送修改" else "作为新消息发送",
                     )

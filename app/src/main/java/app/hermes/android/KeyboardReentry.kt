@@ -331,6 +331,7 @@ internal fun Modifier.keepKeyboardOrder(
     edits: KeyboardEditWitness,
     allowed: () -> Boolean = { true },
     onUnsettledSend: (() -> Unit)? = null,
+    multiline: Boolean = onUnsettledSend != null,
 ): Modifier {
     val editor = edits.editor
     val view = LocalView.current
@@ -405,7 +406,7 @@ internal fun Modifier.keepKeyboardOrder(
             if (event.repeatCount == 0 && !event.isCanceled) onUnsettledSend()
             return@onPreInterceptKeyBeforeSoftKeyboard true
         }
-        val key = event.physicalDispatch(waiting, multiline = onUnsettledSend != null)
+        val key = event.physicalDispatch(waiting, multiline = multiline)
         if (key != null) {
             val window = view.windowToken
             val text = editor.text
@@ -437,7 +438,7 @@ internal fun Modifier.keepKeyboardOrder(
         val key =
             event.physicalDispatch(
                 waiting = edits.awaitingInput,
-                multiline = onUnsettledSend != null,
+                multiline = multiline,
             ) ?: return@onPreviewKeyEvent false
         fence.after(key, event.action == KeyEvent.ACTION_DOWN) { KeyEvent(event) }
     }

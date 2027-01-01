@@ -50,7 +50,10 @@ import app.hermes.android.designsystem.hermesChevron
 import app.hermes.android.designsystem.tabular
 
 @Composable
-private fun SkillSearch(field: TextFieldState) {
+private fun SkillSearch(
+    field: TextFieldState,
+    edits: KeyboardEditWitness,
+) {
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
     Row(
@@ -82,18 +85,23 @@ private fun SkillSearch(field: TextFieldState) {
             }
             BasicTextField(
                 state = field,
+                inputTransformation = edits,
                 lineLimits = TextFieldLineLimits.SingleLine,
                 textStyle = typography.bodyMedium.copy(color = scheme.onSurface),
                 cursorBrush = SolidColor(scheme.primary),
                 modifier =
                     Modifier
                         .fillMaxWidth()
+                        .keepKeyboardOrder(edits)
                         .testTag("skill-search")
                         .semantics { contentDescription = "搜索技能" },
             )
         }
         if (field.text.isNotEmpty()) {
-            HermesIconButton(AppIconName.Close, "清空搜索", compact = true, onClick = { field.clearText() })
+            HermesIconButton(AppIconName.Close, "清空搜索", compact = true, onClick = {
+                edits.invalidate()
+                field.clearText()
+            })
         }
     }
 }
@@ -227,6 +235,7 @@ internal fun SkillDirectory(
 ) {
     key(profile) {
         val search = rememberTextFieldState()
+        val searchEdits = remember(search) { KeyboardEditWitness(search) }
         val query = search.text.toString()
         var selected by rememberSaveable { mutableStateOf<String?>(null) }
         val groups = remember(skills) { skillGroups(skills) }
@@ -239,7 +248,7 @@ internal fun SkillDirectory(
         val enabled = remember(skills) { skills.count { it.enabled } }
         val color = MaterialTheme.colorScheme.onSurfaceVariant
 
-        SkillSearch(search)
+        SkillSearch(search, searchEdits)
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -269,6 +278,7 @@ internal fun SkillDirectory(
                 item {
                     Text("没有匹配的技能", color = color)
                     HermesButton("清除筛选", onClick = {
+                        searchEdits.invalidate()
                         search.clearText()
                         selected = null
                     }, style = HermesButtonStyle.Text)

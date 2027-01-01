@@ -355,4 +355,39 @@ class KeyboardReentryTest {
             assertEquals(1, x.delivered.count { it == 102 })
         }
     }
+
+    @Test fun inlineRewriteKeyboardGuardTracksEditorWithoutMutatingOriginal() {
+        val draft =
+            InlineRewrite(
+                original = "orig",
+                message = ChatMsg("user", listOf(Part.Text("orig")), serverId = 1L),
+            )
+        assertTrue(draft.keyboardEdits.editor === draft.editor)
+        val x = Fixture(draft.keyboardEdits)
+        x.fence.shown()
+        x.before(200)
+        x.before(201)
+        x.after(201)
+        assertTrue(draft.keyboardEdits.awaitingInput)
+        assertTrue(x.delivered.isEmpty())
+        x.after(253)
+        assertEquals(listOf(253), x.delivered)
+        x.settle()
+        assertEquals(listOf(253, 201), x.delivered)
+        assertFalse(draft.keyboardEdits.awaitingInput)
+        assertEquals("orig", draft.original)
+        assertEquals("orig", draft.editor.text.toString())
+
+        x.fence.shown()
+        x.before(202)
+        x.before(203)
+        x.after(203)
+        assertTrue(draft.keyboardEdits.awaitingInput)
+        assertEquals(listOf(253, 201), x.delivered)
+        draft.submitting = true
+        x.active = !draft.submitting
+        x.settle()
+        assertEquals(listOf(253, 201), x.delivered)
+        assertFalse(draft.keyboardEdits.awaitingInput)
+    }
 }
