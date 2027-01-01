@@ -58,7 +58,8 @@ NOTICE_DOC_PREFIXES = (
     "docs/network/",
 )
 
-# Spec and feature-audit baseline tooling files (never skip matrix/handoff tests!).
+# Spec and feature-audit files strictly covered by python-tests (#1738).
+# Every other path under scripts/feature_audit/ fails closed to full CI.
 # Note: pure docs/handoff.md pushes are filtered by workflow paths-ignore; it remains
 # listed here so multi-file docs/audit pushes that include docs/handoff.md still narrow safely.
 SPEC_AUDIT_FILES = frozenset(
@@ -66,11 +67,19 @@ SPEC_AUDIT_FILES = frozenset(
         "docs/feature-coverage.md",
         "docs/handoff.md",
         "docs/feature-audit/README.md",
+        "scripts/feature_audit/handoff_baseline.py",
+        "scripts/feature_audit/test_handoff_baseline.py",
+        "scripts/feature_audit/matrix_controls.py",
+        "scripts/feature_audit/matrix_facts.py",
+        "scripts/feature_audit/matrix_index.py",
+        "scripts/feature_audit/matrix_report.py",
+        "scripts/feature_audit/matrix_review.py",
+        "scripts/feature_audit/matrix_scope.py",
+        "scripts/feature_audit/matrix_test.py",
+        "scripts/feature_audit/matrix_trace.py",
+        "scripts/feature_audit/matrix_validation.py",
     }
 )
-
-SPEC_AUDIT_PREFIX = "scripts/feature_audit/"
-SPEC_AUDIT_EXTS = (".py", ".json", ".md")
 
 MEDIA_PREFIX = "docs/media/"
 MEDIA_EXTS = (".png", ".webp", ".jpg", ".jpeg", ".gif", ".mp4")
@@ -85,11 +94,7 @@ def _is_notice_doc(path: str) -> bool:
 
 
 def _is_spec_or_audit(path: str) -> bool:
-    if path in SPEC_AUDIT_FILES:
-        return True
-    if path.startswith(SPEC_AUDIT_PREFIX) and path.endswith(SPEC_AUDIT_EXTS):
-        return True
-    return False
+    return path in SPEC_AUDIT_FILES
 
 
 def _is_media(path: str) -> bool:

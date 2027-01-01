@@ -253,13 +253,11 @@ class ThirdPartyNoticesTest {
         assertTrue("README must preserve THIRD_PARTY_NOTICES.md", readme.contains("THIRD_PARTY_NOTICES.md"))
         assertTrue("README must link docs/compatibility.md", readme.contains("docs/compatibility.md"))
         assertTrue("README must declare MIT license linked to root LICENSE", readme.contains("MIT") && readme.contains("(LICENSE)"))
-        val linkRegex = Regex("""\[[^\]]+]\(([^)]+)\)""")
-        for (match in linkRegex.findAll(readme)) {
-            val target = match.groupValues[1].trim()
-            if (target.startsWith("http://") || target.startsWith("https://")) continue
-            val resolved = File(repoRoot, target.substringBefore('#').removePrefix("./"))
-            assertTrue("Broken local link in README.md: $target -> ${resolved.path}", resolved.exists())
-        }
+        val brokenLinks = findBrokenLocalDocumentLinks(readme, repoRoot)
+        assertTrue(
+            "Broken local link in README.md: ${brokenLinks.joinToString()}",
+            brokenLinks.isEmpty(),
+        )
 
         val appGradle = File(repoRoot, "app/build.gradle.kts").readText(Charsets.UTF_8)
         assertTrue(
@@ -270,6 +268,103 @@ class ThirdPartyNoticesTest {
         )
         assertEquals("Hermes Android", formatNoticeDisplayTitle("hermes-android"))
     }
+
+    @Test
+    fun localLinkCheckerRecognizesHtmlMediaAndEmptyAltMarkdownImages() {
+        val sample =
+            """
+            <a href="docs/media/sample-clip.mp4"><img src='docs/media/sample-cover.webp' data-src="docs/ignored.webp" alt="cover"></a>
+            <img src=docs/media/unquoted.webp>
+            ![](docs/media/no-alt.png "title")
+            [Guide](<./docs/guide with space.md#section>)
+            [Again](docs/media/sample-clip.mp4)
+            <!-- <img src="docs/media/commented.webp"> -->
+            ```html
+            <img src="docs/media/in-fence.webp">
+            ```
+            <a href="https://example.com/a">ext</a>
+            <a href="//example.com/b">proto</a>
+            <a href="mailto:test@example.com">mail</a>
+            <a href="tel:+10000000">tel</a>
+            <a href="javascript:void(0)">js</a>
+            <a href="ftp://example.com/f">ftp</a>
+            <a href="data:image/png;base64,abc">data</a>
+            <a href="#local-anchor">anchor</a>
+            [Web](http://example.com)
+            """.trimIndent()
+        assertEquals(
+            listOf(
+                "docs/media/sample-clip.mp4",
+                "docs/media/sample-cover.webp",
+                "docs/media/unquoted.webp",
+                "docs/media/no-alt.png",
+                "./docs/guide with space.md#section",
+                "docs/media/sample-clip.mp4",
+            ),
+            extractLocalDocumentLinks(sample),
+        )
+        val tempRoot =
+            kotlin.io.path
+                .createTempDirectory("readme-links-test")
+                .toFile()
+        try {
+            File(tempRoot, "docs/media").mkdirs()
+            File(tempRoot, "docs/media/present.webp").writeBytes(byteArrayOf(1))
+            assertEquals(
+                listOf("docs/media/missing.webp"),
+                findBrokenLocalDocumentLinks(
+                    "<img src=\"docs/media/present.webp\"><img src=\"docs/media/missing.webp\">",
+                    tempRoot,
+                ),
+            )
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    private fun extractLocalDocumentLinks(markdown: String): List<String> {
+        val cleaned =
+            markdown
+                .replace(Regex("(?s)<!--.*?-->"), "")
+                .replace(Regex("(?s)```.*?```"), "")
+        val markdownLinkRegex = Regex("""!?\[[^\]]*]\((?:<([^>]+)>|([^)\s]+))(?:\s+[^)]*)?\)""")
+        val htmlAttrRegex = Regex("""(?i)(?<![A-Za-z0-9_-])(?:src|href)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>"']+))""")
+        val targets = mutableListOf<Pair<Int, String>>()
+        for (match in htmlAttrRegex.findAll(cleaned)) {
+            val raw =
+                match.groupValues[1]
+                    .ifEmpty { match.groupValues[2] }
+                    .ifEmpty { match.groupValues[3] }
+                    .trim()
+            if (isLocalDocumentTarget(raw)) targets += match.range.first to raw
+        }
+        for (match in markdownLinkRegex.findAll(cleaned)) {
+            val raw = match.groupValues[1].ifEmpty { match.groupValues[2] }.trim()
+            if (isLocalDocumentTarget(raw)) targets += match.range.first to raw
+        }
+        return targets.sortedBy { it.first }.map { it.second }
+    }
+
+    private fun isLocalDocumentTarget(target: String): Boolean {
+        if (target.isEmpty() || target.startsWith("#") || target.startsWith("//")) return false
+        val lower = target.lowercase()
+        return !lower.startsWith("http://") &&
+            !lower.startsWith("https://") &&
+            !lower.startsWith("mailto:") &&
+            !lower.startsWith("tel:") &&
+            !lower.startsWith("javascript:") &&
+            !lower.startsWith("ftp:") &&
+            !lower.startsWith("data:")
+    }
+
+    private fun findBrokenLocalDocumentLinks(
+        markdown: String,
+        repoRoot: File,
+    ): List<String> =
+        extractLocalDocumentLinks(markdown).filter { target ->
+            val pathPart = target.substringBefore('#').substringBefore('?').removePrefix("./")
+            pathPart.isNotEmpty() && !File(repoRoot, pathPart).exists()
+        }
 
     private fun locateRepoRoot(): File {
         val candidates = listOf(File("."), File(".."))

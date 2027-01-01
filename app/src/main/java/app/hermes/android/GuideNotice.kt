@@ -213,7 +213,8 @@ internal class GuideNotice(
         clearPrimary()
         try {
             if (!notificationAvailable(app, GUIDE_NOTICE_CHANNEL)) return hide()
-            val channelName = AppStrings.resolve(locale, AppStringKey.GUIDE_NOTICE_CHANNEL_NAME)
+            val localized = app.forHermesLocale(locale)
+            val channelName = localized.getString(R.string.parity_guide_notice_channel_name)
             if (!controlRegistered || lastChannelName != channelName) {
                 notifications.createNotificationChannel(
                     NotificationChannel(GUIDE_NOTICE_CHANNEL, channelName, NotificationManager.IMPORTANCE_LOW).apply {
@@ -239,12 +240,14 @@ internal class GuideNotice(
             // Opening the shade can replace Watching with Ready while a finger is already on End.
             val end = stopButton ?: control(tickets.stopId, GuideNoticeCommand.Stop).also { stopButton = it }
             val pauseReasonText =
-                ticket.pauseReason?.takeIf { ticket.status == GuideNoticeStatus.Paused }?.localizedLabel(locale)
+                ticket.pauseReason
+                    ?.takeIf { ticket.status == GuideNoticeStatus.Paused }
+                    ?.let { localized.getString(it.labelStringKey.resId) }
             val notification =
                 NotificationCompat
                     .Builder(app, GUIDE_NOTICE_CHANNEL)
                     .setSmallIcon(R.drawable.ic_phone_assist_page)
-                    .setContentTitle(ticket.status.localizedTitle(locale))
+                    .setContentTitle(localized.getString(ticket.status.titleStringKey.resId))
                     .apply {
                         if (pauseReasonText != null) {
                             setContentText(pauseReasonText)
@@ -259,12 +262,11 @@ internal class GuideNotice(
                     .setAllowSystemGeneratedContextualActions(false)
                     .addAction(
                         if (continuing) R.drawable.ic_play else R.drawable.workspace_guide_pause,
-                        AppStrings.resolve(
-                            locale,
-                            if (continuing) AppStringKey.PHONE_CONTROL_RESUME else AppStringKey.PHONE_CONTROL_PAUSE,
+                        localized.getString(
+                            if (continuing) R.string.parity_phone_control_resume else R.string.parity_phone_control_pause,
                         ),
                         primary,
-                    ).addAction(R.drawable.ic_stop, AppStrings.resolve(locale, AppStringKey.GUIDE_NOTICE_END), end)
+                    ).addAction(R.drawable.ic_stop, localized.getString(R.string.parity_guide_notice_end), end)
                     .build()
             notifications.notify(GUIDE_NOTICE_CHANNEL, GUIDE_NOTICE_ID, notification)
             lastRenderedLocale = locale

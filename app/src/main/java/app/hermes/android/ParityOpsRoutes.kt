@@ -1,11 +1,13 @@
 package app.hermes.android
 
 import android.content.Context
+import android.content.res.Resources
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -15,7 +17,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalResources
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +25,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicReference
 
 internal const val MAX_BACKUP_IMPORT_BYTES: Long = 128L * 1024L * 1024L
 
@@ -697,7 +699,7 @@ internal fun ParitySystemDiagnosticsRoute(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    val resources = LocalResources.current
+    val localizedContext = LocalLocalizedContext.current ?: context.forHermesLocale(LocalHermesLocale.current)
     val scope = rememberCoroutineScope()
     val services = api.services
     val profileAccess = api.nativeGateway.phoneProfileAccess(profile)
@@ -806,20 +808,23 @@ internal fun ParitySystemDiagnosticsRoute(
                 }
         }
 
+    val resourcesRef = remember(client, profile) { AtomicReference<Resources>(localizedContext.resources) }
+    SideEffect { resourcesRef.set(localizedContext.resources) }
     val importDestination = remember(client, profile) { services.rest("/api/ops/import-upload", "POST", profile) }
     // Only synchronized, immutable or independently revocable signals may be read on the sending thread.
     val retained = { importRetained() && profileAccess.current && services.isCurrent(importDestination) }
     val importTarget =
         remember(client, profile) {
             BackupImportTarget(
-                instance =
+                instanceProvider = {
                     if (api.phone == null) {
                         api.origin.toString().trimEnd('/')
                     } else {
-                        resources.getString(R.string.parity_top_this_phone)
-                    },
+                        resourcesRef.get().getString(R.string.parity_top_this_phone)
+                    }
+                },
                 profile = profile,
-                expired = resources.getString(R.string.backup_import_expired),
+                expiredProvider = { resourcesRef.get().getString(R.string.backup_import_expired) },
             ) {
                 importAllowed() &&
                     api.services === services &&
@@ -839,7 +844,9 @@ internal fun ParitySystemDiagnosticsRoute(
         verify()
         val polled = client.pollActionStatus(name = receipt.name, actionId = receipt.actionId, profile = profile)
         verify()
-        if (!polled.matchesImportReceipt(receipt)) throw ApiException(resources.getString(R.string.backup_import_unconfirmed))
+        if (!polled.matchesImportReceipt(receipt)) {
+            throw ApiException(resourcesRef.get().getString(R.string.backup_import_unconfirmed))
+        }
         return polled
     }
 
@@ -849,16 +856,16 @@ internal fun ParitySystemDiagnosticsRoute(
                 importStatus = status,
                 notice =
                     when {
-                        status.isTerminalSuccess -> resources.getString(R.string.backup_import_done)
-                        status.running -> resources.getString(R.string.backup_import_running)
+                        status.isTerminalSuccess -> resourcesRef.get().getString(R.string.backup_import_done)
+                        status.running -> resourcesRef.get().getString(R.string.backup_import_running)
                         else -> null
                     },
                 error =
                     when {
                         status.isTerminalSuccess || status.running -> null
                         status.exitCode != null && status.exitCode != 0 ->
-                            resources.getString(R.string.backup_import_failed, status.exitCode)
-                        else -> resources.getString(R.string.backup_import_incomplete)
+                            resourcesRef.get().getString(R.string.backup_import_failed, status.exitCode)
+                        else -> resourcesRef.get().getString(R.string.backup_import_incomplete)
                     },
             )
     }
@@ -892,11 +899,11 @@ internal fun ParitySystemDiagnosticsRoute(
                                     },
                                 )
                             if (!receipt.ok) {
-                                uiState = uiState.copy(error = resources.getString(R.string.backup_import_refused))
+                                uiState = uiState.copy(error = resourcesRef.get().getString(R.string.backup_import_refused))
                                 return@launch
                             }
                             if (receipt.name != "import" || (receipt.actionId.isNullOrBlank() && receipt.pid == null)) {
-                                throw ApiException(resources.getString(R.string.backup_import_unconfirmed))
+                                throw ApiException(resourcesRef.get().getString(R.string.backup_import_unconfirmed))
                             }
                             uiState = uiState.copy(lastImportReceipt = receipt, importStatus = null)
                             val result =
@@ -921,7 +928,7 @@ internal fun ParitySystemDiagnosticsRoute(
                                             error.httpCode != 408 -> R.string.backup_import_refused
                                         else -> R.string.backup_import_unconfirmed
                                     }
-                                uiState = uiState.copy(error = resources.getString(message), notice = null)
+                                uiState = uiState.copy(error = resourcesRef.get().getString(message), notice = null)
                             }
                         } finally {
                             importTarget.finish(ticket)
@@ -937,7 +944,11 @@ internal fun ParitySystemDiagnosticsRoute(
                     } catch (error: RuntimeException) {
                         importTarget.finish(ticket)
                         if (error is CancellationException) throw error
-                        uiState = uiState.copy(error = resources.getString(R.string.backup_import_picker_unavailable), notice = null)
+                        uiState =
+                            uiState.copy(
+                                error = resourcesRef.get().getString(R.string.backup_import_picker_unavailable),
+                                notice = null,
+                            )
                     }
                 }
             }
@@ -1128,7 +1139,7 @@ internal fun ParitySystemDiagnosticsRoute(
         onPickImportBackup = {
             if (uiState.importStatus?.running == true || importTarget.selection != null) return@SystemDiagnosticsScreen
             if (importTarget.begin(retained) == null) {
-                uiState = uiState.copy(error = resources.getString(R.string.backup_import_expired), notice = null)
+                uiState = uiState.copy(error = resourcesRef.get().getString(R.string.backup_import_expired), notice = null)
             } else {
                 importQuery++
             }
@@ -1184,7 +1195,7 @@ internal fun ParitySystemDiagnosticsRoute(
                     return@launch
                 }
                 result.onSuccess(::showImport).onFailure {
-                    uiState = uiState.copy(error = resources.getString(R.string.backup_import_unconfirmed), notice = null)
+                    uiState = uiState.copy(error = resourcesRef.get().getString(R.string.backup_import_unconfirmed), notice = null)
                 }
             }
         },

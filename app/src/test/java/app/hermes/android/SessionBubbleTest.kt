@@ -1059,4 +1059,230 @@ class SessionBubbleTest {
             computeDeferredFocusLossDelayMs(nowMs = 1_000L, openedAtMs = 500L, imeChangedAtMs = 600L, guardMs = 300L),
         )
     }
+
+    @Test fun pausedPhoneControlReplacesThinkingWithScopeHintWithoutHidingDraftsOrCredentials() {
+        val paused =
+            BubblePhoneControlPaused(
+                heading = "Phone control paused · Helper · This phone",
+                reasonLabel = "Touch detected",
+                resumeLabel = "Resume",
+                stopLabel = "Stop",
+            )
+        val appearance = HermesThemePackSpec()
+
+        // Busy with no answer while paused MUST switch out of Thinking into Reading with Resume/Stop controls.
+        val noAnswer =
+            resolveBubbleEmissionState(
+                busy = true,
+                answer = null,
+                draftFailure = null,
+                hasRecoveryDraft = false,
+                pausedControl = paused,
+                appearance = appearance,
+                actionLabel = "Send",
+                actionEnabled = true,
+            )
+        assertEquals(HermesBubbleState.Reading, noAnswer.state)
+        assertEquals("${paused.heading}\n${paused.reasonLabel}", noAnswer.text)
+        assertEquals(paused, noAnswer.pausedControl)
+        assertEquals(null, noAnswer.statusNotice)
+
+        // With an answer already streaming, pause notice appears as non-error footer while keeping the reply.
+        val withAnswer =
+            resolveBubbleEmissionState(
+                busy = true,
+                answer = "Partial answer",
+                draftFailure = null,
+                hasRecoveryDraft = false,
+                pausedControl = paused,
+                appearance = appearance,
+                actionLabel = "Send",
+                actionEnabled = true,
+            )
+        assertEquals(HermesBubbleState.Streaming, withAnswer.state)
+        assertEquals("Partial answer", withAnswer.text)
+        assertEquals("${paused.heading} · ${paused.reasonLabel}", withAnswer.statusNotice)
+        assertFalse(withAnswer.statusNoticeIsError)
+        assertEquals(paused, withAnswer.pausedControl)
+
+        // Draft failure and recovery draft must stay intact AND preserve Bot A's heading/reason (#1740).
+        val withDraftFailure =
+            resolveBubbleEmissionState(
+                busy = true,
+                answer = "Partial answer",
+                draftFailure = "Draft save failed",
+                hasRecoveryDraft = true,
+                pausedControl = paused,
+                appearance = appearance,
+                actionLabel = "Send",
+                actionEnabled = false,
+            )
+        assertEquals(
+            "${paused.heading} · ${paused.reasonLabel}\nDraft save failed",
+            withDraftFailure.statusNotice,
+        )
+        assertTrue(withDraftFailure.statusNoticeIsError)
+        assertTrue(withDraftFailure.hasRecoveryDraft)
+        assertEquals(paused, withDraftFailure.pausedControl)
+
+        // Unpaused busy + no answer keeps Thinking dots.
+        val activeThinking =
+            resolveBubbleEmissionState(
+                busy = true,
+                answer = null,
+                draftFailure = null,
+                hasRecoveryDraft = false,
+                pausedControl = null,
+                appearance = appearance,
+                actionLabel = "Send",
+                actionEnabled = true,
+            )
+        assertEquals(HermesBubbleState.Thinking, activeThinking.state)
+        assertEquals(null, activeThinking.pausedControl)
+
+        // Cross-Bot and cross-Account/Origin scope matches composer paused bar helper and hides unidentifiable controls (#1740).
+        val sameTarget =
+            resolveBubblePausedScope(
+                guideProfile = "helper",
+                guideDisplayName = "Helper",
+                currentChatProfile = "helper",
+                guideAccountIdentity = "acct-a",
+                currentAccountIdentity = "acct-a",
+                guideOriginLabel = null,
+            )
+        assertEquals(null, sameTarget.scopeLabel)
+        assertTrue(sameTarget.allowDirectControls)
+
+        val crossAccountWithOrigin =
+            resolveBubblePausedScope(
+                guideProfile = "helper",
+                guideDisplayName = "Helper",
+                currentChatProfile = "helper",
+                guideAccountIdentity = "acct-a",
+                currentAccountIdentity = "acct-b",
+                guideOriginLabel = "This phone",
+            )
+        assertEquals("Helper · This phone", crossAccountWithOrigin.scopeLabel)
+        assertTrue(crossAccountWithOrigin.allowDirectControls)
+
+        val crossAccountWithoutOrigin =
+            resolveBubblePausedScope(
+                guideProfile = "helper",
+                guideDisplayName = "Helper",
+                currentChatProfile = "helper",
+                guideAccountIdentity = "acct-a",
+                currentAccountIdentity = "acct-b",
+                guideOriginLabel = null,
+            )
+        assertFalse(crossAccountWithoutOrigin.allowDirectControls)
+
+        val crossBotIdentifiable =
+            resolveBubblePausedScope(
+                guideProfile = "helper",
+                guideDisplayName = "Helper",
+                currentChatProfile = "other",
+                guideAccountIdentity = "acct-a",
+                currentAccountIdentity = "acct-a",
+                guideOriginLabel = "This phone",
+            )
+        assertEquals("Helper", crossBotIdentifiable.scopeLabel)
+        assertTrue(crossBotIdentifiable.allowDirectControls)
+
+        val crossBotNoDisplayName =
+            resolveBubblePausedScope(
+                guideProfile = "helper",
+                guideDisplayName = "",
+                currentChatProfile = "other",
+                guideAccountIdentity = "acct-a",
+                currentAccountIdentity = "acct-a",
+                guideOriginLabel = "This phone",
+            )
+        assertFalse(crossBotNoDisplayName.allowDirectControls)
+
+        val missingAccountIdentity =
+            resolveBubblePausedScope(
+                guideProfile = "helper",
+                guideDisplayName = "Helper",
+                currentChatProfile = "helper",
+                guideAccountIdentity = null,
+                currentAccountIdentity = null,
+                guideOriginLabel = null,
+            )
+        assertFalse(missingAccountIdentity.allowDirectControls)
+
+        // Tucked bubble untucks once on first takeover pause, respects manual re-tuck, and re-arms after unpause (#1740).
+        val pauseOne = paused.copy(actionId = 1L)
+        val pauseTwo = paused.copy(actionId = 2L)
+        assertTrue(
+            shouldUntuckForTakeoverPause(
+                tucked = true,
+                prevPaused = null,
+                nextPaused = pauseOne,
+                lastUntuckedActionId = null,
+            ),
+        )
+        assertFalse(
+            shouldUntuckForTakeoverPause(
+                tucked = true,
+                prevPaused = pauseOne,
+                nextPaused = pauseOne.copy(reasonLabel = "Manual pause"),
+                lastUntuckedActionId = 1L,
+            ),
+        )
+        assertFalse(
+            shouldUntuckForTakeoverPause(
+                tucked = true,
+                prevPaused = pauseOne,
+                nextPaused = null,
+                lastUntuckedActionId = 1L,
+            ),
+        )
+        assertTrue(
+            shouldUntuckForTakeoverPause(
+                tucked = true,
+                prevPaused = null,
+                nextPaused = pauseTwo,
+                lastUntuckedActionId = null,
+            ),
+        )
+        assertFalse(
+            shouldUntuckForTakeoverPause(
+                tucked = false,
+                prevPaused = null,
+                nextPaused = pauseTwo,
+                lastUntuckedActionId = null,
+            ),
+        )
+
+        // Resume credential requires exact active token + pauseEpoch match.
+        val tokenA = Any()
+        val tokenB = Any()
+        assertTrue(
+            matchesGuidePauseTicket(
+                currentToken = tokenA,
+                currentPaused = true,
+                currentPauseEpoch = 7L,
+                expectedToken = tokenA,
+                expectedPauseEpoch = 7L,
+            ),
+        )
+        assertFalse(
+            matchesGuidePauseTicket(
+                currentToken = tokenA,
+                currentPaused = true,
+                currentPauseEpoch = 8L,
+                expectedToken = tokenA,
+                expectedPauseEpoch = 7L,
+            ),
+        )
+        assertFalse(
+            matchesGuidePauseTicket(
+                currentToken = tokenB,
+                currentPaused = true,
+                currentPauseEpoch = 7L,
+                expectedToken = tokenA,
+                expectedPauseEpoch = 7L,
+            ),
+        )
+    }
 }

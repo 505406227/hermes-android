@@ -7,4 +7,18 @@
     <string name="workspace_widget_description">الوكلاء المثبتون والرسائل غير المقروءة والمهام المعلّقة</string>
     <string name="workspace_widget_messages">الرسائل</string>
     <string name="workspace_widget_new">محادثة جديدة</string>
+    <plurals name="workspace_widget_messages_unread">
+        <item quantity="zero">الرسائل، لا توجد رسائل غير مقروءة</item>
+        <item quantity="one">الرسائل، رسالة واحدة غير مقروءة</item>
+        <item quantity="two">الرسائل، رسالتان غير مقروءتين</item>
+        <item quantity="few">الرسائل، %1$d رسائل غير مقروءة</item>
+        <item quantity="many">الرسائل، %1$d رسالة غير مقروءة</item>
+        <item quantity="other">الرسائل، %1$d رسالة غير مقروءة</item>
+    </plurals>
+    <string name="workspace_widget_reason_approval">بانتظار الموافقة</string>
+    <string name="workspace_widget_reason_input">بانتظار ردك</string>
+    <string name="workspace_widget_reason_result">نتيجة جديدة</string>
+    <string name="workspace_widget_reason_failed">غير مكتمل</string>
+    <string name="workspace_widget_item_title">%1$s · %2$s</string>
+    <string name="workspace_widget_item_cd">%1$s، %2$s</string>
 </resources>

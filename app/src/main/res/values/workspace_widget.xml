@@ -5,6 +5,16 @@
     <string name="workspace_widget_brand" translatable="false">Hermes</string>
     <string name="workspace_widget_messages">Messages</string>
     <string name="workspace_widget_new">New Chat</string>
+    <plurals name="workspace_widget_messages_unread">
+        <item quantity="one">Messages, %1$d unread</item>
+        <item quantity="other">Messages, %1$d unread</item>
+    </plurals>
+    <string name="workspace_widget_reason_approval">Approval needed</string>
+    <string name="workspace_widget_reason_input">Waiting for reply</string>
+    <string name="workspace_widget_reason_result">New result</string>
+    <string name="workspace_widget_reason_failed">Not finished</string>
+    <string name="workspace_widget_item_title">%1$s · %2$s</string>
+    <string name="workspace_widget_item_cd">%1$s, %2$s</string>
     <color name="workspace_widget_surface">#FBF8F3</color>
     <color name="workspace_widget_ink">#1F1B16</color>
     <color name="workspace_widget_accent">#B64420</color>

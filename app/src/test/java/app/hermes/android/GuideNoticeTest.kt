@@ -3,7 +3,11 @@ package app.hermes.android
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.w3c.dom.Element
+import java.io.File
+import javax.xml.parsers.DocumentBuilderFactory
 
 class GuideNoticeTest {
     @Test
@@ -161,5 +165,56 @@ class GuideNoticeTest {
         assertNull(state.consume(initial.id, GuideNoticeCommand.Resume.name))
         assertEquals(GuideNoticeCommand.Resume, state.consume(refreshed.id, GuideNoticeCommand.Resume.name))
         assertEquals(GuideNoticeCommand.Stop, state.consume(end, GuideNoticeCommand.Stop.name))
+        state.close()
+        assertNull(
+            state.change(
+                paused = true,
+                watching = false,
+                active = false,
+                pauseReason = GuidePauseReason.UserTouch,
+                forceRefresh = true,
+            ),
+        )
+    }
+
+    @Test
+    fun allGuideNoticeAndPauseReasonKeysExistInXmlAcrossCoreLocales() {
+        val resDir =
+            listOf(File("src/main/res"), File("app/src/main/res")).firstOrNull(File::isDirectory)
+                ?: error("Could not locate app/src/main/res")
+        val locales =
+            listOf(
+                "values" to HermesLocale.EN,
+                "values-en" to HermesLocale.EN,
+                "values-b+zh+Hans" to HermesLocale.ZH_CN,
+                "values-ar" to HermesLocale.AR,
+                "values-ja" to HermesLocale.JA,
+            )
+        val keys =
+            buildList {
+                add(AppStringKey.GUIDE_NOTICE_CHANNEL_NAME)
+                add(AppStringKey.PHONE_CONTROL_PAUSE)
+                add(AppStringKey.PHONE_CONTROL_RESUME)
+                add(AppStringKey.GUIDE_NOTICE_END)
+                GuideNoticeStatus.entries.forEach { add(it.titleStringKey) }
+                GuidePauseReason.entries.forEach { add(it.labelStringKey) }
+            }.distinct()
+        for ((folder, locale) in locales) {
+            val file = File(resDir, "$folder/strings_parity.xml")
+            val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file)
+            val nodes = doc.getElementsByTagName("string")
+            val map =
+                buildMap {
+                    for (i in 0 until nodes.length) {
+                        val el = nodes.item(i) as Element
+                        put(el.getAttribute("name"), el.textContent.orEmpty())
+                    }
+                }
+            for (key in keys) {
+                val xmlValue = map[key.resourceName]
+                assertTrue("Missing ${key.resourceName} in $folder", !xmlValue.isNullOrBlank())
+                assertEquals("$folder ${key.resourceName}", AppStrings.resolve(locale, key), xmlValue)
+            }
+        }
     }
 }

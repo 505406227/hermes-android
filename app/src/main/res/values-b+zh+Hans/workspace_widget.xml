@@ -4,4 +4,13 @@
     <string name="workspace_widget_description">常用 Bot、未读消息和待处理事项</string>
     <string name="workspace_widget_messages">消息</string>
     <string name="workspace_widget_new">新对话</string>
+    <plurals name="workspace_widget_messages_unread">
+        <item quantity="other">消息，%1$d 条未读</item>
+    </plurals>
+    <string name="workspace_widget_reason_approval">待审批</string>
+    <string name="workspace_widget_reason_input">等你回复</string>
+    <string name="workspace_widget_reason_result">新结果</string>
+    <string name="workspace_widget_reason_failed">未完成</string>
+    <string name="workspace_widget_item_title">%1$s · %2$s</string>
+    <string name="workspace_widget_item_cd">%1$s，%2$s</string>
 </resources>

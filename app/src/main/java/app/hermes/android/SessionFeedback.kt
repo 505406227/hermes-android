@@ -76,7 +76,12 @@ internal fun decodeSessionNotices(raw: String?): List<SessionNotice> {
                     ?: return@mapNotNull null
             val text =
                 (row.opt("text") as? String)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            SessionNotice(text, issue, row.optString("operation"), stopDispatched = row.optBoolean("stop_dispatched", false))
+            SessionNotice(
+                text,
+                issue,
+                row.optString("operation"),
+                stopDispatched = row.opt("stop_dispatched") == true,
+            )
         }.distinctBy { it.key }
 }
 

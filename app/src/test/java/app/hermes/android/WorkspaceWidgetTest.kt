@@ -5,6 +5,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.w3c.dom.Element
+import java.io.File
+import java.util.Locale
+import javax.xml.parsers.DocumentBuilderFactory
 
 class WorkspaceWidgetTest {
     private val labels = linkedMapOf("one" to "一", "two" to "二", "three" to "三")
@@ -132,5 +136,82 @@ class WorkspaceWidgetTest {
                 .contains("😀"),
         )
         assertFalse(state.toString().contains(state.newChat))
+    }
+
+    @Test
+    fun widgetPluralsAndReasonStringsExistWithCleanLocalesAndInvariance() {
+        val resDir =
+            listOf(File("src/main/res"), File("app/src/main/res")).firstOrNull(File::isDirectory)
+                ?: error("Could not locate app/src/main/res")
+        val files =
+            listOf(
+                Triple("values/workspace_widget.xml", "en", setOf("one", "other")),
+                Triple("values-en/strings.xml", "en", setOf("one", "other")),
+                Triple("values-b+zh+Hans/workspace_widget.xml", "zh", setOf("other")),
+                Triple("values-ar/strings.xml", "ar", setOf("zero", "one", "two", "few", "many", "other")),
+            )
+        val requiredStrings =
+            listOf(
+                "workspace_widget_messages",
+                "workspace_widget_new",
+                "workspace_widget_reason_approval",
+                "workspace_widget_reason_input",
+                "workspace_widget_reason_result",
+                "workspace_widget_reason_failed",
+                "workspace_widget_item_title",
+                "workspace_widget_item_cd",
+            )
+        for ((rel, lang, expectedQuantities) in files) {
+            val file = File(resDir, rel)
+            val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file)
+            val stringMap =
+                buildMap {
+                    val nodes = doc.getElementsByTagName("string")
+                    for (i in 0 until nodes.length) {
+                        val el = nodes.item(i) as Element
+                        put(el.getAttribute("name"), el.textContent.orEmpty())
+                    }
+                }
+            for (key in requiredStrings) {
+                val value = stringMap[key]
+                assertTrue("Missing $key in $rel", !value.isNullOrBlank())
+                if (lang != "zh") {
+                    assertFalse("Han leak in $rel:$key=$value", value.orEmpty().any { it in '一'..'龥' })
+                }
+            }
+            assertTrue(stringMap["workspace_widget_item_title"].orEmpty().contains("%1\$s"))
+            assertTrue(stringMap["workspace_widget_item_title"].orEmpty().contains("%2\$s"))
+            assertTrue(stringMap["workspace_widget_item_cd"].orEmpty().contains("%1\$s"))
+            assertTrue(stringMap["workspace_widget_item_cd"].orEmpty().contains("%2\$s"))
+            val formattedTitle = String.format(Locale.ROOT, stringMap.getValue("workspace_widget_item_title"), "Approval", "Helper")
+            val formattedCd = String.format(Locale.ROOT, stringMap.getValue("workspace_widget_item_cd"), "Helper", "Approval")
+            assertTrue("Bad item title format in $rel: $formattedTitle", "Approval" in formattedTitle && "Helper" in formattedTitle)
+            assertTrue("Bad item cd format in $rel: $formattedCd", "Approval" in formattedCd && "Helper" in formattedCd)
+
+            val pluralNodes = doc.getElementsByTagName("plurals")
+            var quantities: Map<String, String>? = null
+            for (i in 0 until pluralNodes.length) {
+                val el = pluralNodes.item(i) as Element
+                if (el.getAttribute("name") == "workspace_widget_messages_unread") {
+                    quantities =
+                        buildMap {
+                            val items = el.getElementsByTagName("item")
+                            for (j in 0 until items.length) {
+                                val item = items.item(j) as Element
+                                put(item.getAttribute("quantity"), item.textContent.orEmpty())
+                            }
+                        }
+                }
+            }
+            assertEquals("Plural quantities in $rel", expectedQuantities, quantities?.keys)
+            val otherText = requireNotNull(quantities?.get("other"))
+            assertTrue("Missing %1\$d in $rel other plural", "%1\$d" in otherText)
+            if (lang != "zh") {
+                quantities?.values?.forEach { text ->
+                    assertFalse("Han leak in $rel plural=$text", text.any { it in '一'..'龥' })
+                }
+            }
+            assertTrue("Missing 7 in $rel other plural", "7" in String.format(Locale.ROOT, otherText, 7))
+        }
     }
 }

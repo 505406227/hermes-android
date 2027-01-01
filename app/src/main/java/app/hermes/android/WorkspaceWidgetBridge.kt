@@ -100,6 +100,8 @@ internal fun WorkspaceWidgetBridge(
         } else {
             WorkspaceWidgetState()
         }
+    val effectiveLocale = LocalHermesLocale.current
+    LaunchedEffect(activity, account, effectiveLocale) { WorkspaceWidgets.refresh(activity) }
     SideEffect {
         if (activity.dashboard.account === account) WorkspaceWidgets.publish(activity, account, display)
     }

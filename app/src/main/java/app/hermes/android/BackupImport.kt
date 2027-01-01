@@ -16,11 +16,25 @@ internal class BackupImportReadFailure(
 
 /** Main-thread picker ownership. A new page never inherits the previous page's permission to restore. */
 internal class BackupImportTarget(
-    val instance: String,
+    private val instanceProvider: () -> String,
     val profile: String,
-    private val expired: String,
+    private val expiredProvider: () -> String,
     private val permitted: () -> Boolean,
 ) {
+    constructor(
+        instance: String,
+        profile: String,
+        expired: String,
+        permitted: () -> Boolean,
+    ) : this(
+        instanceProvider = { instance },
+        profile = profile,
+        expiredProvider = { expired },
+        permitted = permitted,
+    )
+
+    val instance: String get() = instanceProvider()
+    private val expired: String get() = expiredProvider()
     private val ownerThread = Thread.currentThread()
 
     class Ticket internal constructor(

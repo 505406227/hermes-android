@@ -21,6 +21,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import app.hermes.android.designsystem.HermesBubbleState
+import app.hermes.android.designsystem.HermesThemePackSpec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -482,12 +483,115 @@ internal fun buildBubbleDirectClarify(prompt: Part.Clarify): BubbleDirectClarify
     )
 }
 
+internal data class BubblePausedScopeResolution(
+    val scopeLabel: String?,
+    val allowDirectControls: Boolean,
+)
+
+internal fun resolveBubblePausedScope(
+    guideProfile: String?,
+    guideDisplayName: String?,
+    currentChatProfile: String?,
+    guideAccountIdentity: String?,
+    currentAccountIdentity: String?,
+    guideOriginLabel: String?,
+): BubblePausedScopeResolution {
+    val targetProfile = guideProfile?.trim()?.takeIf(String::isNotEmpty)
+    val chatProfile = currentChatProfile?.trim()?.takeIf(String::isNotEmpty)
+    val guideAccount = guideAccountIdentity?.trim()?.takeIf(String::isNotEmpty)
+    val currentAccount = currentAccountIdentity?.trim()?.takeIf(String::isNotEmpty)
+    val origin = guideOriginLabel?.trim()?.takeIf(String::isNotEmpty)
+    val scopeLabel =
+        resolvePausedBarScopeLabel(
+            guideProfile = guideProfile,
+            guideDisplayName = guideDisplayName,
+            currentChatProfile = currentChatProfile,
+            guideAccountIdentity = guideAccountIdentity,
+            currentAccountIdentity = currentAccountIdentity,
+            guideOriginLabel = guideOriginLabel,
+        )
+    val accountMatches = guideAccount != null && currentAccount != null && guideAccount == currentAccount
+    val botMatches = targetProfile != null && chatProfile != null && targetProfile == chatProfile
+    val sameTarget = accountMatches && botMatches
+    val crossTargetIdentifiable =
+        !sameTarget &&
+            scopeLabel != null &&
+            (accountMatches || origin != null)
+    return BubblePausedScopeResolution(
+        scopeLabel = scopeLabel,
+        allowDirectControls = sameTarget || crossTargetIdentifiable,
+    )
+}
+
+internal fun resolveBubbleEmissionState(
+    busy: Boolean,
+    answer: String?,
+    draftFailure: String?,
+    hasRecoveryDraft: Boolean,
+    pausedControl: BubblePhoneControlPaused?,
+    appearance: HermesThemePackSpec,
+    actionLabel: String?,
+    actionEnabled: Boolean,
+): BubblePresentation =
+    when {
+        pausedControl != null && answer == null ->
+            BubblePresentation(
+                text = "${pausedControl.heading}\n${pausedControl.reasonLabel}",
+                state = HermesBubbleState.Reading,
+                appearance = appearance,
+                actionLabel = actionLabel,
+                actionEnabled = actionEnabled,
+                statusNotice = draftFailure,
+                statusNoticeIsError = true,
+                hasRecoveryDraft = hasRecoveryDraft,
+                pausedControl = pausedControl,
+            )
+        pausedControl != null -> {
+            val pauseSummary = "${pausedControl.heading} · ${pausedControl.reasonLabel}"
+            val combinedNotice = if (draftFailure.isNullOrBlank()) pauseSummary else "$pauseSummary\n$draftFailure"
+            BubblePresentation(
+                text = answer.orEmpty(),
+                state = if (busy) HermesBubbleState.Streaming else HermesBubbleState.Reading,
+                appearance = appearance,
+                actionLabel = actionLabel,
+                actionEnabled = actionEnabled,
+                statusNotice = combinedNotice,
+                statusNoticeIsError = !draftFailure.isNullOrBlank(),
+                hasRecoveryDraft = hasRecoveryDraft,
+                pausedControl = pausedControl,
+            )
+        }
+        busy && answer == null ->
+            BubblePresentation(
+                text = "",
+                state = HermesBubbleState.Thinking,
+                appearance = appearance,
+                actionLabel = actionLabel,
+                actionEnabled = actionEnabled,
+                statusNotice = draftFailure,
+                hasRecoveryDraft = hasRecoveryDraft,
+            )
+        else ->
+            BubblePresentation(
+                text = answer.orEmpty(),
+                state = if (busy) HermesBubbleState.Streaming else HermesBubbleState.Reading,
+                appearance = appearance,
+                actionLabel = actionLabel,
+                actionEnabled = actionEnabled,
+                statusNotice = draftFailure,
+                hasRecoveryDraft = hasRecoveryDraft,
+            )
+    }
+
 private class BubbleEmission(
     val presentation: BubblePresentation,
     val action: ComposerAction?,
     val turn: LiveTurn?,
     val approval: Part.Approval?,
     val clarify: Part.Clarify?,
+    val pausedActionId: Long = 0L,
+    val pausedToken: Any? = null,
+    val pausedEpoch: Long = 0L,
 )
 
 /** The original ChatState owns sending, receipt reconciliation, recovery and the reply stream. */
@@ -525,6 +629,13 @@ internal class SessionBubbleHost(
     private var shownPromptTurn: LiveTurn? = null
     private var shownApproval: Part.Approval? = null
     private var shownClarify: Part.Clarify? = null
+    private var shownPausedActionId = 0L
+    private var shownPausedToken: Any? = null
+    private var shownPausedEpoch: Long = 0L
+    private var nextPauseActionId = 0L
+    private var assignedPauseToken: Any? = null
+    private var assignedPauseEpoch = 0L
+    private var assignedPauseActionId = 0L
     private val lockReceiver =
         object : BroadcastReceiver() {
             override fun onReceive(
@@ -590,6 +701,8 @@ internal class SessionBubbleHost(
                 onRequestVoiceSheet = { edit(autoVoice = true) },
                 onApproveChoice = ::answerApprovalFromBubble,
                 onClarifyOption = ::answerClarifyFromBubble,
+                onResumePhoneControl = ::resumePhoneControlFromBubble,
+                onStopPhoneControl = ::stopPhoneControlFromBubble,
                 canOpenInlineReply = { editor == null },
                 onInlineEditorOpened = promptVisit::leave,
             )
@@ -673,6 +786,75 @@ internal class SessionBubbleHost(
                                     conn != null &&
                                     currentTurn.awaitingClarify[promptRequestId] === conn
                             val promptBusy = promptRequestId != null && (session.approvalBusy != null || awaiting)
+                            val assistService = PhoneAssistService.active
+                            val guideToken = assistService?.activeGuideToken
+                            val guideEpoch = assistService?.guidePauseEpoch ?: 0L
+                            val pausedResult =
+                                if (assistService != null &&
+                                    assistService.guiding &&
+                                    assistService.guidePaused &&
+                                    guideToken != null
+                                ) {
+                                    val localized = app.forHermesLocale(bubbleLocale)
+                                    val guideSource = assistService.activeGuideSource
+                                    val guideApi = guideSource?.account?.api
+                                    val guideOriginLabel =
+                                        when {
+                                            guideApi == null -> null
+                                            guideApi.phone != null -> localized.getString(R.string.parity_top_this_phone)
+                                            else -> sanitizeGuideOriginLabel(guideApi.origin.toString())
+                                        }
+                                    val scopeResolution =
+                                        resolveBubblePausedScope(
+                                            guideProfile = guideSource?.profile,
+                                            guideDisplayName = guideSource?.displayName,
+                                            currentChatProfile = session.botProfile,
+                                            guideAccountIdentity =
+                                                guideSource
+                                                    ?.account
+                                                    ?.storage
+                                                    ?.identity,
+                                            currentAccountIdentity =
+                                                activity.dashboard.account
+                                                    ?.storage
+                                                    ?.identity,
+                                            guideOriginLabel = guideOriginLabel,
+                                        )
+                                    if (assignedPauseToken !== guideToken || assignedPauseEpoch != guideEpoch) {
+                                        assignedPauseToken = guideToken
+                                        assignedPauseEpoch = guideEpoch
+                                        assignedPauseActionId = ++nextPauseActionId
+                                    }
+                                    val reason = assistService.guidePauseReason ?: GuidePauseReason.Manual
+                                    val heading =
+                                        if (scopeResolution.scopeLabel != null) {
+                                            localized.getString(
+                                                R.string.parity_phone_control_paused_banner,
+                                                scopeResolution.scopeLabel,
+                                            )
+                                        } else {
+                                            localized.getString(R.string.parity_phone_control_paused_title)
+                                        }
+                                    val control =
+                                        BubblePhoneControlPaused(
+                                            heading = heading,
+                                            reasonLabel = localized.getString(reason.labelStringKey.resId),
+                                            resumeLabel = localized.getString(R.string.parity_phone_control_resume),
+                                            stopLabel = localized.getString(R.string.parity_phone_control_stop),
+                                            actionId = assignedPauseActionId,
+                                            allowDirectControls = scopeResolution.allowDirectControls,
+                                        )
+                                    Triple(control, assignedPauseActionId, guideToken)
+                                } else {
+                                    assignedPauseToken = null
+                                    assignedPauseEpoch = 0L
+                                    assignedPauseActionId = 0L
+                                    null
+                                }
+                            val pausedControl = pausedResult?.first
+                            val allowPausedActions = pausedControl?.allowDirectControls == true
+                            val pausedActionId = if (allowPausedActions) pausedResult?.second ?: 0L else 0L
+                            val pausedToken = if (allowPausedActions) pausedResult?.third else null
                             val emission =
                                 when {
                                     prompt is Part.Approval -> {
@@ -736,39 +918,26 @@ internal class SessionBubbleHost(
                                             clarify = if (direct != null) prompt else null,
                                         )
                                     }
-                                    busy && answer == null ->
-                                        BubbleEmission(
-                                            presentation =
-                                                BubblePresentation(
-                                                    text = "",
-                                                    state = HermesBubbleState.Thinking,
-                                                    appearance = appearance,
-                                                    actionLabel = sendText,
-                                                    actionEnabled = sendEnabled,
-                                                    statusNotice = draft.failure,
-                                                    hasRecoveryDraft = draft.recovery != null,
-                                                ),
-                                            action = currentAction,
-                                            turn = currentTurn,
-                                            approval = null,
-                                            clarify = null,
-                                        )
                                     else ->
                                         BubbleEmission(
                                             presentation =
-                                                BubblePresentation(
-                                                    text = answer.orEmpty(),
-                                                    state = if (busy) HermesBubbleState.Streaming else HermesBubbleState.Reading,
+                                                resolveBubbleEmissionState(
+                                                    busy = busy,
+                                                    answer = answer,
+                                                    draftFailure = draft.failure,
+                                                    hasRecoveryDraft = draft.recovery != null,
+                                                    pausedControl = pausedControl,
                                                     appearance = appearance,
                                                     actionLabel = sendText,
                                                     actionEnabled = sendEnabled,
-                                                    statusNotice = draft.failure,
-                                                    hasRecoveryDraft = draft.recovery != null,
                                                 ),
                                             action = currentAction,
                                             turn = currentTurn,
                                             approval = null,
                                             clarify = null,
+                                            pausedActionId = pausedActionId,
+                                            pausedToken = pausedToken,
+                                            pausedEpoch = if (allowPausedActions) guideEpoch else 0L,
                                         )
                                 }
                             emission
@@ -783,12 +952,18 @@ internal class SessionBubbleHost(
                             shownPromptTurn = null
                             shownApproval = null
                             shownClarify = null
+                            shownPausedActionId = 0L
+                            shownPausedToken = null
+                            shownPausedEpoch = 0L
                             view.update(emitted.presentation)
                             shownInlineAction = emitted.action
                             shownInlineTurn = emitted.turn
                             shownPromptTurn = emitted.turn
                             shownApproval = emitted.approval
                             shownClarify = emitted.clarify
+                            shownPausedActionId = emitted.pausedActionId
+                            shownPausedToken = emitted.pausedToken
+                            shownPausedEpoch = emitted.pausedEpoch
                         }
                     }
                 } finally {
@@ -1023,6 +1198,20 @@ internal class SessionBubbleHost(
         }
     }
 
+    private fun resumePhoneControlFromBubble(actionId: Long) {
+        if (current !== this || !available()) return close()
+        if (actionId == 0L || actionId != shownPausedActionId) return
+        val token = shownPausedToken ?: return
+        PhoneAssistService.active?.resumeGuide(token, shownPausedEpoch)
+    }
+
+    private fun stopPhoneControlFromBubble(actionId: Long) {
+        if (current !== this || !available()) return close()
+        if (actionId == 0L || actionId != shownPausedActionId) return
+        val token = shownPausedToken ?: return
+        PhoneAssistService.active?.finishSession(token)
+    }
+
     fun close() {
         promptVisit.leave()
         if (current === this) current = null
@@ -1032,6 +1221,12 @@ internal class SessionBubbleHost(
         shownPromptTurn = null
         shownApproval = null
         shownClarify = null
+        shownPausedActionId = 0L
+        shownPausedToken = null
+        shownPausedEpoch = 0L
+        assignedPauseToken = null
+        assignedPauseEpoch = 0L
+        assignedPauseActionId = 0L
         opListener?.let { listener ->
             opListener = null
             runCatching { appOps?.stopWatchingMode(listener) }

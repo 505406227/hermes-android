@@ -40,6 +40,7 @@ class WorkspaceWidgetProvider : AppWidgetProvider() {
 internal object WorkspaceWidgets {
     private var ids = intArrayOf()
     private var last: WorkspaceWidgetState? = null
+    private var lastLocale: HermesLocale? = null
     private var owner: DashboardAccount? = null
     private var release: (() -> Unit)? = null
     private var initialized = false
@@ -55,9 +56,10 @@ internal object WorkspaceWidgets {
         initialized = true
         if (found.isEmpty()) return detach()
         val changed = !found.contentEquals(ids)
+        val locale = resolveTakeoverLocale(context)
         ids = found
         enabled = true
-        if (redraw || changed) render(context)
+        if (redraw || changed || lastLocale != locale) render(context, locale)
     }
 
     fun detach() {
@@ -65,6 +67,7 @@ internal object WorkspaceWidgets {
         release = null
         owner = null
         last = null
+        lastLocale = null
         ids = intArrayOf()
         enabled = false
     }
@@ -77,7 +80,8 @@ internal object WorkspaceWidgets {
         release = null
         owner = null
         last = null
-        if (enabled) render(context)
+        lastLocale = null
+        if (enabled) render(context, resolveTakeoverLocale(context))
     }
 
     fun publish(
@@ -91,26 +95,35 @@ internal object WorkspaceWidgets {
             release?.invoke()
             owner = account
             last = null
+            lastLocale = null
             release = account.attachView { if (owner === account) clear(app) }
         }
-        if (last == state) return
+        val locale = resolveTakeoverLocale(app)
+        if (last == state && lastLocale == locale) return
         last = state
-        render(app)
+        render(app, locale)
     }
 
-    private fun render(context: Context) {
+    private fun render(
+        context: Context,
+        locale: HermesLocale,
+    ) {
         try {
-            draw(context)
+            draw(context, locale)
         } catch (_: RuntimeException) {
             // A launcher can disappear between discovery and publishing. Never interrupt account revocation.
             last = null
+            lastLocale = null
         }
     }
 
-    private fun draw(context: Context) {
+    private fun draw(
+        context: Context,
+        locale: HermesLocale,
+    ) {
         val manager = AppWidgetManager.getInstance(context) ?: return
         val data = last ?: WorkspaceWidgetState()
-        val layout = WorkspaceWidgetViews(context, data)
+        val layout = WorkspaceWidgetViews(context, data, locale)
         val sizes =
             mapOf(
                 SizeF(180f, 48f) to layout.views(wide = false, tall = false),
@@ -119,6 +132,7 @@ internal object WorkspaceWidgets {
                 SizeF(264f, 104f) to layout.views(wide = true, tall = true),
             )
         manager.updateAppWidget(ids, RemoteViews(sizes))
+        lastLocale = locale
     }
 
     private fun prefix(context: Context) = context.packageName + ".WORKSPACE_WIDGET."
@@ -149,7 +163,9 @@ internal object WorkspaceWidgets {
 private class WorkspaceWidgetViews(
     private val context: Context,
     private val content: WorkspaceWidgetState,
+    locale: HermesLocale,
 ) {
+    private val res = context.forHermesLocale(locale).resources
     private val actions = mutableMapOf<String, PendingIntent>()
 
     private fun RemoteViews.button(
@@ -172,13 +188,22 @@ private class WorkspaceWidgetViews(
     ): RemoteViews =
         RemoteViews(context.packageName, R.layout.workspace_widget).apply {
             val count = content.unread
+            val messagesLabel = res.getString(R.string.workspace_widget_messages)
             visible(R.id.widget_unread, count > 0)
             setTextViewText(R.id.widget_unread, if (count > 99) "99+" else count.toString())
-            button(R.id.widget_messages, WIDGET_MESSAGES, if (count > 0) "消息，$count 条未读" else "消息")
-            button(R.id.widget_new, content.newChat, "新对话")
+            button(
+                R.id.widget_messages,
+                WIDGET_MESSAGES,
+                if (count > 0) {
+                    res.getQuantityString(R.plurals.workspace_widget_messages_unread, count, count)
+                } else {
+                    messagesLabel
+                },
+            )
+            button(R.id.widget_new, content.newChat, res.getString(R.string.workspace_widget_new))
             val first = content.bots.firstOrNull()
-            setTextViewText(R.id.widget_primary, first?.label ?: "Hermes")
-            button(R.id.widget_primary, first?.token ?: WIDGET_MESSAGES, first?.label ?: "消息")
+            setTextViewText(R.id.widget_primary, first?.label ?: res.getString(R.string.workspace_widget_brand))
+            button(R.id.widget_primary, first?.token ?: WIDGET_MESSAGES, first?.label ?: messagesLabel)
             val second = content.bots.getOrNull(1)?.takeIf { wide }
             visible(R.id.widget_secondary, second != null)
             visible(R.id.widget_divider, second != null)
@@ -206,16 +231,20 @@ private class WorkspaceWidgetViews(
             button(view, WIDGET_MESSAGES, "")
             return
         }
-        val (symbol, label) =
+        val (symbol, labelRes) =
             when (shortcut.reason) {
-                WidgetReason.Approval -> R.drawable.workspace_widget_approval to "待审批"
-                WidgetReason.Input -> R.drawable.ic_comment to "等你回复"
-                WidgetReason.Result -> R.drawable.ic_check to "新结果"
-                WidgetReason.Failed -> R.drawable.ic_inbox to "未完成"
+                WidgetReason.Approval -> R.drawable.workspace_widget_approval to R.string.workspace_widget_reason_approval
+                WidgetReason.Input -> R.drawable.ic_comment to R.string.workspace_widget_reason_input
+                WidgetReason.Result -> R.drawable.ic_check to R.string.workspace_widget_reason_result
+                WidgetReason.Failed -> R.drawable.ic_inbox to R.string.workspace_widget_reason_failed
                 null -> return
             }
+        val label = res.getString(labelRes)
         setImageViewResource(icon, symbol)
-        setTextViewText(title, if (wide) label + " · " + shortcut.label else label)
-        button(view, shortcut.token, shortcut.label + "，" + label)
+        setTextViewText(
+            title,
+            if (wide) res.getString(R.string.workspace_widget_item_title, label, shortcut.label) else label,
+        )
+        button(view, shortcut.token, res.getString(R.string.workspace_widget_item_cd, shortcut.label, label))
     }
 }

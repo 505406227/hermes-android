@@ -315,8 +315,11 @@ class PendingStopTest {
                 privateMessageSummary(sidebarRow, null, emptyList(), listOf(MessageRequest("k1", "approval:1", 2L)))
             val questionSummary =
                 privateMessageSummary(sidebarRow, null, emptyList(), listOf(MessageRequest("k2", "clarify:1", 2L)))
+            val generalRow = sidebarRow.copy(hasPendingApproval = true)
+            val generalSummary = privateMessageSummary(generalRow, null, emptyList(), emptyList())
             assertEquals(MessageWaitingKind.Approval, approvalSummary.waitingKind)
             assertEquals(MessageWaitingKind.Question, questionSummary.waitingKind)
+            assertEquals(MessageWaitingKind.General, generalSummary.waitingKind)
         } finally {
             chat?.dispose()
             unreadyChat?.dispose()

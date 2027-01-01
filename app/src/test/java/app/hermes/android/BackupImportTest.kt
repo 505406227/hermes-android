@@ -234,4 +234,35 @@ class BackupImportTest {
         assertFalse(status.copy(name = "backup").matchesImportReceipt(receipt))
         assertFalse(status.copy(pid = null, actionId = null).matchesImportReceipt(receipt))
     }
+
+    @Test fun localeProviderUpdatesInstanceAndExpiredWithoutReplacingTargetOrTicket() =
+        runTest {
+            var label = "This phone"
+            var expired = "Destination changed"
+            val target =
+                BackupImportTarget(
+                    instanceProvider = { label },
+                    profile = "rose",
+                    expiredProvider = { expired },
+                    permitted = { true },
+                )
+            val ticket = requireNotNull(target.begin())
+            assertEquals("This phone", target.instance)
+            assertTrue(target.current)
+
+            label = "この端末"
+            expired = "宛先が変更されました"
+            assertEquals("この端末", target.instance)
+            assertTrue(target.current)
+            assertSame(ticket, target.selection)
+
+            // Reusing a claimed ticket reports the updated localized message while preserving identity.
+            target.restore(ticket, { "backup.zip" to byteArrayOf(1) }) { _, _, _ -> receipt }
+            val failure =
+                runCatching {
+                    target.restore(ticket, { error("must not read") }) { _, _, _ -> error("must not upload") }
+                }.exceptionOrNull()
+            assertTrue(failure is ApiException)
+            assertEquals("宛先が変更されました", failure?.message)
+        }
 }
