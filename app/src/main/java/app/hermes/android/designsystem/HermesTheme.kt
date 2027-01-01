@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import app.hermes.android.AccentSelection
 import app.hermes.android.LocalActionAccent
 import app.hermes.android.LocalHermesAppearance
@@ -299,6 +300,7 @@ fun HermesTheme(
             if (LocalLocalizedContext.current == null) {
                 ProvideHermesLocaleLayoutDirection(
                     effectiveLocale = LocalHermesLocale.current,
+                    layoutDirection = LocalLayoutDirection.current,
                     content = surfaceContent,
                 )
             } else {
