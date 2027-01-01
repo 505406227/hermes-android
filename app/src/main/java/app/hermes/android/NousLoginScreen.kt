@@ -253,6 +253,12 @@ internal fun NousLoginScreen(
                     ensureActive()
                     error = failure
                     if (failure == null) complete()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: NativeSignInException) {
+                    error =
+                        resolveSignInFailureMessage(failure, currentResources)
+                            ?: "Nous 登录未完成，请重试。"
                 } finally {
                     if (job === coroutineContext[Job]) job = null
                 }
@@ -286,8 +292,7 @@ internal fun NousLoginScreen(
                     throw cancelled
                 } catch (failure: NativeSignInException) {
                     error =
-                        failure.discoveryLabel?.let { currentResources.getString(it) }
-                            ?: failure.message?.takeIf(String::isNotBlank)
+                        resolveSignInFailureMessage(failure, currentResources)
                             ?: "本机暂时无法保存或清除登录状态，请重试。"
                 } finally {
                     secretChars.fill('\u0000')

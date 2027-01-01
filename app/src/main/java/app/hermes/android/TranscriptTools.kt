@@ -34,6 +34,7 @@ internal data class TranscriptEntry(
     val files: List<String> = emptyList(),
     val speakerKey: String = speaker,
     val sequence: Long? = null,
+    val anonymousFileIndices: Set<Int> = emptySet(),
 )
 
 private data class PublicAttachment(
@@ -64,7 +65,19 @@ internal fun transcriptBody(
     body: String,
     files: List<String>,
     attachmentLabel: (String) -> String,
-): String = (listOf(body).filter(String::isNotBlank) + files.map(attachmentLabel)).joinToString("\n\n")
+    anonymousFileIndices: Set<Int> = emptySet(),
+    untitledAttachment: ((Int) -> String)? = null,
+): String =
+    (
+        listOf(body).filter(String::isNotBlank) +
+            files.mapIndexed { index, name ->
+                if (index in anonymousFileIndices) {
+                    untitledAttachment?.invoke(index + 1) ?: name
+                } else {
+                    attachmentLabel(name)
+                }
+            }
+    ).joinToString("\n\n")
 
 private fun transcriptBody(
     body: String,
@@ -109,13 +122,23 @@ internal fun privateTranscript(
         val body = if (sharing) message.shareBody() else message.structuredSearchText ?: message.plainText
         val attachments = publicAttachments(message.attachmentNames, untitledAttachment)
         val files = attachments.map { it.displayName }
+        val anonymousFileIndices = attachments.mapIndexedNotNull { idx, item -> idx.takeIf { item.anonymous } }.toSet()
         val text = transcriptBody(body, attachments, attachmentLabel)
         if (text.isBlank()) return@mapNotNull null
         val identityText = transcriptSelectionKeyText(body, attachments.map { it.keyToken })
         val key = SessionSearchBody(message.role, identityText, message.serverId, message.sentAt, message.nativeAdmissionId).key()
         val ordinal = seen.getOrDefault(key, 0)
         seen[key] = ordinal + 1
-        TranscriptEntry("$key:$ordinal", if (mine) "你" else assistant, mine, text, row.readingRow(), body = body, files = files)
+        TranscriptEntry(
+            "$key:$ordinal",
+            if (mine) "你" else assistant,
+            mine,
+            text,
+            row.readingRow(),
+            body = body,
+            files = files,
+            anonymousFileIndices = anonymousFileIndices,
+        )
     }
 }
 
@@ -153,6 +176,7 @@ internal fun groupTranscript(
         val body = event.workgroupReply()?.readableText ?: event.text
         val attachments = publicAttachments(event.files.map { it.name }, untitledAttachment)
         val files = attachments.map { it.displayName }
+        val anonymousFileIndices = attachments.mapIndexedNotNull { idx, item -> idx.takeIf { item.anonymous } }.toSet()
         val text = transcriptBody(body, attachments, attachmentLabel)
         if (text.isBlank()) return@mapNotNull null
         val author = event.author.ifBlank { room.members.find { it.id == event.memberId }?.label ?: event.memberId }
@@ -167,6 +191,7 @@ internal fun groupTranscript(
             files = files,
             sequence = event.seq,
             speakerKey = event.memberId.ifBlank { author },
+            anonymousFileIndices = anonymousFileIndices,
         )
     }
 

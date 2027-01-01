@@ -235,14 +235,17 @@ def main() -> int:
         return 0
 
     _clear_leaf_outputs(junit_dir, lint_xml, app_apk, test_apk, repo=repo)
-    if staged_receipt.is_file():
-        staged_receipt.unlink()
-    proc = subprocess.run(collect_cmd, cwd=repo, env=os.environ.copy(), check=False)
-    if proc.returncode != 0:
-        if staged_receipt.is_file():
-            staged_receipt.unlink()
-        return proc.returncode
-    _publish_verified_receipt(staged_receipt, receipt_path, app_apk, test_apk)
+    staged_receipt.parent.mkdir(parents=True, exist_ok=True)
+    staged_receipt.unlink(missing_ok=True)
+    try:
+        proc = subprocess.run(collect_cmd, cwd=repo, env=os.environ.copy(), check=False)
+        if proc.returncode != 0:
+            staged_receipt.unlink(missing_ok=True)
+            return proc.returncode
+        _publish_verified_receipt(staged_receipt, receipt_path, app_apk, test_apk)
+    except BaseException:
+        staged_receipt.unlink(missing_ok=True)
+        raise
     _print_summary(repo, receipt_path)
     return 0
 

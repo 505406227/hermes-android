@@ -367,7 +367,8 @@ class Api internal constructor(
             throw cancelled
         } catch (failure: NativeSignInException) {
             report(failure)
-            failure.message ?: "Nous 登录未完成，请重试。"
+            resolveSignInFailureMessage(failure, photoContext?.currentHermesResources())
+                ?: "Nous 登录未完成，请重试。"
         } catch (_: IOException) {
             "暂时无法连接 Hermes，请检查网络后重试。"
         } catch (_: Exception) {
@@ -402,7 +403,8 @@ class Api internal constructor(
             throw cancelled
         } catch (failure: NativeSignInException) {
             report(failure)
-            failure.message ?: "账号密码登录未完成，请重试。"
+            resolveSignInFailureMessage(failure, photoContext?.currentHermesResources())
+                ?: "账号密码登录未完成，请重试。"
         } catch (_: IOException) {
             "暂时无法连接 Hermes，请检查网络后重试。"
         } catch (_: Exception) {

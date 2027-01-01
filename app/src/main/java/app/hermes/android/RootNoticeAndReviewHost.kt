@@ -376,6 +376,7 @@ internal fun RootStandardModeRequests(
     openGroup: (HostedGroupRoom) -> Unit,
     setRequestedGroupAction: (InboxTarget.Group?) -> Unit,
 ) {
+    val currentClearRequestedRooms by rememberUpdatedState(clearRequestedRooms)
     if (hiddenResult != null) {
         StandardModeRequest(
             stringResource(
@@ -401,7 +402,7 @@ internal fun RootStandardModeRequests(
             val pending = pendingGroups.filter { it.room.key in keys }
             val only = pending.singleOrNull()
             if (pending.isEmpty()) {
-                LaunchedEffect(keys) { clearRequestedRooms() }
+                LaunchedEffect(keys) { currentClearRequestedRooms() }
             } else {
                 StandardModeRequest(
                     only?.let {

@@ -219,6 +219,25 @@ internal class LocalMobileActionDevice(
         return items.joinToString("\n") { it.summary(zone, now, elapsed) }
     }
 
+    override suspend fun describeSnapshot(
+        action: MobileAction,
+        zone: ZoneId,
+    ): MobileActionDescription =
+        withContext(Dispatchers.IO) {
+            when (action) {
+                is MobileAction.Cancel -> {
+                    val items = entries(action)
+                    MobileActionDescription(
+                        summary = description(items, zone),
+                        weekdays = items.firstOrNull()?.weekdays.orEmpty().toList(),
+                    )
+                }
+                MobileAction.ListReminders ->
+                    MobileActionDescription(summary = description(entries(action), zone))
+                else -> MobileActionDescription(summary = null)
+            }
+        }
+
     override suspend fun describeWeekdays(action: MobileAction): List<String> =
         withContext(Dispatchers.IO) {
             if (action is MobileAction.Cancel) entries(action).firstOrNull()?.weekdays.orEmpty().toList() else emptyList()

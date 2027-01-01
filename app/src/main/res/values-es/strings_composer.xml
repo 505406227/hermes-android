@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
     <string name="composer_clear_paused_queue">¿Vaciar la cola de este teléfono?</string>
     <string name="composer_clear_waiting">¿Vaciar la cola de este teléfono?</string>
     <string name="composer_confirm_clear">Vaciar cola</string>

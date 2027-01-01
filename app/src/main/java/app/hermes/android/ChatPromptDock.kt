@@ -604,7 +604,9 @@ internal fun TargetPromptCard(
                 }
             is Part.Clarify -> {
                 val id = part.requestId
-                val waiting = live.awaitingClarify[id]?.let { it === native?.connection } == true
+                val waitingEntry = live.awaitingClarify[id]
+                val waiting = waitingEntry?.let { it === native?.connection } == true
+                val waitingUnverified = waitingEntry != null && !waiting
                 val enabled = connected && native.generation != null && !native.stopping && busy == null && !waiting
                 ClarificationCard(
                     p = p,
@@ -614,6 +616,7 @@ internal fun TargetPromptCard(
                     feedback =
                         when {
                             busy == id -> "提交中…"
+                            waitingUnverified && (!connected || generation == null) -> "提交结果待核实"
                             !connected || generation == null -> "暂时无法提交。请核对原会话和连接。"
                             busy != null || native?.stopping == true -> "请先核对上一项操作。"
                             else -> live.promptFeedback[id]

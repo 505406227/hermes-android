@@ -228,13 +228,13 @@ private suspend fun ExcerptMessage.toPrint(
                 if (image != null) {
                     add(photoPiece(context, image, width))
                 } else {
-                    addAll(
-                        text(
-                            resources.getString(R.string.parity_share_attachment, file),
-                            width,
-                            font(36, secondary),
-                        ),
-                    )
+                    val label =
+                        if (index in anonymousFileIndices) {
+                            resources.getString(R.string.transcript_untitled_attachment, index + 1)
+                        } else {
+                            resources.getString(R.string.parity_share_attachment, file)
+                        }
+                    addAll(text(label, width, font(36, secondary)))
                 }
             }
         }

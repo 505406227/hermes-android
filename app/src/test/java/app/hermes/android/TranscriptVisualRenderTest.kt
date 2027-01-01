@@ -381,4 +381,21 @@ class TranscriptVisualRenderTest {
         assertEquals(2, alignedBracket.rows.size)
         assertTrue("[b]" in alignedBracket.rows[1].first().flattenPlain())
     }
+
+    @Test
+    fun sharePickerDisplayDoesNotDoubleLabelAnonymousAttachments() {
+        val enStrings = TranscriptExcerptStrings.from(TestXmlResources.resourcesFor(HermesLocale.EN))
+        val display =
+            sharePickerDisplay(
+                body = "see attached",
+                files = listOf("附件 1", "photo.png"),
+                mine = true,
+                anonymousFileIndices = setOf(0),
+                untitledAttachment = enStrings.untitledAttachment,
+                attachmentLabel = enStrings.attachmentLabel,
+            )
+        assertEquals("see attached\n\nAttachment 1\n\nAttachment · photo.png", display.text)
+        assertFalse("Attachment · Attachment 1" in display.text)
+        assertFalse("Attachment · 附件 1" in display.text)
+    }
 }

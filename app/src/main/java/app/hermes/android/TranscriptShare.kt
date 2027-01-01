@@ -250,16 +250,28 @@ internal fun sharePickerDisplay(
     body: String,
     files: List<String>,
     mine: Boolean = false,
+    anonymousFileIndices: Set<Int> = emptySet(),
+    untitledAttachment: ((Int) -> String)? = null,
     attachmentLabel: (String) -> String,
 ): SharePickerDisplay {
     if (mine) {
-        val literal = if (files.isEmpty()) body else transcriptBody(body, files, attachmentLabel)
+        val literal =
+            if (files.isEmpty()) {
+                body
+            } else {
+                transcriptBody(body, files, attachmentLabel, anonymousFileIndices, untitledAttachment)
+            }
         return SharePickerDisplay(literal, emptyList())
     }
     val docs = messageDocuments(body)
     if (docs.isEmpty()) {
         val flattened = flattenInlineMathOutsideCode(body)
-        val fullText = if (files.isEmpty()) flattened else transcriptBody(flattened, files, attachmentLabel)
+        val fullText =
+            if (files.isEmpty()) {
+                flattened
+            } else {
+                transcriptBody(flattened, files, attachmentLabel, anonymousFileIndices, untitledAttachment)
+            }
         return SharePickerDisplay(fullText, emptyList())
     }
     val proseParts = mutableListOf<String>()
@@ -279,7 +291,12 @@ internal fun sharePickerDisplay(
         if (tail.isNotBlank()) proseParts += tail
     }
     val prose = flattenInlineMathOutsideCode(proseParts.joinToString("\n\n"))
-    val fullText = if (files.isEmpty()) prose else transcriptBody(prose, files, attachmentLabel)
+    val fullText =
+        if (files.isEmpty()) {
+            prose
+        } else {
+            transcriptBody(prose, files, attachmentLabel, anonymousFileIndices, untitledAttachment)
+        }
     return SharePickerDisplay(fullText, pickerDocs)
 }
 
@@ -298,7 +315,13 @@ internal fun ShareMessage(
     val rawBody = if (entry.body.isEmpty() && entry.files.isEmpty()) entry.text else entry.body
     val display =
         remember(entry, rawBody, resources, locale) {
-            sharePickerDisplay(rawBody, entry.files, mine = entry.mine) {
+            sharePickerDisplay(
+                rawBody,
+                entry.files,
+                mine = entry.mine,
+                anonymousFileIndices = entry.anonymousFileIndices,
+                untitledAttachment = { resources.getString(R.string.transcript_untitled_attachment, it) },
+            ) {
                 resources.getString(R.string.parity_share_attachment, it)
             }
         }

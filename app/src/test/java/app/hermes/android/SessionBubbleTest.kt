@@ -1285,4 +1285,37 @@ class SessionBubbleTest {
             ),
         )
     }
+
+    @Test
+    fun clarifySkipDisconnectKeepsNeutralPendingVerificationNotice() {
+        val awaiting =
+            resolveClarifyBubbleNotice(
+                awaiting = true,
+                awaitingUnverified = false,
+                promptFeedback = "已发送，等待确认",
+                draftFailure = null,
+            )
+        assertEquals("已发送，等待确认", awaiting.notice)
+        assertFalse(awaiting.isError)
+
+        val disconnected =
+            resolveClarifyBubbleNotice(
+                awaiting = false,
+                awaitingUnverified = true,
+                promptFeedback = "已发送，等待确认",
+                draftFailure = "Draft save failed",
+            )
+        assertEquals("提交结果待核实", disconnected.notice)
+        assertFalse(disconnected.isError)
+
+        val normalError =
+            resolveClarifyBubbleNotice(
+                awaiting = false,
+                awaitingUnverified = false,
+                promptFeedback = "还有问题待提交",
+                draftFailure = null,
+            )
+        assertEquals("还有问题待提交", normalError.notice)
+        assertTrue(normalError.isError)
+    }
 }

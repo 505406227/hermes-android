@@ -234,7 +234,7 @@ internal class DashboardSessions(
     private val discoveryTransportProvider: (HttpUrl) -> OkHttpClient = { origin ->
         discoveryTransport ?: DebugLoopbackTransport.configure(context, origin, Api.defaultBaseTransport)
     }
-    private val resourcesProvider: () -> Resources = { context.forHermesLocale(HermesLocale.SYSTEM).resources }
+    private val resourcesProvider: () -> Resources = { context.currentHermesResources() }
     internal val handoffNotifications by lazy { MobileHandoffNotifications(context, this) }
     private val accountProbeBackoff = AccountProbeBackoff(elapsedMs)
     private val store = DashboardServerStore(context)

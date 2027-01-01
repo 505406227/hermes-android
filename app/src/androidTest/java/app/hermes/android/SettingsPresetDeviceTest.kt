@@ -129,61 +129,62 @@ class SettingsPresetDeviceTest {
                         LocalInterfacePreferences provides prefs,
                         LocalDensity provides Density(scale, if (largeType) 1.8f else 1f),
                     ) {
-                    HermesTheme(overviewTheme) {
-                        val width =
-                            when {
-                                wide -> 760.dp
-                                largeType -> 300.dp
-                                else -> compactWidth
-                            }
-                        Box(Modifier.size(width, if (short) 300.dp else 520.dp)) {
-                            when (screen) {
-                                Screen.Welcome -> ProjectWelcome(1, { error("Unexpected connection") }, links)
-                                Screen.Home ->
-                                    ManagementOverview(
-                                        server = serverEntry?.name ?: "本机",
-                                        profile = "测试助手",
-                                        mode = if (minimal) UsageMode.Minimal else UsageMode.Standard,
-                                        scroll = narrowScroll,
-                                        showCapabilities = true,
-                                        showUsage = true,
-                                        showStorage = storage,
-                                        changeMode = true,
-                                        status = { serverEntry?.let { ServerConnection(it) } },
-                                        onOpenLocal = { error("Unexpected local action $it") },
-                                        onBack = { error("Back escaped settings") },
-                                        onOpenArchive = { error("Unexpected archive action") },
-                                        onSearch = { error("Unexpected search") },
-                                        onOpenModule =
-                                            if (modules) {
-                                                { route ->
-                                                    visits += route
-                                                    if (route == ParityRoute.OnboardingReplay) screen = Screen.Guide
+                        HermesTheme(overviewTheme) {
+                            val width =
+                                when {
+                                    wide -> 760.dp
+                                    largeType -> 300.dp
+                                    else -> compactWidth
+                                }
+                            Box(Modifier.size(width, if (short) 300.dp else 520.dp)) {
+                                when (screen) {
+                                    Screen.Welcome -> ProjectWelcome(1, { error("Unexpected connection") }, links)
+                                    Screen.Home ->
+                                        ManagementOverview(
+                                            server = serverEntry?.name ?: "本机",
+                                            profile = "测试助手",
+                                            mode = if (minimal) UsageMode.Minimal else UsageMode.Standard,
+                                            scroll = narrowScroll,
+                                            showCapabilities = true,
+                                            showUsage = true,
+                                            showStorage = storage,
+                                            changeMode = true,
+                                            status = { serverEntry?.let { ServerConnection(it) } },
+                                            onOpenLocal = { error("Unexpected local action $it") },
+                                            onBack = { error("Back escaped settings") },
+                                            onOpenArchive = { error("Unexpected archive action") },
+                                            onSearch = { error("Unexpected search") },
+                                            onOpenModule =
+                                                if (modules) {
+                                                    { route ->
+                                                        visits += route
+                                                        if (route == ParityRoute.OnboardingReplay) screen = Screen.Guide
+                                                    }
+                                                } else {
+                                                    null
+                                                },
+                                            phoneControlSlot = { index, count ->
+                                                ProfileSettingsRow("允许操控手机", index = index, count = count) {
+                                                    error("Unexpected permission change")
                                                 }
-                                            } else {
-                                                null
                                             },
-                                        phoneControlSlot = { index, count ->
-                                            ProfileSettingsRow("允许操控手机", index = index, count = count) {
-                                                error("Unexpected permission change")
-                                            }
-                                        },
-                                    )
-                                Screen.Guide ->
-                                    OnboardingFlowScreen(
-                                        store = host?.store ?: guide,
-                                        activeBot = "demo",
-                                        availableBots = listOf("demo" to "测试助手"),
-                                        exampleIssue = null,
-                                        onUseExample = submitExample,
-                                        onSelectBot = { error("Unexpected bot change") },
-                                        onManageBot = { error("Unexpected bot settings") },
-                                        onOpen = { error("Unexpected integration") },
-                                        onSwitchServer = { error("Unexpected server change") },
-                                        onRefreshBots = { error("Unexpected refresh") },
-                                        onReadProgress = readProgress,
-                                        onClose = { screen = Screen.Home },
-                                    )
+                                        )
+                                    Screen.Guide ->
+                                        OnboardingFlowScreen(
+                                            store = host?.store ?: guide,
+                                            activeBot = "demo",
+                                            availableBots = listOf("demo" to "测试助手"),
+                                            exampleIssue = null,
+                                            onUseExample = submitExample,
+                                            onSelectBot = { error("Unexpected bot change") },
+                                            onManageBot = { error("Unexpected bot settings") },
+                                            onOpen = { error("Unexpected integration") },
+                                            onSwitchServer = { error("Unexpected server change") },
+                                            onRefreshBots = { error("Unexpected refresh") },
+                                            onReadProgress = readProgress,
+                                            onClose = { screen = Screen.Home },
+                                        )
+                                }
                             }
                         }
                     }

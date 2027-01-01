@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesShimmerBox
 import app.hermes.android.designsystem.HermesShimmerList
@@ -951,8 +952,8 @@ internal fun PersonalSettingsReview(
                     Text("任务执行时发送消息　$old${contents.runningInput.label}")
                 }
                 if (before?.transcript != contents.transcript) {
-                    val old = before?.transcript?.let { "${it.label} → " }.orEmpty()
-                    Text("执行详情　$old${contents.transcript.label}")
+                    val old = before?.transcript?.let { "${stringResource(it.labelKey)} → " }.orEmpty()
+                    Text("执行详情　$old${stringResource(contents.transcript.labelKey)}")
                 }
             }
         }

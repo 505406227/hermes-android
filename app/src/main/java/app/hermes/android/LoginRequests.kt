@@ -30,6 +30,18 @@ internal fun connectionProblem(
     issue: ServiceIssue?,
 ): String = resources.getString(connectionProblemKey(issue))
 
+internal fun resolveSignInFailureMessage(
+    failure: NativeSignInException,
+    resources: Resources?,
+): String? {
+    val raw = failure.message?.takeIf(String::isNotBlank)
+    val issue = failure.issue
+    if (resources != null && issue != null && (raw == null || raw == issue.name)) {
+        return failure.discoveryLabel?.let(resources::getString) ?: connectionProblem(resources, issue)
+    }
+    return raw
+}
+
 internal fun discoveryFailure(
     issue: ServiceIssue,
     code: Int,
@@ -126,8 +138,9 @@ internal class LoginRequests(
         val res = resources?.invoke()
         val message =
             if (res != null) {
+                val problem = connectionProblem(res, state.issue)
                 val retry = serverRetryHint(res, state.retryAtMs)
-                if (retry == null) connectionProblem(res, state.issue) else "暂时无法连接。$retry。"
+                if (retry == null) problem else "$problem $retry"
             } else {
                 state.issue?.name ?: ServiceIssue.CONNECTION.name
             }
@@ -194,11 +207,20 @@ internal class LoginRequests(
             denied(target)?.let { return it.message }
         }
         val observation = services.begin(target)
+        var reportedFailure: NativeSignInException? = null
         val failure =
             submit { error ->
+                reportedFailure = error
                 error.issue?.let { observation.failure(it, error.retryAfterMs) }
             }
-        if (failure == null) observation.success()
+        if (failure == null) {
+            observation.success()
+            return null
+        }
+        val reported = reportedFailure
+        if (reported != null && failure == reported.issue?.name) {
+            return resolveSignInFailureMessage(reported, resources?.invoke()) ?: failure
+        }
         return failure
     }
 }

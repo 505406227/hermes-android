@@ -1197,6 +1197,11 @@ internal fun MobileScopedAction.review(
     }
 }
 
+internal data class MobileActionDescription(
+    val summary: String?,
+    val weekdays: List<String> = emptyList(),
+)
+
 internal interface MobileActionDevice {
     fun permitted(): Boolean
 
@@ -1206,6 +1211,15 @@ internal interface MobileActionDevice {
     ): String?
 
     suspend fun describeWeekdays(action: MobileAction): List<String> = emptyList()
+
+    suspend fun describeSnapshot(
+        action: MobileAction,
+        zone: ZoneId,
+    ): MobileActionDescription =
+        MobileActionDescription(
+            summary = describe(action, zone),
+            weekdays = if (action is MobileAction.Cancel) describeWeekdays(action) else emptyList(),
+        )
 
     suspend fun reserve(task: MobileTask): Boolean
 
@@ -1278,13 +1292,14 @@ internal class MobileActionFlow(
             val action =
                 task.action(scope.grant, alias, nowInstant, currentZone)
                     ?: return reject("请求超出本次选择的范围。仅支持单条日程、单次提醒和整数秒倒计时")
-            val shown =
+            val snapshot =
                 try {
-                    device.describe(action, currentZone)
+                    device.describeSnapshot(action, currentZone)
                 } catch (refusal: PreWriteRefusalException) {
                     return reject(refusal.message ?: REMINDER_CHECK_UNAVAILABLE)
                 }
-            val existingWeekdays = if (action is MobileAction.Cancel) device.describeWeekdays(action) else emptyList()
+            val shown = snapshot.summary
+            val existingWeekdays = snapshot.weekdays
             checkAccess()
             val review =
                 action.review(scope, currentZone, legacyDeadline, shown, existingWeekdays)
@@ -1398,8 +1413,9 @@ internal class MobileActionFlow(
 
         try {
             checkPolicyAccess(enforceDecisionDeadline = !autonomous)
-            val shown = device.describe(action, currentZone)
-            val existingWeekdays = if (action is MobileAction.Cancel) device.describeWeekdays(action) else emptyList()
+            val snapshot = device.describeSnapshot(action, currentZone)
+            val shown = snapshot.summary
+            val existingWeekdays = snapshot.weekdays
             checkPolicyAccess(enforceDecisionDeadline = !autonomous)
             if (!autonomous) {
                 val review =

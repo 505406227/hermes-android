@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
     <string name="composer_clear_paused_queue">この端末の送信待ちを消去しますか？</string>
     <string name="composer_clear_waiting">この端末の送信待ちを消去しますか？</string>
     <string name="composer_confirm_clear">送信待ちを消去</string>

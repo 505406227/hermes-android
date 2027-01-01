@@ -50,6 +50,7 @@ internal class TranscriptExcerptStrings(
     val you: String,
     val alias: (Int) -> String,
     val attachmentLabel: (String) -> String,
+    val untitledAttachment: (Int) -> String,
 ) {
     companion object {
         fun from(resources: Resources): TranscriptExcerptStrings =
@@ -60,6 +61,7 @@ internal class TranscriptExcerptStrings(
                 you = resources.getString(R.string.parity_share_you),
                 alias = { resources.getString(R.string.parity_share_alias, it) },
                 attachmentLabel = { resources.getString(R.string.parity_share_attachment, it) },
+                untitledAttachment = { resources.getString(R.string.transcript_untitled_attachment, it) },
             )
     }
 }
@@ -71,6 +73,7 @@ internal data class ExcerptMessage(
     val body: String,
     val files: List<String>,
     val startsRound: Boolean,
+    val anonymousFileIndices: Set<Int> = emptySet(),
 ) {
     override fun toString(): String = "ExcerptMessage(redacted)"
 }
@@ -112,7 +115,15 @@ internal class TranscriptExcerpt(
                 if (isNotEmpty()) appendLine()
                 append("## ").appendLine(entry.speaker)
                 appendLine()
-                appendLine(transcriptBody(entry.body, entry.files, strings.attachmentLabel))
+                appendLine(
+                    transcriptBody(
+                        entry.body,
+                        entry.files,
+                        strings.attachmentLabel,
+                        entry.anonymousFileIndices,
+                        strings.untitledAttachment,
+                    ),
+                )
             }
         }
 
@@ -122,7 +133,15 @@ internal class TranscriptExcerpt(
             for (entry in messages) {
                 if (isNotEmpty()) appendLine()
                 appendLine(entry.speaker)
-                appendLine(transcriptBody(entry.body, entry.files, strings.attachmentLabel))
+                appendLine(
+                    transcriptBody(
+                        entry.body,
+                        entry.files,
+                        strings.attachmentLabel,
+                        entry.anonymousFileIndices,
+                        strings.untitledAttachment,
+                    ),
+                )
             }
         }
 }
@@ -158,7 +177,15 @@ internal fun transcriptExcerpt(
                         aliases.size <= 1 -> assistant
                         else -> strings.alias(aliases.getValue(entry.speakerKey))
                     }
-                ExcerptMessage(entry.key, speaker, entry.mine, entry.body, entry.files, index == 0)
+                ExcerptMessage(
+                    entry.key,
+                    speaker,
+                    entry.mine,
+                    entry.body,
+                    entry.files,
+                    index == 0,
+                    entry.anonymousFileIndices,
+                )
             }
         }
     // Both the room name and the directory title can be generated from the first question.

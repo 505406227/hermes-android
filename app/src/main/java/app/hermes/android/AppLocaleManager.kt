@@ -4,9 +4,8 @@ import android.app.LocaleManager
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.res.Configuration
+import android.content.res.Resources
 import android.os.LocaleList
-import android.text.TextUtils
-import android.view.View
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -388,6 +387,9 @@ internal fun Context.forHermesLocale(locale: HermesLocale): Context {
     return createConfigurationContext(config)
 }
 
+internal fun Context.currentHermesResources(): Resources =
+    forHermesLocale(AppLocaleManager(applicationContext).effectiveLocale.value).resources
+
 /**
  * Provides [LocalHermesLocale], single-locale pinned [LocalLocalizedContext], pinned
  * [LocalResources] (for native `stringResource`/`pluralStringResource`), and native Compose
@@ -427,20 +429,9 @@ internal fun ProvideActivityHermesLocale(content: @Composable () -> Unit) {
     }
     val effectiveLocale by manager.effectiveLocale.collectAsState()
     val layoutDirection by manager.layoutDirection.collectAsState()
-    val resolved =
-        remember(effectiveLocale, layoutDirection, currentConfig) {
-            if (effectiveLocale == HermesLocale.SYSTEM) {
-                val primary = currentConfig.locales.get(0) ?: Locale.getDefault()
-                val mapped = resolveHermesLocale(primary.toLanguageTag())
-                val rtl = mapped.isRtl || TextUtils.getLayoutDirectionFromLocale(primary) == View.LAYOUT_DIRECTION_RTL
-                effectiveLocale to (if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr)
-            } else {
-                effectiveLocale to layoutDirection
-            }
-        }
     ProvideHermesLocaleLayoutDirection(
-        effectiveLocale = resolved.first,
-        layoutDirection = resolved.second,
+        effectiveLocale = effectiveLocale,
+        layoutDirection = layoutDirection,
         content = content,
     )
 }

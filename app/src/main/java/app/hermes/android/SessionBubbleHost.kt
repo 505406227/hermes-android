@@ -523,6 +523,23 @@ internal fun resolveBubblePausedScope(
     )
 }
 
+internal data class ClarifyNoticeState(
+    val notice: String?,
+    val isError: Boolean,
+)
+
+internal fun resolveClarifyBubbleNotice(
+    awaiting: Boolean,
+    awaitingUnverified: Boolean,
+    promptFeedback: String?,
+    draftFailure: String?,
+): ClarifyNoticeState {
+    val clarifyNotice = if (awaitingUnverified) "提交结果待核实" else promptFeedback
+    val shown = clarifyNotice ?: draftFailure
+    val isError = !((awaiting || awaitingUnverified) && clarifyNotice != null)
+    return ClarifyNoticeState(shown, isError)
+}
+
 internal fun resolveBubbleEmissionState(
     busy: Boolean,
     answer: String?,
@@ -780,11 +797,17 @@ internal class SessionBubbleHost(
                                     ?.let { currentTurn?.promptFeedback?.get(it) }
                                     ?.takeIf(String::isNotBlank)
                             val conn = currentTurn?.native?.connection
+                            val awaitingEntry = promptRequestId?.let { currentTurn?.awaitingClarify?.get(it) }
                             val awaiting =
                                 promptRequestId != null &&
                                     prompt is Part.Clarify &&
                                     conn != null &&
-                                    currentTurn.awaitingClarify[promptRequestId] === conn
+                                    awaitingEntry === conn
+                            val awaitingUnverified =
+                                promptRequestId != null &&
+                                    prompt is Part.Clarify &&
+                                    awaitingEntry != null &&
+                                    !awaiting
                             val promptBusy = promptRequestId != null && (session.approvalBusy != null || awaiting)
                             val assistService = PhoneAssistService.active
                             val guideToken = assistService?.activeGuideToken
@@ -899,6 +922,13 @@ internal class SessionBubbleHost(
                                                     ?.let(::sanitizeSingleLineMeta)
                                                     ?.takeIf { !isBubbleVisuallyBlank(it) }
                                                 ?: "请选择"
+                                        val clarifyNoticeState =
+                                            resolveClarifyBubbleNotice(
+                                                awaiting = awaiting,
+                                                awaitingUnverified = awaitingUnverified,
+                                                promptFeedback = promptFeedback,
+                                                draftFailure = draft.failure,
+                                            )
                                         BubbleEmission(
                                             presentation =
                                                 BubblePresentation(
@@ -907,8 +937,8 @@ internal class SessionBubbleHost(
                                                     appearance = appearance,
                                                     actionLabel = sendText,
                                                     actionEnabled = sendEnabled,
-                                                    statusNotice = promptFeedback ?: draft.failure,
-                                                    statusNoticeIsError = !(awaiting && promptFeedback != null),
+                                                    statusNotice = clarifyNoticeState.notice,
+                                                    statusNoticeIsError = clarifyNoticeState.isError,
                                                     hasRecoveryDraft = draft.recovery != null,
                                                     directClarify = direct,
                                                     promptBusy = promptBusy,

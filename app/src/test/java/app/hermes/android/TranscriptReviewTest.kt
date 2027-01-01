@@ -145,4 +145,77 @@ class TranscriptReviewTest {
         assertEquals("مقتطف من المحادثة", arabic.subject)
         assertFalse("Secret" in arabic.plainText())
     }
+
+    @Test
+    fun anonymousAttachmentsNeverDoubleLabelAcrossTranscriptsAndExports() {
+        val enRes = TestXmlResources.resourcesFor(HermesLocale.EN)
+        val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
+        val msg =
+            ChatMsg(
+                "user",
+                listOf(Part.Text("look")),
+                serverId = 9L,
+                attachmentNames = listOf("../bad/?", "report.pdf"),
+            )
+        val privateEntry =
+            privateTranscript(
+                timeline = listOf(SubagentTimelineMessage(msg, historyIndex = 0)),
+                assistant = "Hermes",
+                attachmentLabel = { zhRes.getString(R.string.parity_share_attachment, it) },
+                untitledAttachment = { zhRes.getString(R.string.transcript_untitled_attachment, it) },
+            ).single()
+        assertEquals(setOf(0), privateEntry.anonymousFileIndices)
+        assertTrue("附件 1" in privateEntry.text)
+        assertFalse("附件 · 附件 1" in privateEntry.text)
+        assertTrue("附件 · report.pdf" in privateEntry.text)
+
+        val room =
+            HostedGroupRoom(
+                profile = "default",
+                id = "r1",
+                name = "Room",
+                members = emptyList(),
+                created = true,
+                updatedAt = 0L,
+            )
+        val event =
+            HostedGroupEvent(
+                seq = 1L,
+                id = "e1",
+                memberId = "m1",
+                author = "Alice",
+                text = "look",
+                mine = false,
+                threadId = "",
+                files =
+                    listOf(
+                        HostedGroupFile("f1", "///", "image/png", 10L, "image"),
+                        HostedGroupFile("f2", "ok.png", "image/png", 10L, "image"),
+                    ),
+            )
+        val groupEntry =
+            groupTranscript(
+                room = room,
+                events = listOf(event),
+                attachmentLabel = { zhRes.getString(R.string.parity_share_attachment, it) },
+                untitledAttachment = { zhRes.getString(R.string.transcript_untitled_attachment, it) },
+            ).single()
+        assertEquals(setOf(0), groupEntry.anonymousFileIndices)
+        assertTrue("附件 1" in groupEntry.text)
+        assertFalse("附件 · 附件 1" in groupEntry.text)
+
+        val crossLocaleExcerpt =
+            transcriptExcerpt(
+                title = null,
+                rounds = listOf(TranscriptRound(listOf(privateEntry))),
+                locale = HermesLocale.EN,
+                strings = TranscriptExcerptStrings.from(enRes),
+            )
+        for (output in listOf(crossLocaleExcerpt.markdown(), crossLocaleExcerpt.plainText())) {
+            assertTrue("Attachment 1" in output)
+            assertFalse("Attachment · Attachment 1" in output)
+            assertFalse("Attachment · 附件 1" in output)
+            assertTrue("Attachment · report.pdf" in output)
+        }
+    }
 }

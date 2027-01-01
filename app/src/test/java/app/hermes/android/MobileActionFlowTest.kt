@@ -485,4 +485,103 @@ class MobileActionFlowTest {
         assertNull(MobileReminder.decode(UUID.randomUUID().toString(), timer.encode()))
         assertNull(MobileReminder.decode(id, timer.encode().replace("测试", "")))
     }
+
+    @Test fun describeSnapshotReadsOnceAndLegacyPathCatchesRefusalFromSnapshot() =
+        runBlocking {
+            var describeCalls = 0
+            var weekdayCalls = 0
+            var snapshotCalls = 0
+            val snapshotDevice =
+                object : MobileActionDevice {
+                    override fun permitted() = true
+
+                    override suspend fun describe(
+                        action: MobileAction,
+                        zone: ZoneId,
+                    ): String? {
+                        describeCalls++
+                        return "stale summary"
+                    }
+
+                    override suspend fun describeWeekdays(action: MobileAction): List<String> {
+                        weekdayCalls++
+                        return emptyList()
+                    }
+
+                    override suspend fun describeSnapshot(
+                        action: MobileAction,
+                        zone: ZoneId,
+                    ): MobileActionDescription {
+                        snapshotCalls++
+                        return MobileActionDescription("weekly summary", listOf("mon", "wed"))
+                    }
+
+                    override suspend fun reserve(task: MobileTask) = true
+
+                    override suspend fun execute(
+                        action: MobileAction,
+                        zone: ZoneId,
+                        shown: String?,
+                        verify: () -> Unit,
+                    ) = JSONObject().put("cancelled", true)
+                }
+            val id = UUID.randomUUID().toString()
+            val cancel = task("alarms.cancel", """{"id":"$id"}""")
+            var reviewTitle: String? = null
+            var reviewDetails: String? = null
+            val okFlow =
+                MobileActionFlow(
+                    reminders,
+                    snapshotDevice,
+                    {
+                        reviewTitle = it.title
+                        reviewDetails = it.details
+                        false
+                    },
+                    { elapsed },
+                    { now },
+                    { currentZone },
+                )
+            val cancelled = okFlow.process(cancel, null, 0, {}) {}
+            assertEquals("unavailable", cancelled.getString("status"))
+            assertEquals(1, snapshotCalls)
+            assertEquals(0, describeCalls)
+            assertEquals(0, weekdayCalls)
+            assertEquals("取消整组重复提醒？", reviewTitle)
+            assertEquals("weekly summary", reviewDetails)
+
+            val refusalDevice =
+                object : MobileActionDevice {
+                    override fun permitted() = true
+
+                    override suspend fun describe(
+                        action: MobileAction,
+                        zone: ZoneId,
+                    ): String? = "summary"
+
+                    override suspend fun describeWeekdays(action: MobileAction): List<String> =
+                        throw PreWriteRefusalException(REMINDER_CHECK_UNAVAILABLE)
+
+                    override suspend fun reserve(task: MobileTask) = false
+
+                    override suspend fun execute(
+                        action: MobileAction,
+                        zone: ZoneId,
+                        shown: String?,
+                        verify: () -> Unit,
+                    ) = JSONObject()
+                }
+            val refusalFlow =
+                MobileActionFlow(
+                    reminders,
+                    refusalDevice,
+                    { error("no prompt") },
+                    { elapsed },
+                    { now },
+                    { currentZone },
+                )
+            val refused = refusalFlow.process(cancel, null, 0, {}) { error("unavailable") }
+            assertEquals("unavailable", refused.getString("status"))
+            assertEquals(REMINDER_CHECK_UNAVAILABLE, refused.getString("error"))
+        }
 }
