@@ -44,6 +44,9 @@ internal class ActiveChatSessionTarget(
 
     fun canChatNow(candidateProfile: String? = profile): Boolean = access.canChat(candidateProfile)
 
+    fun isVerifiedProfileNow(candidateProfile: String? = profile): Boolean =
+        candidateProfile != null && candidateProfile in access.verifiedRoutes
+
     fun canDisplayProfileNow(candidateProfile: String? = profile): Boolean = access.canDisplayProfile(candidateProfile)
 
     fun canListSessionsNow(candidateProfile: String? = profile): Boolean = access.canListSessions(candidateProfile)

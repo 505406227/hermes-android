@@ -1,9 +1,11 @@
 package app.hermes.android
 
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.SaveableStateHolder
@@ -90,35 +92,30 @@ internal fun canOpenTeammateTarget(
     canDisplayProfile: (String) -> Boolean,
 ): Boolean = wait.canNavigateToTarget && canDisplayProfile(wait.targetProfile)
 
-internal class WorkspaceDirectoryLocals(
-    val forkChildKeys: Set<String>,
-    val webPreviewHost: WebPreviewHostController,
-    val subagentControlClient: SubagentControlClient,
-    val approvalJobSelections: ApprovalJobSelectionStore,
-)
-
-internal class WorkspaceSettingsLocals(
-    val capabilityClient: CapabilityManagementClient,
-    val memoryClient: MemoryEditorClient,
-    val agentDistributionClient: AgentDistributionClient?,
-    val botProfileClient: BotProfileClient,
-    val agentActions: AgentQuickPanelNavigationActions,
-)
-
 @Composable
 internal fun RootWorkspaceLayerHost(
+    runtime: RootAccountRuntime,
     navigation: MobileNavigation,
     scheduleNavigation: ScheduleNavigation,
-    directoryLocals: WorkspaceDirectoryLocals,
-    settingsLocals: WorkspaceSettingsLocals,
-    canDisplayProfile: (String?) -> Boolean,
+    sessionNavigation: SessionNavigationCoordinator,
+    parity: ParityRootState,
+    dashboard: DashboardSessions,
+    loginTabs: LoginTabs,
+    displaySettings: TranscriptDisplaySettings,
+    themePreferences: HermesThemePreferences,
+    savedLogins: Set<String>?,
+    onSwitchServer: () -> Unit,
+    onClaimLegacy: (() -> Unit)?,
+    onChangeMode: (UsageMode) -> Unit,
+    libraryActions: LibraryActions,
+    openScheduledInquiry: (ScheduledInquiry, Int, String?) -> Boolean,
+    planSubmitter: ParallelPlanSubmitter,
+    approvalJobSelections: ApprovalJobSelectionStore,
+    agentActions: AgentQuickPanelNavigationActions,
     homeState: SaveableStateHolder,
     directoryContent: @Composable (HomeTab) -> Unit,
-    settingsContent: @Composable (HermesWorkspace.Settings) -> Unit,
-    libraryContent: @Composable (HermesWorkspace.Library) -> Unit,
-    scheduleContent: @Composable (HermesWorkspace.Schedule) -> Unit,
-    plansContent: @Composable (HermesWorkspace.Plans) -> Unit,
 ) {
+    val settingsHomeScroll = key(runtime.accountKey, runtime.state.authGeneration) { rememberScrollState() }
     WorkspaceLayer(
         navigation.workspace,
         onClose = {
@@ -126,33 +123,69 @@ internal fun RootWorkspaceLayerHost(
         },
     ) { page ->
         val sourceProfile = workspaceSourceProfile(page)
-        if (sourceProfile != null && !canDisplayProfile(sourceProfile)) {
+        if (sourceProfile != null && !runtime.access.canDisplayProfile(sourceProfile)) {
             LaunchedEffect(page) { navigation.workspace = null }
             return@WorkspaceLayer
         }
         when (page) {
             is HermesWorkspace.Directory ->
                 CompositionLocalProvider(
-                    LocalShelfForkKeys provides directoryLocals.forkChildKeys,
-                    LocalWebPreviewHost provides directoryLocals.webPreviewHost,
-                    LocalSubagentControlClient provides directoryLocals.subagentControlClient,
-                    LocalApprovalJobSelectionStore provides directoryLocals.approvalJobSelections,
+                    LocalShelfForkKeys provides runtime.access.currentForkChildKeys(runtime.forkLinks),
+                    LocalWebPreviewHost provides parity.webPreviewHost,
+                    LocalSubagentControlClient provides runtime.subagentControlClient,
+                    LocalApprovalJobSelectionStore provides approvalJobSelections,
                 ) {
                     homeState.SaveableStateProvider("directory:${page.tab.name}") { directoryContent(page.tab) }
                 }
             is HermesWorkspace.Settings ->
                 CompositionLocalProvider(
-                    LocalCapabilityManagementClient provides settingsLocals.capabilityClient,
-                    LocalMemoryEditorClient provides settingsLocals.memoryClient,
-                    LocalAgentDistributionClient provides settingsLocals.agentDistributionClient,
-                    LocalBotProfileClient provides settingsLocals.botProfileClient,
-                    LocalAgentQuickPanelActions provides settingsLocals.agentActions,
+                    LocalCapabilityManagementClient provides parity.capabilityClient,
+                    LocalMemoryEditorClient provides parity.memoryClient,
+                    LocalAgentDistributionClient provides runtime.agentDistributionClient,
+                    LocalBotProfileClient provides runtime.botProfileClient,
+                    LocalAgentQuickPanelActions provides agentActions,
                 ) {
-                    settingsContent(page)
+                    RootSettingsWorkspacePage(
+                        page = page,
+                        runtime = runtime,
+                        navigation = navigation,
+                        sessionNavigation = sessionNavigation,
+                        displaySettings = displaySettings,
+                        themePreferences = themePreferences,
+                        parity = parity,
+                        dashboard = dashboard,
+                        loginTabs = loginTabs,
+                        savedLogins = savedLogins,
+                        onSwitchServer = onSwitchServer,
+                        onClaimLegacy = onClaimLegacy,
+                        settingsHomeScroll = settingsHomeScroll,
+                        onChangeMode = onChangeMode,
+                    )
                 }
-            is HermesWorkspace.Library -> libraryContent(page)
-            is HermesWorkspace.Schedule -> scheduleContent(page)
-            is HermesWorkspace.Plans -> plansContent(page)
+            is HermesWorkspace.Library ->
+                RootLibraryWorkspacePage(
+                    page = page,
+                    runtime = runtime,
+                    libraryActions = libraryActions,
+                    navigation = navigation,
+                    homeState = homeState,
+                )
+            is HermesWorkspace.Schedule ->
+                RootScheduleWorkspacePage(
+                    page = page,
+                    runtime = runtime,
+                    navigation = navigation,
+                    scheduleNavigation = scheduleNavigation,
+                    openScheduledInquiry = openScheduledInquiry,
+                )
+            is HermesWorkspace.Plans ->
+                RootPlansWorkspacePage(
+                    page = page,
+                    runtime = runtime,
+                    navigation = navigation,
+                    sessionNavigation = sessionNavigation,
+                    planSubmitter = planSubmitter,
+                )
         }
     }
 }

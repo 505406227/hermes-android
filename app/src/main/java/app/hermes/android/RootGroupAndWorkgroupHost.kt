@@ -1247,56 +1247,37 @@ internal fun rememberWorkgroupMeetingController(
     }
 }
 
-internal fun interface ReviewNativeStarter {
-    suspend fun start(
-        reviewer: SessionState,
-        question: String,
-        submissionKey: String,
-        attachments: List<ComposerAttachment>,
-        delivery: ReviewDelivery,
-        onAdmissionOutcome: (Result<Unit>) -> Unit,
-    ): Boolean
-}
-
 @Composable
 internal fun CollaborationOverlaysHost(
     groupState: GroupAndWorkgroupState,
-    api: Api,
-    appState: ChatState,
-    profiles: BotProfileStore,
-    groups: HostedGroups,
-    workgroupStore: WorkgroupDraftStore,
-    workspaces: WorkspaceReadStores,
-    taskAccess: TaskAccess,
-    chatContracts: Map<String, NativeChatContract>,
-    minimal: Boolean,
+    runtime: RootAccountRuntime,
+    turnRuntime: RootTurnRuntime,
     session: SessionState,
-    canEditTarget: (SessionState) -> Boolean,
-    roomSlot: (SessionState) -> String?,
-    isSessionDenied: (SessionState) -> Boolean,
-    startReviewNative: ReviewNativeStarter,
     sessionOpener: WorkspaceSessionOpener,
     revealDestinationChat: () -> Unit,
-    onUnauthorized: (Int) -> Unit,
 ) {
-    val latestMinimal by rememberUpdatedState(minimal)
-    val latestCanEditTarget by rememberUpdatedState(canEditTarget)
-    val latestRoomSlot by rememberUpdatedState(roomSlot)
-    val latestIsSessionDenied by rememberUpdatedState(isSessionDenied)
-    val latestStartReviewNative by rememberUpdatedState(startReviewNative)
+    val api = runtime.api
+    val appState = runtime.state
+    val profiles = runtime.profiles
+    val groups = runtime.groups
+    val workgroupStore = runtime.workgroupStore
+    val workspaces = runtime.workspaces
+    val taskAccess = runtime.taskAccess
+    val chatContracts = runtime.chatContracts
+    val latestRuntime by rememberUpdatedState(runtime)
+    val latestTurnRuntime by rememberUpdatedState(turnRuntime)
     val latestSessionOpener by rememberUpdatedState(sessionOpener)
     val latestRevealDestinationChat by rememberUpdatedState(revealDestinationChat)
-    val latestOnUnauthorized by rememberUpdatedState(onUnauthorized)
 
     fun canUseCollaboration(target: TaskLocation): Boolean =
         canUseCollaborationTarget(
-            minimal = latestMinimal,
+            minimal = latestRuntime.botPreferences.activeMode == UsageMode.Minimal,
             isCurrentSession = appState.current === session,
             matchesTaskAccess = taskAccess.resolve(target) === session,
-            canEdit = latestCanEditTarget(session),
+            canEdit = latestRuntime.access.canEditTarget(session),
             stale = session.stale,
             hostedRoomKey = session.hostedRoomKey,
-            hasBoundRoom = latestRoomSlot(session)?.let(groups::roomForDraft) != null,
+            hasBoundRoom = latestRuntime.access.roomSlot(session)?.let(groups::roomForDraft) != null,
         )
 
     fun appendCollaboration(
@@ -1345,19 +1326,21 @@ internal fun CollaborationOverlaysHost(
                     try {
                         if (reviewer.fitsComposerAttachments(files)) {
                             started =
-                                latestStartReviewNative.start(
-                                    reviewer = reviewer,
-                                    question = question,
-                                    submissionKey = lane.submission,
+                                latestTurnRuntime.commands.startNative(
+                                    s = reviewer,
+                                    text = question,
+                                    key = lane.submission,
                                     attachments = files,
-                                    delivery = delivery,
-                                ) { result ->
-                                    try {
-                                        delivery.acknowledge(result)
-                                    } catch (_: Exception) {
-                                        // The persisted pending marker remains authoritative on a failed commit.
-                                    }
-                                }
+                                    consumeDraft = false,
+                                    reviewDelivery = delivery,
+                                    onAdmissionOutcome = { result ->
+                                        try {
+                                            delivery.acknowledge(result)
+                                        } catch (_: Exception) {
+                                            // The persisted pending marker remains authoritative on a failed commit.
+                                        }
+                                    },
+                                )
                         }
                         started
                     } finally {
@@ -1371,7 +1354,7 @@ internal fun CollaborationOverlaysHost(
                 },
                 onReturn = { appendCollaboration(target, it) },
                 onUnauthorized = {
-                    if (taskAccess.active) latestOnUnauthorized(target.owner.login)
+                    if (taskAccess.active) latestRuntime.lifecycle.handle401(target.owner.login)
                 },
                 onDismiss = groupState::dismissIndependentReview,
                 onOpenReviewer = { lane ->
@@ -1380,7 +1363,7 @@ internal fun CollaborationOverlaysHost(
                         appState.sessions.values.singleOrNull {
                             it.botProfile == lane.profile &&
                                 it.lastCreateKey == lane.submission &&
-                                !latestIsSessionDenied(it)
+                                !latestRuntime.access.isSessionDenied(it)
                         }
                     val opened =
                         when {
@@ -1405,16 +1388,16 @@ internal fun CollaborationOverlaysHost(
 internal fun WorkgroupInviteHost(
     groupState: GroupAndWorkgroupState,
     meetingController: WorkgroupMeetingController,
-    appState: ChatState,
-    palette: Palette,
-    groups: HostedGroups,
-    profiles: BotProfileStore,
-    workgroupStore: WorkgroupDraftStore,
-    attachmentStore: ComposerAttachmentStore,
-    preferredMember: String?,
-    currentRoomSlot: () -> String?,
-    canDisplayProfile: (String?) -> Boolean,
+    runtime: RootAccountRuntime,
+    session: SessionState,
 ) {
+    val palette = LocalPalette.current
+    val appState = runtime.state
+    val groups = runtime.groups
+    val profiles = runtime.profiles
+    val workgroupStore = runtime.workgroupStore
+    val attachmentStore = runtime.attachmentStore
+    val preferredMember = session.botProfile ?: runtime.primaryBot
     val inviteSession = groupState.activeInvite
     if (appState.logged && groupState.inviteGroup && inviteSession != null) {
         key(inviteSession) {
@@ -1458,9 +1441,9 @@ internal fun WorkgroupInviteHost(
                         logged = appState.logged,
                         capturedAuth = inviteAuth,
                         currentAuth = appState.authGeneration,
-                        currentRoomSlot = currentRoomSlot(),
+                        currentRoomSlot = runtime.access.roomSlot(appState.current),
                         nextRoom = nextRoom,
-                        canDisplayProfile = canDisplayProfile,
+                        canDisplayProfile = runtime.access::canDisplayProfile,
                     )
                 },
                 onDismiss = { groupState.dismissInvite(inviteSession) },
@@ -1507,22 +1490,22 @@ internal fun GroupRoomSheetSyncEffect(
 @Composable
 internal fun CurrentGroupRoomSheetsHost(
     groupState: GroupAndWorkgroupState,
-    appState: ChatState,
-    palette: Palette,
+    runtime: RootAccountRuntime,
     session: SessionState,
     currentRoom: HostedGroupRoom?,
-    profiles: BotProfileStore,
-    groups: HostedGroups,
-    groupPeers: GroupPeerCoordinator,
     memberApprovalState: GroupMemberApprovalState,
     approvalActive: Boolean,
-    canDisplayProfile: (String?) -> Boolean,
     openMemberApproval: (HostedGroupMember) -> Unit,
     onNewChat: () -> Unit,
-    onUnauthorized: (Int) -> Unit,
 ) {
+    val palette = LocalPalette.current
+    val appState = runtime.state
+    val profiles = runtime.profiles
+    val groups = runtime.groups
+    val groupPeers = runtime.groupPeers
+    val canDisplayProfile: (String?) -> Boolean = runtime.access::canDisplayProfile
     val latestOnNewChat by rememberUpdatedState(onNewChat)
-    val latestOnUnauthorized by rememberUpdatedState(onUnauthorized)
+    val latestRuntime by rememberUpdatedState(runtime)
     if (!appState.logged || currentRoom == null) return
 
     val groupAuth = appState.authGeneration
@@ -1563,7 +1546,7 @@ internal fun CurrentGroupRoomSheetsHost(
             capturedAuth = capturedAuth,
             isLogged = { appState.logged },
             currentAuth = { appState.authGeneration },
-            onUnauthorized = { latestOnUnauthorized(it) },
+            onUnauthorized = { latestRuntime.lifecycle.handle401(it) },
             onSuccess = onSuccess,
             action = action,
         )

@@ -368,15 +368,11 @@ internal fun dispatchActivityRunPreview(
 
 @Stable
 internal class RootActivityTaskPreviewOwner(
+    private val runtime: RootAccountRuntime,
     private val controller: WorkspaceTaskPreviewController,
-    private val state: ChatState,
-    private val profiles: BotProfileStore,
-    private val taskAccess: TaskAccess,
     private val navigation: MobileNavigation,
     private val scheduleNavigation: ScheduleNavigation,
     private val parity: ParityRootState,
-    private val groups: HostedGroups,
-    private val transcripts: SessionTranscriptCache,
     private val inboxState: RootResultAndInboxState,
     private val resultAccess: RootResultAndInboxAccess,
     private val resultCoordinator: RootResultAndInboxCoordinator,
@@ -384,19 +380,18 @@ internal class RootActivityTaskPreviewOwner(
     private val handoffCoordinator: RootForegroundHandoffCoordinator,
     private val currentInbox: () -> List<InboxItem>,
     private val currentFeed: () -> List<MessageFeedRow>,
-    private val canListSessions: (String?) -> Boolean,
     private val hasPendingReview: () -> Boolean,
     private val entryMatchesCurrent: (DirectorySession) -> Boolean,
 ) {
-    private val uiAuth: Int = state.authGeneration
+    private val uiAuth: Int = runtime.state.authGeneration
 
     fun activityAvailable(): Boolean =
         isActivityPreviewAvailable(
-            taskAccessActive = taskAccess.active,
-            authGeneration = state.authGeneration,
+            taskAccessActive = runtime.taskAccess.active,
+            authGeneration = runtime.state.authGeneration,
             uiAuth = uiAuth,
-            directoryVerified = profiles.directoryVerified,
-            directoryDenied = profiles.directoryDenied,
+            directoryVerified = runtime.profiles.directoryVerified,
+            directoryDenied = runtime.profiles.directoryDenied,
             workspace = navigation.workspace,
             overlay = navigation.overlay,
             reviewActive = parity.review != null,
@@ -418,8 +413,14 @@ internal class RootActivityTaskPreviewOwner(
                 }
         if (hasPendingReview() || !current()) return
         if (target is InboxTarget.Prompt) {
-            val thread = taskAccess.resolve(target.location, sameTurn = true) ?: return
-            if (shouldReviewActivityPrompt(target, thread, taskAccess::sessionHidden, canListSessions)) {
+            val thread = runtime.taskAccess.resolve(target.location, sameTurn = true) ?: return
+            if (shouldReviewActivityPrompt(
+                    target,
+                    thread,
+                    runtime.taskAccess::sessionHidden,
+                    runtime.access::canListSessions,
+                )
+            ) {
                 resultCoordinator.reviewPrompt(target, thread)
             }
             return
@@ -429,10 +430,10 @@ internal class RootActivityTaskPreviewOwner(
                 target,
                 run != null,
                 navigation,
-                state,
-                taskAccess,
-                groups,
-                transcripts,
+                runtime.state,
+                runtime.taskAccess,
+                runtime.groups,
+                runtime.transcripts,
                 ::current,
             ) { source ->
                 dispatchActivityPreviewEnter(
@@ -442,9 +443,9 @@ internal class RootActivityTaskPreviewOwner(
                     canLeave = { scheduleNavigation.canLeaveWorkspace() && scheduleNavigation.canLeavePane() },
                     openDirect = feedController.openDirect,
                     entryMatchesCurrent = entryMatchesCurrent,
-                    onRequestPrompt = { inboxState.requestPrompt(InboxTarget.Prompt(state.currentKey)) },
+                    onRequestPrompt = { inboxState.requestPrompt(InboxTarget.Prompt(runtime.state.currentKey)) },
                     openRoom = { feedController.openRoom(it) },
-                    currentHostedRoomKey = { state.current.hostedRoomKey },
+                    currentHostedRoomKey = { runtime.state.current.hostedRoomKey },
                     onRequestGroupAction = inboxState::requestGroupAction,
                 )
             },
@@ -458,10 +459,10 @@ internal class RootActivityTaskPreviewOwner(
             activityAvailable = activityAvailable(),
             currentFeed = currentFeed(),
             snapshotItems = resultAccess.taskSnapshot.items,
-            taskAccess = taskAccess,
+            taskAccess = runtime.taskAccess,
             onReviewTask = resultCoordinator::reviewTask,
             onPreviewTask = ::previewTask,
-            onHint = { state.hint = it },
+            onHint = { runtime.state.hint = it },
         )
     }
 

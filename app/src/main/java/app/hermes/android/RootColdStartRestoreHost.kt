@@ -103,65 +103,49 @@ internal fun buildColdStartRestoreCoordinator(
  */
 @Composable
 internal fun rememberRootColdStartRestore(
-    prefs: SharedPreferences,
-    accountKey: String,
-    state: ChatState,
-    scope: CoroutineScope,
-    access: RootSessionAccessPolicy,
-    directoryOwner: SessionDirectoryObservationOwner,
-    persistence: WorkspacePersistenceCoordinator,
-    groups: HostedGroups,
-    profiles: BotProfileStore,
-    personalAccess: PersonalSessionAccess,
-    sprint: SprintWorkspaceController,
-    watchSubagents: (SessionState) -> Unit,
-    holdDesktopDelivery: (SessionState) -> Unit,
-    startNativeRestoring: suspend (SessionState, String, String) -> Boolean,
+    runtime: RootAccountRuntime,
+    turnCommands: RootTurnCommands,
 ): ColdStartRestoreCoordinator {
-    val latestAccess by rememberUpdatedState(access)
-    val latestProfiles by rememberUpdatedState(profiles)
-    val latestPersonalAccess by rememberUpdatedState(personalAccess)
-    val latestWatchSubagents by rememberUpdatedState(watchSubagents)
-    val latestHoldDesktopDelivery by rememberUpdatedState(holdDesktopDelivery)
-    val latestStartNativeRestoring by rememberUpdatedState(startNativeRestoring)
+    val latestRuntime by rememberUpdatedState(runtime)
+    val latestTurnCommands by rememberUpdatedState(turnCommands)
 
     return remember(
-        prefs,
-        accountKey,
-        state,
-        scope,
-        persistence,
-        directoryOwner.historyLoader,
-        directoryOwner.observationCoordinator,
-        groups,
-        sprint,
+        runtime.prefs,
+        runtime.accountKey,
+        runtime.state,
+        runtime.scope,
+        runtime.persistence,
+        runtime.directoryOwner.historyLoader,
+        runtime.directoryOwner.observationCoordinator,
+        runtime.groups,
+        runtime.sprint,
     ) {
         buildColdStartRestoreCoordinator(
-            prefs = prefs,
-            accountKey = accountKey,
-            state = state,
-            scope = scope,
-            persistence = persistence,
-            historyLoader = directoryOwner.historyLoader,
-            observationCoordinator = directoryOwner.observationCoordinator,
-            bindGroup = groups::bind,
-            roomForDraft = groups::roomForDraft,
+            prefs = runtime.prefs,
+            accountKey = runtime.accountKey,
+            state = runtime.state,
+            scope = runtime.scope,
+            persistence = runtime.persistence,
+            historyLoader = runtime.directoryOwner.historyLoader,
+            observationCoordinator = runtime.directoryOwner.observationCoordinator,
+            bindGroup = runtime.groups::bind,
+            roomForDraft = runtime.groups::roomForDraft,
             isPhysicalSessionDenied = { profile, sessionId ->
-                sprint.isPhysicalSessionDenied(profile, sessionId)
+                runtime.sprint.isPhysicalSessionDenied(profile, sessionId)
             },
-            isSessionDenied = { latestAccess.isSessionDenied(it) },
+            isSessionDenied = { latestRuntime.access.isSessionDenied(it) },
             awaitingVerification = { session ->
-                latestProfiles.awaitingDirectoryCheck || latestPersonalAccess.awaitingRecovery(session)
+                latestRuntime.profiles.awaitingDirectoryCheck || latestRuntime.personalAccess.awaitingRecovery(session)
             },
-            crossesForkBoundary = { latestAccess.crossesForkBoundary(it) },
-            canDisplayProfile = { latestAccess.canDisplayProfile(it) },
-            canChat = { latestAccess.canChat(it) },
-            nextRoute = { latestAccess.nextRoute() },
-            hydrateReadingPosition = { s, touch -> latestAccess.hydrateReadingPosition(s, touch) },
-            touchReadingPosition = { latestAccess.touchReadingPosition(it) },
-            watchSubagents = { latestWatchSubagents(it) },
-            holdDesktopDelivery = { latestHoldDesktopDelivery(it) },
-            startNativeRestoring = { s, text, key -> latestStartNativeRestoring(s, text, key) },
+            crossesForkBoundary = { latestRuntime.access.crossesForkBoundary(it) },
+            canDisplayProfile = { latestRuntime.access.canDisplayProfile(it) },
+            canChat = { latestRuntime.access.canChat(it) },
+            nextRoute = { latestRuntime.access.nextRoute() },
+            hydrateReadingPosition = { s, touch -> latestRuntime.access.hydrateReadingPosition(s, touch) },
+            touchReadingPosition = { latestRuntime.access.touchReadingPosition(it) },
+            watchSubagents = { latestRuntime.directoryOwner.watchSubagents(it) },
+            holdDesktopDelivery = { latestTurnCommands.holdDesktopDelivery(it) },
+            startNativeRestoring = { s, text, key -> latestTurnCommands.restorePending(s, text, key) },
         )
     }
 }

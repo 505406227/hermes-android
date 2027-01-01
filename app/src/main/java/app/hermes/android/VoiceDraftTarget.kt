@@ -278,33 +278,31 @@ internal fun rememberVoiceInput(
 
 @Composable
 internal fun rememberBoundVoiceInput(
+    target: ActiveChatSessionTarget,
     lifecycle: Lifecycle,
     foregroundReplies: ForegroundVoiceReplies,
     state: ChatState,
-    session: SessionState,
-    activeChatProfile: String?,
-    currentRoom: HostedGroupRoom?,
-    uiAuth: Int,
     profiles: BotProfileStore,
     wave2: Wave2WorkspaceController,
     navigation: MobileNavigation,
     drawerOpen: Boolean,
     attachmentIntake: AttachmentIntake,
     turnCommands: RootTurnCommands,
-    access: RootSessionAccessPolicy,
     handle401: (Int) -> Unit,
 ): VoiceCaptureAction? {
-    fun currentVoiceGrant() = activeChatProfile?.takeIf(access::canChat)?.let(profiles::avatarGrant)
+    val session = target.session
+    val activeChatProfile = target.profile
+    val currentRoom = target.room
+
+    fun currentVoiceGrant() = activeChatProfile?.takeIf(target::canChatNow)?.let(profiles::avatarGrant)
     val voiceGrant = currentVoiceGrant()
     BindForegroundVoiceReplies(foregroundReplies, lifecycle, session, activeChatProfile, voiceGrant) {
-        state.logged &&
-            state.authGeneration == uiAuth &&
-            state.current === session &&
+        target.isCurrent() &&
             voiceGrant != null &&
             voiceGrant == currentVoiceGrant() &&
-            access.canDisplayProfile(session.botProfile) &&
+            target.canDisplayProfileNow(session.botProfile) &&
             currentRoom == null &&
-            !access.isSessionDenied(session) &&
+            !target.isDeniedNow(session) &&
             navigation.page == HomePage.Chat &&
             navigation.workspace == null &&
             !drawerOpen
@@ -318,9 +316,9 @@ internal fun rememberBoundVoiceInput(
         canRecord = {
             val actual = session.botProfile ?: profiles.directory?.defaultProfile
             actual == activeChatProfile &&
-                access.canChat(actual) &&
-                access.canEditTarget(session) &&
-                !access.isSessionDenied(session) &&
+                target.canChatNow(actual) &&
+                target.canEditTargetNow(session) &&
+                !target.isDeniedNow(session) &&
                 currentRoom == null &&
                 navigation.page == HomePage.Chat &&
                 navigation.workspace == null &&

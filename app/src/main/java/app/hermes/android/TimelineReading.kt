@@ -179,20 +179,17 @@ internal fun revealTimelineQuestion(
 
 @Composable
 internal fun rememberTimelineReading(
-    context: Context,
-    api: Api,
-    state: ChatState,
-    accountKey: String,
+    runtime: RootAccountRuntime,
     session: SessionState,
-    sprint: SprintWorkspaceController,
-    taskAccess: TaskAccess,
     showVerifiedHistory: Boolean,
-    access: RootSessionAccessPolicy,
-    historyLoader: SessionHistoryLoader,
     onUnauthorized: (Int) -> Unit,
     resources: () -> Resources,
-): TimelineReading =
-    remember(
+): TimelineReading {
+    val state = runtime.state
+    val taskAccess = runtime.taskAccess
+    val access = runtime.access
+    val historyLoader = runtime.historyLoader
+    return remember(
         taskAccess,
         session,
         session.botProfile,
@@ -203,12 +200,12 @@ internal fun rememberTimelineReading(
         showVerifiedHistory,
     ) {
         TimelineReading(
-            context,
-            api,
+            runtime.appContext,
+            runtime.api,
             state,
-            accountKey,
+            runtime.accountKey,
             session,
-            sprint,
+            runtime.sprint,
             taskAccess,
             canRead = {
                 showVerifiedHistory &&
@@ -220,6 +217,7 @@ internal fun rememberTimelineReading(
             resources = resources,
         )
     }
+}
 
 @Composable
 internal fun SessionQuestionTimeline(

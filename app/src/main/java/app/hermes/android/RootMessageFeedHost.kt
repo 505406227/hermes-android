@@ -148,27 +148,27 @@ internal class RootMessageFeedController(
     val openDirect: (DirectorySession) -> Unit,
     val openRoom: (HostedGroupRoom) -> Boolean,
     val openMessage: (MessageFeedRow) -> Unit,
-    val uiAuth: Int = 0,
-    val directory: SessionDirectory = SessionDirectory(),
-    val currentRoom: HostedGroupRoom? = null,
-    val forkLinks: List<SessionForkLink> = emptyList(),
-    val supportsCloudArchive: Boolean = false,
-    val supportsExternalChannelsToggle: Boolean = false,
-    val isOffline: Boolean = false,
-    val cloudArchivedLoading: Boolean = false,
-    val checkingProfiles: Boolean = false,
-    val currentServerHealth: ServerHealthSnapshot? = null,
-    val currentServerHealthCheck: ServerCheck = ServerCheck(),
-    private val deliveriesCountProvider: () -> Int = { 0 },
-    val pullDirectory: () -> Unit = {},
-    val loadArchivedIfNeeded: () -> Unit = {},
-    val retryProfilesDirectory: () -> Unit = {},
-    val setDrawerDirectoryOpen: (Boolean) -> Unit = {},
-    val updateVisibleSessions: (List<DirectorySession>) -> Unit = {},
-    val refreshServerHealth: (Boolean) -> Unit = {},
-    val refreshDirectoryAndHealth: () -> Unit = {},
-    val localSnapshot: (SessionState) -> UnreadSnapshot = { UnreadSnapshot() },
-    val onUnauthorized: (Int) -> Unit = {},
+    val uiAuth: Int,
+    val directory: SessionDirectory,
+    val currentRoom: HostedGroupRoom?,
+    val forkLinks: List<SessionForkLink>,
+    val supportsCloudArchive: Boolean,
+    val supportsExternalChannelsToggle: Boolean,
+    val isOffline: Boolean,
+    val cloudArchivedLoading: Boolean,
+    val checkingProfiles: Boolean,
+    val currentServerHealth: ServerHealthSnapshot?,
+    val currentServerHealthCheck: ServerCheck,
+    private val deliveriesCountProvider: () -> Int,
+    val pullDirectory: () -> Unit,
+    val loadArchivedIfNeeded: () -> Unit,
+    val retryProfilesDirectory: () -> Unit,
+    val setDrawerDirectoryOpen: (Boolean) -> Unit,
+    val updateVisibleSessions: (List<DirectorySession>) -> Unit,
+    val refreshServerHealth: (Boolean) -> Unit,
+    val refreshDirectoryAndHealth: () -> Unit,
+    val localSnapshot: (SessionState) -> UnreadSnapshot,
+    val onUnauthorized: (Int) -> Unit,
 ) {
     val archivedForkChildKeys: Set<String>
         get() = archivedIndex.forkChildKeys
@@ -182,40 +182,41 @@ internal class RootMessageFeedController(
 
 @Composable
 internal fun rememberRootMessageFeed(
-    state: ChatState,
-    api: Api,
+    runtime: RootAccountRuntime,
     dashboard: DashboardSessions,
-    profiles: BotProfileStore,
-    groups: HostedGroups,
-    sprint: SprintWorkspaceController,
-    wave2: Wave2WorkspaceController,
-    organization: SessionOrganization,
-    markers: MessageReadState,
-    archives: ArchiveChanges,
-    taskAccess: TaskAccess,
     batchAccess: SessionBatchAccess,
-    directoryOwner: SessionDirectoryObservationOwner,
     searchHost: RootSearchNavigationHost,
     resultAccess: RootResultAndInboxAccess,
     sessionNavigation: SessionNavigationCoordinator,
     turnCommands: RootTurnCommands,
     groupWorkgroup: GroupAndWorkgroupState,
     navigation: MobileNavigation,
-    accountSwitch: RootAccountSwitchCoordinator,
     inboxItems: List<InboxItem>,
     inboxState: RootResultAndInboxState,
     currentRoom: HostedGroupRoom?,
-    access: RootSessionAccessPolicy,
-    forkLinks: List<SessionForkLink>,
-    networkOnline: Boolean,
-    networkRestricted: Boolean,
     needsFeed: Boolean,
     localSnapshot: (SessionState) -> UnreadSnapshot,
     entryMatchesCurrent: (DirectorySession) -> Boolean,
     revealDestinationChat: () -> Unit,
     onOpenServerSettings: () -> Unit,
-    onUnauthorized: (Int) -> Unit,
 ): RootMessageFeedController {
+    val state = runtime.state
+    val api = runtime.api
+    val profiles = runtime.profiles
+    val groups = runtime.groups
+    val sprint = runtime.sprint
+    val wave2 = runtime.wave2
+    val organization = runtime.organization
+    val markers = runtime.markers
+    val archives = runtime.archives
+    val taskAccess = runtime.taskAccess
+    val directoryOwner = runtime.directoryOwner
+    val accountSwitch = runtime.accountSwitch
+    val access = runtime.access
+    val forkLinks = runtime.forkLinks
+    val networkOnline = runtime.networkRoute.networkOnline
+    val networkRestricted = runtime.networkRoute.networkRestricted
+    val onUnauthorized: (Int) -> Unit = runtime.lifecycle::handle401
     val uiAuth = state.authGeneration
     val verifiedRoutes = access.verifiedRoutes
     val directoryRouter = directoryOwner.directoryRouter
@@ -674,11 +675,11 @@ internal fun rememberRootMessageFeed(
 @Composable
 internal fun RootDirectoryWorkspaceHost(
     tab: HomeTab,
+    runtime: RootAccountRuntime,
     feedController: RootMessageFeedController,
     homeNav: RootHomeNavigationOwner,
-    services: ServiceAvailability,
-    profiles: BotProfileStore,
-    artifacts: List<SafeLibraryArtifact>,
+    navigation: MobileNavigation,
+    parity: ParityRootState,
     inboxItems: List<InboxItem>,
     mobileHandoffs: List<ForegroundHandoffItem>,
     results: List<TaskResult>,
@@ -688,8 +689,8 @@ internal fun RootDirectoryWorkspaceHost(
     WorkspaceDirectory(
         tab = tab,
         instance = feedController.currentInstanceName,
-        services = services,
-        profiles = profiles,
+        services = runtime.api.services,
+        profiles = runtime.profiles,
         directory = feedController.directory,
         inbox = inboxItems,
         mobileHandoffs = mobileHandoffs,
@@ -697,10 +698,10 @@ internal fun RootDirectoryWorkspaceHost(
         running = feedController.runningRows,
         results = results,
         deliveries = feedController.deliveriesCount,
-        artifacts = artifacts,
+        artifacts = runtime.accountLibrary.visible,
         bots = feedController.botFilterOptions,
         onSearch = homeNav::openSearch,
-        onOpenModule = homeNav::openModule,
+        onOpenModule = { parity.openRoute(it) },
         onOpenResult = onOpenResult,
         onOpenPrompt = { activityPreview.previewTask(it) },
         onOpenRun = activityPreview::previewRun,
@@ -708,61 +709,66 @@ internal fun RootDirectoryWorkspaceHost(
         onPreviewRun = activityPreview::previewRun,
         onOpenSchedule = { owner -> homeNav.openAuthorizedSchedule(owner, feedController.uiAuth) },
         onOpenLibrary = { artifact -> homeNav.openAuthorizedLibrary(artifact, feedController.uiAuth) },
-        onOpenProjects = homeNav::openProjects,
+        onOpenProjects = navigation::openProjects,
         checkingProfiles = feedController.checkingProfiles,
         onRetryDirectory = feedController.retryProfilesDirectory,
-        onBack = homeNav::closeWorkspace,
+        onBack = navigation::closeWorkspace,
     )
 }
 
 @Composable
 internal fun RootHomeAndDrawerHost(
     palette: Palette,
+    runtime: RootAccountRuntime,
     navigation: MobileNavigation,
+    parity: ParityRootState,
     usageMode: UsageMode,
-    state: ChatState,
-    api: Api,
-    accountKey: String,
     homeState: SaveableStateHolder,
-    groups: HostedGroups,
-    profiles: BotProfileStore,
-    botPreferences: BotProfilePreferences,
-    botCreator: DashboardBotCreator,
-    groupPresets: GroupPresets,
-    groupPeers: GroupPeerCoordinator,
-    organization: SessionOrganization,
-    markers: MessageReadState,
     feedController: RootMessageFeedController,
     homeNav: RootHomeNavigationOwner,
-    access: RootSessionAccessPolicy,
     handoffHost: RootForegroundHandoffHost,
-    groupRoomRefresh: RootGroupRoomRefreshCoordinator,
-    directoryOwner: SessionDirectoryObservationOwner,
     directoryFilters: SessionDirectoryFilterState,
     drawer: DrawerState,
-    sprint: SprintWorkspaceController,
-    personalAccess: PersonalSessionAccess,
-    persistence: WorkspacePersistenceCoordinator,
-    taskAccess: TaskAccess,
     batchAccess: SessionBatchAccess,
-    accountLibrary: AccountLibrary,
-    workspaces: WorkspaceReadStores,
-    localSearch: LocalSessionSearch,
     searchHost: RootSearchNavigationHost,
     searchState: RootSearchNavigationState,
     resultAccess: RootResultAndInboxAccess,
     resultCoordinator: RootResultAndInboxCoordinator,
+    inboxState: RootResultAndInboxState,
+    sessionNavigation: SessionNavigationCoordinator,
     inboxItems: List<InboxItem>,
     catalog: InboxProjects,
     projectAccess: ProjectSessionAccess,
     scheduleNavigation: ScheduleNavigation,
     minimalBlocked: Boolean,
     wideRecents: Boolean,
+    onLeaveFork: () -> Unit,
+    onRevealDestination: () -> Unit,
     showMeeting: (WorkgroupOrigin, WorkgroupProposal?) -> Unit,
-    creationModels: (String) -> BotCreationCatalog,
     pendingGroupBanner: @Composable () -> Unit,
     content: @Composable (openSidebar: () -> Unit) -> Unit,
 ) {
+    val state = runtime.state
+    val api = runtime.api
+    val accountKey = runtime.accountKey
+    val groups = runtime.groups
+    val profiles = runtime.profiles
+    val botPreferences = runtime.botPreferences
+    val botCreator = runtime.botCreator
+    val groupPresets = runtime.groupPresets
+    val groupPeers = runtime.groupPeers
+    val organization = runtime.organization
+    val markers = runtime.markers
+    val access = runtime.access
+    val groupRoomRefresh = runtime.groupRoomRefresh
+    val directoryOwner = runtime.directoryOwner
+    val sprint = runtime.sprint
+    val personalAccess = runtime.personalAccess
+    val persistence = runtime.persistence
+    val taskAccess = runtime.taskAccess
+    val accountLibrary = runtime.accountLibrary
+    val workspaces = runtime.workspaces
+    val localSearch = runtime.localSearch
     val uiAuth = feedController.uiAuth
     val mobileHandoffs = handoffHost.mobileHandoffs
     if (navigation.page != HomePage.Chat) {
@@ -795,12 +801,12 @@ internal fun RootHomeAndDrawerHost(
         val home =
             MessageHomeActions(
                 fetchingRooms = groupRoomRefresh.fetchingRooms,
-                newPrivate = { homeNav.openBotDraft(it, uiAuth) },
+                newPrivate = { sessionNavigation.openBotDraft(it, uiAuth) },
                 newGroup = { room ->
                     if (canOpenOrCreateGroup(room, profiles, groups)) {
                         groups.bind(room.key, room)
-                        if (homeNav.openGroup(room)) {
-                            homeNav.revealDestination()
+                        if (sessionNavigation.openGroup(room)) {
+                            onRevealDestination()
                         }
                     }
                 },
@@ -850,7 +856,7 @@ internal fun RootHomeAndDrawerHost(
                         canListSessions = access::canListSessions,
                         onUnauthorized = feedController.onUnauthorized,
                         onOpenTarget = { target ->
-                            homeNav.openLocalEntry(
+                            sessionNavigation.openLocalEntry(
                                 ConversationReads.Entry(target, feedController.localSnapshot(target)),
                             )
                         },
@@ -945,7 +951,7 @@ internal fun RootHomeAndDrawerHost(
                 gateway = api.nativeGateway,
                 onUnauthorized = { feedController.onUnauthorized(uiAuth) },
                 onSearch = { searchState.openOrdinarySearch(navigation) },
-                creationModels = creationModels,
+                creationModels = runtime.lifecycle::creationModels,
                 search = {
                     MessageSearchScreen(
                         profiles,
@@ -996,7 +1002,7 @@ internal fun RootHomeAndDrawerHost(
                                 navigation.page = prior.page
                                 navigation.workspace = prior.workspace
                                 navigation.managementPage.value = prior.managementPage
-                                homeNav.resumePaletteResults()
+                                parity.commandPaletteController.resumeResults()
                             } else {
                                 navigation.page = HomePage.Messages
                             }
@@ -1022,7 +1028,7 @@ internal fun RootHomeAndDrawerHost(
                                 opening.grant == runCatching { profiles.profileGrant(owner) }.getOrNull()
                             ) {
                                 state.openProjectDraft(opening)
-                                homeNav.revealDestination()
+                                onRevealDestination()
                             } else {
                                 state.hint = "此 Bot 暂时不可对话，请刷新名单"
                             }
@@ -1090,7 +1096,7 @@ internal fun RootHomeAndDrawerHost(
             projectsLoading = catalog.loading,
             projectsError = catalog.failures.takeIf { it > 0 }?.let { "部分项目暂时无法加载" },
             onRefreshProjects = catalog::refresh,
-            onManageProjects = homeNav::openProjects,
+            onManageProjects = navigation::openProjects,
             recentList =
                 if (wideRecents) {
                     {
@@ -1103,7 +1109,7 @@ internal fun RootHomeAndDrawerHost(
                                 actions = feedController.conversations,
                                 rows = feedController.feed,
                                 active = drawer.isClosed && navigation.overlay == null,
-                                onNew = homeNav::newChat,
+                                onNew = sessionNavigation::newChat,
                                 showAll = { homeNav.navigateTab(HomeTab.Conversations) },
                             )
                         }
@@ -1118,7 +1124,7 @@ internal fun RootHomeAndDrawerHost(
                     prepareMark = resultAccess.reads::prepareMark,
                     select = homeNav::navigateTab,
                     minimal = minimal,
-                    onOpenProjects = homeNav::openProjects,
+                    onOpenProjects = navigation::openProjects,
                     onOpenSchedule = { homeNav.openScheduleOrActivity(primaryBot, uiAuth) },
                     onOpenKanban = { homeNav.openKanbanOrActivity(primaryBot) },
                     pendingActivityCount =
@@ -1138,11 +1144,11 @@ internal fun RootHomeAndDrawerHost(
             state = state,
             onLocal = feedController.openLocal,
             onRemote = feedController.openDirect,
-            onNewChat = homeNav::newChat,
+            onNewChat = sessionNavigation::newChat,
             onRefresh = feedController.refreshDirectoryAndHealth,
             onOpenChanged = { open ->
                 if (open) {
-                    homeNav.leaveCurrentFork()
+                    onLeaveFork()
                     feedController.refreshServerHealth(false)
                 } else {
                     homeNav.leaveSelection()
@@ -1158,7 +1164,7 @@ internal fun RootHomeAndDrawerHost(
             shelfVisible = resultCoordinator::shelfVisible,
             canDisplayProfile = access::canListSessions,
             drawerCounts = resultCoordinator.drawerCounts,
-            onOpenResults = { homeNav.openResultsHistory() },
+            onOpenResults = { inboxState.openResultsHistory() },
             onOpenBranchesLibrary =
                 if (access.canDisplayProfile(libraryRoute)) {
                     { navigation.workspace = HermesWorkspace.Plans(ParallelRoute.Library, libraryRoute) }

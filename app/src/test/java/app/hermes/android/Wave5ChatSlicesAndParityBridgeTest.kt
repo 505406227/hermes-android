@@ -58,6 +58,7 @@ class Wave5ChatSlicesAndParityBridgeTest {
     private lateinit var session: SessionState
     private lateinit var device: DeliveryPersistenceTest.Device
     private lateinit var groups: HostedGroups
+    private val extraGroups = mutableListOf<HostedGroups>()
     private lateinit var markers: MessageReadState
     private lateinit var navigation: MobileNavigation
     private lateinit var index: LibraryArtifactIndex
@@ -117,6 +118,9 @@ class Wave5ChatSlicesAndParityBridgeTest {
 
     @After
     fun tearDown() {
+        extraGroups.forEach(HostedGroups::close)
+        extraGroups.clear()
+        if (::groups.isInitialized) groups.close()
         if (::state.isInitialized) state.appScope.cancel()
         if (::profiles.isInitialized) profiles.close()
         if (::api.isInitialized) api.deactivate()
@@ -178,7 +182,7 @@ class Wave5ChatSlicesAndParityBridgeTest {
             .edit()
             .putString("bind:$roomKey", roomJson.toString())
             .commit()
-        val seededGroups = HostedGroups(device, account) { error("No gateway") }
+        val seededGroups = HostedGroups(device, account) { error("No gateway") }.also(extraGroups::add)
         val seededRoom = requireNotNull(seededGroups.roomForDraft(roomKey))
         return seededGroups to seededRoom
     }
@@ -776,8 +780,9 @@ class Wave5ChatSlicesAndParityBridgeTest {
             assertFalse(rewriteGroup("msg") {})
             assertEquals(1, groupSends)
 
-            state.currentKey = session.key
-            session.live = liveTurnWithNative()
+            val live = liveTurnWithNative()
+            val native = requireNotNull(live.native)
+            session.live = live
             profiles.reportChatRouteFailure(profile, ApiException("missing", 404))
             val refreshTracked =
                 requireNotNull(
@@ -796,9 +801,13 @@ class Wave5ChatSlicesAndParityBridgeTest {
             state.currentKey = other.key
             assertFalse(target.isCurrent())
             assertTrue(target.isTracked())
-            assertNotNull(refreshTracked)
+            refreshTracked()
+            assertTrue(native.notice.orEmpty().startsWith("刷新失败："))
+            native.notice = "before-remove"
             state.sessions.remove(session.key)
             assertFalse(target.isTracked())
+            refreshTracked()
+            assertEquals("before-remove", native.notice)
 
             val pendingCalls = mutableListOf<String>()
             val noAuthRewind =
@@ -1125,5 +1134,300 @@ class Wave5ChatSlicesAndParityBridgeTest {
         val libPage = navigation.workspace as HermesWorkspace.Library
         assertEquals(profile, libPage.profile)
         assertEquals(actor, libPage.requestedOwner)
+    }
+
+    @Test
+    fun buildTranscriptSharingEnforcesMinimalAuthForkRoomAndRevocationGuards() {
+        val transcriptTools =
+            TranscriptToolController(
+                target = null,
+                currentSession = { state.current },
+                canRead = { true },
+                isAvailable = true,
+            )
+        val (seededGroups, room) = seedBoundDraftRoom(roomId = "room-share")
+        val cacheDir = temp.newFolder("share-wave2-cache")
+        val wave2Device =
+            object : ContextWrapper(device) {
+                override fun getApplicationContext(): Context = this
+
+                override fun getFilesDir(): File = device.filesDir
+
+                override fun getCacheDir(): File = cacheDir
+
+                override fun getSharedPreferences(
+                    name: String,
+                    mode: Int,
+                ): SharedPreferences = device.getSharedPreferences(name, mode)
+            }
+        val library =
+            AccountLibrary(
+                controller =
+                    Wave2WorkspaceController(
+                        context = wave2Device,
+                        api = api,
+                        sprint = sprint,
+                        accountKey = account,
+                        scope = state.appScope,
+                        currentAuthGeneration = { state.authGeneration },
+                        isLogged = { state.logged },
+                        isProfileAllowed = { true },
+                        directoryGrant = profiles::avatarGrant,
+                    ),
+                groups = seededGroups,
+                current = { true },
+                canDisplay = { true },
+                denied = { _, _ -> false },
+                aliases = { _, _ -> emptySet() },
+            )
+        val privateTarget = makeTarget()
+        assertNull(
+            buildTranscriptSharing(
+                target = makeTarget(minimal = true),
+                transcriptAvailable = true,
+                mayRead = true,
+                state = state,
+                api = api,
+                groups = seededGroups,
+                taskAccess = taskAccess,
+                accountLibrary = library,
+                sprint = sprint,
+                transcriptTools = transcriptTools,
+            ),
+        )
+        assertNull(
+            buildTranscriptSharing(
+                target = privateTarget,
+                transcriptAvailable = false,
+                mayRead = true,
+                state = state,
+                api = api,
+                groups = seededGroups,
+                taskAccess = taskAccess,
+                accountLibrary = library,
+                sprint = sprint,
+                transcriptTools = transcriptTools,
+            ),
+        )
+
+        val sharing =
+            requireNotNull(
+                buildTranscriptSharing(
+                    target = privateTarget,
+                    transcriptAvailable = true,
+                    mayRead = true,
+                    state = state,
+                    api = api,
+                    groups = seededGroups,
+                    taskAccess = taskAccess,
+                    accountLibrary = library,
+                    sprint = sprint,
+                    transcriptTools = transcriptTools,
+                ),
+            )
+        assertTrue(sharing.allowed())
+        assertNotNull(sharing.keep)
+        assertNotNull(sharing.open)
+        val anchor = ShareAnchor.Group("evt-share-anchor")
+        sharing.open?.invoke(anchor)
+        assertTrue(transcriptTools.isShareActive)
+        transcriptTools.close()
+
+        val other = state.trackSession("sid-share-other", profile, fromNativeCreate = true)
+        state.currentKey = other.key
+        assertFalse(sharing.allowed())
+        state.hint = "unchanged"
+        val sampleMsg = ChatMsg(role = "assistant", parts = listOf(Part.Text("hi")))
+        sharing.keep?.invoke(sampleMsg, "hi", null)
+        assertEquals("unchanged", state.hint)
+        sharing.open?.invoke(anchor)
+        assertFalse(transcriptTools.isShareActive)
+
+        state.currentKey = session.key
+        session.forkQuarantined = true
+        assertFalse(sharing.allowed())
+        session.forkQuarantined = false
+
+        state.authGeneration += 1
+        assertFalse(sharing.allowed())
+        state.authGeneration = privateTarget.capturedAuth
+
+        state.logged = false
+        assertFalse(sharing.allowed())
+        state.logged = true
+
+        val roomSession =
+            state.trackSession("sid-share-room", profile, fromNativeCreate = true).apply {
+                hostedRoomKey = room.key
+            }
+        state.currentKey = roomSession.key
+        val roomSharing =
+            requireNotNull(
+                buildTranscriptSharing(
+                    target = makeTarget(session = roomSession, room = room),
+                    transcriptAvailable = true,
+                    mayRead = true,
+                    state = state,
+                    api = api,
+                    groups = seededGroups,
+                    taskAccess = taskAccess,
+                    accountLibrary = library,
+                    sprint = sprint,
+                    transcriptTools = transcriptTools,
+                ),
+            )
+        assertNull(roomSharing.keep)
+        assertTrue(roomSharing.allowed())
+        seededGroups.retainProfiles(setOf("other"))
+        assertFalse(roomSharing.allowed())
+
+        state.currentKey = session.key
+        sprint.markPhysicalSessionDenied(profileSessionKey(profile, "sid-1"))
+        assertFalse(sharing.allowed())
+    }
+
+    @Test
+    fun buildRootStructuredActionsEnforcesTargetAuthOwnerAndRoomGuards() {
+        val transcriptTools =
+            TranscriptToolController(
+                target = null,
+                currentSession = { state.current },
+                canRead = { true },
+                isAvailable = true,
+            )
+        val destination = ReferenceTarget(profile, "proj-1", "sid-1")
+        val referenceAccess = ReferenceAccess(api, taskAccess) { emptyList() }
+        val referenceControls =
+            ConversationReferences(
+                session = session,
+                target = destination,
+                access = referenceAccess,
+                current = { true },
+                unauthorized = {},
+                openSource = { _, _ -> },
+            )
+        val forkCoordinator =
+            RootForkAndInquiryCoordinator(
+                createForkAction = { _, _, _ -> },
+                startForkAction = { _, _ -> },
+                showForkComparisonAction = {},
+                canPrepareInquiryAction = { _, _ -> false },
+                openScheduledInquiryAction = { _, _, _ -> false },
+                insertConfirmedInquiryAction = { _, _ -> },
+            )
+        val groupWorkgroup = GroupAndWorkgroupState()
+        val target = makeTarget()
+        val actions =
+            buildRootStructuredActions(
+                target = target,
+                state = state,
+                toolsEditable = true,
+                forkContext = null,
+                canInviteGroup = false,
+                canViewGroup = false,
+                groupManage = HostedGroupManageCapabilities(),
+                destination = destination,
+                referenceControls = referenceControls,
+                transcriptTools = transcriptTools,
+                forkCoordinator = forkCoordinator,
+                groupWorkgroup = groupWorkgroup,
+                taskAccess = taskAccess,
+                openInviteGroup = {},
+            )
+        val byId = actions.associateBy { it.id }
+        assertTrue(ConversationActionId.Reference in byId)
+        val reviewAction = requireNotNull(byId[ConversationActionId.IndependentReview])
+        val delegateAction = requireNotNull(byId[ConversationActionId.Delegate])
+
+        reviewAction.onClick()
+        assertNotNull(groupWorkgroup.collaboration.independentReview)
+        groupWorkgroup.dismissIndependentReview()
+
+        delegateAction.onClick()
+        assertNotNull(groupWorkgroup.collaboration.delegateDraft)
+        groupWorkgroup.dismissDelegateDraft()
+
+        val other = state.trackSession("sid-act-other", profile, fromNativeCreate = true)
+        state.currentKey = other.key
+        state.hint = ""
+        reviewAction.onClick()
+        assertNull(groupWorkgroup.collaboration.independentReview)
+        assertEquals(CHANGED_ROUTE_OWNER, state.hint)
+        state.hint = ""
+        delegateAction.onClick()
+        assertNull(groupWorkgroup.collaboration.delegateDraft)
+        assertEquals(CHANGED_ROUTE_OWNER, state.hint)
+
+        state.currentKey = session.key
+        state.authGeneration += 1
+        state.hint = ""
+        reviewAction.onClick()
+        assertNull(groupWorkgroup.collaboration.independentReview)
+        assertEquals(CHANGED_ROUTE_OWNER, state.hint)
+        state.hint = ""
+        delegateAction.onClick()
+        assertNull(groupWorkgroup.collaboration.delegateDraft)
+        assertEquals(CHANGED_ROUTE_OWNER, state.hint)
+        state.authGeneration = target.capturedAuth
+
+        state.logged = false
+        state.hint = ""
+        reviewAction.onClick()
+        assertNull(groupWorkgroup.collaboration.independentReview)
+        assertEquals(CHANGED_ROUTE_OWNER, state.hint)
+        state.logged = true
+
+        sprint.markPhysicalSessionDenied(profileSessionKey(profile, "sid-1"))
+        state.hint = ""
+        reviewAction.onClick()
+        assertNull(groupWorkgroup.collaboration.independentReview)
+        assertEquals(CHANGED_ROUTE_OWNER, state.hint)
+        state.hint = ""
+        delegateAction.onClick()
+        assertNull(groupWorkgroup.collaboration.delegateDraft)
+        assertEquals(CHANGED_ROUTE_OWNER, state.hint)
+
+        val minimalActions =
+            buildRootStructuredActions(
+                target = makeTarget(minimal = true),
+                state = state,
+                toolsEditable = true,
+                forkContext = null,
+                canInviteGroup = false,
+                canViewGroup = false,
+                groupManage = HostedGroupManageCapabilities(),
+                destination = destination,
+                referenceControls = referenceControls,
+                transcriptTools = transcriptTools,
+                forkCoordinator = forkCoordinator,
+                groupWorkgroup = groupWorkgroup,
+                taskAccess = taskAccess,
+                openInviteGroup = {},
+            ).map { it.id }
+        assertFalse(ConversationActionId.Reference in minimalActions)
+        assertFalse(ConversationActionId.IndependentReview in minimalActions)
+        assertFalse(ConversationActionId.Delegate in minimalActions)
+
+        val (_, room) = seedBoundDraftRoom(roomId = "room-act")
+        val roomActions =
+            buildRootStructuredActions(
+                target = makeTarget(room = room),
+                state = state,
+                toolsEditable = true,
+                forkContext = null,
+                canInviteGroup = false,
+                canViewGroup = true,
+                groupManage = HostedGroupManageCapabilities(),
+                destination = null,
+                referenceControls = referenceControls,
+                transcriptTools = transcriptTools,
+                forkCoordinator = forkCoordinator,
+                groupWorkgroup = groupWorkgroup,
+                taskAccess = taskAccess,
+                openInviteGroup = {},
+            ).map { it.id }
+        assertFalse(ConversationActionId.Reference in roomActions)
+        assertFalse(ConversationActionId.IndependentReview in roomActions)
+        assertFalse(ConversationActionId.Delegate in roomActions)
     }
 }

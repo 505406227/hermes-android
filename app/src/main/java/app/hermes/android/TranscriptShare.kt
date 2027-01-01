@@ -584,23 +584,20 @@ internal fun ShareSelectionBar(
 }
 
 internal fun buildTranscriptSharing(
+    target: ActiveChatSessionTarget,
     transcriptAvailable: Boolean,
-    minimal: Boolean,
     mayRead: Boolean,
-    uiAuth: Int,
     state: ChatState,
-    session: SessionState,
-    currentRoom: HostedGroupRoom?,
     api: Api,
     groups: HostedGroups,
     taskAccess: TaskAccess,
     accountLibrary: AccountLibrary,
     sprint: SprintWorkspaceController,
     transcriptTools: TranscriptToolController,
-    historyLoader: SessionHistoryLoader,
-    access: RootSessionAccessPolicy,
 ): TranscriptSharing? {
-    if (!transcriptAvailable || minimal) return null
+    if (!transcriptAvailable || target.minimal) return null
+    val session = target.session
+    val currentRoom = target.room
     val librarySessionId = session.historySessionId
     val libraryProfile = session.botProfile
     val historyEpoch = session.historyEpoch
@@ -611,17 +608,15 @@ internal fun buildTranscriptSharing(
     val owner = if (currentRoom == null) taskAccess.locate(session) else null
 
     fun allowed(): Boolean =
-        state.logged &&
-            uiAuth == state.authGeneration &&
-            state.current === session &&
+        target.isCurrent() &&
             historyEpoch == session.historyEpoch &&
             librarySessionId == session.historySessionId &&
             libraryProfile == session.botProfile &&
-            access.canDisplayProfile(libraryProfile) &&
-            !access.isSessionDenied(session) &&
-            (currentRoom != null || !historyLoader.crossesForkBoundary(session)) &&
+            target.canDisplayProfileNow(libraryProfile) &&
+            !target.isDeniedNow(session) &&
+            (currentRoom != null || !target.crossesForkNow(session)) &&
             if (currentRoom == null) {
-                session.hostedRoomKey == null && taskAccess.resolve(owner) === session
+                session.hostedRoomKey == null && target.ownsTask(taskAccess, owner)
             } else {
                 currentRoom.key == session.hostedRoomKey &&
                     roomRead?.invoke() == true &&
@@ -665,7 +660,7 @@ internal fun buildTranscriptSharing(
                             } else {
                                 "已保留到成果"
                             }
-                    } else if (state.current === session && uiAuth == state.authGeneration) {
+                    } else if (target.isCurrent()) {
                         state.hint = "未能保留。请核对原消息和本机文件。"
                     }
                 }

@@ -399,9 +399,6 @@ class RootMessageFeedHostTest {
                         currentAuthGeneration = { state.authGeneration },
                         isLogged = { state.logged },
                     )
-                var directoryPulls = 0
-                var drawerOpenState: Boolean? = null
-                val healthForces = mutableListOf<Boolean>()
                 var deliveries = 2
                 val working = feedRow("w", status = MessageStatus.Working)
                 val waiting = feedRow("wait", status = MessageStatus.Waiting, running = true)
@@ -445,43 +442,33 @@ class RootMessageFeedHostTest {
                         openDirect = {},
                         openRoom = { false },
                         openMessage = {},
+                        uiAuth = state.authGeneration,
+                        directory = SessionDirectory(),
+                        currentRoom = null,
+                        forkLinks = emptyList(),
+                        supportsCloudArchive = false,
+                        supportsExternalChannelsToggle = false,
+                        isOffline = false,
+                        cloudArchivedLoading = false,
+                        checkingProfiles = false,
+                        currentServerHealth = null,
+                        currentServerHealthCheck = ServerCheck(),
                         deliveriesCountProvider = { deliveries },
-                        pullDirectory = { directoryPulls++ },
-                        loadArchivedIfNeeded = {
-                            if (shouldPullArchivedDirectory(state.directory)) directoryPulls++
-                        },
-                        setDrawerDirectoryOpen = { drawerOpenState = it },
-                        refreshServerHealth = { force -> healthForces += force },
-                        refreshDirectoryAndHealth = {
-                            directoryPulls++
-                            healthForces += true
-                        },
+                        pullDirectory = {},
+                        loadArchivedIfNeeded = {},
+                        retryProfilesDirectory = {},
+                        setDrawerDirectoryOpen = {},
+                        updateVisibleSessions = {},
+                        refreshServerHealth = {},
+                        refreshDirectoryAndHealth = {},
+                        localSnapshot = { UnreadSnapshot() },
+                        onUnauthorized = {},
                     )
                 try {
                     assertEquals(listOf(working), controller.runningRows)
                     assertEquals(2, controller.deliveriesCount)
                     deliveries = 7
                     assertEquals(7, controller.deliveriesCount)
-
-                    controller.loadArchivedIfNeeded()
-                    assertEquals(1, directoryPulls)
-
-                    state.directory = SessionDirectory(stored = emptyList(), error = null)
-                    controller.loadArchivedIfNeeded()
-                    assertEquals(1, directoryPulls)
-
-                    state.directory = SessionDirectory(stored = emptyList(), error = "offline")
-                    controller.loadArchivedIfNeeded()
-                    assertEquals(2, directoryPulls)
-
-                    controller.refreshDirectoryAndHealth()
-                    assertEquals(3, directoryPulls)
-                    assertEquals(listOf(true), healthForces)
-
-                    controller.setDrawerDirectoryOpen(true)
-                    assertEquals(true, drawerOpenState)
-                    controller.setDrawerDirectoryOpen(false)
-                    assertEquals(false, drawerOpenState)
                 } finally {
                     state.appScope.cancel()
                     scope.cancel()

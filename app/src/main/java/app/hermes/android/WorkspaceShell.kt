@@ -103,9 +103,10 @@ internal fun workspaceChrome(
     root: Boolean,
     conversation: Boolean,
     covered: Boolean,
+    signedIn: Boolean = true,
 ): WorkspaceChrome =
     when {
-        covered || !root && !conversation -> WorkspaceChrome.Hidden
+        covered || !signedIn || !root && !conversation -> WorkspaceChrome.Hidden
         resolveWindowWidthTier(widthDp) != WindowWidthTier.COMPACT -> WorkspaceChrome.Rail
         else -> WorkspaceChrome.Hidden
     }
@@ -128,12 +129,13 @@ internal fun WorkspaceShell(
     onSearch: () -> Unit,
     onDirectory: () -> Unit,
     allowShortcuts: () -> Boolean = { true },
+    signedIn: Boolean = true,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     val shortcuts =
         Modifier.hermesExternalKeyboardShortcuts { action ->
-            if (covered || navigation.overlay != null || !allowShortcuts()) {
+            if (!signedIn || covered || navigation.overlay != null || !allowShortcuts()) {
                 false
             } else {
                 when (action) {
@@ -151,7 +153,13 @@ internal fun WorkspaceShell(
         }
     // The account owns the navigation controls and detail alike. One observer sees
     // input on both, so touching another column cancels the previous gesture hint.
-    AccountSurface(profiles, Modifier.fillMaxSize(), library, mobileActions, guidance) {
+    AccountSurface(
+        profiles = profiles,
+        modifier = Modifier.fillMaxSize(),
+        library = library.takeIf { signedIn },
+        mobileActions = mobileActions.takeIf { signedIn },
+        guidance = guidance.takeIf { signedIn },
+    ) {
         BoxWithConstraints(Modifier.fillMaxSize().background(scheme.surface).then(shortcuts)) {
             val chrome =
                 workspaceChrome(
@@ -161,6 +169,7 @@ internal fun WorkspaceShell(
                     navigation.atRoot,
                     navigation.workspace == null && navigation.page == HomePage.Chat,
                     covered,
+                    signedIn = signedIn,
                 )
             Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
                 if (chrome == WorkspaceChrome.Rail) {
@@ -171,7 +180,9 @@ internal fun WorkspaceShell(
                 }
                 Column(Modifier.weight(1f).focusGroup()) {
                     CompositionLocalProvider(LocalWorkspaceChrome provides chrome) {
-                        Box(Modifier.weight(1f).fillMaxSize(), content = content)
+                        Box(Modifier.weight(1f).fillMaxSize()) {
+                            if (signedIn) content()
+                        }
                     }
                 }
             }

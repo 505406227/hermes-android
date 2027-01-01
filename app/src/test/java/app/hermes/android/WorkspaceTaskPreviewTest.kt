@@ -650,17 +650,19 @@ class WorkspaceTaskPreviewTest {
                             setDeclaredField("commandPaletteController", palette)
                         }
                     try {
+                        val runtime =
+                            allocateStub(RootAccountRuntime::class.java).apply {
+                                setDeclaredField("state", state)
+                                setDeclaredField("profiles", profiles)
+                                setDeclaredField("taskAccess", taskAccess)
+                            }
                         val owner =
                             RootActivityTaskPreviewOwner(
+                                runtime = runtime,
                                 controller = WorkspaceTaskPreviewController(),
-                                state = state,
-                                profiles = profiles,
-                                taskAccess = taskAccess,
                                 navigation = navigation,
                                 scheduleNavigation = allocateStub(ScheduleNavigation::class.java),
                                 parity = parity,
-                                groups = allocateStub(HostedGroups::class.java),
-                                transcripts = allocateStub(SessionTranscriptCache::class.java),
                                 inboxState = inboxState,
                                 resultAccess = allocateStub(RootResultAndInboxAccess::class.java),
                                 resultCoordinator = allocateStub(RootResultAndInboxCoordinator::class.java),
@@ -668,7 +670,6 @@ class WorkspaceTaskPreviewTest {
                                 handoffCoordinator = allocateStub(RootForegroundHandoffCoordinator::class.java),
                                 currentInbox = { emptyList() },
                                 currentFeed = { emptyList() },
-                                canListSessions = { true },
                                 hasPendingReview = { false },
                                 entryMatchesCurrent = { false },
                             )

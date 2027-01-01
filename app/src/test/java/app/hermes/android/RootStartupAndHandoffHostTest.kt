@@ -35,107 +35,115 @@ class RootStartupAndHandoffHostTest {
                 logged = true
                 queueRestoreReady = true
             }
-        val editor = state.composerFor("alpha")
-        state.openComposer()
+        try {
+            val editor = state.composerFor("alpha")
+            state.openComposer()
 
-        fun attempt(
-            isPhone: Boolean = true,
-            knownProfiles: Collection<String> = listOf("alpha"),
-            denied: (String) -> Boolean = { false },
-            hasRoom: (String) -> Boolean = { false },
-            canEdit: (SessionState) -> Boolean = { true },
-            epoch: (String) -> String? = { "epoch-1" },
-        ): Boolean =
-            savePhoneEditorIfAllowed(
-                isPhone = isPhone,
-                prefs = prefs,
-                accountKey = "acct-1",
-                state = state,
-                knownDirectoryProfiles = knownProfiles,
-                isDirectoryDenied = denied,
-                hasDraftGroupRoom = hasRoom,
-                canEditTarget = canEdit,
-                previewEpoch = epoch,
-            )
+            fun attempt(
+                isPhone: Boolean = true,
+                knownProfiles: Collection<String> = listOf("alpha"),
+                denied: (String) -> Boolean = { false },
+                hasRoom: (String) -> Boolean = { false },
+                canEdit: (SessionState) -> Boolean = { true },
+                epoch: (String) -> String? = { "epoch-1" },
+            ): Boolean =
+                savePhoneEditorIfAllowed(
+                    isPhone = isPhone,
+                    prefs = prefs,
+                    accountKey = "acct-1",
+                    state = state,
+                    knownDirectoryProfiles = knownProfiles,
+                    isDirectoryDenied = denied,
+                    hasDraftGroupRoom = hasRoom,
+                    canEditTarget = canEdit,
+                    previewEpoch = epoch,
+                )
 
-        assertFalse(attempt(isPhone = false))
-        assertFalse(attempt(knownProfiles = emptyList()))
-        assertFalse(attempt(denied = { it == "alpha" }))
-        assertFalse(attempt(hasRoom = { true }))
-        assertFalse(attempt(canEdit = { false }))
-        assertFalse(attempt(epoch = { null }))
+            assertFalse(attempt(isPhone = false))
+            assertFalse(attempt(knownProfiles = emptyList()))
+            assertFalse(attempt(denied = { it == "alpha" }))
+            assertFalse(attempt(hasRoom = { true }))
+            assertFalse(attempt(canEdit = { false }))
+            assertFalse(attempt(epoch = { null }))
 
-        state.queueRestoreReady = false
-        assertFalse(attempt())
-        state.queueRestoreReady = true
+            state.queueRestoreReady = false
+            assertFalse(attempt())
+            state.queueRestoreReady = true
 
-        state.logged = false
-        assertFalse(attempt())
-        state.logged = true
+            state.logged = false
+            assertFalse(attempt())
+            state.logged = true
 
-        val other = state.trackSession("sid-other", "alpha")
-        state.currentKey = other.key
-        assertFalse(attempt())
-        state.openComposer()
-        assertNull(prefs.getString("mo_current_editor:acct-1", null))
+            val other = state.trackSession("sid-other", "alpha")
+            state.currentKey = other.key
+            assertFalse(attempt())
+            state.openComposer()
+            assertNull(prefs.getString("mo_current_editor:acct-1", null))
 
-        assertTrue(attempt())
-        assertEquals(newComposerSlot("alpha"), prefs.getString("mo_current_editor:acct-1", null))
-        assertEquals("epoch-1", prefs.getString("mo_phone_preview_owner:${editor.composerSlot}", null))
+            assertTrue(attempt())
+            assertEquals(newComposerSlot("alpha"), prefs.getString("mo_current_editor:acct-1", null))
+            assertEquals("epoch-1", prefs.getString("mo_phone_preview_owner:${editor.composerSlot}", null))
+        } finally {
+            state.dispose()
+        }
     }
 
     @Test
     fun onStopFlushOrdersEditorDraftBeforeSavePhoneEditorAndReadingPosition() {
         val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
         val state = ChatState(ComposerDraftStore(prefs)).apply { logged = true }
-        val editor = state.composerFor("alpha")
-        val events = mutableListOf<String>()
+        try {
+            val editor = state.composerFor("alpha")
+            val events = mutableListOf<String>()
 
-        // Empty draft skips savePhoneEditor but still flushes reading position.
-        flushPhoneEditorAndReadingPositionOnStop(
-            isPhone = true,
-            logged = true,
-            current = editor,
-            savePhoneEditor = { events += "saveEditor" },
-            saveReadingPositionNow = { events += "saveReading:${it.key}" },
-        )
-        assertEquals(listOf("saveReading:${editor.key}"), events)
+            // Empty draft skips savePhoneEditor but still flushes reading position.
+            flushPhoneEditorAndReadingPositionOnStop(
+                isPhone = true,
+                logged = true,
+                current = editor,
+                savePhoneEditor = { events += "saveEditor" },
+                saveReadingPositionNow = { events += "saveReading:${it.key}" },
+            )
+            assertEquals(listOf("saveReading:${editor.key}"), events)
 
-        // Non-empty draft on phone saves editor strictly before reading position.
-        events.clear()
-        editor.composerEditor.edit { append("hello") }
-        flushPhoneEditorAndReadingPositionOnStop(
-            isPhone = true,
-            logged = true,
-            current = editor,
-            savePhoneEditor = {
-                assertTrue(editor.hasComposerDraft)
-                events += "saveEditor"
-            },
-            saveReadingPositionNow = { events += "saveReading:${it.key}" },
-        )
-        assertEquals(listOf("saveEditor", "saveReading:${editor.key}"), events)
+            // Non-empty draft on phone saves editor strictly before reading position.
+            events.clear()
+            editor.composerEditor.edit { append("hello") }
+            flushPhoneEditorAndReadingPositionOnStop(
+                isPhone = true,
+                logged = true,
+                current = editor,
+                savePhoneEditor = {
+                    assertTrue(editor.hasComposerDraft)
+                    events += "saveEditor"
+                },
+                saveReadingPositionNow = { events += "saveReading:${it.key}" },
+            )
+            assertEquals(listOf("saveEditor", "saveReading:${editor.key}"), events)
 
-        // Logged out or non-phone skips savePhoneEditor even when draft exists.
-        events.clear()
-        flushPhoneEditorAndReadingPositionOnStop(
-            isPhone = false,
-            logged = true,
-            current = editor,
-            savePhoneEditor = { events += "saveEditor" },
-            saveReadingPositionNow = { events += "saveReading:${it.key}" },
-        )
-        assertEquals(listOf("saveReading:${editor.key}"), events)
+            // Logged out or non-phone skips savePhoneEditor even when draft exists.
+            events.clear()
+            flushPhoneEditorAndReadingPositionOnStop(
+                isPhone = false,
+                logged = true,
+                current = editor,
+                savePhoneEditor = { events += "saveEditor" },
+                saveReadingPositionNow = { events += "saveReading:${it.key}" },
+            )
+            assertEquals(listOf("saveReading:${editor.key}"), events)
 
-        events.clear()
-        flushPhoneEditorAndReadingPositionOnStop(
-            isPhone = true,
-            logged = false,
-            current = editor,
-            savePhoneEditor = { events += "saveEditor" },
-            saveReadingPositionNow = { events += "saveReading:${it.key}" },
-        )
-        assertEquals(listOf("saveReading:${editor.key}"), events)
+            events.clear()
+            flushPhoneEditorAndReadingPositionOnStop(
+                isPhone = true,
+                logged = false,
+                current = editor,
+                savePhoneEditor = { events += "saveEditor" },
+                saveReadingPositionNow = { events += "saveReading:${it.key}" },
+            )
+            assertEquals(listOf("saveReading:${editor.key}"), events)
+        } finally {
+            state.dispose()
+        }
     }
 
     @Test
@@ -179,25 +187,29 @@ class RootStartupAndHandoffHostTest {
 
                 val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
                 val state = ChatState(ComposerDraftStore(prefs)).apply { logged = true }
-                val navigation = MobileNavigation(HomePage.Chat)
-                val composer = state.composerFor("alpha")
-                state.openComposer()
-                val room =
-                    HostedGroupRoom(
-                        profile = "alpha",
-                        id = "room-1",
-                        name = "Group",
-                        members = listOf(HostedGroupMember("alpha", "m1")),
-                        created = true,
-                        updatedAt = 1L,
-                    )
+                try {
+                    val navigation = MobileNavigation(HomePage.Chat)
+                    val composer = state.composerFor("alpha")
+                    state.openComposer()
+                    val room =
+                        HostedGroupRoom(
+                            profile = "alpha",
+                            id = "room-1",
+                            name = "Group",
+                            members = listOf(HostedGroupMember("alpha", "m1")),
+                            created = true,
+                            updatedAt = 1L,
+                        )
 
-                assertTrue(canHostHandoffPrivateChat(state, composer, navigation, null) { true })
-                assertFalse(canHostHandoffPrivateChat(state, composer, navigation, room) { true })
-                assertFalse(canHostHandoffPrivateChat(state, composer, navigation, null) { false })
+                    assertTrue(canHostHandoffPrivateChat(state, composer, navigation, null) { true })
+                    assertFalse(canHostHandoffPrivateChat(state, composer, navigation, room) { true })
+                    assertFalse(canHostHandoffPrivateChat(state, composer, navigation, null) { false })
 
-                navigation.workspace = HermesWorkspace.Directory(HomeTab.Activity)
-                assertFalse(canHostHandoffPrivateChat(state, composer, navigation, null) { true })
+                    navigation.workspace = HermesWorkspace.Directory(HomeTab.Activity)
+                    assertFalse(canHostHandoffPrivateChat(state, composer, navigation, null) { true })
+                } finally {
+                    state.dispose()
+                }
             }
         }
 
@@ -295,10 +307,30 @@ class RootStartupAndHandoffHostTest {
 
         val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
         val state = ChatState(ComposerDraftStore(prefs))
-        val awaitingUnchecked = state.current === state.composer && state.current.botProfile == null && !false
-        val awaitingDenied = state.current === state.composer && state.current.botProfile == null && !true
-        assertEquals(StartupHandoffDecision.Wait, eval(composerAwaitingBot = awaitingUnchecked))
-        assertEquals(StartupHandoffDecision.ApplyAndClear, eval(composerAwaitingBot = awaitingDenied))
+        try {
+            val awaitingUnchecked = isComposerAwaitingBot(state = state, directoryDenied = false)
+            val awaitingDenied = isComposerAwaitingBot(state = state, directoryDenied = true)
+            assertTrue(awaitingUnchecked)
+            assertFalse(awaitingDenied)
+            assertEquals(StartupHandoffDecision.Wait, eval(composerAwaitingBot = awaitingUnchecked))
+            assertEquals(StartupHandoffDecision.ApplyAndClear, eval(composerAwaitingBot = awaitingDenied))
+
+            // Bound composer botProfile no longer waits for directory lookup.
+            state.composerFor("alpha")
+            state.openComposer()
+            val boundComposerAwaiting = isComposerAwaitingBot(state = state, directoryDenied = false)
+            assertFalse(boundComposerAwaiting)
+            assertEquals(StartupHandoffDecision.ApplyAndClear, eval(composerAwaitingBot = boundComposerAwaiting))
+
+            // Non-composer active session never awaits a bot profile even when botProfile is null.
+            val nonComposer = state.trackSession("sid-non-composer", null)
+            state.currentKey = nonComposer.key
+            val nonComposerAwaiting = isComposerAwaitingBot(state = state, directoryDenied = false)
+            assertFalse(nonComposerAwaiting)
+            assertEquals(StartupHandoffDecision.ApplyAndClear, eval(composerAwaitingBot = nonComposerAwaiting))
+        } finally {
+            state.dispose()
+        }
     }
 
     @Test

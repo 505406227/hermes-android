@@ -1,6 +1,5 @@
 package app.hermes.android
 
-import android.content.SharedPreferences
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
@@ -9,20 +8,21 @@ import kotlinx.coroutines.CancellationException
 @Composable
 internal fun RootScheduleWorkspacePage(
     page: HermesWorkspace.Schedule,
-    pageAuth: Int,
-    api: Api,
+    runtime: RootAccountRuntime,
     navigation: MobileNavigation,
     scheduleNavigation: ScheduleNavigation,
-    taskAccess: TaskAccess,
-    profiles: BotProfileStore,
-    sprint: SprintWorkspaceController,
-    workspaces: WorkspaceReadStores,
-    access: RootSessionAccessPolicy,
-    groups: HostedGroups,
-    scheduledDrafts: ScheduledDraftStore,
     openScheduledInquiry: (ScheduledInquiry, Int, String?) -> Boolean,
-    onUnauthorized: (Int) -> Unit,
 ) {
+    val pageAuth = runtime.state.authGeneration
+    val api = runtime.api
+    val taskAccess = runtime.taskAccess
+    val profiles = runtime.profiles
+    val sprint = runtime.sprint
+    val workspaces = runtime.workspaces
+    val access = runtime.access
+    val groups = runtime.groups
+    val scheduledDrafts = runtime.scheduledDrafts
+    val onUnauthorized: (Int) -> Unit = runtime.lifecycle::handle401
     val verifiedRoutes = access.verifiedRoutes
     val resolvedHostedGroupTargets = groups.authorizedCronTargets(access::canDisplayProfile)
     key(page.sourceProfile, page.blueprint, page.requestedOwner) {
@@ -116,21 +116,20 @@ internal fun RootScheduleWorkspacePage(
 @Composable
 internal fun RootPlansWorkspacePage(
     page: HermesWorkspace.Plans,
-    state: ChatState,
-    api: Api,
+    runtime: RootAccountRuntime,
     navigation: MobileNavigation,
     sessionNavigation: SessionNavigationCoordinator,
-    workspaces: WorkspaceReadStores,
-    localSearch: LocalSessionSearch,
     planSubmitter: ParallelPlanSubmitter,
-    branchPrefs: (String?) -> SharedPreferences,
-    onUnauthorized: (Int) -> Unit,
 ) {
+    val state = runtime.state
+    val api = runtime.api
+    val workspaces = runtime.workspaces
+    val localSearch = runtime.localSearch
     val pageAuth = state.authGeneration
     ParallelWorkspace(
         route = page.route,
         api = api,
-        prefs = branchPrefs(page.profile),
+        prefs = runtime.branchPrefs(page.profile),
         gateway = api.nativeGateway.forSession(page.profile),
         onDismiss = { navigation.workspace = null },
         onOpenSession = {
@@ -139,7 +138,7 @@ internal fun RootPlansWorkspacePage(
         onSubmit = { id, text, key ->
             planSubmitter.submit(page.profile, pageAuth, id, text, key)
         },
-        onUnauthorized = { onUnauthorized(pageAuth) },
+        onUnauthorized = { runtime.lifecycle.handle401(pageAuth) },
         onOpenSource = { id, row ->
             sessionNavigation.openWorkspaceSession(id, row, page.profile)
         },

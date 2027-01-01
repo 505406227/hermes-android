@@ -1,17 +1,19 @@
 package app.hermes.android
 
 internal fun conversationBatchAccess(
-    api: Api,
-    state: ChatState,
-    profiles: BotProfileStore,
-    sprint: SprintWorkspaceController,
-    tasks: TaskAccess,
-    organization: SessionOrganization,
-    changed: (String) -> Unit,
-    deleted: (String, Set<String>) -> Unit,
-    unauthorized: (Int) -> Unit,
-    expectedAuth: Int = state.authGeneration,
+    runtime: RootAccountRuntime,
+    expectedAuth: Int,
+    artifactTracker: ArtifactDiscoveryTracker,
+    clearSearchMatchesForKeys: (Set<String>, Set<String>) -> Unit,
+    onNewChat: () -> Unit,
 ): SessionBatchAccess {
+    val api = runtime.api
+    val state = runtime.state
+    val profiles = runtime.profiles
+    val sprint = runtime.sprint
+    val tasks = runtime.taskAccess
+    val organization = runtime.organization
+
     fun keys(
         target: BatchTarget,
         segments: Set<String>,
@@ -97,13 +99,36 @@ internal fun conversationBatchAccess(
             api.services.mayRead(api.services.rest(path, method, target.profile), manual = true) &&
                 (write || api.services.mayRead(api.services.rest("$path/mutation-snapshot", profile = target.profile), manual = true))
         },
-        changed = changed,
+        changed = { profile -> runtime.directoryPolling.changed(profile) },
         deleted = { profile, removed ->
             if (tasks.active && state.authGeneration == expectedAuth) {
-                deleted(profile, removed)
+                sprint.forgetDeletedSessions(profile, removed, expectedAuth, runtime.lifecycle::handle401)
+                evictDeletedRootSessions(
+                    profile = profile,
+                    deletedIds = removed,
+                    accountKey = runtime.accountKey,
+                    serverOrigin = api.origin.toString(),
+                    state = state,
+                    localSearch = runtime.localSearch,
+                    historyLoader = runtime.historyLoader,
+                    sprint = sprint,
+                    organization = organization,
+                    resultInbox = runtime.resultInbox,
+                    archives = runtime.archives,
+                    readingPositions = runtime.readingPositions,
+                    wave2 = runtime.wave2,
+                    artifactTracker = artifactTracker,
+                    directoryPolling = runtime.directoryPolling,
+                    persistence = runtime.persistence,
+                    currentForkChildKeys = { runtime.access.currentForkChildKeys() },
+                    currentForkParentMap = { runtime.access.currentForkParentMap() },
+                    currentArchivedEntries = runtime.access::currentArchivedEntries,
+                    clearSearchMatchesForKeys = clearSearchMatchesForKeys,
+                    onNewChat = onNewChat,
+                )
             }
         },
-        unauthorized = unauthorized,
+        unauthorized = runtime.lifecycle::handle401,
         capture = { target, segments ->
             sprint.captureMutationScope(target.profile, keys(target, segments))
         },

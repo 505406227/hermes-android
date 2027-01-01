@@ -88,15 +88,10 @@ class RootHomeNavigationOwnerTest {
         val state: ChatState,
         val navigation: MobileNavigation,
         val scheduleNavigation: ScheduleNavigation,
-        val searchState: RootSearchNavigationState,
         val parity: ParityRootState,
         val botPreferences: BotProfilePreferences,
-        val profiles: BotProfileStore,
         val sprint: SprintWorkspaceController,
-        val groups: HostedGroups,
-        val inboxState: RootResultAndInboxState,
-        var leaveForkCalls: Int = 0,
-        var revealCalls: Int = 0,
+        val drawer: DrawerState,
     )
 
     private fun withOwner(
@@ -104,6 +99,7 @@ class RootHomeNavigationOwnerTest {
         defaultProfile: String = "alpha",
         initialPage: HomePage = HomePage.Messages,
         authGeneration: Int = 3,
+        initialDrawerValue: DrawerValue = DrawerValue.Closed,
         block: suspend OwnerHarness.() -> Unit,
     ) = runTest(dispatcher) {
         val device = TestDevice(tempFolder.newFolder("files"), tempFolder.newFolder("cache"))
@@ -124,7 +120,7 @@ class RootHomeNavigationOwnerTest {
                 device.accountPreferences("readingPositions", accountKey),
                 accountKey,
             )
-        val drawer = DrawerState(DrawerValue.Closed)
+        val drawer = DrawerState(initialDrawerValue)
         withDashboardTestApi { _, api ->
             val profiles =
                 BotProfileStore(
@@ -281,7 +277,6 @@ class RootHomeNavigationOwnerTest {
                     currentAuthGeneration = { state.authGeneration },
                     isLogged = { state.logged },
                 )
-            lateinit var harness: OwnerHarness
             val sessionNavigation =
                 buildSessionNavigationCoordinator(
                     state = state,
@@ -310,7 +305,6 @@ class RootHomeNavigationOwnerTest {
                     setNextProfile = botPreferences::selectOrClear,
                     setRequestedLocation = {},
                     revealDestinationChat = {
-                        harness.revealCalls++
                         revealWorkspaceDestinationChat(navigation, searchState, drawer, scope)
                     },
                 )
@@ -330,27 +324,23 @@ class RootHomeNavigationOwnerTest {
                     drawer = drawer,
                     inboxState = inboxState,
                     scope = scope,
-                    leaveFork = { harness.leaveForkCalls++ },
+                    leaveFork = {},
                     switchTo = sessionNavigation::switchTo,
                     revealDestinationChat = {
-                        harness.revealCalls++
                         revealWorkspaceDestinationChat(navigation, searchState, drawer, scope)
                     },
                     notifyKanbanIssue = {},
                 )
-            harness =
+            val harness =
                 OwnerHarness(
                     owner = owner,
                     state = state,
                     navigation = navigation,
                     scheduleNavigation = scheduleNavigation,
-                    searchState = searchState,
                     parity = parity,
                     botPreferences = botPreferences,
-                    profiles = profiles,
                     sprint = sprint,
-                    groups = groupsWithGateway,
-                    inboxState = inboxState,
+                    drawer = drawer,
                 )
             try {
                 profiles.refreshDirectory()
@@ -940,18 +930,9 @@ class RootHomeNavigationOwnerTest {
         }
 
     @Test
-    fun navigationHelpersHandleSelectionForkRevealModuleResultsPaletteSearchAndDirectory() =
+    fun navigationHelpersHandleSearchDirectoryAndSelection() =
         withOwner(initialPage = HomePage.Chat) {
-            owner.openModule(ParityRoute.Kanban)
-            assertEquals(ParityRoute.Kanban, (navigation.overlay as? NavigationOverlay.Page)?.route)
-
-            navigation.closeOverlays()
             owner.openSearch()
-            assertTrue(parity.commandPaletteController.visible)
-
-            parity.commandPaletteController.close()
-            assertFalse(parity.commandPaletteController.visible)
-            owner.resumePaletteResults()
             assertTrue(parity.commandPaletteController.visible)
 
             parity.commandPaletteController.close()
@@ -972,23 +953,6 @@ class RootHomeNavigationOwnerTest {
             navigation.clearPendingStandard()
             botPreferences.setUsageMode(UsageMode.Standard)
 
-            assertTrue(owner.openResultsHistory())
-            assertTrue(inboxState.showResults)
-            inboxState.closeResultsHistory()
-            inboxState.retire()
-            assertFalse(owner.openResultsHistory())
-            assertFalse(inboxState.showResults)
-
-            owner.leaveCurrentFork()
-            assertEquals(1, leaveForkCalls)
-
-            val active = state.trackSession("sid-reveal", "alpha")
-            state.currentKey = active.key
-            searchState.markPaletteConversation(active)
-            owner.revealDestination()
-            assertEquals(1, revealCalls)
-            assertNull(searchState.paletteConversation)
-
             navigation.fromSettings("alpha", selecting = true)
             owner.leaveSelection()
             assertNull(navigation.settingsOrigin)
@@ -996,47 +960,25 @@ class RootHomeNavigationOwnerTest {
                 HermesWorkspace.Settings("alpha", ConsolidatedSettingsSection.SESSION_MAINTENANCE),
                 navigation.workspace,
             )
-
-            navigation.workspace = HermesWorkspace.Directory(HomeTab.Activity)
-            navigation.showDetail(HermesWorkspace.Schedule(sourceProfile = "alpha"))
-            owner.closeWorkspace()
-            assertEquals(HermesWorkspace.Directory(HomeTab.Activity), navigation.workspace)
-
-            owner.openProjects()
-            assertEquals(HomePage.Projects, navigation.page)
-            assertNull(navigation.workspace)
         }
 
     @Test
-    fun conversationCommandsDelegateNewChatDraftGroupAndLocalEntry() =
-        withOwner(roster = listOf("alpha"), initialPage = HomePage.Messages) {
-            owner.newChat()
-            assertEquals("alpha", state.current.botProfile)
+    fun toggleSidebarInvokesCallbackWhenDrawerClosed() =
+        withOwner(initialPage = HomePage.Chat, initialDrawerValue = DrawerValue.Closed) {
+            var openCalls = 0
+            assertFalse(drawer.isOpen)
+            owner.toggleSidebar { openCalls++ }
+            assertEquals(1, openCalls)
+            assertFalse(drawer.isOpen)
+        }
 
-            // Stale expectedAuth refuses to open a new bot draft.
-            val beforeKey = state.currentKey
-            owner.openBotDraft("alpha", expectedAuth = 2)
-            assertEquals(beforeKey, state.currentKey)
-            assertEquals(0, revealCalls)
-
-            owner.openBotDraft("alpha", expectedAuth = 3)
-            assertEquals("alpha", state.current.botProfile)
-            assertEquals(1, revealCalls)
-
-            val room =
-                HostedGroupRoom(
-                    profile = "alpha",
-                    id = "room-1",
-                    name = "Room 1",
-                    members = emptyList(),
-                    created = false,
-                    updatedAt = 10L,
-                )
-            assertTrue(owner.openGroup(room))
-            assertEquals(room.key, state.current.hostedRoomKey)
-
-            val local = state.trackSession("sid-local", "alpha")
-            assertTrue(owner.openLocalEntry(ConversationReads.Entry(local, UnreadSnapshot())))
-            assertEquals(local.key, state.currentKey)
+    @Test
+    fun toggleSidebarClosesOpenDrawerWithoutOpening() =
+        withOwner(initialPage = HomePage.Chat, initialDrawerValue = DrawerValue.Open) {
+            var openCalls = 0
+            assertTrue(drawer.isOpen)
+            owner.toggleSidebar { openCalls++ }
+            assertEquals(0, openCalls)
+            assertFalse(drawer.isOpen)
         }
 }

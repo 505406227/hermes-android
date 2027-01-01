@@ -9,15 +9,16 @@ import androidx.compose.ui.Modifier
 @Composable
 internal fun RootLibraryWorkspacePage(
     page: HermesWorkspace.Library,
-    taskAccess: TaskAccess,
-    accountLibrary: AccountLibrary,
+    runtime: RootAccountRuntime,
     libraryActions: LibraryActions,
     navigation: MobileNavigation,
-    wave2: Wave2WorkspaceController,
-    directoryPolling: DirectoryPolling,
-    manualRefreshing: Boolean,
     homeState: SaveableStateHolder,
 ) {
+    val taskAccess = runtime.taskAccess
+    val accountLibrary = runtime.accountLibrary
+    val wave2 = runtime.wave2
+    val directoryPolling = runtime.directoryPolling
+    val manualRefreshing = runtime.state.directory.manualRefreshing
     if (isLibraryAccessMismatch(page, taskAccess::retains, accountLibrary::canRead)) {
         ProfileSettingsLayout("无法继续", onBack = navigation::closeWorkspace) {
             SettingsNoticeCard("成果或访问权限已变化。请重新选择。")

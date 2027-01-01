@@ -466,50 +466,13 @@ internal class RootHomeNavigationOwner(
         }
     }
 
-    fun openModule(route: ParityRoute) {
-        parity.openRoute(route)
-    }
-
-    fun openResultsHistory(): Boolean = inboxState.openResultsHistory()
-
-    fun resumePaletteResults() {
-        parity.commandPaletteController.resumeResults()
-    }
-
-    fun openProjects() {
-        navigation.openProjects()
-    }
-
-    fun closeWorkspace() {
-        navigation.closeWorkspace()
-    }
-
     fun leaveSelection() {
         leaveWorkspaceSelection(navigation, drawer, scope)
     }
 
-    fun leaveCurrentFork() {
-        leaveFork()
+    fun toggleSidebar(openSidebar: () -> Unit) {
+        if (drawer.isOpen) scope.launch { drawer.close() } else openSidebar()
     }
-
-    fun revealDestination() {
-        revealDestinationChat()
-    }
-
-    fun newChat() {
-        sessionNavigation.newChat()
-    }
-
-    fun openBotDraft(
-        target: String,
-        expectedAuth: Int,
-    ) {
-        sessionNavigation.openBotDraft(target, expectedAuth)
-    }
-
-    fun openGroup(room: HostedGroupRoom): Boolean = sessionNavigation.openGroup(room)
-
-    fun openLocalEntry(entry: ConversationReads.Entry): Boolean = sessionNavigation.openLocalEntry(entry)
 
     fun openAuthorizedLibrary(
         artifact: SafeLibraryArtifact?,

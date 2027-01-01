@@ -19,16 +19,17 @@ internal fun completeInboundNavigation(
 @Composable
 internal fun RootQuickReplyReturnEffect(
     activity: MainActivity,
-    dashboardAccount: DashboardAccount?,
-    state: ChatState,
-    profiles: BotProfileStore,
-    taskAccess: TaskAccess,
+    runtime: RootAccountRuntime,
     scheduleNavigation: ScheduleNavigation,
     noticeOpenings: NoticeOpenings,
-    canListSessions: (String?) -> Boolean,
-    isSessionDenied: (SessionState) -> Boolean,
     sessionOpener: WorkspaceSessionOpener,
 ) {
+    val dashboardAccount = runtime.dashboardAccount
+    val state = runtime.state
+    val profiles = runtime.profiles
+    val taskAccess = runtime.taskAccess
+    val canListSessions = runtime.access::canListSessions
+    val isSessionDenied = runtime.access::isSessionDenied
     val ctx = LocalContext.current
     LaunchedEffect(activity.pendingQuickReplyReturn, profiles.directoryVerified, state.logged) {
         val record = activity.pendingQuickReplyReturn ?: return@LaunchedEffect
@@ -86,21 +87,22 @@ internal fun RootQuickReplyReturnEffect(
 @Composable
 internal fun RootAgentProgressJumpEffect(
     activity: MainActivity,
-    accountKey: String,
-    api: Api,
-    state: ChatState,
-    profiles: BotProfileStore,
+    runtime: RootAccountRuntime,
     parity: ParityRootState,
-    taskAccess: TaskAccess,
     scheduleNavigation: ScheduleNavigation,
     noticeOpenings: NoticeOpenings,
-    verifiedRoutes: List<String>,
-    canListSessions: (String?) -> Boolean,
-    isSessionDenied: (SessionState) -> Boolean,
     localSnapshot: (SessionState) -> UnreadSnapshot,
     openLocalEntry: (ConversationReads.Entry) -> Boolean,
     sessionOpener: WorkspaceSessionOpener,
 ) {
+    val accountKey = runtime.accountKey
+    val api = runtime.api
+    val state = runtime.state
+    val profiles = runtime.profiles
+    val taskAccess = runtime.taskAccess
+    val verifiedRoutes = runtime.access.verifiedRoutes
+    val canListSessions = runtime.access::canListSessions
+    val isSessionDenied = runtime.access::isSessionDenied
     val ctx = LocalContext.current
     val currentLocale by rememberUpdatedState(LocalHermesLocale.current)
     LaunchedEffect(
@@ -236,22 +238,20 @@ internal fun RootAgentProgressJumpEffect(
 @Composable
 internal fun RootInboundDeepLinkHost(
     activity: MainActivity,
-    state: ChatState,
-    profiles: BotProfileStore,
-    taskAccess: TaskAccess,
+    runtime: RootAccountRuntime,
     parity: ParityRootState,
     navigation: MobileNavigation,
     scheduleNavigation: ScheduleNavigation,
     noticeOpenings: NoticeOpenings,
     recipient: (String) -> PrivateDraftRecipient?,
-    canChat: (String?) -> Boolean,
-    canEditTarget: (SessionState) -> Boolean,
-    isSessionDenied: (SessionState) -> Boolean,
     sessionOpener: WorkspaceSessionOpener,
     placePrivateDraft: (PrivateDraftRecipient, String, List<ComposerAttachment>) -> Boolean,
     revealDestinationChat: () -> Unit,
     openBotDraft: (String, Int) -> Unit,
 ) {
+    val state = runtime.state
+    val profiles = runtime.profiles
+    val taskAccess = runtime.taskAccess
     activity.pendingParityAction?.let { delivery ->
         InboundReviewHost(
             delivery = delivery,
@@ -273,9 +273,9 @@ internal fun RootInboundDeepLinkHost(
                         parity = parity,
                         navigation = navigation,
                         scheduleNavigation = scheduleNavigation,
-                        canChat = canChat,
-                        canEditTarget = canEditTarget,
-                        isSessionDenied = isSessionDenied,
+                        canChat = runtime.access::canChat,
+                        canEditTarget = runtime.access::canEditTarget,
+                        isSessionDenied = runtime.access::isSessionDenied,
                         sessionOpener = sessionOpener,
                         placePrivateDraft = placePrivateDraft,
                         revealDestinationChat = revealDestinationChat,

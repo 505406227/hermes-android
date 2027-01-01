@@ -42,20 +42,17 @@ internal fun dismissDetachedSearchMatchIfCurrent(
 
 @Composable
 internal fun DetachedSearchMatchOverlay(
-    match: DetachedSearchMatch?,
-    currentMatch: () -> DetachedSearchMatch?,
-    canDisplayProfile: (String?) -> Boolean,
-    currentSearchInvalidationEpoch: (String) -> Long,
-    onDismissIfCurrent: (DetachedSearchMatch) -> Unit,
-    canListSessions: (String?) -> Boolean = { true },
+    searchState: RootSearchNavigationState,
+    access: RootSessionAccessPolicy,
 ) {
+    val match = searchState.detachedSearchMatch
     match
         ?.takeIf { candidate ->
             isDetachedSearchMatchVisible(
                 match = candidate,
-                canDisplayProfile = canDisplayProfile,
-                currentEpoch = currentSearchInvalidationEpoch,
-                canListSessions = canListSessions,
+                canDisplayProfile = access::canDisplayProfile,
+                currentEpoch = searchState::currentSearchInvalidationEpoch,
+                canListSessions = access::canListSessions,
             )
         }?.let { active ->
             val source = active.qualifiedSessionKey.takeIf { it.sessionProfile() == active.botProfile }
@@ -64,15 +61,15 @@ internal fun DetachedSearchMatchOverlay(
                 session = source?.rawSessionId(),
                 allowed = {
                     isDetachedSearchMatchAllowed(
-                        currentMatch = currentMatch,
+                        currentMatch = { searchState.detachedSearchMatch },
                         match = active,
-                        currentEpoch = currentSearchInvalidationEpoch,
-                        canListSessions = canListSessions,
+                        currentEpoch = searchState::currentSearchInvalidationEpoch,
+                        canListSessions = access::canListSessions,
                     )
                 },
             ) {
                 CachedMatchDialog(active.message) {
-                    onDismissIfCurrent(active)
+                    searchState.dismissDetachedIfCurrent(active)
                 }
             }
         }

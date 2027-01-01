@@ -134,24 +134,21 @@ internal data class SplitWorkspaceAvailability(
 
 @Composable
 internal fun rememberSplitWorkspaceAvailability(
+    target: ActiveChatSessionTarget,
     maxWidthDp: Float,
     maxHeightDp: Float,
-    minimal: Boolean,
-    uiAuth: Int,
-    activeChatProfile: String?,
-    currentRoom: HostedGroupRoom?,
-    showVerifiedHistory: Boolean,
-    session: SessionState,
     chatContracts: Map<String, NativeChatContract>,
     wave2: Wave2WorkspaceController,
-    canChat: (String?) -> Boolean,
     handle401: (Int) -> Unit,
 ): SplitWorkspaceAvailability {
+    val session = target.session
+    val activeChatProfile = target.profile
+    val uiAuth = target.capturedAuth
     val compactHeight = isShortLandscapeWindow(maxHeightDp)
-    val windowAllowed = !minimal && canShowSplitMode(maxWidthDp)
+    val windowAllowed = !target.minimal && canShowSplitMode(maxWidthDp)
     val isSessionAuthorityActive =
         activeChatProfile != null &&
-            canChat(activeChatProfile) &&
+            target.canChatNow(activeChatProfile) &&
             isPrivateAuthorityContract(chatContracts[activeChatProfile])
     LaunchedEffect(uiAuth, activeChatProfile, isSessionAuthorityActive) {
         wave2.probeWorkspaceCapabilities(
@@ -162,8 +159,8 @@ internal fun rememberSplitWorkspaceAvailability(
         )
     }
     val subagentAvailable =
-        currentRoom == null &&
-            showVerifiedHistory &&
+        target.room == null &&
+            target.showVerifiedHistory &&
             !session.previewUnavailable &&
             (
                 isSessionAuthorityActive ||

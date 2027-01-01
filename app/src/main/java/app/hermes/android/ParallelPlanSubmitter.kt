@@ -1,6 +1,5 @@
 package app.hermes.android
 
-import android.content.SharedPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -221,16 +220,15 @@ internal class ParallelPlanSubmitter(
 }
 
 internal fun createParallelPlanSubmitter(
-    state: ChatState,
-    profiles: BotProfileStore,
-    taskAccess: TaskAccess,
-    directoryRouter: DirectorySessionRouter,
-    persistence: WorkspacePersistenceCoordinator,
-    branchPrefs: (String?) -> SharedPreferences,
-    canChat: (String?) -> Boolean,
+    runtime: RootAccountRuntime,
     startNative: suspend (SessionState, String, String) -> Boolean,
 ): ParallelPlanSubmitter {
-    val checkCanChat = canChat
+    val state = runtime.state
+    val profiles = runtime.profiles
+    val taskAccess = runtime.taskAccess
+    val directoryRouter = runtime.directoryRouter
+    val persistence = runtime.persistence
+    val checkCanChat = runtime.access::canChat
     val launchNative = startNative
     return ParallelPlanSubmitter(
         object : ParallelPlanSubmitPorts {
@@ -251,7 +249,7 @@ internal fun createParallelPlanSubmitter(
                 key: String,
             ): Boolean =
                 withContext(Dispatchers.IO) {
-                    ParallelStore(branchPrefs(profile)).list().any { plan ->
+                    ParallelStore(runtime.branchPrefs(profile)).list().any { plan ->
                         plan.lanes.any { it.child == id && it.submissionId == key }
                     }
                 }

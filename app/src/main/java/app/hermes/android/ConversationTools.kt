@@ -295,15 +295,16 @@ internal fun resolveTranscriptAvailable(
 
 @Composable
 internal fun rememberRootTranscriptToolController(
-    state: ChatState,
+    runtime: RootAccountRuntime,
     session: SessionState,
     currentRoom: HostedGroupRoom?,
     currentRoomSlot: String?,
-    groups: HostedGroups,
     transcriptAvailable: Boolean,
-    access: RootSessionAccessPolicy,
-    historyLoader: SessionHistoryLoader,
 ): TranscriptToolController {
+    val state = runtime.state
+    val groups = runtime.groups
+    val access = runtime.access
+    val historyLoader = runtime.historyLoader
     val transcriptAuth = state.authGeneration
     val transcriptBinding = currentRoomSlot?.let(groups::attachmentScope)
     val transcriptRoomRead = currentRoom?.let(groups::captureRoomRead)
@@ -343,10 +344,8 @@ internal fun HostedGroups.manageCapabilitiesIfVisible(
         ?: HostedGroupManageCapabilities()
 
 internal fun buildRootStructuredActions(
+    target: ActiveChatSessionTarget,
     state: ChatState,
-    session: SessionState,
-    currentRoom: HostedGroupRoom?,
-    minimal: Boolean,
     toolsEditable: Boolean,
     forkContext: String?,
     canInviteGroup: Boolean,
@@ -360,6 +359,9 @@ internal fun buildRootStructuredActions(
     taskAccess: TaskAccess,
     openInviteGroup: () -> Unit,
 ): List<ConversationAction> {
+    val session = target.session
+    val currentRoom = target.room
+    val minimal = target.minimal
     val collaboration = if (!minimal && currentRoom == null && toolsEditable) taskAccess.locate(session) else null
     return buildConversationActions(
         transcriptAvailable = transcriptTools.isAvailable,
@@ -374,22 +376,22 @@ internal fun buildRootStructuredActions(
         onViewGroup = groupWorkgroup::openMembers,
         onOpenGroupManage = groupWorkgroup::openGroupManage,
         onReview =
-            collaboration?.let { target ->
+            collaboration?.let { task ->
                 {
-                    if (state.current !== session || taskAccess.resolve(target) !== session) {
+                    if (!target.isCurrent() || !target.ownsTask(taskAccess, task)) {
                         state.hint = CHANGED_ROUTE_OWNER
-                    } else if (reviewSourceKey(target) == null) {
+                    } else if (reviewSourceKey(task) == null) {
                         state.hint = "请先开始一段对话。评审记录会保存在这里。"
                     } else {
-                        groupWorkgroup.openIndependentReview(target)
+                        groupWorkgroup.openIndependentReview(task)
                     }
                 }
             },
         onDelegate =
-            collaboration?.let { target ->
+            collaboration?.let { task ->
                 {
-                    if (state.current === session && taskAccess.resolve(target) === session) {
-                        groupWorkgroup.openDelegateDraft(target)
+                    if (target.isCurrent() && target.ownsTask(taskAccess, task)) {
+                        groupWorkgroup.openDelegateDraft(task)
                     } else {
                         state.hint = CHANGED_ROUTE_OWNER
                     }

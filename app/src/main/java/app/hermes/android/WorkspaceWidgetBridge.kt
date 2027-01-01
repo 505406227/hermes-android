@@ -75,22 +75,24 @@ private class WidgetLaunch(
 @Composable
 internal fun WorkspaceWidgetBridge(
     activity: MainActivity,
-    account: DashboardAccount?,
-    ready: Boolean,
-    denied: Boolean,
-    preferred: String?,
-    bots: List<SidebarBotFilterOption>,
-    rows: List<MessageFeedRow>,
+    runtime: RootAccountRuntime,
+    feedController: RootMessageFeedController,
     inbox: List<InboxItem>,
-    minimal: Boolean = false,
-    unread: Int? = null,
     canOpen: () -> Boolean,
     onMessages: () -> Unit,
     onNewChat: (String) -> Unit,
-    onOpen: (MessageFeedRow) -> Unit,
     visible: Boolean = true,
 ) {
+    val account = runtime.dashboardAccount
     if (!visible || account == null) return
+    val ready = runtime.profiles.directoryVerified
+    val denied = runtime.profiles.directoryDenied || runtime.profiles.loginExpired
+    val preferred = runtime.access.nextRoute()
+    val minimal = runtime.minimal
+    val bots = feedController.botFilterOptions.filter { runtime.access.canChat(it.profile) }
+    val rows = feedController.feed
+    val unread = feedController.totals.count
+    val onOpen = feedController.openMessage
     val owner = account.storage.key
     val authorized = ready && !denied && activity.dashboard.account === account
     val labels = if (authorized) bots.associate { it.profile to it.label } else emptyMap()

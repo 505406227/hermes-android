@@ -136,6 +136,7 @@ class ActiveChatSessionTargetTest {
 
     @After
     fun tearDown() {
+        if (::groups.isInitialized) groups.close()
         if (::state.isInitialized) state.appScope.cancel()
         if (::profiles.isInitialized) profiles.close()
         if (::api.isInitialized) api.deactivate()
@@ -421,5 +422,120 @@ class ActiveChatSessionTargetTest {
         } finally {
             lazyJob.cancel()
         }
+    }
+
+    @Test
+    fun isVerifiedProfileNowMatchesVerifiedRoutesAndDirectoryState() {
+        val target = buildTarget()
+        assertTrue(target.isVerifiedProfileNow())
+        assertTrue(target.isVerifiedProfileNow(profile))
+        assertTrue(target.isVerifiedProfileNow("other"))
+        assertFalse(target.isVerifiedProfileNow("ghost"))
+        assertFalse(target.isVerifiedProfileNow(null))
+
+        val nullProfileTarget = buildTarget(profile = null)
+        assertFalse(nullProfileTarget.isVerifiedProfileNow())
+
+        refreshRoster(listOf("other"))
+        assertFalse(target.isVerifiedProfileNow(profile))
+        assertTrue(target.isVerifiedProfileNow("other"))
+
+        val unverifiedProfiles =
+            BotProfileStore(
+                BotProfileClient { _, _, _ -> error("No profile requests") },
+                loadDirectory = { NativeProfileDirectory(profile, listOf(profile)) },
+                dispatcher = Dispatchers.Unconfined,
+            )
+        try {
+            assertFalse(unverifiedProfiles.directoryVerified)
+            val unverifiedTaskAccess = TaskAccess(api, state, unverifiedProfiles, sprint)
+            val unverifiedPolicy =
+                RootSessionAccessPolicy(
+                    state = state,
+                    profiles = unverifiedProfiles,
+                    botPreferences = botPreferences,
+                    groups = groups,
+                    readingPositions = ChatReadingPositionStore(prefs, account),
+                    inputHistories = ComposerHistoryBook(device, account, api),
+                ).apply {
+                    bindDirectoryOwners(sprint, personalAccess, unverifiedTaskAccess)
+                }
+            val unverifiedTarget = buildTarget(policy = unverifiedPolicy)
+            assertFalse(unverifiedTarget.isVerifiedProfileNow(profile))
+        } finally {
+            unverifiedProfiles.close()
+        }
+    }
+
+    @Test
+    fun visibleSplitSubagentRosterFiltersBySessionIdsAndHiddenAccess() {
+        assertTrue(visibleSplitSubagentRoster(sprint, taskAccess, null, session).isEmpty())
+
+        val emptyIdsSession = SessionState("draft-empty").apply { botProfile = profile }
+        sprint.subagentRosters[profile] =
+            listOf(
+                SubagentRosterItem(
+                    subagentId = "sub-1",
+                    sessionId = "sid-1",
+                    goal = "Primary",
+                    status = "running",
+                ),
+                SubagentRosterItem(
+                    subagentId = "sub-2",
+                    sessionId = "hist-1",
+                    goal = "History",
+                    status = "done",
+                ),
+                SubagentRosterItem(
+                    subagentId = "sub-3",
+                    sessionId = "stored-1",
+                    goal = "Stored",
+                    status = "done",
+                ),
+                SubagentRosterItem(
+                    subagentId = "sub-hidden",
+                    sessionId = "sid-1",
+                    goal = "Hidden sub",
+                    status = "done",
+                ),
+                SubagentRosterItem(
+                    subagentId = "sub-other",
+                    sessionId = "sid-other",
+                    goal = "Other",
+                    status = "done",
+                ),
+                SubagentRosterItem(
+                    subagentId = "sub-hidden-sid",
+                    sessionId = "stored-hidden",
+                    goal = "Hidden sid",
+                    status = "done",
+                ),
+            )
+        assertTrue(visibleSplitSubagentRoster(sprint, taskAccess, profile, emptyIdsSession).isEmpty())
+
+        session.storedSessionId = "stored-1"
+        val initial = visibleSplitSubagentRoster(sprint, taskAccess, profile, session)
+        assertEquals(listOf("sub-1", "sub-3", "sub-hidden"), initial.map { it.subagentId })
+
+        sprint.markPhysicalSessionDenied(profileSessionKey(profile, "sub-hidden"))
+        val afterSubagentDeny = visibleSplitSubagentRoster(sprint, taskAccess, profile, session)
+        assertEquals(listOf("sub-1", "sub-3"), afterSubagentDeny.map { it.subagentId })
+
+        sprint.markPhysicalSessionDenied(profileSessionKey(profile, "stored-1"))
+        val afterStoredDeny = visibleSplitSubagentRoster(sprint, taskAccess, profile, session)
+        assertEquals(listOf("sub-1"), afterStoredDeny.map { it.subagentId })
+
+        sprint.subagentRosters[profile] =
+            sprint.subagentRosters[profile].orEmpty() +
+            SubagentRosterItem(
+                subagentId = "sub-4",
+                sessionId = "stored-hidden",
+                goal = "Hidden sid 2",
+                status = "done",
+            )
+        session.storedSessionId = "stored-hidden"
+        sprint.markPhysicalSessionDenied(profileSessionKey(profile, "stored-hidden"))
+        val afterHiddenSessionId = visibleSplitSubagentRoster(sprint, taskAccess, profile, session)
+        assertEquals(listOf("sub-1"), afterHiddenSessionId.map { it.subagentId })
     }
 }

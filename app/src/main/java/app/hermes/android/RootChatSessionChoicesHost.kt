@@ -13,7 +13,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -98,17 +97,17 @@ internal fun rememberRootChatChoicesState(
 @Composable
 internal fun ForegroundCapabilityRefreshEffect(
     lifecycle: Lifecycle,
-    logged: Boolean,
-    authGeneration: Int,
+    runtime: RootAccountRuntime,
     activeChatProfile: String?,
     showSessionHistory: Boolean,
-    directoryVerified: Boolean,
-    networkRevision: Int,
     chatConnection: Long?,
-    refreshCapabilities: (String, Boolean) -> Unit,
 ) {
     val foreground by lifecycle.currentStateFlow.collectAsState()
     val started = foreground.isAtLeast(Lifecycle.State.STARTED)
+    val logged = runtime.state.logged
+    val authGeneration = runtime.state.authGeneration
+    val directoryVerified = runtime.profiles.directoryVerified
+    val networkRevision = runtime.networkRoute.networkRevision
     LaunchedEffect(
         logged,
         authGeneration,
@@ -121,7 +120,7 @@ internal fun ForegroundCapabilityRefreshEffect(
     ) {
         if (!logged || !showSessionHistory || activeChatProfile == null) return@LaunchedEffect
         if (started) {
-            refreshCapabilities(activeChatProfile, false)
+            runtime.directoryOwner.refreshCapabilities(activeChatProfile, includeDetails = false)
         }
     }
 }
@@ -137,23 +136,23 @@ internal class RootChatControlSync(
 @Composable
 internal fun rememberRootChatControlSync(
     choicesState: RootChatChoicesState,
-    state: ChatState,
+    runtime: RootAccountRuntime,
     session: SessionState,
     activeChatProfile: String?,
     currentRoom: HostedGroupRoom?,
     showVerifiedHistory: Boolean,
-    networkRevision: Int,
     chatConnection: Long?,
-    capabilitySnapshots: Map<String, ProfileCapabilitySnapshot>,
-    profiles: BotProfileStore,
-    sprint: SprintWorkspaceController,
-    taskAccess: TaskAccess,
-    scope: CoroutineScope,
     resources: () -> Resources,
-    access: RootSessionAccessPolicy,
-    refreshCapabilities: (String, Boolean, Boolean) -> Unit,
-    handle401: (Int) -> Unit,
 ): RootChatControlSync {
+    val state = runtime.state
+    val networkRevision = runtime.networkRoute.networkRevision
+    val capabilitySnapshots = runtime.capabilitySnapshots
+    val profiles = runtime.profiles
+    val sprint = runtime.sprint
+    val taskAccess = runtime.taskAccess
+    val scope = runtime.scope
+    val access = runtime.access
+    val handle401 = runtime.lifecycle::handle401
     val canReadSessionControls =
         state.logged &&
             showVerifiedHistory &&
@@ -184,7 +183,7 @@ internal fun rememberRootChatControlSync(
         fun refresh() {
             if (!sameSession() || !profiles.canStartChat(profile) || profiles.avatarGrant(profile) != grant) return
             sprint.parameterErrors.remove(session.key)
-            refreshCapabilities(profile, false, true)
+            runtime.directoryOwner.refreshCapabilities(profile, includeDetails = false, manual = true)
             requestExplicitControlAttach(profile)
             choicesState.recheckChoice()
         }
@@ -322,15 +321,10 @@ internal fun RootContextUsageDialogHost(
 
 @Composable
 internal fun rememberRootChatSessionChoicesHost(
+    target: ActiveChatSessionTarget,
     choicesState: RootChatChoicesState,
     state: ChatState,
-    session: SessionState,
-    activeChatProfile: String?,
-    uiAuth: Int,
-    minimal: Boolean,
     authority: ChatSessionAuthoritySnapshot,
-    isInGroupRoom: Boolean,
-    showVerifiedHistory: Boolean,
     activeRuntimeIssue: ControlIssue?,
     pendingChoice: DeferredChoice?,
     networkRevision: Int,
@@ -343,12 +337,16 @@ internal fun rememberRootChatSessionChoicesHost(
     navigation: MobileNavigation,
     historyLoader: SessionHistoryLoader,
     directoryPolling: DirectoryPolling,
-    canChat: (String?) -> Boolean,
-    isSessionDenied: (SessionState) -> Boolean,
     recheckModelChoices: (String, Int) -> Unit,
     requestExplicitControlAttach: (String) -> Unit,
     handle401: (Int) -> Unit,
 ): RootChatChoicesHandle {
+    val session = target.session
+    val activeChatProfile = target.profile
+    val uiAuth = target.capturedAuth
+    val minimal = target.minimal
+    val isInGroupRoom = target.room != null
+    val showVerifiedHistory = target.showVerifiedHistory
     val isPrivateAuthority = authority.isPrivateAuthority
     val modelGrant = authority.modelGrant
     val modelRouteIssue = authority.modelRouteIssue
@@ -449,17 +447,15 @@ internal fun rememberRootChatSessionChoicesHost(
             parameters = { sprint.sessionParameters[session.key] },
             authorized = {
                 activeChatProfile != null &&
-                    state.current === session &&
-                    state.logged &&
-                    state.authGeneration == uiAuth &&
+                    target.isCurrent() &&
                     taskAccess.routeEpoch == controlRoute &&
                     taskAccess.actionable(controlTarget) === session &&
                     botPreferences.activeMode != UsageMode.Minimal &&
                     navigation.page == HomePage.Chat &&
-                    canChat(activeChatProfile) &&
+                    target.canChatNow(activeChatProfile) &&
                     session.controlsAvailable(activeChatProfile) &&
                     sprint.compactingSessionKey == null &&
-                    !isSessionDenied(session)
+                    !target.isDeniedNow(session)
             },
             toggleFast = toggleFastMode,
             compact = compactActiveSession,
@@ -530,14 +526,12 @@ internal fun rememberRootChatSessionChoicesHost(
                 pending = pendingChoice?.takeIf { isPrivateAuthority },
                 recheck = {
                     recheckModelChoices(activeChatProfile, uiAuth)
-                    if (state.logged &&
-                        state.authGeneration == uiAuth &&
-                        state.current === session &&
+                    if (target.isCurrent() &&
                         (session.botProfile ?: profiles.directory?.defaultProfile) == activeChatProfile &&
-                        !isSessionDenied(session) &&
+                        !target.isDeniedNow(session) &&
                         modelRouteIssue == null &&
                         profiles.directoryVerified &&
-                        canChat(activeChatProfile)
+                        target.canChatNow(activeChatProfile)
                     ) {
                         sprint.loadModelCatalog(
                             activeChatProfile,

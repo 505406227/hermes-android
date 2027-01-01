@@ -16,41 +16,39 @@ import app.hermes.android.designsystem.HermesIcon
 @Composable
 internal fun RootSettingsWorkspacePage(
     page: HermesWorkspace.Settings,
-    state: ChatState,
-    api: Api,
-    accountKey: String,
+    runtime: RootAccountRuntime,
     navigation: MobileNavigation,
     sessionNavigation: SessionNavigationCoordinator,
-    taskAccess: TaskAccess,
-    profiles: BotProfileStore,
-    sprint: SprintWorkspaceController,
-    wave2: Wave2WorkspaceController,
-    botPreferences: BotProfilePreferences,
     displaySettings: TranscriptDisplaySettings,
     themePreferences: HermesThemePreferences,
-    localSearch: LocalSessionSearch,
-    workspaces: WorkspaceReadStores,
-    directoryPolling: DirectoryPolling,
     parity: ParityRootState,
     dashboard: DashboardSessions,
-    dashboardAccount: DashboardAccount?,
     loginTabs: LoginTabs,
     savedLogins: Set<String>?,
-    accountSwitch: RootAccountSwitchCoordinator,
-    connectionState: RootConnectionStatusState,
-    lifecycle: RootWorkspaceLifecycleOwner,
     onSwitchServer: () -> Unit,
     onClaimLegacy: (() -> Unit)?,
-    botCreator: DashboardBotCreator,
-    chatConnections: Map<String, Long>,
-    chatContracts: Map<String, NativeChatContract>,
-    capabilitySnapshots: Map<String, ProfileCapabilitySnapshot>,
-    networkRevision: Int,
-    directoryOwner: SessionDirectoryObservationOwner,
     settingsHomeScroll: ScrollState,
-    minimal: Boolean,
     onChangeMode: (UsageMode) -> Unit,
 ) {
+    val state = runtime.state
+    val api = runtime.api
+    val accountKey = runtime.accountKey
+    val taskAccess = runtime.taskAccess
+    val profiles = runtime.profiles
+    val sprint = runtime.sprint
+    val wave2 = runtime.wave2
+    val botPreferences = runtime.botPreferences
+    val directoryPolling = runtime.directoryPolling
+    val accountSwitch = runtime.accountSwitch
+    val connectionState = runtime.connectionState
+    val lifecycle = runtime.lifecycle
+    val botCreator = runtime.botCreator
+    val chatConnections = runtime.chatConnections
+    val chatContracts = runtime.chatContracts
+    val capabilitySnapshots = runtime.capabilitySnapshots
+    val networkRevision = runtime.networkRoute.networkRevision
+    val directoryOwner = runtime.directoryOwner
+    val minimal = botPreferences.activeMode == UsageMode.Minimal
     if (isSettingsOwnerMismatch(page, taskAccess::retains)) {
         ProfileSettingsLayout("无法继续", onBack = navigation::closeWorkspace) {
             SettingsNoticeCard(CHANGED_ROUTE_OWNER)
@@ -87,17 +85,11 @@ internal fun RootSettingsWorkspacePage(
         )
     val storageAccess =
         rememberSettingsStorageAccess(
-            api = api,
-            accountKey = accountKey,
-            state = state,
+            runtime = runtime,
             pageAuth = pageAuth,
-            botPreferences = botPreferences,
             displaySettings = displaySettings,
             themePreferences = themePreferences,
-            localSearch = localSearch,
-            workspaces = workspaces,
             dashboard = dashboard,
-            dashboardAccount = dashboardAccount,
         )
     ProfileSettingsScreen(
         store = profiles,
@@ -362,19 +354,20 @@ internal fun isSettingsStorageAccessValid(
 
 @Composable
 private fun rememberSettingsStorageAccess(
-    api: Api,
-    accountKey: String,
-    state: ChatState,
+    runtime: RootAccountRuntime,
     pageAuth: Int,
-    botPreferences: BotProfilePreferences,
     displaySettings: TranscriptDisplaySettings,
     themePreferences: HermesThemePreferences,
-    localSearch: LocalSessionSearch,
-    workspaces: WorkspaceReadStores,
     dashboard: DashboardSessions,
-    dashboardAccount: DashboardAccount?,
 ): StorageAccess {
     val ctx = LocalContext.current
+    val api = runtime.api
+    val accountKey = runtime.accountKey
+    val state = runtime.state
+    val botPreferences = runtime.botPreferences
+    val localSearch = runtime.localSearch
+    val workspaces = runtime.workspaces
+    val dashboardAccount = runtime.dashboardAccount
     return remember(
         accountKey,
         botPreferences,

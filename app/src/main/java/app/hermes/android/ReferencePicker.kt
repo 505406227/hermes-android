@@ -129,24 +129,23 @@ internal class ConversationReferences(
 
 @Composable
 internal fun rememberBoundConversationReferences(
+    target: ActiveChatSessionTarget,
     referenceAccess: ReferenceAccess,
     state: ChatState,
-    session: SessionState,
-    currentRoom: HostedGroupRoom?,
     toolsEditable: Boolean,
     chatContracts: Map<String, NativeChatContract>,
     navigation: MobileNavigation,
-    uiAuth: Int,
-    minimal: Boolean,
     taskAccess: TaskAccess,
     sessionNavigation: SessionNavigationCoordinator,
-    access: RootSessionAccessPolicy,
     handle401: (Int) -> Unit,
 ): Pair<ReferenceTarget?, ConversationReferences> {
+    val session = target.session
+    val uiAuth = target.capturedAuth
+    val minimal = target.minimal
     val destination =
-        if (currentRoom == null &&
+        if (target.room == null &&
             toolsEditable &&
-            session.botProfile in access.verifiedRoutes &&
+            target.isVerifiedProfileNow(session.botProfile) &&
             chatContracts[session.botProfile] != NativeChatContract.PlainDesktop
         ) {
             session.referenceDestination(state.directory)
@@ -171,19 +170,17 @@ internal fun rememberBoundConversationReferences(
                 destination,
                 referenceAccess,
                 current = {
-                    state.logged &&
-                        state.authGeneration == uiAuth &&
+                    target.isCurrent() &&
                         navigation.page == HomePage.Chat &&
                         navigation.workspace == null &&
-                        state.current === session &&
                         binding.belongsTo(session) &&
-                        taskAccess.resolve(authority) === session &&
-                        access.canEditTarget(session) &&
+                        target.ownsTask(taskAccess, authority) &&
+                        target.canEditTargetNow(session) &&
                         (destination == null || session.referenceDestination(state.directory) == destination)
                 },
                 unauthorized = { handle401(uiAuth) },
                 openSource = { owner, id ->
-                    if (access.canDisplayProfile(owner) && !taskAccess.sessionHidden(owner, id)) {
+                    if (target.canDisplayProfileNow(owner) && !taskAccess.sessionHidden(owner, id)) {
                         sessionNavigation.openWorkspaceSession(id, profile = owner)
                     }
                 },

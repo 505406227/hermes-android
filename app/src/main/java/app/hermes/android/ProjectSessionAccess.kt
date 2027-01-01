@@ -12,27 +12,23 @@ internal fun MessageFeedRow.projectSessionId(profile: String): String? {
 }
 
 internal fun createRootProjectSessionAccess(
-    api: Api,
-    state: ChatState,
-    profiles: BotProfileStore,
-    sprint: SprintWorkspaceController,
-    wave2: Wave2WorkspaceController,
-    directoryPolling: DirectoryPolling,
+    runtime: RootAccountRuntime,
     uiAuth: Int,
-    canListSessions: (String?) -> Boolean,
 ): ProjectSessionAccess =
     ProjectSessionAccess(
-        gateway = api.nativeGateway,
-        profiles = profiles,
-        sprint = sprint,
+        gateway = runtime.api.nativeGateway,
+        profiles = runtime.profiles,
+        sprint = runtime.sprint,
         current = { profile ->
-            state.logged &&
-                state.authGeneration == uiAuth &&
-                profiles.directoryVerified &&
-                canListSessions(profile)
+            runtime.state.logged &&
+                runtime.state.authGeneration == uiAuth &&
+                runtime.profiles.directoryVerified &&
+                runtime.access.canListSessions(profile)
         },
-        sharingUnavailable = { wave2.hermesFeatures(api).sharingIssue(api.identity != null) },
-        changed = { profile -> directoryPolling.changed(profile) },
+        sharingUnavailable = {
+            runtime.wave2.hermesFeatures(runtime.api).sharingIssue(runtime.api.identity != null)
+        },
+        changed = { profile -> runtime.directoryPolling.changed(profile) },
     )
 
 internal class ProjectSessionAccess(

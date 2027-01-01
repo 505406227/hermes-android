@@ -1046,6 +1046,24 @@ internal fun buildChatSidePanelConfig(
     )
 }
 
+internal fun visibleSplitSubagentRoster(
+    sprint: SprintWorkspaceController,
+    taskAccess: TaskAccess,
+    profile: String?,
+    session: SessionState,
+): List<SubagentRosterItem> {
+    if (profile == null) return emptyList()
+    val ids = setOfNotNull(session.sessionId, session.historySessionId, session.storedSessionId)
+    if (ids.isEmpty()) return emptyList()
+    return sprint.subagentRosters[profile]
+        .orEmpty()
+        .filter { it.sessionId in ids }
+        .filterNot { item ->
+            taskAccess.sessionHidden(profile, item.sessionId) ||
+                taskAccess.sessionHidden(profile, item.subagentId)
+        }
+}
+
 @Composable
 internal fun SplitSecondaryPaneOwner(
     target: ActiveChatSessionTarget,
@@ -1134,20 +1152,7 @@ internal fun SplitSecondaryPaneOwner(
             ) {
                 val session = target.session
                 val profile = target.profile
-                val splitSubagentRoster =
-                    sprint.subagentRosters[profile]
-                        .orEmpty()
-                        .filter {
-                            it.sessionId in
-                                setOfNotNull(
-                                    session.sessionId,
-                                    session.historySessionId,
-                                    session.storedSessionId,
-                                )
-                        }.filterNot { item ->
-                            taskAccess.sessionHidden(profile, item.sessionId) ||
-                                taskAccess.sessionHidden(profile, item.subagentId)
-                        }
+                val splitSubagentRoster = visibleSplitSubagentRoster(sprint, taskAccess, profile, session)
                 val splitWorktrees = sprint.worktrees[session.key].orEmpty()
                 SubagentSplitPaneOwner(
                     request = subagentRequest,

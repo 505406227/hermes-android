@@ -132,6 +132,8 @@ class Wave6WorkspaceAndParityTest {
         fun close() {
             scope.cancel()
             state.appScope.cancel()
+            sprint.clearAll()
+            groups.close()
             profiles.close()
         }
     }
@@ -451,6 +453,7 @@ class Wave6WorkspaceAndParityTest {
             withDashboardTestApi { _, api ->
                 val harness = buildHarness(api, roster = listOf("alpha"))
                 val pausedScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher())
+                val resultInbox = ResultInboxStore.get(harness.device, harness.account)
                 try {
                     val profile = "alpha"
                     val capabilityReads = CapabilityReads(pausedScope)
@@ -463,7 +466,7 @@ class Wave6WorkspaceAndParityTest {
                             templates = TaskTemplateStore(harness.device, harness.account),
                             workgroupStore = WorkgroupDraftStore(harness.device, harness.account),
                             workspaces = harness.workspaces,
-                            resultInbox = ResultInboxStore.get(harness.device, harness.account),
+                            resultInbox = resultInbox,
                             readingPositions = ChatReadingPositionStore(harness.prefs, harness.account),
                             artifactTracker = harness.parity.artifactTracker,
                         )
@@ -600,6 +603,7 @@ class Wave6WorkspaceAndParityTest {
                     assertEquals(3L, archives.route(profile))
                 } finally {
                     pausedScope.cancel()
+                    resultInbox.deactivate()
                     harness.close()
                 }
             }
@@ -692,4 +696,108 @@ class Wave6WorkspaceAndParityTest {
                 }
             }
         }
+
+    @Test
+    fun wave7DeletedWrappersAndHostSignaturesMatchContract() {
+        listOf(
+            "app.hermes.android.ParityPaletteScope",
+            "app.hermes.android.ParityPaletteSources",
+            "app.hermes.android.ParityPaletteActions",
+            "app.hermes.android.ReviewNativeStarter",
+        ).forEach { className ->
+            assertTrue(
+                "$className should be deleted",
+                runCatching { Class.forName(className) }.isFailure,
+            )
+        }
+        val paletteClass = Class.forName("app.hermes.android.ParityCommandPaletteSyncKt")
+        val tailMethods = paletteClass.declaredMethods.filter { it.name == "RootParityAndDeepLinkTailHost" }
+        assertTrue(tailMethods.isNotEmpty())
+        tailMethods.forEach { method ->
+            assertTrue(method.parameterTypes.any { it.name == "app.hermes.android.RootAccountRuntime" })
+            assertTrue(method.parameterTypes.any { it.name == "app.hermes.android.RootTurnRuntime" })
+        }
+        val detachedClass = Class.forName("app.hermes.android.DetachedSearchMatchOverlayKt")
+        val detachedMethods = detachedClass.declaredMethods.filter { it.name == "DetachedSearchMatchOverlay" }
+        assertTrue(detachedMethods.isNotEmpty())
+        detachedMethods.forEach { method ->
+            assertTrue(method.parameterTypes.any { it.name == "app.hermes.android.RootSearchNavigationState" })
+            assertTrue(method.parameterTypes.any { it.name == "app.hermes.android.RootSessionAccessPolicy" })
+        }
+        val routerClass = Class.forName("app.hermes.android.RootPaletteRecordRouter")
+        assertTrue(
+            routerClass.declaredConstructors.any { ctor ->
+                ctor.parameterTypes.any { it.name == "app.hermes.android.RootAccountRuntime" }
+            },
+        )
+    }
+
+    @Test
+    fun detachedSearchMatchGuardsEnforceLiveRevocationEpochAndIdentity() {
+        val qualified = profileSessionKey("alpha", "sid-1")
+        var canList = true
+        var epoch = 3L
+        val match =
+            DetachedSearchMatch(
+                botProfile = "alpha",
+                message = ChatMsg("assistant", listOf(Part.Text("hit"))),
+                qualifiedSessionKey = qualified,
+                invalidationEpoch = 3L,
+                canStillList = { canList },
+            )
+        var current: DetachedSearchMatch? = match
+
+        assertTrue(
+            isDetachedSearchMatchVisible(
+                match = match,
+                canDisplayProfile = { it == "alpha" },
+                currentEpoch = { epoch },
+                canListSessions = { it == "alpha" },
+            ),
+        )
+        assertTrue(
+            isDetachedSearchMatchAllowed(
+                currentMatch = { current },
+                match = match,
+                currentEpoch = { epoch },
+                canListSessions = { it == "alpha" },
+            ),
+        )
+
+        canList = false
+        assertFalse(
+            isDetachedSearchMatchVisible(
+                match = match,
+                canDisplayProfile = { it == "alpha" },
+                currentEpoch = { epoch },
+                canListSessions = { it == "alpha" },
+            ),
+        )
+        assertFalse(
+            isDetachedSearchMatchAllowed(
+                currentMatch = { current },
+                match = match,
+                currentEpoch = { epoch },
+                canListSessions = { it == "alpha" },
+            ),
+        )
+
+        canList = true
+        epoch = 4L
+        assertFalse(
+            isDetachedSearchMatchAllowed(
+                currentMatch = { current },
+                match = match,
+                currentEpoch = { epoch },
+                canListSessions = { it == "alpha" },
+            ),
+        )
+
+        epoch = 3L
+        val replacement = match.copy()
+        assertFalse(dismissDetachedSearchMatchIfCurrent(replacement, match) { current = null })
+        assertTrue(current === match)
+        assertTrue(dismissDetachedSearchMatchIfCurrent(current, match) { current = null })
+        assertNull(current)
+    }
 }

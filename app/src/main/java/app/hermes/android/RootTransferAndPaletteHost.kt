@@ -259,6 +259,40 @@ internal class RootPaletteRecordRouter(
     private val revealDestinationChat: () -> Unit,
     private val searchState: RootSearchNavigationState,
 ) {
+    constructor(
+        runtime: RootAccountRuntime,
+        navigation: MobileNavigation,
+        sessionNavigation: SessionNavigationCoordinator,
+        scheduleNavigation: ScheduleNavigation,
+        parity: ParityRootState,
+        attachmentIntake: AttachmentIntake,
+        privateDraftRecipient: (String) -> PrivateDraftRecipient?,
+        localSnapshot: (SessionState) -> UnreadSnapshot,
+        revealDestinationChat: () -> Unit,
+        searchState: RootSearchNavigationState,
+    ) : this(
+        state = runtime.state,
+        navigation = navigation,
+        sessionNavigation = sessionNavigation,
+        scheduleNavigation = scheduleNavigation,
+        taskAccess = runtime.taskAccess,
+        access = runtime.access,
+        sprint = runtime.sprint,
+        wave2 = runtime.wave2,
+        groups = runtime.groups,
+        parity = parity,
+        workspaces = runtime.workspaces,
+        accountLibrary = runtime.accountLibrary,
+        botPreferences = runtime.botPreferences,
+        persistence = runtime.persistence,
+        directoryRouter = runtime.directoryRouter,
+        attachmentIntake = attachmentIntake,
+        privateDraftRecipient = privateDraftRecipient,
+        localSnapshot = localSnapshot,
+        revealDestinationChat = revealDestinationChat,
+        searchState = searchState,
+    )
+
     fun placePrivateDraft(
         recipient: PrivateDraftRecipient,
         text: String,
@@ -459,24 +493,14 @@ internal class RootPaletteRecordRouter(
 
 @Composable
 internal fun RootTransferDestinationOverlay(
-    state: ChatState,
-    profiles: BotProfileStore,
-    sprint: SprintWorkspaceController,
-    wave2: Wave2WorkspaceController,
-    groups: HostedGroups,
+    runtime: RootAccountRuntime,
     sessionNavigation: SessionNavigationCoordinator,
     scheduleNavigation: ScheduleNavigation,
-    taskAccess: TaskAccess,
-    access: RootSessionAccessPolicy,
     libraryActions: LibraryActions,
-    botPreferences: BotProfilePreferences,
-    persistence: WorkspacePersistenceCoordinator,
-    attachmentStore: ComposerAttachmentStore,
     attachmentIntake: AttachmentIntake,
     sharedContent: SharedContentInbox?,
     currentAssistDraft: () -> PhoneAssistDraft?,
     clearAssistDraft: () -> Unit,
-    accountLibrary: AccountLibrary,
     showFirstQuestion: Boolean,
     firstQuestionHost: FirstQuestionPlacementState,
     currentRoom: HostedGroupRoom?,
@@ -486,6 +510,17 @@ internal fun RootTransferDestinationOverlay(
     privateDraftRecipient: (String) -> PrivateDraftRecipient?,
     revealDestinationChat: () -> Unit,
 ) {
+    val state = runtime.state
+    val profiles = runtime.profiles
+    val sprint = runtime.sprint
+    val wave2 = runtime.wave2
+    val groups = runtime.groups
+    val taskAccess = runtime.taskAccess
+    val access = runtime.access
+    val botPreferences = runtime.botPreferences
+    val persistence = runtime.persistence
+    val attachmentStore = runtime.attachmentStore
+    val accountLibrary = runtime.accountLibrary
     val minimal = botPreferences.activeMode == UsageMode.Minimal
     val scope = rememberCoroutineScope()
     val pageDraft = currentAssistDraft()

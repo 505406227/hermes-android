@@ -631,24 +631,28 @@ internal class ChatInlineGoalQueueOwner(
 
 @Composable
 internal fun rememberChatInlineGoalQueueOwner(
+    target: ActiveChatSessionTarget,
     sprint: SprintWorkspaceController,
-    session: SessionState,
-    activeChatProfile: String?,
-    authGeneration: Int,
-    isPrivateAuthority: Boolean,
     prefs: SharedPreferences,
     taskAccess: TaskAccess,
     observationCoordinator: SessionObservationCoordinator,
     features: HermesFeatures,
     onUnauthorized: (Int) -> Unit,
-    isCurrentTarget: (profile: String) -> Boolean,
+    isCurrentTarget: (profile: String) -> Boolean = { profile ->
+        target.isCurrentUnforked() && target.canChatNow(profile)
+    },
     onInspectDetachedProgress: () -> Unit,
     onFollowGoalTurn: () -> Unit = {},
     scope: CoroutineScope = rememberCoroutineScope(),
 ): ChatInlineGoalQueueOwner {
+    val session = target.session
+    val activeChatProfile = target.profile
+    val authGeneration = target.capturedAuth
+    val isPrivateAuthority = target.isPrivateAuthority
     val latestFeatures by rememberUpdatedState(features)
     val latestOnInspectDetachedProgress by rememberUpdatedState(onInspectDetachedProgress)
     val latestOnFollowGoalTurn by rememberUpdatedState(onFollowGoalTurn)
+    val latestIsCurrentTarget by rememberUpdatedState(isCurrentTarget)
     val inlineOwner =
         remember(
             sprint,
@@ -673,7 +677,7 @@ internal fun rememberChatInlineGoalQueueOwner(
                     auth = authGeneration,
                     prefs = prefs,
                     onUnauthorized = onUnauthorized,
-                    current = { isCurrentTarget(lockedProfile) },
+                    current = { latestIsCurrentTarget(lockedProfile) },
                 )
             } else {
                 null

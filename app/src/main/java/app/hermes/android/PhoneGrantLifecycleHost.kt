@@ -38,19 +38,22 @@ internal fun resolveScopedGrantSessionBinding(
 
 @Composable
 internal fun PhoneGrantLifecycleHost(
-    api: Api,
-    grantStore: MobileGrantStore,
-    coordinator: MobileExecutionCoordinator,
-    dashboardAccount: DashboardAccount?,
+    runtime: RootAccountRuntime,
+    parity: ParityRootState,
     activeGrantBot: String,
     activeGrantBotLabel: String,
-    logged: Boolean,
-    authGeneration: Int,
-    gatewayAuthGeneration: Long,
-    currentSessionBotProfile: String?,
-    currentSessionId: String?,
-    currentTaskId: String?,
 ) {
+    val api = runtime.api
+    val grantStore = parity.mobileGrantStore
+    val coordinator = parity.mobileCoordinator
+    val dashboardAccount = runtime.dashboardAccount
+    val logged = runtime.state.logged
+    val authGeneration = runtime.state.authGeneration
+    val gatewayAuthGeneration = api.nativeGateway.authenticationGeneration
+    val currentSession = runtime.state.current
+    val currentSessionBotProfile = currentSession.botProfile
+    val currentSessionId = currentSession.sessionId
+    val currentTaskId = currentSession.live?.startedAt?.toString()
     val ctx = LocalContext.current
     val hostLifecycle = LocalLifecycleOwner.current.lifecycle
     val phoneLock = remember(ctx) { AndroidPhoneLock(ctx) }

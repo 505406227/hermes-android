@@ -21,6 +21,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Owns Root workspace lock/sign-out/401 transitions and Bot creation model catalog handles.
@@ -34,11 +35,21 @@ internal class RootWorkspaceLifecycleOwner(
     private val sprint: SprintWorkspaceController,
     private val profiles: BotProfileStore,
     private val groups: HostedGroups,
-    private val inboxState: RootResultAndInboxState,
+    private val inboxState: RootResultAndInboxState? = null,
     private val saveReadingPosition: (SessionState) -> Unit,
     private val onSignOut: (String?) -> Unit,
     private val clearAssistDraft: () -> Unit,
 ) {
+    private val inboxClearer = AtomicReference<(() -> Unit)?>(null)
+
+    fun bindInboxClearer(clearer: () -> Unit) {
+        inboxClearer.set(clearer)
+    }
+
+    fun unbindInboxClearer(clearer: () -> Unit) {
+        inboxClearer.compareAndSet(clearer, null)
+    }
+
     fun lockWorkspace() {
         if (!state.logged) return
         saveReadingPosition(state.current)
@@ -47,7 +58,8 @@ internal class RootWorkspaceLifecycleOwner(
         sprint.clearAll()
         profiles.close()
         groups.close()
-        inboxState.clearAll()
+        inboxState?.clearAll()
+        inboxClearer.get()?.invoke()
         clearAssistDraft()
     }
 
@@ -92,20 +104,22 @@ internal class RootWorkspaceLifecycleOwner(
 @Composable
 internal fun rememberRootWorkspaceLifecycleOwner(
     context: Context,
-    activity: MainActivity,
     api: Api,
     state: ChatState,
     wave2: Wave2WorkspaceController,
     sprint: SprintWorkspaceController,
     profiles: BotProfileStore,
     groups: HostedGroups,
-    inboxState: RootResultAndInboxState,
+    clearAssistDraft: () -> Unit,
     saveReadingPosition: (SessionState) -> Unit,
     onSignOut: (String?) -> Unit,
+    inboxState: RootResultAndInboxState? = null,
+    ownerKey: Any? = null,
 ): RootWorkspaceLifecycleOwner {
     val latestSaveReadingPosition by rememberUpdatedState(saveReadingPosition)
     val latestOnSignOut by rememberUpdatedState(onSignOut)
-    return remember(context, activity, api, state, wave2, sprint, profiles, groups, inboxState) {
+    val latestClearAssistDraft by rememberUpdatedState(clearAssistDraft)
+    return remember(context, ownerKey, api, state, wave2, sprint, profiles, groups, inboxState) {
         RootWorkspaceLifecycleOwner(
             context = context,
             api = api,
@@ -117,14 +131,14 @@ internal fun rememberRootWorkspaceLifecycleOwner(
             inboxState = inboxState,
             saveReadingPosition = { latestSaveReadingPosition(it) },
             onSignOut = { latestOnSignOut(it) },
-            clearAssistDraft = { activity.assistDraft = null },
+            clearAssistDraft = { latestClearAssistDraft() },
         )
     }
 }
 
 @Composable
 internal fun BindWorkspaceLifecycleObservers(
-    activity: MainActivity,
+    lifecycle: Lifecycle,
     dashboardAccount: DashboardAccount?,
     wave2: Wave2WorkspaceController,
     lifecycleOwner: RootWorkspaceLifecycleOwner,
@@ -136,7 +150,7 @@ internal fun BindWorkspaceLifecycleObservers(
         val detach = dashboardAccount?.attachView { lockCurrentWorkspace() }
         onDispose { detach?.invoke() }
     }
-    DisposableEffect(wave2, activity) {
+    DisposableEffect(wave2, lifecycle) {
         val observer =
             LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_STOP ||
@@ -149,9 +163,9 @@ internal fun BindWorkspaceLifecycleObservers(
                     wave2.resetVoiceForSessionSwitch()
                 }
             }
-        activity.lifecycle.addObserver(observer)
+        lifecycle.addObserver(observer)
         onDispose {
-            activity.lifecycle.removeObserver(observer)
+            lifecycle.removeObserver(observer)
             wave2.clearForAccountBoundary(currentContext.cacheDir)
         }
     }
