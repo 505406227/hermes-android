@@ -1,9 +1,17 @@
 package app.hermes.android
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -198,11 +206,13 @@ class GoalControlTest {
     private fun inlineOwner(
         prefs: ChatReadingPositionStoreTest.InMemoryReadingPrefs =
             ChatReadingPositionStoreTest.InMemoryReadingPrefs(),
+        sessionKey: String = "s",
+        sessionId: String = "a",
         allowed: () -> Boolean = { true },
     ): SessionActionOwner {
         val session =
-            SessionState("s").apply {
-                sessionId = "a"
+            SessionState(sessionKey).apply {
+                this.sessionId = sessionId
                 botProfile = "default"
             }
         return SessionActionOwner(
@@ -514,6 +524,327 @@ class GoalControlTest {
                     "session.control.read",
                     "session.control",
                     "session.control.read",
+                ),
+                fixture.methods,
+            )
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun inlineGoalCallbacksLockDisplayedSnapshotAndRoute() =
+        runTest {
+            val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+            val owner = inlineOwner(prefs = prefs)
+            var attachCalls = 0
+            val holder =
+                ChatInlineGoalQueueOwner(
+                    owner = owner,
+                    initialQueueReview = null,
+                    initialHeld = false,
+                    scope = this,
+                    featuresProvider = { modern },
+                    inspectDetachedProgressProvider = {},
+                    attachAction = { _, _ ->
+                        attachCalls++
+                        error("Should not attach on stale click")
+                    },
+                )
+            val snapA = read(status = "active", revision = "r1", title = "A").sessionGoal("epoch")!!
+            val snapB = read(status = "active", revision = "r2", title = "B").sessionGoal("epoch")!!
+            holder.updateGoalSnapshot(snapA)
+            val stalePause = requireNotNull(holder.onPauseGoal)
+            val staleDismiss = requireNotNull(holder.onDismissGoal)
+
+            // Same replay_epoch update A(r1) -> B(r2): old callbacks must do zero write and zero dismiss.
+            holder.updateGoalSnapshot(snapB)
+            stalePause()
+            staleDismiss()
+            advanceUntilIdle()
+            assertEquals(0, attachCalls)
+            assertNull(holder.goalDismissedRev)
+            assertEquals(snapB, holder.visibleGoal)
+
+            // Changed control route rejects action and dismiss with zero write and zero dismiss.
+            holder.runGoalAction(
+                action = GoalAction.Pause,
+                expectedOwner = owner,
+                expectedSnapshot = snapB,
+                expectedRoute = owner.controlRoute + 1L,
+            )
+            holder.dismissGoal(
+                expectedOwner = owner,
+                expectedSnapshot = snapB,
+                expectedRoute = owner.controlRoute + 1L,
+            )
+            advanceUntilIdle()
+            assertEquals(0, attachCalls)
+            assertNull(holder.goalDismissedRev)
+            assertEquals(snapB, holder.visibleGoal)
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun inlineQueueContinueCallbackNeverUpgradesRecheckToResume() =
+        runTest {
+            val origin = "https://example.invalid/".toHttpUrl()
+            val client = OkHttpClient.Builder().addInterceptor { error("No network") }.build()
+            val auth =
+                HermesNativeAuth(
+                    origin,
+                    client,
+                    object : NativeCredentialStore {
+                        override fun read() = NativeCredentials("test", "fixture", 4_000_000_000L, "reader")
+
+                        override fun write(credentials: NativeCredentials?) = error("No writes")
+                    },
+                )
+            val api = Api(origin, client, auth)
+            val state =
+                ChatState(ComposerDraftStore(ChatReadingPositionStoreTest.InMemoryReadingPrefs())).apply {
+                    logged = true
+                }
+            val profiles =
+                BotProfileStore(
+                    BotProfileClient { _, _, _ -> error("No profile requests") },
+                    loadDirectory = { NativeProfileDirectory("default", listOf("default")) },
+                    dispatcher = Dispatchers.Unconfined,
+                )
+            try {
+                profiles.refreshDirectory()
+                val sprint =
+                    SprintWorkspaceController(
+                        OfflineComposerFixture(),
+                        api,
+                        requireNotNull(api.taskAccountKey()),
+                        state.appScope,
+                        { state.authGeneration },
+                        { state.logged },
+                    )
+                val access = TaskAccess(api, state, profiles, sprint)
+                val session = state.trackSession("q-sess", "default", fromNativeCreate = true)
+                state.currentKey = session.key
+                val owner =
+                    SessionActionOwner(
+                        controller = sprint,
+                        session = session,
+                        profile = "default",
+                        auth = state.authGeneration,
+                        prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs(),
+                        onUnauthorized = {},
+                        current = { true },
+                    )
+                val review = QueueReview(owner, sprint, access)
+                val verifiedQueue =
+                    ServerQueue(
+                        sessionId = "q-sess",
+                        epoch = "epoch",
+                        running = null,
+                        held = true,
+                        rows = emptyList(),
+                        authorityEpoch = 1L,
+                        generation = 1L,
+                    )
+                // Same verified snapshot observed with checked=false (invalidated) -> writable=false.
+                review.beginRead(writing = false)
+                review.observe(verifiedQueue)
+                review.endRead()
+                review.invalidate()
+                assertFalse(review.writable)
+
+                val holder =
+                    ChatInlineGoalQueueOwner(
+                        owner = owner,
+                        initialQueueReview = review,
+                        initialHeld = true,
+                        scope = this,
+                        featuresProvider = { modern },
+                        inspectDetachedProgressProvider = {},
+                    )
+                val recheckOnly = requireNotNull(holder.onResumeServerQueue)
+                val initialTick = holder.refreshTick
+
+                // Later observation makes the review writable; old callback must ONLY recheck, never resume.
+                review.beginRead(writing = false)
+                review.observe(verifiedQueue)
+                review.endRead()
+                assertTrue(review.writable)
+
+                recheckOnly()
+                advanceUntilIdle()
+                assertEquals(initialTick + 1, holder.refreshTick)
+                assertFalse(review.busy)
+                assertTrue(sprint.serverQueueResuming[session.key] != true)
+                assertNull(session.queueNotice)
+
+                // If snapshot itself changed from unverified (null epoch/gen) to verified, old click is ignored.
+                val unverified = verifiedQueue.copy(authorityEpoch = null, generation = null)
+                review.beginRead(writing = false)
+                review.observe(unverified)
+                review.endRead()
+                assertFalse(review.writable)
+                val staleUnverified = requireNotNull(holder.onResumeServerQueue)
+                review.beginRead(writing = false)
+                review.observe(verifiedQueue)
+                review.endRead()
+                assertTrue(review.writable)
+                staleUnverified()
+                advanceUntilIdle()
+                assertEquals(initialTick + 1, holder.refreshTick)
+                assertTrue(sprint.serverQueueResuming[session.key] != true)
+                assertNull(session.queueNotice)
+            } finally {
+                state.appScope.cancel()
+                profiles.close()
+                api.deactivate()
+            }
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun inlineGoalLostReceiptReconcilesReadOnlyWithoutResending() =
+        runTest {
+            val active = read(status = "active", revision = "r1").sessionGoal("epoch")!!
+            val paused = read(status = "paused", revision = "r2").sessionGoal("epoch")!!
+
+            suspend fun runCase(
+                readBehavior: suspend (Boolean) -> SessionGoalSnapshot?,
+            ): Pair<ChatInlineGoalQueueOwner, Int> {
+                val owner = inlineOwner()
+                var writes = 0
+                val fixture =
+                    AuthoritySocketFixture(
+                        reply = { method, _ ->
+                            when (method) {
+                                "session.control.read" -> read(status = "active", revision = "r1")
+                                "session.control" -> {
+                                    writes++
+                                    throw java.io.IOException("lost receipt")
+                                }
+                                else -> error("Unexpected $method")
+                            }
+                        },
+                    )
+                val conn = fixture.attach(receivePrompts = false, control = true)
+                val att = NativeAttachment("a", "a", JSONObject().put("replay_epoch", "epoch"))
+                val holder =
+                    ChatInlineGoalQueueOwner(
+                        owner = owner,
+                        initialQueueReview = null,
+                        initialHeld = false,
+                        scope = this,
+                        featuresProvider = { modern },
+                        inspectDetachedProgressProvider = {},
+                        attachAction = { _, block -> block(conn, att) },
+                        readGoalAction = { _, manual -> readBehavior(manual) },
+                    )
+                holder.updateGoalSnapshot(active)
+                holder.onPauseGoal?.invoke()
+                advanceUntilIdle()
+                return holder to writes
+            }
+
+            // Case 1: read-only reconcile fails -> clears old actionable card, zero resend.
+            val (failedHolder, failedWrites) = runCase { throw java.io.IOException("offline") }
+            assertEquals(1, failedWrites)
+            assertNull(failedHolder.goalSnapshot)
+            assertNull(failedHolder.visibleGoal)
+            assertNotNull(failedHolder.owner?.session?.queueNotice)
+
+            // Case 2: read-only reconcile returns unchanged r1 -> still unknown, clears old card, zero resend.
+            val (unchangedHolder, unchangedWrites) = runCase { active }
+            assertEquals(1, unchangedWrites)
+            assertNull(unchangedHolder.goalSnapshot)
+            assertNotNull(unchangedHolder.owner?.session?.queueNotice)
+
+            // Case 3: read-only reconcile returns acknowledged paused r2 -> adopts r2, old pause gone, zero resend.
+            val (ackedHolder, ackedWrites) = runCase { paused }
+            assertEquals(1, ackedWrites)
+            assertEquals(paused, ackedHolder.goalSnapshot)
+            assertNull(ackedHolder.onPauseGoal)
+            assertNotNull(ackedHolder.owner?.session?.queueNotice)
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun inlineGoalResumeOpensAndIsolatesContinuationReentryPerSession() =
+        runTest {
+            val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+            val ownerA = inlineOwner(prefs = prefs, sessionKey = "sA", sessionId = "a")
+            val ownerB = inlineOwner(prefs = prefs, sessionKey = "sB", sessionId = "b")
+            ownerA.session.input = "keep my draft"
+            val paused = read(status = "paused", revision = "before").sessionGoal("epoch")!!
+            val text = "继续执行 🚀"
+            val fixture =
+                AuthoritySocketFixture(
+                    reply = { method, _ ->
+                        when (method) {
+                            "session.control.read" -> read(status = "paused", revision = "before")
+                            "session.control" -> continuationReply(revision = "after", text = text)
+                            else -> error("Unexpected method $method")
+                        }
+                    },
+                )
+            val connection = fixture.attach(receivePrompts = false, control = true)
+            val attached = NativeAttachment("a", "a", JSONObject().put("replay_epoch", "epoch"))
+            val holderA =
+                ChatInlineGoalQueueOwner(
+                    owner = ownerA,
+                    initialQueueReview = null,
+                    initialHeld = false,
+                    scope = this,
+                    featuresProvider = { modern },
+                    inspectDetachedProgressProvider = {},
+                    attachAction = { _, block -> block(connection, attached) },
+                )
+            holderA.updateGoalSnapshot(paused)
+            val beforeRev = ownerA.session.workflow.revision
+
+            holderA.onResumeGoal?.invoke()
+            advanceUntilIdle()
+
+            // Saved goal-next, bumped revision, opened GoalControlDialog, preserved draft, zero prompt.submit.
+            assertEquals(beforeRev + 1, ownerA.session.workflow.revision)
+            assertTrue(ownerA.session.workflow.openGoal)
+            assertEquals("keep my draft", ownerA.session.input)
+            assertEquals(listOf("session.resume", "session.control.read", "session.control"), fixture.methods)
+            val saved = GoalContinuation.decode(ownerA.goalContinuationRaw())!!
+            assertEquals(text, saved.message)
+            assertFalse(saved.attempted)
+
+            // Closing the dialog preserves re-entry on A and never leaks to B.
+            ownerA.session.workflow.openGoal = false
+            assertNotNull(ownerA.goalContinuationRaw())
+            assertNull(ownerB.goalContinuationRaw())
+            assertFalse(ownerB.session.workflow.openGoal)
+
+            // Returning to A retains the exact continuation; second resume refuses with zero RPC.
+            assertEquals(saved, GoalContinuation.decode(ownerA.goalContinuationRaw()))
+            holderA.updateGoalSnapshot(paused)
+            holderA.onResumeGoal?.invoke()
+            advanceUntilIdle()
+            assertEquals(listOf("session.resume", "session.control.read", "session.control"), fixture.methods)
+            assertEquals("请先核对并清除上次继续提示，未恢复目标", ownerA.session.queueNotice)
+
+            // Attempted continuation cannot be submitted a second time.
+            assertTrue(
+                runCatching {
+                    connection.startGoalContinuation(
+                        "a",
+                        read(status = "active", revision = "after").sessionGoal("epoch")!!,
+                        saved.copy(attempted = true),
+                    ) {}
+                }.isFailure,
+            )
+
+            // Clearing goal-next and bumping revision unblocks subsequent resume.
+            prefs.edit().remove(ownerA.key("goal-next")).commit()
+            ownerA.session.workflow.revision++
+            assertNull(ownerA.goalContinuationRaw())
+            holderA.onResumeGoal?.invoke()
+            advanceUntilIdle()
+            assertEquals(
+                listOf(
+                    "session.resume",
+                    "session.control.read",
+                    "session.control",
+                    "session.control.read",
+                    "session.control",
                 ),
                 fixture.methods,
             )

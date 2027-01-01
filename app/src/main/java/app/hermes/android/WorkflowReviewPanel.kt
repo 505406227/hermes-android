@@ -44,11 +44,7 @@ internal fun WorkflowReviewPanel(
     val record = remember(raw) { WorkflowReview.decode(raw) }
     var review by remember(owner, raw) { mutableStateOf(false) }
     var discard by remember(owner, raw) { mutableStateOf(false) }
-    if (ui.openGoal && owner.allowed()) {
-        GoalControlDialog(owner, actions.supported, actions.followReplacement) {
-            ui.openGoal = false
-        }
-    }
+    PendingGoalContinuationHost(owner, actions.supported, actions.followReplacement, showBanner = true)
     if (ui.writing) {
         Box(
             modifier =

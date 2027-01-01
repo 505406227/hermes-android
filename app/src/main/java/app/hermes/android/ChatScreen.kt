@@ -290,6 +290,8 @@ internal fun ChatScreen(
     onPauseGoal: (() -> Unit)? = null,
     onResumeGoal: (() -> Unit)? = null,
     onDismissGoal: (() -> Unit)? = null,
+    goalContinuationOwner: SessionActionOwner? = null,
+    onFollowGoalContinuation: (() -> Unit)? = null,
     compactingContext: Boolean = false,
     contextCompacted: Boolean = false,
     scrollState: ScrollState = rememberScrollState(),
@@ -2301,6 +2303,8 @@ internal fun ChatScreen(
                     onPauseGoal = onPauseGoal,
                     onResumeGoal = onResumeGoal,
                     onDismissGoal = onDismissGoal,
+                    goalContinuationOwner = goalContinuationOwner,
+                    onFollowGoalContinuation = onFollowGoalContinuation,
                     promptMorph = activePromptMorph,
                     phoneAssistAccountIdentity = phoneAssistAccount?.storage?.identity ?: toolAccount?.storage?.identity,
                 )

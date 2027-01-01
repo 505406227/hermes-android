@@ -242,6 +242,8 @@ internal fun ChatComposer(
     onPauseGoal: (() -> Unit)? = null,
     onResumeGoal: (() -> Unit)? = null,
     onDismissGoal: (() -> Unit)? = null,
+    goalContinuationOwner: SessionActionOwner? = null,
+    onFollowGoalContinuation: (() -> Unit)? = null,
     promptMorph: ComposerPromptMorph? = null,
     phoneAssistAccountIdentity: String? = null,
 ) {
@@ -867,6 +869,13 @@ internal fun ChatComposer(
                         SideAttachmentDialog(nativeActions, draft, { sideDraft = null })
                     }
                 }
+            } else if (canMutateComposer && goalContinuationOwner != null) {
+                PendingGoalContinuationHost(
+                    owner = goalContinuationOwner,
+                    features = features,
+                    onStarted = onFollowGoalContinuation ?: {},
+                    showBanner = true,
+                )
             }
             reviewImages?.takeIf { allowDraft && writable }?.let { request ->
                 val imgValid = remember(request, composerAccess, composerSlot) { booleanArrayOf(true) }
@@ -984,8 +993,20 @@ internal fun ChatComposer(
                 val goalAccess = session.accessRevision
                 val goalSlot = session.composerSlot
                 val goalValid =
-                    remember(goalSnapshot?.epoch, goalAccess, goalSlot) { booleanArrayOf(true) }
-                DisposableEffect(goalSnapshot?.epoch, goalAccess, goalSlot) {
+                    remember(
+                        goalSnapshot?.epoch,
+                        goalSnapshot?.revision,
+                        goalSnapshot?.goal?.status,
+                        goalAccess,
+                        goalSlot,
+                    ) { booleanArrayOf(true) }
+                DisposableEffect(
+                    goalSnapshot?.epoch,
+                    goalSnapshot?.revision,
+                    goalSnapshot?.goal?.status,
+                    goalAccess,
+                    goalSlot,
+                ) {
                     onDispose { goalValid[0] = false }
                 }
                 ComposerGoalStrip(

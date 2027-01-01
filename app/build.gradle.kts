@@ -383,7 +383,7 @@ val kotlinPsiAuditClasspath =
     }
 
 tasks.register("writeKotlinPsiAuditClasspath") {
-    val files = kotlinPsiAuditClasspath
+    val files = objects.fileCollection().from(kotlinPsiAuditClasspath)
     val outputFile = layout.buildDirectory.file("audit/kotlin-psi-classpath.txt")
     inputs.files(files)
     outputs.file(outputFile)

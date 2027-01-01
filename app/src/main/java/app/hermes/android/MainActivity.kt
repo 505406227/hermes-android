@@ -9608,6 +9608,10 @@ internal fun Root(
                                                                     canChat(profile)
                                                             },
                                                             onInspectDetachedProgress = { coldStartRestore.retryHistory(session) },
+                                                            onFollowGoalTurn = {
+                                                                historyLoader.requestSessionHistory(session, force = true)
+                                                                observeDirectorySession(session)
+                                                            },
                                                             scope = scope,
                                                         )
                                                     val routeRefreshInFlight =
@@ -10833,6 +10837,8 @@ internal fun Root(
                                                         onPauseGoal = inlineGoalQueue.onPauseGoal,
                                                         onResumeGoal = inlineGoalQueue.onResumeGoal,
                                                         onDismissGoal = inlineGoalQueue.onDismissGoal,
+                                                        goalContinuationOwner = inlineGoalQueue.owner,
+                                                        onFollowGoalContinuation = inlineGoalQueue.onFollowGoalTurn,
                                                         serverQueueUnconfirmed =
                                                             isPrivateAuthority &&
                                                                 sprint.serverQueueUnconfirmed[session.key] == true,

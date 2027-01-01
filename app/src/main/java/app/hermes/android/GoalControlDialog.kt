@@ -1,10 +1,14 @@
 package app.hermes.android
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -21,11 +25,68 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+
+@Composable
+internal fun PendingGoalContinuationHost(
+    owner: SessionActionOwner,
+    features: HermesFeatures,
+    onStarted: () -> Unit,
+    showBanner: Boolean = true,
+) {
+    val ui = owner.session.workflow
+    val goalNextRaw = remember(owner, ui.revision) { owner.goalContinuationRaw() }
+    val goalNext = remember(goalNextRaw) { GoalContinuation.decode(goalNextRaw) }
+    if (ui.openGoal && owner.allowed()) {
+        GoalControlDialog(owner, features, onStarted) {
+            ui.openGoal = false
+        }
+    }
+    if (!showBanner || goalNextRaw == null || ui.writing || !owner.allowed()) return
+    val scheme = MaterialTheme.colorScheme
+    val label =
+        when {
+            goalNext == null -> "上次继续提示记录不完整，请核对当前目标"
+            goalNext.attempted ->
+                goalNext.receipt?.takeIf { it.session == owner.id }?.label
+                    ?: "继续提示结果未确认，不会自动重发"
+            else -> "目标已恢复，有待核对的继续提示，尚未发送"
+        }
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(bottom = 6.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(scheme.surfaceContainerLow, RoundedCornerShape(14.dp))
+                .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = scheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        HermesButton(
+            text = "核对提示",
+            style = HermesButtonStyle.Text,
+            onClick = { if (owner.allowed()) ui.openGoal = true },
+            modifier = Modifier.testTag("goal-continuation-review"),
+        )
+    }
+}
 
 @Composable
 internal fun GoalControlDialog(
@@ -76,6 +137,7 @@ internal fun GoalControlDialog(
             return false
         }
         next = value
+        owner.session.workflow.revision++
         return true
     }
 
@@ -132,7 +194,10 @@ internal fun GoalControlDialog(
                 if (change == null && kickoff == null && !openSession) {
                     // Reading a goal or a previous continuation must not resume work or clear notifications.
                     val stored = GoalContinuation.decode(owner.prefs.getString(nextKey, null))
-                    next = stored
+                    if (stored != next) {
+                        next = stored
+                        owner.session.workflow.revision++
+                    }
                     val receipt = stored?.receipt
                     if (receipt != null && receipt.session == owner.id && !receipt.status.terminal) {
                         val updated =
@@ -164,7 +229,10 @@ internal fun GoalControlDialog(
                         openRequired = false
                         if (change == null && kickoff == null) {
                             val stored = GoalContinuation.decode(owner.prefs.getString(nextKey, null))
-                            next = stored
+                            if (stored != next) {
+                                next = stored
+                                owner.session.workflow.revision++
+                            }
                             val receipt = stored?.receipt
                             if (receipt != null &&
                                 receipt.session == owner.id &&

@@ -364,7 +364,7 @@ class LocalModelsTest {
     @Test
     fun aTargetMustStillMatchAndASecondConsentNeverSurvivesDisconnect() =
         runBlocking {
-            val host = ModelHost(client, this) {}
+            val host = ModelHost(client, this, guard = {})
 
             suspend fun finish() =
                 kotlinx.coroutines.withTimeout(5_000L) {
@@ -429,7 +429,7 @@ class LocalModelsTest {
                         chain.proceed(chain.request())
                     }.build()
             val api = LocalModelsClient(server.url("/"), transport, "work")
-            val host = ModelHost(api, this) {}
+            val host = ModelHost(api, this, guard = {})
 
             suspend fun finish() =
                 kotlinx.coroutines.withTimeout(5_000L) {
@@ -468,7 +468,7 @@ class LocalModelsTest {
             host.networkChanged(true)
             host.networkChanged(false)
             host.consentToReadModels()
-            val reopened = ModelHost(api, this) {}
+            val reopened = ModelHost(api, this, guard = {})
             reopened.consentToReadModels()
             finish()
             assertEquals(4, server.requestCount)

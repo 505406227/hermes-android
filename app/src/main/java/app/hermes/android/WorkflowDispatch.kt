@@ -21,6 +21,8 @@ internal class WorkflowState {
 
 internal fun SessionActionOwner.workflowRaw() = prefs.getString(key("workflow"), null)
 
+internal fun SessionActionOwner.goalContinuationRaw(): String? = prefs.getString(key("goal-next"), null)
+
 internal fun SessionActionOwner.saveWorkflow(
     expected: String?,
     value: WorkflowReview?,

@@ -1,8 +1,11 @@
 package app.hermes.android
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -48,6 +51,7 @@ class ParallelPlanSubmitterTest {
         var forkLinks: List<SessionForkLink> = emptyList()
         var policyOverride: ((SessionState, SessionIdentityIndex) -> SessionWritePolicy)? = null
         var onReceiptCheck: (suspend (String?, String, String) -> Boolean)? = null
+        var onStartNative: (suspend (SessionState, String, String) -> Boolean)? = null
         var startNativeResult = true
 
         var receiptCalls = 0
@@ -55,6 +59,7 @@ class ParallelPlanSubmitterTest {
         var lastFromNativeCreate: Boolean? = null
         val quarantined = mutableListOf<SessionState>()
         val discarded = mutableListOf<DiscardCall>()
+        val discardResults = mutableListOf<Boolean>()
         val started = mutableListOf<StartCall>()
 
         override fun isLogged(): Boolean = logged
@@ -122,12 +127,13 @@ class ParallelPlanSubmitterTest {
             expectedStoredId: String?,
         ): Boolean {
             discarded += DiscardCall(session, originalSessionId, originalProfile, expectedStoredId)
-            return state.discardUnusedFreshSession(
-                session,
-                originalSessionId,
-                originalProfile,
-                expectedStoredId = expectedStoredId,
-            )
+            return state
+                .discardUnusedFreshSession(
+                    session,
+                    originalSessionId,
+                    originalProfile,
+                    expectedStoredId = expectedStoredId,
+                ).also { discardResults += it }
         }
 
         override suspend fun startNative(
@@ -136,7 +142,7 @@ class ParallelPlanSubmitterTest {
             key: String,
         ): Boolean {
             started += StartCall(target, text, key)
-            return startNativeResult
+            return onStartNative?.invoke(target, text, key) ?: startNativeResult
         }
     }
 
@@ -521,5 +527,92 @@ class ParallelPlanSubmitterTest {
             assertTrue(submitter.submit("alpha", 7, "pending-child", "hello", "idem-pending"))
             assertEquals(1, ports.started.size)
             assertSame(pendingSession, ports.started.single().target)
+        }
+
+    @Test
+    fun startNativeSuspendWithSlotSwapPreservesReplacementSession() =
+        runTest {
+            val gate = CompletableDeferred<Boolean>()
+            ports.onStartNative = { _, _, _ -> gate.await() }
+
+            var submitResult: Boolean? = null
+            val job =
+                launch {
+                    submitResult = submitter.submit("alpha", 7, "fresh-swap", "hello", "key-swap")
+                }
+            runCurrent()
+
+            val original = state.sessions.values.single { it.sessionId == "fresh-swap" }
+            val replacement =
+                SessionState(original.key).apply {
+                    botProfile = "alpha"
+                    sessionId = "fresh-swap"
+                    sourceChannel = "local"
+                }
+            state.sessions[original.key] = replacement
+
+            gate.complete(false)
+            runCurrent()
+            job.join()
+
+            assertEquals(false, submitResult)
+            assertEquals(1, ports.started.size)
+            assertEquals(1, ports.discarded.size)
+            assertEquals(listOf(false), ports.discardResults)
+            assertSame(replacement, state.sessions[original.key])
+            assertTrue(original.key in state.order)
+        }
+
+    @Test
+    fun sameKeyApprovalAndPendingReentryRejectsWithoutDeletionOrResend() =
+        runTest {
+            val gate = CompletableDeferred<Boolean>()
+            ports.onStartNative = { target, _, key ->
+                target.live =
+                    LiveTurn(createKey = key).apply {
+                        parts =
+                            listOf(
+                                Part.Approval(
+                                    requestId = "req-1",
+                                    command = "echo hi",
+                                    description = "Approve",
+                                    choices = listOf("allow", "deny"),
+                                ),
+                            )
+                    }
+                target.nativePending = NativeCheckpoint()
+                target.lastCreateKey = key
+                gate.await()
+            }
+
+            var firstResult: Boolean? = null
+            val firstJob =
+                launch {
+                    firstResult = submitter.submit("alpha", 7, "fresh-pending", "hello", "same-key")
+                }
+            runCurrent()
+
+            val tracked = state.sessions.values.single { it.sessionId == "fresh-pending" }
+            assertTrue(tracked.live?.hasOpenApproval == true)
+            assertEquals(1, ports.started.size)
+
+            assertTrue(submitter.submit("alpha", 7, "fresh-pending", "hello", "same-key"))
+            assertEquals(1, ports.started.size)
+            assertTrue(ports.discarded.isEmpty())
+            assertSame(tracked, state.sessions[tracked.key])
+
+            gate.complete(false)
+            runCurrent()
+            firstJob.join()
+
+            assertEquals(false, firstResult)
+            assertEquals(1, ports.started.size)
+            assertEquals(1, ports.discarded.size)
+            assertEquals(listOf(false), ports.discardResults)
+            assertSame(tracked, state.sessions[tracked.key])
+            assertTrue(tracked.key in state.order)
+            assertTrue(tracked.live?.hasOpenApproval == true)
+            assertNotNull(tracked.nativePending)
+            assertEquals("same-key", tracked.lastCreateKey)
         }
 }
