@@ -246,10 +246,13 @@ class RealAppFixesVisualDeviceTest {
                             onApproval = { _, _, _ -> },
                             onClarify = { _, _, _ -> },
                             onBranch = {},
-                            serverQueueHeld = serverQueueHeld,
-                            serverQueueCount = serverQueueCount,
-                            serverQueueUnconfirmed = serverQueueUnconfirmed,
-                            onResumeServerQueue = if (serverQueueHeld) ({}) else null,
+                            serverQueue =
+                                ServerQueueControls(
+                                    held = serverQueueHeld,
+                                    count = serverQueueCount,
+                                    unconfirmed = serverQueueUnconfirmed,
+                                    onResume = if (serverQueueHeld) ({}) else null,
+                                ),
                             sessionChoices = choices,
                             timelineRemoteEntries = remoteEntries,
                             statusBarConfig = statusBarConfig,

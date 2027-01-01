@@ -93,7 +93,7 @@ internal fun WorkspaceHeader(
         title = title,
         modifier = modifier,
         subtitle = instance,
-        navigation = { HermesIconTouchButton(HermesIcon.Back, navigationBackLabel(), onBack) },
+        navigation = { HermesIconTouchButton(HermesIcon.Back, stringResource(R.string.parity_top_back), onBack) },
         trailingExtra = {
             HermesIconTouchButton(HermesIcon.Search, stringResource(R.string.parity_setup_search), onSearch)
         },

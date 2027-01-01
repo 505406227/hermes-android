@@ -1049,4 +1049,98 @@ class GoalControlTest {
             holder.applyPassiveGoalRead(owner, route, busyReadSeq, busyReadOpGen, snap1)
             assertEquals(snap2, holder.goalSnapshot)
         }
+
+    @Test
+    fun inlineGoalPostWriteReconcile401TriggersUnauthorizedAndKeepsUnconfirmed() =
+        runBlocking {
+            val active = read(status = "active", revision = "r1").sessionGoal("epoch")!!
+            var unauthorizedAuth: Int? = null
+            var writes = 0
+            val session =
+                SessionState("s401").apply {
+                    sessionId = "a"
+                    botProfile = "default"
+                }
+            val owner =
+                SessionActionOwner(
+                    controller = OfflineComposerFixture().controller(),
+                    session = session,
+                    profile = "default",
+                    auth = 7,
+                    prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs(),
+                    onUnauthorized = { unauthorizedAuth = it },
+                    current = { true },
+                )
+            val fixture =
+                AuthoritySocketFixture(
+                    reply = { method, _ ->
+                        when (method) {
+                            "session.control.read" -> read(status = "active", revision = "r1")
+                            "session.control" -> {
+                                writes++
+                                throw java.io.IOException("lost receipt")
+                            }
+                            else -> error("Unexpected $method")
+                        }
+                    },
+                )
+            val conn = fixture.attach(receivePrompts = false, control = true)
+            val att = NativeAttachment("a", "a", JSONObject().put("replay_epoch", "epoch"))
+            val outcome =
+                executeInlineGoalAction(
+                    owner = owner,
+                    before = active,
+                    action = GoalAction.Pause,
+                    features = modern,
+                    readGoal = { throw ApiException("expired", 401) },
+                    attach = { _, block -> block(conn, att) },
+                )
+            assertEquals(1, writes)
+            assertEquals(7, unauthorizedAuth)
+            assertTrue(outcome is InlineGoalActionOutcome.Unconfirmed)
+            assertNull(outcome.updated)
+            assertEquals("请重新登录", outcome.notice)
+        }
+
+    @Test
+    fun nonStringGoalContinuationCorruptionDoesNotThrowAndClearsSafely() {
+        val backing = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val strictPrefs =
+            object : SharedPreferences by backing {
+                override fun getString(
+                    key: String?,
+                    defValue: String?,
+                ): String? {
+                    val value = backing.all[key] ?: return defValue
+                    if (value !is String) throw ClassCastException("Expected String for $key")
+                    return value
+                }
+            }
+        val owner = inlineOwner(prefs = strictPrefs, sessionKey = "sInt", sessionId = "i")
+        val nextKey = owner.key("goal-next")
+        strictPrefs.edit().putInt(nextKey, 42).commit()
+
+        assertTrue(owner.hasGoalContinuationRecord())
+        assertNull(owner.goalContinuationRaw())
+        assertFalse(
+            owner.saveGoalContinuationIfCurrent(
+                expectedRaw = null,
+                expectedPresent = false,
+                value = "new-value",
+            ),
+        )
+        assertTrue(owner.hasGoalContinuationRecord())
+        assertEquals(42, strictPrefs.all[nextKey])
+
+        val revBefore = owner.session.workflow.revision
+        assertTrue(
+            owner.saveGoalContinuationIfCurrent(
+                expectedRaw = null,
+                expectedPresent = true,
+                value = null,
+            ),
+        )
+        assertFalse(owner.hasGoalContinuationRecord())
+        assertEquals(revBefore + 1, owner.session.workflow.revision)
+    }
 }

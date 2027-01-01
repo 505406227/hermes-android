@@ -4,6 +4,85 @@ import android.content.SharedPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 
+/** Click intent captured at user action time so late turn mutations never upgrade an inspect into a resend. */
+internal enum class RetryLastIntent {
+    /** Read-only verification ("核对结果"). Never connects to submit or replays. */
+    InspectOnly,
+
+    /** Retry-in-place without explicit replay confirmation (submits only when strictly BeforeAdmission). */
+    RetryIfUnaccepted,
+
+    /** Explicit user confirmation ("确认重试"). Allows single-use replay for RetryMessage or BeforeAdmission submit. */
+    ConfirmReplay,
+}
+
+/** Immutable turn identity captured when a retry/inspect affordance is presented or clicked. */
+internal data class RetryLastIdentity(
+    val turn: LiveTurn,
+    val native: NativeTurnStream,
+    val createKey: String,
+    val admissionId: String,
+    val generation: Long?,
+    val recoveryAction: NativeRecoveryAction,
+) {
+    fun matches(
+        currentTurn: LiveTurn,
+        currentNative: NativeTurnStream,
+        currentAction: NativeRecoveryAction,
+    ): Boolean =
+        turn === currentTurn &&
+            native === currentNative &&
+            createKey == currentTurn.createKey &&
+            admissionId == currentNative.admissionId &&
+            generation == currentNative.generation &&
+            recoveryAction == currentAction
+}
+
+/** Click-time intent paired with optional immutable turn identity for `TurnSettlementController.retryLast`. */
+internal data class RetryLastRequest(
+    val intent: RetryLastIntent,
+    val identity: RetryLastIdentity? = null,
+) {
+    fun matches(
+        currentTurn: LiveTurn,
+        currentNative: NativeTurnStream,
+        currentAction: NativeRecoveryAction,
+    ): Boolean = identity?.matches(currentTurn, currentNative, currentAction) ?: true
+
+    companion object {
+        fun capture(
+            intent: RetryLastIntent,
+            turn: LiveTurn,
+            native: NativeTurnStream,
+            recoveryAction: NativeRecoveryAction,
+        ): RetryLastRequest =
+            RetryLastRequest(
+                intent = intent,
+                identity =
+                    RetryLastIdentity(
+                        turn = turn,
+                        native = native,
+                        createKey = turn.createKey,
+                        admissionId = native.admissionId,
+                        generation = native.generation,
+                        recoveryAction = recoveryAction,
+                    ),
+            )
+
+        fun inspectOnly(
+            turn: LiveTurn,
+            native: NativeTurnStream,
+            recoveryAction: NativeRecoveryAction = NativeRecoveryAction.Reconnect,
+        ): RetryLastRequest = capture(RetryLastIntent.InspectOnly, turn, native, recoveryAction)
+
+        fun confirmReplay(
+            turn: LiveTurn,
+            native: NativeTurnStream,
+            recoveryAction: NativeRecoveryAction,
+        ): RetryLastRequest = capture(RetryLastIntent.ConfirmReplay, turn, native, recoveryAction)
+    }
+}
+
 /**
  * Outcome returned by `TurnSettlementPorts.evaluateRetryLast` so `TurnSettlementController` never
  * reaches directly into `TaskAccess`, `BotProfilePreferences`, or error-recovery controllers.
@@ -475,7 +554,7 @@ internal interface TurnSettlementPorts {
         s: SessionState,
         turn: LiveTurn,
         action: NativeRecoveryAction,
-        confirmReplay: Boolean,
+        request: RetryLastRequest,
     ): RetryLastPlan
 
     fun handle401(genAtRequest: Int)
@@ -890,4 +969,9 @@ internal class TurnOrchestrator(
         s: SessionState,
         confirmReplay: Boolean = false,
     ): Boolean = settlement.retryLast(s, confirmReplay)
+
+    fun retryLast(
+        s: SessionState,
+        request: RetryLastRequest,
+    ): Boolean = settlement.retryLast(s, request)
 }

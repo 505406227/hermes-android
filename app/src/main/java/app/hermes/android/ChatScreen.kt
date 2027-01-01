@@ -175,6 +175,7 @@ internal fun ChatScreen(
     onApproval: (LiveTurn, Part.Approval, String) -> Unit,
     onClarify: (LiveTurn, Part.Clarify, Boolean) -> Unit,
     onRetry: () -> Unit,
+    onRetryAction: ((RetryLastRequest) -> Unit)? = null,
     onRetryHistory: () -> Unit,
     onReviewRunning: ((LiveTurn) -> Unit)? = null,
     onTakeOver: ((LiveTurn) -> Unit)? = null,
@@ -231,12 +232,7 @@ internal fun ChatScreen(
     onCheckPendingRewindProgress: (() -> Unit)? = null,
     onBringBackPendingRewindDraft: ((DraftReplacement) -> Boolean)? = null,
     onDismissPendingRewind: (() -> Unit)? = null,
-    serverQueueHeld: Boolean = false,
-    serverQueueCount: Int = 0,
-    serverQueueUnconfirmed: Boolean = false,
-    serverQueueResuming: Boolean = false,
-    serverQueueError: String? = null,
-    onResumeServerQueue: (() -> Unit)? = null,
+    serverQueue: ServerQueueControls = ServerQueueControls(),
     moaProgress: MoaTurnProgress = MoaTurnProgress(),
     moaReferencesByRowId: Map<Long, List<MoaReferenceOutput>> = emptyMap(),
     moaAggregatorByRowId: Map<Long, String> = emptyMap(),
@@ -278,20 +274,8 @@ internal fun ChatScreen(
     onOpenAnalytics: (() -> Unit)? = null,
     onConversationDisplayed: (@Composable (Boolean) -> Unit)? = null,
     composerLayoutVariant: ComposerLayoutVariant = ComposerLayoutVariant.UnifiedTwoRow,
-    serverQueueRows: List<ServerQueueRow> = emptyList(),
-    onDiscardLost: ((ServerQueueRow) -> Unit)? = null,
-    onCancelServerRow: ((ServerQueueRow) -> Unit)? = null,
-    detachedHold: InlineDetachedHold? = null,
-    onRecheckDetachedHold: (() -> Unit)? = null,
-    onInspectDetachedProgress: (() -> Unit)? = null,
-    onKeepDetachedPaused: (() -> Unit)? = null,
-    goalSnapshot: SessionGoalSnapshot? = null,
-    goalBusy: Boolean = false,
-    onPauseGoal: (() -> Unit)? = null,
-    onResumeGoal: (() -> Unit)? = null,
-    onDismissGoal: (() -> Unit)? = null,
-    goalContinuationOwner: SessionActionOwner? = null,
-    onFollowGoalContinuation: (() -> Unit)? = null,
+    detachedHold: DetachedHoldControls = DetachedHoldControls(),
+    goalStrip: GoalStripControls = GoalStripControls(),
     compactingContext: Boolean = false,
     contextCompacted: Boolean = false,
     scrollState: ScrollState = rememberScrollState(),
@@ -1848,6 +1832,7 @@ internal fun ChatScreen(
                                             liveSnapshot = folds.live,
                                             moaProgress = moaProgress,
                                             onRetry = onRetry,
+                                            onRetryAction = onRetryAction,
                                             onRefreshUnavailableRoute = onRefreshUnavailableRoute,
                                             onReviewRunning = onReviewRunning,
                                             onTakeOver = onTakeOver,
@@ -1932,7 +1917,7 @@ internal fun ChatScreen(
             }
         val imeOpen = WindowInsets.ime.getBottom(density) > 0
         val imeCoversFeed = availableHeight < 220.dp && imeOpen
-        val foldQueue = imeCoversFeed && queue.entries.isNotEmpty() && !serverQueueHeld
+        val foldQueue = imeCoversFeed && queue.entries.isNotEmpty() && !serverQueue.held
         val needsAnswer = live != null && !live.finished && live.promptParts.any(Part::pendingQuestionOrApproval)
         val compactComposer =
             imeCoversFeed ||
@@ -1973,7 +1958,7 @@ internal fun ChatScreen(
             rawVisibleHint != null &&
                 queueOwnedIssue &&
                 !foldQueue &&
-                (queue.paused || serverQueueHeld) &&
+                (queue.paused || serverQueue.held) &&
                 (
                     rawVisibleHint.contains("已暂停") ||
                         rawVisibleHint.contains("查看队列") ||
@@ -2268,12 +2253,12 @@ internal fun ChatScreen(
                             { requestReplacement(DraftReplacement(session, record.draftText, record)) }
                         },
                     onDismissPendingRewind = onDismissPendingRewind,
-                    serverQueueHeld = serverQueueHeld,
-                    serverQueueCount = serverQueueCount,
-                    serverQueueUnconfirmed = serverQueueUnconfirmed,
-                    serverQueueResuming = serverQueueResuming,
-                    serverQueueError = serverQueueError,
-                    onResumeServerQueue = onResumeServerQueue,
+                    serverQueueHeld = serverQueue.held,
+                    serverQueueCount = serverQueue.count,
+                    serverQueueUnconfirmed = serverQueue.unconfirmed,
+                    serverQueueResuming = serverQueue.resuming,
+                    serverQueueError = serverQueue.error,
+                    onResumeServerQueue = serverQueue.onResume,
                     sessionChoices = if (minimal) null else sessionChoices,
                     availableHeight = minOf(maxHeight, availableHeight),
                     status = status,
@@ -2291,20 +2276,20 @@ internal fun ChatScreen(
                     mentionCandidates = mentionCandidates,
                     onConfirmWorkflowTurn = onConfirmWorkflowTurn,
                     layoutVariant = composerLayoutVariant,
-                    serverQueueRows = serverQueueRows,
-                    onDiscardLost = onDiscardLost,
-                    onCancelServerRow = onCancelServerRow,
-                    detachedHold = detachedHold,
-                    onRecheckDetachedHold = onRecheckDetachedHold,
-                    onInspectDetachedProgress = onInspectDetachedProgress,
-                    onKeepDetachedPaused = onKeepDetachedPaused,
-                    goalSnapshot = goalSnapshot,
-                    goalBusy = goalBusy,
-                    onPauseGoal = onPauseGoal,
-                    onResumeGoal = onResumeGoal,
-                    onDismissGoal = onDismissGoal,
-                    goalContinuationOwner = goalContinuationOwner,
-                    onFollowGoalContinuation = onFollowGoalContinuation,
+                    serverQueueRows = serverQueue.rows,
+                    onDiscardLost = serverQueue.onDiscardLost,
+                    onCancelServerRow = serverQueue.onCancelRow,
+                    detachedHold = detachedHold.hold,
+                    onRecheckDetachedHold = detachedHold.onRecheck,
+                    onInspectDetachedProgress = detachedHold.onInspect,
+                    onKeepDetachedPaused = detachedHold.onKeepPaused,
+                    goalSnapshot = goalStrip.snapshot,
+                    goalBusy = goalStrip.busy,
+                    onPauseGoal = goalStrip.onPause,
+                    onResumeGoal = goalStrip.onResume,
+                    onDismissGoal = goalStrip.onDismiss,
+                    goalContinuationOwner = goalStrip.continuationOwner,
+                    onFollowGoalContinuation = goalStrip.onFollowContinuation,
                     promptMorph = activePromptMorph,
                     phoneAssistAccountIdentity = phoneAssistAccount?.storage?.identity ?: toolAccount?.storage?.identity,
                 )
@@ -2382,7 +2367,7 @@ internal fun ChatScreen(
     }
 
     if (statusDialog && allowHistory) {
-        ComposerStatusDialog(session, sessionChoices?.state, serverQueueHeld, serverQueueCount) { statusDialog = false }
+        ComposerStatusDialog(session, sessionChoices?.state, serverQueue.held, serverQueue.count) { statusDialog = false }
     }
 
     pendingRetry?.let { review ->
@@ -2394,7 +2379,11 @@ internal fun ChatScreen(
                 val question = review.question
                 when {
                     reason != null -> session.queueNotice = reason
-                    review.recovery != null -> if (review.draft.place("")) onRetry()
+                    review.recovery != null ->
+                        if (review.draft.place("")) {
+                            val req = review.retryRequest()
+                            if (req != null && onRetryAction != null) onRetryAction(req) else onRetry()
+                        }
                     question == null || !canRegenerateLast || regenerateBusy ->
                         session.queueNotice = "请先核对上次问题。"
                     review.asNew -> if (review.draft.place(question.plainText)) onSend(question.plainText)
@@ -3093,6 +3082,7 @@ private fun LiveItem(
     pendingStop: String?,
     hasRecoveryActions: Boolean,
     onRetry: () -> Unit,
+    onRetryAction: ((RetryLastRequest) -> Unit)? = null,
     onRefreshUnavailableRoute: (() -> Unit)? = null,
     toolFullOutputs: Map<ToolOutputKey, ToolFullOutputUiState> = emptyMap(),
     onLoadToolFullOutput: ((Part.Tool) -> Unit)? = null,
@@ -3171,17 +3161,23 @@ private fun LiveItem(
                     }
                 is Part.Clarify -> ClarificationCard(p, part, emptyMap(), false, null, { _, _ -> }, onSubmit = {})
                 is Part.Approval -> ApprovalCard(p, part, busy = false, available = false, onSubmit = {})
-                is Part.Error ->
-                    if (part.retryable && live.native?.recoveryAction == NativeRecoveryAction.Reconnect) {
+                is Part.Error -> {
+                    val native = live.native
+                    if (part.retryable && native?.recoveryAction == NativeRecoveryAction.Reconnect) {
+                        val inspectAction =
+                            remember(live, native, live.createKey, native.admissionId, native.generation) {
+                                RetryLastRequest.inspectOnly(live, native, NativeRecoveryAction.Reconnect)
+                            }
                         ErrorRetryRow(
                             p,
                             part.text,
-                            onRefreshUnavailableRoute ?: onRetry,
+                            onRefreshUnavailableRoute ?: { onRetryAction?.invoke(inspectAction) ?: onRetry() },
                             actionLabel = if (onRefreshUnavailableRoute != null) "刷新状态" else "核对结果",
                         )
                     } else {
                         ErrorLine(part.text)
                     }
+                }
                 is Part.Note -> NoteLine(part.text)
                 is Part.Interim -> if (live.native != null) InterimBlock(p, part.text)
                 is Part.Reasoning, is Part.Subagent, is Part.DelegationNotice -> Unit
@@ -3197,39 +3193,88 @@ private fun LiveItem(
                             if (onRefreshUnavailableRoute != null) {
                                 ErrorRetryRow(p, notice, onRefreshUnavailableRoute, actionLabel = "刷新状态")
                             } else {
-                                var confirm by remember(live, native, native.admissionId) { mutableStateOf(false) }
-                                ErrorRetryRow(p, notice, { confirm = true }, actionLabel = "核对后重试")
-                                if (confirm) {
+                                var pendingConfirm by
+                                    remember(live, native, live.createKey, native.admissionId, native.generation) {
+                                        mutableStateOf<RetryLastRequest?>(null)
+                                    }
+                                val inspectAction =
+                                    remember(live, native, live.createKey, native.admissionId, native.generation) {
+                                        RetryLastRequest.inspectOnly(
+                                            live,
+                                            native,
+                                            NativeRecoveryAction.RetryMessage,
+                                        )
+                                    }
+                                val confirmSnapshot =
+                                    remember(live, native, live.createKey, native.admissionId, native.generation) {
+                                        RetryLastRequest.confirmReplay(
+                                            live,
+                                            native,
+                                            NativeRecoveryAction.RetryMessage,
+                                        )
+                                    }
+                                ErrorRetryRow(
+                                    p,
+                                    notice,
+                                    { onRetryAction?.invoke(inspectAction) ?: onRetry() },
+                                    actionLabel = "核对结果",
+                                )
+                                androidx.compose.material3.TextButton(
+                                    onClick = { pendingConfirm = confirmSnapshot },
+                                ) {
+                                    Text("核对后重试")
+                                }
+                                pendingConfirm?.let { confirmRequest ->
                                     HermesConfirmDialog(
                                         title = "再次提交原消息？",
                                         impact = "Hermes 可能已经收到消息。请先检查原记录和工具结果，避免重复执行或扣费。",
-                                        confirmLabel = "重试原消息",
+                                        confirmLabel = "确认重试",
                                         cancelLabel = "返回查看",
                                         destructive = true,
                                         onConfirm = {
-                                            confirm = false
-                                            onRetry()
+                                            pendingConfirm = null
+                                            if (onRetryAction != null) {
+                                                onRetryAction(confirmRequest)
+                                            } else {
+                                                onRetry()
+                                            }
                                         },
-                                        onDismiss = { confirm = false },
+                                        onDismiss = { pendingConfirm = null },
                                     )
                                 }
                             }
                         }
                     NativeRecoveryAction.BeforeAdmission ->
                         if (!hasRecoveryActions) {
+                            val retrySnapshot =
+                                remember(live, native, live.createKey, native.admissionId, native.generation) {
+                                    RetryLastRequest.confirmReplay(
+                                        live,
+                                        native,
+                                        NativeRecoveryAction.BeforeAdmission,
+                                    )
+                                }
                             ErrorRetryRow(
                                 p,
                                 notice,
-                                onRefreshUnavailableRoute ?: onRetry,
+                                onRefreshUnavailableRoute ?: { onRetryAction?.invoke(retrySnapshot) ?: onRetry() },
                                 actionLabel = if (onRefreshUnavailableRoute != null) "刷新状态" else "重试原消息",
                             )
                         }
                     NativeRecoveryAction.Reconnect ->
                         if (!hasRecoveryActions) {
+                            val inspectAction =
+                                remember(live, native, live.createKey, native.admissionId, native.generation) {
+                                    RetryLastRequest.inspectOnly(
+                                        live,
+                                        native,
+                                        NativeRecoveryAction.Reconnect,
+                                    )
+                                }
                             ErrorRetryRow(
                                 p,
                                 notice,
-                                onRefreshUnavailableRoute ?: onRetry,
+                                onRefreshUnavailableRoute ?: { onRetryAction?.invoke(inspectAction) ?: onRetry() },
                                 actionLabel = if (onRefreshUnavailableRoute != null) "刷新状态" else "核对结果",
                             )
                         }

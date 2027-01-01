@@ -1,0 +1,586 @@
+package app.hermes.android
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RootWorkspaceLayerHostTest {
+    private fun owner(
+        profile: String = "alpha",
+        server: String = "https://host.example",
+        grant: Long = 10L,
+    ) = TaskOwner(
+        server = server,
+        account = "acct-1",
+        login = 3,
+        authentication = 7L,
+        profile = profile,
+        grant = grant,
+        profileEpoch = 1L to 2L,
+    )
+
+    private fun room(
+        profile: String = "alpha",
+        id: String = "room-1",
+        name: String = "Design",
+    ) = HostedGroupRoom(
+        profile = profile,
+        id = id,
+        name = name,
+        members = emptyList(),
+        created = true,
+        updatedAt = 100L,
+    )
+
+    private fun artifact(
+        profile: String = "alpha",
+        id: String = "art-1",
+        sessionId: String = "sid-1",
+    ) = SafeLibraryArtifact(
+        id = id,
+        kind = LibraryArtifactKind.ATTACHMENT,
+        title = "Spec",
+        subtitle = "md",
+        sessionId = sessionId,
+        profile = profile,
+        sessionTitle = "Chat",
+        timestampMs = 1_000L,
+    )
+
+    private fun tracked(
+        profile: String = "alpha",
+        server: String = "https://host.example",
+        sessionId: String = "sid-1",
+        slug: String = "report",
+    ) = TrackedArtifact(
+        scope =
+            ArtifactSession(
+                account = "acct-1",
+                server = server,
+                profile = profile,
+                sessionId = sessionId,
+            ),
+        slug = slug,
+        title = "Report",
+        kind = ArtifactFilterKind.FILE,
+        versions =
+            listOf(
+                ArtifactVersion(
+                    versionNumber = 1,
+                    contentHash = "hash-1",
+                    timestampMs = 1_000L,
+                    sourceKind = ArtifactSourceKind.TOOL_OUTPUT,
+                ),
+            ),
+    )
+
+    private fun scheduleTask(
+        id: String = "job-1",
+        profile: String = "alpha",
+    ) = ScheduledTask(
+        id = id,
+        name = "Digest",
+        prompt = "Summarize",
+        schedule = TaskSchedule(kind = "cron", value = "0 9 * * *", display = "Daily 9am"),
+        enabled = true,
+        state = "idle",
+        next = "",
+        last = "",
+        lastStatus = "",
+        lastError = "",
+        deliveryError = "",
+        profile = profile,
+    )
+
+    private fun directorySession(
+        profile: String = "alpha",
+        rawId: String = "sid-1",
+        aliases: Set<String> = emptySet(),
+    ): DirectorySession {
+        val qualified = profileSessionKey(profile, rawId)
+        return DirectorySession(
+            sessionId = qualified,
+            aliases = aliases,
+            title = "Thread",
+            startedAt = 10L,
+            running = false,
+        )
+    }
+
+    @Test
+    fun workspaceSourceProfileAndOwnerGuardsEnforceProfileAndRetention() {
+        val alphaOwner = owner("alpha")
+        val betaOwner = owner("beta")
+        val art = artifact(profile = "alpha", id = "art-1")
+
+        assertEquals(
+            "alpha",
+            workspaceSourceProfile(HermesWorkspace.Schedule(sourceProfile = "alpha")),
+        )
+        assertEquals(
+            "alpha",
+            workspaceSourceProfile(HermesWorkspace.Plans(route = ParallelRoute.Library, profile = "alpha")),
+        )
+        assertEquals("alpha", workspaceSourceProfile(HermesWorkspace.Library(profile = "alpha")))
+        assertNull(workspaceSourceProfile(HermesWorkspace.Settings(profile = "alpha")))
+        assertNull(workspaceSourceProfile(HermesWorkspace.Directory(HomeTab.Activity)))
+
+        assertFalse(
+            isSettingsOwnerMismatch(
+                HermesWorkspace.Settings(profile = "alpha", requestedOwner = alphaOwner),
+                retainsOwner = { it == alphaOwner },
+            ),
+        )
+        assertTrue(
+            isSettingsOwnerMismatch(
+                HermesWorkspace.Settings(profile = "alpha", requestedOwner = betaOwner),
+                retainsOwner = { true },
+            ),
+        )
+        assertTrue(
+            isSettingsOwnerMismatch(
+                HermesWorkspace.Settings(profile = "alpha", requestedOwner = alphaOwner),
+                retainsOwner = { false },
+            ),
+        )
+
+        assertFalse(
+            isLibraryAccessMismatch(
+                HermesWorkspace.Library("alpha", "art-1", alphaOwner, art),
+                retainsOwner = { it == alphaOwner },
+                canReadArtifact = { it === art },
+            ),
+        )
+        assertTrue(
+            isLibraryAccessMismatch(
+                HermesWorkspace.Library("alpha", "art-2", alphaOwner, art),
+                retainsOwner = { true },
+                canReadArtifact = { true },
+            ),
+        )
+        assertTrue(
+            isLibraryAccessMismatch(
+                HermesWorkspace.Library("alpha", "art-1", alphaOwner, art),
+                retainsOwner = { true },
+                canReadArtifact = { false },
+            ),
+        )
+        assertTrue(
+            isScheduleOwnerMismatch(
+                HermesWorkspace.Schedule(sourceProfile = "beta", requestedOwner = alphaOwner),
+                retainsOwner = { true },
+            ),
+        )
+        assertFalse(
+            isScheduleOwnerMismatch(
+                HermesWorkspace.Schedule(sourceProfile = "alpha", requestedOwner = alphaOwner),
+                retainsOwner = { true },
+            ),
+        )
+        assertTrue(
+            canOpenTeammateTarget(
+                TeammateDeliveryWait("d1", "alpha", "@alpha", "waiting", canNavigateToTarget = true),
+                canDisplayProfile = { it == "alpha" },
+            ),
+        )
+        assertFalse(
+            canOpenTeammateTarget(
+                TeammateDeliveryWait("d1", "alpha", "@alpha", "waiting", canNavigateToTarget = false),
+                canDisplayProfile = { true },
+            ),
+        )
+        assertFalse(
+            canOpenTeammateTarget(
+                TeammateDeliveryWait("d1", "alpha", "@alpha", "waiting", canNavigateToTarget = true),
+                canDisplayProfile = { false },
+            ),
+        )
+    }
+
+    @Test
+    fun canPlacePrivateDraftRequiresRecipientMatchAndExitGuards() {
+        assertTrue(
+            canPlacePrivateDraft(
+                recipientMatches = true,
+                canLeaveWorkspace = true,
+                canLeavePane = true,
+            ),
+        )
+        assertFalse(
+            canPlacePrivateDraft(
+                recipientMatches = false,
+                canLeaveWorkspace = true,
+                canLeavePane = true,
+            ),
+        )
+        assertFalse(
+            canPlacePrivateDraft(
+                recipientMatches = true,
+                canLeaveWorkspace = false,
+                canLeavePane = true,
+            ),
+        )
+        assertFalse(
+            canPlacePrivateDraft(
+                recipientMatches = true,
+                canLeaveWorkspace = true,
+                canLeavePane = false,
+            ),
+        )
+    }
+
+    @Test
+    fun templateSourceDecisionAndPermissionEnforceOwnerRevocationAndUniqueRoom() {
+        val alphaOwner = owner("alpha")
+        val targetRoom = room(profile = "alpha", id = "room-1")
+        val duplicateRoom = room(profile = "alpha", id = "room-1", name = "Duplicate")
+        val qualifiedSession = profileSessionKey("alpha", "sid-1")
+        val crossProfileSession = profileSessionKey("beta", "sid-1")
+
+        var active = true
+        val unscoped =
+            TaskTemplate("t0", "Plain", "Hello", profile = null, room = null, session = null)
+        val unscopedPermission =
+            resolveTemplateSourcePermission(
+                template = unscoped,
+                active = { active },
+                ownerForProfile = { alphaOwner },
+                retains = { _, _ -> true },
+                rooms = emptyList(),
+                canReadRoom = { true },
+                captureRoomRead = { { true } },
+                captureSessionAccess = { _, _ -> { true } },
+            )
+        assertNotNull(unscopedPermission)
+        assertTrue(unscopedPermission!!.invoke())
+        active = false
+        assertFalse(unscopedPermission.invoke())
+
+        active = true
+        assertEquals(
+            TemplateSourceDecision.Denied,
+            resolveTemplateSourceDecision(
+                template =
+                    TaskTemplate("t1", "Orphan", "Hello", profile = null, room = targetRoom.key),
+                active = true,
+                ownerForProfile = { alphaOwner },
+                retains = { _, _ -> true },
+                rooms = listOf(targetRoom),
+                canReadRoom = { true },
+            ),
+        )
+        assertEquals(
+            TemplateSourceDecision.Denied,
+            resolveTemplateSourceDecision(
+                template =
+                    TaskTemplate(
+                        "t2",
+                        "Retired",
+                        "Hello",
+                        profile = "alpha",
+                        room = targetRoom.key,
+                        ownerRetired = true,
+                    ),
+                active = true,
+                ownerForProfile = { alphaOwner },
+                retains = { _, _ -> true },
+                rooms = listOf(targetRoom),
+                canReadRoom = { true },
+            ),
+        )
+        assertEquals(
+            TemplateSourceDecision.Denied,
+            resolveTemplateSourceDecision(
+                template =
+                    TaskTemplate(
+                        "t3",
+                        "CrossProfile",
+                        "Hello",
+                        profile = "alpha",
+                        room = null,
+                        session = crossProfileSession,
+                    ),
+                active = true,
+                ownerForProfile = { alphaOwner },
+                retains = { _, _ -> true },
+                rooms = emptyList(),
+                canReadRoom = { true },
+            ),
+        )
+        assertEquals(
+            TemplateSourceDecision.Denied,
+            resolveTemplateSourceDecision(
+                template =
+                    TaskTemplate("t4", "DupRoom", "Hello", profile = "alpha", room = targetRoom.key),
+                active = true,
+                ownerForProfile = { alphaOwner },
+                retains = { _, _ -> true },
+                rooms = listOf(targetRoom, duplicateRoom),
+                canReadRoom = { true },
+            ),
+        )
+
+        var retainsOwner = true
+        var sessionAllowed = true
+        var roomAllowed = true
+        val scopedTemplate =
+            TaskTemplate(
+                id = "t5",
+                name = "Scoped",
+                body = "Run",
+                profile = "alpha",
+                room = targetRoom.key,
+                session = qualifiedSession,
+            )
+        val scopedPermission =
+            resolveTemplateSourcePermission(
+                template = scopedTemplate,
+                active = { true },
+                ownerForProfile = { if (it == "alpha") alphaOwner else null },
+                retains = { requested, sid ->
+                    requested == alphaOwner && retainsOwner && (sid == null || sid == "sid-1")
+                },
+                rooms = listOf(targetRoom),
+                canReadRoom = { it === targetRoom },
+                captureRoomRead = { { roomAllowed } },
+                captureSessionAccess = { profile, sid ->
+                    assertEquals("alpha", profile)
+                    assertEquals("sid-1", sid)
+                    ({ sessionAllowed })
+                },
+            )
+        assertNotNull(scopedPermission)
+        assertTrue(scopedPermission!!.invoke())
+
+        sessionAllowed = false
+        assertFalse(scopedPermission.invoke())
+        sessionAllowed = true
+
+        roomAllowed = false
+        assertFalse(scopedPermission.invoke())
+        roomAllowed = true
+
+        retainsOwner = false
+        assertFalse(scopedPermission.invoke())
+    }
+
+    @Test
+    fun paletteOpenPreconditionsShortCircuitRevocationAndPendingEdits() {
+        var permissionEvaluated = false
+        assertEquals(
+            PALETTE_RECORD_CHANGED_MESSAGE,
+            validatePaletteOpenPreconditions(
+                retainsOwner = false,
+                permissionCheck = {
+                    permissionEvaluated = true
+                    true
+                },
+                minimal = false,
+                canListSessions = true,
+                canLeaveWorkspace = true,
+                canLeavePane = true,
+            ),
+        )
+        assertFalse(permissionEvaluated)
+
+        assertEquals(
+            PALETTE_RECORD_CHANGED_MESSAGE,
+            validatePaletteOpenPreconditions(
+                retainsOwner = true,
+                permissionCheck = { false },
+                minimal = false,
+                canListSessions = true,
+                canLeaveWorkspace = true,
+                canLeavePane = true,
+            ),
+        )
+        assertEquals(
+            PALETTE_RECORD_CHANGED_MESSAGE,
+            validatePaletteOpenPreconditions(
+                retainsOwner = true,
+                permissionCheck = null,
+                minimal = true,
+                canListSessions = true,
+                canLeaveWorkspace = true,
+                canLeavePane = true,
+            ),
+        )
+        assertEquals(
+            PALETTE_PENDING_EDIT_MESSAGE,
+            validatePaletteOpenPreconditions(
+                retainsOwner = true,
+                permissionCheck = { true },
+                minimal = false,
+                canListSessions = true,
+                canLeaveWorkspace = true,
+                canLeavePane = false,
+            ),
+        )
+        assertNull(
+            validatePaletteOpenPreconditions(
+                retainsOwner = true,
+                permissionCheck = { true },
+                minimal = false,
+                canListSessions = true,
+                canLeaveWorkspace = true,
+                canLeavePane = true,
+            ),
+        )
+    }
+
+    @Test
+    fun paletteRecordRouteValidatorsRejectStaleOwnersDuplicatesAndIdentityDrift() {
+        val alphaOwner = owner("alpha")
+        val betaOwner = owner("beta")
+        val row = directorySession("alpha", "sid-1", aliases = setOf(profileSessionKey("alpha", "alias-1")))
+        val rowClone = row.copy()
+
+        assertTrue(isPaletteMessageOwnerValid(alphaOwner, alphaOwner))
+        assertFalse(isPaletteMessageOwnerValid(betaOwner, alphaOwner))
+
+        assertTrue(
+            isPaletteSessionRowValid(
+                row = row,
+                profile = "alpha",
+                directorySessions = listOf(row),
+                isSessionHidden = { _, _ -> false },
+            ),
+        )
+        assertFalse(
+            isPaletteSessionRowValid(
+                row = row,
+                profile = "beta",
+                directorySessions = listOf(row),
+                isSessionHidden = { _, _ -> false },
+            ),
+        )
+        assertFalse(
+            isPaletteSessionRowValid(
+                row = row,
+                profile = "alpha",
+                directorySessions = listOf(row, rowClone),
+                isSessionHidden = { _, _ -> false },
+            ),
+        )
+        assertFalse(
+            isPaletteSessionRowValid(
+                row = row,
+                profile = "alpha",
+                directorySessions = listOf(row),
+                isSessionHidden = { _, id -> id == "alias-1" },
+            ),
+        )
+        assertTrue(isPaletteSessionHistoryValid(hasHistory = false, resolvedLocalPresent = false, null, alphaOwner))
+        assertFalse(isPaletteSessionHistoryValid(hasHistory = true, resolvedLocalPresent = true, betaOwner, alphaOwner))
+        assertTrue(isPaletteSessionHistoryValid(hasHistory = true, resolvedLocalPresent = true, alphaOwner, alphaOwner))
+
+        assertTrue(isPaletteSessionTargetValid("sid-1", { true }, { true }))
+        assertFalse(isPaletteSessionTargetValid("", { true }, { true }))
+        assertFalse(isPaletteSessionTargetValid(profileSessionKey("alpha", "sid-1"), { true }, { true }))
+        assertFalse(isPaletteSessionTargetValid("sid-1", { true }, { false }))
+
+        assertTrue(
+            isPaletteSessionOpenStillValid(
+                currentRow = row,
+                expectedRow = row,
+                targetBotProfile = "alpha",
+                profile = "alpha",
+                denied = false,
+                stale = false,
+                localMatchesTarget = true,
+                retainsSession = { true },
+            ),
+        )
+        assertFalse(
+            isPaletteSessionOpenStillValid(
+                currentRow = row,
+                expectedRow = row,
+                targetBotProfile = "alpha",
+                profile = "alpha",
+                denied = false,
+                stale = true,
+                localMatchesTarget = true,
+                retainsSession = { true },
+            ),
+        )
+
+        val currentRoom = room("alpha", "room-1")
+        val copiedRoom = currentRoom.copy()
+        assertTrue(isPaletteGroupRoomValid(currentRoom, "alpha", listOf(currentRoom)) { true })
+        assertFalse(isPaletteGroupRoomValid(copiedRoom, "alpha", listOf(currentRoom)) { true })
+        assertFalse(isPaletteGroupRoomValid(currentRoom, "beta", listOf(currentRoom)) { true })
+        assertFalse(isPaletteGroupRoomValid(currentRoom, "alpha", listOf(currentRoom)) { false })
+
+        val listing = ProjectListing(MobileProject("alpha", "proj-1", "Main", false, "", emptyList()))
+        val copiedListing = listing.copy()
+        assertTrue(
+            isPaletteProjectListingValid(
+                listing = listing,
+                profile = "alpha",
+                ownerGrant = 10L,
+                visibleProfiles = setOf("alpha"),
+                grants = mapOf("alpha" to 10L),
+                entries = listOf(listing),
+            ),
+        )
+        assertFalse(
+            isPaletteProjectListingValid(
+                listing = copiedListing,
+                profile = "alpha",
+                ownerGrant = 10L,
+                visibleProfiles = setOf("alpha"),
+                grants = mapOf("alpha" to 10L),
+                entries = listOf(listing),
+            ),
+        )
+        assertFalse(
+            isPaletteProjectListingValid(
+                listing = listing,
+                profile = "alpha",
+                ownerGrant = 9L,
+                visibleProfiles = setOf("alpha"),
+                grants = mapOf("alpha" to 10L),
+                entries = listOf(listing),
+            ),
+        )
+
+        val art = artifact("alpha", "art-1")
+        assertTrue(isPaletteArtifactValid(art, "alpha") { it === art })
+        assertFalse(isPaletteArtifactValid(art, "beta") { true })
+        assertFalse(isPaletteArtifactValid(art, "alpha") { false })
+
+        val trackedWithSlash = tracked(profile = "alpha", server = "https://host.example/", sessionId = "sid-1")
+        assertTrue(
+            isPaletteTrackedArtifactValid(
+                item = trackedWithSlash,
+                owner = alphaOwner,
+                retainsSession = { requested, sid -> requested == alphaOwner && sid == "sid-1" },
+                trackerCurrent = { _, _ -> true },
+            ),
+        )
+        assertFalse(
+            isPaletteTrackedArtifactValid(
+                item = tracked(profile = "alpha", server = "https://other.example", sessionId = "sid-1"),
+                owner = alphaOwner,
+                retainsSession = { _, _ -> true },
+                trackerCurrent = { _, _ -> true },
+            ),
+        )
+        assertFalse(
+            isPaletteTrackedArtifactValid(
+                item = trackedWithSlash,
+                owner = alphaOwner,
+                retainsSession = { _, _ -> true },
+                trackerCurrent = { _, _ -> false },
+            ),
+        )
+
+        val job = scheduleTask("job-1", "alpha")
+        assertTrue(isPaletteScheduleTaskValid(job, { false }, { listOf(job) }))
+        assertFalse(isPaletteScheduleTaskValid(job, { true }, { listOf(job) }))
+        assertFalse(isPaletteScheduleTaskValid(job, { false }, { listOf(job.copy(name = "Renamed")) }))
+    }
+}

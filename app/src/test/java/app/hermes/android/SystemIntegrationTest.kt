@@ -303,6 +303,159 @@ class SystemIntegrationTest {
         }
 
     @Test
+    fun notificationQuickReplyBlocksDisallowedCommandsPreservingOwnerNonceDraftAndReturnRoute() =
+        runTest {
+            val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+            val nonceStore = QuickReplyNonceStore(prefs = prefs)
+            val sent = mutableListOf<Triple<String, String, String>>()
+            val preserved = mutableListOf<String>()
+            val sender = QuickReplySender { p, s, t -> sent.add(Triple(p, s, t)) }
+            val activeScope = QuickReplyActiveScope("acct-A", "https://srv.example.com/", true, setOf("rose"))
+
+            fun target(nonce: String) =
+                QuickReplyTarget(
+                    accountKeyHash = "acct-A",
+                    origin = "https://srv.example.com/",
+                    profile = "rose",
+                    sessionId = "sess-1",
+                    nonce = nonce,
+                    notificationTag = "tag-1",
+                    notificationId = 101,
+                )
+
+            // 1. Wrong owner does not consume nonce or preserve unsent blocked text.
+            val ownerNonce = nonceStore.issue("acct-A", "https://srv.example.com/", "rose", "sess-1")
+            val wrongOwner =
+                processNotificationQuickReply(
+                    target = target(ownerNonce),
+                    rawReplyText = "!你好",
+                    nonceStore = nonceStore,
+                    activeScopeProvider = {
+                        QuickReplyActiveScope("acct-B", "https://srv.example.com/", true, setOf("rose"))
+                    },
+                    sender = sender,
+                    onPreserveUnsentText = {
+                        preserved.add(it)
+                        true
+                    },
+                )
+            assertTrue(wrongOwner is QuickReplyOutcome.Rejected)
+            assertTrue(sent.isEmpty())
+            assertTrue(preserved.isEmpty())
+
+            // Nonce from rejected wrong-owner attempt remains usable for the real owner.
+            val ownerOk =
+                processNotificationQuickReply(
+                    target = target(ownerNonce),
+                    rawReplyText = "收到",
+                    nonceStore = nonceStore,
+                    activeScopeProvider = { activeScope },
+                    sender = sender,
+                )
+            assertTrue(ownerOk is QuickReplyOutcome.Sent)
+            assertEquals(listOf(Triple("rose", "sess-1", "收到")), sent)
+
+            // 2. TOCTOU scope change rejects without preserving blocked text or sending.
+            val toctouNonce = nonceStore.issue("acct-A", "https://srv.example.com/", "rose", "sess-1")
+            var probe = 0
+            val toctou =
+                processNotificationQuickReply(
+                    target = target(toctouNonce),
+                    rawReplyText = "!你好",
+                    nonceStore = nonceStore,
+                    activeScopeProvider = {
+                        probe++
+                        if (probe == 1) activeScope else activeScope.copy(authorizedProfiles = setOf("other"))
+                    },
+                    sender = sender,
+                    onPreserveUnsentText = {
+                        preserved.add(it)
+                        true
+                    },
+                )
+            assertTrue(toctou is QuickReplyOutcome.Rejected)
+            assertEquals(1, sent.size)
+            assertTrue(preserved.isEmpty())
+
+            // 3. Valid owner + nonce blocks "!你好", "  !你好", and "/shell id" using blockedCommandNotice,
+            //    consumes the nonce once, preserves unsent text once, and routes back to the session.
+            for (raw in listOf("!你好", "  !你好  ", "/shell id")) {
+                val expectedClean = raw.trim()
+                val expectedNotice = requireNotNull(blockedCommandNotice(expectedClean))
+                val nonce = nonceStore.issue("acct-A", "https://srv.example.com/", "rose", "sess-1")
+                val outcome =
+                    processNotificationQuickReply(
+                        target = target(nonce),
+                        rawReplyText = raw,
+                        nonceStore = nonceStore,
+                        activeScopeProvider = { activeScope },
+                        sender = sender,
+                        onPreserveUnsentText = {
+                            preserved.add(it)
+                            true
+                        },
+                    )
+                assertTrue(outcome is QuickReplyOutcome.Failed)
+                val failed = outcome as QuickReplyOutcome.Failed
+                assertTrue(failed.routeBackToSession)
+                assertTrue(failed.reason.contains(expectedNotice))
+                assertTrue(failed.reason.contains("原文已保留"))
+                assertEquals(1, sent.size)
+                assertEquals(expectedClean, preserved.last())
+
+                // Replaying the consumed nonce is rejected without re-preserving or sending.
+                val replayCountBefore = preserved.size
+                val replay =
+                    processNotificationQuickReply(
+                        target = target(nonce),
+                        rawReplyText = "普通回复",
+                        nonceStore = QuickReplyNonceStore(prefs = prefs),
+                        activeScopeProvider = { activeScope },
+                        sender = sender,
+                        onPreserveUnsentText = {
+                            preserved.add(it)
+                            true
+                        },
+                    )
+                assertTrue(replay is QuickReplyOutcome.Rejected)
+                assertEquals(replayCountBefore, preserved.size)
+                assertEquals(1, sent.size)
+            }
+
+            // 4. Preserve failure still blocks send and keeps routeBackToSession = true.
+            val unpreservedNonce = nonceStore.issue("acct-A", "https://srv.example.com/", "rose", "sess-1")
+            val unpreserved =
+                processNotificationQuickReply(
+                    target = target(unpreservedNonce),
+                    rawReplyText = "!你好",
+                    nonceStore = nonceStore,
+                    activeScopeProvider = { activeScope },
+                    sender = sender,
+                    onPreserveUnsentText = { false },
+                )
+            assertTrue(unpreserved is QuickReplyOutcome.Failed)
+            assertTrue((unpreserved as QuickReplyOutcome.Failed).routeBackToSession)
+            assertTrue(unpreserved.reason.contains(requireNotNull(blockedCommandNotice("!你好"))))
+            assertTrue(unpreserved.reason.contains("请打开原会话核对"))
+            assertEquals(1, sent.size)
+
+            // 5. Ordinary punctuation, standalone "!", and paths are NOT blocked.
+            for (allowed in listOf("你好！", "! 请看这里", "!", "/usr/local/bin")) {
+                val nonce = nonceStore.issue("acct-A", "https://srv.example.com/", "rose", "sess-1")
+                val ok =
+                    processNotificationQuickReply(
+                        target = target(nonce),
+                        rawReplyText = allowed,
+                        nonceStore = nonceStore,
+                        activeScopeProvider = { activeScope },
+                        sender = sender,
+                    )
+                assertTrue("Expected allowed for: $allowed", ok is QuickReplyOutcome.Sent)
+                assertEquals(allowed, sent.last().third)
+            }
+        }
+
+    @Test
     fun notificationQuickReplyAttachmentAllowsOnlyAuthorizedPrivateRepliesAndBlocksGroupOrSensitiveNotices() {
         val identity = "acct-user-7@https://srv.example.com/"
         val origin = "https://srv.example.com/"

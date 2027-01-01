@@ -108,6 +108,13 @@ class TurnOrchestratorTest {
         var lastSuggestionCanShow: (() -> Boolean)? = null
         var unauthorizedCalls = 0
         var persistCalls = 0
+        var inspectObservedCalls = 0
+        var inspectDetachedCalls = 0
+        var inspectObservedResult = true
+        var inspectDetachedResult = true
+        var evaluateRetryLastHook: (
+            (SessionState, LiveTurn, NativeRecoveryAction, RetryLastRequest) -> RetryLastPlan
+        )? = null
         var notifyDirectoryHook: (String?) -> Unit = {}
         override val ownerIdentity: () -> String = { accountKey }
 
@@ -247,7 +254,10 @@ class TurnOrchestratorTest {
             turn: LiveTurn,
             finish: (NativeCompletion) -> Unit,
             unauthorized: (Int) -> Unit,
-        ): Boolean = false
+        ): Boolean {
+            inspectObservedCalls++
+            return inspectObservedResult
+        }
 
         override fun reviewDetachedPrompt(
             s: SessionState,
@@ -256,7 +266,10 @@ class TurnOrchestratorTest {
             persist: () -> Boolean,
             finish: (NativeCompletion) -> Unit,
             unauthorized: (Int) -> Unit,
-        ): Boolean = false
+        ): Boolean {
+            inspectDetachedCalls++
+            return inspectDetachedResult
+        }
 
         override fun serverQueueSupportsHold(sessionKey: String): Boolean = false
 
@@ -266,8 +279,8 @@ class TurnOrchestratorTest {
             s: SessionState,
             turn: LiveTurn,
             action: NativeRecoveryAction,
-            confirmReplay: Boolean,
-        ): RetryLastPlan = RetryLastPlan.Ignore
+            request: RetryLastRequest,
+        ): RetryLastPlan = evaluateRetryLastHook?.invoke(s, turn, action, request) ?: RetryLastPlan.Ignore
 
         override fun handle401(genAtRequest: Int) {
             unauthorizedCalls++
@@ -1865,4 +1878,458 @@ class TurnOrchestratorTest {
                 }
             }
         }
+
+    @Test
+    fun retryLastUnacceptedWithChangedPhonePromptPreservesDraftAndCancelsArmedRetry() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val h = Harness(scope)
+            val attachment = ComposerAttachment("att-1", "report.pdf", "application/pdf", 128L)
+            val reference =
+                ReferenceSelection(
+                    target = ReferenceTarget(profile = "alpha", project = "proj-1", session = "sid-prompt"),
+                    items = listOf(SessionReference(id = "sid-ref-1", title = "Prior note")),
+                )
+            val queued =
+                QueuedPrompt(
+                    id = "q-1",
+                    text = "queued follow-up",
+                    attachments = listOf(attachment),
+                    references = reference,
+                )
+            val pending =
+                NativeCheckpoint(
+                    epoch = "ep-1",
+                    firstSequence = 1L,
+                    admissionId = "",
+                    maybeAccepted = false,
+                    attachments = listOf(attachment),
+                    references = reference,
+                    phonePrompt = "original phone context",
+                    phonePromptFingerprint = "fp-original",
+                    phonePromptFirst = true,
+                )
+            val session =
+                SessionState("s-prompt-drift").apply {
+                    botProfile = "alpha"
+                    sessionId = "sid-prompt"
+                    pendingText = "original message"
+                    lastCreateKey = "sub-prompt"
+                    input = "unsent draft"
+                    draftAttachments = listOf(attachment)
+                    queue = ComposerQueue(entries = listOf(queued), draftReferences = reference)
+                    nativePending = pending
+                }
+            val native = NativeTurnStream(pending).apply { recoveryAction = NativeRecoveryAction.BeforeAdmission }
+            val turn = LiveTurn(createKey = "sub-prompt").apply { this.native = native }
+            session.live = turn
+            h.state.sessions[session.key] = session
+            h.state.currentKey = session.key
+
+            var cancelCalls = 0
+            h.settlement.evaluateRetryLastHook = { s, t, action, request ->
+                evaluateRetryLastPlan(
+                    session = s,
+                    turn = t,
+                    currentSession = h.state.current,
+                    action = action,
+                    request = request,
+                    isActionable = true,
+                    maySubmit = true,
+                    matchesPromptSnapshot = { _, _, _, _ -> false },
+                    hasActiveArmedRetry = { true },
+                    cancelArmedRetryAndDismiss = { cancelCalls++ },
+                )
+            }
+
+            val dispatched =
+                h.orchestrator.retryLast(
+                    session,
+                    RetryLastRequest.confirmReplay(turn, native, NativeRecoveryAction.BeforeAdmission),
+                )
+
+            assertFalse(dispatched)
+            assertEquals(1, cancelCalls)
+            assertEquals(0, h.connect.openCalls)
+            assertEquals(0, h.settlement.inspectDetachedCalls)
+            assertEquals("手机附加说明或自定义块设置已变更，原稿、附件与引用已保留，请核对后重新发送。", session.queueNotice)
+            assertEquals("unsent draft", session.input)
+            assertEquals("original message", session.pendingText)
+            assertEquals(listOf(attachment), session.draftAttachments)
+            assertEquals(listOf(queued), session.queue.entries)
+            assertEquals(reference, session.queue.draftReferences)
+            assertEquals(reference, session.queue.entries.single().references)
+            assertSame(pending, session.nativePending)
+            assertEquals(reference, session.nativePending?.references)
+            assertEquals(listOf(attachment), session.nativePending?.attachments)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun retryLastMaybeAcceptedIsInspectOnlyEvenWhenConfirmReplayPassed() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val h = Harness(scope)
+            val pending =
+                NativeCheckpoint(
+                    epoch = "0123456789abcdef0123456789abcdef",
+                    firstSequence = 1L,
+                    admissionId = "",
+                    maybeAccepted = true,
+                )
+            val session =
+                SessionState("s-maybe-inspect").apply {
+                    botProfile = "alpha"
+                    sessionId = "sid-maybe"
+                    pendingText = "maybe sent"
+                    lastCreateKey = "sub-maybe"
+                    nativePending = pending
+                }
+            val native = NativeTurnStream(pending).apply { recoveryAction = NativeRecoveryAction.Reconnect }
+            val turn = LiveTurn(createKey = "sub-maybe").apply { this.native = native }
+            session.live = turn
+            h.state.sessions[session.key] = session
+            h.state.currentKey = session.key
+
+            h.settlement.evaluateRetryLastHook = { s, t, action, request ->
+                evaluateRetryLastPlan(
+                    session = s,
+                    turn = t,
+                    currentSession = h.state.current,
+                    action = action,
+                    request = request,
+                    isActionable = true,
+                    maySubmit = true,
+                    matchesPromptSnapshot = { _, _, _, _ -> true },
+                    hasActiveArmedRetry = { false },
+                    cancelArmedRetryAndDismiss = {},
+                )
+            }
+
+            // Reconnect stays inspect-only even with confirmReplay = true.
+            assertTrue(h.orchestrator.retryLast(session, confirmReplay = true))
+            assertTrue(
+                h.orchestrator.retryLast(
+                    session,
+                    RetryLastRequest.confirmReplay(turn, native, NativeRecoveryAction.Reconnect),
+                ),
+            )
+            assertEquals(2, h.settlement.inspectDetachedCalls)
+            assertEquals(0, h.connect.openCalls)
+
+            // RetryMessage with an observed stream stays inspect-only even with ConfirmReplay.
+            session.observedNative = pending
+            native.recoveryAction = NativeRecoveryAction.RetryMessage
+            assertTrue(
+                h.orchestrator.retryLast(
+                    session,
+                    RetryLastRequest.confirmReplay(turn, native, NativeRecoveryAction.RetryMessage),
+                ),
+            )
+            assertEquals(1, h.settlement.inspectObservedCalls)
+            assertEquals(0, h.connect.openCalls)
+
+            // BeforeAdmission with maybeAccepted = true refuses to resubmit.
+            session.observedNative = null
+            native.recoveryAction = NativeRecoveryAction.BeforeAdmission
+            assertFalse(h.orchestrator.retryLast(session, confirmReplay = true))
+            assertEquals("请先核对原任务和预约状态。", session.queueNotice)
+            assertEquals(0, h.connect.openCalls)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun retryLastExplicitConfirmReplaysOnce(): Unit =
+        runBlocking {
+            withTimeout(10_000L) {
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+                try {
+                    val h = Harness(scope)
+                    val connectFlags = mutableListOf<Boolean>()
+                    val settlementOnly =
+                        TurnSettlementController(
+                            access = h.guard,
+                            ports = h.settlement,
+                            connectNative = { _, turn, retrySubmission ->
+                                connectFlags += retrySubmission
+                                turn.native?.recoveryAction = null
+                            },
+                        )
+                    val pending =
+                        NativeCheckpoint(
+                            epoch = "0123456789abcdef0123456789abcdef",
+                            firstSequence = 1L,
+                            admissionId = "",
+                            maybeAccepted = true,
+                        )
+                    val session =
+                        SessionState("s-explicit-once").apply {
+                            botProfile = "alpha"
+                            sessionId = "sid-explicit"
+                            pendingText = "send once"
+                            lastCreateKey = "sub-explicit"
+                            nativePending = pending
+                        }
+                    val native = NativeTurnStream(pending).apply { recoveryAction = NativeRecoveryAction.RetryMessage }
+                    val turn = LiveTurn(createKey = "sub-explicit").apply { this.native = native }
+                    session.live = turn
+                    h.state.sessions[session.key] = session
+                    h.state.currentKey = session.key
+
+                    h.settlement.evaluateRetryLastHook = { s, t, action, request ->
+                        evaluateRetryLastPlan(
+                            session = s,
+                            turn = t,
+                            currentSession = h.state.current,
+                            action = action,
+                            request = request,
+                            isActionable = true,
+                            maySubmit = true,
+                            matchesPromptSnapshot = { _, _, _, _ -> true },
+                            hasActiveArmedRetry = { false },
+                            cancelArmedRetryAndDismiss = {},
+                        )
+                    }
+
+                    val confirmRequest =
+                        RetryLastRequest.confirmReplay(turn, native, NativeRecoveryAction.RetryMessage)
+                    assertTrue(settlementOnly.retryLast(session, confirmRequest))
+                    assertEquals(listOf(true), connectFlags)
+                    assertNull(native.recoveryAction)
+
+                    // Re-invoking the same confirm request after dispatch cannot replay a second time.
+                    assertFalse(settlementOnly.retryLast(session, confirmRequest))
+                    assertEquals(listOf(true), connectFlags)
+
+                    // The single-use replay token itself rejects a second consume.
+                    val retryToken = NativeSubmissionRetry()
+                    assertTrue(retryToken.available)
+                    retryToken.consume()
+                    assertFalse(retryToken.available)
+                    assertTrue(runCatching { retryToken.consume() }.isFailure)
+
+                    // End-to-end through TurnOrchestrator clears recoveryAction and opens gateway once.
+                    native.recoveryAction = NativeRecoveryAction.RetryMessage
+                    val started = CompletableDeferred<Unit>()
+                    val gate = CompletableDeferred<Unit>()
+                    h.connect.openHook = { _, _, _ ->
+                        started.complete(Unit)
+                        gate.await()
+                        throw NativeSubmissionUnconfirmed()
+                    }
+                    assertTrue(h.orchestrator.retryLast(session, confirmRequest))
+                    started.await()
+                    assertNull(native.recoveryAction)
+                    assertFalse(h.orchestrator.retryLast(session, confirmRequest))
+                    assertEquals(1, h.connect.openCalls)
+                    gate.complete(Unit)
+                    session.runJob?.join()
+                    assertEquals(1, h.connect.openCalls)
+                } finally {
+                    scope.cancel()
+                }
+            }
+        }
+
+    @Test
+    fun retryLastStopOrRevokePerformsZeroSubmit() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val h = Harness(scope)
+            val connectFlags = mutableListOf<Boolean>()
+            val settlementOnly =
+                TurnSettlementController(
+                    access = h.guard,
+                    ports = h.settlement,
+                    connectNative = { _, _, retrySubmission -> connectFlags += retrySubmission },
+                )
+            val beforePending = NativeCheckpoint(maybeAccepted = false)
+            val session =
+                SessionState("s-stop-revoke").apply {
+                    botProfile = "alpha"
+                    sessionId = "sid-stop-revoke"
+                    pendingText = "blocked"
+                    lastCreateKey = "sub-stop-revoke"
+                    nativePending = beforePending
+                }
+            val native = NativeTurnStream(beforePending).apply { recoveryAction = NativeRecoveryAction.BeforeAdmission }
+            val turn = LiveTurn(createKey = "sub-stop-revoke").apply { this.native = native }
+            session.live = turn
+            h.state.sessions[session.key] = session
+            h.state.currentKey = session.key
+
+            var actionable = true
+            var maySubmit = true
+            h.settlement.evaluateRetryLastHook = { s, t, action, request ->
+                evaluateRetryLastPlan(
+                    session = s,
+                    turn = t,
+                    currentSession = h.state.current,
+                    action = action,
+                    request = request,
+                    isActionable = actionable,
+                    maySubmit = maySubmit,
+                    matchesPromptSnapshot = { _, _, _, _ -> true },
+                    hasActiveArmedRetry = { false },
+                    cancelArmedRetryAndDismiss = {},
+                )
+            }
+
+            // Revoked submit on BeforeAdmission returns Notice and zero submit.
+            maySubmit = false
+            assertFalse(
+                settlementOnly.retryLast(
+                    session,
+                    RetryLastRequest.confirmReplay(turn, native, NativeRecoveryAction.BeforeAdmission),
+                ),
+            )
+            assertEquals("请先核对原任务和预约状态。", session.queueNotice)
+            assertTrue(connectFlags.isEmpty())
+
+            // Non-actionable (revoked/hidden/replaced) turn is ignored with zero submit and zero inspect.
+            maySubmit = true
+            actionable = false
+            assertFalse(
+                settlementOnly.retryLast(
+                    session,
+                    RetryLastRequest.confirmReplay(turn, native, NativeRecoveryAction.BeforeAdmission),
+                ),
+            )
+            assertTrue(connectFlags.isEmpty())
+            assertEquals(0, h.settlement.inspectDetachedCalls)
+
+            // Active stop on BeforeAdmission blocks submit.
+            actionable = true
+            session.feedback.report(SessionIssue.Stop, STOP_UNKNOWN, "stop-op-1")
+            assertFalse(
+                settlementOnly.retryLast(
+                    session,
+                    RetryLastRequest.confirmReplay(turn, native, NativeRecoveryAction.BeforeAdmission),
+                ),
+            )
+            assertTrue(connectFlags.isEmpty())
+
+            // Active stop on RetryMessage degrades even ConfirmReplay to read-only Inspect.
+            val maybePending =
+                NativeCheckpoint(
+                    epoch = "0123456789abcdef0123456789abcdef",
+                    firstSequence = 1L,
+                    maybeAccepted = true,
+                )
+            val stoppedNative =
+                NativeTurnStream(maybePending).apply { recoveryAction = NativeRecoveryAction.RetryMessage }
+            val stoppedTurn = LiveTurn(createKey = "sub-stop-2").apply { this.native = stoppedNative }
+            session.nativePending = maybePending
+            session.live = stoppedTurn
+            assertTrue(
+                settlementOnly.retryLast(
+                    session,
+                    RetryLastRequest.confirmReplay(stoppedTurn, stoppedNative, NativeRecoveryAction.RetryMessage),
+                ),
+            )
+            assertTrue(connectFlags.isEmpty())
+            assertEquals(1, h.settlement.inspectDetachedCalls)
+
+            // Retired guard denies retry completely.
+            h.orchestrator.retire()
+            assertFalse(
+                settlementOnly.retryLast(
+                    session,
+                    RetryLastRequest.inspectOnly(stoppedTurn, stoppedNative, NativeRecoveryAction.RetryMessage),
+                ),
+            )
+            assertTrue(connectFlags.isEmpty())
+            assertEquals(1, h.settlement.inspectDetachedCalls)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun retryLastInspectIntentNeverUpgradesToResendOnLateTurnStateChange() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val h = Harness(scope)
+            val connectFlags = mutableListOf<Boolean>()
+            val settlementOnly =
+                TurnSettlementController(
+                    access = h.guard,
+                    ports = h.settlement,
+                    connectNative = { _, _, retrySubmission -> connectFlags += retrySubmission },
+                )
+            val pending =
+                NativeCheckpoint(
+                    epoch = "0123456789abcdef0123456789abcdef",
+                    firstSequence = 1L,
+                    admissionId = "",
+                    maybeAccepted = true,
+                )
+            val session =
+                SessionState("s-late-upgrade").apply {
+                    botProfile = "alpha"
+                    sessionId = "sid-late"
+                    pendingText = "do not resend"
+                    lastCreateKey = "sub-late"
+                    nativePending = pending
+                }
+            val native = NativeTurnStream(pending).apply { recoveryAction = NativeRecoveryAction.Reconnect }
+            val turn = LiveTurn(createKey = "sub-late").apply { this.native = native }
+            session.live = turn
+            h.state.sessions[session.key] = session
+            h.state.currentKey = session.key
+
+            h.settlement.evaluateRetryLastHook = { s, t, action, request ->
+                evaluateRetryLastPlan(
+                    session = s,
+                    turn = t,
+                    currentSession = h.state.current,
+                    action = action,
+                    request = request,
+                    isActionable = true,
+                    maySubmit = true,
+                    matchesPromptSnapshot = { _, _, _, _ -> true },
+                    hasActiveArmedRetry = { false },
+                    cancelArmedRetryAndDismiss = {},
+                )
+            }
+
+            // Capture click-time read-only inspect request on Reconnect.
+            val inspectClick = RetryLastRequest.inspectOnly(turn, native, NativeRecoveryAction.Reconnect)
+
+            // Late transition to RetryMessage on the same turn must not execute or resend.
+            native.recoveryAction = NativeRecoveryAction.RetryMessage
+            assertFalse(settlementOnly.retryLast(session, inspectClick))
+            assertTrue(connectFlags.isEmpty())
+
+            // Late transition to BeforeAdmission (even without submission risk) must not submit.
+            session.nativePending = NativeCheckpoint(maybeAccepted = false)
+            native.recoveryAction = NativeRecoveryAction.BeforeAdmission
+            assertFalse(settlementOnly.retryLast(session, inspectClick))
+            assertTrue(connectFlags.isEmpty())
+
+            // Even an unpinned InspectOnly intent never connects to resend on BeforeAdmission or RetryMessage.
+            assertTrue(settlementOnly.retryLast(session, RetryLastRequest(RetryLastIntent.InspectOnly)))
+            session.nativePending = pending
+            native.recoveryAction = NativeRecoveryAction.RetryMessage
+            assertTrue(settlementOnly.retryLast(session, RetryLastRequest(RetryLastIntent.InspectOnly)))
+            assertTrue(connectFlags.isEmpty())
+            assertEquals(2, h.settlement.inspectDetachedCalls)
+
+            // Late admissionId/generation mutation invalidates both InspectOnly and ConfirmReplay clicks.
+            val confirmBeforeBind =
+                RetryLastRequest.confirmReplay(turn, native, NativeRecoveryAction.RetryMessage)
+            native.recoveryAction = NativeRecoveryAction.Reconnect
+            native.bind(admission = "adm-late", execution = 7L)
+            assertFalse(settlementOnly.retryLast(session, inspectClick))
+            native.recoveryAction = NativeRecoveryAction.RetryMessage
+            assertFalse(settlementOnly.retryLast(session, confirmBeforeBind))
+            assertTrue(connectFlags.isEmpty())
+        } finally {
+            scope.cancel()
+        }
+    }
 }

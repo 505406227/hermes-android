@@ -219,7 +219,7 @@ class WorkspaceNavigationDeviceTest {
                         .getInstrumentation()
                         .targetContext
                         .forHermesLocale(HermesLocale.ZH_CN)
-                        .getString(R.string.navigate_back),
+                        .getString(R.string.parity_top_back),
                 ).performClick()
             ui.runOnIdle { assertTrue(SelfAppControlGuard.isProtected) }
         }

@@ -86,6 +86,7 @@ internal fun InlineRewrite.submitLiveText(
     expected: String? = null,
     submit: (String) -> Boolean,
     onBlocked: (() -> Unit)? = null,
+    onCommandBlocked: ((String) -> Unit)? = null,
 ): Boolean {
     if (keyboardEdits.awaitingInput) {
         onBlocked?.invoke()
@@ -97,6 +98,12 @@ internal fun InlineRewrite.submitLiveText(
         return false
     }
     if (!valid || submitting || live.isBlank()) return false
+    if (message != null) {
+        blockedCommandNotice(live)?.let { notice ->
+            onCommandBlocked?.invoke(notice)
+            return false
+        }
+    }
     val ok = submit(live)
     failed = !ok
     return ok
@@ -143,6 +150,7 @@ internal fun InlineRewriteComposer(
     val text = draft.editor.text.toString()
     var confirmingSnapshot by remember(draft) { mutableStateOf<String?>(null) }
     var waitingInputNotice by remember(draft, text) { mutableStateOf(false) }
+    var commandBlockedNotice by remember(draft, text) { mutableStateOf<String?>(null) }
     var rewindChangedFor by remember(draft) { mutableStateOf<String?>(null) }
     val locale = LocalHermesLocale.current
     val rewindChangedText =
@@ -164,6 +172,15 @@ internal fun InlineRewriteComposer(
         return false
     }
 
+    fun checkPrivateCommandBlocked(live: String): Boolean {
+        if (draft.message == null) return false
+        val blocked = blockedCommandNotice(live) ?: return false
+        commandBlockedNotice = blocked
+        waitingInputNotice = false
+        rewindChangedFor = null
+        return true
+    }
+
     fun send(expected: String? = null) {
         confirmingSnapshot = null
         val liveNow = draft.editor.text.toString()
@@ -176,15 +193,23 @@ internal fun InlineRewriteComposer(
                     if (expected != null && !draft.keyboardEdits.awaitingInput && liveNow != expected) {
                         rewindChangedFor = liveNow
                         waitingInputNotice = false
+                        commandBlockedNotice = null
                     } else {
                         waitingInputNotice = true
                         rewindChangedFor = null
+                        commandBlockedNotice = null
                     }
+                },
+                onCommandBlocked = { blocked ->
+                    commandBlockedNotice = blocked
+                    waitingInputNotice = false
+                    rewindChangedFor = null
                 },
             )
         if (sent) {
             waitingInputNotice = false
             rewindChangedFor = null
+            commandBlockedNotice = null
         }
     }
     val showRewindChanged = rewindChangedFor != null && rewindChangedFor == text
@@ -195,7 +220,8 @@ internal fun InlineRewriteComposer(
             draft.submitting ||
             !valid ||
             draft.failed ||
-            showUpdating
+            showUpdating ||
+            commandBlockedNotice != null
     Column(Modifier.fillMaxWidth().testTag("inline-rewrite").padding(vertical = 6.dp)) {
         if (hasHeaderInfo) {
             Column(
@@ -224,11 +250,12 @@ internal fun InlineRewriteComposer(
                         color = scheme.onSurfaceVariant,
                     )
                 }
-                if (draft.submitting || !valid || draft.failed || showUpdating) {
+                if (draft.submitting || !valid || draft.failed || showUpdating || commandBlockedNotice != null) {
                     Text(
                         when {
                             draft.submitting -> "正在核对，修改已保留"
                             !valid -> "会话已更新，修改已保留"
+                            commandBlockedNotice != null -> commandBlockedNotice.orEmpty()
                             draft.failed -> "未能发送，修改已保留"
                             showRewindChanged -> rewindChangedText
                             else ->
@@ -236,7 +263,12 @@ internal fun InlineRewriteComposer(
                                     .stringResource(ComposerBlock.TextUpdating.messageRes)
                         },
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (!valid || draft.failed) scheme.error else scheme.onSurfaceVariant,
+                        color =
+                            if (!valid || draft.failed || commandBlockedNotice != null) {
+                                scheme.error
+                            } else {
+                                scheme.onSurfaceVariant
+                            },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -308,7 +340,12 @@ internal fun InlineRewriteComposer(
                             if (holdUnsettledInput()) return@HermesSendFab
                             val live = draft.editor.text.toString()
                             if (live.isBlank()) return@HermesSendFab
-                            if (draft.rewind) confirmingSnapshot = live else send()
+                            if (draft.rewind) {
+                                if (checkPrivateCommandBlocked(live)) return@HermesSendFab
+                                confirmingSnapshot = live
+                            } else {
+                                send()
+                            }
                         },
                         enabled = valid && !draft.submitting && text.isNotBlank(),
                         contentDescription = if (draft.rewind) "发送修改" else "作为新消息发送",

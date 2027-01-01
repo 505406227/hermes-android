@@ -100,7 +100,7 @@ class PersonalSettingsReviewDeviceTest {
         ui.onNodeWithText("充电中 · 是").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("示例正文").performScrollTo().assertIsDisplayed()
         ui.onNodeWithTag("settings-transfer-confirm").performScrollTo().assertIsEnabled()
-        val backLabel = target.forHermesLocale(HermesLocale.ZH_CN).getString(R.string.navigate_back)
+        val backLabel = target.forHermesLocale(HermesLocale.ZH_CN).getString(R.string.parity_top_back)
         ui.onNodeWithContentDescription(backLabel).performClick()
         ui.onNodeWithTag("settings-transfer-confirm").assertDoesNotExist()
         ui.runOnIdle {
@@ -126,7 +126,7 @@ class PersonalSettingsReviewDeviceTest {
             assertEquals(0, confirmations)
             busy = true
         }
-        val backLabel = target.forHermesLocale(HermesLocale.ZH_CN).getString(R.string.navigate_back)
+        val backLabel = target.forHermesLocale(HermesLocale.ZH_CN).getString(R.string.parity_top_back)
         ui.onNodeWithContentDescription(backLabel).assertIsNotEnabled()
         ui.onNodeWithTag("settings-transfer-confirm").assertIsNotEnabled()
         ui.runOnIdle { busy = false }

@@ -730,7 +730,7 @@ class PhoneControlPauseTicketDeviceTest {
         ui.onNodeWithText("停止操作").assertIsDisplayed()
 
         // Back button stays independent of the active session ticket; HermesTheme defaults LocalHermesLocale to ZH_CN.
-        val backLabel = targetCtx.forHermesLocale(HermesLocale.ZH_CN).getString(R.string.navigate_back)
+        val backLabel = targetCtx.forHermesLocale(HermesLocale.ZH_CN).getString(R.string.parity_top_back)
         ui.onNodeWithContentDescription(backLabel).performClick()
         ui.runOnIdle { assertEquals(1, backClicks) }
 

@@ -471,4 +471,115 @@ class KeyboardReentryTest {
         assertFalse(draft.failed)
         assertEquals("orig", draft.original)
     }
+
+    @Test
+    fun inlineRewriteBlocksDisallowedCommandsOnlyForPrivateChatAndLeavesOtherTextUnaffected() {
+        val privateDraft =
+            InlineRewrite(
+                original = "orig",
+                message = ChatMsg("user", listOf(Part.Text("orig")), serverId = 1L),
+                rewind = false,
+            )
+        val rewindDraft =
+            InlineRewrite(
+                original = "orig",
+                message = ChatMsg("user", listOf(Part.Text("orig")), serverId = 2L),
+                rewind = true,
+            )
+        val groupDraft =
+            InlineRewrite(
+                original = "orig",
+                roomEvent =
+                    HostedGroupEvent(
+                        seq = 1L,
+                        id = "evt-1",
+                        memberId = "me",
+                        author = "me",
+                        text = "orig",
+                        mine = true,
+                        threadId = "t-1",
+                        files = emptyList(),
+                    ),
+                rewind = false,
+            )
+        val sent = mutableListOf<String>()
+        val commandNotices = mutableListOf<String>()
+        val branched = mutableListOf<String>()
+
+        // Private chat non-rewind and rewind block disallowed commands without mutating failed/submitting/draft.
+        for (blocked in listOf("!你好", "  !你好", "/shell whoami", "/SUDO id")) {
+            val expectedNotice = requireNotNull(blockedCommandNotice(blocked))
+            privateDraft.editor.edit { replace(0, length, blocked) }
+            assertFalse(
+                privateDraft.submitLiveText(
+                    valid = true,
+                    submit = {
+                        sent += it
+                        true
+                    },
+                    onCommandBlocked = { commandNotices += it },
+                ),
+            )
+            assertEquals(expectedNotice, commandNotices.last())
+            assertEquals(blocked, privateDraft.editor.text.toString())
+            assertFalse(privateDraft.failed)
+            assertFalse(privateDraft.submitting)
+
+            rewindDraft.editor.edit { replace(0, length, blocked) }
+            assertFalse(
+                rewindDraft.submitLiveText(
+                    valid = true,
+                    expected = blocked,
+                    submit = {
+                        sent += it
+                        true
+                    },
+                    onCommandBlocked = { commandNotices += it },
+                ),
+            )
+            assertEquals(expectedNotice, commandNotices.last())
+            assertEquals(blocked, rewindDraft.editor.text.toString())
+            assertFalse(rewindDraft.failed)
+            assertFalse(rewindDraft.submitting)
+        }
+        assertTrue(sent.isEmpty())
+
+        // Draft-only branch stays unaffected even if text starts with '!'.
+        rewindDraft.editor.edit { replace(0, length, "!你好") }
+        assertTrue(rewindDraft.branchLiveText(valid = true, branch = { branched += it }))
+        assertEquals(listOf("!你好"), branched)
+
+        // Fixing text lets private chat submit normally; paths and ordinary punctuation stay allowed.
+        for (allowed in listOf("你好！", "! 提示", "!", "/usr/local/bin", "/docs/readme.md")) {
+            privateDraft.editor.edit { replace(0, length, allowed) }
+            assertTrue(
+                "Expected allowed for: $allowed",
+                privateDraft.submitLiveText(
+                    valid = true,
+                    submit = {
+                        sent += it
+                        true
+                    },
+                    onCommandBlocked = { commandNotices += it },
+                ),
+            )
+            assertEquals(allowed, sent.last())
+        }
+
+        // Workgroup rewrite stays unaffected by private-chat command guard.
+        for (groupText in listOf("!你好", "/shell ls")) {
+            groupDraft.editor.edit { replace(0, length, groupText) }
+            assertTrue(
+                groupDraft.submitLiveText(
+                    valid = true,
+                    submit = {
+                        sent += it
+                        true
+                    },
+                    onCommandBlocked = { commandNotices += it },
+                ),
+            )
+            assertEquals(groupText, sent.last())
+        }
+    }
 }

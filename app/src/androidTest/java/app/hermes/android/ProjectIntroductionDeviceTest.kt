@@ -485,7 +485,7 @@ class ProjectIntroductionDeviceTest {
         var back = ""
         restoration.setContent {
             HermesTheme(HermesThemePackSpec(themePack = HermesThemePack.Dynamic), darkTheme = true) {
-                back = stringResource(R.string.navigate_back)
+                back = stringResource(R.string.parity_top_back)
                 ProjectWelcome(0, { choices += it }, targets)
             }
         }
@@ -677,7 +677,7 @@ class ProjectIntroductionDeviceTest {
             DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(size.value)) {
                 DeviceConfigurationOverride(DeviceConfigurationOverride.FontScale(scale.value)) {
                     HermesTheme(HermesThemePackSpec(reduceMotion = true), darkTheme = false) {
-                        back = stringResource(R.string.navigate_back)
+                        back = stringResource(R.string.parity_top_back)
                         PhoneEntrySurface(standalone = true, showAbout = true, leave = {}, links = targets) { openAbout ->
                             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
                                 ConnectionHeader(local = true, enabled = true, onAbout = openAbout) { switched++ }
@@ -740,7 +740,7 @@ class ProjectIntroductionDeviceTest {
             DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(320.dp, 680.dp))) {
                 DeviceConfigurationOverride(DeviceConfigurationOverride.FontScale(2f)) {
                     HermesTheme(HermesThemePackSpec(reduceMotion = true), darkTheme = false) {
-                        back = stringResource(R.string.navigate_back)
+                        back = stringResource(R.string.parity_top_back)
                         NousLoginScreen(
                             sharedCount = 0,
                             initialError = null,

@@ -8,14 +8,6 @@ import app.hermes.android.designsystem.HermesIconTouchButton
 import app.hermes.android.designsystem.HermesTopBar
 
 @Composable
-internal fun navigationBackLabel(): String =
-    when (LocalHermesLocale.current) {
-        HermesLocale.SYSTEM, HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR ->
-            stringResource(R.string.navigate_back)
-        else -> stringResource(R.string.parity_top_back)
-    }
-
-@Composable
 internal fun HermesPageTopBar(
     title: String,
     onBack: () -> Unit,
@@ -27,7 +19,7 @@ internal fun HermesPageTopBar(
         navigation = {
             HermesIconTouchButton(
                 HermesIcon.Back,
-                navigationBackLabel(),
+                stringResource(R.string.parity_top_back),
                 onBack,
                 enabled = backEnabled,
                 iconSize = 24.dp,

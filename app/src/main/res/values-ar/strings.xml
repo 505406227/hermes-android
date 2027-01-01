@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="navigate_back">رجوع</string>
     <string name="reply_fill_other_app">إدراج في تطبيق آخر</string>
     <string name="reply_fill_source_changed">تغيّر الرد الأصلي أو صلاحيته، افتحه مجددًا للإدراج.</string>
     <string name="phone_assist_label">Hermes Android · مساعد الهاتف</string>

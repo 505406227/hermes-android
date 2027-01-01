@@ -1127,7 +1127,7 @@ class V50AllSubPagesCaptureDeviceTest {
             for ((group, shotName) in subgroups) {
                 ui.onNodeWithTag("manage-${group.name}").performScrollTo().performClick()
                 saveShot(shotName)
-                val backLabel = ctx.forHermesLocale(HermesLocale.ZH_CN).getString(R.string.navigate_back)
+                val backLabel = ctx.forHermesLocale(HermesLocale.ZH_CN).getString(R.string.parity_top_back)
                 ui.onNodeWithContentDescription(backLabel).performClick()
             }
 

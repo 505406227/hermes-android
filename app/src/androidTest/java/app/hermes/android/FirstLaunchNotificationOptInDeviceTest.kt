@@ -430,7 +430,7 @@ class FirstLaunchNotificationOptInDeviceTest {
         restoration.setContent {
             ProvideHermesLocaleLayoutDirection(effectiveLocale = HermesLocale.ZH_CN) {
                 HermesTheme(darkTheme = false) {
-                    back = stringResource(R.string.navigate_back)
+                    back = stringResource(R.string.parity_top_back)
                     ProjectWelcome(
                         sharedCount = 0,
                         onContinue = { intro.finish() },

@@ -2,6 +2,7 @@ package app.hermes.android
 
 import android.content.SharedPreferences
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
@@ -208,7 +209,11 @@ internal suspend fun executeInlineGoalAction(
                     if (route == owner.controlRoute) reconciled = current
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (_: Exception) {
+                } catch (readError: Exception) {
+                    if (readError is ApiException && readError.httpCode == 401) {
+                        val authMessage = owner.errorMessage(readError, submitted = true)
+                        return InlineGoalActionOutcome.Unconfirmed(updated = null, notice = authMessage)
+                    }
                     reconciled = null
                 }
             }
@@ -217,6 +222,38 @@ internal suspend fun executeInlineGoalAction(
         return InlineGoalActionOutcome.Failed(message)
     }
 }
+
+@Immutable
+internal data class ServerQueueControls(
+    val held: Boolean = false,
+    val count: Int = 0,
+    val unconfirmed: Boolean = false,
+    val resuming: Boolean = false,
+    val error: String? = null,
+    val onResume: (() -> Unit)? = null,
+    val rows: List<ServerQueueRow> = emptyList(),
+    val onDiscardLost: ((ServerQueueRow) -> Unit)? = null,
+    val onCancelRow: ((ServerQueueRow) -> Unit)? = null,
+)
+
+@Immutable
+internal data class DetachedHoldControls(
+    val hold: InlineDetachedHold? = null,
+    val onRecheck: (() -> Unit)? = null,
+    val onInspect: (() -> Unit)? = null,
+    val onKeepPaused: (() -> Unit)? = null,
+)
+
+@Immutable
+internal data class GoalStripControls(
+    val snapshot: SessionGoalSnapshot? = null,
+    val busy: Boolean = false,
+    val onPause: (() -> Unit)? = null,
+    val onResume: (() -> Unit)? = null,
+    val onDismiss: (() -> Unit)? = null,
+    val continuationOwner: SessionActionOwner? = null,
+    val onFollowContinuation: (() -> Unit)? = null,
+)
 
 @Stable
 internal class ChatInlineGoalQueueOwner(
@@ -263,6 +300,42 @@ internal class ChatInlineGoalQueueOwner(
     val onFollowGoalTurn: () -> Unit = {
         if (owner?.allowed() == true) onFollowGoalTurnProvider()
     }
+
+    fun serverQueueControls(
+        unconfirmed: Boolean,
+        resuming: Boolean,
+        error: String?,
+    ): ServerQueueControls =
+        ServerQueueControls(
+            held = serverQueueHeld,
+            count = serverQueueCount,
+            unconfirmed = unconfirmed,
+            resuming = resuming,
+            error = error,
+            onResume = onResumeServerQueue,
+            rows = serverQueueRows,
+            onDiscardLost = onDiscardLost,
+            onCancelRow = onCancelServerRow,
+        )
+
+    fun detachedHoldControls(): DetachedHoldControls =
+        DetachedHoldControls(
+            hold = detachedHold,
+            onRecheck = onRecheckDetachedHold,
+            onInspect = onInspectDetachedProgress,
+            onKeepPaused = onKeepDetachedPaused,
+        )
+
+    fun goalStripControls(): GoalStripControls =
+        GoalStripControls(
+            snapshot = visibleGoal,
+            busy = goalBusy,
+            onPause = onPauseGoal,
+            onResume = onResumeGoal,
+            onDismiss = onDismissGoal,
+            continuationOwner = owner,
+            onFollowContinuation = onFollowGoalTurn,
+        )
 
     val onDiscardLost: ((ServerQueueRow) -> Unit)?
         get() {
@@ -623,9 +696,9 @@ internal fun rememberChatInlineGoalQueueOwner(
                 onFollowGoalTurnProvider = { latestOnFollowGoalTurn() },
             )
         }
-    if (holder.queueReview !== inlineQueueReview) holder.queueReview = inlineQueueReview
-    if (holder.serverQueueHeld != inlineHeld) holder.serverQueueHeld = inlineHeld
     SideEffect {
+        if (holder.queueReview !== inlineQueueReview) holder.queueReview = inlineQueueReview
+        if (holder.serverQueueHeld != inlineHeld) holder.serverQueueHeld = inlineHeld
         holder.scope = scope
         holder.featuresProvider = { latestFeatures }
         holder.inspectDetachedProgressProvider = { latestOnInspectDetachedProgress() }

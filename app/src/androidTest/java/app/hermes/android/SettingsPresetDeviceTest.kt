@@ -228,7 +228,7 @@ class SettingsPresetDeviceTest {
     }
 
     private fun back() {
-        ui.onNodeWithContentDescription(target.forHermesLocale(locale).getString(R.string.navigate_back)).performClick()
+        ui.onNodeWithContentDescription(target.forHermesLocale(locale).getString(R.string.parity_top_back)).performClick()
     }
 
     @Test
@@ -420,7 +420,7 @@ class SettingsPresetDeviceTest {
             }
         }
         var expected = 0
-        for (language in listOf(HermesLocale.JA, HermesLocale.KO, HermesLocale.DE, HermesLocale.FR, HermesLocale.ES, HermesLocale.PT_BR)) {
+        for (language in HermesLocale.explicitLocales) {
             for (directory in listOf(false, true)) {
                 ui.runOnIdle {
                     locale = language

@@ -21,7 +21,12 @@ internal class WorkflowState {
 
 internal fun SessionActionOwner.workflowRaw() = prefs.getString(key("workflow"), null)
 
-internal fun SessionActionOwner.goalContinuationRaw(): String? = prefs.getString(key("goal-next"), null)
+internal fun SessionActionOwner.goalContinuationRaw(): String? =
+    try {
+        prefs.getString(key("goal-next"), null)
+    } catch (_: ClassCastException) {
+        null
+    }
 
 internal fun SessionActionOwner.hasGoalContinuationRecord(): Boolean = prefs.contains(key("goal-next"))
 
@@ -38,7 +43,7 @@ internal fun SessionActionOwner.saveGoalContinuationIfCurrent(
     return changes.saveIfCurrent(prefs) {
         retainsAccess() &&
             prefs.contains(nextKey) == expectedPresent &&
-            prefs.getString(nextKey, null) == expectedRaw
+            goalContinuationRaw() == expectedRaw
     }
 }
 

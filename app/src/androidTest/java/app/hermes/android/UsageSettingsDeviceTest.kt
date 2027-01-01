@@ -60,7 +60,7 @@ class UsageSettingsDeviceTest {
                 .getInstrumentation()
                 .targetContext
                 .forHermesLocale(HermesLocale.ZH_CN)
-                .getString(R.string.navigate_back)
+                .getString(R.string.parity_top_back)
         ui.onNodeWithContentDescription(backLabel).performClick()
         ui.onNodeWithText("设置首页").assertIsDisplayed()
         assertEquals(0, exits)

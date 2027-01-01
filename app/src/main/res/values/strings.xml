@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name" translatable="false">Hermes Android</string>
-    <string name="navigate_back">Back</string>
     <string name="reply_fill_other_app">Fill in another app</string>
     <string name="reply_fill_source_changed">This reply or its permission changed. Open it again to fill.</string>
 </resources>

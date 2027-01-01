@@ -744,6 +744,18 @@ internal suspend fun processNotificationQuickReply(
         if (!verifyQuickReplyScopeMatches(activeScopeProvider(), target)) {
             return@withTimeoutOrNull QuickReplyOutcome.Rejected("账号或 Bot 权限在发送前已变化，已拒绝快捷回复")
         }
+        blockedCommandNotice(cleanText)?.let { blocked ->
+            val preserved = preserveOnce()
+            return@withTimeoutOrNull QuickReplyOutcome.Failed(
+                reason =
+                    if (preserved) {
+                        "$blocked，原文已保留在原会话草稿"
+                    } else {
+                        "$blocked，请打开原会话核对"
+                    },
+                routeBackToSession = true,
+            )
+        }
         try {
             sender.sendReply(target.profile, target.sessionId, cleanText)
             QuickReplyOutcome.Sent(target.profile, target.sessionId)

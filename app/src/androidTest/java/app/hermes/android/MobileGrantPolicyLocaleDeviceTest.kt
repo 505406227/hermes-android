@@ -11,6 +11,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -135,9 +136,18 @@ class MobileGrantPolicyLocaleDeviceTest {
         assertEquals("Transkribieren", pinnedContext.getString(R.string.composer_transcribe))
         assertEquals("Archived · Read-only", pinnedContext.getString(R.string.composer_archived))
 
+        var composeLocaleCount = -1
+        var composeLocaleLang = ""
         ui.setContent {
             CompositionLocalProvider(LocalContext provides multiLocaleContext) {
                 ProvideHermesLocaleLayoutDirection(effectiveLocale = HermesLocale.DE) {
+                    val pinnedRes = LocalResources.current
+                    composeLocaleCount =
+                        pinnedRes.configuration.locales
+                            .size()
+                    composeLocaleLang =
+                        pinnedRes.configuration.locales[0]
+                            .language
                     HermesTheme {
                         Column {
                             Text(stringResource(R.string.composer_transcribe))
@@ -150,5 +160,9 @@ class MobileGrantPolicyLocaleDeviceTest {
         ui.onNodeWithText("Transkribieren").assertIsDisplayed()
         ui.onNodeWithText("Archived · Read-only").assertIsDisplayed()
         ui.onNodeWithText("已归档 · 只读").assertDoesNotExist()
+        ui.runOnIdle {
+            assertEquals(1, composeLocaleCount)
+            assertEquals("de", composeLocaleLang)
+        }
     }
 }

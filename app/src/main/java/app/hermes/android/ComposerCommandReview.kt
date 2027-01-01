@@ -60,6 +60,17 @@ internal class ComposerRetry(
             null -> if (asNew) "作为新消息发送" else "重新生成"
         }
 
+    fun retryRequest(): RetryLastRequest? {
+        val lockedTurn = turn ?: return null
+        val lockedNative = native ?: return null
+        val action = recovery ?: return null
+        return when (action) {
+            NativeRecoveryAction.Reconnect -> RetryLastRequest.inspectOnly(lockedTurn, lockedNative, action)
+            NativeRecoveryAction.BeforeAdmission, NativeRecoveryAction.RetryMessage ->
+                RetryLastRequest.confirmReplay(lockedTurn, lockedNative, action)
+        }
+    }
+
     val effect: String get() =
         when (recovery) {
             NativeRecoveryAction.Reconnect -> "重新连接并查询本轮结果。不会重发原消息或改写记录。"

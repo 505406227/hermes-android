@@ -588,11 +588,24 @@ internal class TurnSettlementController(
     fun retryLast(
         s: SessionState,
         confirmReplay: Boolean = false,
+    ): Boolean =
+        retryLast(
+            s,
+            RetryLastRequest(
+                intent = if (confirmReplay) RetryLastIntent.ConfirmReplay else RetryLastIntent.RetryIfUnaccepted,
+            ),
+        )
+
+    fun retryLast(
+        s: SessionState,
+        request: RetryLastRequest,
     ): Boolean {
         if (access.retired || !access.isLogged) return false
         val turn = s.live ?: return false
-        val action = turn.native?.recoveryAction ?: return false
-        when (val plan = ports.evaluateRetryLast(s, turn, action, confirmReplay)) {
+        val native = turn.native ?: return false
+        val action = native.recoveryAction ?: return false
+        if (!request.matches(turn, native, action)) return false
+        when (val plan = ports.evaluateRetryLast(s, turn, action, request)) {
             RetryLastPlan.Ignore -> return false
             is RetryLastPlan.Notice -> {
                 s.queueNotice = plan.message
@@ -607,4 +620,80 @@ internal class TurnSettlementController(
             }
         }
     }
+}
+
+/**
+ * Pure settlement-domain evaluator for `retryLast` (#1805 part 1).
+ *
+ * Keeps intent, turn/stream identity, phone-prompt snapshot drift, stop/revoke guards, and
+ * maybe-accepted inspect-only semantics inside the settlement domain so UI wrappers cannot
+ * upgrade a read-only inspect click into a resend when turn state changes late.
+ */
+internal fun evaluateRetryLastPlan(
+    session: SessionState,
+    turn: LiveTurn,
+    currentSession: SessionState?,
+    action: NativeRecoveryAction,
+    request: RetryLastRequest,
+    isActionable: Boolean,
+    maySubmit: Boolean,
+    matchesPromptSnapshot: (
+        profile: String,
+        phonePrompt: String,
+        fingerprint: String?,
+        first: Boolean,
+    ) -> Boolean,
+    hasActiveArmedRetry: () -> Boolean,
+    cancelArmedRetryAndDismiss: () -> Unit,
+): RetryLastPlan {
+    val native = turn.native ?: return RetryLastPlan.Ignore
+    if (!isActionable || turn.finished || currentSession !== session) return RetryLastPlan.Ignore
+    if (!request.matches(turn, native, action)) return RetryLastPlan.Ignore
+    if (native.reviewHeldTurn()) return RetryLastPlan.Ignore
+    if (action == NativeRecoveryAction.BeforeAdmission) {
+        val savedPrompt = session.nativePending
+        val targetProfile = session.botProfile
+        if (savedPrompt != null &&
+            !savedPrompt.hasSubmissionRisk &&
+            savedPrompt.phonePrompt.isNotBlank() &&
+            targetProfile != null &&
+            !matchesPromptSnapshot(
+                targetProfile,
+                savedPrompt.phonePrompt,
+                savedPrompt.phonePromptFingerprint,
+                savedPrompt.phonePromptFirst,
+            )
+        ) {
+            cancelArmedRetryAndDismiss()
+            return RetryLastPlan.Notice("手机附加说明或自定义块设置已变更，原稿、附件与引用已保留，请核对后重新发送。")
+        }
+        if (session.feedback.pendingStop() != null) {
+            return RetryLastPlan.Notice("已停止发送，请先核对原任务状态。")
+        }
+        if (request.intent == RetryLastIntent.InspectOnly) {
+            return RetryLastPlan.Inspect
+        }
+        if (!maySubmit || !session.stillBeforeSubmission(turn) || hasActiveArmedRetry()) {
+            return RetryLastPlan.Notice("请先核对原任务和预约状态。")
+        }
+    } else if (session.observedNative == null && session.nativePending?.hasSubmissionRisk != true) {
+        return RetryLastPlan.Notice("发送状态已变化。请检查原稿。")
+    }
+    if (session.observedNative != null ||
+        action == NativeRecoveryAction.Reconnect ||
+        request.intent == RetryLastIntent.InspectOnly
+    ) {
+        return RetryLastPlan.Inspect
+    }
+    if (session.feedback.pendingStop() != null) {
+        return RetryLastPlan.Inspect
+    }
+    if (action == NativeRecoveryAction.RetryMessage && request.intent != RetryLastIntent.ConfirmReplay) {
+        return RetryLastPlan.Inspect
+    }
+    return RetryLastPlan.Connect(
+        retrySubmission =
+            action == NativeRecoveryAction.RetryMessage &&
+                request.intent == RetryLastIntent.ConfirmReplay,
+    )
 }
