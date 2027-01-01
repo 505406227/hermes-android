@@ -143,7 +143,7 @@ internal class WorkspaceFileController(
     var deferredProblem by mutableStateOf<ServiceReadDeferred?>(null)
         private set
 
-    @StringRes
+    @get:StringRes
     var deferredProblemPrefixRes: Int? by mutableStateOf(null)
         private set
     var operation by mutableStateOf<String?>(null)
