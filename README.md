@@ -12,6 +12,14 @@
 
 <sub>以下示例来自尚未发布的 main 开发版，使用 Android 模拟器和模拟数据。</sub>
 
+### 两场会撞了，讨论排在什么时候？
+
+上午两场会重叠了半小时。Hermes 保留了原来的安排，把后续讨论约在 11:30 到 12:30。
+
+<a href="docs/media/calendar-conflict.mp4"><img src="docs/media/calendar-conflict.webp" width="250" alt="冲突日历实录终帧：保留原两场重叠会议，新建 11:30–12:30 后续讨论"></a>
+
+[看 36 秒实录](docs/media/calendar-conflict.mp4)
+
 ### 在日历里安排自习
 
 > 下周一到周五，每天帮我留两个小时自习，别跟开会的时间撞上。
