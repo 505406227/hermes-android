@@ -36,6 +36,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicReference
 
 /** Bind this route once. A profile, grant or picker changing in-place cannot move a
  * pending write to a new directory, account, Bot or conversation. */
@@ -348,10 +349,10 @@ internal fun WorkspaceFilesRoute(
                             if (currentPath != currentCandidate) return@HermesButton
                             openingWebPreview = true
                             scope.launch {
-                                var mounted: LocalProjectMount? = null
+                                val mountedRef = AtomicReference<LocalProjectMount?>(null)
                                 var handedOff = false
                                 try {
-                                    val fresh =
+                                    val freshEntry =
                                         withContext(Dispatchers.IO) {
                                             val verifiedEntry =
                                                 resolveWorkspaceHtmlEntry(currentCandidate)
@@ -361,14 +362,15 @@ internal fun WorkspaceFilesRoute(
                                                     verifiedEntry.rootDir,
                                                     verifiedEntry.entryRelativePath,
                                                 )
-                                            verifiedEntry to mount
+                                            mountedRef.set(mount)
+                                            verifiedEntry
                                         }
-                                    val freshEntry = fresh.first
-                                    mounted = fresh.second
+                                    val mounted = checkNotNull(mountedRef.get())
                                     val latestDoc = controller.document
                                     val latestPath = latestDoc?.file?.resolvedPath ?: controller.folder.listing?.path
                                     val stillValid =
                                         latestDoc === doc &&
+                                            (latestDoc != null || (!controller.artifacts && !controller.reviewing)) &&
                                             latestPath == currentCandidate &&
                                             controller.current(latestDoc?.file?.artifact) &&
                                             sameSession.botProfile == owner.profile &&
@@ -410,7 +412,7 @@ internal fun WorkspaceFilesRoute(
                                     controller.feedback = "无法打开本地网页预览。请稍后重试。"
                                 } finally {
                                     if (!handedOff) {
-                                        mounted?.let { host.localOrigin.unmount(it.mountId) }
+                                        mountedRef.get()?.let { host.localOrigin.unmount(it.mountId) }
                                     }
                                     openingWebPreview = false
                                 }

@@ -131,33 +131,54 @@ internal class WebPreviewHostController(
     ): WebPreviewTabState {
         // Mount before mutating tabManager so TOCTOU failures never leave an orphan tab or open panel.
         val mount = preMounted ?: localOrigin.mount(rootDir, entryRelativePath)
+        val target =
+            WebPreviewTarget.LocalProject(
+                rootDirPath = mount.rootDir.path,
+                entryRelativePath = mount.entryRelativePath,
+                label = label,
+            )
+        val existingTabId =
+            tabManager
+                .visibleTabsFor(provenance)
+                .firstOrNull {
+                    it.provenance.sessionScopeKey == provenance.sessionScopeKey && it.target.sourceKey == target.sourceKey
+                }?.tabId
         var createdTabId: String? = null
+        var previousMount: LocalProjectMount? = null
+        var swappedMount = false
         try {
             val state =
                 tabManager.openTab(
-                    target =
-                        WebPreviewTarget.LocalProject(
-                            rootDirPath = mount.rootDir.path,
-                            entryRelativePath = mount.entryRelativePath,
-                            label = label,
-                        ),
+                    target = target,
                     provenance = provenance,
                     pinned = pinned,
                     show = true,
                 )
-            createdTabId = state.tabId
-            val previousMount = localMounts.put(state.tabId, mount)
-            if (previousMount != null && previousMount.mountId != mount.mountId) {
-                localOrigin.unmount(previousMount.mountId)
+            if (existingTabId == null) {
+                createdTabId = state.tabId
             }
+            previousMount = localMounts.put(state.tabId, mount)
+            swappedMount = true
             val live = ensureLiveTab(state)
             live.loadLocalProject(mount)
             tabManager.updateNavigation(state.tabId, currentUrl = mount.entryUrl, title = label)
+            if (previousMount != null && previousMount.mountId != mount.mountId) {
+                localOrigin.unmount(previousMount.mountId)
+            }
             return tabManager.tabById(state.tabId) ?: state
         } catch (error: Exception) {
             if (createdTabId != null) {
                 closeTab(createdTabId)
             } else {
+                if (swappedMount) {
+                    existingTabId?.let { id ->
+                        if (previousMount != null) {
+                            localMounts[id] = previousMount
+                        } else {
+                            localMounts.remove(id)
+                        }
+                    }
+                }
                 localOrigin.unmount(mount.mountId)
             }
             throw error
@@ -232,6 +253,8 @@ internal class WebPreviewHostController(
                 } else {
                     tabManager.updateNavigation(state.tabId, failed = true)
                 }
+            } else {
+                tabManager.updateNavigation(state.tabId, failed = true)
             }
         }
         liveTabs[state.tabId] = tab
@@ -600,7 +623,6 @@ private fun DocumentCard(
                 contentDescription = "在多标签预览中打开",
                 onClick = {
                     val wasPlaying = playing
-                    val wasExpanded = expanded
                     if (commentState.mode) {
                         commentStore.endCommentMode(commentScope)
                         tab?.setCommentModeEnabled(false)
@@ -608,9 +630,6 @@ private fun DocumentCard(
                     showCommentReview = false
                     play = InlinePlayback.Still
                     expanded = false
-                    if (!wasExpanded && wasPlaying) {
-                        closePlayer()
-                    }
                     host.openInlineHtml(
                         documentId = id,
                         source = code,

@@ -575,6 +575,7 @@ class WebPreviewTabsTest {
             // Blocked patterns & oversized HTML rejected across HTTP and disk entry resolvers.
             assertNull(LocalProjectSecurity.resolveAsset(siteDir, "file:index.html"))
             assertNull(LocalProjectSecurity.resolveAsset(siteDir, "foo/bar?a=.html"))
+            assertNull(LocalProjectSecurity.resolveAsset(siteDir, "foo/bar%3fa=.html"))
             assertNull(LocalProjectSecurity.resolveAsset(siteDir, "%252e%252e/outside.html"))
             assertNull(LocalProjectSecurity.resolveAsset(siteDir, "credentials.html"))
             assertNull(LocalProjectSecurity.resolveDiskAsset(siteDir, "huge.html"))
