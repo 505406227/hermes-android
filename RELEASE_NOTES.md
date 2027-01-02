@@ -24,3 +24,5 @@
 开发版正在验证升级后打开原会话、找回离线草稿和恢复连接时避免重复发送。这个版本还没有公开发布。
 
 [查看历次公开发行](https://github.com/505406227/hermes-android/releases)
+
+[发布流程](CONTRIBUTING.md#发布新版本) · [发布说明模板](docs/release-notes-template.md)

@@ -360,6 +360,35 @@ android {
     }
 }
 
+val debugUpgradeBaseVersionCode =
+    providers
+        .gradleProperty("debugUpgradeBaseVersionCode")
+        .orNull
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?.let { raw ->
+            val parsed =
+                raw.toIntOrNull()
+                    ?: throw GradleException(
+                        "Invalid -PdebugUpgradeBaseVersionCode='$raw': expected an integer in 1..53.",
+                    )
+            if (parsed !in 1 until 54) {
+                throw GradleException(
+                    "Invalid -PdebugUpgradeBaseVersionCode=$parsed: expected an integer in 1 until 54.",
+                )
+            }
+            parsed
+        }
+
+debugUpgradeBaseVersionCode?.let { overrideCode ->
+    androidComponents.onVariants(androidComponents.selector().withBuildType("debug")) { variant ->
+        variant.outputs.forEach { output ->
+            output.versionCode.set(overrideCode)
+            output.versionName.set("1.1.2-base$overrideCode-debug")
+        }
+    }
+}
+
 // Check every source set. A changed file loses its entire previous baseline.
 val observedKtlint = layout.buildDirectory.file("ktlint/observed.xml")
 val reviewedKtlint = layout.buildDirectory.file("ktlint/reviewed.xml")
