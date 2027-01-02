@@ -531,7 +531,10 @@ internal fun BindPromptNotifications(
                                 reattachingSessionRevisions = activeReattaching,
                                 isStillPosted = system::isPosted,
                                 republishSilent = { token, request ->
-                                    if (!canNotify || !account.permitsNotice(activity, request.profile)) {
+                                    if (!valid() ||
+                                        !notificationAvailable(activity, PROMPT_NOTICE_CHANNEL) ||
+                                        !account.permitsNotice(activity, request.profile)
+                                    ) {
                                         false
                                     } else if (PushRelayStore(activity).enabled(account, request.profile) != null) {
                                         false
@@ -557,14 +560,13 @@ internal fun BindPromptNotifications(
         val listener =
             Consumer<Intent> { intent ->
                 val token = system.consume(intent) ?: return@Consumer
-                val expectedNotice = queue.snapshotNotice(token)
-                val expectedClearGen = queue.currentClearGeneration()
-                if (expectedNotice == null) {
+                val tap = queue.captureTap(token)
+                if (tap == null) {
                     if (valid()) state.hint = "这项请求已处理或提醒已失效"
                     return@Consumer
                 }
-                val targetKey = expectedNotice.target.sessionKey
-                val targetRev = expectedNotice.accessRevision
+                val targetKey = tap.notice.target.sessionKey
+                val targetRev = tap.notice.accessRevision
                 val selected = openings.begin()
                 opening?.cancel()
                 opening =
@@ -592,7 +594,7 @@ internal fun BindPromptNotifications(
                             state.hint = "会话仍在恢复，请稍后在动态查看"
                             return@launch
                         }
-                        val notice = queue.takeMatching(token, expectedNotice, expectedClearGen, pending())
+                        val notice = queue.takeMatching(token, tap, pending())
                         if (notice == null ||
                             !valid() ||
                             !account.permitsNotice(activity, notice.profile) ||

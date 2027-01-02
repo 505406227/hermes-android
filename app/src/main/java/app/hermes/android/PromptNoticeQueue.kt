@@ -57,8 +57,16 @@ internal class PromptNoticeQueue(
     private var notifyRevokeGeneration = 0L
     private var observed: Set<PrivatePromptNotice>? = null
     private val posted = mutableMapOf<String, PrivatePromptNotice>()
+    private val foregroundReplayedTokens = linkedMapOf<String, PrivatePromptNotice>()
+    private val replayedTokenAliases = linkedMapOf<String, String>()
     private val baselineOrHandledKeys = linkedSetOf<String>()
     private val unreadForegroundPending = linkedMapOf<String, PrivatePromptNotice>()
+
+    data class TapSnapshot(
+        val notice: PrivatePromptNotice,
+        val clearGeneration: Long,
+        val notifyRevokeGeneration: Long,
+    )
 
     fun rebind(
         publish: (String, PrivatePromptNotice) -> Boolean,
@@ -72,9 +80,11 @@ internal class PromptNoticeQueue(
 
     fun hasPosted(token: String): Boolean = synchronized(lock) { token in posted }
 
-    fun snapshotNotice(token: String): PrivatePromptNotice? = synchronized(lock) { posted[token] }
-
-    fun currentClearGeneration(): Long = synchronized(lock) { clearGeneration }
+    fun captureTap(token: String): TapSnapshot? =
+        synchronized(lock) {
+            val notice = posted[token] ?: return null
+            TapSnapshot(notice, clearGeneration, notifyRevokeGeneration)
+        }
 
     fun hasPostedMatchingReattach(revisions: Map<String, Long>): Boolean =
         if (revisions.isEmpty()) {
@@ -84,7 +94,26 @@ internal class PromptNoticeQueue(
         }
 
     fun markDismissed(token: String) {
-        synchronized(lock) { posted.remove(token) }
+        synchronized(lock) {
+            posted.remove(token)
+            foregroundReplayedTokens.remove(token)
+            replayedTokenAliases.remove(token)
+            replayedTokenAliases.entries.removeAll { it.value == token }
+        }
+    }
+
+    private fun <V> MutableMap<String, V>.putBounded(
+        key: String,
+        value: V,
+        limit: Int = 128,
+    ) {
+        this[key] = value
+        while (size > limit) {
+            val first = entries.iterator()
+            if (!first.hasNext()) break
+            first.next()
+            first.remove()
+        }
     }
 
     fun refresh(
@@ -105,7 +134,11 @@ internal class PromptNoticeQueue(
             publishFn = publish
             cancelFn = cancel
             gen = clearGeneration
-            if (!canNotify) notifyRevokeGeneration++
+            if (!canNotify) {
+                notifyRevokeGeneration++
+                foregroundReplayedTokens.clear()
+                replayedTokenAliases.clear()
+            }
             revokeGen = notifyRevokeGeneration
             if (!snapshotReady) {
                 posted.entries.removeAll { (token, target) ->
@@ -121,6 +154,10 @@ internal class PromptNoticeQueue(
                             (target !in now && !target.isReattaching(reattachingSessionRevisions))
                     shouldCancel.also { if (it) toCancel.add(token) }
                 }
+                foregroundReplayedTokens.entries.removeAll { (_, item) ->
+                    item.route?.current == false || now.none { item.sameRecreateIdentity(it) }
+                }
+                replayedTokenAliases.entries.removeAll { (_, newToken) -> newToken !in posted }
                 // Any deferred foreground prompt that was read, resolved, expired, or replaced
                 // moves to baselineOrHandledKeys and must never replay later.
                 val pendingIterator = unreadForegroundPending.iterator()
@@ -217,7 +254,11 @@ internal class PromptNoticeQueue(
         synchronized(lock) {
             cancelFn = cancel
             gen = clearGeneration
-            if (!canNotify) notifyRevokeGeneration++
+            if (!canNotify) {
+                notifyRevokeGeneration++
+                foregroundReplayedTokens.clear()
+                replayedTokenAliases.clear()
+            }
             revokeGen = notifyRevokeGeneration
             prevObserved = observed
             val iterator = posted.entries.iterator()
@@ -244,7 +285,11 @@ internal class PromptNoticeQueue(
                 if (replayed != null) {
                     val itemBackground = background && replayed.target.sessionKey !in visibleSessionKeys
                     if (itemBackground) {
-                        toSilentReplace.add(UUID.randomUUID().toString() to replayed)
+                        val newToken = UUID.randomUUID().toString()
+                        replayedTokenAliases.putBounded(token, newToken)
+                        toSilentReplace.add(newToken to replayed)
+                    } else {
+                        foregroundReplayedTokens.putBounded(token, replayed)
                     }
                 }
             }
@@ -298,8 +343,12 @@ internal class PromptNoticeQueue(
                         replayed.route?.current != false &&
                         (observed === prevObserved || replayed in (observed ?: emptySet()))
                 }
-            if (!validBefore) continue
+            if (!validBefore) {
+                synchronized(lock) { replayedTokenAliases.entries.removeAll { it.value == newToken } }
+                continue
+            }
             if (!republishSilent(newToken, replayed)) {
+                synchronized(lock) { replayedTokenAliases.entries.removeAll { it.value == newToken } }
                 cancelFn(newToken)
                 continue
             }
@@ -311,7 +360,11 @@ internal class PromptNoticeQueue(
                             notifyRevokeGeneration == revokeGen &&
                             replayed.route?.current != false &&
                             (currentObserved === prevObserved || replayed in (currentObserved ?: emptySet()))
-                    if (stillValid) posted[newToken] = replayed
+                    if (stillValid) {
+                        posted[newToken] = replayed
+                    } else {
+                        replayedTokenAliases.entries.removeAll { it.value == newToken }
+                    }
                     stillValid
                 }
             if (!keep) cancelFn(newToken)
@@ -327,6 +380,9 @@ internal class PromptNoticeQueue(
         val item: PrivatePromptNotice?
         synchronized(lock) {
             cancelFn = cancel
+            foregroundReplayedTokens.remove(token)
+            replayedTokenAliases.remove(token)
+            replayedTokenAliases.entries.removeAll { it.value == token }
             item = posted.remove(token)
         }
         if (item == null) return null
@@ -336,36 +392,49 @@ internal class PromptNoticeQueue(
 
     fun takeMatching(
         token: String,
-        expected: PrivatePromptNotice?,
-        expectedClearGeneration: Long,
+        tap: TapSnapshot,
         now: Set<PrivatePromptNotice>,
     ): PrivatePromptNotice? {
         val cancelFn: (String) -> Unit
         val tokenToCancel: String?
         val matched: PrivatePromptNotice?
         synchronized(lock) {
-            if (clearGeneration != expectedClearGeneration) return null
+            if (clearGeneration != tap.clearGeneration ||
+                notifyRevokeGeneration != tap.notifyRevokeGeneration
+            ) {
+                return null
+            }
             cancelFn = cancel
+            val fgReplay = foregroundReplayedTokens.remove(token)
+            val alias = replayedTokenAliases.remove(token)
             val direct = posted.remove(token)
             if (direct != null) {
+                replayedTokenAliases.entries.removeAll { it.value == token }
                 tokenToCancel = token
-                matched = direct.takeIf { it in now }
-            } else if (expected != null && expected.route?.current != false) {
-                val swapped =
-                    posted.entries.firstOrNull { (_, item) ->
-                        expected.sameRecreateIdentity(item) && item.route?.current != false
+                matched =
+                    if (direct.route?.current == false) {
+                        null
+                    } else {
+                        direct.takeIf { it in now }
+                            ?: now.firstOrNull { direct.sameRecreateIdentity(it) && it.route?.current != false }
                     }
-                if (swapped != null) {
-                    tokenToCancel = swapped.key
-                    posted.remove(swapped.key)
-                    matched = swapped.value.takeIf { it in now }
-                } else {
-                    tokenToCancel = null
-                    matched =
-                        now.firstOrNull { candidate ->
-                            expected.sameRecreateIdentity(candidate) && candidate.route?.current != false
-                        }
-                }
+            } else if (alias != null) {
+                val swapped = posted.remove(alias)
+                replayedTokenAliases.entries.removeAll { it.value == alias }
+                tokenToCancel = if (swapped != null) alias else null
+                matched =
+                    if (swapped != null && swapped.route?.current != false) {
+                        swapped.takeIf { it in now }
+                            ?: now.firstOrNull { swapped.sameRecreateIdentity(it) && it.route?.current != false }
+                    } else {
+                        null
+                    }
+            } else if (fgReplay != null && fgReplay.route?.current != false) {
+                tokenToCancel = null
+                matched =
+                    now.firstOrNull { candidate ->
+                        fgReplay.sameRecreateIdentity(candidate) && candidate.route?.current != false
+                    }
             } else {
                 tokenToCancel = null
                 matched = null
@@ -383,6 +452,8 @@ internal class PromptNoticeQueue(
             cancelFn = cancel
             tokens = posted.keys.toList()
             posted.clear()
+            foregroundReplayedTokens.clear()
+            replayedTokenAliases.clear()
             baselineOrHandledKeys.clear()
             unreadForegroundPending.clear()
             observed = null

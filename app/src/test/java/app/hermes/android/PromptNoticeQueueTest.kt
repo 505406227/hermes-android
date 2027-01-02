@@ -161,9 +161,10 @@ class PromptNoticeQueueTest {
             PromptNoticeQueue({ token, _ ->
                 published += token
                 false
-            }, { error("not posted") })
+            }, { removed += it })
         disabled.refresh(emptySet(), background = true)
         disabled.refresh(setOf(approval), background = true)
+        assertEquals(published, removed)
         assertNull(disabled.take(published.single(), setOf(approval)))
     }
 
@@ -537,6 +538,18 @@ class PromptNoticeQueueTest {
             // Stale accessRevision (e.g., after holdForAccessLoss) does not protect the old token.
             val staleReattach = mapOf(approval.target.sessionKey to approval.accessRevision + 1L)
             assertFalse(second.queue.hasPostedMatchingReattach(staleReattach))
+            val revCheckCancelled = mutableListOf<String>()
+            val revCheckPublished = mutableListOf<String>()
+            val revQueue = PromptNoticeQueue({ t, _ -> revCheckPublished.add(t) }, { revCheckCancelled.add(it) })
+            revQueue.refresh(emptySet(), background = true)
+            revQueue.refresh(setOf(approval), background = true)
+            revQueue.refresh(
+                now = emptySet(),
+                background = true,
+                snapshotReady = true,
+                reattachingSessionRevisions = staleReattach,
+            )
+            assertEquals(revCheckPublished, revCheckCancelled)
 
             // isStillPosted returning null skips republish and signals hasUnchecked = true.
             assertTrue(
@@ -648,15 +661,42 @@ class PromptNoticeQueueTest {
         assertEquals(listOf(liveToken), liveCancelled)
         assertFalse(raceQueue.hasPosted(liveToken))
 
-        // Foreground same-ID replay matches via takeMatching, and clear() invalidates prior tap generation.
+        // Concurrent dismiss during missingCheck must not republish or orphan a dismissed token.
+        val dismissPublished = mutableListOf<String>()
+        val dismissCancelled = mutableListOf<String>()
+        lateinit var dismissQueue: PromptNoticeQueue
+        dismissQueue =
+            PromptNoticeQueue(
+                publish = { token, _ -> dismissPublished.add(token) },
+                cancel = { dismissCancelled.add(it) },
+            )
+        dismissQueue.refresh(emptySet(), background = true)
+        dismissQueue.refresh(setOf(approval), background = true)
+        val dismissToken = dismissPublished.single()
+        var dismissedRepublished = false
+        dismissQueue.restoreMissingVisible(
+            now = setOf(approval),
+            background = true,
+            isStillPosted = {
+                dismissQueue.markDismissed(dismissToken)
+                false
+            },
+            republishSilent = { _, _ ->
+                dismissedRepublished = true
+                true
+            },
+        )
+        assertFalse(dismissedRepublished)
+        assertFalse(dismissQueue.hasPosted(dismissToken))
+
+        // Foreground same-ID replay matches via takeMatching once, then rejects subsequent reuse and clear().
         val fgPublished = mutableListOf<String>()
         val fgCancelled = mutableListOf<String>()
         val fgQueue = PromptNoticeQueue({ t, _ -> fgPublished.add(t) }, { fgCancelled.add(it) })
         fgQueue.refresh(emptySet(), background = true)
         fgQueue.refresh(setOf(approval), background = true)
         val fgToken = fgPublished.single()
-        val expected = requireNotNull(fgQueue.snapshotNotice(fgToken))
-        val gen = fgQueue.currentClearGeneration()
+        val fgTap = requireNotNull(fgQueue.captureTap(fgToken))
         val replayed = approval.copy(target = approval.target.copy(startedAt = 777L))
         fgQueue.restoreMissingVisible(
             now = setOf(replayed),
@@ -666,10 +706,43 @@ class PromptNoticeQueueTest {
             republishSilent = { _, _ -> error("foreground replay should not republish") },
         )
         assertEquals(listOf(fgToken), fgCancelled)
-        assertEquals(replayed, fgQueue.takeMatching(fgToken, expected, gen, setOf(replayed)))
-        assertNull(fgQueue.takeMatching(fgToken, expected, gen, setOf(approval.copy(accessRevision = 1L))))
-        fgQueue.clear()
-        assertNull(fgQueue.takeMatching(fgToken, expected, gen, setOf(replayed)))
+        assertEquals(replayed, fgQueue.takeMatching(fgToken, fgTap, setOf(replayed)))
+        assertNull(fgQueue.takeMatching(fgToken, fgTap, setOf(replayed)))
+
+        // Direct branch matches same-ID replay before restoreMissingVisible runs.
+        val prePublished = mutableListOf<String>()
+        val preCancelled = mutableListOf<String>()
+        val preQueue = PromptNoticeQueue({ t, _ -> prePublished.add(t) }, { preCancelled.add(it) })
+        preQueue.refresh(emptySet(), background = true)
+        preQueue.refresh(setOf(approval), background = true)
+        val preToken = prePublished.single()
+        val preTap = requireNotNull(preQueue.captureTap(preToken))
+        assertEquals(replayed, preQueue.takeMatching(preToken, preTap, setOf(replayed)))
+        assertEquals(listOf(preToken), preCancelled)
+
+        // Dismissed or revoked-then-restored tokens must be rejected by takeMatching.
+        val rejectPublished = mutableListOf<String>()
+        val rejectQueue = PromptNoticeQueue({ t, _ -> rejectPublished.add(t) }, {})
+        rejectQueue.refresh(emptySet(), background = true)
+        rejectQueue.refresh(setOf(approval), background = true)
+        val dismissedTapToken = rejectPublished.single()
+        val dismissedTap = requireNotNull(rejectQueue.captureTap(dismissedTapToken))
+        rejectQueue.markDismissed(dismissedTapToken)
+        assertNull(rejectQueue.takeMatching(dismissedTapToken, dismissedTap, setOf(approval)))
+
+        rejectQueue.refresh(setOf(clarify), background = true)
+        val revokeTapToken = rejectPublished.last()
+        val revokeTap = requireNotNull(rejectQueue.captureTap(revokeTapToken))
+        rejectQueue.refresh(emptySet(), background = true, canNotify = false)
+        rejectQueue.refresh(setOf(clarify), background = true, canNotify = true)
+        assertNull(rejectQueue.takeMatching(revokeTapToken, revokeTap, setOf(clarify)))
+
+        // Clear invalidates prior tap snapshot atomically.
+        rejectQueue.refresh(setOf(approval.copy(requestKey = "after-revoke")), background = true)
+        val clearTapToken = rejectPublished.last()
+        val clearTap = requireNotNull(rejectQueue.captureTap(clearTapToken))
+        rejectQueue.clear()
+        assertNull(rejectQueue.takeMatching(clearTapToken, clearTap, setOf(approval.copy(requestKey = "after-revoke"))))
     }
 
     @Test fun parseDismissedPromptTokenAndSameRecreateIdentityRejectMismatches() {
