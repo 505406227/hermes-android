@@ -261,6 +261,7 @@ private fun redactAuthOrCookieLine(
     enclosingQuote: Char? = null,
     enclosingDepth: Int = -1,
     nestingDepth: Int = 0,
+    credentialPlaceholder: String = REDACTED_CREDENTIAL,
 ): String {
     if (start >= end) return ""
     val firstMatch = authOrCookieHeaderKeyPattern.find(line, start)
@@ -283,7 +284,7 @@ private fun redactAuthOrCookieLine(
                 if (sepPos < end && (line[sepPos] == ':' || line[sepPos] == '=')) {
                     val valStart = skipHorizontalWhitespace(line, sepPos + 1, end)
                     val valEnd = scanQuotedHeaderValueEnd(line, valStart, end, span.quote, span.depth)
-                    out.append(REDACTED_CREDENTIAL)
+                    out.append(credentialPlaceholder)
                     i = valEnd
                     continue
                 }
@@ -297,6 +298,7 @@ private fun redactAuthOrCookieLine(
                     enclosingQuote = span.quote,
                     enclosingDepth = span.depth,
                     nestingDepth = nestingDepth + 1,
+                    credentialPlaceholder = credentialPlaceholder,
                 ),
             )
             if (span.closed) {
@@ -306,7 +308,7 @@ private fun redactAuthOrCookieLine(
             continue
         }
         if (matchUnquotedHeaderKeyAt(line, i, end) != null) {
-            out.append(REDACTED_CREDENTIAL)
+            out.append(credentialPlaceholder)
             return out.toString()
         }
         out.append(line[i])
@@ -315,7 +317,10 @@ private fun redactAuthOrCookieLine(
     return out.toString()
 }
 
-private fun redactAuthOrCookieHeaders(text: String): String {
+private fun redactAuthOrCookieHeaders(
+    text: String,
+    credentialPlaceholder: String = REDACTED_CREDENTIAL,
+): String {
     if (!authOrCookieHeaderKeyPattern.containsMatchIn(text)) return text
     val out = StringBuilder(text.length)
     var lineStart = 0
@@ -323,7 +328,14 @@ private fun redactAuthOrCookieHeaders(text: String): String {
     while (lineStart < len) {
         var lineEnd = lineStart
         while (lineEnd < len && text[lineEnd] != '\r' && text[lineEnd] != '\n') lineEnd++
-        out.append(redactAuthOrCookieLine(text, lineStart, lineEnd))
+        out.append(
+            redactAuthOrCookieLine(
+                text,
+                lineStart,
+                lineEnd,
+                credentialPlaceholder = credentialPlaceholder,
+            ),
+        )
         while (lineEnd < len && (text[lineEnd] == '\r' || text[lineEnd] == '\n')) {
             out.append(text[lineEnd])
             lineEnd++
@@ -379,7 +391,10 @@ private fun isUrlCredAsciiSpace(ch: Char): Boolean = ch == ' ' || ch == '\t' || 
 private fun isUrlCredTokenStop(ch: Char): Boolean =
     isUrlCredAsciiSpace(ch) || ch == '\'' || ch == '"' || ch == '`' || ch == '<' || ch == '>'
 
-private fun redactUrlCredentialsLinear(text: String): String {
+private fun redactUrlCredentialsLinear(
+    text: String,
+    credentialPlaceholder: String = REDACTED_CREDENTIAL,
+): String {
     if (!text.contains("://")) return text
     val len = text.length
     val out = StringBuilder(len)
@@ -424,7 +439,7 @@ private fun redactUrlCredentialsLinear(text: String): String {
             continue
         }
         out.append(text, copiedUntil, schemeStart)
-        out.append(REDACTED_CREDENTIAL)
+        out.append(credentialPlaceholder)
         copiedUntil = tokenEnd
         searchFrom = tokenEnd
     }
@@ -433,22 +448,29 @@ private fun redactUrlCredentialsLinear(text: String): String {
     return out.toString()
 }
 
-internal fun sanitizeFreeTextHostPaths(raw: String): String {
+internal fun sanitizeFreeTextHostPaths(raw: String): String =
+    sanitizeFreeTextHostPathsWith(raw, REDACTED_CREDENTIAL, REDACTED_PATH_SENTINEL)
+
+internal fun sanitizeFreeTextHostPathsWith(
+    raw: String,
+    credentialPlaceholder: String,
+    pathPlaceholder: String,
+): String {
     if (raw.isBlank()) return ""
     var cleaned = raw.trim()
-    cleaned = redactUrlCredentialsLinear(cleaned)
-    cleaned = redactAuthOrCookieHeaders(cleaned)
-    cleaned = credentialKvPattern.replace(cleaned, REDACTED_CREDENTIAL)
-    cleaned = bearerTokenPattern.replace(cleaned, REDACTED_CREDENTIAL)
-    cleaned = knownSecretTokenPattern.replace(cleaned, REDACTED_CREDENTIAL)
-    cleaned = mediaDirectivePattern.replace(cleaned, REDACTED_PATH_SENTINEL)
-    cleaned = hostPathAssignmentPattern.replace(cleaned, REDACTED_PATH_SENTINEL)
-    cleaned = fileUriPattern.replace(cleaned, REDACTED_PATH_SENTINEL)
-    cleaned = windowsHostPathPattern.replace(cleaned, REDACTED_PATH_SENTINEL)
-    cleaned = uncPathPattern.replace(cleaned, REDACTED_PATH_SENTINEL)
-    cleaned = homeRelativePathPattern.replace(cleaned, REDACTED_PATH_SENTINEL)
-    cleaned = unixHostPathPattern.replace(cleaned, REDACTED_PATH_SENTINEL)
-    cleaned = singleSegmentUnixRootPattern.replace(cleaned, REDACTED_PATH_SENTINEL)
+    cleaned = redactUrlCredentialsLinear(cleaned, credentialPlaceholder)
+    cleaned = redactAuthOrCookieHeaders(cleaned, credentialPlaceholder)
+    cleaned = credentialKvPattern.replace(cleaned) { credentialPlaceholder }
+    cleaned = bearerTokenPattern.replace(cleaned) { credentialPlaceholder }
+    cleaned = knownSecretTokenPattern.replace(cleaned) { credentialPlaceholder }
+    cleaned = mediaDirectivePattern.replace(cleaned) { pathPlaceholder }
+    cleaned = hostPathAssignmentPattern.replace(cleaned) { pathPlaceholder }
+    cleaned = fileUriPattern.replace(cleaned) { pathPlaceholder }
+    cleaned = windowsHostPathPattern.replace(cleaned) { pathPlaceholder }
+    cleaned = uncPathPattern.replace(cleaned) { pathPlaceholder }
+    cleaned = homeRelativePathPattern.replace(cleaned) { pathPlaceholder }
+    cleaned = unixHostPathPattern.replace(cleaned) { pathPlaceholder }
+    cleaned = singleSegmentUnixRootPattern.replace(cleaned) { pathPlaceholder }
     return cleaned
 }
 

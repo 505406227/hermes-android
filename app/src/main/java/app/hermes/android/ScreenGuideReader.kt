@@ -543,7 +543,16 @@ internal class ScreenGuideReader(
     ): T? =
         runBoundedReadAttempts<T> { _ ->
             onRejection?.invoke(ScreenReadRejection.Unavailable)
-            if (!client.followsWindows) return@runBoundedReadAttempts ReadAttemptResult.Done(null)
+            if (!client.followsWindows) {
+                onRejection?.invoke(
+                    classifyInactiveWindowRejection(
+                        followsWindows = false,
+                        permitted = service.grantPermits(client),
+                        paused = service.touchYield.isPaused,
+                    ),
+                )
+                return@runBoundedReadAttempts ReadAttemptResult.Done(null)
+            }
             service.clearCache()
             service.withTargetRoot(client, onRejection = onRejection) { root ->
                 val pkg = root.packageName?.toString() ?: return@withTargetRoot ReadAttemptResult.Done(null)

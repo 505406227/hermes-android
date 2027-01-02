@@ -64,6 +64,17 @@ internal sealed interface PreLaunchForegroundDecision {
     ) : PreLaunchForegroundDecision
 }
 
+internal fun classifyInactiveWindowRejection(
+    followsWindows: Boolean,
+    permitted: Boolean,
+    paused: Boolean,
+): ScreenReadRejection =
+    when {
+        !permitted -> ScreenReadRejection.Restricted
+        !followsWindows && !paused -> ScreenReadRejection.Restricted
+        else -> ScreenReadRejection.Unavailable
+    }
+
 internal fun decidePreLaunchForeground(
     targetPkg: String,
     rawForegroundPkg: String?,
@@ -1120,11 +1131,19 @@ class PhoneAssistService : AccessibilityService() {
             task?.takeIf { it.client === client }
                 ?: return ForegroundFocusOutcome.Rejected(ScreenReadRejection.Restricted)
         current.window = null
-        if (!acquire || !client.followsWindows) {
+        if (!acquire) {
             return ForegroundFocusOutcome.Rejected(ScreenReadRejection.Unavailable)
         }
-        if (!permitted(current)) {
-            return ForegroundFocusOutcome.Rejected(ScreenReadRejection.Restricted)
+        val isPermitted = permitted(current)
+        val follows = client.followsWindows
+        if (!isPermitted || !follows) {
+            return ForegroundFocusOutcome.Rejected(
+                classifyInactiveWindowRejection(
+                    followsWindows = follows,
+                    permitted = isPermitted,
+                    paused = touchYield.isPaused,
+                ),
+            )
         }
         var rejection = ScreenReadRejection.Unavailable
         val root =
@@ -1551,7 +1570,13 @@ class PhoneAssistService : AccessibilityService() {
         }
         val expected =
             visualOwner(client) ?: run {
-                onRejection?.invoke(ScreenReadRejection.Unavailable)
+                onRejection?.invoke(
+                    classifyInactiveWindowRejection(
+                        followsWindows = client.followsWindows,
+                        permitted = permitted(current),
+                        paused = touchYield.isPaused,
+                    ),
+                )
                 return null
             }
         val root = activeRoot(strict = true, onRejection = onRejection) ?: return null
@@ -1576,7 +1601,18 @@ class PhoneAssistService : AccessibilityService() {
                 onRejection?.invoke(ScreenReadRejection.Unavailable)
                 return null
             }
-            use(root)?.takeIf { visualOwner(client) == expected }
+            val result = use(root) ?: return null
+            if (visualOwner(client) == expected) return result
+            val isPermitted = permitted(current)
+            val follows = client.followsWindows
+            onRejection?.invoke(
+                classifyInactiveWindowRejection(
+                    followsWindows = follows,
+                    permitted = isPermitted,
+                    paused = touchYield.isPaused,
+                ),
+            )
+            return null
         } finally {
             root.recycle()
         }

@@ -775,6 +775,26 @@ class ScreenGuidePlanTest {
         )
         assertEquals(
             ScreenReadRejection.Restricted,
+            classifyInactiveWindowRejection(followsWindows = false, permitted = false, paused = true),
+        )
+        assertEquals(
+            ScreenReadRejection.Restricted,
+            classifyInactiveWindowRejection(followsWindows = false, permitted = true, paused = false),
+        )
+        assertEquals(
+            ScreenReadRejection.Unavailable,
+            classifyInactiveWindowRejection(followsWindows = false, permitted = true, paused = true),
+        )
+        assertEquals(
+            ScreenReadRejection.Unavailable,
+            classifyInactiveWindowRejection(followsWindows = true, permitted = true, paused = false),
+        )
+        assertEquals(
+            ScreenReadRejection.Restricted,
+            classifyInactiveWindowRejection(followsWindows = true, permitted = false, paused = false),
+        )
+        assertEquals(
+            ScreenReadRejection.Restricted,
             classifyForegroundWindowRejection(
                 unlocked = false,
                 permitted = true,
