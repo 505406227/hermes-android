@@ -378,10 +378,6 @@ internal class DashboardSessions(
                         .resolveStartupServer(servers, site, store.launchPolicy(), ::hasSavedCredentials)
                         ?.takeIf { !it.isCleartextHttp && it in servers }
                         ?: site
-                if (target != site) {
-                    store.select(target)
-                    selected = target
-                }
                 select(target)
             }
         }

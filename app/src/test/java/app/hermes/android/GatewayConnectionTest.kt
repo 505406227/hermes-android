@@ -1054,6 +1054,22 @@ class GatewayConnectionTest {
                 hasCredentials = { true },
             ),
         )
+
+        // Credentials are only probed for policy candidate origins, never unrelated saved servers.
+        val probed = mutableSetOf<DashboardServer>()
+        assertEquals(
+            prod,
+            store.resolveStartupServer(
+                servers = servers,
+                active = other,
+                policy = GatewayStartupPolicySnapshot(GatewayLaunchMode.PRIMARY, prod.originKey, staging.originKey),
+                hasCredentials = { candidate ->
+                    probed.add(candidate)
+                    candidate in creds
+                },
+            ),
+        )
+        assertEquals(setOf(prod, staging), probed)
     }
 
     @Test
@@ -1097,6 +1113,22 @@ class GatewayConnectionTest {
         assertFalse(prefs.contains("gateway_launch_primary_origin"))
         assertFalse(prefs.contains("gateway_launch_last_used_origin"))
 
+        // Leading/trailing control or format characters are rejected before trimming.
+        assertNull(normalizeGatewayStartupOriginKey("\nhttps://prod.example.com"))
+        assertNull(normalizeGatewayStartupOriginKey("https://prod.example.com\r"))
+        assertNull(normalizeGatewayStartupOriginKey("\u200Bhttps://prod.example.com"))
+        store.saveLaunchPolicy(
+            GatewayStartupPolicySnapshot(
+                mode = GatewayLaunchMode.PRIMARY,
+                primaryOrigin = "\nhttps://prod.example.com",
+                lastUsedOrigin = "https://staging.example.com\r",
+            ),
+        )
+        assertEquals(
+            GatewayStartupPolicySnapshot(mode = GatewayLaunchMode.PRIMARY, primaryOrigin = null, lastUsedOrigin = null),
+            store.launchPolicy(),
+        )
+
         // Pre-existing invalid/blank string origins are cleared on read.
         prefs.edit().putString("gateway_launch_primary_origin", "http://10.0.0.2:8642").apply()
         prefs.edit().putString("gateway_launch_last_used_origin", "").apply()
@@ -1125,15 +1157,16 @@ class GatewayConnectionTest {
         prefs.edit().putString("gateway_launch_mode", "unknown").apply()
         assertNull(store.launchPolicy())
 
-        // Registry projection maps local only on remote host, drops SSH/HTTP/deleted, and skips unsupported surfaces.
+        // Registry projection dispatches by kind: SSH/phone-LOCAL never leak non-null URLs,
+        // remote-host LOCAL maps to activeOrigin, and unsupported surfaces return null.
         val hubOrigin = "https://hub.example.com/".toHttpUrl()
         val reg =
             GatewayConnectionsRegistry(
                 connections =
                     listOf(
-                        SavedGatewayConnection("local", "本机", GatewayConnectionKind.LOCAL),
+                        SavedGatewayConnection("local", "本机", GatewayConnectionKind.LOCAL, url = "https://local-url.example.com"),
                         SavedGatewayConnection("prod", "生产", GatewayConnectionKind.URL, url = "https://prod.example.com"),
-                        SavedGatewayConnection("ssh", "开发机", GatewayConnectionKind.SSH),
+                        SavedGatewayConnection("ssh", "开发机", GatewayConnectionKind.SSH, url = "https://ssh-proxy.example.com"),
                         SavedGatewayConnection("lan", "内网", GatewayConnectionKind.URL, url = "http://192.168.1.42:8642"),
                     ),
                 primaryId = "local",

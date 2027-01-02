@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import androidx.core.content.edit
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.util.Locale
 
 internal enum class DashboardTransportSecurity(
     val badgeLabel: String,
@@ -198,7 +199,8 @@ internal data class GatewayStartupPolicySnapshot(
 )
 
 internal fun normalizeGatewayStartupOriginKey(raw: String?): String? {
-    val trimmed = raw?.trim()?.takeIf(String::isNotEmpty) ?: return null
+    if (raw == null || raw.any { it.isISOControl() || it.category == CharCategory.FORMAT }) return null
+    val trimmed = raw.trim().takeIf(String::isNotEmpty) ?: return null
     val parsed = parseDashboardServer(trimmed, allowConfirmedPrivateHttp = false) as? DashboardServerInput.Valid ?: return null
     return parsed.server.takeUnless { it.isCleartextHttp }?.originKey
 }
@@ -345,7 +347,7 @@ internal class DashboardServerStore(
         synchronized(prefs) {
             val rawMode = safeString(LAUNCH_MODE_KEY)?.trim()?.takeIf(String::isNotEmpty) ?: return@synchronized null
             val mode =
-                when (rawMode.lowercase()) {
+                when (rawMode.lowercase(Locale.ROOT)) {
                     "last-used", "last_used" -> GatewayLaunchMode.LAST_USED
                     "primary", "default" -> GatewayLaunchMode.PRIMARY
                     else -> return@synchronized null
@@ -381,15 +383,13 @@ internal class DashboardServerStore(
         val normalizedPrimary = normalizeGatewayStartupOriginKey(policy.primaryOrigin)
         val normalizedLastUsed = normalizeGatewayStartupOriginKey(policy.lastUsedOrigin)
         if (normalizedPrimary == null && normalizedLastUsed == null) return active
+        val candidateOrigins = setOfNotNull(normalizedPrimary, normalizedLastUsed)
         val eligible =
             servers
                 .distinct()
-                .filter { !it.isCleartextHttp && hasCredentials(it) }
+                .filter { !it.isCleartextHttp && it.originKey in candidateOrigins && hasCredentials(it) }
         if (eligible.isEmpty()) return active
         val eligibleByOrigin = eligible.associateBy { it.originKey }
-        val primaryEligible = normalizedPrimary != null && normalizedPrimary in eligibleByOrigin
-        val lastUsedEligible = normalizedLastUsed != null && normalizedLastUsed in eligibleByOrigin
-        if (!primaryEligible && !lastUsedEligible) return active
         val registry =
             GatewayConnectionsRegistry(
                 connections =
