@@ -1278,15 +1278,8 @@ internal fun parseSessionLiveMetrics(json: JSONObject): SessionLiveMetrics {
         cacheReadTokens = cacheRead,
         reasoningTokens = reasoning,
         cacheHitRate = computeCacheHitRate(input, cacheRead, explicitHit),
-        estimatedCostUsd = json.optNonNegDouble("estimated_cost", "estimated_cost_usd"),
-        actualCostUsd =
-            json.optNonNegDouble(
-                "actual_cost",
-                "actual_cost_usd",
-                "settled_cost",
-                "settled_cost_usd",
-                "cost_usd",
-            ),
+        estimatedCostUsd = json.optNonNegDouble("estimated_cost", "estimated_cost_usd", "cost_usd"),
+        actualCostUsd = json.optNonNegDouble("actual_cost", "actual_cost_usd", "settled_cost", "settled_cost_usd"),
         contextUsedTokens = json.optNonNegLong("context_used_tokens", "context_tokens", "used_tokens"),
         contextWindowTokens = json.optNonNegLong("context_window_tokens", "context_window", "max_tokens"),
         contextEstimated = json.opt("context_estimated") == true,

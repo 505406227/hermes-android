@@ -331,7 +331,7 @@ class AnalyticsEnhancedTest {
         assertEquals("实结 $0.00", formatChatStatusBarChip(ChatStatusBarMetric.SESSION_COST, settledZero))
         assertEquals("缓存 0.0%", formatChatStatusBarChip(ChatStatusBarMetric.CACHE_HIT_RATE, settledZero))
 
-        val costUsdSettled =
+        val costUsdEstimated =
             resolveActiveChatLiveMetrics(
                 activeChatProfile = "work",
                 primaryBot = null,
@@ -345,9 +345,45 @@ class AnalyticsEnhancedTest {
                 includeCatalogFallback = false,
                 defaultProfileFallback = null,
             )
-        assertEquals(0.04, costUsdSettled.actualCostUsd ?: -1.0, 0.0001)
-        assertNull(costUsdSettled.estimatedCostUsd)
-        assertEquals("实结 $0.04", formatChatStatusBarChip(ChatStatusBarMetric.SESSION_COST, costUsdSettled))
+        assertEquals(0.04, costUsdEstimated.estimatedCostUsd ?: -1.0, 0.0001)
+        assertNull(costUsdEstimated.actualCostUsd)
+        assertEquals("估算 $0.04", formatChatStatusBarChip(ChatStatusBarMetric.SESSION_COST, costUsdEstimated))
+
+        val estimatedBeatsCostUsd =
+            resolveActiveChatLiveMetrics(
+                activeChatProfile = "work",
+                primaryBot = null,
+                activeParamState = null,
+                activeContextSummary =
+                    projectContextBreakdownAndStats(
+                        breakdown = null,
+                        stats = JSONObject("""{"estimated_cost_usd":0.09,"cost_usd":0.04}"""),
+                    ),
+                sprint = sprint,
+                includeCatalogFallback = false,
+                defaultProfileFallback = null,
+            )
+        assertEquals(0.09, estimatedBeatsCostUsd.estimatedCostUsd ?: -1.0, 0.0001)
+        assertNull(estimatedBeatsCostUsd.actualCostUsd)
+        assertEquals("估算 $0.09", formatChatStatusBarChip(ChatStatusBarMetric.SESSION_COST, estimatedBeatsCostUsd))
+
+        val settledBeatsEstimatedAndCostUsd =
+            resolveActiveChatLiveMetrics(
+                activeChatProfile = "work",
+                primaryBot = null,
+                activeParamState = null,
+                activeContextSummary =
+                    projectContextBreakdownAndStats(
+                        breakdown = null,
+                        stats = JSONObject("""{"estimated_cost_usd":0.18,"cost_usd":0.15,"settled_cost_usd":0.11}"""),
+                    ),
+                sprint = sprint,
+                includeCatalogFallback = false,
+                defaultProfileFallback = null,
+            )
+        assertEquals(0.18, settledBeatsEstimatedAndCostUsd.estimatedCostUsd ?: -1.0, 0.0001)
+        assertEquals(0.11, settledBeatsEstimatedAndCostUsd.actualCostUsd ?: -1.0, 0.0001)
+        assertEquals("实结 $0.11", formatChatStatusBarChip(ChatStatusBarMetric.SESSION_COST, settledBeatsEstimatedAndCostUsd))
     }
 
     @Test
@@ -390,6 +426,27 @@ class AnalyticsEnhancedTest {
         assertTrue(statusBar.liveItems(invalidLive, modelPicker = false).isEmpty())
         assertEquals("Token 暂无", formatChatStatusBarChip(ChatStatusBarMetric.TOKENS_IO, invalidLive))
         assertEquals("费用 暂无", formatChatStatusBarChip(ChatStatusBarMetric.SESSION_COST, invalidLive))
+
+        val overflowLive =
+            resolveActiveChatLiveMetrics(
+                activeChatProfile = "work",
+                primaryBot = null,
+                activeParamState = null,
+                activeContextSummary =
+                    projectContextBreakdownAndStats(
+                        breakdown = null,
+                        stats =
+                            JSONObject()
+                                .put("input_tokens", 1e20)
+                                .put("output_tokens", 1e20),
+                    ),
+                sprint = sprint,
+                includeCatalogFallback = false,
+                defaultProfileFallback = null,
+            )
+        assertNull(overflowLive.inputTokens)
+        assertNull(overflowLive.outputTokens)
+        assertTrue(statusBar.liveItems(overflowLive, modelPicker = false).isEmpty())
 
         // Partial breakdown must never borrow missing context field from stats
         val usedOnlyBreakdown =
