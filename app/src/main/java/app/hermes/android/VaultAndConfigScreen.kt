@@ -122,6 +122,7 @@ internal data class VaultAndConfigUiState(
 @Composable
 internal fun VaultAndConfigScreen(
     state: VaultAndConfigUiState,
+    targetKey: String = state.profile,
     onSelectTab: (VaultConfigTab) -> Unit = {},
     onRefresh: () -> Unit = {},
     onUnlockVault: (passphrase: String) -> Unit = {},
@@ -188,8 +189,8 @@ internal fun VaultAndConfigScreen(
         }
     }
 
-    var localWebhookSavingLatch by remember(state.profile) { mutableStateOf(false) }
-    var sawWebhookSaving by remember(state.profile) { mutableStateOf(state.saving) }
+    var localWebhookSavingLatch by remember(targetKey) { mutableStateOf(false) }
+    var sawWebhookSaving by remember(targetKey) { mutableStateOf(state.saving) }
     LaunchedEffect(state.saving, state.webhooks, state.error, state.notice, state.webhooksError, localWebhookSavingLatch) {
         if (state.saving) {
             sawWebhookSaving = true
@@ -206,26 +207,26 @@ internal fun VaultAndConfigScreen(
     val scheme = MaterialTheme.colorScheme
     val semantic = LocalHermesSemanticColors.current
 
-    var showUnlockDialog by rememberSaveable { mutableStateOf(false) }
-    var editingVaultEntry by remember { mutableStateOf<VaultEntrySummary?>(null) }
-    var showAddVaultDialog by rememberSaveable { mutableStateOf(false) }
-    var deleteVaultConfirm by remember { mutableStateOf<VaultEntrySummary?>(null) }
+    var showUnlockDialog by rememberSaveable(targetKey) { mutableStateOf(false) }
+    var editingVaultEntry by remember(targetKey) { mutableStateOf<VaultEntrySummary?>(null) }
+    var showAddVaultDialog by rememberSaveable(targetKey) { mutableStateOf(false) }
+    var deleteVaultConfirm by remember(targetKey) { mutableStateOf<VaultEntrySummary?>(null) }
 
-    var revealEnvConfirmKey by rememberSaveable { mutableStateOf<String?>(null) }
-    var showEditEnvDialog by rememberSaveable { mutableStateOf(false) }
-    var editingEnvKey by rememberSaveable { mutableStateOf("") }
-    var deleteEnvConfirmKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var revealEnvConfirmKey by rememberSaveable(targetKey) { mutableStateOf<String?>(null) }
+    var showEditEnvDialog by rememberSaveable(targetKey) { mutableStateOf(false) }
+    var editingEnvKey by rememberSaveable(targetKey) { mutableStateOf("") }
+    var deleteEnvConfirmKey by rememberSaveable(targetKey) { mutableStateOf<String?>(null) }
 
-    var lastSyncedYaml by remember(state.profile) { mutableStateOf(state.rawYaml.yaml) }
-    var lastSyncedYamlHash by remember(state.profile) { mutableStateOf(state.rawYaml.hash) }
-    var yamlDraft by remember(state.profile) { mutableStateOf(state.rawYaml.yaml) }
+    var lastSyncedYaml by remember(targetKey) { mutableStateOf(state.rawYaml.yaml) }
+    var lastSyncedYamlHash by remember(targetKey) { mutableStateOf(state.rawYaml.hash) }
+    var yamlDraft by remember(targetKey) { mutableStateOf(state.rawYaml.yaml) }
     val yamlDirty = state.yamlLoaded && yamlDraft != lastSyncedYaml
     val remoteYamlDiverged =
         state.yamlLoaded &&
             yamlDirty &&
             (state.rawYaml.yaml != lastSyncedYaml || state.rawYaml.hash != lastSyncedYamlHash)
     val expectedYamlHashForSave = if (remoteYamlDiverged) lastSyncedYamlHash else state.rawYaml.hash
-    LaunchedEffect(state.yamlLoaded, state.rawYaml.yaml, state.rawYaml.hash) {
+    LaunchedEffect(targetKey, state.yamlLoaded, state.rawYaml.yaml, state.rawYaml.hash) {
         if (!state.yamlLoaded) return@LaunchedEffect
         if (yamlDraft == lastSyncedYaml || yamlDraft == state.rawYaml.yaml) {
             yamlDraft = state.rawYaml.yaml
@@ -233,16 +234,16 @@ internal fun VaultAndConfigScreen(
             lastSyncedYamlHash = state.rawYaml.hash
         }
     }
-    var showYamlSaveConfirm by rememberSaveable { mutableStateOf(false) }
+    var showYamlSaveConfirm by rememberSaveable(targetKey) { mutableStateOf(false) }
 
-    var restoreCheckpointConfirm by remember(state.activeSessionId, state.profile) {
+    var restoreCheckpointConfirm by remember(targetKey) {
         mutableStateOf<Pair<String, RollbackCheckpoint>?>(null)
     }
-    var showPruneConfirm by rememberSaveable(state.profile) { mutableStateOf(false) }
+    var showPruneConfirm by rememberSaveable(targetKey) { mutableStateOf(false) }
 
-    var editingWebhook by remember(state.profile) { mutableStateOf<WebhookRouteConfig?>(null) }
-    var showAddWebhookDialog by rememberSaveable(state.profile) { mutableStateOf(false) }
-    var deleteWebhookConfirm by rememberSaveable(state.profile) { mutableStateOf<String?>(null) }
+    var editingWebhook by remember(targetKey) { mutableStateOf<WebhookRouteConfig?>(null) }
+    var showAddWebhookDialog by rememberSaveable(targetKey) { mutableStateOf(false) }
+    var deleteWebhookConfirm by rememberSaveable(targetKey) { mutableStateOf<String?>(null) }
 
     BackHandler(onBack = onBack)
 
@@ -1317,7 +1318,7 @@ private fun CheckpointsTabContent(
                         Text("检查点存储目录（只读统计）", style = MaterialTheme.typography.titleSmall)
                         Text(
                             text =
-                                if (!opsLoaded && !opsError.isNullOrBlank()) {
+                                if (!opsLoaded) {
                                     "占用未知"
                                 } else {
                                     "总占用：${formatArtifactSize(totalBytes)} · ${opsDirs.size} 个目录"
@@ -1448,7 +1449,7 @@ private fun WebhooksTabContent(
                         Text("入站 Webhook 服务", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         val cfgText =
                             when {
-                                !loaded && !loadError.isNullOrBlank() -> "配置未知"
+                                !loaded -> "配置未知"
                                 snapshot.enabled -> "配置已启用 · ${snapshot.routes.size} 条路由"
                                 else -> "配置已关闭 · ${snapshot.routes.size} 条路由"
                             }

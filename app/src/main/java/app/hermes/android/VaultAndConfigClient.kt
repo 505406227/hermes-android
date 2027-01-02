@@ -527,7 +527,7 @@ internal class VaultAndConfigClient(
                 "服务端未返回有效的密钥条目回执",
                 502,
                 retryable = false,
-                maybeAccepted = false,
+                maybeAccepted = true,
             )
     }
 
@@ -561,7 +561,7 @@ internal class VaultAndConfigClient(
                 "服务端未返回有效的密钥条目回执",
                 502,
                 retryable = false,
-                maybeAccepted = false,
+                maybeAccepted = true,
             )
     }
 
@@ -748,7 +748,7 @@ internal class VaultAndConfigClient(
                 }
         val obj = executeJson(Request.Builder().url(url).delete(oneShotJson(body)), beforeSend)
         obj.throwIfOkFalseWithDetail()
-        if (obj.opt("ok") == false) return false
+        if (obj.opt("ok") == false || obj.opt("deleted") == false || obj.opt("found") == false) return false
         return obj.optBoolean("ok", obj.optBoolean("deleted", obj.optBoolean("found", true)))
     }
 
@@ -832,13 +832,20 @@ internal class VaultAndConfigClient(
                     expectedHash?.trim()?.takeIf { it.isNotEmpty() }?.let { put("expected_hash", it) }
                 }
         val obj = executeJson(Request.Builder().url(url).put(oneShotJson(body)), beforeSend)
-        val warnings = obj.optJSONArray("warnings")?.toVcStrings().orEmpty()
+        val rawErr = obj.vcString("error") ?: if (obj.opt("ok") == false) obj.vcString("detail") else null
+        val ok = obj.opt("ok") != false && rawErr == null
+        val warnings =
+            obj
+                .optJSONArray("warnings")
+                ?.toVcStrings()
+                .orEmpty()
+                .map(::sanitizeFreeTextHostPaths)
         return RawYamlSaveResult(
-            ok = obj.optBoolean("ok", true),
+            ok = ok,
             newHash = obj.vcString("hash") ?: obj.vcString("etag"),
             restartRequired = obj.optBoolean("restart_required", false),
             warnings = warnings,
-            errorMessage = obj.vcString("error"),
+            errorMessage = rawErr?.let(::sanitizeFreeTextHostPaths),
         )
     }
 
@@ -1432,11 +1439,10 @@ private fun JSONObject.rejectExplicitFailure(
 }
 
 private fun JSONObject.throwIfOkFalseWithDetail() {
-    if (opt("ok") != false) return
-    val detail = vcString("error") ?: vcString("detail")
-    if (detail != null) {
+    val errMsg = vcString("error") ?: if (opt("ok") == false) vcString("detail") else null
+    if (errMsg != null) {
         throw ApiException(
-            message = sanitizeFreeTextHostPaths(detail).take(240),
+            message = sanitizeFreeTextHostPaths(errMsg).take(240),
             httpCode = 502,
             retryable = false,
             maybeAccepted = false,

@@ -275,29 +275,31 @@ internal fun formatVaultConfigMutationError(
     }
 }
 
-internal fun verifyUnlockVaultResult(status: VaultLockStatus): String =
+internal fun verifyUnlockVaultResult(status: VaultLockStatus): String {
+    val cleanMsg = status.message.takeIf(String::isNotBlank)?.let(::sanitizeFreeTextHostPaths)
     if (!status.locked) {
-        status.message.ifBlank { "环境保险箱已解锁" }
-    } else {
-        throw ApiException(
-            status.message.ifBlank { "解锁未成功，保险箱仍保持锁定" },
-            httpCode = 502,
-            retryable = false,
-            maybeAccepted = false,
-        )
+        return cleanMsg ?: "环境保险箱已解锁"
     }
+    throw ApiException(
+        cleanMsg ?: "解锁未成功，保险箱仍保持锁定",
+        httpCode = 502,
+        retryable = false,
+        maybeAccepted = false,
+    )
+}
 
-internal fun verifyLockVaultResult(status: VaultLockStatus): String =
+internal fun verifyLockVaultResult(status: VaultLockStatus): String {
+    val cleanMsg = status.message.takeIf(String::isNotBlank)?.let(::sanitizeFreeTextHostPaths)
     if (status.locked) {
-        status.message.ifBlank { "环境保险箱已锁定" }
-    } else {
-        throw ApiException(
-            status.message.ifBlank { "锁定未确认，请刷新核对当前状态" },
-            httpCode = 502,
-            retryable = false,
-            maybeAccepted = true,
-        )
+        return cleanMsg ?: "环境保险箱已锁定"
     }
+    throw ApiException(
+        cleanMsg ?: "锁定未确认，请刷新核对当前状态",
+        httpCode = 502,
+        retryable = false,
+        maybeAccepted = true,
+    )
+}
 
 internal fun verifyVaultSourceChange(
     ok: Boolean,
@@ -430,7 +432,10 @@ internal fun ParityVaultAndConfigRoute(
         ParityOriginNoticeScreen("高级环境配置", onBack)
         return
     }
-    var uiState by remember(client, initialTab, activeSessionId) {
+    val targetToken = remember(client, activeSessionId) { Any() }
+    val activeTargetRef = remember { AtomicReference<Any?>(null) }
+    val mutationGuard = remember(targetToken) { AtomicReference(false) }
+    var uiState by remember(client, activeSessionId) {
         mutableStateOf(
             VaultAndConfigUiState(
                 serverLabel = serverLabel,
@@ -441,8 +446,26 @@ internal fun ParityVaultAndConfigRoute(
             ),
         )
     }
-    var refreshJob by remember(client, activeSessionId) { mutableStateOf<Job?>(null) }
-    var refreshSeq by remember(client, activeSessionId) { mutableIntStateOf(0) }
+    var refreshJob by remember(targetToken) { mutableStateOf<Job?>(null) }
+    var activeMutationJob by remember(targetToken) { mutableStateOf<Job?>(null) }
+    var refreshSeq by remember(targetToken) { mutableIntStateOf(0) }
+    SideEffect { activeTargetRef.set(targetToken) }
+    DisposableEffect(targetToken) {
+        activeTargetRef.set(targetToken)
+        onDispose {
+            refreshJob?.cancel()
+            refreshJob = null
+            activeMutationJob?.cancel()
+            activeMutationJob = null
+            mutationGuard.set(false)
+            activeTargetRef.compareAndSet(targetToken, null)
+        }
+    }
+    LaunchedEffect(initialTab, targetToken) {
+        uiState = uiState.copy(activeTab = initialTab)
+    }
+
+    fun isCurrentTarget(): Boolean = activeTargetRef.get() === targetToken
 
     suspend fun <T> safeCall(block: suspend () -> T): Result<T> =
         try {
@@ -454,6 +477,7 @@ internal fun ParityVaultAndConfigRoute(
         }
 
     fun refresh(clearTopBanner: Boolean = false) {
+        if (!isCurrentTarget()) return
         refreshJob?.cancel()
         val seq = ++refreshSeq
         refreshJob =
@@ -482,6 +506,7 @@ internal fun ParityVaultAndConfigRoute(
                 val opsRes = safeCall { client.listOpsCheckpoints() }
                 val whRes = safeCall { client.listWebhooks() }
                 val whRuntimeRes = safeCall { client.getWebhookPlatformStatus() }
+                if (!isCurrentTarget()) return@launch
                 uiState =
                     applyVaultConfigRefresh(
                         current = uiState,
@@ -502,6 +527,22 @@ internal fun ParityVaultAndConfigRoute(
             }
     }
 
+    fun launchGuardedMutation(block: suspend () -> Unit) {
+        if (!isCurrentTarget() || uiState.saving || !mutationGuard.compareAndSet(false, true)) return
+        uiState = uiState.copy(saving = true, error = null, notice = null)
+        activeMutationJob =
+            scope.launch {
+                try {
+                    block()
+                } finally {
+                    mutationGuard.set(false)
+                    if (isCurrentTarget() && uiState.saving) {
+                        uiState = uiState.copy(saving = false)
+                    }
+                }
+            }
+    }
+
     fun runVaultMutation(
         successNotice: String? = null,
         errorFormatter: (Throwable) -> String = { err -> formatVaultConfigMutationError(err, "操作失败") },
@@ -509,11 +550,10 @@ internal fun ParityVaultAndConfigRoute(
         onSuccessState: (VaultAndConfigUiState) -> VaultAndConfigUiState = { it },
         block: suspend () -> String?,
     ) {
-        if (uiState.saving) return
-        scope.launch {
-            uiState = uiState.copy(saving = true, error = null, notice = null)
+        launchGuardedMutation {
             safeCall(block)
                 .onSuccess { dynamicNotice ->
+                    if (!isCurrentTarget()) return@onSuccess
                     uiState =
                         onSuccessState(uiState).copy(
                             saving = false,
@@ -522,16 +562,18 @@ internal fun ParityVaultAndConfigRoute(
                     onResult?.invoke(Result.success(Unit))
                     refresh(clearTopBanner = false)
                 }.onFailure { err ->
+                    if (!isCurrentTarget()) return@onFailure
                     val message = errorFormatter(err)
                     uiState = uiState.copy(saving = false, error = message)
                     onResult?.invoke(Result.failure(IllegalStateException(message, err)))
                 }
         }
     }
-    LaunchedEffect(client, activeSessionId) { refresh(clearTopBanner = true) }
+    LaunchedEffect(targetToken) { refresh(clearTopBanner = true) }
     VaultAndConfigScreen(
         state = uiState,
-        onSelectTab = { uiState = uiState.copy(activeTab = it) },
+        targetKey = System.identityHashCode(targetToken).toString(),
+        onSelectTab = { if (isCurrentTarget()) uiState = uiState.copy(activeTab = it) },
         onRefresh = { refresh(clearTopBanner = true) },
         onUnlockVault = { pass ->
             runVaultMutation {
@@ -578,17 +620,17 @@ internal fun ParityVaultAndConfigRoute(
             }
         },
         onRevealEnvVarConfirmed = { key ->
-            if (uiState.saving) return@VaultAndConfigScreen
-            scope.launch {
-                uiState = uiState.copy(saving = true, error = null, notice = null)
+            launchGuardedMutation {
                 safeCall { client.revealEnvVar(key, confirmedByUser = true) }
                     .onSuccess { revealed ->
+                        if (!isCurrentTarget()) return@onSuccess
                         uiState =
                             uiState.copy(
                                 saving = false,
                                 revealedEnvValues = uiState.revealedEnvValues + (key to revealed.value),
                             )
                     }.onFailure { err ->
+                        if (!isCurrentTarget()) return@onFailure
                         uiState =
                             uiState.copy(
                                 saving = false,
@@ -597,7 +639,7 @@ internal fun ParityVaultAndConfigRoute(
                     }
             }
         },
-        onHideEnvVar = { key -> uiState = uiState.copy(revealedEnvValues = uiState.revealedEnvValues - key) },
+        onHideEnvVar = { key -> if (isCurrentTarget()) uiState = uiState.copy(revealedEnvValues = uiState.revealedEnvValues - key) },
         onSaveEnvVar = { key, value, onResult ->
             val prev = uiState.envVars.firstOrNull { it.key == key }
             runVaultMutation(
@@ -629,7 +671,7 @@ internal fun ParityVaultAndConfigRoute(
                             rawYaml =
                                 state.rawYaml.copy(
                                     yaml = yaml,
-                                    hash = res.newHash ?: state.rawYaml.hash,
+                                    hash = res.newHash ?: hash,
                                 ),
                             yamlLoaded = true,
                             yamlError = null,
@@ -646,13 +688,13 @@ internal fun ParityVaultAndConfigRoute(
         },
         onInspectCheckpointDiff = { hash ->
             val sid = activeSessionId ?: return@VaultAndConfigScreen
-            if (uiState.saving) return@VaultAndConfigScreen
-            scope.launch {
-                uiState = uiState.copy(saving = true, error = null, notice = null)
+            launchGuardedMutation {
                 safeCall { client.diffRollbackCheckpoint(hash = hash, sessionId = sid) }
                     .onSuccess { diff ->
+                        if (!isCurrentTarget()) return@onSuccess
                         uiState = uiState.copy(saving = false, activeDiff = diff)
                     }.onFailure { err ->
+                        if (!isCurrentTarget()) return@onFailure
                         uiState =
                             uiState.copy(
                                 saving = false,
@@ -661,12 +703,10 @@ internal fun ParityVaultAndConfigRoute(
                     }
             }
         },
-        onCloseCheckpointDiff = { uiState = uiState.copy(activeDiff = null) },
+        onCloseCheckpointDiff = { if (isCurrentTarget()) uiState = uiState.copy(activeDiff = null) },
         onRestoreCheckpointConfirmed = { hash, filePath, revertAll ->
             val sid = activeSessionId ?: return@VaultAndConfigScreen
-            if (uiState.saving) return@VaultAndConfigScreen
-            scope.launch {
-                uiState = uiState.copy(saving = true, error = null, notice = null)
+            launchGuardedMutation {
                 safeCall {
                     client.restoreRollbackCheckpoint(
                         hash = hash,
@@ -676,6 +716,7 @@ internal fun ParityVaultAndConfigRoute(
                         confirmedByUser = true,
                     )
                 }.onSuccess { result ->
+                    if (!isCurrentTarget()) return@onSuccess
                     if (!result.ok) {
                         uiState =
                             uiState.copy(
@@ -693,6 +734,7 @@ internal fun ParityVaultAndConfigRoute(
                         refresh(clearTopBanner = false)
                     }
                 }.onFailure { err ->
+                    if (!isCurrentTarget()) return@onFailure
                     uiState =
                         uiState.copy(
                             saving = false,
@@ -702,11 +744,10 @@ internal fun ParityVaultAndConfigRoute(
             }
         },
         onPruneCheckpoints = {
-            if (uiState.saving) return@VaultAndConfigScreen
-            scope.launch {
-                uiState = uiState.copy(saving = true, error = null, notice = null)
+            launchGuardedMutation {
                 safeCall { client.pruneOpsCheckpoints() }
                     .onSuccess { res ->
+                        if (!isCurrentTarget()) return@onSuccess
                         if (!res.started) {
                             uiState = uiState.copy(saving = false, error = "服务端未确认启动清理任务")
                         } else {
@@ -721,6 +762,7 @@ internal fun ParityVaultAndConfigRoute(
                             refresh(clearTopBanner = false)
                         }
                     }.onFailure { err ->
+                        if (!isCurrentTarget()) return@onFailure
                         uiState =
                             uiState.copy(
                                 saving = false,
@@ -742,16 +784,16 @@ internal fun ParityVaultAndConfigRoute(
             }
         },
         onCreateWebhookRoute = { route ->
-            if (uiState.saving) return@VaultAndConfigScreen
+            if (!isCurrentTarget() || uiState.saving || mutationGuard.get()) return@VaultAndConfigScreen
             if (!uiState.webhooksLoaded) {
                 uiState = uiState.copy(error = "尚未完成路由列表加载，无法校验重名，未执行创建")
                 return@VaultAndConfigScreen
             }
             val knownNames = uiState.webhooks.routes.mapTo(HashSet()) { it.name }
-            scope.launch {
-                uiState = uiState.copy(saving = true, error = null, notice = null)
+            launchGuardedMutation {
                 safeCall { client.createWebhookRoute(route, existingRouteNames = knownNames) }
                     .onSuccess { res ->
+                        if (!isCurrentTarget()) return@onSuccess
                         uiState =
                             uiState.copy(
                                 saving = false,
@@ -760,6 +802,7 @@ internal fun ParityVaultAndConfigRoute(
                             )
                         refresh(clearTopBanner = false)
                     }.onFailure { err ->
+                        if (!isCurrentTarget()) return@onFailure
                         uiState =
                             uiState.copy(
                                 saving = false,
@@ -769,11 +812,10 @@ internal fun ParityVaultAndConfigRoute(
             }
         },
         onUpsertWebhookRoute = { route ->
-            if (uiState.saving) return@VaultAndConfigScreen
-            scope.launch {
-                uiState = uiState.copy(saving = true, error = null, notice = null)
+            launchGuardedMutation {
                 safeCall { client.upsertWebhookRoute(route) }
                     .onSuccess { res ->
+                        if (!isCurrentTarget()) return@onSuccess
                         uiState =
                             uiState.copy(
                                 saving = false,
@@ -782,6 +824,7 @@ internal fun ParityVaultAndConfigRoute(
                             )
                         refresh(clearTopBanner = false)
                     }.onFailure { err ->
+                        if (!isCurrentTarget()) return@onFailure
                         uiState =
                             uiState.copy(
                                 saving = false,
@@ -790,7 +833,7 @@ internal fun ParityVaultAndConfigRoute(
                     }
             }
         },
-        onDismissOneTimeSecret = { uiState = uiState.copy(oneTimeWebhookSecret = null) },
+        onDismissOneTimeSecret = { if (isCurrentTarget()) uiState = uiState.copy(oneTimeWebhookSecret = null) },
         onCopySecret = onCopySecret,
         onToggleWebhookRoute = { name, enabled ->
             runVaultMutation {

@@ -882,9 +882,6 @@ class VaultAndConfigTest {
                     JSONObject().put("ok", false),
                     JSONObject().put("ok", false).put("detail", "denied"),
                     JSONObject().put("error", "vault locked"),
-                    JSONObject().put("ok", true),
-                    JSONObject().put("item", JSONObject()),
-                    JSONObject(),
                 )) {
                     nextRpc = badBody
                     val addErr = runCatching { client.addVaultEntry(writeInput) }.exceptionOrNull() as ApiException
@@ -893,11 +890,29 @@ class VaultAndConfigTest {
                     assertFalse("update should not mark maybeAccepted for $badBody", updErr.maybeAccepted)
                 }
 
+                // Missing/empty 2xx receipt must fail closed with maybeAccepted=true (never claim original unchanged).
+                for (emptyReceipt in listOf(
+                    JSONObject().put("ok", true),
+                    JSONObject().put("item", JSONObject()),
+                    JSONObject(),
+                )) {
+                    nextRpc = emptyReceipt
+                    val addErr = runCatching { client.addVaultEntry(writeInput) }.exceptionOrNull() as ApiException
+                    assertTrue("add should mark maybeAccepted for $emptyReceipt", addErr.maybeAccepted)
+                    val updErr = runCatching { client.updateVaultEntry(writeInput) }.exceptionOrNull() as ApiException
+                    assertTrue("update should mark maybeAccepted for $emptyReceipt", updErr.maybeAccepted)
+                }
+
                 // removeVaultEntry / setVaultSource / unlockVault / lockVault
                 nextRpc = JSONObject().put("ok", false).put("error", "entry busy")
                 val removeErr = runCatching { client.removeVaultEntry("v-1") }.exceptionOrNull() as ApiException
                 assertEquals("entry busy", removeErr.message)
                 assertFalse(removeErr.maybeAccepted)
+
+                nextRpc = JSONObject().put("error", "remove failed /home/alice/.hermes/vault")
+                val removeNoOkErr = runCatching { client.removeVaultEntry("v-1") }.exceptionOrNull() as ApiException
+                assertFalse(removeNoOkErr.maybeAccepted)
+                assertFalse(removeNoOkErr.message.orEmpty().contains("/home/alice"))
 
                 nextRpc = JSONObject().put("ok", false)
                 assertFalse(client.removeVaultEntry("v-1"))
@@ -907,12 +922,20 @@ class VaultAndConfigTest {
                 nextRpc = JSONObject().put("ok", false).put("detail", "source missing")
                 val srcErr = runCatching { client.setVaultSource("1password") }.exceptionOrNull() as ApiException
                 assertEquals("source missing", srcErr.message)
+                nextRpc = JSONObject().put("error", "source failed /home/alice/.hermes/src")
+                val srcNoOkErr = runCatching { client.setVaultSource("1password") }.exceptionOrNull() as ApiException
+                assertFalse(srcNoOkErr.maybeAccepted)
+                assertFalse(srcNoOkErr.message.orEmpty().contains("/home/alice"))
                 nextRpc = JSONObject().put("ok", false)
                 assertFalse(client.setVaultSource("1password"))
 
                 nextRpc = JSONObject().put("ok", false).put("error", "bad passphrase")
                 val unlockErr = runCatching { client.unlockVault("pw") }.exceptionOrNull() as ApiException
                 assertEquals("bad passphrase", unlockErr.message)
+                nextRpc = JSONObject().put("error", "unlock denied /home/alice/.hermes/vault")
+                val unlockNoOkErr = runCatching { client.unlockVault("pw") }.exceptionOrNull() as ApiException
+                assertFalse(unlockNoOkErr.maybeAccepted)
+                assertFalse(unlockNoOkErr.message.orEmpty().contains("/home/alice"))
                 nextRpc = JSONObject().put("ok", false)
                 assertTrue(client.unlockVault("pw").locked)
                 nextRpc = JSONObject().put("locked", true).put("message", "口令错误")
@@ -923,6 +946,10 @@ class VaultAndConfigTest {
                 nextRpc = JSONObject().put("ok", false).put("detail", "lock failed")
                 val lockErr = runCatching { client.lockVault() }.exceptionOrNull() as ApiException
                 assertEquals("lock failed", lockErr.message)
+                nextRpc = JSONObject().put("error", "lock denied /home/alice/.hermes/vault")
+                val lockNoOkErr = runCatching { client.lockVault() }.exceptionOrNull() as ApiException
+                assertFalse(lockNoOkErr.maybeAccepted)
+                assertFalse(lockNoOkErr.message.orEmpty().contains("/home/alice"))
                 nextRpc = JSONObject().put("ok", false)
                 assertFalse(client.lockVault().locked)
                 nextRpc = JSONObject().put("locked", false)
@@ -932,27 +959,59 @@ class VaultAndConfigTest {
                 server.enqueue(MockResponse().setBody("""{"ok":false,"error":"readonly env"}"""))
                 val setEnvErr = runCatching { client.setEnvVar("MY_TOKEN", "real-1") }.exceptionOrNull() as ApiException
                 assertEquals("readonly env", setEnvErr.message)
+                server.enqueue(MockResponse().setBody("""{"error":"env denied /home/alice/.env"}"""))
+                val setEnvNoOkErr = runCatching { client.setEnvVar("MY_TOKEN", "real-1") }.exceptionOrNull() as ApiException
+                assertFalse(setEnvNoOkErr.maybeAccepted)
+                assertFalse(setEnvNoOkErr.message.orEmpty().contains("/home/alice"))
                 server.enqueue(MockResponse().setBody("""{"ok":false}"""))
                 assertFalse(client.setEnvVar("MY_TOKEN", "real-1"))
 
                 server.enqueue(MockResponse().setBody("""{"ok":false,"detail":"env locked"}"""))
                 val delEnvErr = runCatching { client.deleteEnvVar("MY_TOKEN") }.exceptionOrNull() as ApiException
                 assertEquals("env locked", delEnvErr.message)
+                server.enqueue(MockResponse().setBody("""{"error":"env delete denied /home/alice/.env"}"""))
+                val delEnvNoOkErr = runCatching { client.deleteEnvVar("MY_TOKEN") }.exceptionOrNull() as ApiException
+                assertFalse(delEnvNoOkErr.maybeAccepted)
+                assertFalse(delEnvNoOkErr.message.orEmpty().contains("/home/alice"))
                 server.enqueue(MockResponse().setBody("""{"ok":false}"""))
                 assertFalse(client.deleteEnvVar("MY_TOKEN"))
                 server.enqueue(MockResponse().setBody("""{"deleted":false}"""))
                 assertFalse(client.deleteEnvVar("MY_TOKEN"))
+                server.enqueue(MockResponse().setBody("""{"ok":true,"deleted":false}"""))
+                assertFalse(client.deleteEnvVar("MY_TOKEN"))
+                server.enqueue(MockResponse().setBody("""{"ok":true,"found":false}"""))
+                assertFalse(client.deleteEnvVar("MY_TOKEN"))
 
-                // getRawYamlConfig rejects missing/non-string YAML payloads, while allowing legitimate empty string.
+                // getRawYamlConfig rejects missing/non-string YAML payloads, while allowing legitimate empty strings.
                 for (badYaml in listOf("""{}""", """{"yaml":null}""", """{"yaml":123}""")) {
                     server.enqueue(MockResponse().setBody(badYaml))
                     val yamlErr = runCatching { client.getRawYamlConfig() }.exceptionOrNull() as ApiException
                     assertEquals(502, yamlErr.httpCode)
                     assertTrue(yamlErr.retryable)
                 }
-                server.enqueue(MockResponse().setBody("""{"yaml":"","path":"/tmp/config.yaml"}"""))
-                val emptyYaml = client.getRawYamlConfig()
-                assertEquals("", emptyYaml.yaml)
+                for (emptyKey in listOf("yaml", "yaml_text", "content", "raw")) {
+                    server.enqueue(MockResponse().setBody("""{"$emptyKey":"","path":"/tmp/config.yaml"}"""))
+                    assertEquals("", client.getRawYamlConfig().yaml)
+                }
+
+                // saveRawYamlConfig handles error without ok, ok=false with detail, and sanitizes error/warnings.
+                server.enqueue(MockResponse().setBody("""{"error":"bad yaml /home/alice/.hermes/config.yaml"}"""))
+                val yamlNoOk = client.saveRawYamlConfig("model: test\n")
+                assertFalse(yamlNoOk.ok)
+                assertFalse(yamlNoOk.errorMessage.orEmpty().contains("/home/alice"))
+
+                server.enqueue(MockResponse().setBody("""{"ok":false,"detail":"rejected /home/alice/.hermes/config.yaml"}"""))
+                val yamlDetail = client.saveRawYamlConfig("model: test\n")
+                assertFalse(yamlDetail.ok)
+                assertFalse(yamlDetail.errorMessage.orEmpty().contains("/home/alice"))
+
+                server.enqueue(
+                    MockResponse().setBody("""{"ok":true,"warnings":["deprecated /home/alice/.hermes/config.yaml"]}"""),
+                )
+                val yamlWarn = client.saveRawYamlConfig("model: test\n")
+                assertTrue(yamlWarn.ok)
+                assertEquals(1, yamlWarn.warnings.size)
+                assertFalse(yamlWarn.warnings.single().contains("/home/alice"))
             }
         }
 
@@ -1098,12 +1157,34 @@ class VaultAndConfigTest {
         assertNull(sourcesFailed.webhookRuntime)
         assertNull(sourcesFailed.webhookRuntimeError)
 
+        // When vault itself fails on a subsequent refresh, prior vaultSourcesError is preserved honestly.
+        val vaultAfterSourcesFailed =
+            applyVaultConfigRefresh(
+                current = sourcesFailed,
+                requestSeq = 5,
+                latestSeq = 5,
+                results =
+                    VaultConfigRefreshResults(
+                        vault = Result.failure(ApiException("vault down", 503)),
+                        vaultSources = null,
+                        env = Result.success(loadedEnv),
+                        yaml = Result.success(loadedYaml),
+                        checkpoints = Result.success(RollbackListResult(enabled = false, checkpoints = loadedCheckpoints)),
+                        opsCheckpoints = Result.success(loadedOps),
+                        webhooks = Result.success(loadedWebhooks),
+                        webhookRuntime = Result.success(null),
+                    ),
+            )
+        assertEquals(listOf(localSource, opSource), vaultAfterSourcesFailed.vault.sources)
+        assertEquals("vault down", vaultAfterSourcesFailed.vaultError)
+        assertEquals("sources timeout", vaultAfterSourcesFailed.vaultSourcesError)
+
         // Stale refresh sequence is ignored completely.
         val staleIgnored =
             applyVaultConfigRefresh(
                 current = loaded,
                 requestSeq = 3,
-                latestSeq = 5,
+                latestSeq = 6,
                 results =
                     VaultConfigRefreshResults(
                         vault = Result.failure(ApiException("stale")),
@@ -1125,8 +1206,14 @@ class VaultAndConfigTest {
         val unlockMsgErr =
             runCatching { verifyUnlockVaultResult(VaultLockStatus(locked = true, message = "口令错误")) }.exceptionOrNull() as ApiException
         assertEquals("口令错误", unlockMsgErr.message)
+        val unlockSanitized =
+            verifyUnlockVaultResult(VaultLockStatus(locked = false, message = "unlocked /home/alice/.hermes/vault"))
+        assertFalse(unlockSanitized.contains("/home/alice"))
 
         assertEquals("环境保险箱已锁定", verifyLockVaultResult(VaultLockStatus(locked = true)))
+        val lockSanitized =
+            verifyLockVaultResult(VaultLockStatus(locked = true, message = "locked /home/alice/.hermes/vault"))
+        assertFalse(lockSanitized.contains("/home/alice"))
         val lockErr = runCatching { verifyLockVaultResult(VaultLockStatus(locked = false)) }.exceptionOrNull() as ApiException
         assertEquals("锁定未确认，请刷新核对当前状态", lockErr.message)
         assertTrue(lockErr.maybeAccepted)
