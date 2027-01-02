@@ -135,6 +135,7 @@ class RuntimeManifestTest(unittest.TestCase):
             ("escaping symlink target", [("s", "a/link", "../../outside")], "Escaping symlink"),
             ("root dot symlink target", [("s", "link", ".")], "Escaping symlink"),
             ("spaced symlink target", [("s", "a/link", "bad target")], "Unsafe symlink"),
+            ("spaced symlink path", [("s", "a/bad link", "target")], "Unsafe symlink path"),
             ("backslash symlink target", [("s", "a/link", "a\\b")], "Unsafe symlink"),
             ("cr symlink target", [("s", "a/link", "a\rb")], "Unsafe symlink"),
             ("hardlink entry", [("f", "a.py", b"x"), ("h", "b.py", "a.py")], "Unsupported tar entry type"),

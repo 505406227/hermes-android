@@ -566,7 +566,7 @@ internal object RuntimeIntegrity {
         if (sp2 <= 2) return null
         val target = line.substring(2, sp2)
         val relPath = line.substring(sp2 + 1)
-        if (!isSafeRelativePath(relPath)) return null
+        if (!isSafeRelativePath(relPath) || relPath.any { it in BAD_LINK_TARGET_CHARS }) return null
         if (resolveNormalizedTarget(relPath, target) == null) return null
         return relPath to ManifestEntry.SymlinkEntry(target = target)
     }

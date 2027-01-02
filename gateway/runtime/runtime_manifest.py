@@ -69,6 +69,8 @@ def normalize_entry_path(raw_name: str, *, is_dir: bool) -> str | None:
 
 def validate_symlink_target(rel_path: str, target: str) -> str:
     """Validate that a symlink target is relative, unambiguous, and stays inside root."""
+    if any(ch in rel_path for ch in BAD_LINK_TARGET_CHARS):
+        raise ValueError(f"Unsafe symlink path: {rel_path!r}")
     if not target or any(ch in target for ch in BAD_LINK_TARGET_CHARS):
         raise ValueError(f"Unsafe symlink target for {rel_path!r}: {target!r}")
     if target.startswith("/"):
