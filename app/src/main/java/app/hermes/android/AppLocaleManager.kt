@@ -200,7 +200,7 @@ internal class Android14SystemLocaleBridge(
     }
 
     override fun getSystemLocales(): List<Locale> {
-        val list: LocaleList? = localeManager?.systemLocales ?: LocaleList.getDefault()
+        val list = localeManager?.systemLocales ?: runCatching { LocaleList.getDefault() }.getOrNull()
         return buildList {
             if (list != null) {
                 for (i in 0 until list.size()) {
