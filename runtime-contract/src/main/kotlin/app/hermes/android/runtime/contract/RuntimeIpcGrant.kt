@@ -332,6 +332,22 @@ class StandaloneRuntimeGrantAuthorizer(
     fun bumpGeneration(): Long = applyRevocation(targetGrantId = null, bumpGeneration = true).minActiveGeneration
 
     /**
+     * Monotonically advances [minActiveGeneration] strictly past `max(minActiveGeneration, floorGeneration)`.
+     *
+     * Used on terminal stop (`TX_STOP`) so no pre-stop grant already accepted by the service
+     * (including grants minted ahead of the prior minimum generation) can survive stop or rebind.
+     */
+    fun advanceMinGenerationAbove(floorGeneration: Long): Long {
+        require(floorGeneration >= 0L) { "floorGeneration must not be negative" }
+        return synchronized(lock) {
+            val base = maxOf(minActiveGeneration, floorGeneration)
+            check(base < Long.MAX_VALUE) { "Revocation generation exhausted" }
+            minActiveGeneration = base + 1L
+            minActiveGeneration
+        }
+    }
+
+    /**
      * Atomically applies an optional grant revocation and/or generation bump.
      *
      * When inserting a new grant ID would exceed [maxRevokedGrantIds], [minActiveGeneration] is

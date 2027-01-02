@@ -27,8 +27,9 @@ object StandaloneRuntimeProtocol {
     const val TX_START_GATEWAY = 5
     const val TX_GATEWAY_STATS = 6
 
-    const val MAX_PARCEL_BYTES = 16 * 1024
+    const val MAX_PARCEL_BYTES = 32 * 1024
     const val MAX_GRANT_JSON_LENGTH = 4096
+    const val MAX_START_CONFIG_JSON_LENGTH = 16 * 1024
     const val MAX_RESPONSE_JSON_LENGTH = 4096
     const val MAX_ID_LENGTH = 128
 

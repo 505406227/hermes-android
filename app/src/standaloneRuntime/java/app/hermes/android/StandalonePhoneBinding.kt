@@ -1,7 +1,9 @@
 package app.hermes.android
 
 import app.hermes.android.gateway.PhoneProtocol
+import app.hermes.android.runtime.contract.RuntimeGatewayStartResponse
 import app.hermes.android.runtime.contract.RuntimeIpcGrant
+import app.hermes.android.runtime.contract.RuntimeStartConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -12,9 +14,9 @@ import java.io.IOException
  * Opt-in [PhoneGatewayBinding] backed by the dual-UID [StandaloneRuntimeBridge].
  *
  * Bridges `:app`'s unmodified `PhoneAccess` + `Api` + `NativeGateway` protocol to the standalone
- * `:runtime` APK without duplicating chat, turn, or tool logic. Slice 2 does not host a push/relay
- * server inside `:runtime`, so [sampleRelay] returns an empty snapshot while connected and fails
- * closed with [GatewayIssue] once closed or stopped.
+ * `:runtime` APK without duplicating chat, turn, or tool logic. `:runtime` does not host a
+ * push/relay server, so [sampleRelay] returns an empty snapshot while connected and fails closed
+ * with [GatewayIssue] once closed or stopped.
  */
 internal class StandalonePhoneBinding(
     private val bridge: StandaloneRuntimeBridge,
@@ -23,6 +25,7 @@ internal class StandalonePhoneBinding(
     private val expectedDeviceId: String,
     private val expectedBotScope: String,
     private val stopGrantProvider: () -> RuntimeIpcGrant = { grantProvider(false) },
+    private val startConfig: RuntimeStartConfig? = null,
 ) : PhoneGatewayBinding {
     @Volatile private var closed = false
 
@@ -38,6 +41,25 @@ internal class StandalonePhoneBinding(
 
     override val alive: Boolean
         get() = !closed && bridge.state() == RuntimeConnectionState.CONNECTED
+
+    fun startGateway(grant: RuntimeIpcGrant): RuntimeGatewayStartResponse {
+        if (!alive) {
+            throw GatewayIssue("closed")
+        }
+        return try {
+            bridge.startGateway(
+                grant = grant,
+                expectedUserId = expectedUserId,
+                expectedDeviceId = expectedDeviceId,
+                expectedBotScope = expectedBotScope,
+                startConfig = startConfig,
+            )
+        } catch (security: SecurityException) {
+            throw security
+        } catch (_: IllegalStateException) {
+            throw GatewayIssue("closed")
+        }
+    }
 
     override fun grant(socket: Boolean): String {
         if (!alive) {
@@ -71,7 +93,7 @@ internal class StandalonePhoneBinding(
         if (!alive) {
             throw GatewayIssue("closed")
         }
-        // Slice 2 hosts no relay monitor inside `:runtime`; fail closed above and report empty events.
+        // `:runtime` hosts no relay monitor; fail closed above and report empty events.
         return JSONObject()
             .put("generation", generation)
             .put("subject", subject)

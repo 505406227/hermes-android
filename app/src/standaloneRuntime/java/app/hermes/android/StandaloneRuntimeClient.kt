@@ -14,6 +14,7 @@ import app.hermes.android.runtime.contract.RuntimeGatewayStatsResponse
 import app.hermes.android.runtime.contract.RuntimeIpcGrant
 import app.hermes.android.runtime.contract.RuntimePingResponse
 import app.hermes.android.runtime.contract.RuntimeRevokeResponse
+import app.hermes.android.runtime.contract.RuntimeStartConfig
 import app.hermes.android.runtime.contract.RuntimeStopResponse
 import app.hermes.android.runtime.contract.RuntimeTicketResponse
 import app.hermes.android.runtime.contract.SigningCertPin
@@ -57,6 +58,21 @@ interface RuntimeRpcChannel {
             expectedBotScope = expectedBotScope,
         )
 
+    fun transactStartGateway(
+        grant: RuntimeIpcGrant,
+        expectedUserId: String,
+        expectedDeviceId: String,
+        expectedBotScope: String,
+        startConfig: RuntimeStartConfig?,
+    ): String =
+        transact(
+            code = StandaloneRuntimeProtocol.TX_START_GATEWAY,
+            grant = grant,
+            expectedUserId = expectedUserId,
+            expectedDeviceId = expectedDeviceId,
+            expectedBotScope = expectedBotScope,
+        )
+
     fun unbind()
 }
 
@@ -80,6 +96,14 @@ internal interface StandaloneRuntimeBridge : Closeable {
         expectedDeviceId: String,
         expectedBotScope: String,
     ): RuntimeGatewayStartResponse
+
+    fun startGateway(
+        grant: RuntimeIpcGrant,
+        expectedUserId: String,
+        expectedDeviceId: String,
+        expectedBotScope: String,
+        startConfig: RuntimeStartConfig?,
+    ): RuntimeGatewayStartResponse = startGateway(grant, expectedUserId, expectedDeviceId, expectedBotScope)
 
     fun gatewayStats(
         grant: RuntimeIpcGrant,
@@ -255,17 +279,18 @@ class StandaloneRuntimeSessionController {
         expectedUserId: String,
         expectedDeviceId: String,
         expectedBotScope: String,
+        startConfig: RuntimeStartConfig? = null,
     ): RuntimeGatewayStartResponse {
         val (token, channel) = requireConnectedTokenAndChannel()
         val raw =
-            invokeChannel(
+            invokeStartGatewayChannel(
                 token = token,
                 channel = channel,
-                code = StandaloneRuntimeProtocol.TX_START_GATEWAY,
                 grant = grant,
                 expectedUserId = expectedUserId,
                 expectedDeviceId = expectedDeviceId,
                 expectedBotScope = expectedBotScope,
+                startConfig = startConfig,
             )
         return parseOrStop(token) { RuntimeGatewayStartResponse.fromJsonString(raw) }
     }
@@ -405,6 +430,33 @@ class StandaloneRuntimeSessionController {
                 expectedDeviceId = expectedDeviceId,
                 expectedBotScope = expectedBotScope,
                 socket = socket,
+            )
+        } catch (security: SecurityException) {
+            throw security
+        } catch (remote: RemoteException) {
+            stopAndUnbindIfCurrent(token)
+            throw remote
+        } catch (illegalState: IllegalStateException) {
+            stopAndUnbindIfCurrent(token)
+            throw illegalState
+        }
+
+    private fun invokeStartGatewayChannel(
+        token: Long,
+        channel: RuntimeRpcChannel,
+        grant: RuntimeIpcGrant,
+        expectedUserId: String,
+        expectedDeviceId: String,
+        expectedBotScope: String,
+        startConfig: RuntimeStartConfig?,
+    ): String =
+        try {
+            channel.transactStartGateway(
+                grant = grant,
+                expectedUserId = expectedUserId,
+                expectedDeviceId = expectedDeviceId,
+                expectedBotScope = expectedBotScope,
+                startConfig = startConfig,
             )
         } catch (security: SecurityException) {
             throw security
@@ -684,9 +736,31 @@ class StandaloneRuntimeClient(
         expectedUserId: String,
         expectedDeviceId: String,
         expectedBotScope: String,
+    ): RuntimeGatewayStartResponse =
+        startGateway(
+            grant = grant,
+            expectedUserId = expectedUserId,
+            expectedDeviceId = expectedDeviceId,
+            expectedBotScope = expectedBotScope,
+            startConfig = null,
+        )
+
+    override fun startGateway(
+        grant: RuntimeIpcGrant,
+        expectedUserId: String,
+        expectedDeviceId: String,
+        expectedBotScope: String,
+        startConfig: RuntimeStartConfig?,
     ): RuntimeGatewayStartResponse {
         val expectedUid = synchronized(connectionLock) { verifiedRuntimeUid }
-        val response = controller.startGateway(grant, expectedUserId, expectedDeviceId, expectedBotScope)
+        val response =
+            controller.startGateway(
+                grant = grant,
+                expectedUserId = expectedUserId,
+                expectedDeviceId = expectedDeviceId,
+                expectedBotScope = expectedBotScope,
+                startConfig = startConfig,
+            )
         verifyServiceUid(response.serviceUid, expectedUid)
         return response
     }
@@ -984,6 +1058,36 @@ class StandaloneRuntimeClient(
                 val handled = binder.transact(StandaloneRuntimeProtocol.TX_ISSUE_TICKET, data, reply, 0)
                 check(handled) {
                     "Standalone runtime rejected transaction code ${StandaloneRuntimeProtocol.TX_ISSUE_TICKET}"
+                }
+                reply.readException()
+                reply.readString() ?: throw IllegalStateException("Standalone runtime returned empty reply")
+            } finally {
+                data.recycle()
+                reply.recycle()
+            }
+        }
+
+        override fun transactStartGateway(
+            grant: RuntimeIpcGrant,
+            expectedUserId: String,
+            expectedDeviceId: String,
+            expectedBotScope: String,
+            startConfig: RuntimeStartConfig?,
+        ): String {
+            val data = Parcel.obtain()
+            val reply = Parcel.obtain()
+            return try {
+                data.writeInterfaceToken(StandaloneRuntimeProtocol.DESCRIPTOR)
+                data.writeString(grant.toJsonString())
+                data.writeString(expectedUserId)
+                data.writeString(expectedDeviceId)
+                data.writeString(expectedBotScope)
+                if (startConfig != null) {
+                    data.writeString(startConfig.toJsonString())
+                }
+                val handled = binder.transact(StandaloneRuntimeProtocol.TX_START_GATEWAY, data, reply, 0)
+                check(handled) {
+                    "Standalone runtime rejected transaction code ${StandaloneRuntimeProtocol.TX_START_GATEWAY}"
                 }
                 reply.readException()
                 reply.readString() ?: throw IllegalStateException("Standalone runtime returned empty reply")

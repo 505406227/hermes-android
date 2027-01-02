@@ -1,13 +1,12 @@
 package app.hermes.android.gateway
 
 import android.content.Context
+import app.hermes.android.runtime.engine.HostsFileWriter
 import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
 import java.net.InetAddress
-import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 
 /**
  * PRoot has no Android DNS resolver. Resolve only saved HTTPS tools and the selected
@@ -63,7 +62,7 @@ internal class ToolHosts internal constructor(
      * Ensures `noBackupFilesDir/runtime-state/hosts` exists as a regular non-symlink file
      * initialized with at least [DEFAULT_HOSTS], suitable for bind-mounting onto `/etc/hosts`.
      */
-    fun dynamicHostsFile(): File = withFileLock { ensureDynamicHostsFile() }
+    fun dynamicHostsFile(): File = withFileLock { HostsFileWriter.ensureDynamicHostsFile(baseDir()) }
 
     fun update(
         name: String,
@@ -80,7 +79,7 @@ internal class ToolHosts internal constructor(
                 current.put(name, host)
             }
             // Tool changes run in the UI process. Preserve active account hosts across those updates.
-            val target = ensureDynamicHostsFile()
+            val target = HostsFileWriter.ensureDynamicHostsFile(baseDir())
             val previousHosts = target.readText()
             val providers =
                 previousHosts
@@ -90,13 +89,13 @@ internal class ToolHosts internal constructor(
                     .toSet()
             val entries = buildEntries(current, host, providers)
             beforeWrite()
-            val currentTarget = ensureDynamicHostsFile()
-            replace(currentTarget, entries)
+            val currentTarget = HostsFileWriter.ensureDynamicHostsFile(baseDir())
+            HostsFileWriter.writeAtomic(currentTarget, entries)
             try {
                 beforeWrite()
-                replace(names, current.toString())
+                HostsFileWriter.writeAtomic(names, current.toString())
             } catch (failure: Throwable) {
-                runCatching { replace(currentTarget, previousHosts) }
+                runCatching { HostsFileWriter.writeAtomic(currentTarget, previousHosts) }
                 throw failure
             }
         }
@@ -113,32 +112,8 @@ internal class ToolHosts internal constructor(
     ) {
         withFileLock {
             val entries = buildEntries(storedForRefresh(), null, providers.toSet())
-            replace(ensureDynamicHostsFile(), entries)
+            HostsFileWriter.writeAtomic(HostsFileWriter.ensureDynamicHostsFile(baseDir()), entries)
         }
-    }
-
-    private fun ensureStateDir(): File {
-        val base = baseDir()
-        val dir = File(base, STATE_DIR_NAME)
-        check(!Files.isSymbolicLink(dir.toPath()))
-        if (!dir.exists()) check(dir.mkdirs() || dir.isDirectory)
-        check(!Files.isSymbolicLink(dir.toPath()) && dir.isDirectory)
-        check(dir.canonicalFile == File(base, STATE_DIR_NAME))
-        return dir
-    }
-
-    private fun ensureDynamicHostsFile(): File {
-        val dir = ensureStateDir()
-        val file = File(dir, HOSTS_FILE_NAME)
-        check(!Files.isSymbolicLink(file.toPath()))
-        if (!file.exists()) {
-            replace(file, DEFAULT_HOSTS)
-        } else {
-            check(file.isFile && file.length() <= MAX_HOSTS_BYTES)
-            check(file.canonicalFile == file)
-            if (file.length() == 0L) replace(file, DEFAULT_HOSTS)
-        }
-        return file
     }
 
     private fun buildEntries(
@@ -168,40 +143,13 @@ internal class ToolHosts internal constructor(
         }
     }
 
-    private fun replace(
-        path: File,
-        text: String,
-    ) {
-        check(!Files.isSymbolicLink(path.toPath()))
-        val temp = File.createTempFile("hosts-", ".tmp", path.parentFile)
-        try {
-            temp.outputStream().use { out ->
-                out.write(text.toByteArray(Charsets.UTF_8))
-                out.fd.sync()
-            }
-            try {
-                Files.move(
-                    temp.toPath(),
-                    path.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE,
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(temp.toPath(), path.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            }
-        } finally {
-            runCatching { if (temp.exists()) temp.delete() }
-        }
-    }
-
     companion object {
-        const val DEFAULT_HOSTS = "127.0.0.1 localhost\n::1 localhost\n"
-        internal const val STATE_DIR_NAME = "runtime-state"
-        internal const val HOSTS_FILE_NAME = "hosts"
+        const val DEFAULT_HOSTS = HostsFileWriter.DEFAULT_HOSTS
+        internal const val STATE_DIR_NAME = HostsFileWriter.STATE_DIR_NAME
+        internal const val HOSTS_FILE_NAME = HostsFileWriter.HOSTS_FILE_NAME
         internal const val HOSTS_INDEX_FILE = "tool-hosts.json"
         private const val LOCK_FILE_NAME = "tool-hosts.lock"
         private const val MAX_INDEX_BYTES = 262_144L
-        private const val MAX_HOSTS_BYTES = 2_000_000L
         private val ENTRY_NAME_PATTERN = Regex("[a-z0-9][a-z0-9_-]{0,63}")
         private val HOST_PATTERN = Regex("[a-z0-9.-]{1,253}")
         private val lock = Any()
