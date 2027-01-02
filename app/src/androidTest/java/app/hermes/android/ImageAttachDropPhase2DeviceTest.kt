@@ -105,6 +105,7 @@ class ImageAttachDropPhase2DeviceTest {
                             nativePending = checkpoint
                         }
                     freshState.sessions[restoredSession.key] = restoredSession
+                    freshState.useSessionDraft(restoredSession)
                     assertFalse(restoredSession.holdPendingIfDenied(denied = false))
                     assertTrue(freshState.returnUnsubmittedExisting(restoredSession) { false })
                     assertNull(restoredSession.nativePending)
@@ -124,6 +125,9 @@ class ImageAttachDropPhase2DeviceTest {
                     )
                     val diskBytes = attachmentStore.read(restoredSession.draftAttachments.single())
                     assertEquals(expectedSha, CrossPidImageDropSupport.sha256Hex(diskBytes))
+                    val restoredSlot = localSessionSlot(CrossPidImageDropSupport.PROFILE, expectedSessionId, false)
+                    assertEquals(expectedText, draftStore.read(restoredSlot))
+                    assertFalse(freshState.returnedDrafts.waiting)
                     freshState.lockAccount()
                     assertFalse(freshState.returnedDrafts.waiting)
                 }
