@@ -20,6 +20,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import java.io.IOException
+import java.net.Proxy
 import java.util.Collections
 import java.util.WeakHashMap
 import java.util.concurrent.CompletableFuture
@@ -49,16 +50,58 @@ internal fun verifyNativeWriteGuard(request: Request) {
     }
 }
 
-internal class HermesNativeAuth(
-    private val origin: HttpUrl,
+internal fun companionTermuxTransport(base: OkHttpClient): OkHttpClient =
+    base
+        .newBuilder()
+        .proxy(Proxy.NO_PROXY)
+        .proxyAuthenticator(Authenticator.NONE)
+        .cookieJar(CookieJar.NO_COOKIES)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .retryOnConnectionFailure(false)
+        .build()
+
+internal class StaleTermuxAuthException : CancellationException("Companion Termux login superseded")
+
+internal class HermesNativeAuth private constructor(
+    internal val origin: HttpUrl,
     transport: OkHttpClient,
     private val store: NativeCredentialStore,
-    private val elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L },
-    private val routes: StateFlow<NetworkEnvironment> = DeviceNetwork.state,
+    private val elapsedMs: () -> Long,
+    private val routes: StateFlow<NetworkEnvironment>,
+    private val termuxEndpoint: TermuxEndpointValidation.Accepted?,
+    private val canPersistCredentials: () -> Boolean = { true },
 ) {
+    internal constructor(
+        origin: HttpUrl,
+        transport: OkHttpClient,
+        store: NativeCredentialStore,
+        elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L },
+        routes: StateFlow<NetworkEnvironment> = DeviceNetwork.state,
+    ) : this(
+        origin = origin,
+        transport = transport,
+        store = store,
+        elapsedMs = elapsedMs,
+        routes = routes,
+        termuxEndpoint = null,
+    )
+
     init {
-        require(origin.isHttps && origin.username.isEmpty() && origin.password.isEmpty() && origin == origin.resolve("/"))
+        if (termuxEndpoint == null) {
+            require(
+                origin.isHttps &&
+                    origin.username.isEmpty() &&
+                    origin.password.isEmpty() &&
+                    origin == origin.resolve("/"),
+            )
+        } else {
+            require(termuxEndpoint.requiresEndpointAuth && termuxEndpoint.origin == origin)
+        }
     }
+
+    internal fun matchesCompanionTermux(endpoint: TermuxEndpointValidation.Accepted): Boolean =
+        termuxEndpoint != null && termuxEndpoint.origin == endpoint.origin && origin == endpoint.origin
 
     @Volatile
     var services = servicesForOrigin()
@@ -125,7 +168,7 @@ internal class HermesNativeAuth(
 
     private fun servicesForOrigin() =
         ServiceAvailability(
-            loopback = DashboardServer(origin).networkPath == ServicePath.LOOPBACK,
+            loopback = termuxEndpoint != null || DashboardServer(origin).networkPath == ServicePath.LOOPBACK,
             routes = routes,
             elapsed = elapsedMs,
         )
@@ -165,7 +208,8 @@ internal class HermesNativeAuth(
                 withContext(Dispatchers.IO) {
                     val staleCalls =
                         synchronized(lock) {
-                            if (!job.isActive || login !== job) throw CancellationException()
+                            if (!active || !job.isActive || login !== job) throw CancellationException()
+                            if (!canPersistCredentials()) throw StaleTermuxAuthException()
                             store.write(credentials)
                             current = credentials
                             nextGeneration()
@@ -198,7 +242,8 @@ internal class HermesNativeAuth(
                 withContext(Dispatchers.IO) {
                     val staleCalls =
                         synchronized(lock) {
-                            if (!job.isActive || login !== job) throw CancellationException()
+                            if (!active || !job.isActive || login !== job) throw CancellationException()
+                            if (!canPersistCredentials()) throw StaleTermuxAuthException()
                             store.write(credentials)
                             current = credentials
                             nextGeneration()
@@ -245,7 +290,11 @@ internal class HermesNativeAuth(
         } finally {
             attempt?.cancel()
             calls.forEach(Call::cancel)
-            if (!clearSlot) synchronized(instances) { instances.remove(origin, this) }
+            if (!clearSlot && termuxEndpoint == null) {
+                synchronized(instances) {
+                    instances.remove(origin, this)
+                }
+            }
         }
         return previous
     }
@@ -573,5 +622,58 @@ internal class HermesNativeAuth(
                         .also { instances[origin] = it }
                 }
             }
+
+        /**
+         * Scoped factory for a user-managed Companion Termux loopback Hermes Gateway.
+         *
+         * Only accepts a validated [TermuxEndpointValidation.Accepted] origin; standard
+         * [HermesNativeAuth] constructors remain strictly HTTPS-only. Always constructs an
+         * isolated, non-shared instance so probes and failed re-logins can never deactivate a
+         * live session. Enforces `Proxy.NO_PROXY`, `CookieJar.NO_COOKIES`, no redirects, and
+         * Keystore credentials isolated to the Termux preference file and bound to
+         * [endpoint].origin. Zero `RUN_COMMAND` usage.
+         */
+        fun forCompanionTermux(
+            ctx: Context,
+            endpoint: TermuxEndpointValidation.Accepted,
+            transport: OkHttpClient = Api.defaultBaseTransport,
+            canPersistCredentials: () -> Boolean = { true },
+        ): HermesNativeAuth {
+            val origin = endpoint.origin
+            val sanitized = companionTermuxTransport(transport)
+            val store =
+                KeystoreNativeCredentialStore(
+                    context = ctx.applicationContext,
+                    origin = origin.toString(),
+                    prefsName = TERMUX_COMPANION_CREDENTIAL_PREFS,
+                )
+            return HermesNativeAuth(
+                origin = origin,
+                transport = sanitized,
+                store = store,
+                elapsedMs = { System.nanoTime() / 1_000_000L },
+                routes = DeviceNetwork.state,
+                termuxEndpoint = endpoint,
+                canPersistCredentials = canPersistCredentials,
+            )
+        }
+
+        internal fun forCompanionTermux(
+            endpoint: TermuxEndpointValidation.Accepted,
+            transport: OkHttpClient,
+            store: NativeCredentialStore,
+            elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L },
+            routes: StateFlow<NetworkEnvironment> = DeviceNetwork.state,
+            canPersistCredentials: () -> Boolean = { true },
+        ): HermesNativeAuth =
+            HermesNativeAuth(
+                origin = endpoint.origin,
+                transport = companionTermuxTransport(transport),
+                store = store,
+                elapsedMs = elapsedMs,
+                routes = routes,
+                termuxEndpoint = endpoint,
+                canPersistCredentials = canPersistCredentials,
+            )
     }
 }

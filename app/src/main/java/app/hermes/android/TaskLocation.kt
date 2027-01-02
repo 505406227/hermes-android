@@ -29,7 +29,7 @@ internal data class TaskOwner(
             }
 }
 
-internal fun Api.taskAccountKey(): String? = identity?.let { AccountStorageScope.forAccount(origin, it).key }
+internal fun Api.taskAccountKey(): String? = identity?.let { storageScopeFor(it).key }
 
 /** Used in-memory only. Both object identity and all transport coordinates must still agree. */
 internal data class TaskLocation(

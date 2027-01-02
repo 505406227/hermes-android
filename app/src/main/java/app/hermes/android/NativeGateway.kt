@@ -64,6 +64,7 @@ private class GatewayFamily(
     val phone: PhoneAccess?,
     val services: (() -> ServiceAvailability)?,
     val accountActiveSnapshot: () -> Boolean = { true },
+    val termuxEndpoint: TermuxEndpointValidation.Accepted? = null,
 ) {
     // Preserve the host's TLS/DNS configuration, without inheriting HTTP credentials or header loggers.
     val upgradeClient =
@@ -140,9 +141,43 @@ internal class NativeGateway private constructor(
     )
 
     init {
-        require(base.isHttps && base.encodedPath == "/" && base.query == null && base.fragment == null)
+        val termux = family.termuxEndpoint
+        if (termux == null) {
+            require(base.isHttps && base.encodedPath == "/" && base.query == null && base.fragment == null)
+        } else {
+            require(termux.requiresEndpointAuth && termux.origin == base)
+        }
         require(base.username.isEmpty() && base.password.isEmpty())
         if (routeProfile == null) family.primary = this
+    }
+
+    internal companion object {
+        fun forCompanionTermux(
+            endpoint: TermuxEndpointValidation.Accepted,
+            client: OkHttpClient,
+            openTimeoutMillis: Long = 15_000L,
+            rpcTimeoutMillis: Long = 45_000L,
+            socketTransport: OkHttpClient = client,
+            services: (() -> ServiceAvailability)? = null,
+            accountActiveSnapshot: () -> Boolean = { true },
+            accountIdentity: () -> String?,
+        ): NativeGateway =
+            NativeGateway(
+                base = endpoint.origin,
+                client = client,
+                openTimeoutMillis = openTimeoutMillis,
+                rpcTimeoutMillis = rpcTimeoutMillis,
+                family =
+                    GatewayFamily(
+                        transport = companionTermuxTransport(socketTransport),
+                        accountIdentity = accountIdentity,
+                        phone = null,
+                        services = services,
+                        accountActiveSnapshot = accountActiveSnapshot,
+                        termuxEndpoint = endpoint,
+                    ),
+                routeProfile = null,
+            )
     }
 
     private val ticketUrl = requireNotNull(base.resolve("/api/auth/ws-ticket"))

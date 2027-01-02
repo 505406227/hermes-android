@@ -157,6 +157,7 @@ internal fun NousLoginScreen(
     confirmPrivateServer: ((DashboardServer) -> Unit)? = null,
     signInWithPassword: (suspend (DashboardServer, provider: String, username: String, password: CharArray) -> String?)? = null,
     links: ProjectLinks = rememberProjectLinks(),
+    companionTermuxSheet: (@Composable (dismiss: () -> Unit) -> Unit)? = null,
 ) {
     SelfAppControlGuard.ProtectScreen()
     val scheme = MaterialTheme.colorScheme
@@ -193,6 +194,7 @@ internal fun NousLoginScreen(
     var password by remember(loginSite) { mutableStateOf("") }
     var passwordVisible by remember(loginSite) { mutableStateOf(false) }
     var retryAtMs by remember(loginSite, retry) { mutableStateOf<Long?>(null) }
+    var showTermuxSheet by rememberSaveable { mutableStateOf(false) }
     val retryHint = rememberServerRetryHint(retryAtMs)
     ProtectSetupSecrets(password.isNotEmpty())
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_PAUSE) { passwordVisible = false }
@@ -467,6 +469,19 @@ internal fun NousLoginScreen(
                             stringResource(R.string.parity_action_connect),
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    if (companionTermuxSheet != null) {
+                        HermesButton(
+                            text = stringResource(R.string.termux_companion_entry_title),
+                            style = HermesButtonStyle.Tonal,
+                            enabled = !pending,
+                            modifier = Modifier.fillMaxWidth().testTag("login-open-companion-termux"),
+                            leadingIcon = AppIconName.Terminal,
+                            onClick = {
+                                focus.clearFocus()
+                                showTermuxSheet = true
+                            },
                         )
                     }
                 }
@@ -758,5 +773,9 @@ internal fun NousLoginScreen(
                 FirstQuestion(questions)
             }
         }
+    }
+    val termuxSheet = companionTermuxSheet
+    if (showTermuxSheet && termuxSheet != null) {
+        termuxSheet { showTermuxSheet = false }
     }
 }

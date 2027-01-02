@@ -110,10 +110,10 @@ internal class AnalyticsAndPreviewClient(
     private val authGeneration: () -> Long = { 0L },
     private val currentProfile: () -> String? = { null },
     private val flightScope: CoroutineScope? = null,
+    termuxEndpoint: TermuxEndpointValidation.Accepted? = null,
 ) {
     init {
-        require(origin.isHttps && origin.encodedPath == "/" && origin.query == null && origin.fragment == null)
-        require(origin.username.isEmpty() && origin.password.isEmpty())
+        requireAllowedClientOrigin(origin, termuxEndpoint)
     }
 
     private val usageEndpoint = requireNotNull(origin.resolve("/api/analytics/usage"))

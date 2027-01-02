@@ -4,35 +4,51 @@ import android.content.Context
 import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
+import java.net.InetAddress
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
 /**
  * PRoot has no Android DNS resolver. Resolve only saved HTTPS tools and the selected
- * native model providers into this guest's private hosts file. Never change the OS network.
+ * native model providers into a dynamic hosts file isolated under
+ * `noBackupFilesDir/runtime-state/hosts`, strictly separated from the immutable
+ * extracted rootfs (`filesDir/runtime/guest-<sha256>`) so the guest image remains
+ * read-only and verifiable. Never change the OS network.
  */
-internal class ToolHosts(
-    private val app: Context,
+internal class ToolHosts internal constructor(
+    private val noBackupDir: File,
+    private val lookup: (String) -> List<InetAddress> = { host -> PublicLinks.lookup(host) },
+    private val validateHost: (String) -> Boolean = { host ->
+        host.matches(HOST_PATTERN) && PublicLinks.url("https://$host/")?.host == host
+    },
 ) {
-    private val names = File(app.noBackupFilesDir, "tool-hosts.json")
-    private val root: File
-        get() {
-            val digest =
-                app.assets
-                    .open("runtime.sha256")
-                    .bufferedReader()
-                    .use { it.readText().trim() }
-            require(digest.matches(Regex("[0-9a-f]{64}")))
-            return File(app.filesDir, "runtime/guest-$digest")
-        }
+    constructor(app: Context) : this(noBackupDir = app.noBackupFilesDir)
 
-    private fun stored() = if (names.isFile && names.length() < 262144) JSONObject(names.readText()) else JSONObject()
+    private val names: File
+        get() = File(baseDir(), HOSTS_INDEX_FILE)
+
+    private fun baseDir(): File {
+        val base = noBackupDir.canonicalFile
+        if (!base.exists()) check(base.mkdirs() || base.isDirectory)
+        return base
+    }
+
+    private fun stored(): JSONObject {
+        val file = names
+        check(!Files.isSymbolicLink(file.toPath()))
+        return if (file.isFile && file.length() < MAX_INDEX_BYTES) JSONObject(file.readText()) else JSONObject()
+    }
+
+    private fun storedForRefresh(): JSONObject {
+        check(!Files.isSymbolicLink(names.toPath()))
+        return runCatching { stored() }.getOrDefault(JSONObject())
+    }
 
     private fun <T> withFileLock(block: () -> T): T =
         synchronized(lock) {
-            val lockFile = File(app.noBackupFilesDir, "tool-hosts.lock")
-            lockFile.parentFile?.mkdirs()
+            val lockFile = File(baseDir(), LOCK_FILE_NAME)
+            check(!Files.isSymbolicLink(lockFile.toPath()))
             RandomAccessFile(lockFile, "rw").use { raf ->
                 val fileLock = raf.channel.lock()
                 try {
@@ -43,23 +59,28 @@ internal class ToolHosts(
             }
         }
 
+    /**
+     * Ensures `noBackupFilesDir/runtime-state/hosts` exists as a regular non-symlink file
+     * initialized with at least [DEFAULT_HOSTS], suitable for bind-mounting onto `/etc/hosts`.
+     */
+    fun dynamicHostsFile(): File = withFileLock { ensureDynamicHostsFile() }
+
     fun update(
         name: String,
         host: String?,
         beforeWrite: () -> Unit = {},
     ) {
-        require(name.matches(Regex("[a-z0-9][a-z0-9_-]{0,63}")))
+        require(name.matches(ENTRY_NAME_PATTERN))
         withFileLock {
             val current = stored()
             if (host == null) {
                 current.remove(name)
             } else {
-                require(host.matches(Regex("[a-z0-9.-]{1,253}")) && PublicLinks.url("https://$host/")?.host == host)
+                require(validateHost(host))
                 current.put(name, host)
             }
-            val guest = root
             // Tool changes run in the UI process. Preserve active account hosts across those updates.
-            val target = hostFile(guest)
+            val target = ensureDynamicHostsFile()
             val previousHosts = target.readText()
             val providers =
                 previousHosts
@@ -69,7 +90,7 @@ internal class ToolHosts(
                     .toSet()
             val entries = buildEntries(current, host, providers)
             beforeWrite()
-            val currentTarget = hostFile(guest)
+            val currentTarget = ensureDynamicHostsFile()
             replace(currentTarget, entries)
             try {
                 beforeWrite()
@@ -81,41 +102,68 @@ internal class ToolHosts(
         }
     }
 
+    /**
+     * Refreshes `noBackupFilesDir/runtime-state/hosts` from persisted `tool-hosts.json`
+     * plus active [providers]. The immutable [guest] rootfs is never mutated so runtime
+     * upgrades preserve `tool-hosts.json` and leave `guest/etc/hosts` untouched.
+     */
     fun refresh(
-        guest: File,
+        @Suppress("UNUSED_PARAMETER") guest: File,
         providers: Collection<AccountProvider>,
     ) {
         withFileLock {
-            val entries = buildEntries(runCatching { stored() }.getOrDefault(JSONObject()), null, providers.toSet())
-            replace(hostFile(guest), entries)
+            val entries = buildEntries(storedForRefresh(), null, providers.toSet())
+            replace(ensureDynamicHostsFile(), entries)
         }
     }
 
-    private fun hostFile(guest: File) =
-        File(guest.canonicalFile, "etc/hosts").also {
-            check(it.canonicalFile == it && it.isFile && it.length() <= 2_000_000)
+    private fun ensureStateDir(): File {
+        val base = baseDir()
+        val dir = File(base, STATE_DIR_NAME)
+        check(!Files.isSymbolicLink(dir.toPath()))
+        if (!dir.exists()) check(dir.mkdirs() || dir.isDirectory)
+        check(!Files.isSymbolicLink(dir.toPath()) && dir.isDirectory)
+        check(dir.canonicalFile == File(base, STATE_DIR_NAME))
+        return dir
+    }
+
+    private fun ensureDynamicHostsFile(): File {
+        val dir = ensureStateDir()
+        val file = File(dir, HOSTS_FILE_NAME)
+        check(!Files.isSymbolicLink(file.toPath()))
+        if (!file.exists()) {
+            replace(file, DEFAULT_HOSTS)
+        } else {
+            check(file.isFile && file.length() <= MAX_HOSTS_BYTES)
+            check(file.canonicalFile == file)
+            if (file.length() == 0L) replace(file, DEFAULT_HOSTS)
         }
+        return file
+    }
 
     private fun buildEntries(
         hosts: JSONObject,
         required: String?,
         providers: Set<AccountProvider>,
     ): String {
-        val names =
+        val hostNames =
             hosts
                 .keys()
                 .asSequence()
                 .mapNotNull { hosts.optString(it).takeIf(String::isNotEmpty) }
                 .toMutableSet()
-        providers.flatMapTo(names) { it.hosts }
+        providers.flatMapTo(hostNames) { it.hosts }
         return buildString {
-            append("127.0.0.1 localhost\n::1 localhost\n")
+            append(DEFAULT_HOSTS)
             for (provider in providers) append("# account ").append(provider.slug).append('\n')
-            for (host in names) {
-                if (!host.matches(Regex("[a-z0-9.-]{1,253}"))) continue
-                val ips = runCatching { PublicLinks.lookup(host) }.getOrDefault(emptyList())
+            for (host in hostNames) {
+                if (!host.matches(HOST_PATTERN)) continue
+                val ips = runCatching { lookup(host) }.getOrDefault(emptyList())
                 if (host == required) check(ips.isNotEmpty())
-                for (address in ips.take(8)) append(address.hostAddress).append(' ').append(host).append('\n')
+                for (address in ips.take(8)) {
+                    val literal = address.hostAddress ?: continue
+                    append(literal).append(' ').append(host).append('\n')
+                }
             }
         }
     }
@@ -124,6 +172,7 @@ internal class ToolHosts(
         path: File,
         text: String,
     ) {
+        check(!Files.isSymbolicLink(path.toPath()))
         val temp = File.createTempFile("hosts-", ".tmp", path.parentFile)
         try {
             temp.outputStream().use { out ->
@@ -145,7 +194,16 @@ internal class ToolHosts(
         }
     }
 
-    private companion object {
-        val lock = Any()
+    companion object {
+        const val DEFAULT_HOSTS = "127.0.0.1 localhost\n::1 localhost\n"
+        internal const val STATE_DIR_NAME = "runtime-state"
+        internal const val HOSTS_FILE_NAME = "hosts"
+        internal const val HOSTS_INDEX_FILE = "tool-hosts.json"
+        private const val LOCK_FILE_NAME = "tool-hosts.lock"
+        private const val MAX_INDEX_BYTES = 262_144L
+        private const val MAX_HOSTS_BYTES = 2_000_000L
+        private val ENTRY_NAME_PATTERN = Regex("[a-z0-9][a-z0-9_-]{0,63}")
+        private val HOST_PATTERN = Regex("[a-z0-9.-]{1,253}")
+        private val lock = Any()
     }
 }

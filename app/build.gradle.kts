@@ -130,9 +130,40 @@ val verifyPrebuiltRuntime =
             stamp.absolutePath,
         )
     }
+val runtimeManifestDir = layout.buildDirectory.dir("runtime-manifest/$abi")
+val generateRuntimeManifest =
+    tasks.register<Exec>("generateRuntimeManifest") {
+        dependsOn(verifyBuildPython, provisionRuntime, verifyPrebuiltRuntime)
+        val manifestFile =
+            runtimeManifestDir
+                .map { it.file("runtime-manifest.sha256") }
+                .get()
+                .asFile
+        val digestFile =
+            runtimeManifestDir
+                .map { it.file("runtime.sha256") }
+                .get()
+                .asFile
+        inputs.file(archive)
+        inputs.file(rootProject.file("gateway/runtime/runtime_manifest.py"))
+        inputs.property("pythonExecutable", pythonExecutable)
+        outputs.files(manifestFile, digestFile)
+        workingDir(rootProject.projectDir)
+        commandLine(
+            pythonExecutable.get(),
+            "-I",
+            "-B",
+            "gateway/runtime/runtime_manifest.py",
+            archive.absolutePath,
+            "--out",
+            manifestFile.absolutePath,
+            "--digest-out",
+            digestFile.absolutePath,
+        )
+    }
 val embedRuntime =
     tasks.register<Sync>("embedRuntime") {
-        dependsOn(verifyBuildPython, verifyPrebuiltRuntime, phoneShell)
+        dependsOn(verifyBuildPython, verifyPrebuiltRuntime, phoneShell, generateRuntimeManifest)
         from(shellAssets) {
             include("worker.js")
             into("assets/phone-shell")
@@ -147,6 +178,10 @@ val embedRuntime =
             into("assets")
             rename { "runtime.tgz" }
         }
+        from(runtimeManifestDir) {
+            include("runtime-manifest.sha256", "runtime.sha256")
+            into("assets")
+        }
         from(payload.resolve("lib")) {
             include("libproot.so", "libloader.so", "libandroid-shmem.so", "libtalloc.so")
             into("jni/$abi")
@@ -160,19 +195,6 @@ val embedRuntime =
             require(archive.isFile) { "Missing runtime.tar.gz for $abi" }
             val elf = payload.resolve("lib/libproot.so").inputStream().use { it.readNBytes(20) }
             require(elf.size == 20 && elf[18].toInt().and(255) == if (abi == "arm64-v8a") 183 else 62)
-        }
-        doLast {
-            val digest = MessageDigest.getInstance("SHA-256")
-            archive.inputStream().buffered().use { input ->
-                val buf = ByteArray(128 * 1024)
-                while (true) {
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    digest.update(buf, 0, n)
-                }
-            }
-            val id = digest.digest().joinToString("") { "%02x".format(it) }
-            destinationDir.resolve("assets/runtime.sha256").writeText(id)
         }
     }
 

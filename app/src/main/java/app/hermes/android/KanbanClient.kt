@@ -150,10 +150,10 @@ internal class KanbanClient(
     private val accountKey: String,
     private val capabilityCache: GatewayCapabilityCache,
     private val authGeneration: () -> Long = { 0L },
+    termuxEndpoint: TermuxEndpointValidation.Accepted? = null,
 ) {
     init {
-        require(origin.isHttps && origin.encodedPath == "/" && origin.query == null && origin.fragment == null)
-        require(origin.username.isEmpty() && origin.password.isEmpty())
+        requireAllowedClientOrigin(origin, termuxEndpoint)
     }
 
     private val baseEndpoint = requireNotNull(origin.resolve("/api/plugins/kanban/"))

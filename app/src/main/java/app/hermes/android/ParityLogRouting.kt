@@ -105,7 +105,14 @@ internal fun ParityLogsViewerRoute(
     val scope = rememberCoroutineScope()
     val client =
         remember(api) {
-            runCatching { SystemOpsClient(api.origin, api.authenticatedHttpClient, services = api.services) }.getOrNull()
+            runCatching {
+                SystemOpsClient(
+                    origin = api.origin,
+                    client = api.authenticatedHttpClient,
+                    services = api.services,
+                    termuxEndpoint = api.termuxEndpoint,
+                )
+            }.getOrNull()
         }
     if (client == null) {
         ParityOriginNoticeScreen("运行日志查看器", onBack)

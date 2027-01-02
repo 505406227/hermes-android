@@ -1,6 +1,8 @@
 package app.hermes.android
 
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -8,6 +10,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesIcon
 
 @Composable
@@ -104,6 +107,8 @@ internal fun RootSettingsWorkspacePage(
                 profiles = profiles,
                 mobileGrantStore = parity.mobileGrantStore,
                 mobileCoordinator = parity.mobileCoordinator,
+                dashboard = dashboard,
+                loginTabs = loginTabs,
                 index = index,
                 count = count,
             )
@@ -296,23 +301,34 @@ private fun SettingsPhoneControlSlot(
     profiles: BotProfileStore,
     mobileGrantStore: MobileGrantStore,
     mobileCoordinator: MobileExecutionCoordinator,
+    dashboard: DashboardSessions,
+    loginTabs: LoginTabs,
     index: Int,
     count: Int,
 ) {
-    InlinePhoneControlSwitchRow(
-        profile = settingsProfile,
-        profileLabel =
-            settingsProfile?.let { id ->
-                profiles.summaries[id]?.label?.takeIf(String::isNotBlank) ?: id
-            },
-        store = mobileGrantStore,
-        coordinator = mobileCoordinator,
-        index = index,
-        count = count,
-        wrappedInCard = true,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        leadingIcon = HermesIcon.Pointer,
-    )
+    val totalCount = count + 1
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        InlinePhoneControlSwitchRow(
+            profile = settingsProfile,
+            profileLabel =
+                settingsProfile?.let { id ->
+                    profiles.summaries[id]?.label?.takeIf(String::isNotBlank) ?: id
+                },
+            store = mobileGrantStore,
+            coordinator = mobileCoordinator,
+            index = index,
+            count = totalCount,
+            wrappedInCard = true,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            leadingIcon = HermesIcon.Pointer,
+        )
+        CompanionTermuxSettingsRow(
+            dashboard = dashboard,
+            loginTabs = loginTabs,
+            index = index + 1,
+            count = totalCount,
+        )
+    }
 }
 
 private fun buildSettingsServerEntries(

@@ -711,7 +711,14 @@ internal fun ParitySystemDiagnosticsRoute(
     val profileAccess = api.nativeGateway.phoneProfileAccess(profile)
     val client =
         remember(api, services, profileAccess) {
-            runCatching { SystemOpsClient(api.origin, api.authenticatedHttpClient, services = services) }.getOrNull()
+            runCatching {
+                SystemOpsClient(
+                    origin = api.origin,
+                    client = api.authenticatedHttpClient,
+                    services = services,
+                    termuxEndpoint = api.termuxEndpoint,
+                )
+            }.getOrNull()
         }
     if (client == null) {
         ParityOriginNoticeScreen("系统状态与诊断", onBack)
@@ -900,8 +907,19 @@ internal fun ParitySystemDiagnosticsRoute(
                                         }
                                     },
                                     upload = { name, bytes, guard ->
-                                        SystemOpsClient(api.origin, api.authenticatedHttpClient, writeGuard = guard, services = services)
-                                            .importBackupUpload(name, bytes, importTarget.profile, force = true, keepHost = false)
+                                        SystemOpsClient(
+                                            origin = api.origin,
+                                            client = api.authenticatedHttpClient,
+                                            writeGuard = guard,
+                                            services = services,
+                                            termuxEndpoint = api.termuxEndpoint,
+                                        ).importBackupUpload(
+                                            name,
+                                            bytes,
+                                            importTarget.profile,
+                                            force = true,
+                                            keepHost = false,
+                                        )
                                     },
                                 )
                             if (!receipt.ok) {

@@ -220,6 +220,7 @@ internal fun ParityGitReviewRoute(
                         writeGuard = writeGuard,
                         readGuard = readGuard,
                         services = api.services,
+                        termuxEndpoint = api.termuxEndpoint,
                     )
                 }.getOrNull() ?: return@remember null
             GitReviewController(

@@ -98,7 +98,13 @@ internal fun ParityGatewayConnectionsRoute(
     val context = LocalContext.current
     val client =
         remember(api) {
-            runCatching { GatewayConnectionClient(api.origin, api.authenticatedHttpClient) }.getOrNull()
+            runCatching {
+                GatewayConnectionClient(
+                    origin = api.origin,
+                    authenticatedClient = api.authenticatedHttpClient,
+                    termuxEndpoint = api.termuxEndpoint,
+                )
+            }.getOrNull()
         }
     if (client == null) {
         ParityOriginNoticeScreen("多 Gateway 与云端连接", onBack)
