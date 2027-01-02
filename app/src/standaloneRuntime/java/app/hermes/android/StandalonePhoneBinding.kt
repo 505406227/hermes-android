@@ -9,6 +9,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Opt-in [PhoneGatewayBinding] backed by the dual-UID [StandaloneRuntimeBridge].
@@ -26,14 +27,20 @@ internal class StandalonePhoneBinding(
     private val expectedBotScope: String,
     private val stopGrantProvider: () -> RuntimeIpcGrant = { grantProvider(false) },
     private val startConfig: RuntimeStartConfig? = null,
+    private val onCloseCleanup: () -> Unit = {},
 ) : PhoneGatewayBinding {
+    private val cleanupRan = AtomicBoolean(false)
+
     @Volatile private var closed = false
 
     @Volatile override var onLost: (() -> Unit)? = null
 
+    override val isStandaloneRuntime: Boolean = true
+
     init {
         bridge.onLost = {
             if (!closed) {
+                runOnCloseCleanupOnce()
                 onLost?.invoke()
             }
         }
@@ -41,6 +48,21 @@ internal class StandalonePhoneBinding(
 
     override val alive: Boolean
         get() = !closed && bridge.state() == RuntimeConnectionState.CONNECTED
+
+    internal fun runOnCloseCleanupOnce() {
+        if (cleanupRan.compareAndSet(false, true)) {
+            onCloseCleanup()
+        }
+    }
+
+    /** Marks this binding closed before an asynchronous host-managed `TX_STOP` finishes unbinding. */
+    internal fun markClosingForStop() {
+        synchronized(this) {
+            closed = true
+            onLost = null
+        }
+        bridge.onLost = null
+    }
 
     fun startGateway(grant: RuntimeIpcGrant): RuntimeGatewayStartResponse {
         if (!alive) {
@@ -102,20 +124,24 @@ internal class StandalonePhoneBinding(
 
     override suspend fun cancelStartup() {
         withContext(Dispatchers.IO) {
-            if (!alive) {
-                throw GatewayIssue("closed")
-            }
             try {
-                bridge.stop(
-                    grant = stopGrantProvider(),
-                    expectedUserId = expectedUserId,
-                    expectedDeviceId = expectedDeviceId,
-                    expectedBotScope = expectedBotScope,
-                )
-            } catch (security: SecurityException) {
-                throw security
-            } catch (_: IllegalStateException) {
-                throw GatewayIssue("closed")
+                if (!alive) {
+                    throw GatewayIssue("closed")
+                }
+                try {
+                    bridge.stop(
+                        grant = stopGrantProvider(),
+                        expectedUserId = expectedUserId,
+                        expectedDeviceId = expectedDeviceId,
+                        expectedBotScope = expectedBotScope,
+                    )
+                } catch (security: SecurityException) {
+                    throw security
+                } catch (_: IllegalStateException) {
+                    throw GatewayIssue("closed")
+                }
+            } finally {
+                runOnCloseCleanupOnce()
             }
         }
     }
@@ -125,6 +151,10 @@ internal class StandalonePhoneBinding(
         closed = true
         onLost = null
         bridge.onLost = null
-        bridge.close()
+        try {
+            runOnCloseCleanupOnce()
+        } finally {
+            bridge.close()
+        }
     }
 }

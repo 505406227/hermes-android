@@ -60,6 +60,7 @@ internal class ProviderSummary(
 /** Minimal binding contract between [PhoneAccess] and an embedded or standalone runtime process. */
 internal interface PhoneGatewayBinding : Closeable {
     val alive: Boolean
+    val isStandaloneRuntime: Boolean get() = false
     var onLost: (() -> Unit)?
 
     fun grant(socket: Boolean): String

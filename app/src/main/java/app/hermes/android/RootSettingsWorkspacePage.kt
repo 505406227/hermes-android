@@ -306,7 +306,8 @@ private fun SettingsPhoneControlSlot(
     index: Int,
     count: Int,
 ) {
-    val totalCount = count + 1
+    val hasStandalone = StandaloneRuntimeLaunchers.current() != null
+    val totalCount = count + 1 + if (hasStandalone) 1 else 0
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         InlinePhoneControlSwitchRow(
             profile = settingsProfile,
@@ -328,6 +329,13 @@ private fun SettingsPhoneControlSlot(
             index = index + 1,
             count = totalCount,
         )
+        if (hasStandalone) {
+            StandaloneRuntimeSettingsRow(
+                dashboard = dashboard,
+                index = index + 2,
+                count = totalCount,
+            )
+        }
     }
 }
 

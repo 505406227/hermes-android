@@ -20,6 +20,7 @@ import app.hermes.android.runtime.contract.RuntimeTicketResponse
 import app.hermes.android.runtime.contract.SigningCertPin
 import app.hermes.android.runtime.contract.StandaloneRuntimeProtocol
 import java.io.Closeable
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -120,6 +121,97 @@ internal interface StandaloneRuntimeBridge : Closeable {
     ): RuntimeStopResponse
 
     override fun close()
+}
+
+/** Extended client handle exposing bind, connect wait, and generation probing for host and tests. */
+internal interface StandaloneRuntimeClientHandle : StandaloneRuntimeBridge {
+    fun connect(): Boolean
+
+    fun awaitConnected(timeoutMs: Long): Boolean
+
+    fun probeLiveMinGeneration(
+        grantFactory: (grantId: String, generation: Long) -> RuntimeIpcGrant,
+        expectedUserId: String,
+        expectedDeviceId: String,
+        expectedBotScope: String,
+        initialMinGeneration: Long = 0L,
+    ): Long
+}
+
+internal const val STANDALONE_MAX_LIVE_GEN_PROBE = 1_073_741_824L
+
+internal fun probeMinGenerationStepping(
+    initialMinGeneration: Long = 0L,
+    maxProbeGeneration: Long = STANDALONE_MAX_LIVE_GEN_PROBE,
+    grantFactory: (grantId: String, generation: Long) -> RuntimeIpcGrant,
+    pingCall: (RuntimeIpcGrant) -> RuntimePingResponse,
+): Long {
+    val safeMax = maxProbeGeneration.coerceAtLeast(0L)
+    var probeGen = initialMinGeneration.coerceAtLeast(0L)
+    val prefix = UUID.randomUUID().toString().replace("-", "").take(16)
+    var attempt = 0
+    while (probeGen <= safeMax) {
+        val probe = grantFactory("gen-probe-$prefix-$attempt", probeGen)
+        try {
+            return pingCall(probe).minGeneration
+        } catch (denied: SecurityException) {
+            if (denied.message?.contains("generation_revoked") != true) throw denied
+            if (probeGen >= safeMax) throw denied
+            probeGen =
+                when {
+                    probeGen == 0L -> 1L
+                    probeGen > safeMax / 2L -> safeMax
+                    else -> probeGen * 2L
+                }
+            attempt += 1
+        }
+    }
+    throw IllegalStateException("Unable to probe live minGeneration up to $safeMax")
+}
+
+internal fun resolvePinnedRuntimeCertDigests(
+    context: Context,
+    pinnedRuntimeCertDigests: String,
+): Set<String> {
+    if (pinnedRuntimeCertDigests.isNotBlank()) {
+        // Invalid non-blank pin configuration fails closed instead of falling back to debug self-pin.
+        return SigningCertPin.parsePinnedDigests(pinnedRuntimeCertDigests)
+    }
+    return if (BuildConfig.DEBUG) {
+        currentSignerDigestsForPackage(context, context.packageName)
+    } else {
+        emptySet()
+    }
+}
+
+internal fun currentSignerDigestsForPackage(
+    context: Context,
+    pkg: String,
+): Set<String> {
+    val info =
+        try {
+            context.packageManager.getPackageInfo(
+                pkg,
+                PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
+            )
+        } catch (_: PackageManager.NameNotFoundException) {
+            return emptySet()
+        } catch (_: SecurityException) {
+            return emptySet()
+        } catch (_: RuntimeException) {
+            return emptySet()
+        }
+    val signingInfo = info.signingInfo ?: return emptySet()
+    // Check current APK signers only; never accept rotated-out historical certificates.
+    val signers = signingInfo.apkContentsSigners ?: return emptySet()
+    if (signers.isEmpty()) return emptySet()
+    val digests = linkedSetOf<String>()
+    for (signature in signers) {
+        val bytes = signature.toByteArray()
+        if (bytes.isEmpty()) return emptySet()
+        digests.add(SigningCertPin.sha256Hex(bytes))
+    }
+    return digests
 }
 
 /**
@@ -576,7 +668,7 @@ class StandaloneRuntimeClient(
             StandaloneRuntimeProtocol.RUNTIME_PACKAGE
         },
     private val pinnedRuntimeCertDigests: String = "",
-) : StandaloneRuntimeBridge {
+) : StandaloneRuntimeClientHandle {
     private val appContext = context.applicationContext
     private val controller = StandaloneRuntimeSessionController()
     private val connectionLock = Any()
@@ -594,7 +686,7 @@ class StandaloneRuntimeClient(
 
     fun activeLeaseCount(): Int = controller.activeLeaseCount()
 
-    fun connect(): Boolean {
+    override fun connect(): Boolean {
         val token = controller.beginConnect()
         val component = ComponentName(runtimePackage, StandaloneRuntimeProtocol.SERVICE_CLASS)
         val latch = CountDownLatch(1)
@@ -604,10 +696,10 @@ class StandaloneRuntimeClient(
         val serviceUid =
             try {
                 verifyTargetRuntimeService(component)
-            } catch (security: SecurityException) {
+            } catch (failure: RuntimeException) {
                 controller.onBindRejected(token)
                 latch.countDown()
-                throw security
+                throw failure
             }
         lateinit var handle: BindingHandle
         val connection =
@@ -691,13 +783,26 @@ class StandaloneRuntimeClient(
         return true
     }
 
-    fun awaitConnected(timeoutMs: Long): Boolean {
+    override fun awaitConnected(timeoutMs: Long): Boolean {
         val latch = synchronized(connectionLock) { connectLatch }
         if (!latch.await(timeoutMs, TimeUnit.MILLISECONDS)) {
             return false
         }
         return controller.state() == RuntimeConnectionState.CONNECTED
     }
+
+    override fun probeLiveMinGeneration(
+        grantFactory: (grantId: String, generation: Long) -> RuntimeIpcGrant,
+        expectedUserId: String,
+        expectedDeviceId: String,
+        expectedBotScope: String,
+        initialMinGeneration: Long,
+    ): Long =
+        probeMinGenerationStepping(
+            initialMinGeneration = initialMinGeneration,
+            grantFactory = grantFactory,
+            pingCall = { probe -> ping(probe, expectedUserId, expectedDeviceId, expectedBotScope) },
+        )
 
     fun ping(
         grant: RuntimeIpcGrant,
@@ -840,7 +945,7 @@ class StandaloneRuntimeClient(
     }
 
     private fun verifyTargetRuntimeService(component: ComponentName): Int {
-        val pinnedDigests = resolvePinnedRuntimeCertDigests()
+        val pinnedDigests = resolvePinnedRuntimeCertDigests(appContext, pinnedRuntimeCertDigests)
         if (pinnedDigests.isEmpty()) {
             throw SecurityException("Standalone runtime certificate pins are not configured")
         }
@@ -859,7 +964,7 @@ class StandaloneRuntimeClient(
         if (appInfo.uid <= 0 || appInfo.uid == Process.myUid()) {
             throw SecurityException("Standalone runtime service must run under a distinct UID")
         }
-        val runtimeDigests = currentSignerDigestsForPackage(runtimePackage)
+        val runtimeDigests = currentSignerDigestsForPackage(appContext, runtimePackage)
         if (runtimeDigests.isEmpty()) {
             throw SecurityException("Standalone runtime signing certificate unavailable")
         }
@@ -869,42 +974,6 @@ class StandaloneRuntimeClient(
             throw SecurityException("Standalone runtime signing certificate does not match pinned digest")
         }
         return appInfo.uid
-    }
-
-    private fun resolvePinnedRuntimeCertDigests(): Set<String> {
-        val configured = pinnedRuntimeCertDigests
-        if (configured.isNotBlank()) {
-            // Invalid non-blank pin configuration fails closed instead of falling back to debug self-pin.
-            return SigningCertPin.parsePinnedDigests(configured)
-        }
-        return if (BuildConfig.DEBUG) {
-            currentSignerDigestsForPackage(appContext.packageName)
-        } else {
-            emptySet()
-        }
-    }
-
-    private fun currentSignerDigestsForPackage(pkg: String): Set<String> {
-        val info =
-            try {
-                appContext.packageManager.getPackageInfo(
-                    pkg,
-                    PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
-                )
-            } catch (_: PackageManager.NameNotFoundException) {
-                return emptySet()
-            }
-        val signingInfo = info.signingInfo ?: return emptySet()
-        // Check current APK signers only; never accept rotated-out historical certificates.
-        val signers = signingInfo.apkContentsSigners ?: return emptySet()
-        if (signers.isEmpty()) return emptySet()
-        val digests = linkedSetOf<String>()
-        for (signature in signers) {
-            val bytes = signature.toByteArray()
-            if (bytes.isEmpty()) return emptySet()
-            digests.add(SigningCertPin.sha256Hex(bytes))
-        }
-        return digests
     }
 
     private enum class BindingState {

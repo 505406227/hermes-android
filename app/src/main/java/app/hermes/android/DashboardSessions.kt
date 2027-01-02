@@ -3,6 +3,8 @@ package app.hermes.android
 import android.content.Context
 import android.content.Intent
 import android.content.res.Resources
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -26,6 +28,11 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 internal const val LOGIN_EXPIRED_MESSAGE = "登录已过期，请重新登录。"
+
+internal fun shouldPreservePhoneLoginOnExit(
+    preserveRequested: Boolean,
+    exitingStandalone: Boolean,
+): Boolean = preserveRequested || exitingStandalone
 
 internal fun serverRemovalExplanation(
     site: String,
@@ -402,7 +409,9 @@ internal class DashboardSessions(
 
     internal fun livePhoneReminderLogin(): PhoneReminderLogin? {
         val live = account ?: return null
-        if (live.api.phone == null || !live.signedInForReminders()) return null
+        if (live.api.phone == null || live.api.phone.binding.isStandaloneRuntime || !live.signedInForReminders()) {
+            return null
+        }
         return phoneReminderLogin?.takeIf { it.identity == live.storage.identity }
     }
 
@@ -420,7 +429,13 @@ internal class DashboardSessions(
             if (live == null && (!phoneSheet || resumeHome != login.home)) return false
             val target = live?.api ?: api ?: return true
             val phone = target.phone ?: return false
-            if (!phone.binding.alive || target.identity?.userId != login.home || target.identity?.provider != "device") return false
+            if (phone.binding.isStandaloneRuntime ||
+                !phone.binding.alive ||
+                target.identity?.userId != login.home ||
+                target.identity?.provider != "device"
+            ) {
+                return false
+            }
             if (live != null && (live.storage.identity != login.identity || !live.signedInForReminders())) return false
             return target.nativeGateway.phoneProfileAccess(profile).current
         }
@@ -464,7 +479,19 @@ internal class DashboardSessions(
     }
 
     fun leavePhone(edit: Boolean) {
-        if (account?.api?.phone == null) return
+        val currentPhone = account?.api?.phone ?: return
+        if (currentPhone.binding.isStandaloneRuntime) {
+            release()
+            store.deselect()
+            selected = null
+            error = null
+            pendingPhoneStartupHandoff = null
+            phoneStartupBots = null
+            resumeHome = null
+            lostPhone = false
+            phoneSheet = edit
+            return
+        }
         chooseAnother()
         setupMode(edit)
     }
@@ -476,9 +503,11 @@ internal class DashboardSessions(
         requiredReminderLogin: PhoneReminderLogin? = null,
         finishEditing: suspend () -> Unit = {},
     ) {
+        val isStandalone = access.binding.isStandaloneRuntime
         if (requiredReminderLogin != null &&
             (
-                !phoneSheet ||
+                isStandalone ||
+                    !phoneSheet ||
                     source != null ||
                     source !== account ||
                     switching != null ||
@@ -487,20 +516,20 @@ internal class DashboardSessions(
         ) {
             throw GatewayIssue("changed")
         }
-        check(phoneSheet && source === account && switching == null)
+        check((isStandalone || phoneSheet) && source === account && switching == null)
         val target = Api(context, access)
-        val opening = requiredReminderLogin ?: phoneReminderLogin
+        val opening = if (isStandalone) null else (requiredReminderLogin ?: phoneReminderLogin)
         var issued: PhoneReminderLogin? = null
         try {
             val identity = checkNotNull(target.identity)
             val storage = AccountStorageScope.forAccount(phoneOrigin, identity)
 
             fun stillOpening() =
-                phoneSheet &&
+                (isStandalone || phoneSheet) &&
                     source === account &&
                     switching == null &&
                     access.binding.alive &&
-                    opening === phoneReminderLogin &&
+                    (isStandalone || opening === phoneReminderLogin) &&
                     (
                         requiredReminderLogin == null ||
                             resumeHome == requiredReminderLogin.home &&
@@ -508,7 +537,7 @@ internal class DashboardSessions(
                     )
             val directory =
                 readPhoneStartupDirectory(target.nativeGateway, storage) { allowed ->
-                    if (source == null && stillOpening() && resumeHome == identity.userId) {
+                    if (!isStandalone && source == null && stillOpening() && resumeHome == identity.userId) {
                         phoneStartupBots = allowed
                         if (pendingPhoneStartupHandoff?.bot !in allowed) clearPhoneStartupHandoff()
                     }
@@ -519,41 +548,55 @@ internal class DashboardSessions(
             val login =
                 withContext(Dispatchers.IO) {
                     runCatching { BotProfileCache(context, storage.key).saveDirectory(directory) }
-                    val continued =
-                        opening?.takeIf {
-                            source == null &&
-                                it.home == identity.userId &&
-                                it.identity == storage.identity &&
-                                it.confirmed(context, phonePrefs)
-                        }
-                    if (requiredReminderLogin != null) {
-                        continued ?: throw GatewayIssue("changed")
+                    if (isStandalone) {
+                        null
                     } else {
-                        continued ?: PhoneReminderLogin(identity.userId, storage.identity).also {
-                            issued = it
-                            it.issue(context)
+                        val continued =
+                            opening?.takeIf {
+                                source == null &&
+                                    it.home == identity.userId &&
+                                    it.identity == storage.identity &&
+                                    it.confirmed(context, phonePrefs)
+                            }
+                        if (requiredReminderLogin != null) {
+                            continued ?: throw GatewayIssue("changed")
+                        } else {
+                            continued ?: PhoneReminderLogin(identity.userId, storage.identity).also {
+                                issued = it
+                                it.issue(context)
+                            }
                         }
                     }
                 }
             currentCoroutineContext().ensureActive()
             if (!stillOpening()) throw GatewayIssue("changed")
             // Keep the active IME and composing text in place until the user finishes the edit.
-            if (source == null && pendingPhoneStartupHandoff?.editing == true) {
+            if (!isStandalone && source == null && pendingPhoneStartupHandoff?.editing == true) {
                 finishEditing()
                 currentCoroutineContext().ensureActive()
                 if (!stillOpening()) throw GatewayIssue("changed")
             }
             if (requiredReminderLogin != null && login !== requiredReminderLogin) throw GatewayIssue("changed")
             val handoff =
-                pendingPhoneStartupHandoff?.takeIf {
-                    source == null &&
-                        it.home == identity.userId &&
-                        it.accountKey == storage.key &&
-                        it.bot in directory.profiles
+                if (isStandalone) {
+                    null
+                } else {
+                    pendingPhoneStartupHandoff?.takeIf {
+                        source == null &&
+                            it.home == identity.userId &&
+                            it.accountKey == storage.key &&
+                            it.bot in directory.profiles
+                    }
                 }
-            pendingPhoneStartupHandoff = null
-            phoneStartupBots = null
-            release(continuing = login)
+            if (!isStandalone) {
+                pendingPhoneStartupHandoff = null
+                phoneStartupBots = null
+            }
+            if (isStandalone) {
+                release(continuing = phoneReminderLogin, preservePhoneLogin = true)
+            } else {
+                release(continuing = login)
+            }
             store.deselect()
             selected = null
             api = target
@@ -561,23 +604,36 @@ internal class DashboardSessions(
                 DashboardAccount(target, storage, identity.userId).apply {
                     startupHandoff = handoff
                 }
-            phoneReminderLogin = login
+            if (!isStandalone) {
+                phoneReminderLogin = login
+            }
             enter(next)
             if (account !== next) throw GatewayIssue("changed")
-            phonePrefs.edit {
-                putString("active", identity.userId)
-                putString(PHONE_REMINDER_LOGIN, login.epoch)
-            }
-            access.binding.onLost = {
-                if (api === target) {
-                    chooseAnother()
-                    // A lost service is an interrupted operation, not consent to start a new one.
-                    setupMode(true)
-                    lostPhone = true
+            if (!isStandalone && login != null) {
+                phonePrefs.edit {
+                    putString("active", identity.userId)
+                    putString(PHONE_REMINDER_LOGIN, login.epoch)
                 }
             }
-            phoneSheet = false
-            resumeHome = null
+            access.binding.onLost = {
+                runOnMainThread {
+                    if (api === target) {
+                        if (isStandalone) {
+                            chooseAnother()
+                            error = resourcesProvider().getString(R.string.standalone_runtime_error_connect_failed)
+                        } else {
+                            chooseAnother()
+                            // A lost service is an interrupted operation, not consent to start a new one.
+                            setupMode(true)
+                            lostPhone = true
+                        }
+                    }
+                }
+            }
+            if (!isStandalone) {
+                phoneSheet = false
+                resumeHome = null
+            }
         } finally {
             issued?.takeUnless { it === phoneReminderLogin }?.end(context)
             if (api !== target) target.deactivate()
@@ -716,11 +772,12 @@ internal class DashboardSessions(
             secondary.remove(server, target)
             candidate = null
             accountProbeBackoff.preserveFrom(source.api.origin.toString(), source.api, null)
+            val exitingStandalone = isExitingStandalone()
             release()
             selected = server
             api = target
             error = null
-            if (offer) legacyOffer = next else enter(next)
+            if (offer) legacyOffer = next else enter(next, preservePhoneLogin = exitingStandalone)
             return DashboardSwitchOutcome(null)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -1075,12 +1132,13 @@ internal class DashboardSessions(
         termuxStore.save(validation, enabled = true, explicitAuthConfirmed = hasExplicitEndpointAuth)
         companionTermux = termuxStore.read()
         companionTermuxError = null
+        val exitingStandalone = isExitingStandalone()
         release()
         store.deselect()
         selected = null
         api = target
         if (hasSession) {
-            openAccount(target)
+            openAccount(target, preservePhoneLogin = exitingStandalone)
             if (error != null) {
                 companionTermuxError = error
             } else if (account == null && legacyOffer == null) {
@@ -1139,11 +1197,12 @@ internal class DashboardSessions(
         termuxStore.save(validation, enabled = true, explicitAuthConfirmed = hasExplicitEndpointAuth)
         companionTermux = termuxStore.read()
         companionTermuxError = null
+        val exitingStandalone = isExitingStandalone()
         release()
         store.deselect()
         selected = null
         api = target
-        openAccount(target)
+        openAccount(target, preservePhoneLogin = exitingStandalone)
         val openError = error
         if (openError != null) {
             companionTermuxError = openError
@@ -1515,7 +1574,10 @@ internal class DashboardSessions(
             migration.canClaimLegacy(storage) &&
             !storage.chatPreferences(context).getBoolean(DEFER_CLAIM, false)
 
-    private fun openAccount(target: Api) {
+    private fun openAccount(
+        target: Api,
+        preservePhoneLogin: Boolean = false,
+    ) {
         val (identity, identityError) = readIdentityForColdStart { target.identity }
         if (identityError != null) {
             error = identityError
@@ -1529,19 +1591,22 @@ internal class DashboardSessions(
             val next = DashboardAccount(target, storage, verifiedIdentity.userId)
             account?.let { current ->
                 if (current.api === target && current.reminderOwner == next.reminderOwner) return
-                suspendAccount()
+                suspendAccount(preservePhoneLogin = preservePhoneLogin)
             }
             if (shouldOffer(storage)) {
                 legacyOffer = next
             } else {
-                enter(next)
+                enter(next, preservePhoneLogin = preservePhoneLogin)
             }
         } catch (_: LocalDataMigrationException) {
             error = "暂时无法打开此账号的本机数据，请重试。"
         }
     }
 
-    private fun enter(next: DashboardAccount) {
+    private fun enter(
+        next: DashboardAccount,
+        preservePhoneLogin: Boolean = false,
+    ) {
         if (next.api !== api) return
         val currentOwner = next.api.reminderOwner(next.storage.key)
         if (currentOwner == null && !next.api.hasSession()) {
@@ -1550,19 +1615,27 @@ internal class DashboardSessions(
         }
         if (currentOwner != next.reminderOwner) {
             legacyOffer = null
-            openAccount(next.api)
+            openAccount(next.api, preservePhoneLogin = preservePhoneLogin)
             return
         }
         legacyOffer = null
         error = null
         reminderExits = reminderExits.endExitContext()
         account = next
-        phonePrefs.edit { remove("setup_local") }
+        val isStandalone =
+            next.api.phone
+                ?.binding
+                ?.isStandaloneRuntime == true
+        if (!preservePhoneLogin && !isStandalone) {
+            phonePrefs.edit { remove("setup_local") }
+        }
         loginRequests.close()
         loginRequests = LoginRequests(discoveryTransportProvider, resources = resourcesProvider)
         next.api.nativeGateway.activatePhoneAccess(true)
         if (next.api.phone == null) {
-            forgetPhoneLogin()
+            if (!preservePhoneLogin) {
+                forgetPhoneLogin()
+            }
             if (next.api.termuxEndpoint == null) {
                 next.api.identity?.let { store.recordProvider(DashboardServer(next.api.origin), it.provider) }
             }
@@ -1752,10 +1825,43 @@ internal class DashboardSessions(
         }
     }
 
-    private fun suspendAccount(continuing: PhoneReminderLogin? = null) {
+    private fun isExitingStandalone(): Boolean {
+        val currentStandalone =
+            api
+                ?.phone
+                ?.binding
+                ?.isStandaloneRuntime == true
+        val accountStandalone =
+            account
+                ?.api
+                ?.phone
+                ?.binding
+                ?.isStandaloneRuntime == true
+        return currentStandalone || accountStandalone
+    }
+
+    private fun runOnMainThread(action: () -> Unit) {
+        val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull()
+        if (mainLooper == null || Looper.myLooper() == mainLooper) {
+            action()
+        } else {
+            Handler(mainLooper).post(action)
+        }
+    }
+
+    private fun suspendAccount(
+        continuing: PhoneReminderLogin? = null,
+        preservePhoneLogin: Boolean = false,
+    ) {
+        val exitingStandalone = isExitingStandalone()
+        val preserve = shouldPreservePhoneLoginOnExit(preservePhoneLogin, exitingStandalone)
+        val effectiveContinuing = if (preserve) phoneReminderLogin else continuing
+        if (exitingStandalone) {
+            StandaloneRuntimeLaunchers.current()?.stopActive(context)
+        }
         reminderExits = reminderExits.endExitContext()
         credentialRevision++
-        if (account?.api?.phone != null || (phoneReminderLogin != null && phoneReminderLogin !== continuing)) {
+        if (!preserve && (account?.api?.phone != null || (phoneReminderLogin != null && phoneReminderLogin !== effectiveContinuing))) {
             forgetPhoneLogin()
         }
         pendingPhoneStartupHandoff = null
@@ -1783,11 +1889,20 @@ internal class DashboardSessions(
         ResultInboxStore.get(context, previous.storage.key).deactivate()
     }
 
-    private fun release(continuing: PhoneReminderLogin? = null) {
+    private fun release(
+        continuing: PhoneReminderLogin? = null,
+        preservePhoneLogin: Boolean = false,
+    ) {
+        val exitingStandalone = isExitingStandalone()
+        val preserve = shouldPreservePhoneLoginOnExit(preservePhoneLogin, exitingStandalone)
+        val effectiveContinuing = if (preserve) phoneReminderLogin else continuing
         api?.let { current ->
             accountProbeBackoff.preserveFrom(current.origin.toString(), current, null)
         }
-        suspendAccount(continuing)
+        if (exitingStandalone) {
+            StandaloneRuntimeLaunchers.current()?.stopActive(context)
+        }
+        suspendAccount(effectiveContinuing, preserve)
         legacyOffer = null
         api?.deactivate()
         api = null
