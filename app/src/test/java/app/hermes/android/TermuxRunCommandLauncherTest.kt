@@ -444,7 +444,7 @@ class TermuxRunCommandLauncherTest {
             dispatchTermuxGatewayAction(
                 context = device,
                 action = TermuxGatewayAction.CHECK_STATUS,
-                grant = validGrant(),
+                grant = grant(),
                 userId = "user-1",
                 botScope = "default",
                 deviceId = "dev-1",
