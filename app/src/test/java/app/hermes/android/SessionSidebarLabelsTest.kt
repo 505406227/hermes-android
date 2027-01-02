@@ -11,33 +11,80 @@ class SessionSidebarLabelsTest {
     fun statusTextMatchesTheTranscriptAndPreservesDeliveryMeaning() {
         val labels =
             mapOf(
-                SessionDisplayStatus.Thinking to Triple("思考中", "Thinking", "جارٍ التفكير"),
-                SessionDisplayStatus.NeedsConfirmation to Triple("待确认", "Needs confirmation", "بانتظار التأكيد"),
-                SessionDisplayStatus.Unconfirmed to Triple("送达待核对", "Delivery unknown", "التسليم غير مؤكد"),
-                SessionDisplayStatus.Unsent to Triple("未发出", "Unsent", "لم يُرسل"),
-                SessionDisplayStatus.Failed to Triple("失败", "Failed", "فشل"),
+                SessionDisplayStatus.Thinking to
+                    mapOf(
+                        HermesLocale.ZH_CN to "思考中",
+                        HermesLocale.SYSTEM to "思考中",
+                        HermesLocale.EN to "Thinking",
+                        HermesLocale.AR to "جارٍ التفكير",
+                        HermesLocale.DE to "Denkt nach",
+                        HermesLocale.ES to "Pensando",
+                        HermesLocale.FR to "Réflexion",
+                        HermesLocale.JA to "思考中",
+                        HermesLocale.KO to "생각 중",
+                        HermesLocale.PT_BR to "Pensando",
+                    ),
+                SessionDisplayStatus.NeedsConfirmation to
+                    mapOf(
+                        HermesLocale.ZH_CN to "待确认",
+                        HermesLocale.SYSTEM to "待确认",
+                        HermesLocale.EN to "Needs confirmation",
+                        HermesLocale.AR to "بانتظار التأكيد",
+                        HermesLocale.DE to "Bestätigung nötig",
+                        HermesLocale.ES to "Requiere confirmación",
+                        HermesLocale.FR to "Confirmation requise",
+                        HermesLocale.JA to "確認待ち",
+                        HermesLocale.KO to "확인 필요",
+                        HermesLocale.PT_BR to "Aguarda confirmação",
+                    ),
+                SessionDisplayStatus.Unconfirmed to
+                    mapOf(
+                        HermesLocale.ZH_CN to "送达待核对",
+                        HermesLocale.SYSTEM to "送达待核对",
+                        HermesLocale.EN to "Delivery unknown",
+                        HermesLocale.AR to "التسليم غير مؤكد",
+                        HermesLocale.DE to "Zustellung unklar",
+                        HermesLocale.ES to "Entrega sin confirmar",
+                        HermesLocale.FR to "Livraison incertaine",
+                        HermesLocale.JA to "送信状態未確認",
+                        HermesLocale.KO to "전송 확인 필요",
+                        HermesLocale.PT_BR to "Entrega incerta",
+                    ),
+                SessionDisplayStatus.Unsent to
+                    mapOf(
+                        HermesLocale.ZH_CN to "未发出",
+                        HermesLocale.SYSTEM to "未发出",
+                        HermesLocale.EN to "Unsent",
+                        HermesLocale.AR to "لم يُرسل",
+                        HermesLocale.DE to "Nicht gesendet",
+                        HermesLocale.ES to "No enviado",
+                        HermesLocale.FR to "Non envoyé",
+                        HermesLocale.JA to "未送信",
+                        HermesLocale.KO to "전송되지 않음",
+                        HermesLocale.PT_BR to "Não enviado",
+                    ),
+                SessionDisplayStatus.Failed to
+                    mapOf(
+                        HermesLocale.ZH_CN to "失败",
+                        HermesLocale.SYSTEM to "失败",
+                        HermesLocale.EN to "Failed",
+                        HermesLocale.AR to "فشل",
+                        HermesLocale.DE to "Fehlgeschlagen",
+                        HermesLocale.ES to "Falló",
+                        HermesLocale.FR to "Échec",
+                        HermesLocale.JA to "失敗",
+                        HermesLocale.KO to "실패",
+                        HermesLocale.PT_BR to "Falhou",
+                    ),
             )
-        val resIds =
-            mapOf(
-                SessionDisplayStatus.Thinking to R.string.chat_misc_status_thinking,
-                SessionDisplayStatus.NeedsConfirmation to R.string.chat_misc_status_needs_confirmation,
-                SessionDisplayStatus.Unconfirmed to R.string.chat_misc_status_unconfirmed,
-                SessionDisplayStatus.Unsent to R.string.chat_misc_status_unsent,
-                SessionDisplayStatus.Failed to R.string.chat_misc_status_failed,
-            )
-        for ((status, expected) in labels) {
-            assertEquals(expected.first, status.label)
+        for ((status, expectedByLocale) in labels) {
+            val zh = expectedByLocale.getValue(HermesLocale.ZH_CN)
+            assertEquals(zh, status.label)
             for (locale in HermesLocale.entries) {
                 val resources = TestXmlResources.resourcesFor(locale)
-                val text =
-                    when (locale) {
-                        HermesLocale.ZH_CN, HermesLocale.SYSTEM -> expected.first
-                        HermesLocale.EN -> expected.second
-                        HermesLocale.AR -> expected.third
-                        else -> TestXmlResources.getString(locale, resIds.getValue(status))
-                    }
+                val text = expectedByLocale.getValue(locale)
                 assertEquals(text, status.localizedLabel(resources))
-                assertEquals(text, locale.sidebarLabels(resources).rowStatus(expected.first))
+                assertEquals(text, locale.sidebarLabels(resources).rowStatus(zh))
             }
         }
         for (status in listOf(SessionDisplayStatus.Syncing, SessionDisplayStatus.Idle, SessionDisplayStatus.ReadOnly)) {

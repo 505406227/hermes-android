@@ -259,7 +259,7 @@ internal class BotAvatarBook internal constructor(
                         val failure = permittedError
                         if (failure != null) {
                             if (!rolledBack) {
-                                failure.addSuppressed(IllegalStateException("头像已写入但未能撤销，请重新打开查看"))
+                                throw IllegalStateException("头像已写入但未能撤销，请重新打开查看", failure)
                             }
                             throw failure
                         } else if (!rolledBack) {

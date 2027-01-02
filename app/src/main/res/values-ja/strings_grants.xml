@@ -363,7 +363,7 @@
     <string name="grants_location_source_detail_off">システムの位置情報がオフです。オフの間は市区町村や正確な位置を取得できません。</string>
     <string name="grants_location_source_action">位置情報設定を開く</string>
     <string name="grants_location_precise_title">正確な位置情報（使用中のみ）</string>
-    <string name="grants_location_precise_status_partial">おおよそ位置のみ</string>
+    <string name="grants_location_precise_status_partial">おおよその位置のみ</string>
     <string name="grants_location_precise_detail_granted">正確な位置情報が許可されています（アプリ表示中かつロック解除時のみ）。</string>
     <string name="grants_location_precise_detail_partial_perm_denied">現在はおおよその位置のみ許可されています。アプリ設定で「正確な位置」を有効にするか、「市区町村 / おおよその位置」に切り替えてください。</string>
     <string name="grants_location_precise_detail_partial">現在はおおよその位置のみ許可されています。正確な位置をリクエストするか、「市区町村 / おおよその位置」に切り替えてください。</string>
@@ -443,7 +443,7 @@
     <string name="grants_files_all_title">すべてのファイルへのアクセス</string>
     <string name="grants_files_all_status_granted">許可済み</string>
     <string name="grants_files_all_status_disabled">オフ</string>
-    <string name="grants_files_all_detail_granted">すべてのファイルへのアクセスがオンです。リモートファイル橋は選択した共有フォルダのみにアクセスし、ロック画面中は停止します。</string>
+    <string name="grants_files_all_detail_granted">すべてのファイルへのアクセスがオンです。リモートファイルブリッジは選択した共有フォルダのみにアクセスし、ロック画面中は停止します。</string>
     <string name="grants_files_all_detail_disabled">Android の「すべてのファイルへのアクセス」で手動でオンにしてください。戻ると状態が更新されます。</string>
     <string name="grants_files_all_action">ファイルアクセス設定を開く</string>
     <string name="grants_files_folders_title">指定の共有フォルダ</string>
