@@ -130,7 +130,7 @@ class ReplyFillRestoreDeviceTest {
 
         ui.runOnIdle { locale = HermesLocale.JA }
         ui.onNodeWithTag("reply-more-test").performClick()
-        ui.onNodeWithText("Fill in another app").assertIsDisplayed().performClick()
+        ui.onNodeWithText("ほかのアプリに入力").assertIsDisplayed().performClick()
         ui.runOnIdle { assertEquals(4, fillClicks) }
     }
 
