@@ -562,11 +562,21 @@ class PhoneStartupCacheTest {
 
         @Test
         fun emptyPortHelpRequiresAnOtherwiseValidHttpsAddress() {
+            val context = TestXmlResources.contextFor(HermesLocale.ZH_CN)
             val fallback = "核对地址"
             val help = "冒号后输入端口号，或删除主机名后的冒号。"
-            assertEquals(help, phoneEntryAddressProblem("https://model.invalid:", fallback))
-            assertEquals(help, phoneEntryAddressProblem("https://model.invalid:/v1", fallback))
-            assertEquals(help, phoneEntryAddressProblem("  HTTPS://model.invalid:  ", fallback))
+            assertEquals(
+                help,
+                phoneEntryAddressProblem("https://model.invalid:", fallback, HermesLocale.ZH_CN, context),
+            )
+            assertEquals(
+                help,
+                phoneEntryAddressProblem("https://model.invalid:/v1", fallback, HermesLocale.ZH_CN, context),
+            )
+            assertEquals(
+                help,
+                phoneEntryAddressProblem("  HTTPS://model.invalid:  ", fallback, HermesLocale.ZH_CN, context),
+            )
             for (url in listOf(
                 "http://model.invalid:",
                 "https://model.invalid:443:",
@@ -580,7 +590,7 @@ class PhoneStartupCacheTest {
                 "https://model.invalid:443",
                 "",
             )) {
-                assertEquals(url, fallback, phoneEntryAddressProblem(url, fallback))
+                assertEquals(url, fallback, phoneEntryAddressProblem(url, fallback, HermesLocale.ZH_CN, context))
             }
         }
 

@@ -270,7 +270,6 @@ internal data class ApprovalReviewFact(
 )
 
 internal data class ApprovalUiCopy(
-    val zh: Boolean,
     val unspecified: String,
     val unspecifiedIncomplete: String,
     val titleEdit: String,
@@ -370,131 +369,40 @@ internal data class ApprovalUiCopy(
     val statusUnavailable: String,
     val statusBlocked: String,
     val statusExpansionBlocked: String,
-    private val resources: Resources? = null,
+    private val resources: Resources,
 ) {
     fun mountsListed(
         head: String,
         tail: String,
-    ): String {
-        val res = resources
-        return if (res != null) {
-            res.getString(R.string.approval_mounts_listed, head, tail)
-        } else if (zh) {
-            "仅列出路径：$head$tail"
-        } else {
-            "Listed paths only: $head$tail"
-        }
-    }
+    ): String = resources.getString(R.string.approval_mounts_listed, head, tail)
 
     fun andMoreCount(
         count: Int,
         more: Boolean,
-    ): String {
-        val res = resources
-        return if (res != null) {
-            res.getString(R.string.approval_more_count_with_base, "", "$count${if (more) "+" else ""}")
-        } else if (zh) {
-            " 等 $count${if (more) "+" else ""} 项"
-        } else {
-            " ($count${if (more) "+" else ""} total)"
-        }
-    }
+    ): String = resources.getString(R.string.approval_more_count_with_base, "", "$count${if (more) "+" else ""}")
 
-    fun effectRecipients(text: String): String {
-        val res = resources
-        return if (res != null) {
-            res.getString(R.string.approval_effect_recipients, text)
-        } else if (zh) {
-            "对象：$text"
-        } else {
-            "To: $text"
-        }
-    }
+    fun effectRecipients(text: String): String = resources.getString(R.string.approval_effect_recipients, text)
 
-    fun effectAccount(text: String): String {
-        val res = resources
-        return if (res != null) {
-            res.getString(R.string.approval_effect_account, text)
-        } else if (zh) {
-            "账号：$text"
-        } else {
-            "Account: $text"
-        }
-    }
+    fun effectAccount(text: String): String = resources.getString(R.string.approval_effect_account, text)
 
-    fun effectUnreadable(text: String): String {
-        val res = resources
-        return if (res != null) {
-            res.getString(R.string.approval_effect_unreadable, text)
-        } else if (zh) {
-            "未读取：$text"
-        } else {
-            "Unread: $text"
-        }
-    }
+    fun effectUnreadable(text: String): String = resources.getString(R.string.approval_effect_unreadable, text)
 
-    fun jobsMore(count: Int): String {
-        val res = resources
-        return if (res != null) {
-            res.getQuantityString(R.plurals.approval_jobs_more_with_base, count, "", count)
-        } else if (zh) {
-            " 等共 $count 项（需核对全部任务）"
-        } else {
-            " ($count total; review all jobs)"
-        }
-    }
+    fun jobsMore(count: Int): String = resources.getQuantityString(R.plurals.approval_jobs_more_with_base, count, "", count)
 
-    fun jobsMoreBubble(count: Int): String {
-        val res = resources
-        return if (res != null) {
-            res.getQuantityString(R.plurals.approval_jobs_more_bubble_with_base, count, "", count)
-        } else if (zh) {
-            " 等共 $count 项"
-        } else {
-            " ($count total)"
-        }
-    }
+    fun jobsMoreBubble(count: Int): String = resources.getQuantityString(R.plurals.approval_jobs_more_bubble_with_base, count, "", count)
 
-    fun ruleProposal(count: Int): String {
-        val res = resources
-        return if (res != null) {
-            res.getQuantityString(R.plurals.approval_rule_proposal, count, count)
-        } else if (zh) {
-            "可在桌面端保存 $count 条当前 Bot 匹配规则"
-        } else {
-            "$count matching rule(s) can be saved on desktop for this Bot"
-        }
-    }
+    fun ruleProposal(count: Int): String = resources.getQuantityString(R.plurals.approval_rule_proposal, count, count)
 
-    fun allowSelected(count: Int): String {
-        val res = resources
-        return if (res != null) {
-            res.getString(R.string.approval_allow_selected, count)
-        } else if (zh) {
-            "允许所选 ($count)"
-        } else {
-            "Allow selected ($count)"
-        }
-    }
+    fun allowSelected(count: Int): String = resources.getString(R.string.approval_allow_selected, count)
 
     fun jobsChecklistHeader(
         selected: Int,
         total: Int,
-    ): String {
-        val res = resources
-        return if (res != null) {
-            res.getString(R.string.approval_jobs_checklist_header, selected, total)
-        } else if (zh) {
-            "定时任务（已选 $selected / $total）"
-        } else {
-            "Scheduled jobs ($selected / $total selected)"
-        }
-    }
+    ): String = resources.getString(R.string.approval_jobs_checklist_header, selected, total)
 
     companion object {
         fun fromResources(resources: Resources): ApprovalUiCopy =
             ApprovalUiCopy(
-                zh = false,
                 unspecified = resources.getString(R.string.approval_unspecified),
                 unspecifiedIncomplete = resources.getString(R.string.approval_unspecified_incomplete),
                 titleEdit = resources.getString(R.string.approval_title_edit),
@@ -599,231 +507,12 @@ internal data class ApprovalUiCopy(
     }
 }
 
-private val APPROVAL_UI_COPY_ZH =
-    ApprovalUiCopy(
-        zh = true,
-        unspecified = APPROVAL_UNSPECIFIED,
-        unspecifiedIncomplete = "未提供（预览不完整）",
-        titleEdit = "文件修改审批",
-        titleAccess = "目录访问审批",
-        titleNetwork = "网络访问审批",
-        titleCommand = "命令执行审批",
-        titleSchedule = "定时任务审批",
-        titleScheduleEdit = "定时任务修改审批",
-        titleAction = "操作审批",
-        botLabel = "Bot",
-        sessionLabel = "会话",
-        targetFilesLabel = "目标文件",
-        pathLabel = "路径",
-        targetHostLabel = "目标主机",
-        targetLabel = "目标",
-        runsOnLabel = "运行位置",
-        executionBoundaryLabel = "执行边界",
-        whyLabel = "触发原因",
-        impactLabel = "操作影响",
-        relatedJobsLabel = "关联任务",
-        ruleSuggestionLabel = "规则建议",
-        toolLabel = "工具",
-        accessLabel = "权限",
-        riskLabel = "风险",
-        bubbleDeviceLabel = "设备",
-        bubbleCommandLabel = "命令",
-        bubbleHostLabel = "主机",
-        bubbleDescriptionLabel = "说明",
-        bubbleFallbackConfirm = "确认执行此操作？",
-        colon = "：",
-        kvSep = "：",
-        listSep = "、",
-        whyJoiner = "；",
-        unknown = "未知",
-        sourceVerified = "已核实",
-        sourceConfigured = "已配置",
-        availabilityUnavailable = "不可用",
-        boundaryToolHost = "工具宿主",
-        boundaryDevice = "用户设备",
-        mountsHost = "可见宿主目录",
-        mountsDevice = "可见设备目录",
-        mountsListedTruncated = "仅列出路径（含更多未显示项）",
-        mountsListedEmpty = "仅列出路径（0）",
-        mountsUnknown = "挂载未知",
-        hostAccessSuffix = "（含宿主访问权限）",
-        networkUnrestricted = "网络不受限",
-        networkOn = "允许联网",
-        networkOff = "离线",
-        networkUnknown = "网络未知",
-        effectSend = "发送",
-        effectDraft = "起草",
-        effectDelete = "删除",
-        effectRecipientsTruncated = "对象：未知（含更多未显示项）",
-        effectRecipientsUnknown = "对象：未知",
-        effectReversible = "可撤销",
-        effectIrreversible = "不可撤销",
-        effectReversibleUnknown = "是否可撤销：未知",
-        effectUnreadableTruncated = "未读取：含更多未显示项",
-        jobsUnavailable = "不可用（请打开原会话核对）",
-        jobFallbackName = "任务",
-        runsOnDevice = "你的设备",
-        viewOriginal = "查看原样",
-        hideOriginal = "收起原样",
-        expandFullAction = "展开完整内容",
-        collapseFullAction = "收起",
-        deny = "拒绝",
-        allowOnce = "允许一次",
-        addDenialReason = "附带拒绝原因",
-        moreOptions = "更多授权选项",
-        allowForSession = "本会话允许",
-        alwaysAllow = "始终允许",
-        cancel = "取消",
-        confirmAlwaysAllow = "确认始终允许",
-        confirmHeadingAlways = "高风险：确认始终允许同类操作",
-        confirmHeadingSession = "确认本会话允许同类操作",
-        confirmImpactAlways =
-            "当前 Bot 以后执行同类操作可能不再询问，也可能涉及其他应用；" +
-                "规则未能保存时，本次运行期间仍可能生效。" +
-                "切回人工审批会保留规则。撤销需在该 Bot 的 Hermes 配置里移除。",
-        confirmImpactSession = "允许后，Hermes 在本会话中执行同类操作时将不再询问。设备操作按动作和前台或后台执行方式区分，可能涉及本会话中的其他设备。",
-        confirmDetailsHeader = "本次扩大授权将影响以下内容",
-        confirmScopeLabel = "授权范围",
-        confirmScopeAlways = "当前 Bot 的后续同类操作",
-        confirmScopeSession = "当前会话同类操作",
-        confirmCommandLabel = "完整操作（请核对末尾）",
-        accessReadOnly = "只读",
-        accessReadWrite = "读写",
-        selectAll = "全选",
-        clearAll = "全不选",
-        untitledJob = "未命名任务",
-        editUnavailable = "修改内容显示不全",
-        pendingActionLabel = "待执行操作",
-        missingActionText = "操作内容：$APPROVAL_UNSPECIFIED",
-        statusSubmitting = "提交中…",
-        statusExpired = "审批已超时，无法再提交。",
-        statusJobsUnavailable = "任务清单数据不完整或校验失败，为防误放行已禁止批准，请点击「拒绝」或重新发起。",
-        statusBlankTargetJob = "任务清单中存在缺少名称或说明的记录，为防误放行已禁止批准，请点击「拒绝」或重新发起。",
-        statusJobsChecklistUnsupported = "当前入口暂不支持逐项勾选，请打开原会话处理或点击「拒绝」。",
-        statusJobsNoneSelected = "未勾选任何任务。请至少勾选一项，或点击「拒绝」全部放弃。",
-        statusUnavailable = "暂时无法提交。请核对原会话和连接。",
-        statusBlocked = "请先核对上一项操作。",
-        statusExpansionBlocked = "动作或目标未核实，不允许扩大授权范围。",
-    )
-
-private val APPROVAL_UI_COPY_EN =
-    ApprovalUiCopy(
-        zh = false,
-        unspecified = "Not provided",
-        unspecifiedIncomplete = "Not provided (incomplete preview)",
-        titleEdit = "Edit approval",
-        titleAccess = "Access approval",
-        titleNetwork = "Network approval",
-        titleCommand = "Command approval",
-        titleSchedule = "Schedule approval",
-        titleScheduleEdit = "Schedule edit approval",
-        titleAction = "Action approval",
-        botLabel = "Bot",
-        sessionLabel = "Session",
-        targetFilesLabel = "Target files",
-        pathLabel = "Path",
-        targetHostLabel = "Target host",
-        targetLabel = "Target",
-        runsOnLabel = "Runs on",
-        executionBoundaryLabel = "Execution boundary",
-        whyLabel = "Why asked",
-        impactLabel = "Impact",
-        relatedJobsLabel = "Related jobs",
-        ruleSuggestionLabel = "Rule suggestion",
-        toolLabel = "Tool",
-        accessLabel = "Access",
-        riskLabel = "Risk",
-        bubbleDeviceLabel = "Device",
-        bubbleCommandLabel = "Command",
-        bubbleHostLabel = "Host",
-        bubbleDescriptionLabel = "Details",
-        bubbleFallbackConfirm = "Allow this action?",
-        colon = ":",
-        kvSep = ": ",
-        listSep = ", ",
-        whyJoiner = "; ",
-        unknown = "Unknown",
-        sourceVerified = "Verified",
-        sourceConfigured = "Configured",
-        availabilityUnavailable = "Unavailable",
-        boundaryToolHost = "Tool host",
-        boundaryDevice = "Your device",
-        mountsHost = "Host directories visible",
-        mountsDevice = "Device directories visible",
-        mountsListedTruncated = "Listed paths only (more omitted)",
-        mountsListedEmpty = "Listed paths only (0)",
-        mountsUnknown = "Mounts unknown",
-        hostAccessSuffix = " (with host access)",
-        networkUnrestricted = "Unrestricted network",
-        networkOn = "Network on",
-        networkOff = "Offline",
-        networkUnknown = "Network unknown",
-        effectSend = "Send",
-        effectDraft = "Draft",
-        effectDelete = "Delete",
-        effectRecipientsTruncated = "To: Unknown (more omitted)",
-        effectRecipientsUnknown = "To: Unknown",
-        effectReversible = "Reversible",
-        effectIrreversible = "Irreversible",
-        effectReversibleUnknown = "Reversible: Unknown",
-        effectUnreadableTruncated = "Unread: more omitted",
-        jobsUnavailable = "Unavailable (check original chat)",
-        jobFallbackName = "Job",
-        runsOnDevice = "Your device",
-        viewOriginal = "View original",
-        hideOriginal = "Hide original",
-        expandFullAction = "Show full action",
-        collapseFullAction = "Collapse",
-        deny = "Deny",
-        allowOnce = "Allow once",
-        addDenialReason = "Add denial reason",
-        moreOptions = "More options",
-        allowForSession = "Allow for session",
-        alwaysAllow = "Always allow",
-        cancel = "Cancel",
-        confirmAlwaysAllow = "Confirm always allow",
-        confirmHeadingAlways = "High risk: confirm always allow",
-        confirmHeadingSession = "Confirm session approval",
-        confirmImpactAlways =
-            "Similar actions by this Bot may run without asking, including across other apps; " +
-                "if saving fails, it may still apply for this run. " +
-                "Switching back to manual keeps saved rules. Remove it in this Bot's Hermes config to revoke.",
-        confirmImpactSession =
-            "Hermes won't ask again for similar actions in this chat. " +
-                "Device actions are scoped by action and foreground/background mode and may cover other devices in this chat.",
-        confirmDetailsHeader = "What this broader approval covers",
-        confirmScopeLabel = "Scope",
-        confirmScopeAlways = "Future similar actions for this Bot",
-        confirmScopeSession = "Similar actions in this chat",
-        confirmCommandLabel = "Full action (check the end)",
-        accessReadOnly = "Read-only",
-        accessReadWrite = "Read & write",
-        selectAll = "Select all",
-        clearAll = "Clear all",
-        untitledJob = "Untitled job",
-        editUnavailable = "Edit preview incomplete",
-        pendingActionLabel = "Pending action",
-        missingActionText = "Action: Not provided",
-        statusSubmitting = "Submitting…",
-        statusExpired = "Approval expired and can no longer be submitted.",
-        statusJobsUnavailable = "Job list is incomplete or failed verification. Approval is blocked; deny or retry.",
-        statusBlankTargetJob = "Some jobs are missing a name or summary. Approval is blocked; deny or retry.",
-        statusJobsChecklistUnsupported = "Per-job selection is unavailable here. Handle it in the original chat or deny.",
-        statusJobsNoneSelected = "No jobs selected. Select at least one job, or deny to skip all.",
-        statusUnavailable = "Cannot submit right now. Check the original chat and connection.",
-        statusBlocked = "Finish reviewing the previous action first.",
-        statusExpansionBlocked = "Action or target is unverified; broader approval is disabled.",
-    )
-
 internal fun approvalUiCopy(resources: Resources): ApprovalUiCopy = ApprovalUiCopy.fromResources(resources)
 
 internal fun approvalUiCopy(
     context: Context,
     locale: HermesLocale,
 ): ApprovalUiCopy = approvalUiCopy(context.forHermesLocale(locale).resources)
-
-internal fun approvalUiCopy(locale: HermesLocale): ApprovalUiCopy =
-    if (locale == HermesLocale.ZH_CN) APPROVAL_UI_COPY_ZH else APPROVAL_UI_COPY_EN
 
 @Composable
 private fun rememberLocalizedApprovalResources(locale: HermesLocale = LocalHermesLocale.current): Resources {
@@ -876,38 +565,6 @@ private data class ApprovalWhyTemplates(
                 nearRule = { rule -> resources.getString(R.string.approval_why_near_rule, rule) },
                 notCovered = { uncovered -> resources.getString(R.string.approval_why_not_covered, uncovered) },
                 join = { acc, part -> resources.getString(R.string.approval_why_join, acc, part) },
-            )
-
-        val ZH =
-            ApprovalWhyTemplates(
-                layerText = { layer ->
-                    when (layer) {
-                        ApprovalWhyLayer.Manual -> "当前为人工审批，且暂无匹配授权"
-                        ApprovalWhyLayer.SmartUnclear -> "智能审批未能自动放行，且暂无匹配授权"
-                        ApprovalWhyLayer.SmartRisky -> "智能审批判定有风险，仅支持单次确认"
-                        ApprovalWhyLayer.OneRun -> "此类操作每次均需单独确认"
-                    }
-                },
-                chainedRule = { rule -> "已保存规则 `$rule` 不适用于串联命令" },
-                nearRule = { rule -> "已保存规则 `$rule` 未完全匹配" },
-                notCovered = { uncovered -> "尚未涵盖：$uncovered" },
-                join = { acc, part -> "$acc；$part" },
-            )
-
-        val EN =
-            ApprovalWhyTemplates(
-                layerText = { layer ->
-                    when (layer) {
-                        ApprovalWhyLayer.Manual -> "Manual approval is active, and no saved approval covers this"
-                        ApprovalWhyLayer.SmartUnclear -> "Smart review could not auto-approve, and no saved approval covers this"
-                        ApprovalWhyLayer.SmartRisky -> "Smart review marked this risky; only one-time approval is offered"
-                        ApprovalWhyLayer.OneRun -> "This action requires one-time approval each run"
-                    }
-                },
-                chainedRule = { rule -> "Saved rule `$rule` does not apply to chained commands" },
-                nearRule = { rule -> "Saved rule `$rule` does not match exactly" },
-                notCovered = { uncovered -> "Not covered: $uncovered" },
-                join = { acc, part -> "$acc; $part" },
             )
     }
 }
@@ -1032,65 +689,10 @@ internal fun formatApprovalWhyReason(
     locale: HermesLocale = HermesLocale.ZH_CN,
 ): ApprovalWhyDisplay? = formatApprovalWhyReason(rawWhy, context.forHermesLocale(locale).resources)
 
-internal fun formatApprovalWhyReason(
-    rawWhy: String?,
-    locale: HermesLocale = HermesLocale.ZH_CN,
-): ApprovalWhyDisplay? =
-    formatApprovalWhyReasonCore(
-        rawWhy,
-        if (locale == HermesLocale.ZH_CN) ApprovalWhyTemplates.ZH else ApprovalWhyTemplates.EN,
-    )
-
 internal data class ApprovalDescriptionDisplay(
     val summary: String,
     val rawDetail: String?,
 )
-
-private val APPROVAL_COMPUTER_USE_ACTION_QUESTIONS_ZH =
-    mapOf(
-        "click" to "允许点击屏幕目标吗？",
-        "double_click" to "允许双击屏幕目标吗？",
-        "right_click" to "允许右键点击屏幕目标吗？",
-        "middle_click" to "允许中键点击屏幕目标吗？",
-        "move" to "允许移动指针位置吗？",
-        "drag" to "允许在屏幕上拖拽吗？",
-        "scroll" to "允许滚动当前页面吗？",
-        "type" to "允许在当前焦点输入文字吗？",
-        "key" to "允许按下系统或键盘按键吗？",
-        "set_value" to "允许修改界面控件的值吗？",
-        "focus_app" to "允许选定要操作的窗口吗？",
-        "bring_to_front" to "允许把应用切到前台吗？",
-        "run_steps" to "允许按步骤连续操作屏幕吗？",
-        "program" to "允许执行界面操作脚本吗？",
-        "host_call" to "允许执行宿主操作吗？",
-        "capture" to "允许截取当前画面吗？",
-        "wait" to "允许暂停等待片刻吗？",
-        "list_apps" to "允许查看已安装应用列表吗？",
-        "list_windows" to "允许查看当前窗口列表吗？",
-    )
-
-private val APPROVAL_COMPUTER_USE_ACTION_QUESTIONS_EN =
-    mapOf(
-        "click" to "Allow clicking on screen?",
-        "double_click" to "Allow double-clicking on screen?",
-        "right_click" to "Allow right-clicking on screen?",
-        "middle_click" to "Allow middle-clicking on screen?",
-        "move" to "Allow moving the pointer?",
-        "drag" to "Allow dragging on screen?",
-        "scroll" to "Allow scrolling this page?",
-        "type" to "Allow typing into the focused field?",
-        "key" to "Allow pressing a key?",
-        "set_value" to "Allow changing a control value?",
-        "focus_app" to "Allow selecting the target window?",
-        "bring_to_front" to "Allow bringing the app to the front?",
-        "run_steps" to "Allow running a sequence of screen actions?",
-        "program" to "Allow running a UI action script?",
-        "host_call" to "Allow running a host action?",
-        "capture" to "Allow capturing the current screen?",
-        "wait" to "Allow pausing briefly?",
-        "list_apps" to "Allow viewing the installed apps list?",
-        "list_windows" to "Allow viewing the open windows list?",
-    )
 
 private val APPROVAL_DESCRIPTION_WHITESPACE = Regex("""[\r\n\t]+""")
 private val APPROVAL_DESCRIPTION_COMPUTER_USE = Regex("""^Allow computer_use to perform `([a-z0-9_]+)`\?$""")
@@ -1176,40 +778,6 @@ private data class ApprovalDescriptionTemplates(
                     resources.getString(R.string.approval_mcp_spend_limit, server, tool)
                 },
             )
-
-        val ZH =
-            ApprovalDescriptionTemplates(
-                computerUseAction = { action ->
-                    APPROVAL_COMPUTER_USE_ACTION_QUESTIONS_ZH[action]
-                        ?: "允许屏幕操控执行 `$action` 吗？"
-                },
-                mcpUntrustedOnce = { server, tool ->
-                    "未信任 MCP 服务「$server」。允许它运行「$tool」一次吗？"
-                },
-                mcpUntrustedAll = { server, tool ->
-                    "未信任 MCP 服务「$server」。允许它运行「$tool」吗？（可选一次、本会话或始终允许）"
-                },
-                mcpSpendLimit = { server, tool ->
-                    "MCP 服务「$server」设有会话消费上限。允许本次运行「$tool」吗？后续付费调用仍需确认。"
-                },
-            )
-
-        val EN =
-            ApprovalDescriptionTemplates(
-                computerUseAction = { action ->
-                    APPROVAL_COMPUTER_USE_ACTION_QUESTIONS_EN[action]
-                        ?: "Allow screen control to perform `$action`?"
-                },
-                mcpUntrustedOnce = { server, tool ->
-                    "Untrusted MCP server '$server'. Allow it to run '$tool' once?"
-                },
-                mcpUntrustedAll = { server, tool ->
-                    "Untrusted MCP server '$server'. Allow it to run '$tool'? (Once, this session, or always)"
-                },
-                mcpSpendLimit = { server, tool ->
-                    "MCP server '$server' sets a per-chat spend limit. Allow running '$tool' this time? Later paid calls still ask."
-                },
-            )
     }
 }
 
@@ -1281,15 +849,6 @@ internal fun formatApprovalDescription(
     locale: HermesLocale = HermesLocale.ZH_CN,
 ): ApprovalDescriptionDisplay = formatApprovalDescription(rawDescription, context.forHermesLocale(locale).resources)
 
-internal fun formatApprovalDescription(
-    rawDescription: String?,
-    locale: HermesLocale = HermesLocale.ZH_CN,
-): ApprovalDescriptionDisplay =
-    formatApprovalDescriptionCore(
-        rawDescription,
-        if (locale == HermesLocale.ZH_CN) ApprovalDescriptionTemplates.ZH else ApprovalDescriptionTemplates.EN,
-    )
-
 internal data class ApprovalReviewModel(
     val title: String,
     val contextFacts: List<ApprovalReviewFact>,
@@ -1333,15 +892,6 @@ internal fun formatApprovalRunsOn(
     locale: HermesLocale = HermesLocale.ZH_CN,
 ): String? = formatApprovalRunsOn(raw, context.forHermesLocale(locale).resources)
 
-internal fun formatApprovalRunsOn(
-    raw: String?,
-    locale: HermesLocale = HermesLocale.ZH_CN,
-): String? {
-    val clean = raw?.let(::sanitizeApprovalFreeText)?.trimApprovalSpaces().orEmpty()
-    if (clean.isEmpty()) return null
-    return if (clean.equals("device", ignoreCase = true)) approvalUiCopy(locale).runsOnDevice else clean
-}
-
 internal fun buildApprovalReviewModel(
     part: Part.Approval,
     resolvedDevice: ToolDevice?,
@@ -1366,23 +916,6 @@ internal fun buildApprovalReviewModel(
     androidContext: Context,
     locale: HermesLocale = HermesLocale.ZH_CN,
 ): ApprovalReviewModel = buildApprovalReviewModel(part, resolvedDevice, context, androidContext.forHermesLocale(locale).resources)
-
-internal fun buildApprovalReviewModel(
-    part: Part.Approval,
-    resolvedDevice: ToolDevice?,
-    context: ApprovalReviewContext? = null,
-    locale: HermesLocale = HermesLocale.ZH_CN,
-): ApprovalReviewModel =
-    buildApprovalReviewModelCore(
-        part = part,
-        resolvedDevice = resolvedDevice,
-        context = context,
-        copy = approvalUiCopy(locale),
-        formatRunsOn = { raw -> formatApprovalRunsOn(raw, locale) },
-        formatWhy = { raw -> formatApprovalWhyReason(raw, locale) },
-        formatDescription = { raw -> formatApprovalDescription(raw, locale) },
-        editSafeSummary = { p -> p.safeSummary(locale) },
-    )
 
 private fun buildApprovalReviewModelCore(
     part: Part.Approval,

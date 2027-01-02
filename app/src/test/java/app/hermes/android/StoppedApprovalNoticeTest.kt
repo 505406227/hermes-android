@@ -252,7 +252,14 @@ class StoppedApprovalNoticeTest {
                         ),
                     activities = mapOf(profileSessionKey(profile, "session-a") to NativeSessionActivity.Waiting),
                 )
-            val inbox = privateInboxItems(listOf(a, b), directory, { _, _ -> false }, { true })
+            val inbox =
+                privateInboxItems(
+                    listOf(a, b),
+                    directory,
+                    { _, _ -> false },
+                    { true },
+                    resources = TestXmlResources.resourcesFor(HermesLocale.ZH_CN),
+                )
             assertEquals(1, inbox.size)
             val target = inbox.single().target as InboxTarget.Prompt
             assertEquals("b", target.sessionKey)
@@ -270,7 +277,15 @@ class StoppedApprovalNoticeTest {
                 stored = listOfNotNull(sidebarRow("session-a").directoryEntry),
                 activities = mapOf(scopedA to NativeSessionActivity.Waiting),
             )
-        assertTrue(privateInboxItems(listOf(a), directory, { _, _ -> false }, { true }).isEmpty())
+        assertTrue(
+            privateInboxItems(
+                listOf(a),
+                directory,
+                { _, _ -> false },
+                { true },
+                resources = TestXmlResources.resourcesFor(HermesLocale.ZH_CN),
+            ).isEmpty(),
+        )
     }
 
     @Test
@@ -339,7 +354,14 @@ class StoppedApprovalNoticeTest {
         assertEquals(listOf("approval:req-new"), a.messageRequests().map { it.section })
         val notices = privatePromptNotices(listOf(a), { true }, { _, _ -> false })
         assertEquals(listOf("approval:req-new"), notices.map { it.target.section })
-        val inbox = privateInboxItems(listOf(a), SessionDirectory(), { _, _ -> false }, { true })
+        val inbox =
+            privateInboxItems(
+                listOf(a),
+                SessionDirectory(),
+                { _, _ -> false },
+                { true },
+                resources = TestXmlResources.resourcesFor(HermesLocale.ZH_CN),
+            )
         assertEquals(listOf("approval:req-new"), inbox.map { (it.target as InboxTarget.Prompt).section })
     }
 
@@ -508,6 +530,7 @@ class StoppedApprovalNoticeTest {
                         sprint = sprint,
                         results = listOf(resultA),
                         artifacts = emptyList(),
+                        resources = TestXmlResources.resourcesFor(HermesLocale.ZH_CN),
                     )
                 val localSlice = requireNotNull(snapshot.localSlice)
                 assertEquals(listOf("req-b"), localSlice.approvals.map { it.requestId })

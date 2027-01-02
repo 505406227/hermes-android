@@ -42,30 +42,6 @@ internal fun TranscriptToggleRow(
     }
 }
 
-internal fun ProcessGroup.processSummaryText(locale: HermesLocale): String =
-    when (locale) {
-        HermesLocale.EN ->
-            when {
-                !failed -> if (steps == 1) "Process · 1 step" else "Process · $steps steps"
-                failedSteps == null -> "Process · A step failed"
-                steps == 1 -> "Process · 1 step failed"
-                else -> "Process · $failedSteps of $steps steps failed"
-            }
-        HermesLocale.AR ->
-            when {
-                !failed -> "التنفيذ · الخطوات (\u2068%1\$d\u2069)".format(locale.toJavaLocale(), steps)
-                failedSteps == null -> "التنفيذ · لم تنجح إحدى الخطوات"
-                else ->
-                    "التنفيذ · خطوات فشلت (\u2068%1\$d\u2069 من \u2068%2\$d\u2069)".format(locale.toJavaLocale(), failedSteps, steps)
-            }
-        else ->
-            when {
-                !failed -> "执行过程 · $steps 步"
-                failedSteps == null -> "执行过程 · 有步骤未成功"
-                else -> "执行过程 · $steps 步中有 $failedSteps 步失败"
-            }
-    }
-
 internal fun ProcessGroup.processSummaryText(
     resources: Resources,
     locale: HermesLocale,

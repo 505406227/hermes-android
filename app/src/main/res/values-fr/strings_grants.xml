@@ -334,4 +334,18 @@
     <string name="grants_calendar_write_action_retryable">Redemander l\'écriture</string>
     <string name="grants_calendar_write_action_default">Demander lecture/écriture</string>
     <string name="grants_calendar_write_fallback">Alternative : conservez la lecture seule ou ouvrez l\'éditeur d\'agenda système depuis une carte d\'événement.</string>
+
+    <!-- MobileGrantPermissionRequests & MobileGrantPolicyViews: migrated fallbacks -->
+    <string name="grants_health_require_background_first">Autorisez d\'abord l\'exécution en arrière-plan.</string>
+    <string name="grants_contacts_read_fallback">Alternative : collez le nom, le numéro ou l\'e-mail du contact directement dans la discussion sans autoriser l\'accès aux contacts.</string>
+    <string name="grants_location_source_fallback">Alternative : indiquez votre ville ou votre adresse directement dans la discussion.</string>
+    <string name="grants_location_precise_fallback">Alternative : passez à Ville / approximative ou saisissez votre position manuellement dans la discussion.</string>
+    <string name="grants_location_coarse_fallback">Alternative : indiquez votre ville directement dans la discussion sans activer la localisation.</string>
+    <string name="grants_reminders_notifications_fallback">Alternative : les listes de rappels privées restent utilisables sans notifications ; réglez alarmes et minuteurs dans l\'app Horloge du système.</string>
+    <string name="grants_reminders_exact_alarm_fallback">Alternative : les listes de rappels privées fonctionnent normalement ; réglez alarmes et minuteurs manuellement dans l\'app Horloge du système.</string>
+    <string name="grants_health_read_fallback">Alternative : les mesures non autorisées ne seront pas renvoyées ; vous pouvez aussi partager les données manuellement dans la discussion.</string>
+    <string name="grants_health_write_fallback">Alternative : conservez uniquement la lecture santé ou saisissez les données manuellement dans votre app santé.</string>
+    <string name="grants_files_all_fallback">Alternative : utilisez Dossiers sélectionnés pour ne partager que des répertoires précis avec ce bot.</string>
+    <string name="grants_files_folders_fallback">Alternative : envoyez des fichiers individuels depuis le panneau de pièces jointes de la discussion selon vos besoins.</string>
+    <string name="grants_files_folders_write_fallback">Alternative : conservez l\'accès en lecture seule et sélectionnez uniquement Lire ou Exécuter.</string>
 </resources>

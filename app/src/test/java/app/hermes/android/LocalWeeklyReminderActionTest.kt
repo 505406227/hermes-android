@@ -74,6 +74,7 @@ class LocalWeeklyReminderActionTest {
                 confirmer = this,
                 now = { now },
                 zone = { zoneId },
+                context = TestXmlResources.multiLocaleContext { language },
             )
 
         suspend fun execute(

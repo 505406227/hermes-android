@@ -41,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -348,7 +349,9 @@ internal fun ComposerPromptMinimizedBar(
     val summary =
         when (part) {
             is Part.Approval -> {
-                val model = buildApprovalReviewModel(part, resolvedDevice = null, locale = locale)
+                val localizedResources =
+                    (LocalLocalizedContext.current ?: LocalContext.current.forHermesLocale(locale)).resources
+                val model = buildApprovalReviewModel(part, resolvedDevice = null, resources = localizedResources)
                 if (zh) "待审批 · ${model.title}" else "Pending approval · ${model.title}"
             }
             is Part.Clarify -> {

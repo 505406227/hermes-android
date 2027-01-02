@@ -330,4 +330,18 @@
     <string name="grants_calendar_write_action_retryable">Request write again</string>
     <string name="grants_calendar_write_action_default">Request read/write</string>
     <string name="grants_calendar_write_fallback">Alternative: keep Read only, or open the system calendar editor from a chat event card.</string>
+
+    <!-- MobileGrantPermissionRequests & MobileGrantPolicyViews: migrated fallbacks -->
+    <string name="grants_health_require_background_first">Allow background use first.</string>
+    <string name="grants_contacts_read_fallback">Alternative: paste the contact name, phone number, or email directly into the chat without granting contacts access.</string>
+    <string name="grants_location_source_fallback">Alternative: share your city or address directly in the chat.</string>
+    <string name="grants_location_precise_fallback">Alternative: switch to City / approximate, or type your location manually in the chat.</string>
+    <string name="grants_location_coarse_fallback">Alternative: tell the bot your city directly in the chat without enabling location access.</string>
+    <string name="grants_reminders_notifications_fallback">Alternative: private reminder lists still work without notifications; set alarms and timers in the system Clock app.</string>
+    <string name="grants_reminders_exact_alarm_fallback">Alternative: private reminder lists still work normally without exact alarms; set alarms and timers manually in the system Clock app.</string>
+    <string name="grants_health_read_fallback">Alternative: unpermitted metrics won\'t be returned; you can also share the figures directly in the chat.</string>
+    <string name="grants_health_write_fallback">Alternative: keep read-only health access, or log entries manually in your health app.</string>
+    <string name="grants_files_all_fallback">Alternative: use Selected folders to share only specific directories with this bot.</string>
+    <string name="grants_files_folders_fallback">Alternative: send individual files from the chat attachment panel as needed.</string>
+    <string name="grants_files_folders_write_fallback">Alternative: keep read-only access and select only Read or Execute.</string>
 </resources>

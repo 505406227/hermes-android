@@ -346,4 +346,18 @@
     <string name="grants_calendar_write_action_retryable">إعادة طلب الكتابة</string>
     <string name="grants_calendar_write_action_default">طلب القراءة والكتابة</string>
     <string name="grants_calendar_write_fallback">بديل: أبقِ القراءة فقط أو افتح محرر تقويم النظام من بطاقة الحدث.</string>
+
+    <!-- MobileGrantPermissionRequests & MobileGrantPolicyViews: migrated fallbacks -->
+    <string name="grants_health_require_background_first">اسمح بالعمل في الخلفية أولًا.</string>
+    <string name="grants_contacts_read_fallback">بديل: يمكنك لصق اسم جهة الاتصال أو رقم الهاتف أو البريد الإلكتروني مباشرة في المحادثة دون منح إذن جهات الاتصال.</string>
+    <string name="grants_location_source_fallback">بديل: يمكنك أيضًا ذكر المدينة أو العنوان مباشرة في المحادثة.</string>
+    <string name="grants_location_precise_fallback">بديل: يمكنك اختيار المدينة / الموقع التقريبي، أو إدخال موقعك يدويًا في المحادثة.</string>
+    <string name="grants_location_coarse_fallback">بديل: دون تفعيل إذن الموقع، يمكنك ذكر مدينتك مباشرة في المحادثة.</string>
+    <string name="grants_reminders_notifications_fallback">بديل: تظل قوائم التذكيرات الخاصة قابلة للإدارة دون إشعارات؛ ويمكن ضبط المنبّهات والمؤقتات في تطبيق الساعة.</string>
+    <string name="grants_reminders_exact_alarm_fallback">بديل: تستمر قوائم التذكيرات الخاصة في العمل دون إذن المنبّهات الدقيقة؛ ويمكن ضبط المنبّهات والمؤقتات يدويًا في تطبيق الساعة.</string>
+    <string name="grants_health_read_fallback">بديل: لن تُعاد المقاييس غير المصرّح بها، ويمكنك أيضًا مشاركة البيانات يدويًا في المحادثة.</string>
+    <string name="grants_health_write_fallback">بديل: يمكنك الاكتفاء بالقراءة فقط أو تسجيل البيانات يدويًا في تطبيق الصحة.</string>
+    <string name="grants_files_all_fallback">بديل: يُفضّل استخدام المجلدات المحددة لمشاركة مجلدات بعينها فقط مع هذا البوت.</string>
+    <string name="grants_files_folders_fallback">بديل: يمكنك أيضًا إرسال ملفات فردية من لوحة المرفقات في المحادثة عند الحاجة.</string>
+    <string name="grants_files_folders_write_fallback">بديل: أبقِ الوصول للقراءة فقط وحدّد القراءة أو التنفيذ فقط.</string>
 </resources>

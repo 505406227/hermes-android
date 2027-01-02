@@ -95,58 +95,6 @@ internal fun phoneAccountLabels(
     )
 }
 
-internal fun phoneAccountLabels(locale: HermesLocale): PhoneAccountLabels =
-    when (locale) {
-        HermesLocale.ZH_CN ->
-            PhoneAccountLabels(
-                menuTitle = "订阅账号授权",
-                chooseAccount = "选择订阅账号",
-                signedInBadge = "已登录",
-                reauthorize = "重新授权",
-                authorizedBadge = "已授权",
-                authorize = "授权",
-                browserOpenError = "无法打开授权页，请重试。",
-                requestingCode = "正在申请授权码…",
-                verifyCodeHint = "请在授权页核对账号和授权码。",
-                copyCode = "复制授权码",
-                codeLabel = "授权码",
-                openAuthPage = "打开授权页",
-                cancel = "取消",
-            )
-        HermesLocale.AR ->
-            PhoneAccountLabels(
-                menuTitle = "تسجيل دخول حساب الاشتراك",
-                chooseAccount = "اختر حسابًا",
-                signedInBadge = "تم تسجيل الدخول",
-                reauthorize = "إعادة التفويض",
-                authorizedBadge = "مفوّض",
-                authorize = "تفويض",
-                browserOpenError = "تعذّر فتح صفحة التفويض. يُرجى إعادة المحاولة.",
-                requestingCode = "جارٍ طلب رمز التفويض...",
-                verifyCodeHint = "تحقّق من الحساب والرمز في صفحة التفويض.",
-                copyCode = "نسخ رمز التفويض",
-                codeLabel = "رمز التفويض",
-                openAuthPage = "فتح صفحة التفويض",
-                cancel = "إلغاء",
-            )
-        else ->
-            PhoneAccountLabels(
-                menuTitle = "Subscription account sign-in",
-                chooseAccount = "Choose account",
-                signedInBadge = "Signed in",
-                reauthorize = "Reauthorize",
-                authorizedBadge = "Authorized",
-                authorize = "Authorize",
-                browserOpenError = "Could not open the authorization page. Please try again.",
-                requestingCode = "Requesting authorization code...",
-                verifyCodeHint = "Verify your account and code on the authorization page.",
-                copyCode = "Copy authorization code",
-                codeLabel = "Authorization code",
-                openAuthPage = "Open authorization page",
-                cancel = "Cancel",
-            )
-    }
-
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun PhoneAccountMenu(

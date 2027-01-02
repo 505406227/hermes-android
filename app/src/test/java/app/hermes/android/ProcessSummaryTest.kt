@@ -17,17 +17,20 @@ class ProcessSummaryTest {
     }
 
     @Test fun localizeLiveProcessLabelTranslatesKnownActivityLabelsForEnglishAndArabic() {
-        assertEquals("Running command", localizeLiveProcessLabel("正在执行命令", HermesLocale.EN))
-        assertEquals("Using tool", localizeLiveProcessLabel("正在使用工具", HermesLocale.EN))
-        assertEquals("Thinking", localizeLiveProcessLabel("思考中", HermesLocale.EN))
-        assertEquals("Waiting for reply", localizeLiveProcessLabel("等待回复", HermesLocale.EN))
-        assertEquals("Custom status", localizeLiveProcessLabel("Custom status", HermesLocale.EN))
-        assertEquals("جارٍ تنفيذ أمر", localizeLiveProcessLabel("正在执行命令", HermesLocale.AR))
-        assertEquals("جارٍ استخدام أداة", localizeLiveProcessLabel("正在使用工具", HermesLocale.AR))
-        assertEquals("جارٍ التفكير", localizeLiveProcessLabel("思考中", HermesLocale.AR))
-        assertEquals("بانتظار الرد", localizeLiveProcessLabel("等待回复", HermesLocale.AR))
-        assertEquals("正在执行命令", localizeLiveProcessLabel("正在执行命令", HermesLocale.ZH_CN))
-        assertEquals("思考中", localizeLiveProcessLabel("思考中", HermesLocale.ZH_CN))
-        assertEquals("等待回复", localizeLiveProcessLabel("等待回复", HermesLocale.ZH_CN))
+        val enRes = TestXmlResources.resourcesFor(HermesLocale.EN)
+        val arRes = TestXmlResources.resourcesFor(HermesLocale.AR)
+        val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
+        assertEquals("Running command", localizeLiveProcessLabel("正在执行命令", enRes))
+        assertEquals("Using tool", localizeLiveProcessLabel("正在使用工具", enRes))
+        assertEquals("Thinking", localizeLiveProcessLabel("思考中", enRes))
+        assertEquals("Waiting for reply", localizeLiveProcessLabel("等待回复", enRes))
+        assertEquals("Custom status", localizeLiveProcessLabel("Custom status", enRes))
+        assertEquals("جارٍ تنفيذ أمر", localizeLiveProcessLabel("正在执行命令", arRes))
+        assertEquals("جارٍ استخدام أداة", localizeLiveProcessLabel("正在使用工具", arRes))
+        assertEquals("جارٍ التفكير", localizeLiveProcessLabel("思考中", arRes))
+        assertEquals("بانتظار الرد", localizeLiveProcessLabel("等待回复", arRes))
+        assertEquals("正在执行命令", localizeLiveProcessLabel("正在执行命令", zhRes))
+        assertEquals("思考中", localizeLiveProcessLabel("思考中", zhRes))
+        assertEquals("等待回复", localizeLiveProcessLabel("等待回复", zhRes))
     }
 }

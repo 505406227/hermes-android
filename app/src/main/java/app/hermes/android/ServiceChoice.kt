@@ -145,45 +145,6 @@ internal fun LocalServiceTemplate.displayLabel(
     return context.forHermesLocale(locale).resources.getString(resId)
 }
 
-internal fun LocalServiceTemplate.displayLabel(locale: HermesLocale): String =
-    when (locale) {
-        HermesLocale.EN ->
-            when (label) {
-                "阿里云百炼 (国际)" -> "Alibaba Cloud Bailian (Global)"
-                "阿里云百炼 (内地)" -> "Alibaba Cloud Bailian (China)"
-                "智谱 Z.AI (国际)" -> "Zhipu Z.AI (Global)"
-                "智谱 GLM (内地)" -> "Zhipu GLM (China)"
-                "Kimi / Moonshot (国际)" -> "Kimi / Moonshot (Global)"
-                "Kimi / Moonshot (内地)" -> "Kimi / Moonshot (China)"
-                "MiniMax (国际)" -> "MiniMax (Global)"
-                "MiniMax (内地)" -> "MiniMax (China)"
-                "硅基流动 (国际)" -> "SiliconFlow (Global)"
-                "硅基流动 (内地)" -> "SiliconFlow (China)"
-                "火山引擎 Ark (内地)" -> "Volcengine Ark (China)"
-                "百度千帆" -> "Baidu Qianfan"
-                "自定义接口地址" -> "Custom endpoint"
-                else -> label
-            }
-        HermesLocale.AR ->
-            when (label) {
-                "阿里云百炼 (国际)" -> "Alibaba Cloud Bailian (عالمي)"
-                "阿里云百炼 (内地)" -> "Alibaba Cloud Bailian (الصين)"
-                "智谱 Z.AI (国际)" -> "Zhipu Z.AI (عالمي)"
-                "智谱 GLM (内地)" -> "Zhipu GLM (الصين)"
-                "Kimi / Moonshot (国际)" -> "Kimi / Moonshot (عالمي)"
-                "Kimi / Moonshot (内地)" -> "Kimi / Moonshot (الصين)"
-                "MiniMax (国际)" -> "MiniMax (عالمي)"
-                "MiniMax (内地)" -> "MiniMax (الصين)"
-                "硅基流动 (国际)" -> "SiliconFlow (عالمي)"
-                "硅基流动 (内地)" -> "SiliconFlow (الصين)"
-                "火山引擎 Ark (内地)" -> "Volcengine Ark (الصين)"
-                "百度千帆" -> "Baidu Qianfan"
-                "自定义接口地址" -> "عنوان مخصص"
-                else -> label
-            }
-        else -> label
-    }
-
 internal val serviceTemplates: List<Pair<String, String>> =
     localServiceTemplates.map { it.label to it.baseUrl }
 

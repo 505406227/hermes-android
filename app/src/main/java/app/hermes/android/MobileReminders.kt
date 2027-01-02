@@ -46,20 +46,6 @@ internal fun reminderCancellationWarning(
     locale: HermesLocale,
 ): String = context.forHermesLocale(locale).resources.getString(R.string.sys_misc_reminder_cancel_warning)
 
-internal fun reminderCancellationWarning(locale: HermesLocale): String =
-    when (locale) {
-        HermesLocale.ZH_CN -> "取消可能未保存，旧提醒仍可能响起。重启后请核对，仍列出的可按编号取消。"
-        HermesLocale.JA -> "取り消しが保存されず、以前の通知が届く場合があります。再起動後に確認し、残っていれば番号で取り消せます。"
-        HermesLocale.KO -> "취소가 저장되지 않아 이전 알림이 울릴 수 있습니다. 재시작 후 목록에 남은 알림은 번호로 취소할 수 있습니다."
-        HermesLocale.DE -> "Stornierung unbestätigt. Alte Erinnerungen können klingeln. Nach Neustart prüfen und ggf. per ID stornieren."
-        HermesLocale.FR -> "Annulation incertaine. Les rappels peuvent sonner. Après redémarrage, vérifiez et annulez-les par ID."
-        HermesLocale.ES -> "Cancelación sin confirmar. Los avisos podrían sonar. Tras reiniciar, revisa la lista y cancélalos por ID."
-        HermesLocale.PT_BR -> "Cancelamento incerto. Alertas podem tocar. Após reiniciar, verifique a lista e cancele-os pelo ID."
-        HermesLocale.AR -> "الإلغاء غير مؤكد. قد تستمر التنبيهات. بعد إعادة التشغيل، راجع القائمة وألغِ ما تبقى حسب المعرّف."
-        HermesLocale.EN, HermesLocale.SYSTEM ->
-            "Cancellation may not be saved. Old reminders may still sound. After restart, check the list and cancel by ID."
-    }
-
 internal data class MobileReminderCancelPresentation(
     val rowText: String,
     val buttonLabel: String,

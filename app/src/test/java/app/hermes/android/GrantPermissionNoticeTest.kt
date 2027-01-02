@@ -17,6 +17,7 @@ class GrantPermissionNoticeTest {
         dataScope = scope,
         allowBackground = false,
         snapshot = snapshot,
+        context = TestXmlResources.contextFor(HermesLocale.ZH_CN),
     )
 
     @Test fun returningFromExactAlarmsUsesTheNewRowsEvenWhenNotificationAccessIsMissing() {

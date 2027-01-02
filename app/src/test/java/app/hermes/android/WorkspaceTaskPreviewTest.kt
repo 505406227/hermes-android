@@ -16,6 +16,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WorkspaceTaskPreviewTest {
+    private val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
     private val room =
         HostedGroupRoom(
             "rose",
@@ -51,7 +52,7 @@ class WorkspaceTaskPreviewTest {
             WorkspaceTaskPreview(
                 read = {
                     if (navigation.isCurrentOrigin(origin, editor)) {
-                        InboxTarget.Group(room, retry).groupPreviewDetails(history, false, emptySet(), null, null)
+                        InboxTarget.Group(room, retry).groupPreviewDetails(history, false, emptySet(), null, null, zhRes)
                     } else {
                         null
                     }
@@ -80,13 +81,13 @@ class WorkspaceTaskPreviewTest {
 
     @Test
     fun eachPendingGroupItemResolvesSeparatelyAndRejectsReplacements() {
-        val items = groupInboxItems(room, history.actions, intent.delivery)
+        val items = groupInboxItems(room, history.actions, intent.delivery, zhRes)
         assertEquals(3, items.size)
         val targets = items.map { it.target as InboxTarget.Group }
         val details =
             targets.map { selected ->
                 assertEquals(selected, items.findExactTarget(selected)?.target)
-                requireNotNull(selected.groupPreviewDetails(history, false, emptySet(), intent, intent))
+                requireNotNull(selected.groupPreviewDetails(history, false, emptySet(), intent, intent, zhRes))
             }
         assertTrue(details[0].explanation.contains("是否送达"))
         assertFalse(details[0].explanation.contains(intent.text))
@@ -94,18 +95,18 @@ class WorkspaceTaskPreviewTest {
         assertTrue(details[1].explanation.contains("更新周报"))
         assertTrue(details[2].explanation.contains("小绿"))
         assertFalse(details[2].explanation.contains("更新周报"))
-        assertNull(targets[0].groupPreviewDetails(history, false, emptySet(), intent, intent.copy(id = "new")))
-        assertNull(targets[0].groupPreviewDetails(history, false, emptySet(), intent, intent.copy(accepted = true)))
+        assertNull(targets[0].groupPreviewDetails(history, false, emptySet(), intent, intent.copy(id = "new"), zhRes))
+        assertNull(targets[0].groupPreviewDetails(history, false, emptySet(), intent, intent.copy(accepted = true), zhRes))
         for (replacement in listOf(
             approval.copy(memberId = "b"),
             approval.copy(generation = 3),
             approval.copy(approval = approval.approval?.copy(description = "另一个操作")),
         )) {
             val changed = history.copy(actions = listOf(replacement, retry))
-            assertNull(targets[1].groupPreviewDetails(changed, false, emptySet(), null, null))
+            assertNull(targets[1].groupPreviewDetails(changed, false, emptySet(), null, null, zhRes))
         }
-        assertNull(targets[1].groupPreviewDetails(history.copy(actions = listOf(approval, approval)), false, emptySet(), null, null))
-        assertNull(targets[2].groupPreviewDetails(history.copy(actions = listOf(approval)), false, emptySet(), null, null))
+        assertNull(targets[1].groupPreviewDetails(history.copy(actions = listOf(approval, approval)), false, emptySet(), null, null, zhRes))
+        assertNull(targets[2].groupPreviewDetails(history.copy(actions = listOf(approval)), false, emptySet(), null, null, zhRes))
     }
 
     @Test
@@ -123,7 +124,7 @@ class WorkspaceTaskPreviewTest {
                     ),
             )
 
-        fun read(value: HostedGroupHistory) = target.groupPreviewDetails(value, true, working, null, null)
+        fun read(value: HostedGroupHistory) = target.groupPreviewDetails(value, true, working, null, null, zhRes)
         val details = requireNotNull(read(current))
         assertTrue(details.explanation.contains("小绿"))
         assertTrue(details.recent.orEmpty().contains("查到一条记录"))
@@ -671,6 +672,7 @@ class WorkspaceTaskPreviewTest {
                                 currentFeed = { emptyList() },
                                 hasPendingReview = { false },
                                 entryMatchesCurrent = { false },
+                                resourcesProvider = { zhRes },
                             )
                         val ctorParams =
                             RootActivityTaskPreviewOwner::class.java.declaredConstructors

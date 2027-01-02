@@ -74,7 +74,7 @@ class PhoneSetupLocaleTest {
                 assertNoCjk("phase.${phase.name}($locale)", phase.label(locale))
                 for (resuming in listOf(false, true)) {
                     for (ready in listOf(false, true)) {
-                        val note = phoneStartupStatusNote(phase, resuming, ready, locale)
+                        val note = phoneStartupStatusNote(phase, resuming, ready, locale, ctx)
                         if (phase == PhoneStartupPhase.UNPACK && !resuming && !ready) {
                             assertNoCjk("note.${phase.name}($locale,$resuming,$ready)", note)
                         } else {
@@ -99,14 +99,14 @@ class PhoneSetupLocaleTest {
                 phoneModelPickerHint(ctx, false, ServiceIssue.APP_RESTRICTED, false, "", null, locale),
             )
             assertNoCjk("custom($locale)", customServiceName(locale))
-            assertNoCjk("entryPort($locale)", phoneEntryAddressProblem("https://example.com:/v1", "fallback", locale))
+            assertNoCjk("entryPort($locale)", phoneEntryAddressProblem("https://example.com:/v1", "fallback", locale, ctx))
             for (issue in ServiceIssue.entries + listOf(null)) {
                 assertNoCjk("catalog.${issue?.name ?: "null"}($locale)", catalogProblem(ctx, issue, locale))
             }
             localServiceTemplates.forEach { template ->
-                assertNoCjk("template.${template.baseUrl}($locale)", template.displayLabel(locale))
+                assertNoCjk("template.${template.baseUrl}($locale)", template.displayLabel(ctx, locale))
             }
-            val accountLabels = phoneAccountLabels(locale)
+            val accountLabels = phoneAccountLabels(ctx, locale)
             assertNoCjk("acct.menuTitle($locale)", accountLabels.menuTitle)
             assertNoCjk("acct.choose($locale)", accountLabels.chooseAccount)
             assertNoCjk("acct.signedIn($locale)", accountLabels.signedInBadge)
@@ -120,14 +120,14 @@ class PhoneSetupLocaleTest {
             assertNoCjk("acct.codeLabel($locale)", accountLabels.codeLabel)
             assertNoCjk("acct.openPage($locale)", accountLabels.openAuthPage)
             assertNoCjk("acct.cancel($locale)", accountLabels.cancel)
-            val running = phoneRunningDialogLabels(locale)
+            val running = phoneRunningDialogLabels(locale, ctx)
             assertNoCjk("running.title($locale)", running.title)
             assertNoCjk("running.msg($locale)", running.message)
             assertNoCjk("running.manage($locale)", running.manage)
             assertNoCjk("running.cancel($locale)", running.cancel)
             assertNoCjk("running.stop($locale)", running.stop)
-            val tabs = loginTabStrings(locale)
-            val zhTabs = loginTabStrings(HermesLocale.ZH_CN)
+            val tabs = loginTabStrings(ctx, locale)
+            val zhTabs = loginTabStrings(TestXmlResources.contextFor(HermesLocale.ZH_CN), HermesLocale.ZH_CN)
             assertNoCjk("tabs.invalidUrl($locale)", tabs.invalidUrl)
             assertNoCjk("tabs.alreadyOpen($locale)", tabs.alreadyOpen)
             assertNoCjk("tabs.interrupted($locale)", tabs.interrupted)
@@ -136,26 +136,40 @@ class PhoneSetupLocaleTest {
             assertNoCjk("tabs.noBrowser($locale)", tabs.noBrowserFound)
             assertNoCjk("tabs.blocked($locale)", tabs.browserBlocked)
             for (zhMsg in listOf(zhTabs.invalidUrl, zhTabs.alreadyOpen, zhTabs.interrupted, zhTabs.noBrowserFound, zhTabs.browserBlocked)) {
-                assertNoCjk("tabs.localized($locale)", localizeLoginTabMessage(zhMsg, locale))
+                assertNoCjk("tabs.localized($locale)", localizeLoginTabMessage(ctx, zhMsg, locale))
             }
         }
-        val zhTabs = loginTabStrings(HermesLocale.ZH_CN)
-        val enTabs = loginTabStrings(HermesLocale.EN)
-        val arTabs = loginTabStrings(HermesLocale.AR)
+        val zhCtx = TestXmlResources.contextFor(HermesLocale.ZH_CN)
+        val enCtx = TestXmlResources.contextFor(HermesLocale.EN)
+        val arCtx = TestXmlResources.contextFor(HermesLocale.AR)
+        val zhTabs = loginTabStrings(zhCtx, HermesLocale.ZH_CN)
+        val enTabs = loginTabStrings(enCtx, HermesLocale.EN)
+        val arTabs = loginTabStrings(arCtx, HermesLocale.AR)
         assertTrue(zhTabs.invalidUrl.any { it in '\u4e00'..'\u9fff' })
-        assertTrue(phoneAccountLabels(HermesLocale.ZH_CN).menuTitle.any { it in '\u4e00'..'\u9fff' })
-        for (otherLocale in listOf(HermesLocale.JA, HermesLocale.FR, HermesLocale.SYSTEM)) {
-            assertEquals(enTabs, loginTabStrings(otherLocale))
-            assertEquals(phoneAccountLabels(HermesLocale.EN), phoneAccountLabels(otherLocale))
-            assertEquals(enTabs.invalidUrl, localizeLoginTabMessage(zhTabs.invalidUrl, otherLocale))
+        assertTrue(phoneAccountLabels(zhCtx, HermesLocale.ZH_CN).menuTitle.any { it in '\u4e00'..'\u9fff' })
+        for (otherLocale in listOf(HermesLocale.JA, HermesLocale.FR)) {
+            val otherCtx = TestXmlResources.contextFor(otherLocale)
+            val otherTabs = loginTabStrings(otherCtx, otherLocale)
+            assertEquals(TestXmlResources.getString(otherLocale, R.string.sys_misc_login_tab_invalid_url), otherTabs.invalidUrl)
+            assertFalse(otherTabs == enTabs)
+            assertEquals(
+                TestXmlResources.getString(otherLocale, R.string.sys_misc_phone_account_menu_title),
+                phoneAccountLabels(otherCtx, otherLocale).menuTitle,
+            )
+            assertEquals(otherTabs.invalidUrl, localizeLoginTabMessage(otherCtx, zhTabs.invalidUrl, otherLocale))
         }
-        assertEquals(enTabs.invalidUrl, localizeLoginTabMessage(zhTabs.invalidUrl, HermesLocale.EN))
-        assertEquals(arTabs.noBrowserFound, localizeLoginTabMessage(zhTabs.noBrowserFound, HermesLocale.AR))
-        assertEquals(zhTabs.browserBlocked, localizeLoginTabMessage(enTabs.browserBlocked, HermesLocale.ZH_CN))
-        assertEquals(enTabs.interrupted, localizeLoginTabMessage(arTabs.interrupted, HermesLocale.EN))
-        assertNull(localizeLoginTabMessage(null, HermesLocale.EN))
-        assertEquals("", localizeLoginTabMessage("", HermesLocale.EN))
-        assertEquals("No browser", localizeLoginTabMessage("No browser", HermesLocale.EN))
+        val sysCtx = TestXmlResources.contextFor(HermesLocale.SYSTEM)
+        assertEquals(
+            loginTabStrings(sysCtx, HermesLocale.SYSTEM).invalidUrl,
+            localizeLoginTabMessage(sysCtx, zhTabs.invalidUrl, HermesLocale.SYSTEM),
+        )
+        assertEquals(enTabs.invalidUrl, localizeLoginTabMessage(enCtx, zhTabs.invalidUrl, HermesLocale.EN))
+        assertEquals(arTabs.noBrowserFound, localizeLoginTabMessage(arCtx, zhTabs.noBrowserFound, HermesLocale.AR))
+        assertEquals(zhTabs.browserBlocked, localizeLoginTabMessage(zhCtx, enTabs.browserBlocked, HermesLocale.ZH_CN))
+        assertEquals(enTabs.interrupted, localizeLoginTabMessage(enCtx, arTabs.interrupted, HermesLocale.EN))
+        assertNull(localizeLoginTabMessage(enCtx, null, HermesLocale.EN))
+        assertEquals("", localizeLoginTabMessage(enCtx, "", HermesLocale.EN))
+        assertEquals("No browser", localizeLoginTabMessage(enCtx, "No browser", HermesLocale.EN))
         assertTrue(
             phoneReceiverNotice(ollama, null, "Ollama Cloud", sendsKey = false, locale = HermesLocale.EN)
                 .startsWith("Hermes runs on this phone."),

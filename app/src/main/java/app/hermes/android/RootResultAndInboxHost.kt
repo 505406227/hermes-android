@@ -13,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.structuralEqualityPolicy
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.core.util.Consumer
 import kotlinx.coroutines.CancellationException
@@ -758,6 +759,7 @@ internal fun rememberRootResultAndInboxHost(
         }
     }
 
+    val localizedResources = (LocalLocalizedContext.current ?: LocalContext.current.forHermesLocale(LocalHermesLocale.current)).resources
     val taskSnapshot by remember(
         state,
         taskAccess,
@@ -765,6 +767,7 @@ internal fun rememberRootResultAndInboxHost(
         sprint,
         resultEntries,
         accountLibrary,
+        localizedResources,
     ) {
         derivedStateOf(structuralEqualityPolicy()) {
             buildParityCommandCenterSnapshot(
@@ -779,6 +782,7 @@ internal fun rememberRootResultAndInboxHost(
                 sprint = sprint,
                 results = resultEntries,
                 artifacts = accountLibrary.visible,
+                resources = localizedResources,
             )
         }
     }

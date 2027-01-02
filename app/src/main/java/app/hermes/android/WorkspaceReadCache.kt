@@ -41,13 +41,15 @@ internal class WorkspaceReadCache(
     internal fun clearOffline(current: () -> Boolean = { true }): Boolean =
         synchronized(lock) {
             if (!current()) return false
+            val editor = prefs.edit()
+            for (key in prefs.all.keys.filter { it.startsWith(DATA) || it.startsWith(TIME) }) {
+                if (!current()) return false
+                editor.remove(key)
+            }
+            if (!current()) return false
             val stale = pending.values.toList()
             pending.clear()
             stale.forEach { it.result.cancel(Invalidated()) }
-            val editor = prefs.edit()
-            prefs.all.keys
-                .filter { it.startsWith(DATA) || it.startsWith(TIME) }
-                .forEach(editor::remove)
             val committed = editor.commit()
             readers.accessRevision.value++
             committed

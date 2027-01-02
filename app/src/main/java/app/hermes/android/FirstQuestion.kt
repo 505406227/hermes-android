@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -53,6 +54,7 @@ internal fun FirstQuestion(
     allowCreate: Boolean = false,
 ) {
     if (inbox == null) return
+    val context = LocalContext.current
     val locale = LocalHermesLocale.current
     val focus = LocalFocusManager.current
     val saved = inbox.firstQuestion
@@ -72,7 +74,7 @@ internal fun FirstQuestion(
         TextButton(
             onClick = { editing = true },
             modifier = modifier.fillMaxWidth().testTag("setup-write"),
-        ) { Text(ShareText.WRITE.localized(locale)) }
+        ) { Text(ShareText.WRITE.localized(context, locale)) }
         return
     }
     BackHandler(enabled = editing, onBack = ::close)
@@ -89,19 +91,19 @@ internal fun FirstQuestion(
                         value = it
                         problem = false
                     },
-                    label = { Text(ShareText.QUESTION.localized(locale)) },
+                    label = { Text(ShareText.QUESTION.localized(context, locale)) },
                     minLines = 2,
                     maxLines = 5,
                     modifier = Modifier.fillMaxWidth().testTag("setup-question"),
                 )
-                Text(ShareText.CHOOSE_LATER.localized(locale), style = MaterialTheme.typography.bodySmall)
+                Text(ShareText.CHOOSE_LATER.localized(context, locale), style = MaterialTheme.typography.bodySmall)
                 Row(Modifier.fillMaxWidth()) {
                     TextButton(
                         onClick = ::close,
                         modifier = Modifier.weight(1f),
                     ) { Text(stringResource(R.string.parity_action_cancel)) }
                     HermesButton(
-                        text = ShareText.SAVE_HERE.localized(locale),
+                        text = ShareText.SAVE_HERE.localized(context, locale),
                         onClick = {
                             if (inbox.saveFirstQuestion(saved, value)) {
                                 editing = false
@@ -116,7 +118,7 @@ internal fun FirstQuestion(
                     )
                 }
             } else if (saved != null) {
-                Text(ShareText.SAVED.localized(locale), style = MaterialTheme.typography.labelLarge)
+                Text(ShareText.SAVED.localized(context, locale), style = MaterialTheme.typography.labelLarge)
                 Text(saved.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Row(Modifier.fillMaxWidth()) {
                     TextButton(
@@ -129,7 +131,7 @@ internal fun FirstQuestion(
                     ) { Text(stringResource(R.string.parity_action_delete)) }
                 }
             }
-            if (problem) Text(ShareText.UPDATE.localized(locale), color = MaterialTheme.colorScheme.error)
+            if (problem) Text(ShareText.UPDATE.localized(context, locale), color = MaterialTheme.colorScheme.error)
         }
     }
 }
@@ -327,9 +329,10 @@ internal fun evaluateFirstQuestionPlacement(
     val access = workspace.access
     val firstQuestion = sharedContent?.batches?.firstOrNull { it.isFirstQuestion }
     val firstQuestionHost = rememberFirstQuestionPlacementState(firstQuestion, state.authGeneration)
+    val context = LocalContext.current
     val shareLocale = LocalHermesLocale.current
 
-    fun shareAccountLabel(): String = formatShareAccount(api.origin, api.userId, accountInfo, shareLocale)
+    fun shareAccountLabel(): String = formatShareAccount(api.origin, api.userId, accountInfo, context, shareLocale)
 
     fun canPlaceQuestion(target: SessionState): Boolean =
         FirstQuestionPlacementContext(
@@ -404,11 +407,12 @@ internal fun FirstQuestionBannerHost(
     if (!visible) return
     val question = placement.question ?: return
     if (sharedContent == null) return
+    val context = LocalContext.current
     val destination =
         if (direct) {
-            shareLocale.questionDestination(accountLabel(), session.botProfile)
+            shareLocale.questionDestination(accountLabel(), session.botProfile, context)
         } else {
-            ShareText.SAVED.localized(shareLocale)
+            ShareText.SAVED.localized(context, shareLocale)
         }
     ReadyQuestion(
         question = question,
@@ -437,6 +441,7 @@ internal fun ReadyQuestion(
     choose: () -> Unit,
     remove: () -> Unit,
 ) {
+    val context = LocalContext.current
     val locale = LocalHermesLocale.current
     Surface(
         modifier = Modifier.fillMaxWidth().testTag("setup-ready"),
@@ -452,10 +457,10 @@ internal fun ReadyQuestion(
             ) {
                 TextButton(onClick = remove) { Text(stringResource(R.string.parity_action_delete)) }
                 if (add != null) {
-                    TextButton(onClick = choose) { Text(ShareText.CHANGE.localized(locale)) }
+                    TextButton(onClick = choose) { Text(ShareText.CHANGE.localized(context, locale)) }
                 }
                 HermesButton(
-                    text = if (add == null) ShareText.CHOOSE.localized(locale) else ShareText.ADD.localized(locale),
+                    text = if (add == null) ShareText.CHOOSE.localized(context, locale) else ShareText.ADD.localized(context, locale),
                     onClick = add ?: choose,
                     style = HermesButtonStyle.Tonal,
                     modifier = Modifier.testTag("setup-add-question"),

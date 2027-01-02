@@ -372,6 +372,7 @@ class PhoneControlUnifiedTest {
                 allowBackground = false,
                 snapshot = MobileGrantOsPermissionSnapshot(),
                 availableFolderRootsCount = 0,
+                context = TestXmlResources.contextFor(HermesLocale.ZH_CN),
             )
         val folderItem = items.single()
         assertEquals(GrantPermissionActionKind.PickSharedFolder, folderItem.action)

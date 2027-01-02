@@ -326,4 +326,18 @@
     <string name="grants_calendar_write_action_retryable">書き込みを再リクエスト</string>
     <string name="grants_calendar_write_action_default">読み書きをリクエスト</string>
     <string name="grants_calendar_write_fallback">代替方法：読み取り専用にするか、予定カードからシステムカレンダーのエディタを開いてください。</string>
+
+    <!-- MobileGrantPermissionRequests & MobileGrantPolicyViews: migrated fallbacks -->
+    <string name="grants_health_require_background_first">先にバックグラウンド実行を許可してください。</string>
+    <string name="grants_contacts_read_fallback">代替方法：連絡先へのアクセスを許可せず、必要な名前・電話番号・メールアドレスをチャットに直接貼り付けられます。</string>
+    <string name="grants_location_source_fallback">代替方法：チャットで都市名や住所を直接伝えることもできます。</string>
+    <string name="grants_location_precise_fallback">代替方法：「都市 / おおよそ」に切り替えるか、チャットに場所を手動で入力できます。</string>
+    <string name="grants_location_coarse_fallback">代替方法：位置情報権限をオンにせず、チャットで都市名を直接伝えられます。</string>
+    <string name="grants_reminders_notifications_fallback">代替方法：通知がオフでもアプリ内のリマインダーリストは管理できます。アラームやタイマーはシステムの時計アプリで設定できます。</string>
+    <string name="grants_reminders_exact_alarm_fallback">代替方法：正確なアラームがオフでも非公開リマインダーリストは通常どおり利用できます。アラームやタイマーはシステムの時計アプリで手動設定できます。</string>
+    <string name="grants_health_read_fallback">代替方法：未許可の指標は取得されません。チャットで直接数値を伝えることもできます。</string>
+    <string name="grants_health_write_fallback">代替方法：書き込みを許可しない場合は読み取りのみを維持するか、ヘルスケアアプリに手動で記録できます。</string>
+    <string name="grants_files_all_fallback">代替方法：「指定フォルダ」を使い、特定のディレクトリのみをこのボットに共有することをおすすめします。</string>
+    <string name="grants_files_folders_fallback">代替方法：チャットの添付パネルから必要なときに個別のファイルを送信することもできます。</string>
+    <string name="grants_files_folders_write_fallback">代替方法：読み取り専用のままにし、「読み取り」または「実行」のみを選択してください。</string>
 </resources>

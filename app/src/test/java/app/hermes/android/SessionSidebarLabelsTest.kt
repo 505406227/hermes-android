@@ -26,18 +26,21 @@ class SessionSidebarLabelsTest {
                         HermesLocale.AR -> expected.third
                         else -> expected.second
                     }
-                assertEquals(text, status.localizedLabel(locale))
-                assertEquals(text, locale.sidebarLabels.rowStatus(expected.first))
+                val resources = TestXmlResources.resourcesFor(locale)
+                assertEquals(text, status.localizedLabel(resources))
+                assertEquals(text, locale.sidebarLabels(resources).rowStatus(expected.first))
             }
         }
         for (status in listOf(SessionDisplayStatus.Syncing, SessionDisplayStatus.Idle, SessionDisplayStatus.ReadOnly)) {
-            for (locale in HermesLocale.entries) assertNull(status.localizedLabel(locale))
+            for (locale in HermesLocale.entries) {
+                assertNull(status.localizedLabel(TestXmlResources.resourcesFor(locale)))
+            }
         }
     }
 
     @Test
     fun tabsAndSearchUseTheSameLocaleAndKeepTheChineseLabels() {
-        val zh = HermesLocale.ZH_CN.sidebarLabels
+        val zh = HermesLocale.ZH_CN.sidebarLabels(TestXmlResources.resourcesFor(HermesLocale.ZH_CN))
         assertEquals(listOf("私聊", "群聊", "项目"), zh.tabs)
         assertEquals("实例搜索范围 · alpha · 私聊，含已归档", zh.scope("alpha", emptyMap(), 1, false))
         assertEquals("实例搜索范围 · 2 个 Bot · 私聊和外部渠道，含已归档", zh.scope(null, emptyMap(), 2, true))
@@ -49,7 +52,7 @@ class SessionSidebarLabelsTest {
 
     @Test
     fun englishScopeDistinguishesOneNamedAssistantFromAllAndKeepsCounts() {
-        val en = HermesLocale.EN.sidebarLabels
+        val en = HermesLocale.EN.sidebarLabels(TestXmlResources.resourcesFor(HermesLocale.EN))
         assertEquals(listOf("Private", "Groups", "Projects"), en.tabs)
         val label = "Maia 100% · 演示"
         assertEquals(
@@ -71,7 +74,7 @@ class SessionSidebarLabelsTest {
 
     @Test
     fun arabicSeparatesMixedNamesAndNumbersFromLabels() {
-        val ar = HermesLocale.AR.sidebarLabels
+        val ar = HermesLocale.AR.sidebarLabels(TestXmlResources.resourcesFor(HermesLocale.AR))
         assertEquals(listOf("خاص", "مجموعات", "مشاريع"), ar.tabs)
         val name = "A-77 · مكتب"
         val scoped = ar.scope("alpha", mapOf("alpha" to name), 9, false)

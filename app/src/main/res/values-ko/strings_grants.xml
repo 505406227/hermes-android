@@ -326,4 +326,18 @@
     <string name="grants_calendar_write_action_retryable">쓰기 다시 요청</string>
     <string name="grants_calendar_write_action_default">읽기/쓰기 요청</string>
     <string name="grants_calendar_write_fallback">대안: 읽기 전용만 유지하거나 대화 일정 카드에서 시스템 캘린더 편집기를 여세요.</string>
+
+    <!-- MobileGrantPermissionRequests & MobileGrantPolicyViews: migrated fallbacks -->
+    <string name="grants_health_require_background_first">먼저 백그라운드 실행을 허용하세요.</string>
+    <string name="grants_contacts_read_fallback">대안: 연락처 접근 권한을 열지 않고 필요한 이름, 전화번호, 이메일을 채팅에 직접 붙여넣을 수 있습니다.</string>
+    <string name="grants_location_source_fallback">대안: 채팅에서 도시나 주소를 직접 알려줄 수도 있습니다.</string>
+    <string name="grants_location_precise_fallback">대안: ‘도시 / 대략적 위치’로 바꾸거나 채팅에 위치를 직접 입력할 수 있습니다.</string>
+    <string name="grants_location_coarse_fallback">대안: 위치 권한을 켜지 않고 채팅에서 도시를 직접 알려줄 수 있습니다.</string>
+    <string name="grants_reminders_notifications_fallback">대안: 알림이 꺼져 있어도 앱의 비공개 알림 목록은 관리할 수 있습니다. 알람과 타이머는 시스템 시계 앱에서 설정하세요.</string>
+    <string name="grants_reminders_exact_alarm_fallback">대안: 정확한 알람이 꺼져 있어도 비공개 알림 목록은 정상 작동합니다. 알람과 타이머는 시스템 시계 앱에서 수동으로 설정하세요.</string>
+    <string name="grants_health_read_fallback">대안: 허용되지 않은 지표는 반환되지 않으며, 채팅에서 관련 수치를 직접 알려줄 수도 있습니다.</string>
+    <string name="grants_health_write_fallback">대안: 쓰기 권한 없이 읽기만 유지하거나 건강 앱에 직접 기록할 수 있습니다.</string>
+    <string name="grants_files_all_fallback">대안: ‘지정 폴더’를 사용해 특정 디렉터리만 이 봇에 공유하는 것을 권장합니다.</string>
+    <string name="grants_files_folders_fallback">대안: 필요할 때마다 채팅 첨부 패널에서 개별 파일을 직접 보낼 수도 있습니다.</string>
+    <string name="grants_files_folders_write_fallback">대안: 읽기 전용으로 유지하고 ‘읽기’ 또는 ‘실행’만 선택하세요.</string>
 </resources>

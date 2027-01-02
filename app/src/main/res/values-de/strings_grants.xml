@@ -330,4 +330,18 @@
     <string name="grants_calendar_write_action_retryable">Schreiben erneut anfordern</string>
     <string name="grants_calendar_write_action_default">Lesen/Schreiben anfordern</string>
     <string name="grants_calendar_write_fallback">Alternative: Nur Lesen behalten oder den Systemkalender-Editor über eine Terminkarte öffnen.</string>
+
+    <!-- MobileGrantPermissionRequests & MobileGrantPolicyViews: migrated fallbacks -->
+    <string name="grants_health_require_background_first">Erlaube zuerst die Nutzung im Hintergrund.</string>
+    <string name="grants_contacts_read_fallback">Alternative: Füge Namen, Telefonnummer oder E-Mail-Adresse des Kontakts direkt im Chat ein, ohne den Zugriff auf Kontakte zu gewähren.</string>
+    <string name="grants_location_source_fallback">Alternative: Nenne deine Stadt oder Adresse direkt im Chat.</string>
+    <string name="grants_location_precise_fallback">Alternative: Wechsle zu „Stadt / ungefähr“ oder gib deinen Standort manuell im Chat ein.</string>
+    <string name="grants_location_coarse_fallback">Alternative: Nenne deine Stadt direkt im Chat, ohne die Standortberechtigung zu aktivieren.</string>
+    <string name="grants_reminders_notifications_fallback">Alternative: Private Erinnerungslisten funktionieren auch ohne Benachrichtigungen; Wecker und Timer lassen sich in der System-Uhr-App stellen.</string>
+    <string name="grants_reminders_exact_alarm_fallback">Alternative: Private Erinnerungslisten funktionieren weiterhin normal; Wecker und Timer lassen sich manuell in der System-Uhr-App einstellen.</string>
+    <string name="grants_health_read_fallback">Alternative: Nicht freigegebene Messwerte werden nicht abgerufen; du kannst Werte auch direkt im Chat teilen.</string>
+    <string name="grants_health_write_fallback">Alternative: Behalte nur den Lesezugriff bei oder trage Werte manuell in deiner Gesundheits-App ein.</string>
+    <string name="grants_files_all_fallback">Alternative: Verwende „Ausgewählte Ordner“, um nur bestimmte Verzeichnisse für diesen Bot freizugeben.</string>
+    <string name="grants_files_folders_fallback">Alternative: Sende einzelne Dateien bei Bedarf über das Anhang-Menü im Chat.</string>
+    <string name="grants_files_folders_write_fallback">Alternative: Behalte den Nur-Lese-Zugriff bei und wähle nur „Lesen“ oder „Ausführen“.</string>
 </resources>

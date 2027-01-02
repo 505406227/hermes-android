@@ -559,6 +559,136 @@ class BotAvatarBookTest {
             assertEquals("second", File(dir, requireNotNull(next.still)).readText())
         }
 
+    @Test
+    fun permittedThrowsAfterSaveAndRollbackSucceedsRestoresPriorAndCleansNextFile() =
+        runBlocking {
+            val dir = temporary.newFolder()
+            val armed = AtomicBoolean(false)
+            val throwPermitted = AtomicBoolean(false)
+            val boom = IllegalStateException("permission check exploded")
+            val prefs =
+                ChatReadingPositionStoreTest.InMemoryReadingPrefs {
+                    if (armed.get()) throwPermitted.set(true)
+                    true
+                }
+            val book = BotAvatarBook(prefs, dir)
+            book.update("bot") { it.copy(still = create("png").apply { writeText("first") }.name) }
+            val prior = book.choice("bot")
+
+            armed.set(true)
+            val result =
+                runCatching {
+                    book.update("bot", permitted = { if (throwPermitted.get()) throw boom else true }) {
+                        it.copy(still = create("png").apply { writeText("second") }.name)
+                    }
+                }
+            assertTrue(result.isFailure)
+            assertTrue(result.exceptionOrNull() === boom)
+            assertTrue(boom.suppressed.isEmpty())
+            assertEquals(prior, book.choice("bot"))
+            assertEquals(prior, BotAvatarBook(prefs, dir).choice("bot"))
+            assertEquals(prior.files, dir.list().orEmpty().toSet())
+            assertEquals("first", File(dir, requireNotNull(prior.still)).readText())
+        }
+
+    @Test
+    fun permittedThrowsAfterSaveAndFailedRollbackKeepsNextFileAndAttachesSuppressedFailure() =
+        runBlocking {
+            val dir = temporary.newFolder()
+            val armed = AtomicBoolean(false)
+            val armedCommits = AtomicInteger(0)
+            val throwPermitted = AtomicBoolean(false)
+            val boom = IllegalStateException("permission check exploded")
+            // Once armed: commit 1 writes `next`, commit 2 is rollback returning false,
+            // and commit 3 is commitOrRestore's internal restore of `next`.
+            val prefs =
+                ChatReadingPositionStoreTest.InMemoryReadingPrefs {
+                    if (!armed.get()) return@InMemoryReadingPrefs true
+                    when (armedCommits.incrementAndGet()) {
+                        1 -> {
+                            throwPermitted.set(true)
+                            true
+                        }
+                        2 -> false
+                        else -> true
+                    }
+                }
+            val book = BotAvatarBook(prefs, dir)
+            book.update("bot") { it.copy(still = create("png").apply { writeText("first") }.name) }
+            val prior = book.choice("bot")
+
+            armed.set(true)
+            var next = AvatarSettings()
+            val result =
+                runCatching {
+                    book.update("bot", permitted = { if (throwPermitted.get()) throw boom else true }) {
+                        val created = it.copy(still = create("png").apply { writeText("second") }.name)
+                        next = created
+                        created
+                    }
+                }
+            assertTrue(result.isFailure)
+            assertTrue(result.exceptionOrNull() === boom)
+            assertEquals(1, boom.suppressed.size)
+            assertTrue(boom.suppressed[0] is IllegalStateException)
+            assertEquals("头像已写入但未能撤销，请重新打开查看", boom.suppressed[0].message)
+            assertEquals(3, armedCommits.get())
+            assertEquals(prior, book.choice("bot"))
+            assertEquals(next, BotAvatarBook(prefs, dir).choice("bot"))
+            assertEquals(prior.files + next.files, dir.list().orEmpty().toSet())
+            assertEquals("first", File(dir, requireNotNull(prior.still)).readText())
+            assertEquals("second", File(dir, requireNotNull(next.still)).readText())
+        }
+
+    @Test
+    fun permittedReturnsFalseAfterSaveAndRollbackThrowsKeepsNextFile() =
+        runBlocking {
+            val dir = temporary.newFolder()
+            val armed = AtomicBoolean(false)
+            val revoked = AtomicBoolean(false)
+            val throwOnGetString = AtomicBoolean(false)
+            val backing =
+                ChatReadingPositionStoreTest.InMemoryReadingPrefs {
+                    if (armed.get()) {
+                        revoked.set(true)
+                        throwOnGetString.set(true)
+                    }
+                    true
+                }
+            val prefs =
+                object : SharedPreferences by backing {
+                    override fun getString(
+                        key: String?,
+                        defValue: String?,
+                    ): String? {
+                        if (throwOnGetString.get()) throw RuntimeException("rollback exploded")
+                        return backing.getString(key, defValue)
+                    }
+                }
+            val book = BotAvatarBook(prefs, dir)
+            book.update("bot") { it.copy(still = create("png").apply { writeText("first") }.name) }
+            val prior = book.choice("bot")
+
+            armed.set(true)
+            var next = AvatarSettings()
+            val result =
+                runCatching {
+                    book.update("bot", permitted = { !revoked.get() }) {
+                        val created = it.copy(still = create("png").apply { writeText("second") }.name)
+                        next = created
+                        created
+                    }
+                }
+            assertTrue(result.isFailure)
+            assertTrue(result.exceptionOrNull() is IllegalStateException)
+            assertEquals("头像已写入但未能撤销，请重新打开查看", result.exceptionOrNull()?.message)
+            assertEquals(prior, book.choice("bot"))
+            assertEquals(next, BotAvatarBook(backing, dir).choice("bot"))
+            assertEquals(prior.files + next.files, dir.list().orEmpty().toSet())
+            assertEquals("first", File(dir, requireNotNull(prior.still)).readText())
+            assertEquals("second", File(dir, requireNotNull(next.still)).readText())
+        }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun drainSchedulers(
         first: TestDispatcher,

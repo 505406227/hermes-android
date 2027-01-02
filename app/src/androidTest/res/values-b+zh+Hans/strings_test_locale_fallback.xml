@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="test_locale_fallback_probe">中文次选不应命中</string>
+</resources>

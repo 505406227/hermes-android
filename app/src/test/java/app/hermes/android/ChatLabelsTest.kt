@@ -18,15 +18,27 @@ class ChatLabelsTest {
         val server = tool.copy(device = null)
         val phone = requireNotNull(claimed.resolve(tool.target()))
         val user = requireNotNull(claimed.resolve(remote.target()))
-        assertEquals(listOf("这台手机", "This phone", "هذا الهاتف"), locales.map { phone.label(it) })
-        assertEquals(listOf("用户设备", "Your device", "جهازك"), locales.map { user.label(it) })
+        assertEquals(
+            listOf("这台手机", "This phone", "هذا الهاتف"),
+            locales.map { phone.label(TestXmlResources.resourcesFor(it)) },
+        )
+        assertEquals(
+            listOf("用户设备", "Your device", "جهازك"),
+            locales.map { user.label(TestXmlResources.resourcesFor(it)) },
+        )
         assertNull(claimed.resolve(server.target()))
         assertNull(claimed.summary(listOf(server.target())))
         val all = requireNotNull(claimed.summary(listOf(tool.target(), remote.target(), server.target())))
         val others = requireNotNull(claimed.summary(listOf(remote.target(), server.target())))
-        assertEquals(listOf("含手机操作", "Includes this phone", "يشمل هذا الهاتف"), locales.map { all.device.label(it, all.mixed) })
-        assertEquals(listOf("含设备操作", "Includes your device", "يشمل جهازك"), locales.map { others.device.label(it, others.mixed) })
-        assertEquals("这台手机", phone.label(HermesLocale.SYSTEM))
+        assertEquals(
+            listOf("含手机操作", "Includes this phone", "يشمل هذا الهاتف"),
+            locales.map { all.device.label(TestXmlResources.resourcesFor(it), all.mixed) },
+        )
+        assertEquals(
+            listOf("含设备操作", "Includes your device", "يشمل جهازك"),
+            locales.map { others.device.label(TestXmlResources.resourcesFor(it), others.mixed) },
+        )
+        assertEquals("这台手机", phone.label(TestXmlResources.resourcesFor(HermesLocale.SYSTEM)))
     }
 
     @Test
@@ -34,21 +46,29 @@ class ChatLabelsTest {
         fun spoken(
             locale: HermesLocale,
             target: ToolDevice?,
-        ) = toolHeaderDescription(
-            locale,
-            tool.action().title(locale),
-            target,
-            toolDisplayStateLabel(tool, TestXmlResources.resourcesFor(locale)),
-        )
+        ): String {
+            val res = TestXmlResources.resourcesFor(locale)
+            return toolHeaderDescription(
+                res,
+                locale,
+                tool.action().title(res),
+                target,
+                toolDisplayStateLabel(tool, res),
+            )
+        }
 
         assertEquals("工具 执行命令，这台手机，完成", spoken(HermesLocale.ZH_CN, ToolDevice.Phone))
         assertEquals("Run command, Your device, Done", spoken(HermesLocale.EN, ToolDevice.User))
         assertEquals("Run command, Done", spoken(HermesLocale.EN, null))
         assertEquals("\u2068تنفيذ أمر\u2069، هذا الهاتف، اكتمل", spoken(HermesLocale.AR, ToolDevice.Phone))
-        assertEquals("\u2068Build_2\u2069، متوقف مؤقتًا", toolHeaderDescription(HermesLocale.AR, "Build_2", null, "متوقف مؤقتًا"))
+        val arRes = TestXmlResources.resourcesFor(HermesLocale.AR)
+        assertEquals(
+            "\u2068Build_2\u2069، متوقف مؤقتًا",
+            toolHeaderDescription(arRes, HermesLocale.AR, "Build_2", null, "متوقف مؤقتًا"),
+        )
         for (action in ToolAction.entries) {
-            assertFalse(action.title(HermesLocale.AR).startsWith("جارٍ"))
-            assertEquals("جارٍ " + action.title(HermesLocale.AR), localizeLiveProcessLabel("正在" + action.label, HermesLocale.AR))
+            assertFalse(action.title(arRes).startsWith("جارٍ"))
+            assertEquals("جارٍ " + action.title(arRes), localizeLiveProcessLabel("正在" + action.label, arRes))
         }
     }
 
@@ -63,7 +83,9 @@ class ChatLabelsTest {
             assertTrue(label.contains(title))
             assertTrue(label.contains("Office_1"))
             assertFalse(label.contains("hidden"))
-            assertTrue(toolHeaderDescription(locale, label, null, toolDisplayStateLabel(call, res)).contains(label))
+            assertTrue(
+                toolHeaderDescription(res, locale, label, null, toolDisplayStateLabel(call, res)).contains(label),
+            )
             val literal = call.copy(name = "mcp__Office_1__Tap.Control-3")
             assertTrue(requireNotNull(literal.mcpLabel(ctx, locale)).contains("Tap.Control-3"))
             val unknown = call.copy(preview = """{"text":"click"}""")

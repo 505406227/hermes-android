@@ -44,7 +44,7 @@ class ToolLocationsDeviceTest {
     private fun badge(
         device: ToolDevice,
         mixed: Boolean = false,
-    ) = ui.onNodeWithText(device.label(locale.value, mixed), useUnmergedTree = true)
+    ) = ui.onNodeWithText(device.label(context, locale.value, mixed), useUnmergedTree = true)
 
     private fun assertCompleteBadge(
         device: ToolDevice,
@@ -53,7 +53,7 @@ class ToolLocationsDeviceTest {
         val layouts = mutableListOf<TextLayoutResult>()
         badge(device, mixed).assertIsDisplayed().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
         val result = layouts.single()
-        val text = device.label(locale.value, mixed)
+        val text = device.label(context, locale.value, mixed)
         val detail =
             "badge=$text size=${result.size} max=${result.layoutInput.constraints.maxWidth} " +
                 "paragraph=${result.multiParagraph.width} left=${result.getLineLeft(0)} right=${result.getLineRight(0)} " +
@@ -81,7 +81,7 @@ class ToolLocationsDeviceTest {
                 }
             }
         }
-        ui.onAllNodesWithText(ToolDevice.User.label(locale.value, false)).assertCountEquals(0)
+        ui.onAllNodesWithText(ToolDevice.User.label(context, locale.value, false)).assertCountEquals(0)
         ui.runOnIdle { prompt.value = prompt.value.copy(device = ToolDevice.User) }
         assertCompleteBadge(ToolDevice.User)
         ui.runOnIdle { locale.value = HermesLocale.AR }
@@ -102,7 +102,7 @@ class ToolLocationsDeviceTest {
             val label = requireNotNull(call.mcpLabel(context, language))
             ui.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()
             val stateLabel = toolDisplayStateLabel(call, context.forHermesLocale(language).resources)
-            val spoken = toolHeaderDescription(language, label, null, stateLabel)
+            val spoken = toolHeaderDescription(context, language, label, null, stateLabel)
             ui.onNodeWithContentDescription(spoken).assertIsDisplayed()
         }
     }
@@ -173,25 +173,29 @@ class ToolLocationsDeviceTest {
                 open.value = false
             }
             assertCompleteBadge(ToolDevice.Phone, true)
-            val summary = ui.onNodeWithText(group.processSummaryText(language))
+            val localizedResources = context.forHermesLocale(language).resources
+            val summary = ui.onNodeWithText(group.processSummaryText(localizedResources, language))
             summary.assert(hasStateDescription(collapsed)).performClick()
             summary.assert(hasStateDescription(expanded))
-            val localizedResources = context.forHermesLocale(language).resources
             val detail =
                 toolHeaderDescription(
+                    localizedResources,
                     language,
-                    failed.action().title(language),
+                    failed.action().title(localizedResources),
                     null,
                     toolDisplayStateLabel(failed, localizedResources),
                 )
             ui.onNodeWithContentDescription(detail).assertIsDisplayed()
-            ui.onAllNodesWithText(ToolDevice.Phone.label(language, true), useUnmergedTree = true).assertCountEquals(0)
+            ui
+                .onAllNodesWithText(ToolDevice.Phone.label(localizedResources, true), useUnmergedTree = true)
+                .assertCountEquals(0)
             assertCompleteBadge(ToolDevice.Phone)
             assertCompleteBadge(ToolDevice.User)
             val spoken =
                 toolHeaderDescription(
+                    localizedResources,
                     language,
-                    tool.action().title(language),
+                    tool.action().title(localizedResources),
                     ToolDevice.Phone,
                     toolDisplayStateLabel(tool, localizedResources),
                 )

@@ -11,9 +11,7 @@ import android.content.pm.PackageManager
 import android.content.res.Resources
 import android.net.Uri
 import android.os.Build
-import androidx.annotation.PluralsRes
 import androidx.annotation.RequiresApi
-import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -82,112 +80,61 @@ private val REDUNDANT_ATTENTION_LABELS: Set<String> =
  * Localized, privacy-safe copy for Live Progress notifications, channels, and jump notices.
  */
 internal object AgentProgressCopy {
-    @Volatile
-    private var boundContext: Context? = null
-
-    internal fun bindContext(context: Context) {
-        val app = runCatching { context.applicationContext ?: context }.getOrDefault(context)
-        if (runCatching { app.resources != null }.getOrDefault(false)) {
-            boundContext = app
-        }
-    }
-
-    private fun resolveResources(
+    private fun resources(
         locale: HermesLocale,
-        context: Context?,
-    ): Resources? {
-        val candidate = context ?: boundContext ?: return null
-        return runCatching { candidate.forHermesLocale(locale).resources }.getOrNull()
-    }
-
-    private fun str(
-        locale: HermesLocale,
-        context: Context?,
-        @StringRes resId: Int,
-        fallback: String,
-    ): String = resolveResources(locale, context)?.getString(resId) ?: fallback
-
-    private fun str(
-        locale: HermesLocale,
-        context: Context?,
-        @StringRes resId: Int,
-        fallback: String,
-        vararg args: Any,
-    ): String =
-        resolveResources(locale, context)?.getString(resId, *args)
-            ?: String.format(Locale.ENGLISH, fallback, *args)
-
-    private fun qty(
-        locale: HermesLocale,
-        context: Context?,
-        @PluralsRes resId: Int,
-        count: Int,
-        fallbackOne: String,
-        fallbackOther: String,
-    ): String =
-        resolveResources(locale, context)?.getQuantityString(resId, count, count)
-            ?: String.format(Locale.ENGLISH, if (count == 1) fallbackOne else fallbackOther, count)
+        context: Context,
+    ): Resources = context.forHermesLocale(locale).resources
 
     fun channelName(
         locale: HermesLocale,
-        context: Context? = null,
-    ): String = str(locale, context, R.string.progress_channel_name, "Live task progress")
+        context: Context,
+    ): String = resources(locale, context).getString(R.string.progress_channel_name)
 
     fun channelDescription(
         locale: HermesLocale,
-        context: Context? = null,
-    ): String =
-        str(
-            locale,
-            context,
-            R.string.progress_channel_description,
-            "Shows active Hermes Agent stages, tool call counts, and items needing your attention",
-        )
+        context: Context,
+    ): String = resources(locale, context).getString(R.string.progress_channel_description)
 
     fun stageLabel(
         stage: AgentLiveStage,
         locale: HermesLocale,
-        context: Context? = null,
+        context: Context,
+    ): String = stageLabel(stage, resources(locale, context))
+
+    private fun stageLabel(
+        stage: AgentLiveStage,
+        res: Resources,
     ): String =
         when (stage) {
-            AgentLiveStage.THINKING -> str(locale, context, R.string.progress_stage_thinking, "Thinking")
-            AgentLiveStage.TOOL -> str(locale, context, R.string.progress_stage_tool, "Running tools")
-            AgentLiveStage.WRITING -> str(locale, context, R.string.progress_stage_writing, "Writing reply")
-            AgentLiveStage.WAITING -> str(locale, context, R.string.progress_stage_waiting, "Waiting")
-            AgentLiveStage.IDLE -> str(locale, context, R.string.progress_stage_idle, "Idle")
+            AgentLiveStage.THINKING -> res.getString(R.string.progress_stage_thinking)
+            AgentLiveStage.TOOL -> res.getString(R.string.progress_stage_tool)
+            AgentLiveStage.WRITING -> res.getString(R.string.progress_stage_writing)
+            AgentLiveStage.WAITING -> res.getString(R.string.progress_stage_waiting)
+            AgentLiveStage.IDLE -> res.getString(R.string.progress_stage_idle)
         }
 
     private fun stageChip(
         stage: AgentLiveStage,
-        locale: HermesLocale,
-        context: Context?,
+        res: Resources,
     ): String =
         when (stage) {
-            AgentLiveStage.THINKING -> str(locale, context, R.string.progress_chip_thinking, "Thinking")
-            AgentLiveStage.TOOL -> str(locale, context, R.string.progress_chip_tool, "Running tools")
-            AgentLiveStage.WRITING -> str(locale, context, R.string.progress_chip_writing, "Writing")
-            AgentLiveStage.WAITING -> str(locale, context, R.string.progress_chip_waiting, "Pending")
-            AgentLiveStage.IDLE -> str(locale, context, R.string.progress_chip_idle, "Idle")
+            AgentLiveStage.THINKING -> res.getString(R.string.progress_chip_thinking)
+            AgentLiveStage.TOOL -> res.getString(R.string.progress_chip_tool)
+            AgentLiveStage.WRITING -> res.getString(R.string.progress_chip_writing)
+            AgentLiveStage.WAITING -> res.getString(R.string.progress_chip_waiting)
+            AgentLiveStage.IDLE -> res.getString(R.string.progress_chip_idle)
         }
 
     fun stopLabel(
         context: Context,
         locale: HermesLocale,
-    ): String = context.forHermesLocale(locale).resources.getString(R.string.parity_action_stop)
+    ): String = resources(locale, context).getString(R.string.parity_action_stop)
 
     fun toolCallsLabel(
         count: Int,
         locale: HermesLocale,
-        context: Context? = null,
-    ): String =
-        qty(
-            locale = locale,
-            context = context,
-            resId = R.plurals.progress_tool_calls,
-            count = count,
-            fallbackOne = "%1\$d tool call",
-            fallbackOther = "%1\$d tool calls",
-        )
+        context: Context,
+    ): String = resources(locale, context).getQuantityString(R.plurals.progress_tool_calls, count, count)
 
     fun shortCriticalText(
         attentionCount: Int,
@@ -196,40 +143,25 @@ internal object AgentProgressCopy {
         leadStage: AgentLiveStage,
         leadAttentionKind: AgentAttentionKind,
         locale: HermesLocale,
-        context: Context? = null,
+        context: Context,
     ): String {
+        val res = resources(locale, context)
         val raw =
             when {
                 attentionCount == 1 ->
                     when (leadAttentionKind) {
-                        AgentAttentionKind.APPROVAL ->
-                            str(locale, context, R.string.progress_short_one_approval, "1 to confirm")
-                        AgentAttentionKind.CLARIFICATION ->
-                            str(locale, context, R.string.progress_short_one_clarification, "1 question")
+                        AgentAttentionKind.APPROVAL -> res.getString(R.string.progress_short_one_approval)
+                        AgentAttentionKind.CLARIFICATION -> res.getString(R.string.progress_short_one_clarification)
                         AgentAttentionKind.GENERIC, AgentAttentionKind.NONE ->
-                            str(locale, context, R.string.progress_short_one_generic, "1 pending")
+                            res.getString(R.string.progress_short_one_generic)
                     }
                 attentionCount > 1 ->
-                    qty(
-                        locale = locale,
-                        context = context,
-                        resId = R.plurals.progress_short_attention,
-                        count = attentionCount,
-                        fallbackOne = "%1\$d pending",
-                        fallbackOther = "%1\$d pending",
-                    )
+                    res.getQuantityString(R.plurals.progress_short_attention, attentionCount, attentionCount)
                 totalToolCalls > 0 && leadStage == AgentLiveStage.TOOL ->
-                    str(locale, context, R.string.progress_short_tools_count, "Tools ×%1\$d", totalToolCalls)
+                    res.getString(R.string.progress_short_tools_count, totalToolCalls)
                 runningOnlyCount > 1 ->
-                    qty(
-                        locale = locale,
-                        context = context,
-                        resId = R.plurals.progress_short_running,
-                        count = runningOnlyCount,
-                        fallbackOne = "%1\$d running",
-                        fallbackOther = "%1\$d running",
-                    )
-                else -> stageChip(leadStage, locale, context)
+                    res.getQuantityString(R.plurals.progress_short_running, runningOnlyCount, runningOnlyCount)
+                else -> stageChip(leadStage, res)
             }
         return raw.take(20)
     }
@@ -239,81 +171,39 @@ internal object AgentProgressCopy {
         attentionCount: Int,
         runningOnlyCount: Int,
         locale: HermesLocale,
-        context: Context? = null,
-    ): String =
-        when {
+        context: Context,
+    ): String {
+        val res = resources(locale, context)
+        return when {
             attentionCount == 1 && runningOnlyCount == 0 ->
                 when (lead.attentionKind) {
-                    AgentAttentionKind.APPROVAL ->
-                        str(locale, context, R.string.progress_title_confirm, "Hermes · Needs your confirmation")
-                    AgentAttentionKind.CLARIFICATION ->
-                        str(locale, context, R.string.progress_title_answer, "Hermes · Waiting for your answer")
+                    AgentAttentionKind.APPROVAL -> res.getString(R.string.progress_title_confirm)
+                    AgentAttentionKind.CLARIFICATION -> res.getString(R.string.progress_title_answer)
                     AgentAttentionKind.GENERIC, AgentAttentionKind.NONE ->
-                        str(locale, context, R.string.progress_title_attention, "Hermes · Needs your attention")
+                        res.getString(R.string.progress_title_attention)
                 }
             attentionCount > 0 && runningOnlyCount > 0 -> {
                 val attentionPart =
-                    qty(
-                        locale = locale,
-                        context = context,
-                        resId = R.plurals.progress_attention_count_part,
-                        count = attentionCount,
-                        fallbackOne = "%1\$d needs attention",
-                        fallbackOther = "%1\$d need attention",
-                    )
+                    res.getQuantityString(R.plurals.progress_attention_count_part, attentionCount, attentionCount)
                 val runningPart =
-                    qty(
-                        locale = locale,
-                        context = context,
-                        resId = R.plurals.progress_running_count_part,
-                        count = runningOnlyCount,
-                        fallbackOne = "%1\$d running",
-                        fallbackOther = "%1\$d running",
-                    )
-                str(
-                    locale,
-                    context,
-                    R.string.progress_title_attention_and_running,
-                    "Hermes · %1\$s · %2\$s",
-                    attentionPart,
-                    runningPart,
-                )
+                    res.getQuantityString(R.plurals.progress_running_count_part, runningOnlyCount, runningOnlyCount)
+                res.getString(R.string.progress_title_attention_and_running, attentionPart, runningPart)
             }
             attentionCount > 1 ->
-                qty(
-                    locale = locale,
-                    context = context,
-                    resId = R.plurals.progress_title_attention_items,
-                    count = attentionCount,
-                    fallbackOne = "Hermes · %1\$d item needs attention",
-                    fallbackOther = "Hermes · %1\$d items need attention",
-                )
+                res.getQuantityString(R.plurals.progress_title_attention_items, attentionCount, attentionCount)
             runningOnlyCount > 1 ->
-                qty(
-                    locale = locale,
-                    context = context,
-                    resId = R.plurals.progress_title_running_tasks,
-                    count = runningOnlyCount,
-                    fallbackOne = "Hermes · %1\$d task running",
-                    fallbackOther = "Hermes · %1\$d tasks running",
-                )
+                res.getQuantityString(R.plurals.progress_title_running_tasks, runningOnlyCount, runningOnlyCount)
             else -> {
-                val stageText = stageLabel(lead.stage, locale, context)
+                val stageText = stageLabel(lead.stage, res)
                 val showBot = !lead.agentLabel.equals("Hermes", ignoreCase = true)
                 if (showBot) {
-                    str(
-                        locale,
-                        context,
-                        R.string.progress_title_single_bot,
-                        "Hermes · %1\$s · %2\$s",
-                        lead.agentLabel,
-                        stageText,
-                    )
+                    res.getString(R.string.progress_title_single_bot, lead.agentLabel, stageText)
                 } else {
-                    str(locale, context, R.string.progress_title_single, "Hermes · %1\$s", stageText)
+                    res.getString(R.string.progress_title_single, stageText)
                 }
             }
         }
+    }
 
     fun text(
         lead: AgentProgressEntry,
@@ -323,8 +213,9 @@ internal object AgentProgressCopy {
         totalToolCalls: Int,
         progressPercent: Int?,
         locale: HermesLocale,
-        context: Context? = null,
+        context: Context,
     ): String {
+        val res = resources(locale, context)
         val customAttention =
             lead.attentionLabel
                 ?.trim()
@@ -335,100 +226,57 @@ internal object AgentProgressCopy {
                 when {
                     attentionCount == 1 && runningOnlyCount == 0 -> {
                         if (showBot) add(lead.agentLabel)
-                        if (totalToolCalls > 0) add(toolCallsLabel(totalToolCalls, locale, context))
+                        if (totalToolCalls > 0) {
+                            add(res.getQuantityString(R.plurals.progress_tool_calls, totalToolCalls, totalToolCalls))
+                        }
                         val cue =
                             customAttention
                                 ?: when (lead.attentionKind) {
                                     AgentAttentionKind.CLARIFICATION ->
-                                        str(
-                                            locale,
-                                            context,
-                                            R.string.progress_text_tap_answer,
-                                            "Tap to answer in the original chat",
-                                        )
+                                        res.getString(R.string.progress_text_tap_answer)
                                     AgentAttentionKind.APPROVAL,
                                     AgentAttentionKind.GENERIC,
                                     AgentAttentionKind.NONE,
                                     ->
-                                        str(
-                                            locale,
-                                            context,
-                                            R.string.progress_text_tap_review,
-                                            "Tap to review in the original chat",
-                                        )
+                                        res.getString(R.string.progress_text_tap_review)
                                 }
                         add(cue)
                     }
                     attentionCount > 0 -> {
                         val leadCue =
                             if (customAttention != null) {
-                                str(
-                                    locale,
-                                    context,
+                                res.getString(
                                     R.string.progress_text_custom_attention,
-                                    "%1\$s · %2\$s",
                                     lead.agentLabel,
                                     customAttention,
                                 )
                             } else {
                                 when (lead.attentionKind) {
                                     AgentAttentionKind.APPROVAL ->
-                                        str(
-                                            locale,
-                                            context,
-                                            R.string.progress_text_lead_approval,
-                                            "%1\$s needs confirmation",
-                                            lead.agentLabel,
-                                        )
+                                        res.getString(R.string.progress_text_lead_approval, lead.agentLabel)
                                     AgentAttentionKind.CLARIFICATION ->
-                                        str(
-                                            locale,
-                                            context,
-                                            R.string.progress_text_lead_clarification,
-                                            "%1\$s waiting for your answer",
-                                            lead.agentLabel,
-                                        )
+                                        res.getString(R.string.progress_text_lead_clarification, lead.agentLabel)
                                     AgentAttentionKind.GENERIC, AgentAttentionKind.NONE ->
-                                        str(
-                                            locale,
-                                            context,
-                                            R.string.progress_text_lead_attention,
-                                            "%1\$s needs attention",
-                                            lead.agentLabel,
-                                        )
+                                        res.getString(R.string.progress_text_lead_attention, lead.agentLabel)
                                 }
                             }
                         add(leadCue)
-                        if (totalToolCalls > 0) add(toolCallsLabel(totalToolCalls, locale, context))
+                        if (totalToolCalls > 0) {
+                            add(res.getQuantityString(R.plurals.progress_tool_calls, totalToolCalls, totalToolCalls))
+                        }
                     }
                     else -> {
-                        if (runningOnlyCount > 1) add(stageLabel(lead.stage, locale, context))
+                        if (runningOnlyCount > 1) add(stageLabel(lead.stage, res))
                         if (totalToolCalls > 0) {
-                            add(toolCallsLabel(totalToolCalls, locale, context))
+                            add(res.getQuantityString(R.plurals.progress_tool_calls, totalToolCalls, totalToolCalls))
                         } else if (runningOnlyCount <= 1 && progressPercent == null) {
-                            add(
-                                str(
-                                    locale,
-                                    context,
-                                    R.string.progress_text_tap_live_progress,
-                                    "Tap to view live progress",
-                                ),
-                            )
+                            add(res.getString(R.string.progress_text_tap_live_progress))
                         }
                         if (progressPercent != null) add("$progressPercent%")
                     }
                 }
                 if (totalEntries > 1) {
-                    add(
-                        qty(
-                            locale = locale,
-                            context = context,
-                            resId = R.plurals.progress_active_chats,
-                            count = totalEntries,
-                            fallbackOne = "%1\$d active chat",
-                            fallbackOther = "%1\$d active chats",
-                        ),
-                    )
+                    add(res.getQuantityString(R.plurals.progress_active_chats, totalEntries, totalEntries))
                 }
             }
         return parts.joinToString(" · ")
@@ -436,47 +284,23 @@ internal object AgentProgressCopy {
 
     fun staleJumpNoAccount(
         locale: HermesLocale,
-        context: Context? = null,
-    ): String =
-        str(
-            locale,
-            context,
-            R.string.progress_stale_jump_no_account,
-            "This task notification is no longer valid or belongs to another account.",
-        )
+        context: Context,
+    ): String = resources(locale, context).getString(R.string.progress_stale_jump_no_account)
 
     fun staleJumpDenied(
         locale: HermesLocale,
-        context: Context? = null,
-    ): String =
-        str(
-            locale,
-            context,
-            R.string.progress_stale_jump_denied,
-            "This task notification has expired or you no longer have access.",
-        )
+        context: Context,
+    ): String = resources(locale, context).getString(R.string.progress_stale_jump_denied)
 
     fun staleJumpFinishEdit(
         locale: HermesLocale,
-        context: Context? = null,
-    ): String =
-        str(
-            locale,
-            context,
-            R.string.progress_stale_jump_finish_edit,
-            "Finish your current edit before opening the original chat.",
-        )
+        context: Context,
+    ): String = resources(locale, context).getString(R.string.progress_stale_jump_finish_edit)
 
     fun staleJumpOpenFailed(
         locale: HermesLocale,
-        context: Context? = null,
-    ): String =
-        str(
-            locale,
-            context,
-            R.string.progress_stale_jump_open_failed,
-            "Could not open the original chat. Refresh the list and try again.",
-        )
+        context: Context,
+    ): String = resources(locale, context).getString(R.string.progress_stale_jump_open_failed)
 }
 
 @Immutable
@@ -1605,36 +1429,48 @@ internal class AgentProgressProjector(
                 progressPercent = progressPercent,
             )
         val shortCriticalText =
-            AgentProgressCopy.shortCriticalText(
-                attentionCount = copyInput.attentionCount,
-                runningOnlyCount = copyInput.runningOnlyCount,
-                totalToolCalls = copyInput.totalToolCalls,
-                leadStage = lead.stage,
-                leadAttentionKind = lead.attentionKind,
-                locale = locale,
-                context = context,
-            )
+            if (context != null) {
+                AgentProgressCopy.shortCriticalText(
+                    attentionCount = copyInput.attentionCount,
+                    runningOnlyCount = copyInput.runningOnlyCount,
+                    totalToolCalls = copyInput.totalToolCalls,
+                    leadStage = lead.stage,
+                    leadAttentionKind = lead.attentionKind,
+                    locale = locale,
+                    context = context,
+                )
+            } else {
+                ""
+            }
 
         // Privacy-safe notification text (never exposes message bodies or secret prompts).
         val title =
-            AgentProgressCopy.title(
-                lead = copyInput.lead,
-                attentionCount = copyInput.attentionCount,
-                runningOnlyCount = copyInput.runningOnlyCount,
-                locale = locale,
-                context = context,
-            )
+            if (context != null) {
+                AgentProgressCopy.title(
+                    lead = copyInput.lead,
+                    attentionCount = copyInput.attentionCount,
+                    runningOnlyCount = copyInput.runningOnlyCount,
+                    locale = locale,
+                    context = context,
+                )
+            } else {
+                ""
+            }
         val text =
-            AgentProgressCopy.text(
-                lead = copyInput.lead,
-                totalEntries = copyInput.totalEntries,
-                attentionCount = copyInput.attentionCount,
-                runningOnlyCount = copyInput.runningOnlyCount,
-                totalToolCalls = copyInput.totalToolCalls,
-                progressPercent = copyInput.progressPercent,
-                locale = locale,
-                context = context,
-            )
+            if (context != null) {
+                AgentProgressCopy.text(
+                    lead = copyInput.lead,
+                    totalEntries = copyInput.totalEntries,
+                    attentionCount = copyInput.attentionCount,
+                    runningOnlyCount = copyInput.runningOnlyCount,
+                    totalToolCalls = copyInput.totalToolCalls,
+                    progressPercent = copyInput.progressPercent,
+                    locale = locale,
+                    context = context,
+                )
+            } else {
+                ""
+            }
 
         val useApi36 = apiLevel >= Build.VERSION_CODES.BAKLAVA
         val segments =
@@ -1758,10 +1594,6 @@ internal class AgentProgressNotificationPublisher(
     private val stateLock = Any()
     private var activeJumpRoute: AgentProgressJumpRoute? = null
     private var activeJumpIntent: PendingIntent? = null
-
-    init {
-        AgentProgressCopy.bindContext(appContext)
-    }
 
     fun isRouteDismissedOrSuperseded(route: AgentProgressJumpRoute): Boolean = routeTracker.isDismissedOrSuperseded(route)
 

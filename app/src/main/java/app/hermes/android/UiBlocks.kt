@@ -46,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -229,7 +230,7 @@ fun ToolBlock(
     val action = part.action()
     val locale = LocalHermesLocale.current
     val mcp = remember(part.name, part.preview, locale, context) { part.mcpLabel(context, locale) }
-    val toolName = mcp ?: action.title(locale)
+    val toolName = mcp ?: action.title(context, locale)
     val sourceHost = remember(link, part.preview) { if (link) linkHost(part.preview) else null }
     val reading =
         remember(link, part.result, fullOutputText, failed, open) {
@@ -254,7 +255,7 @@ fun ToolBlock(
         }
     val stateText = stringResource(toolDisplayStateRes(part))
     val target = LocalToolLocations.current.resolve(part.target())
-    val description = toolHeaderDescription(locale, toolName, target, stateText)
+    val description = toolHeaderDescription(context, locale, toolName, target, stateText)
     val actionText =
         stringResource(if (open) R.string.parity_tool_hide_details else R.string.parity_tool_show_details)
     // Expanded details retain the command, error, and result. Never put raw wire data in a one-line preview.
@@ -629,7 +630,10 @@ fun ApprovalCard(
     val semantic = LocalHermesSemanticColors.current
     val keyboard = LocalSoftwareKeyboardController.current
     val locale = LocalHermesLocale.current
-    val copy = remember(locale) { approvalUiCopy(locale) }
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val localizedResources = remember(context, locale, configuration) { context.forHermesLocale(locale).resources }
+    val copy = remember(localizedResources) { approvalUiCopy(localizedResources) }
     val resolved = part.resolved
     if (resolved == null) {
         SelfAppControlGuard.ProtectScreen()
@@ -680,8 +684,8 @@ fun ApprovalCard(
     val target = part.toolName?.let { locations.resolve(ToolTarget("", it, part.device)) }
     val reviewContext = LocalApprovalReviewContext.current
     val reviewModel =
-        remember(part, target, reviewContext, locale) {
-            buildApprovalReviewModel(part, target, reviewContext, locale = locale)
+        remember(part, target, reviewContext, localizedResources) {
+            buildApprovalReviewModel(part, target, reviewContext, localizedResources)
         }
     val editPreviewState =
         if (part.edit != null) {

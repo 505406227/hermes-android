@@ -13,6 +13,9 @@ import org.junit.Assert.fail
 import org.junit.Test
 
 class SessionBubbleTest {
+    private val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
+    private val enRes = TestXmlResources.resourcesFor(HermesLocale.EN)
+
     @Test fun longPasteAndDictationKeepTheEntireDraftThroughReopenAndFailure() =
         runBlocking {
             val prefs = OfflineComposerFixture().getSharedPreferences("bubble", 0)
@@ -505,7 +508,7 @@ class SessionBubbleTest {
                 description = "创建目录",
                 choices = listOf("once", "deny"),
             )
-        val builtCmd = buildBubbleDirectApproval(cmdApproval, NativeChatContract.SessionAuthority)
+        val builtCmd = buildBubbleDirectApproval(cmdApproval, NativeChatContract.SessionAuthority, resources = zhRes)
         assertTrue(builtCmd.canApproveInline)
         assertTrue(builtCmd.canDenyInline)
         assertEquals("允许", builtCmd.allowLabel)
@@ -516,7 +519,7 @@ class SessionBubbleTest {
                 edit = ApprovalEditPreview("a.kt", listOf("a.kt", "b.kt"), "old", "new", isPatch = false),
                 risk = "中风险",
             )
-        val builtEdit = buildBubbleDirectApproval(editApproval, NativeChatContract.SessionAuthority)
+        val builtEdit = buildBubbleDirectApproval(editApproval, NativeChatContract.SessionAuthority, resources = zhRes)
         assertFalse(builtEdit.canApproveInline)
         assertTrue(builtEdit.canDenyInline)
         assertEquals("查看修改", builtEdit.allowLabel)
@@ -528,7 +531,7 @@ class SessionBubbleTest {
                 requestId = "req-2b",
                 editUnavailable = true,
             )
-        val builtUnavailableEdit = buildBubbleDirectApproval(unavailableEdit, NativeChatContract.SessionAuthority)
+        val builtUnavailableEdit = buildBubbleDirectApproval(unavailableEdit, NativeChatContract.SessionAuthority, resources = zhRes)
         assertFalse(builtUnavailableEdit.canApproveInline)
         assertTrue(builtUnavailableEdit.summary.contains("文件修改预览不完整"))
 
@@ -545,7 +548,7 @@ class SessionBubbleTest {
                 toolName = "write_file",
                 host = "https://user:secret-pass@prod.internal/api?token=abc",
             )
-        val builtAccess = buildBubbleDirectApproval(accessApproval, NativeChatContract.SessionAuthority)
+        val builtAccess = buildBubbleDirectApproval(accessApproval, NativeChatContract.SessionAuthority, resources = zhRes)
         assertTrue(builtAccess.summary.contains("工具：write_file"))
         assertTrue(builtAccess.summary.contains("路径：/sdcard/Documents/report.pdf"))
         assertTrue(builtAccess.summary.contains("权限：写入"))
@@ -562,14 +565,14 @@ class SessionBubbleTest {
                 host = "prod.internal",
                 description = "高风险操作",
             )
-        val builtLong = buildBubbleDirectApproval(longApproval, NativeChatContract.SessionAuthority)
+        val builtLong = buildBubbleDirectApproval(longApproval, NativeChatContract.SessionAuthority, resources = zhRes)
         assertTrue(builtLong.canApproveInline)
         assertTrue(builtLong.summary.contains(longTail))
         assertTrue(builtLong.summary.contains("prod.internal"))
         assertTrue(builtLong.summary.contains("高风险操作"))
 
         val denyOnly = cmdApproval.copy(requestId = "req-deny", choices = listOf("deny"))
-        val builtDenyOnly = buildBubbleDirectApproval(denyOnly, NativeChatContract.SessionAuthority)
+        val builtDenyOnly = buildBubbleDirectApproval(denyOnly, NativeChatContract.SessionAuthority, resources = zhRes)
         assertFalse(builtDenyOnly.canApproveInline)
         assertEquals("查看详情", builtDenyOnly.allowLabel)
 
@@ -580,7 +583,7 @@ class SessionBubbleTest {
                 description = "",
                 choices = listOf("once", "deny"),
             )
-        val builtEmpty = buildBubbleDirectApproval(emptyMetadataApproval, NativeChatContract.SessionAuthority)
+        val builtEmpty = buildBubbleDirectApproval(emptyMetadataApproval, NativeChatContract.SessionAuthority, resources = zhRes)
         assertEquals("确认执行此操作？", builtEmpty.summary)
         assertFalse(builtEmpty.canApproveInline)
         assertTrue(builtEmpty.canDenyInline)
@@ -596,7 +599,7 @@ class SessionBubbleTest {
                 risk = "高风险",
                 device = ToolDevice.Phone,
             )
-        val builtMetaOnly = buildBubbleDirectApproval(nonIdentifyingApproval, NativeChatContract.SessionAuthority)
+        val builtMetaOnly = buildBubbleDirectApproval(nonIdentifyingApproval, NativeChatContract.SessionAuthority, resources = zhRes)
         assertFalse(approvalHasIdentifyingTarget(nonIdentifyingApproval))
         assertFalse(builtMetaOnly.canApproveInline)
         assertEquals("查看详情", builtMetaOnly.allowLabel)
@@ -609,7 +612,7 @@ class SessionBubbleTest {
                 host = "https://admin:hidden\u200Epass@prod.internal/path",
                 choices = listOf("once", "deny"),
             )
-        val builtBidi = buildBubbleDirectApproval(bidiApproval, NativeChatContract.SessionAuthority)
+        val builtBidi = buildBubbleDirectApproval(bidiApproval, NativeChatContract.SessionAuthority, resources = zhRes)
         assertFalse(builtBidi.summary.contains('\u202E'))
         assertFalse(builtBidi.summary.contains('\u200F'))
         assertFalse(builtBidi.summary.contains('\u061C'))
@@ -624,7 +627,7 @@ class SessionBubbleTest {
                 toolName = "bash",
                 choices = listOf("once", "deny"),
             )
-        val builtToolOnly = buildBubbleDirectApproval(toolOnlyApproval, NativeChatContract.SessionAuthority)
+        val builtToolOnly = buildBubbleDirectApproval(toolOnlyApproval, NativeChatContract.SessionAuthority, resources = zhRes)
         assertFalse(approvalHasIdentifyingTarget(toolOnlyApproval))
         assertFalse(builtToolOnly.canApproveInline)
         assertEquals("查看详情", builtToolOnly.allowLabel)
@@ -636,7 +639,7 @@ class SessionBubbleTest {
                 description = "确认执行",
                 choices = listOf("once", "deny"),
             )
-        val builtDescOnly = buildBubbleDirectApproval(descOnlyApproval, NativeChatContract.SessionAuthority)
+        val builtDescOnly = buildBubbleDirectApproval(descOnlyApproval, NativeChatContract.SessionAuthority, resources = zhRes)
         assertFalse(approvalHasIdentifyingTarget(descOnlyApproval))
         assertFalse(builtDescOnly.canApproveInline)
         assertEquals("查看详情", builtDescOnly.allowLabel)
@@ -659,7 +662,7 @@ class SessionBubbleTest {
                 description = "检查",
                 choices = listOf("once", "deny"),
             )
-        val builtZwsp = buildBubbleDirectApproval(zwspApproval, NativeChatContract.SessionAuthority)
+        val builtZwsp = buildBubbleDirectApproval(zwspApproval, NativeChatContract.SessionAuthority, resources = zhRes)
         assertFalse(builtZwsp.summary.contains('\u200B'))
         assertFalse(builtZwsp.summary.contains('\uFEFF'))
         assertFalse(builtZwsp.summary.contains('\u00AD'))
@@ -682,7 +685,7 @@ class SessionBubbleTest {
                 choices = listOf("once", "deny"),
             )
         assertFalse(approvalHasIdentifyingTarget(wordJoinerApproval))
-        assertFalse(buildBubbleDirectApproval(wordJoinerApproval, NativeChatContract.SessionAuthority).canApproveInline)
+        assertFalse(buildBubbleDirectApproval(wordJoinerApproval, NativeChatContract.SessionAuthority, resources = zhRes).canApproveInline)
 
         val newlineMetaApproval =
             Part.Approval(
@@ -692,7 +695,7 @@ class SessionBubbleTest {
                 description = "",
                 choices = listOf("once", "deny"),
             )
-        val builtNl = buildBubbleDirectApproval(newlineMetaApproval, NativeChatContract.SessionAuthority)
+        val builtNl = buildBubbleDirectApproval(newlineMetaApproval, NativeChatContract.SessionAuthority, resources = zhRes)
         assertFalse(builtNl.summary.contains("路径：/tmp/safe\n风险：低风险"))
 
         val duplicateClarify =
@@ -720,7 +723,7 @@ class SessionBubbleTest {
                 description = "",
                 choices = listOf("once", "deny"),
             )
-        val builtCr = buildBubbleDirectApproval(crHostApproval, NativeChatContract.SessionAuthority)
+        val builtCr = buildBubbleDirectApproval(crHostApproval, NativeChatContract.SessionAuthority, resources = zhRes)
         assertFalse(builtCr.summary.contains("/tmp/safe/etc/passwd"))
         assertFalse(builtCr.summary.contains("prod.internal.evil.com"))
 
@@ -732,7 +735,11 @@ class SessionBubbleTest {
                 description = "",
                 choices = listOf("once", "deny"),
             )
-        assertFalse(buildBubbleDirectApproval(zwncPathApproval, NativeChatContract.SessionAuthority).summary.contains("sk_live_777"))
+        assertFalse(
+            buildBubbleDirectApproval(zwncPathApproval, NativeChatContract.SessionAuthority, resources = zhRes)
+                .summary
+                .contains("sk_live_777"),
+        )
 
         val nbspAndTagApproval =
             Part.Approval(
@@ -742,7 +749,7 @@ class SessionBubbleTest {
                 choices = listOf("once", "deny"),
             )
         assertFalse(approvalHasIdentifyingTarget(nbspAndTagApproval))
-        assertFalse(buildBubbleDirectApproval(nbspAndTagApproval, NativeChatContract.SessionAuthority).canApproveInline)
+        assertFalse(buildBubbleDirectApproval(nbspAndTagApproval, NativeChatContract.SessionAuthority, resources = zhRes).canApproveInline)
 
         val nbspDupClarify =
             Part.Clarify(
@@ -767,7 +774,7 @@ class SessionBubbleTest {
                 description = "清理\n主机：safe.internal",
                 choices = listOf("once", "deny"),
             )
-        val builtSpoof = buildBubbleDirectApproval(spoofMultilineApproval, NativeChatContract.SessionAuthority)
+        val builtSpoof = buildBubbleDirectApproval(spoofMultilineApproval, NativeChatContract.SessionAuthority, resources = zhRes)
         assertTrue(builtSpoof.summary.startsWith("命令："))
         assertFalse(builtSpoof.summary.contains("\n风险：低风险"))
         assertFalse(builtSpoof.summary.contains("\n主机：safe.internal"))
@@ -783,7 +790,7 @@ class SessionBubbleTest {
                 description = "修改系统配置",
                 choices = listOf("once", "deny"),
             )
-        val builtPem = buildBubbleDirectApproval(pemApproval, NativeChatContract.SessionAuthority)
+        val builtPem = buildBubbleDirectApproval(pemApproval, NativeChatContract.SessionAuthority, resources = zhRes)
         assertTrue(builtPem.summary.contains("路径：/etc/hosts"))
         assertTrue(builtPem.summary.contains("主机：prod.internal"))
         assertTrue(builtPem.summary.contains("风险：高风险"))
@@ -799,11 +806,11 @@ class SessionBubbleTest {
                 description = "",
                 choices = listOf("once", "deny"),
             )
-        val builtFlag = buildBubbleDirectApproval(trailingFlagApproval, NativeChatContract.SessionAuthority)
+        val builtFlag = buildBubbleDirectApproval(trailingFlagApproval, NativeChatContract.SessionAuthority, resources = zhRes)
         assertTrue(builtFlag.summary.contains("路径：/etc/passwd"))
         assertTrue(builtFlag.summary.contains("风险：高风险"))
         val trailingEqApproval = trailingFlagApproval.copy(requestId = "req-eq-nl", command = "curl --token=")
-        val builtEq = buildBubbleDirectApproval(trailingEqApproval, NativeChatContract.SessionAuthority)
+        val builtEq = buildBubbleDirectApproval(trailingEqApproval, NativeChatContract.SessionAuthority, resources = zhRes)
         assertTrue(builtEq.summary.contains("路径：/etc/passwd"))
         assertTrue(builtEq.summary.contains("风险：高风险"))
 
@@ -815,7 +822,7 @@ class SessionBubbleTest {
                 description = "",
                 choices = listOf("once", "deny"),
             )
-        val builtRedactedOnly = buildBubbleDirectApproval(redactedOnlyApproval, NativeChatContract.SessionAuthority)
+        val builtRedactedOnly = buildBubbleDirectApproval(redactedOnlyApproval, NativeChatContract.SessionAuthority, resources = zhRes)
         assertFalse(approvalHasIdentifyingTarget(redactedOnlyApproval))
         assertFalse(builtRedactedOnly.canApproveInline)
         assertEquals("查看详情", builtRedactedOnly.allowLabel)
@@ -829,15 +836,15 @@ class SessionBubbleTest {
                 description = "",
                 choices = listOf("once", "deny"),
             )
-        val builtEmptyHost = buildBubbleDirectApproval(emptyHostUserInfo, NativeChatContract.SessionAuthority)
+        val builtEmptyHost = buildBubbleDirectApproval(emptyHostUserInfo, NativeChatContract.SessionAuthority, resources = zhRes)
         assertFalse(builtEmptyHost.summary.contains("supersecret"))
         assertFalse(builtEmptyHost.canApproveInline)
 
         // M2: Disconnected/unanswerable prompts cannot offer inline approve or deny.
-        val disconnectedApproval = buildBubbleDirectApproval(cmdApproval, contract = null, canAnswer = false)
+        val disconnectedApproval = buildBubbleDirectApproval(cmdApproval, contract = null, canAnswer = false, resources = zhRes)
         assertFalse(disconnectedApproval.canApproveInline)
         assertFalse(disconnectedApproval.canDenyInline)
-        val nullContractApproval = buildBubbleDirectApproval(cmdApproval, contract = null, canAnswer = true)
+        val nullContractApproval = buildBubbleDirectApproval(cmdApproval, contract = null, canAnswer = true, resources = zhRes)
         assertFalse(nullContractApproval.canApproveInline)
         assertFalse(nullContractApproval.canDenyInline)
 
@@ -876,7 +883,7 @@ class SessionBubbleTest {
                 choices = listOf("once", "deny"),
             )
         assertFalse(approvalHasIdentifyingTarget(nbspPemOnlyApproval))
-        assertFalse(buildBubbleDirectApproval(nbspPemOnlyApproval, NativeChatContract.SessionAuthority).canApproveInline)
+        assertFalse(buildBubbleDirectApproval(nbspPemOnlyApproval, NativeChatContract.SessionAuthority, resources = zhRes).canApproveInline)
         assertFalse(isConcreteApprovalTarget("[REDACTED]\u00A0[路径已隐藏]"))
         assertFalse(isConcreteApprovalTarget("\u2002[REDACTED]\u3000"))
 
@@ -888,7 +895,7 @@ class SessionBubbleTest {
                 description = "",
                 choices = listOf("once", "deny"),
             )
-        val builtNbspSecret = buildBubbleDirectApproval(nbspFlagSecretApproval, NativeChatContract.SessionAuthority)
+        val builtNbspSecret = buildBubbleDirectApproval(nbspFlagSecretApproval, NativeChatContract.SessionAuthority, resources = zhRes)
         assertFalse(builtNbspSecret.summary.contains("my_secret_value"))
         assertFalse(builtNbspSecret.summary.contains("other_secret_val"))
 
@@ -901,7 +908,7 @@ class SessionBubbleTest {
                 description = "",
                 choices = listOf("once", "deny"),
             )
-        val builtAtPass = buildBubbleDirectApproval(atPassHostApproval, NativeChatContract.SessionAuthority)
+        val builtAtPass = buildBubbleDirectApproval(atPassHostApproval, NativeChatContract.SessionAuthority, resources = zhRes)
         assertFalse(builtAtPass.summary.contains("ssword123"))
         assertTrue(builtAtPass.summary.contains("prod.internal"))
 
@@ -1372,6 +1379,7 @@ class SessionBubbleTest {
                 pausedControl = paused,
                 pausedToken = pauseToken,
                 pausedEpoch = 4L,
+                resources = enRes,
             )
         assertEquals(HermesBubbleState.Approval, approvalEmission.presentation.state)
         assertEquals(paused, approvalEmission.presentation.pausedControl)
@@ -1407,6 +1415,7 @@ class SessionBubbleTest {
                 pausedControl = paused,
                 pausedToken = pauseToken,
                 pausedEpoch = 4L,
+                resources = enRes,
             )
         assertEquals("${paused.heading} · ${paused.reasonLabel}\nRetry needed", approvalWithFeedback.presentation.statusNotice)
         assertTrue(approvalWithFeedback.presentation.statusNoticeIsError)
@@ -1435,6 +1444,7 @@ class SessionBubbleTest {
                 pausedControl = paused,
                 pausedToken = pauseToken,
                 pausedEpoch = 4L,
+                resources = zhRes,
             )
         assertEquals(HermesBubbleState.Clarify, clarifyEmission.presentation.state)
         assertEquals(paused, clarifyEmission.presentation.pausedControl)
@@ -1469,6 +1479,7 @@ class SessionBubbleTest {
                 pausedControl = unidentifiablePaused,
                 pausedToken = pauseToken,
                 pausedEpoch = 4L,
+                resources = enRes,
             )
         assertEquals(unidentifiablePaused, restrictedEmission.presentation.pausedControl)
         assertEquals(0L, restrictedEmission.pausedActionId)
@@ -1595,6 +1606,7 @@ class SessionBubbleTest {
                     pausedControl = paused,
                     pausedToken = token,
                     pausedEpoch = 3L,
+                    resources = zhRes,
                 )
             assertFalse(stopApprovalEmission.presentation.directApproval!!.canApproveInline)
             assertFalse(stopApprovalEmission.presentation.directApproval!!.canDenyInline)
@@ -1626,6 +1638,7 @@ class SessionBubbleTest {
                     pausedControl = paused,
                     pausedToken = token,
                     pausedEpoch = 3L,
+                    resources = zhRes,
                 )
             assertNull(stopClarifyEmission.presentation.directClarify)
             assertNull(stopClarifyEmission.clarify)
@@ -1660,6 +1673,7 @@ class SessionBubbleTest {
                     pausedControl = paused,
                     pausedToken = token,
                     pausedEpoch = 3L,
+                    resources = zhRes,
                 )
             assertEquals(HermesBubbleState.Reading, finishedEmission.presentation.state)
             assertNull(finishedEmission.presentation.directApproval)

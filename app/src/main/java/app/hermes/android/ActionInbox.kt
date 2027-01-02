@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import android.content.res.Resources
+
 internal sealed interface InboxTarget {
     data class Prompt(
         val sessionKey: String,
@@ -68,7 +70,15 @@ internal fun privateInboxItems(
     sessions: Collection<SessionState>,
     directory: SessionDirectory,
     allowed: (String?) -> Boolean,
-): List<InboxItem> = privateInboxItems(sessions, directory, isSessionDenied = { _, _ -> false }, allowed = allowed)
+    resources: Resources,
+): List<InboxItem> =
+    privateInboxItems(
+        sessions = sessions,
+        directory = directory,
+        isSessionDenied = { _, _ -> false },
+        allowed = allowed,
+        resources = resources,
+    )
 
 internal fun privateInboxItems(
     sessions: Collection<SessionState>,
@@ -76,6 +86,7 @@ internal fun privateInboxItems(
     isSessionDenied: (profile: String?, sessionId: String?) -> Boolean,
     allowed: (String?) -> Boolean,
     forkLinks: Collection<SessionForkLink> = emptyList(),
+    resources: Resources,
 ): List<InboxItem> =
     buildList {
         val forkChildKeys = forkLinks.mapNotNullTo(mutableSetOf()) { it.childSessionId.takeIf(String::isNotBlank) }
@@ -86,7 +97,7 @@ internal fun privateInboxItems(
             for (part in turn.promptParts.filter(Part::pendingQuestionOrApproval)) {
                 val target = InboxTarget.Prompt(session.key, turn.startedAt, part.promptSection())
                 when (part) {
-                    is Part.Approval -> add(InboxItem(source, "私聊待审批", part.safeSummary(), target))
+                    is Part.Approval -> add(InboxItem(source, "私聊待审批", part.safeSummary(resources), target))
                     is Part.Clarify -> {
                         val question = part.questions.firstOrNull { it.qid !in part.lockedAnswers } ?: part.questions.firstOrNull()
                         add(InboxItem(source, "Bot 追问", question?.question.orEmpty(), target))
@@ -130,6 +141,7 @@ internal fun groupInboxItems(
     room: HostedGroupRoom,
     actions: List<HostedGroupAction>,
     pendingDelivery: GroupMessageDelivery?,
+    resources: Resources? = null,
 ): List<InboxItem> =
     buildList {
         if (pendingDelivery != null && pendingDelivery != GroupMessageDelivery.Accepted) {
@@ -146,7 +158,16 @@ internal fun groupInboxItems(
                     else -> continue
                 }
             val member = room.members.find { it.id == action.memberId }?.label ?: action.memberId
-            val detail = action.approval?.safeSummary().orEmpty()
+            val detail =
+                action.approval
+                    ?.let { info ->
+                        when {
+                            resources != null -> info.safeSummary(resources)
+                            info.edit == null && !info.editUnavailable ->
+                                sanitizeApprovalFreeText(info.description).ifBlank { sanitizeApprovalFreeText(info.command) }
+                            else -> ""
+                        }
+                    }.orEmpty()
             add(
                 InboxItem(
                     room.name,

@@ -45,27 +45,6 @@ internal fun SessionDisplayStatus.localizedLabel(
     locale: HermesLocale,
 ): String? = localizedLabel(context.forHermesLocale(locale).resources)
 
-internal fun SessionDisplayStatus.localizedLabel(locale: HermesLocale): String? {
-    fun translated(
-        en: String,
-        ar: String,
-    ): String? =
-        when (locale) {
-            HermesLocale.ZH_CN, HermesLocale.SYSTEM -> label
-            HermesLocale.AR -> ar
-            else -> en
-        }
-
-    return when (this) {
-        SessionDisplayStatus.Thinking -> translated("Thinking", "جارٍ التفكير")
-        SessionDisplayStatus.NeedsConfirmation -> translated("Needs confirmation", "بانتظار التأكيد")
-        SessionDisplayStatus.Unsent -> translated("Unsent", "لم يُرسل")
-        SessionDisplayStatus.Unconfirmed -> translated("Delivery unknown", "التسليم غير مؤكد")
-        SessionDisplayStatus.Failed -> translated("Failed", "فشل")
-        SessionDisplayStatus.Syncing, SessionDisplayStatus.Idle, SessionDisplayStatus.ReadOnly -> null
-    }
-}
-
 /** Keep the recipient and the instance independently legible even for long user-supplied names. */
 @Composable
 internal fun TranscriptDisplayTitle(

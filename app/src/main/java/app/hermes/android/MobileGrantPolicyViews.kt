@@ -73,13 +73,15 @@ internal fun formatGrantDurationSummary(
     grant: MobileCapabilityGrant,
     nowWallMs: Long,
     locale: HermesLocale = HermesLocale.ZH_CN,
-): String = locale.mobileGrantLabels.durationSummary(grant, nowWallMs)
+    context: Context,
+): String = locale.mobileGrantLabels(context).durationSummary(grant, nowWallMs)
 
 internal fun formatOperationSummary(
     operations: Set<MobileOperationType>,
     locale: HermesLocale = HermesLocale.ZH_CN,
+    context: Context,
 ): String {
-    val labels = locale.mobileGrantLabels
+    val labels = locale.mobileGrantLabels(context)
     if (operations.isEmpty()) return labels.noOperationSelected
     return MobileOperationType.entries
         .filter { it in operations }
@@ -90,11 +92,8 @@ internal fun operationLabelFor(
     capability: MobileCapability,
     op: MobileOperationType,
     locale: HermesLocale = HermesLocale.ZH_CN,
-    context: Context? = null,
-): String {
-    val labels = if (context != null) locale.mobileGrantLabels(context) else locale.mobileGrantLabels
-    return labels.operationLabelFor(capability, op)
-}
+    context: Context,
+): String = locale.mobileGrantLabels(context).operationLabelFor(capability, op)
 
 internal fun defaultInitialCalendarSelection(calendars: List<MobileCalendarInfo>): Set<String> {
     if (calendars.isEmpty()) return emptySet()
@@ -119,9 +118,9 @@ private fun formatCompactOperations(
     capability: MobileCapability,
     operations: Set<MobileOperationType>,
     locale: HermesLocale = HermesLocale.ZH_CN,
-    context: Context? = null,
+    context: Context,
 ): String {
-    val labels = if (context != null) locale.mobileGrantLabels(context) else locale.mobileGrantLabels
+    val labels = locale.mobileGrantLabels(context)
     return MobileOperationType.entries
         .filter { it in operations }
         .joinToString(labels.listSeparator) { labels.operationLabelFor(capability, it) }
@@ -133,9 +132,9 @@ internal fun formatCompactGrantedSummary(
     nowWallMs: Long,
     localCalendarHandlerEnabled: Boolean = false,
     locale: HermesLocale = HermesLocale.ZH_CN,
-    context: Context? = null,
+    context: Context,
 ): String {
-    val labels = if (context != null) locale.mobileGrantLabels(context) else locale.mobileGrantLabels
+    val labels = locale.mobileGrantLabels(context)
     if (grant.duration == MobileGrantDuration.DENY) return labels.badgeBlocked
     if (capability.channel() == MobileCapabilityChannel.UNAVAILABLE_IN_CURRENT_BUILD ||
         grant.hasLegacyUnsupportedOperationsOnly(localCalendarHandlerEnabled)
@@ -163,17 +162,19 @@ internal fun formatScopeSummary(
     capability: MobileCapability,
     scope: MobileDataScope,
     locale: HermesLocale = HermesLocale.ZH_CN,
-): String = locale.mobileGrantLabels.scopeSummary(capability, scope)
+    context: Context,
+): String = locale.mobileGrantLabels(context).scopeSummary(capability, scope)
 
 internal fun formatGrantStatusBadge(
     grant: MobileCapabilityGrant?,
     nowWallMs: Long,
     locale: HermesLocale = HermesLocale.ZH_CN,
+    context: Context,
 ): String {
-    val labels = locale.mobileGrantLabels
+    val labels = locale.mobileGrantLabels(context)
     if (grant == null) return labels.notAuthorized
     if (grant.duration == MobileGrantDuration.DENY) return labels.denied
-    val duration = formatGrantDurationSummary(grant, nowWallMs, locale)
+    val duration = formatGrantDurationSummary(grant, nowWallMs, locale, context)
     val mode = labels.confirmationModeLabel(grant.confirmationMode)
     return "$duration · $mode"
 }
@@ -196,7 +197,7 @@ internal fun buildGrantConfirmationDetail(
     locale: HermesLocale = HermesLocale.ZH_CN,
 ): String {
     val cap = localizedCapabilityLabel(context, request.capability, locale)
-    val op = locale.mobileGrantLabels.operationTypeLabel(request.operation)
+    val op = locale.mobileGrantLabels(context).operationTypeLabel(request.operation)
     val wrapped =
         if (locale == HermesLocale.ZH_CN || locale == HermesLocale.SYSTEM) {
             "（${request.actionName}）"
@@ -223,11 +224,8 @@ private fun shortCapabilityHint(
     capability: MobileCapability,
     localCalendarHandlerEnabled: Boolean = false,
     locale: HermesLocale = HermesLocale.ZH_CN,
-    context: Context? = null,
-): String {
-    val labels = if (context != null) locale.mobileGrantLabels(context) else locale.mobileGrantLabels
-    return labels.capabilityHint(capability, localCalendarHandlerEnabled)
-}
+    context: Context,
+): String = locale.mobileGrantLabels(context).capabilityHint(capability, localCalendarHandlerEnabled)
 
 private val visibleCapabilitiesOrder =
     listOf(
@@ -247,9 +245,9 @@ private fun defaultOperationsFor(
 private fun revokeFailureMessage(
     error: Throwable,
     locale: HermesLocale = HermesLocale.ZH_CN,
-    context: Context? = null,
+    context: Context,
 ): String {
-    val labels = if (context != null) locale.mobileGrantLabels(context) else locale.mobileGrantLabels
+    val labels = locale.mobileGrantLabels(context)
     return when (error) {
         is UnreadableMobileGrantStoreException -> labels.revokeCorrupted
         else ->
@@ -2550,11 +2548,7 @@ internal fun MobileGrantEditorDialog(
                                         !bgPolicy.supportsScreenLocked -> bgPolicy.lockScreenNote
                                         !canEnable -> ""
                                         !backgroundChecked && health ->
-                                            permissionLocale.healthText(
-                                                "请先允许后台执行。",
-                                                "Allow background use first.",
-                                                "اسمح بالعمل في الخلفية أولًا.",
-                                            )
+                                            stringResource(R.string.grants_health_require_background_first)
                                         !backgroundChecked -> labels.requireBackgroundFirst
                                         else -> ""
                                     },

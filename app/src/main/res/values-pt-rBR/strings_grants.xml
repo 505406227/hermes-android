@@ -334,4 +334,18 @@
     <string name="grants_calendar_write_action_retryable">Solicitar escrita novamente</string>
     <string name="grants_calendar_write_action_default">Solicitar leitura/escrita</string>
     <string name="grants_calendar_write_fallback">Alternativa: mantenha somente leitura ou abra o editor da agenda do sistema por um cartão de evento.</string>
+
+    <!-- MobileGrantPermissionRequests & MobileGrantPolicyViews: migrated fallbacks -->
+    <string name="grants_health_require_background_first">Permita primeiro o uso em segundo plano.</string>
+    <string name="grants_contacts_read_fallback">Alternativa: cole o nome, telefone ou e-mail do contato diretamente na conversa sem conceder acesso aos contatos.</string>
+    <string name="grants_location_source_fallback">Alternativa: informe sua cidade ou endereço diretamente na conversa.</string>
+    <string name="grants_location_precise_fallback">Alternativa: mude para Cidade / aproximada ou digite sua localização manualmente na conversa.</string>
+    <string name="grants_location_coarse_fallback">Alternativa: informe sua cidade diretamente na conversa sem ativar a permissão de localização.</string>
+    <string name="grants_reminders_notifications_fallback">Alternativa: listas privadas de lembretes continuam funcionando sem notificações; configure alarmes e temporizadores no app Relógio do sistema.</string>
+    <string name="grants_reminders_exact_alarm_fallback">Alternativa: listas privadas de lembretes continuam funcionando normalmente; configure alarmes e temporizadores manualmente no app Relógio do sistema.</string>
+    <string name="grants_health_read_fallback">Alternativa: métricas sem permissão não serão retornadas; você também pode informar os dados manualmente na conversa.</string>
+    <string name="grants_health_write_fallback">Alternativa: mantenha apenas a leitura de saúde ou registre manualmente no seu app de saúde.</string>
+    <string name="grants_files_all_fallback">Alternativa: use Pastas selecionadas para compartilhar apenas diretórios específicos com este bot.</string>
+    <string name="grants_files_folders_fallback">Alternativa: envie arquivos individuais pelo painel de anexos da conversa quando precisar.</string>
+    <string name="grants_files_folders_write_fallback">Alternativa: mantenha o acesso somente leitura e marque apenas Ler ou Executar.</string>
 </resources>

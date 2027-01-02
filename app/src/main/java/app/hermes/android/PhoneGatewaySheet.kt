@@ -218,8 +218,8 @@ internal fun PhoneServerRow(
 internal fun phoneEntryAddressProblem(
     address: String,
     fallback: String,
-    locale: HermesLocale = HermesLocale.ZH_CN,
-    context: Context? = null,
+    locale: HermesLocale,
+    context: Context,
 ): String {
     val raw = address.trim()
     val authority = raw.substringAfter("://", "").substringBefore('/')
@@ -228,14 +228,7 @@ internal fun phoneEntryAddressProblem(
     if (':' in host && !host.endsWith(']')) return fallback
     val corrected = raw.replaceFirst("://$authority", "://$host")
     if (PhoneProtocol.endpoint(corrected) == null) return fallback
-    if (context != null) {
-        return context.forHermesLocale(locale).resources.getString(R.string.grants_phone_entry_port_help)
-    }
-    return when (locale) {
-        HermesLocale.EN -> "Enter a port number after the colon, or remove the trailing colon."
-        HermesLocale.AR -> "أدخل رقم المنفذ بعد النقطتين، أو احذف النقطتين في نهاية اسم المضيف."
-        else -> "冒号后输入端口号，或删除主机名后的冒号。"
-    }
+    return context.forHermesLocale(locale).resources.getString(R.string.grants_phone_entry_port_help)
 }
 
 @StringRes
@@ -433,44 +426,16 @@ internal data class PhoneRunningDialogLabels(
 
 internal fun phoneRunningDialogLabels(
     locale: HermesLocale,
-    context: Context? = null,
+    context: Context,
 ): PhoneRunningDialogLabels {
-    if (context != null) {
-        val res = context.forHermesLocale(locale).resources
-        return PhoneRunningDialogLabels(
-            title = res.getString(R.string.grants_phone_running_title),
-            message = res.getString(R.string.grants_phone_running_message),
-            manage = res.getString(R.string.grants_phone_running_manage),
-            cancel = res.getString(R.string.grants_phone_running_cancel),
-            stop = res.getString(R.string.grants_phone_running_stop),
-        )
-    }
-    return when (locale) {
-        HermesLocale.EN ->
-            PhoneRunningDialogLabels(
-                title = "Local service is running",
-                message = "Changing the model service or stopping will interrupt the current task. Chats and settings are kept.",
-                manage = "Manage model service",
-                cancel = "Cancel",
-                stop = "Stop",
-            )
-        HermesLocale.AR ->
-            PhoneRunningDialogLabels(
-                title = "الخدمة المحلية قيد التشغيل",
-                message = "سيؤدي تعديل خدمة النموذج أو إيقافها إلى مقاطعة المهمة الحالية. تُحفظ المحادثات والإعدادات.",
-                manage = "إدارة خدمة النموذج",
-                cancel = "إلغاء",
-                stop = "إيقاف",
-            )
-        else ->
-            PhoneRunningDialogLabels(
-                title = "本地服务运行中",
-                message = "修改模型服务或停止运行会中断当前任务，会话和配置会保留。",
-                manage = "管理模型服务",
-                cancel = "取消",
-                stop = "停止运行",
-            )
-    }
+    val res = context.forHermesLocale(locale).resources
+    return PhoneRunningDialogLabels(
+        title = res.getString(R.string.grants_phone_running_title),
+        message = res.getString(R.string.grants_phone_running_message),
+        manage = res.getString(R.string.grants_phone_running_manage),
+        cancel = res.getString(R.string.grants_phone_running_cancel),
+        stop = res.getString(R.string.grants_phone_running_stop),
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -659,7 +624,7 @@ internal fun PhoneGatewaySheet(
     val knownServiceLabel =
         localServiceTemplates
             .firstOrNull { it.baseUrl == endpoint?.toString() }
-            ?.displayLabel(locale)
+            ?.displayLabel(context, locale)
     val name =
         label.trim().ifEmpty {
             knownServiceLabel
@@ -1445,16 +1410,11 @@ internal fun phoneStartupStatusNote(
     phase: PhoneStartupPhase,
     resuming: Boolean,
     readyForChat: Boolean,
-    locale: HermesLocale = HermesLocale.ZH_CN,
-    context: Context? = null,
+    locale: HermesLocale,
+    context: Context,
 ): String =
     if (!readyForChat && phase == PhoneStartupPhase.UNPACK && !resuming) {
-        context?.forHermesLocale(locale)?.resources?.getString(R.string.grants_phone_first_run_note)
-            ?: when (locale) {
-                HermesLocale.EN -> "First run takes a moment"
-                HermesLocale.AR -> "يستغرق التشغيل الأول لحظة"
-                else -> "首次运行需准备环境"
-            }
+        context.forHermesLocale(locale).resources.getString(R.string.grants_phone_first_run_note)
     } else {
         ""
     }
@@ -1768,7 +1728,7 @@ internal fun PhoneLocalSetupPreview(
     val knownServiceLabel =
         localServiceTemplates
             .firstOrNull { it.baseUrl == endpoint?.toString() }
-            ?.displayLabel(locale)
+            ?.displayLabel(context, locale)
     val name =
         form.label.trim().ifEmpty {
             knownServiceLabel ?: endpoint?.let(PhoneProtocol::label) ?: customServiceName(locale)

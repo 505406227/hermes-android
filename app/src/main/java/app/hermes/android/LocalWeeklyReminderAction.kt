@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.content.Context
+import androidx.annotation.StringRes
 import app.hermes.android.gateway.LocalCalendarConfirmationHub
 import app.hermes.android.gateway.LocalCalendarConfirmationRequest
 import app.hermes.android.gateway.LocalCalendarConfirmer
@@ -65,48 +66,29 @@ internal data class RegisteredReminderDevice(
 
 private const val ACTION = "alarms.create"
 
-private fun HermesLocale.weeklyText(
-    zh: String,
-    en: String,
-    ar: String,
-): String =
-    when (this) {
-        HermesLocale.ZH_CN -> zh
-        HermesLocale.AR -> ar
-        else -> en
-    }
-
 private enum class Refusal(
     val code: String,
     val status: Int,
     val english: String,
-    val chinese: String,
-    val arabic: String,
-    val stringRes: Int,
+    @StringRes val stringRes: Int,
     val outcome: MobileExecutionStatus = MobileExecutionStatus.DENIED,
 ) {
     INVALID(
         "invalid_request",
         400,
         "The reminder time, weekdays or holiday rule could not be verified.",
-        "无法按指定的星期、时间和地区安排提醒。",
-        "تعذّر التحقّق من الوقت أو أيام الأسبوع أو قاعدة العطلات.",
         R.string.sys_misc_weekly_refusal_invalid,
     ),
     GRANT(
         "authorization_required",
         403,
         "The Bot needs permission to create recurring reminders.",
-        "请在手机数据权限中允许此 Bot 创建重复提醒。",
-        "يحتاج هذا المساعد إلى إذن لإنشاء تذكيرات متكررة.",
         R.string.sys_misc_weekly_refusal_grant,
     ),
     REVOKED(
         "authorization_revoked",
         403,
         "Phone access or registration changed.",
-        "手机授权或登记已变更。",
-        "تغيّرت أذونات الهاتف أو تسجيله.",
         R.string.sys_misc_weekly_refusal_revoked,
         MobileExecutionStatus.CANCELLED_BY_REVOCATION,
     ),
@@ -114,16 +96,12 @@ private enum class Refusal(
         "permission_required",
         403,
         "Check notification and exact alarm permissions for the app.",
-        ReminderRefusal.PERMISSION.detail,
-        "تحقّق من إذن الإشعارات والمنبّهات الدقيقة للتطبيق.",
         R.string.sys_misc_weekly_refusal_permission,
     ),
     CAPACITY(
         "capacity_reached",
         409,
         "The Bot's reminder list is full. Wait for a reminder or cancel one you no longer need.",
-        ReminderRefusal.CAPACITY.detail,
-        "بلغت تذكيرات هذا المساعد الحد الأقصى. انتظر موعد تذكير أو ألغِ ما لم تعد بحاجة إليه.",
         R.string.sys_misc_weekly_refusal_capacity,
         MobileExecutionStatus.FAILED,
     ),
@@ -131,8 +109,6 @@ private enum class Refusal(
         "stale_schedule",
         409,
         "The first reminder time passed or the time zone changed. No reminder was created.",
-        "首次提醒时间已过或时区已变更，未创建提醒。",
-        "انقضى موعد التذكير الأول أو تغيّرت المنطقة الزمنية. لم يُنشأ التذكير.",
         R.string.sys_misc_weekly_refusal_stale,
         MobileExecutionStatus.FAILED,
     ),
@@ -140,8 +116,6 @@ private enum class Refusal(
         "check_unavailable",
         503,
         "The phone could not verify local reminders. No reminder was created.",
-        "暂时无法核对本机提醒，未创建提醒。",
-        "تعذّر التحقّق من التذكيرات على الهاتف. لم يُنشأ التذكير.",
         R.string.sys_misc_weekly_refusal_check,
         MobileExecutionStatus.FAILED,
     ),
@@ -149,16 +123,12 @@ private enum class Refusal(
         "confirmation_unavailable",
         409,
         "Unlock the phone and return to the original conversation.",
-        "请解锁手机，回到发起请求的对话。",
-        "افتح قفل الهاتف وعُد إلى المحادثة الأصلية.",
         R.string.sys_misc_weekly_refusal_foreground,
     ),
     TIMEOUT(
         "confirmation_unavailable",
         408,
         "Confirmation timed out. No reminder was created.",
-        "确认已超时，未创建提醒。",
-        "انتهت مهلة التأكيد. لم يُنشأ التذكير.",
         R.string.sys_misc_weekly_refusal_timeout,
         MobileExecutionStatus.TIMED_OUT,
     ),
@@ -166,8 +136,6 @@ private enum class Refusal(
         "user_cancelled",
         409,
         "The user declined to create the reminder.",
-        "已取消创建提醒。",
-        "أُلغي إنشاء التذكير.",
         R.string.sys_misc_weekly_refusal_declined,
         MobileExecutionStatus.CANCELLED_BY_USER,
     ),
@@ -175,8 +143,6 @@ private enum class Refusal(
         "cancelled",
         409,
         "The task stopped.",
-        "任务已停止。",
-        "توقّفت المهمة.",
         R.string.sys_misc_weekly_refusal_stopped,
         MobileExecutionStatus.CANCELLED_BY_USER,
     ),
@@ -184,8 +150,6 @@ private enum class Refusal(
         "bridge_error",
         500,
         "The phone could not prepare the reminder.",
-        "未能准备提醒，请检查本机提醒设置。",
-        "تعذّر إعداد التذكير. تحقّق من إعدادات التذكيرات على الهاتف.",
         R.string.sys_misc_weekly_refusal_failed,
         MobileExecutionStatus.FAILED,
     ),
@@ -193,19 +157,15 @@ private enum class Refusal(
         "outcome_unknown",
         500,
         "Could not confirm creation. Check the phone's reminder list.",
-        "未能确认是否创建成功，请查看本机提醒列表。",
-        "تعذّر تأكيد إنشاء التذكير. تحقّق من قائمة التذكيرات على الهاتف.",
         R.string.sys_misc_weekly_refusal_unknown,
         MobileExecutionStatus.FAILED,
     ),
     ;
 
     fun message(
+        context: Context,
         locale: HermesLocale,
-        context: Context? = null,
-    ): String =
-        context?.forHermesLocale(locale)?.resources?.getString(stringRes)
-            ?: locale.weeklyText(chinese, english, arabic)
+    ): String = context.forHermesLocale(locale).resources.getString(stringRes)
 
     fun response(consumed: Boolean = false) =
         LocalCalendarResponse(status, JSONObject().put("code", code).put("error", english), onceConsumedBySelf = consumed)
@@ -226,11 +186,10 @@ private fun MobileScopedAction.AlarmCreate.weeklyReview(
     deadline: Long,
     reason: ConfirmationReason,
     reasonText: String,
-    context: Context? = null,
+    context: Context,
 ): MobileActionReview {
     if (locale == HermesLocale.ZH_CN) return review(zone, deadline, reason, reasonText, existing = null)
-    val res = context?.forHermesLocale(locale)?.resources
-    val ar = locale == HermesLocale.AR
+    val res = context.forHermesLocale(locale).resources
 
     fun isolate(value: String) = if (locale.isRtl) "\u2068$value\u2069" else value
 
@@ -240,12 +199,7 @@ private fun MobileScopedAction.AlarmCreate.weeklyReview(
             HermesLocale.JA -> "、"
             else -> ", "
         }
-    val dayLocale =
-        when {
-            res != null -> locale.pinnedResourceLocale()
-            ar -> Locale.forLanguageTag("ar")
-            else -> Locale.ENGLISH
-        }
+    val dayLocale = locale.pinnedResourceLocale()
     val days =
         DayOfWeek.entries
             .filter { it.name.lowercase() in alarm.weekdays }
@@ -256,40 +210,19 @@ private fun MobileScopedAction.AlarmCreate.weeklyReview(
         buildList {
             add(reasonText)
             add(isolate(alarm.label))
-            add(
-                res?.getString(R.string.sys_misc_weekly_review_schedule, days, local)
-                    ?: if (ar) "أسبوعيًا · $days · $local" else "Weekly · $days · $local",
-            )
-            add(
-                res?.getString(R.string.sys_misc_weekly_review_first, first)
-                    ?: if (ar) "التذكير الأول · $first" else "First reminder · $first",
-            )
+            add(res.getString(R.string.sys_misc_weekly_review_schedule, days, local))
+            add(res.getString(R.string.sys_misc_weekly_review_first, first))
             add(isolate(zone.id))
             if (alarm.skipHolidays) {
                 val region = requireNotNull(alarm.holidayRegion)
-                add(
-                    res?.getString(R.string.sys_misc_weekly_review_skip_holidays, isolate(region))
-                        ?: if (ar) "تخطّي العطلات الرسمية · ${isolate(region)}" else "Skip public holidays · $region",
-                )
+                add(res.getString(R.string.sys_misc_weekly_review_skip_holidays, isolate(region)))
                 weeklyHolidayYears(region)?.last?.let { year ->
-                    add(
-                        res?.getString(R.string.sys_misc_weekly_review_holiday_pause, year)
-                            ?: if (ar) {
-                                "يتوقّف التذكير مؤقتًا بعد نهاية $year لحين تحديث التقويم."
-                            } else {
-                                "Pauses after $year until the calendar is updated."
-                            },
-                    )
+                    add(res.getString(R.string.sys_misc_weekly_review_holiday_pause, year))
                 }
             }
-            add(
-                res?.getString(R.string.sys_misc_weekly_review_delivery)
-                    ?: if (ar) "إشعار من التطبيق. لن تتغيّر منبّهات النظام." else "App notification. System alarms stay unchanged.",
-            )
+            add(res.getString(R.string.sys_misc_weekly_review_delivery))
         }
-    val title =
-        res?.getString(R.string.sys_misc_weekly_review_title)
-            ?: if (ar) "هل تريد إعداد تذكير أسبوعي؟" else "Set a weekly reminder?"
+    val title = res.getString(R.string.sys_misc_weekly_review_title)
     return MobileActionReview(title, details.joinToString("\n"), deadline, reason)
 }
 
@@ -297,31 +230,14 @@ private fun MobileAction.Alarm.confirmationReason(
     locale: HermesLocale,
     zone: ZoneId,
     ambiguous: Boolean,
-    context: Context? = null,
+    context: Context,
 ): String {
-    val res = context?.forHermesLocale(locale)?.resources
+    val res = context.forHermesLocale(locale).resources
     return when {
-        !ambiguous ->
-            res?.getString(R.string.sys_misc_weekly_confirm_setting)
-                ?: locale.weeklyText(
-                    "已按你的设置为重复提醒启用每次确认。",
-                    "Your settings require confirmation for this reminder.",
-                    "تتطلّب إعداداتك تأكيد هذا التذكير.",
-                )
+        !ambiguous -> res.getString(R.string.sys_misc_weekly_confirm_setting)
         whenDue.atZone(zone).toLocalTime() == LocalTime.parse(localTime) ->
-            res?.getString(R.string.sys_misc_weekly_confirm_dst_repeat)
-                ?: locale.weeklyText(
-                    "当天的本地时间会重复，提醒只响一次。请核对首次提醒时刻。",
-                    "The local time occurs twice. Check the first reminder time. The reminder will run only once that day.",
-                    "يتكرّر هذا الوقت المحلي. تحقّق من موعد التذكير الأول. سيصلك تذكير واحد فقط في ذلك اليوم.",
-                )
-        else ->
-            res?.getString(R.string.sys_misc_weekly_confirm_dst_skip)
-                ?: locale.weeklyText(
-                    "当天的本地时间会跳过所选时刻。请核对首次提醒时刻。",
-                    "The clock skips the requested time. Check the first reminder time.",
-                    "ستتخطّى الساعة الوقت المطلوب. تحقّق من موعد التذكير الأول.",
-                )
+            res.getString(R.string.sys_misc_weekly_confirm_dst_repeat)
+        else -> res.getString(R.string.sys_misc_weekly_confirm_dst_skip)
     }
 }
 
@@ -339,7 +255,7 @@ internal class LocalWeeklyReminderAction(
     private val confirmer: LocalCalendarConfirmer = LocalCalendarConfirmationHub,
     private val now: () -> Long = System::currentTimeMillis,
     private val zone: () -> ZoneId = ZoneId::systemDefault,
-    private val context: Context? = null,
+    private val context: Context,
 ) : WeeklyReminderExecutor {
     private val coordinator = MobileExecutionCoordinator(store, now)
     private val policy = MobileGrantPolicyEngine(store, coordinator)
@@ -401,7 +317,7 @@ internal class LocalWeeklyReminderAction(
         val blocked = handler.scheduleRefusal()
         if (blocked != null && blocked != ReminderRefusal.PERMISSION) return blocked.weeklyRefusal().response()
         val language = locale()
-        val localizedRes = this@LocalWeeklyReminderAction.context?.forHermesLocale(language)?.resources
+        val localizedRes = this@LocalWeeklyReminderAction.context.forHermesLocale(language).resources
         val requestAccess =
             MobileActionAccessRequest(
                 subject = subject,
@@ -459,12 +375,7 @@ internal class LocalWeeklyReminderAction(
                     MobileGrantDecision.RequireConfirmation(
                         ConfirmationReason.USER_ALWAYS_ASK,
                         grant,
-                        localizedRes?.getString(R.string.sys_misc_weekly_session_confirm)
-                            ?: language.weeklyText(
-                                "当前会话要求每次确认。",
-                                "This conversation requires confirmation for each action.",
-                                "تتطلّب هذه المحادثة تأكيد كل إجراء.",
-                            ),
+                        localizedRes.getString(R.string.sys_misc_weekly_session_confirm),
                     )
                 else -> null
             }
@@ -473,9 +384,7 @@ internal class LocalWeeklyReminderAction(
                 request = requestAccess,
                 grant = grant,
                 autonomous = confirmation == null,
-                scopeSummary =
-                    localizedRes?.getString(R.string.sys_misc_weekly_scope_summary)
-                        ?: language.weeklyText("创建每周应用提醒", "Create weekly app reminder", "إنشاء تذكير أسبوعي في التطبيق"),
+                scopeSummary = localizedRes.getString(R.string.sys_misc_weekly_scope_summary),
                 initialStatus = if (confirmation == null) MobileExecutionStatus.RUNNING else MobileExecutionStatus.AWAITING_CONFIRMATION,
                 expectedSubjectGeneration = access.generation.subject,
                 expectedCapabilityGeneration = access.generation.capability,
@@ -509,7 +418,7 @@ internal class LocalWeeklyReminderAction(
 
         fun fail(reason: Refusal): LocalCalendarResponse {
             val failure = if (writing) Refusal.UNKNOWN else reason
-            val message = failure.message(language, this@LocalWeeklyReminderAction.context)
+            val message = failure.message(this@LocalWeeklyReminderAction.context, language)
             coordinator.completeFailed(handle, message, failure.outcome, outcomeIfStopped = message)
             return failure.response(handle.consumedBySelf.get())
         }
@@ -555,15 +464,8 @@ internal class LocalWeeklyReminderAction(
                 }
             coordinator.completeSucceeded(
                 handle,
-                localizedRes?.getString(R.string.sys_misc_weekly_created)
-                    ?: language.weeklyText("已创建每周应用提醒", "Weekly app reminder created.", "تم إنشاء تذكير أسبوعي في التطبيق."),
-                outcomeIfStopped =
-                    localizedRes?.getString(R.string.sys_misc_weekly_created_stopped)
-                        ?: language.weeklyText(
-                            "每周提醒已创建，可在本机提醒列表中取消。",
-                            "Weekly reminder created. You can cancel it in the phone's reminder list.",
-                            "تم إنشاء التذكير الأسبوعي. يمكنك إلغاؤه من قائمة التذكيرات على الهاتف.",
-                        ),
+                localizedRes.getString(R.string.sys_misc_weekly_created),
+                outcomeIfStopped = localizedRes.getString(R.string.sys_misc_weekly_created_stopped),
             )
             return LocalCalendarResponse(200, receipt, committed = true, onceConsumedBySelf = handle.consumedBySelf.get())
         } catch (cancelled: CancellationException) {

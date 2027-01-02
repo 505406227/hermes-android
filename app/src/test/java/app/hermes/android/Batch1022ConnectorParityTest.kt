@@ -287,7 +287,15 @@ class Batch1022ConnectorParityTest {
             )
         assertTrue(legacyOnly.hasLegacyUnsupportedOperationsOnly())
         assertFalse(legacyOnly.isPermittingAt(baseWallMs))
-        assertEquals("旧规则 · 点此撤销", formatCompactGrantedSummary(MobileCapability.CALENDAR, legacyOnly, baseWallMs))
+        assertEquals(
+            "旧规则 · 点此撤销",
+            formatCompactGrantedSummary(
+                MobileCapability.CALENDAR,
+                legacyOnly,
+                baseWallMs,
+                context = TestXmlResources.contextFor(HermesLocale.ZH_CN),
+            ),
+        )
         assertTrue(store.activeGrantsFor(subject, baseWallMs).any { it.grantId == legacyOnly.grantId })
         assertFalse(hasAnyPermittingGrant(store, subject, baseWallMs))
         assertFalse(hasPersistentGrant(store, subject, baseWallMs))
@@ -318,6 +326,7 @@ class Batch1022ConnectorParityTest {
                 dataScope = mixed.dataScope,
                 allowBackground = false,
                 snapshot = MobileGrantOsPermissionSnapshot(calendarReadGranted = true, calendarWriteGranted = false),
+                context = TestXmlResources.contextFor(HermesLocale.ZH_CN),
             )
         assertTrue(calPerms.none { it.id == "calendar.write" && it.requiredForSelectedConfig })
     }
@@ -326,7 +335,11 @@ class Batch1022ConnectorParityTest {
     fun remindersDeleteUsesCancelAlarmLabelAndSupportsPerOpAlwaysAskOverride() =
         runBlocking {
             withTimeout(5_000L) {
-                assertEquals("取消应用闹钟或倒计时", operationLabelFor(MobileCapability.REMINDERS, MobileOperationType.DELETE))
+                val zhContext = TestXmlResources.contextFor(HermesLocale.ZH_CN)
+                assertEquals(
+                    "取消应用闹钟或倒计时",
+                    operationLabelFor(MobileCapability.REMINDERS, MobileOperationType.DELETE, context = zhContext),
+                )
                 val sanitized =
                     buildSanitizedEditorGrant(
                         grantId = "rem-1",
@@ -343,7 +356,7 @@ class Batch1022ConnectorParityTest {
                 val grant = requireNotNull(sanitized)
                 assertTrue("alarms.manage" in ConnectorWireRegistration.fromActiveGrants(listOf(grant)).grants)
                 assertTrue(
-                    formatCompactGrantedSummary(MobileCapability.REMINDERS, grant, baseWallMs)
+                    formatCompactGrantedSummary(MobileCapability.REMINDERS, grant, baseWallMs, context = zhContext)
                         .contains("取消应用闹钟或倒计时"),
                 )
 

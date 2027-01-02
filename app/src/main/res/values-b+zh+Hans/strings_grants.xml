@@ -326,4 +326,18 @@
     <string name="grants_calendar_write_action_retryable">重新申请日历写入</string>
     <string name="grants_calendar_write_action_default">申请日历读写权限</string>
     <string name="grants_calendar_write_fallback">替代方式：可仅保留日历读取授权，或通过聊天日程卡片拉起系统日历编辑器手动保存。</string>
+
+    <!-- MobileGrantPermissionRequests & MobileGrantPolicyViews: migrated fallbacks -->
+    <string name="grants_health_require_background_first">请先允许后台执行。</string>
+    <string name="grants_contacts_read_fallback">替代方式：无需开放通讯录，可直接在对话中粘贴所需的联系人姓名、电话或邮箱。</string>
+    <string name="grants_location_source_fallback">替代方式：也可直接在对话中告知所在城市或地址。</string>
+    <string name="grants_location_precise_fallback">替代方式：可改选「城市 / 大约位置」，或直接在对话中手动输入位置。</string>
+    <string name="grants_location_coarse_fallback">替代方式：不开启定位权限时，可直接在对话中告知所在城市。</string>
+    <string name="grants_reminders_notifications_fallback">替代方式：未开启通知时，本应用私有提醒清单仍可管理；定时闹钟与倒计时可直接在系统时钟设置。</string>
+    <string name="grants_reminders_exact_alarm_fallback">替代方式：未开启精确闹钟时，私有提醒清单仍正常读写；闹钟与倒计时可在系统时钟手动设置。</string>
+    <string name="grants_health_read_fallback">替代方式：未授权的指标将不会返回，也可直接在对话中手动告知相关数据。</string>
+    <string name="grants_health_write_fallback">替代方式：未开启写入时可仅保留健康读取，或在健康应用中手动记录。</string>
+    <string name="grants_files_all_fallback">替代方式：推荐使用「指定文件夹」，仅向此伙伴开放明确目录。</string>
+    <string name="grants_files_folders_fallback">替代方式：也可在对话附件面板中按次主动发送单个文件。</string>
+    <string name="grants_files_folders_write_fallback">替代方式：保留只读权限，仅勾选「读取」或「执行」。</string>
 </resources>

@@ -47,10 +47,20 @@ class PhotoIntakeTest {
         damaged.getJSONObject(0).put("contentDigest", "unverified")
         assertNull(decodeComposerAttachments(damaged).single().contentDigest)
         val batch = SharedContentBatch("id", listOf(duplicate))
-        assertEquals("草稿中已有的相同附件不会重复加入。", batch.versionNotice(merged))
-        assertEquals("将保留新旧附件。可在草稿中逐份预览或移除。", batch.versionNotice(listOf(legacy)))
-        assertEquals("将保留新旧附件。可在草稿中逐份预览或移除。", batch.versionNotice(merged) { it !== fresh })
-        assertNull(batch.versionNotice(emptyList()))
+        val context = TestXmlResources.contextFor(HermesLocale.ZH_CN)
+        assertEquals(
+            "草稿中已有的相同附件不会重复加入。",
+            batch.versionNotice(context, merged, HermesLocale.ZH_CN),
+        )
+        assertEquals(
+            "将保留新旧附件。可在草稿中逐份预览或移除。",
+            batch.versionNotice(context, listOf(legacy), HermesLocale.ZH_CN),
+        )
+        assertEquals(
+            "将保留新旧附件。可在草稿中逐份预览或移除。",
+            batch.versionNotice(context, merged, HermesLocale.ZH_CN) { it !== fresh },
+        )
+        assertNull(batch.versionNotice(context, emptyList(), HermesLocale.ZH_CN))
     }
 
     @Test fun reselectingTheSameVersionRepairsOnlyTheUnreadableCopyInPlace() {
@@ -68,9 +78,18 @@ class PhotoIntakeTest {
     }
 
     @Test fun recentPhotoRetryExplainsHowToReplaceOnlyTheDraftCopy() {
-        assertTrue(recentPhotoVersionNotice(HermesLocale.ZH_CN).contains("草稿"))
-        assertTrue(recentPhotoVersionNotice(HermesLocale.AR).contains("المسودة"))
-        assertTrue(recentPhotoVersionNotice(HermesLocale.EN).contains("draft"))
+        assertTrue(
+            recentPhotoVersionNotice(
+                TestXmlResources.contextFor(HermesLocale.ZH_CN),
+                HermesLocale.ZH_CN,
+            ).contains("草稿"),
+        )
+        assertTrue(
+            recentPhotoVersionNotice(TestXmlResources.contextFor(HermesLocale.AR), HermesLocale.AR).contains("المسودة"),
+        )
+        assertTrue(
+            recentPhotoVersionNotice(TestXmlResources.contextFor(HermesLocale.EN), HermesLocale.EN).contains("draft"),
+        )
     }
 
     @Test fun recentPhotoMarksSkipLostCopiesWithoutRenumberingTheRestOfTheDraft() {
@@ -167,8 +186,18 @@ class PhotoIntakeTest {
     }
 
     @Test fun guidanceDoesNotLeakProviderPaths() {
-        assertTrue(attachmentFailure(IOException("/private/photo.jpg ENOSPC")).contains("释放空间"))
-        assertTrue(attachmentFailure(SecurityException(), sharing = true).contains("重新分享"))
-        assertFalse(attachmentFailure(IOException("/private/photo.jpg")).contains("private"))
+        val context = TestXmlResources.contextFor(HermesLocale.ZH_CN)
+        assertTrue(
+            attachmentFailure(context, IOException("/private/photo.jpg ENOSPC"), HermesLocale.ZH_CN)
+                .contains("释放空间"),
+        )
+        assertTrue(
+            attachmentFailure(context, SecurityException(), HermesLocale.ZH_CN, sharing = true)
+                .contains("重新分享"),
+        )
+        assertFalse(
+            attachmentFailure(context, IOException("/private/photo.jpg"), HermesLocale.ZH_CN)
+                .contains("private"),
+        )
     }
 }

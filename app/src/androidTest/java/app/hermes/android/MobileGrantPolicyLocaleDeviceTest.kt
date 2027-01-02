@@ -165,4 +165,41 @@ class MobileGrantPolicyLocaleDeviceTest {
             assertEquals("de", composeLocaleLang)
         }
     }
+
+    @Test
+    fun missingGermanTranslationWithChineseOsSecondaryFallsBackToEnglish() {
+        val testBase = InstrumentationRegistry.getInstrumentation().context
+        val zhHansCn = Locale.forLanguageTag("zh-Hans-CN")
+        val multiConfig =
+            Configuration(testBase.resources.configuration).apply {
+                setLocales(LocaleList(Locale.GERMAN, zhHansCn))
+            }
+        val multiLocaleTestContext = testBase.createConfigurationContext(multiConfig)
+        val probeId = app.hermes.android.test.R.string.test_locale_fallback_probe
+        assertEquals(
+            2,
+            multiLocaleTestContext.resources.configuration.locales
+                .size(),
+        )
+        // Without single-locale pinning, secondary zh-Hans-CN bleeds through for a key missing in German.
+        assertEquals("中文次选不应命中", multiLocaleTestContext.getString(probeId))
+        assertEquals(
+            "中文次选不应命中",
+            multiLocaleTestContext.forHermesLocale(HermesLocale.ZH_CN).getString(probeId),
+        )
+        assertEquals(
+            "English fallback probe",
+            multiLocaleTestContext.forHermesLocale(HermesLocale.DE).getString(probeId),
+        )
+
+        ui.setContent {
+            CompositionLocalProvider(LocalContext provides multiLocaleTestContext) {
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = HermesLocale.DE) {
+                    Text(stringResource(probeId))
+                }
+            }
+        }
+        ui.onNodeWithText("English fallback probe").assertIsDisplayed()
+        ui.onNodeWithText("中文次选不应命中").assertDoesNotExist()
+    }
 }

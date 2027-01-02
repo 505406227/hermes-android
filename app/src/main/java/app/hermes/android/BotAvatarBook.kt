@@ -199,8 +199,23 @@ internal class BotAvatarBook internal constructor(
                 withContext(NonCancellable) {
                     val saved = withContext(ioDispatcher) { replace(key, prior, next) }
                     check(saved) { "头像已变化或无法写入，请重新打开后重试" }
+                    keep = next.files + prior.files
+                    var permittedError: Throwable? = null
+                    val allowed =
+                        if (closed || !owner.isActive || requests[profile] !== request) {
+                            false
+                        } else {
+                            try {
+                                permitted()
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (err: Throwable) {
+                                permittedError = err
+                                false
+                            }
+                        }
                     val published =
-                        if (closed || !owner.isActive || requests[profile] !== request || !permitted()) {
+                        if (!allowed) {
                             false
                         } else {
                             synchronized(stateLock) {
@@ -214,7 +229,6 @@ internal class BotAvatarBook internal constructor(
                             }
                         }
                     if (!published) {
-                        keep = next.files + prior.files
                         val (rolledBack, keptFiles) =
                             withContext(ioDispatcher) {
                                 val restored =
@@ -242,10 +256,16 @@ internal class BotAvatarBook internal constructor(
                                 restored to retained
                             }
                         keep = keptFiles
-                        if (rolledBack) {
-                            error("Bot 已更换，请重新选择")
+                        val failure = permittedError
+                        if (failure != null) {
+                            if (!rolledBack) {
+                                failure.addSuppressed(IllegalStateException("头像已写入但未能撤销，请重新打开查看"))
+                            }
+                            throw failure
+                        } else if (!rolledBack) {
+                            throw IllegalStateException("头像已写入但未能撤销，请重新打开查看")
                         } else {
-                            error("头像已写入但未能撤销，请重新打开查看")
+                            throw IllegalStateException("Bot 已更换，请重新选择")
                         }
                     }
                     discard = prior.files - next.files

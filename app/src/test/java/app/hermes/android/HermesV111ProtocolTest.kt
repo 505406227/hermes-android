@@ -25,6 +25,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class HermesV111ProtocolTest {
+    private val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
+
     private fun fakeClient(handler: (okhttp3.Request) -> Response): OkHttpClient =
         OkHttpClient
             .Builder()
@@ -303,7 +305,7 @@ class HermesV111ProtocolTest {
         assertEquals("日报", firstJob.name)
 
         // Review model renders host_access, source labels, mount paths, unknown effect states, and job summaries.
-        val review = buildApprovalReviewModel(parsed.toPart(), resolvedDevice = null)
+        val review = buildApprovalReviewModel(parsed.toPart(), resolvedDevice = null, resources = zhRes)
         val boundaryFact = review.scopeFacts.first { it.label == "执行边界" }.value
         assertTrue(boundaryFact.contains("含宿主访问权限"))
         assertTrue(boundaryFact.contains("[已核实]"))
@@ -316,6 +318,7 @@ class HermesV111ProtocolTest {
             buildApprovalReviewModel(
                 parsed.toPart().copy(effect = ApprovalEffect("send", emptyList(), null, null, emptyList())),
                 resolvedDevice = null,
+                resources = zhRes,
             )
         assertTrue(
             emptyRecipientsReview.scopeFacts
@@ -331,7 +334,7 @@ class HermesV111ProtocolTest {
             parsed.toPart().copy(
                 edit = ApprovalEditPreview("notes.md", listOf("notes.md"), "a", "b", isPatch = false),
             )
-        val editReview = buildApprovalReviewModel(editCard, resolvedDevice = null)
+        val editReview = buildApprovalReviewModel(editCard, resolvedDevice = null, resources = zhRes)
         assertTrue(editReview.scopeFacts.any { it.label == "运行位置" })
         assertTrue(editReview.scopeFacts.any { it.label == "执行边界" })
         assertTrue(editReview.scopeFacts.any { it.label == "触发原因" })
@@ -340,14 +343,14 @@ class HermesV111ProtocolTest {
         assertTrue(editReview.scopeFacts.any { it.label == "规则建议" })
 
         val editUnavailableCard = parsed.toPart().copy(edit = null, editUnavailable = true)
-        val unavailReview = buildApprovalReviewModel(editUnavailableCard, resolvedDevice = null)
+        val unavailReview = buildApprovalReviewModel(editUnavailableCard, resolvedDevice = null, resources = zhRes)
         assertTrue(unavailReview.scopeFacts.any { it.label == "执行边界" })
         assertTrue(unavailReview.scopeFacts.any { it.label == "操作影响" })
         assertTrue(unavailReview.scopeFacts.any { it.label == "关联任务" })
         assertTrue(unavailReview.scopeFacts.any { it.label == "规则建议" })
 
         // Floating bubble renders all v1.1.1 fields and routes high-impact cards to full session review.
-        val bubbleFull = buildBubbleDirectApproval(parsed.toPart(), NativeChatContract.SessionAuthority)
+        val bubbleFull = buildBubbleDirectApproval(parsed.toPart(), NativeChatContract.SessionAuthority, resources = zhRes)
         assertFalse(bubbleFull.canApproveInline)
         assertTrue(bubbleFull.canDenyInline)
         assertTrue(bubbleFull.summary.contains("运行位置："))
@@ -368,7 +371,7 @@ class HermesV111ProtocolTest {
                         network = ApprovalBoundaryNetwork("on", "verified"),
                     ),
             )
-        assertFalse(buildBubbleDirectApproval(hostAccessOnly, NativeChatContract.SessionAuthority).canApproveInline)
+        assertFalse(buildBubbleDirectApproval(hostAccessOnly, NativeChatContract.SessionAuthority, resources = zhRes).canApproveInline)
         val unrestrictedNet =
             parsedClean.toPart().copy(
                 boundary =
@@ -379,13 +382,13 @@ class HermesV111ProtocolTest {
                         network = ApprovalBoundaryNetwork("unrestricted", "verified"),
                     ),
             )
-        assertFalse(buildBubbleDirectApproval(unrestrictedNet, NativeChatContract.SessionAuthority).canApproveInline)
+        assertFalse(buildBubbleDirectApproval(unrestrictedNet, NativeChatContract.SessionAuthority, resources = zhRes).canApproveInline)
         val effectOnly =
             parsedClean.toPart().copy(
                 effect = ApprovalEffect("send", listOf("alice@example.com"), "me@example.com", true, emptyList()),
             )
-        assertFalse(buildBubbleDirectApproval(effectOnly, NativeChatContract.SessionAuthority).canApproveInline)
-        assertTrue(buildBubbleDirectApproval(parsedClean.toPart(), NativeChatContract.SessionAuthority).canApproveInline)
+        assertFalse(buildBubbleDirectApproval(effectOnly, NativeChatContract.SessionAuthority, resources = zhRes).canApproveInline)
+        assertTrue(buildBubbleDirectApproval(parsedClean.toPart(), NativeChatContract.SessionAuthority, resources = zhRes).canApproveInline)
 
         // Redact-before-truncate prevents cutting secrets in half on all fields, including HTTP error details.
         val tailSecret =
@@ -548,7 +551,9 @@ class HermesV111ProtocolTest {
         assertFalse(oversizedPath.allowPermanent)
         assertFalse("session" in oversizedPath.choices)
         assertFalse(isConcreteApprovalTarget(APPROVAL_OVERSIZED_PLACEHOLDER))
-        assertFalse(buildBubbleDirectApproval(oversizedPath.toPart(), NativeChatContract.SessionAuthority).canApproveInline)
+        assertFalse(
+            buildBubbleDirectApproval(oversizedPath.toPart(), NativeChatContract.SessionAuthority, resources = zhRes).canApproveInline,
+        )
 
         val oversizedHost =
             requireNotNull(
@@ -623,6 +628,7 @@ class HermesV111ProtocolTest {
                     choices = listOf("once", "deny"),
                 ),
                 NativeChatContract.SessionAuthority,
+                resources = zhRes,
             )
         assertFalse(bubbleInvisibleBearer.summary.contains("secretToken123"))
         assertFalse(bubbleInvisibleBearer.summary.contains("pwHidden"))
@@ -657,6 +663,7 @@ class HermesV111ProtocolTest {
                         ),
                 ),
                 resolvedDevice = null,
+                resources = zhRes,
             )
         assertEquals(
             "不可用（请打开原会话核对）",
@@ -723,6 +730,7 @@ class HermesV111ProtocolTest {
                         ),
                 ),
                 NativeChatContract.SessionAuthority,
+                resources = zhRes,
             )
         assertFalse(bubbleHostInv.summary.contains("secretToken123"))
         assertFalse(bubbleHostInv.summary.contains("flagSecret"))
@@ -754,6 +762,7 @@ class HermesV111ProtocolTest {
                         ),
                 ),
                 NativeChatContract.SessionAuthority,
+                resources = zhRes,
             )
         assertFalse(unknownScopeBubble.canApproveInline)
         val unavailableBoundaryBubble =
@@ -768,6 +777,7 @@ class HermesV111ProtocolTest {
                         ),
                 ),
                 NativeChatContract.SessionAuthority,
+                resources = zhRes,
             )
         assertFalse(unavailableBoundaryBubble.canApproveInline)
 
@@ -782,6 +792,7 @@ class HermesV111ProtocolTest {
                     path = "user:pathSecret@mail.test",
                 ),
                 resolvedDevice = null,
+                resources = zhRes,
             )
         assertFalse(bareAddressReview.commandText.contains("cmdSecret"))
         assertFalse(bareAddressReview.summaryText.contains("descSecret"))
@@ -833,14 +844,14 @@ class HermesV111ProtocolTest {
                 effect = ApprovalEffect("send", listOf("\u200B"), "me@example.com", true, emptyList()),
             )
         assertTrue(
-            buildApprovalReviewModel(invisibleRecipPart, resolvedDevice = null)
+            buildApprovalReviewModel(invisibleRecipPart, resolvedDevice = null, resources = zhRes)
                 .scopeFacts
                 .first { it.label == "操作影响" }
                 .value
                 .contains("对象：未知"),
         )
         assertTrue(
-            buildBubbleDirectApproval(invisibleRecipPart, NativeChatContract.SessionAuthority)
+            buildBubbleDirectApproval(invisibleRecipPart, NativeChatContract.SessionAuthority, resources = zhRes)
                 .summary
                 .contains("对象：未知"),
         )
@@ -849,6 +860,7 @@ class HermesV111ProtocolTest {
             buildBubbleDirectApproval(
                 parsedClean.toPart().copy(why = APPROVAL_OVERSIZED_PLACEHOLDER),
                 NativeChatContract.SessionAuthority,
+                resources = zhRes,
             )
         assertFalse(bubbleOversizedWhy.canApproveInline)
         val bubbleOversizedMount =
@@ -863,6 +875,7 @@ class HermesV111ProtocolTest {
                         ),
                 ),
                 NativeChatContract.SessionAuthority,
+                resources = zhRes,
             )
         assertFalse(bubbleOversizedMount.canApproveInline)
 
@@ -1362,7 +1375,7 @@ class HermesV111ProtocolTest {
                     effect = ApprovalEffect("send", listOf(sp), sp, true, emptyList()),
                 )
             val effectFact =
-                buildApprovalReviewModel(directBlankEffect, resolvedDevice = null)
+                buildApprovalReviewModel(directBlankEffect, resolvedDevice = null, resources = zhRes)
                     .scopeFacts
                     .first { it.label == "操作影响" }
                     .value
@@ -1409,19 +1422,21 @@ class HermesV111ProtocolTest {
                 Part.Approval("d6", APPROVAL_OVERSIZED_PLACEHOLDER, "", listOf("once", "deny")),
             )
         for (part in directCases) {
-            val model = buildApprovalReviewModel(part, resolvedDevice = null)
+            val model = buildApprovalReviewModel(part, resolvedDevice = null, resources = zhRes)
             assertTrue("Expected missingAction=true for ${part.requestId}", model.missingAction)
         }
         val oversizedPathModel =
             buildApprovalReviewModel(
                 Part.Approval("d3", "", "", listOf("once", "deny"), path = APPROVAL_OVERSIZED_PLACEHOLDER),
                 resolvedDevice = null,
+                resources = zhRes,
             )
         assertTrue(oversizedPathModel.scopeFacts.any { it.label == "路径" && it.value == APPROVAL_OVERSIZED_PLACEHOLDER })
         val oversizedHostModel =
             buildApprovalReviewModel(
                 Part.Approval("d4", "", "", listOf("once", "deny"), host = APPROVAL_OVERSIZED_PLACEHOLDER),
                 resolvedDevice = null,
+                resources = zhRes,
             )
         assertTrue(oversizedHostModel.scopeFacts.any { it.label == "目标主机" && it.value == APPROVAL_OVERSIZED_PLACEHOLDER })
     }
@@ -1481,10 +1496,10 @@ class HermesV111ProtocolTest {
                     why = "\u200B",
                     effect = ApprovalEffect("send", listOf("bob@example.com"), "me@example.com", true, listOf("\u200B")),
                 )
-            val metaModel = buildApprovalReviewModel(invisibleMeta, resolvedDevice = null)
+            val metaModel = buildApprovalReviewModel(invisibleMeta, resolvedDevice = null, resources = zhRes)
             assertTrue(metaModel.scopeFacts.none { it.label == "运行位置" || it.label == "触发原因" })
             assertFalse(
-                buildBubbleDirectApproval(invisibleMeta, NativeChatContract.SessionAuthority)
+                buildBubbleDirectApproval(invisibleMeta, NativeChatContract.SessionAuthority, resources = zhRes)
                     .summary
                     .contains("未读取："),
             )
@@ -1512,7 +1527,12 @@ class HermesV111ProtocolTest {
                     ),
                 )
             for (boundary in fullReviewBoundaries) {
-                val bubble = buildBubbleDirectApproval(baseApproval.copy(boundary = boundary), NativeChatContract.SessionAuthority)
+                val bubble =
+                    buildBubbleDirectApproval(
+                        baseApproval.copy(boundary = boundary),
+                        NativeChatContract.SessionAuthority,
+                        resources = zhRes,
+                    )
                 assertFalse("Expected inline approve blocked for $boundary", bubble.canApproveInline)
             }
 
@@ -1627,13 +1647,13 @@ class HermesV111ProtocolTest {
                     ),
             )
         val reviewBoundary =
-            buildApprovalReviewModel(mountPart, resolvedDevice = null)
+            buildApprovalReviewModel(mountPart, resolvedDevice = null, resources = zhRes)
                 .scopeFacts
                 .first { it.label == "执行边界" }
                 .value
         assertTrue("Unexpected blank mount preview in $reviewBoundary", reviewBoundary.contains("仅列出路径：notes["))
         val bubbleSummary =
-            buildBubbleDirectApproval(mountPart, NativeChatContract.SessionAuthority).summary
+            buildBubbleDirectApproval(mountPart, NativeChatContract.SessionAuthority, resources = zhRes).summary
         assertTrue("Unexpected blank mount preview in $bubbleSummary", bubbleSummary.contains("仅列出路径：notes["))
     }
 
@@ -1669,7 +1689,7 @@ class HermesV111ProtocolTest {
                         network = ApprovalBoundaryNetwork("off", "verified"),
                     ),
             )
-        assertTrue(buildBubbleDirectApproval(twoShort, NativeChatContract.SessionAuthority).canApproveInline)
+        assertTrue(buildBubbleDirectApproval(twoShort, NativeChatContract.SessionAuthority, resources = zhRes).canApproveInline)
         val baseBoundary = requireNotNull(twoShort.boundary)
         val threePaths =
             twoShort.copy(
@@ -1678,7 +1698,7 @@ class HermesV111ProtocolTest {
                         mounts = ApprovalBoundaryMounts("listed", "verified", listOf("a", "b", "c"), false),
                     ),
             )
-        assertFalse(buildBubbleDirectApproval(threePaths, NativeChatContract.SessionAuthority).canApproveInline)
+        assertFalse(buildBubbleDirectApproval(threePaths, NativeChatContract.SessionAuthority, resources = zhRes).canApproveInline)
         val longPath =
             twoShort.copy(
                 boundary =
@@ -1686,7 +1706,7 @@ class HermesV111ProtocolTest {
                         mounts = ApprovalBoundaryMounts("listed", "verified", listOf("p".repeat(61)), false),
                     ),
             )
-        assertFalse(buildBubbleDirectApproval(longPath, NativeChatContract.SessionAuthority).canApproveInline)
+        assertFalse(buildBubbleDirectApproval(longPath, NativeChatContract.SessionAuthority, resources = zhRes).canApproveInline)
 
         // L4: Punctuation right before ?/# still strips secret path and fragment while preserving punctuation.
         val punctFrag = sanitizeApprovalFreeText("http://u:p@h.test/secretPath)#fragSecret")
@@ -1709,7 +1729,7 @@ class HermesV111ProtocolTest {
                 runsOn = "device",
                 ruleProposal = ApprovalRuleProposal("command_patterns", "profile", listOf("k1")),
             )
-        val schedModel = buildApprovalReviewModel(sched, resolvedDevice = null)
+        val schedModel = buildApprovalReviewModel(sched, resolvedDevice = null, resources = zhRes)
         assertEquals("定时任务审批", schedModel.title)
         assertEquals("你的设备", schedModel.scopeFacts.first { it.label == "运行位置" }.value)
         assertTrue(
@@ -1718,9 +1738,9 @@ class HermesV111ProtocolTest {
                 .value
                 .contains("可在桌面端保存"),
         )
-        val schedEditModel = buildApprovalReviewModel(sched.copy(kind = "schedule_edit"), resolvedDevice = null)
+        val schedEditModel = buildApprovalReviewModel(sched.copy(kind = "schedule_edit"), resolvedDevice = null, resources = zhRes)
         assertEquals("定时任务修改审批", schedEditModel.title)
-        val schedBubble = buildBubbleDirectApproval(sched, NativeChatContract.SessionAuthority).summary
+        val schedBubble = buildBubbleDirectApproval(sched, NativeChatContract.SessionAuthority, resources = zhRes).summary
         assertTrue(schedBubble.contains("你的设备"))
         assertTrue(schedBubble.contains("可在桌面端保存"))
 
@@ -1729,12 +1749,14 @@ class HermesV111ProtocolTest {
             buildApprovalReviewModel(
                 Part.Approval("red", "[REDACTED]", "", listOf("once", "deny")),
                 resolvedDevice = null,
+                resources = zhRes,
             ).missingAction,
         )
         assertFalse(
             buildApprovalReviewModel(
                 Part.Approval("root", "", "", listOf("once", "deny"), kind = "access", path = "/"),
                 resolvedDevice = null,
+                resources = zhRes,
             ).missingAction,
         )
 
@@ -1831,7 +1853,7 @@ class HermesV111ProtocolTest {
             val parsedTrunc = requireNotNull(nativeApproval(truncPayload))
             assertTrue(parsedTrunc.boundary?.mounts?.pathsTruncated == true)
             assertTrue(parsedTrunc.effect?.recipientsTruncated == true)
-            val truncReview = buildApprovalReviewModel(parsedTrunc.toPart(), resolvedDevice = null)
+            val truncReview = buildApprovalReviewModel(parsedTrunc.toPart(), resolvedDevice = null, resources = zhRes)
             assertTrue(
                 truncReview.scopeFacts
                     .first { it.label == "执行边界" }
@@ -1844,7 +1866,8 @@ class HermesV111ProtocolTest {
                     .value
                     .contains("32+ 项"),
             )
-            val truncBubble = buildBubbleDirectApproval(parsedTrunc.toPart(), NativeChatContract.SessionAuthority).summary
+            val truncBubble =
+                buildBubbleDirectApproval(parsedTrunc.toPart(), NativeChatContract.SessionAuthority, resources = zhRes).summary
             assertTrue(truncBubble.contains("64+ 项"))
             assertTrue(truncBubble.contains("32+ 项"))
 
@@ -1853,6 +1876,7 @@ class HermesV111ProtocolTest {
                 buildApprovalReviewModel(
                     Part.Approval("kv-red", "token=[REDACTED]", "", listOf("once", "deny")),
                     resolvedDevice = null,
+                    resources = zhRes,
                 ).missingAction,
             )
         }
@@ -1919,7 +1943,7 @@ class HermesV111ProtocolTest {
                         unreadableTruncated = true,
                     ),
             )
-        val emptyTruncReview = buildApprovalReviewModel(emptyTruncPart, resolvedDevice = null)
+        val emptyTruncReview = buildApprovalReviewModel(emptyTruncPart, resolvedDevice = null, resources = zhRes)
         assertTrue(
             emptyTruncReview.scopeFacts
                 .first { it.label == "执行边界" }
@@ -1938,7 +1962,7 @@ class HermesV111ProtocolTest {
                 .value
                 .contains("未读取：含更多未显示项"),
         )
-        val emptyTruncBubble = buildBubbleDirectApproval(emptyTruncPart, NativeChatContract.SessionAuthority).summary
+        val emptyTruncBubble = buildBubbleDirectApproval(emptyTruncPart, NativeChatContract.SessionAuthority, resources = zhRes).summary
         assertTrue(emptyTruncBubble.contains("仅列出路径（含更多未显示项）"))
         assertTrue(emptyTruncBubble.contains("对象：未知（含更多未显示项）"))
         assertTrue(emptyTruncBubble.contains("未读取：含更多未显示项"))

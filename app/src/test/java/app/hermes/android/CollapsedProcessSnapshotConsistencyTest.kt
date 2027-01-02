@@ -90,9 +90,12 @@ class CollapsedProcessSnapshotConsistencyTest {
         val opened = mutableMapOf<String, Boolean>()
         val fold = buildLiveFoldedRow(emptyList(), buildLiveProcessShape(liveTurn(), parts), opened)
         val group = requireNotNull(fold.header(0))
-        assertEquals("执行过程 · 9 步中有 1 步失败", group.processSummaryText(HermesLocale.ZH_CN))
-        assertEquals("Process · 1 of 9 steps failed", group.processSummaryText(HermesLocale.EN))
-        val ar = group.processSummaryText(HermesLocale.AR)
+        val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
+        val enRes = TestXmlResources.resourcesFor(HermesLocale.EN)
+        val arRes = TestXmlResources.resourcesFor(HermesLocale.AR)
+        assertEquals("执行过程 · 9 步中有 1 步失败", group.processSummaryText(zhRes, HermesLocale.ZH_CN))
+        assertEquals("Process · 1 of 9 steps failed", group.processSummaryText(enRes, HermesLocale.EN))
+        val ar = group.processSummaryText(arRes, HermesLocale.AR)
         assertTrue(ar.contains("خطوات فشلت"))
         assertEquals(listOf(1, 9), ar.filter(Char::isDigit).map(Char::digitToInt))
         assertEquals(2, ar.count { it == '\u2068' })
@@ -100,7 +103,7 @@ class CollapsedProcessSnapshotConsistencyTest {
         assertFalse(fold.showsDetail(2))
         fold.toggle(group)
         for (index in parts.indices) assertTrue(fold.showsDetail(index))
-        assertFalse(group.processSummaryText(HermesLocale.EN).contains("cmd-"))
+        assertFalse(group.processSummaryText(enRes, HermesLocale.EN).contains("cmd-"))
     }
 
     @Test
@@ -116,9 +119,18 @@ class CollapsedProcessSnapshotConsistencyTest {
             val shape = buildLiveProcessShape(liveTurn(), parts)
             val fold = buildLiveFoldedRow(emptyList(), shape, mutableMapOf())
             val group = requireNotNull(fold.header(0))
-            assertEquals("执行过程 · 有步骤未成功", group.processSummaryText(HermesLocale.ZH_CN))
-            assertEquals("Process · A step failed", group.processSummaryText(HermesLocale.EN))
-            assertEquals("التنفيذ · لم تنجح إحدى الخطوات", group.processSummaryText(HermesLocale.AR))
+            assertEquals(
+                "执行过程 · 有步骤未成功",
+                group.processSummaryText(TestXmlResources.resourcesFor(HermesLocale.ZH_CN), HermesLocale.ZH_CN),
+            )
+            assertEquals(
+                "Process · A step failed",
+                group.processSummaryText(TestXmlResources.resourcesFor(HermesLocale.EN), HermesLocale.EN),
+            )
+            assertEquals(
+                "التنفيذ · لم تنجح إحدى الخطوات",
+                group.processSummaryText(TestXmlResources.resourcesFor(HermesLocale.AR), HermesLocale.AR),
+            )
             fold.toggle(group)
             for (index in parts.indices) assertTrue(fold.showsDetail(index))
         }
@@ -135,15 +147,16 @@ class CollapsedProcessSnapshotConsistencyTest {
 
         fun header() = requireNotNull(rows()[1].header(0))
 
+        val enRes = TestXmlResources.resourcesFor(HermesLocale.EN)
         val initial = header()
-        assertEquals("Process · 2 steps", initial.processSummaryText(HermesLocale.EN))
+        assertEquals("Process · 2 steps", initial.processSummaryText(enRes, HermesLocale.EN))
         rows()[1].toggle(initial)
         turn.toolCompleted("call-2", "terminal", 1.0, true, "private result")
-        assertEquals("Process · 1 of 2 steps failed", header().processSummaryText(HermesLocale.EN))
+        assertEquals("Process · 1 of 2 steps failed", header().processSummaryText(enRes, HermesLocale.EN))
         turn.parts += toolPart(3, status = "failed")
-        assertEquals("Process · 2 of 3 steps failed", header().processSummaryText(HermesLocale.EN))
+        assertEquals("Process · 2 of 3 steps failed", header().processSummaryText(enRes, HermesLocale.EN))
         turn.toolCompleted("call-2", "terminal", 1.0, false, "updated result")
-        assertEquals("Process · 1 of 3 steps failed", header().processSummaryText(HermesLocale.EN))
+        assertEquals("Process · 1 of 3 steps failed", header().processSummaryText(enRes, HermesLocale.EN))
         assertEquals(initial.key, header().key)
         assertTrue(rows()[1].showsDetail(0))
     }
@@ -163,8 +176,12 @@ class CollapsedProcessSnapshotConsistencyTest {
         val failed = buildLiveProcessShape(liveTurn(), listOf(toolPart(3, status = "failed")))
         val cells = foldProcessRows(listOf(shape.source, child, failed.source), null)
         val initial = requireNotNull(buildLiveFoldedRow(emptyList(), shape, mutableMapOf()).header(0))
-        assertEquals("Process · 4 steps", initial.processSummaryText(HermesLocale.EN))
-        assertEquals("Process · 1 of 5 steps failed", requireNotNull(cells[0][0]).processSummaryText(HermesLocale.EN))
+        val enRes = TestXmlResources.resourcesFor(HermesLocale.EN)
+        assertEquals("Process · 4 steps", initial.processSummaryText(enRes, HermesLocale.EN))
+        assertEquals(
+            "Process · 1 of 5 steps failed",
+            requireNotNull(cells[0][0]).processSummaryText(enRes, HermesLocale.EN),
+        )
         assertNull(cells[1][0])
         assertSame(cells[0][0], cells[2][0])
     }

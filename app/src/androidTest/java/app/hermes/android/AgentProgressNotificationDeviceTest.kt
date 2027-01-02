@@ -101,6 +101,7 @@ class AgentProgressNotificationDeviceTest {
                 activeAccountId = account,
                 apiLevel = apiLevel,
                 locale = locale,
+                context = context,
             ),
         )
 
@@ -337,13 +338,13 @@ class AgentProgressNotificationDeviceTest {
         publisher.ensureChannel(HermesLocale.EN)
         val enChannel = requireNotNull(manager.getNotificationChannel(AgentProgressNotificationPublisher.CHANNEL_ID))
         assertEquals("Live task progress", enChannel.name?.toString())
-        assertEquals(AgentProgressCopy.channelDescription(HermesLocale.EN), enChannel.description)
+        assertEquals(AgentProgressCopy.channelDescription(HermesLocale.EN, context), enChannel.description)
         assertEquals(NotificationManager.IMPORTANCE_LOW, enChannel.importance)
 
         publisher.ensureChannel(HermesLocale.ZH_CN)
         val zhChannel = requireNotNull(manager.getNotificationChannel(AgentProgressNotificationPublisher.CHANNEL_ID))
         assertEquals("任务实时进度", zhChannel.name?.toString())
-        assertEquals(AgentProgressCopy.channelDescription(HermesLocale.ZH_CN), zhChannel.description)
+        assertEquals(AgentProgressCopy.channelDescription(HermesLocale.ZH_CN, context), zhChannel.description)
         assertEquals(NotificationManager.IMPORTANCE_LOW, zhChannel.importance)
     }
 }

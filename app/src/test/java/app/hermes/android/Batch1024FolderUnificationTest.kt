@@ -166,11 +166,18 @@ class Batch1024FolderUnificationTest {
         assertEquals(setOf(folderA, folderB, folderC), grant.dataScope.fileRoots)
         // Multi-root folder access is independent of single-approval multi-file write.
         assertFalse(grant.dataScope.allowMultiFileWrite)
-        assertFalse(formatScopeSummary(MobileCapability.FILES, grant.dataScope).contains("批量修改"))
+        assertFalse(
+            formatScopeSummary(
+                MobileCapability.FILES,
+                grant.dataScope,
+                context = TestXmlResources.contextFor(HermesLocale.ZH_CN),
+            ).contains("批量修改"),
+        )
     }
 
     @Test
     fun evaluateFilesPermissionsGuidesReadOnlyFolderWithoutBreakingReadAccess() {
+        val zhContext = TestXmlResources.contextFor(HermesLocale.ZH_CN)
         val emptyScope = MobileDataScope(fileAccessTier = FileAccessTier.SPECIFIC_FOLDERS, fileRoots = emptySet())
         val missingFolder =
             evaluateCapabilityPermissionItems(
@@ -180,6 +187,7 @@ class Batch1024FolderUnificationTest {
                 allowBackground = false,
                 snapshot = MobileGrantOsPermissionSnapshot(),
                 availableFolderRootsCount = 0,
+                context = zhContext,
             )
         assertEquals("files.folders", missingFolder.single().id)
         assertEquals("选择共享文件夹", missingFolder.single().actionLabel)
@@ -194,6 +202,7 @@ class Batch1024FolderUnificationTest {
                 snapshot = MobileGrantOsPermissionSnapshot(),
                 availableFolderRootsCount = 1,
                 selectedFolderWritable = false,
+                context = zhContext,
             )
         assertTrue(readOnlyForRead.isEmpty())
 
@@ -206,6 +215,7 @@ class Batch1024FolderUnificationTest {
                 snapshot = MobileGrantOsPermissionSnapshot(),
                 availableFolderRootsCount = 1,
                 selectedFolderWritable = false,
+                context = zhContext,
             )
         assertEquals("files.folders.write", readOnlyForCreate.single().id)
         assertEquals("重新选择并授予写入权限", readOnlyForCreate.single().actionLabel)

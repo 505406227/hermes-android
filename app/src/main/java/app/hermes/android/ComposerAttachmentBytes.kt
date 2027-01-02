@@ -30,7 +30,9 @@ private class UnreadablePhoto : IOException()
 private class AnimatedPhoto : IOException()
 
 internal fun attachmentFailure(
+    context: Context,
     error: Exception,
+    locale: HermesLocale = HermesLocale.ZH_CN,
     sharing: Boolean = false,
 ): String {
     val cause = sharedAttachmentFailure(error)
@@ -38,7 +40,7 @@ internal fun attachmentFailure(
         if (cause == ShareText.FILE_PERMISSION) return "无法访问所选附件，请重新授权或重选"
         if (cause == ShareText.FILE_READ) return "附件读取或保存失败，请检查手机存储后重选"
     }
-    return cause.localized(HermesLocale.ZH_CN)
+    return cause.localized(context, locale)
 }
 
 internal fun sharedAttachmentFailure(error: Exception): ShareText =

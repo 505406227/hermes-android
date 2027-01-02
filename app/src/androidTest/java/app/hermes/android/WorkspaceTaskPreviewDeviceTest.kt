@@ -228,6 +228,7 @@ class WorkspaceTaskPreviewDeviceTest {
                                     f.access,
                                     f.groups,
                                     f.transcripts,
+                                    f.resources,
                                     current = {
                                         if (run == null) {
                                             latest.findExactTarget(target)?.target?.matches(target) == true
@@ -344,7 +345,9 @@ class WorkspaceTaskPreviewDeviceTest {
 
             fun preview() =
                 requireNotNull(
-                    workspaceTaskPreview(target, false, f.nav, f.state, f.access, f.groups, f.transcripts, { true }) { entered.add(it) },
+                    workspaceTaskPreview(target, false, f.nav, f.state, f.access, f.groups, f.transcripts, f.resources, { true }) {
+                        entered.add(it)
+                    },
                 )
             val first = preview()
             var selected by mutableStateOf<WorkspaceTaskPreview?>(first)

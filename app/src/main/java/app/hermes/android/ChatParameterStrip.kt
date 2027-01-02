@@ -185,19 +185,6 @@ internal fun SessionContextSummary.contextTokenCounts(
     locale: HermesLocale,
 ): String = contextTokenCounts(context.forHermesLocale(locale).resources, locale)
 
-internal fun SessionContextSummary.contextTokenCounts(locale: HermesLocale): String {
-    fun number(value: Long?) = value?.let { String.format(Locale.US, "%,d", it) } ?: "—"
-
-    val used = knownUsedTokens
-    val ratio = locale.contextNumber("${number(used)} / ${number(maxTokens.takeIf { it > 0 })}")
-    if (used == null || !estimated) return ratio
-    return when (locale) {
-        HermesLocale.ZH_CN, HermesLocale.SYSTEM -> "约 $ratio"
-        HermesLocale.AR -> "نحو $ratio"
-        else -> "About $ratio"
-    }
-}
-
 internal fun SessionContextSummary.contextPercentLabel(locale: HermesLocale): String? =
     usagePercent?.let { locale.contextNumber(if (estimated) "≈$it%" else "$it%") }
 

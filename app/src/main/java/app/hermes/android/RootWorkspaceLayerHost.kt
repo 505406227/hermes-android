@@ -142,6 +142,9 @@ internal fun RootWorkspaceLayerHost(
             is HermesWorkspace.Directory -> {
                 val currentInbox by rememberUpdatedState(resultHost.inboxItems)
                 val currentFeed by rememberUpdatedState(feedController.feed)
+                val localizedResources by rememberUpdatedState(
+                    (LocalLocalizedContext.current ?: LocalContext.current.forHermesLocale(LocalHermesLocale.current)).resources,
+                )
                 val activityPreview =
                     RootActivityTaskPreviewOwner(
                         state = state,
@@ -163,6 +166,7 @@ internal fun RootWorkspaceLayerHost(
                         currentFeed = { currentFeed },
                         hasPendingReview = hasPendingReview,
                         entryMatchesCurrent = directory.directoryOwner::entryMatchesCurrent,
+                        resourcesProvider = { localizedResources },
                     )
                 CompositionLocalProvider(
                     LocalShelfForkKeys provides workspace.access.currentForkChildKeys(directory.environment.forkLinks),

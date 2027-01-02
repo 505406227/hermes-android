@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Resources
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Handler
@@ -197,10 +198,10 @@ internal fun buildBubbleDirectApproval(
     prompt: Part.Approval,
     contract: NativeChatContract?,
     canAnswer: Boolean = true,
+    resources: Resources,
     locale: HermesLocale = HermesLocale.ZH_CN,
 ): BubbleDirectApproval {
-    val zh = locale == HermesLocale.ZH_CN
-    val copy = approvalUiCopy(locale)
+    val copy = approvalUiCopy(resources)
     val isEdit = prompt.edit != null || prompt.editUnavailable
     val requiresFullReview = approvalRequiresFullReview(prompt)
     val cleanToolName = prompt.toolName?.let(::sanitizeAndRedactMeta).orEmpty()
@@ -211,17 +212,17 @@ internal fun buildBubbleDirectApproval(
     val cleanRisk = prompt.risk?.let(::sanitizeAndRedactMeta).orEmpty()
     val cleanDevice =
         prompt.device
-            ?.let { if (zh) it.zh else it.en }
+            ?.label(resources)
             ?.let(::sanitizeAndRedactMeta)
             ?.takeIf { !isBubbleVisuallyBlank(it) }
     val cleanDescription =
         trimBubbleSpaces(
             sanitizeBubbleApprovalText(
-                formatApprovalDescription(prompt.description, locale).summary,
+                formatApprovalDescription(prompt.description, resources).summary,
             ),
         )
     val cleanRunsOn =
-        formatApprovalRunsOn(prompt.runsOn, locale)
+        formatApprovalRunsOn(prompt.runsOn, resources)
             ?.let(::sanitizeSingleLineMeta)
             .orEmpty()
     val cleanWhy =
@@ -387,7 +388,7 @@ internal fun buildBubbleDirectApproval(
     val lines =
         buildList {
             if (isEdit) {
-                add(sanitizeAndRedactMeta(buildEditApprovalSafeSummary(prompt.edit, prompt.editUnavailable, locale)))
+                add(sanitizeAndRedactMeta(buildEditApprovalSafeSummary(prompt.edit, prompt.editUnavailable, resources)))
                 cleanDevice?.let { add("${copy.bubbleDeviceLabel}$sep$it") }
                 if (cleanRisk.isNotEmpty()) add("${copy.riskLabel}$sep$cleanRisk")
             } else {
@@ -409,7 +410,7 @@ internal fun buildBubbleDirectApproval(
             if (cleanRunsOn.isNotEmpty()) add("${copy.runsOnLabel}$sep$cleanRunsOn")
             boundaryLine?.let { add("${copy.executionBoundaryLabel}$sep$it") }
             if (cleanWhy.isNotEmpty()) {
-                val formatted = formatApprovalWhyReason(cleanWhy, locale)
+                val formatted = formatApprovalWhyReason(cleanWhy, resources)
                 if (formatted != null) {
                     add("${copy.whyLabel}$sep${formatted.shortSummary}")
                 }
@@ -646,6 +647,7 @@ internal fun buildBubbleEmission(
     pausedControl: BubblePhoneControlPaused?,
     pausedToken: Any?,
     pausedEpoch: Long,
+    resources: Resources,
 ): BubbleEmission {
     val allowPausedActions = pausedControl?.allowDirectControls == true
     val pausedActionId = if (allowPausedActions && pausedControl != null) pausedControl.actionId else 0L
@@ -660,6 +662,7 @@ internal fun buildBubbleEmission(
                     prompt,
                     contract,
                     canAnswer = canAnswer,
+                    resources = resources,
                     locale = locale,
                 )
             val (notice, noticeIsError) =
@@ -1148,6 +1151,7 @@ internal class SessionBubbleHost(
                                     pausedControl = pausedControl,
                                     pausedToken = snap.paused?.token,
                                     pausedEpoch = snap.paused?.epoch ?: 0L,
+                                    resources = app.forHermesLocale(snap.locale).resources,
                                 )
                             // Clear prior prompt refs before update() so a thrown update never leaves stale targets.
                             shownInlineAction = null

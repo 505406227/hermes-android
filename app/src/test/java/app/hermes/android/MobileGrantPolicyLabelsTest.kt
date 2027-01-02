@@ -8,21 +8,34 @@ import org.junit.Test
 class MobileGrantPolicyLabelsTest {
     private val cjk = Regex("[\\u4e00-\\u9fff]")
 
+    private fun labels(locale: HermesLocale): MobileGrantPolicyLabels =
+        MobileGrantPolicyLabels(locale, TestXmlResources.resourcesFor(locale))
+
     @Test
     fun partnerQuickActionAndRouteTitleLocalizeAcrossZhEnAr() {
-        assertEquals("打开伙伴快捷操作", HermesLocale.ZH_CN.mobileGrantLabels.openPartnerQuickActions)
-        assertEquals("Open partner quick actions", HermesLocale.EN.mobileGrantLabels.openPartnerQuickActions)
-        assertEquals("فتح الإجراءات السريعة للشريك", HermesLocale.AR.mobileGrantLabels.openPartnerQuickActions)
+        assertEquals("打开伙伴快捷操作", labels(HermesLocale.ZH_CN).openPartnerQuickActions)
+        assertEquals("Open partner quick actions", labels(HermesLocale.EN).openPartnerQuickActions)
+        assertEquals("فتح الإجراءات السريعة للشريك", labels(HermesLocale.AR).openPartnerQuickActions)
 
-        assertEquals("手机能力授权与执行账本", HermesLocale.ZH_CN.mobileGrantLabels.screenTitle)
-        assertEquals("Phone capabilities & execution log", HermesLocale.EN.mobileGrantLabels.screenTitle)
-        assertEquals("صلاحيات الهاتف وسجل التنفيذ", HermesLocale.AR.mobileGrantLabels.screenTitle)
+        assertEquals("手机能力授权与执行账本", labels(HermesLocale.ZH_CN).screenTitle)
+        assertEquals("Phone capabilities & execution log", labels(HermesLocale.EN).screenTitle)
+        assertEquals("صلاحيات الهاتف وسجل التنفيذ", labels(HermesLocale.AR).screenTitle)
     }
 
     @Test
-    fun enAndArOutputsContainNoStrayChineseCharacters() {
-        for (locale in listOf(HermesLocale.EN, HermesLocale.AR)) {
-            val l = locale.mobileGrantLabels
+    fun nonCjkLocalesContainNoStrayChineseCharacters() {
+        val nonCjkLocales =
+            listOf(
+                HermesLocale.EN,
+                HermesLocale.AR,
+                HermesLocale.DE,
+                HermesLocale.ES,
+                HermesLocale.FR,
+                HermesLocale.KO,
+                HermesLocale.PT_BR,
+            )
+        for (locale in nonCjkLocales) {
+            val l = labels(locale)
             val samples =
                 listOf(
                     l.openPartnerQuickActions,
@@ -170,14 +183,14 @@ class MobileGrantPolicyLabelsTest {
 
     @Test
     fun arabicRevokeAndCancelAreDistinct() {
-        val ar = HermesLocale.AR.mobileGrantLabels
+        val ar = labels(HermesLocale.AR)
         assertTrue(ar.revoke != ar.cancel)
         assertTrue(ar.ledgerRevoke != ar.cancel)
     }
 
     @Test
     fun arabicBidiIsolatesDynamicBotAndCalendarNames() {
-        val ar = HermesLocale.AR.mobileGrantLabels
+        val ar = labels(HermesLocale.AR)
         val notice = ar.unpairedNotice("MyBot")
         assertTrue(notice.contains("\u2068MyBot\u2069") || notice.contains("\u2066MyBot\u2069"))
         val cal1 =
@@ -199,12 +212,16 @@ class MobileGrantPolicyLabelsTest {
 
     @Test
     fun defaultLocaleHelpersPreserveChineseDefaults() {
-        assertEquals("未授权", formatGrantStatusBadge(null, 0L))
-        assertEquals("未选择操作", formatOperationSummary(emptySet()))
-        assertEquals("取消应用闹钟或倒计时", operationLabelFor(MobileCapability.REMINDERS, MobileOperationType.DELETE))
+        val zhContext = TestXmlResources.contextFor(HermesLocale.ZH_CN)
+        assertEquals("未授权", formatGrantStatusBadge(null, 0L, context = zhContext))
+        assertEquals("未选择操作", formatOperationSummary(emptySet(), context = zhContext))
+        assertEquals(
+            "取消应用闹钟或倒计时",
+            operationLabelFor(MobileCapability.REMINDERS, MobileOperationType.DELETE, context = zhContext),
+        )
         val detail =
             buildGrantConfirmationDetail(
-                TestXmlResources.contextFor(HermesLocale.ZH_CN),
+                zhContext,
                 MobileGrantDecision.RequireConfirmation(
                     reason = ConfirmationReason.USER_ALWAYS_ASK,
                     grant = null,
@@ -231,7 +248,7 @@ class MobileGrantPolicyLabelsTest {
                 HermesLocale.AR to "غير متاح",
             )
         for ((locale, badge) in expectedBadges) {
-            val labels = locale.mobileGrantLabels
+            val labels = labels(locale)
             assertEquals("", labels.capabilityHint(MobileCapability.NOTIFICATIONS, localCalendarHandlerEnabled = true))
             assertEquals("", labels.capabilityHint(MobileCapability.NOTIFICATIONS, localCalendarHandlerEnabled = false))
             assertEquals(badge, labels.scopeSummary(MobileCapability.NOTIFICATIONS, MobileDataScope()))

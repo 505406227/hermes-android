@@ -101,13 +101,11 @@ internal fun formatShareAccount(
     origin: HttpUrl,
     userId: String?,
     account: AuthAccountInfo?,
+    context: Context,
     locale: HermesLocale = HermesLocale.ZH_CN,
-    context: Context? = null,
 ): String {
     // The device identity is an internal runtime key, not a user-facing login.
-    if (origin == phoneOrigin) {
-        return if (context != null) ShareText.LOCAL.localized(context, locale) else ShareText.LOCAL.localized(locale)
-    }
+    if (origin == phoneOrigin) return ShareText.LOCAL.localized(context, locale)
     val site = locale.isolateTitle(origin.toString().removeSuffix("/"))
     val id = userId?.takeIf { it.isNotBlank() }
     val verified = account?.takeIf { id != null && it.authenticated && it.subject == id && it.serverHost == origin.host }
@@ -127,45 +125,25 @@ internal fun formatShareAccount(
     val label =
         when {
             name != null && email != null && !name.contains(email, ignoreCase = true) ->
-                if (context != null) {
-                    context.forHermesLocale(locale).resources.getString(
-                        R.string.sys_misc_share_account_name_email,
-                        locale.isolateTitle(name),
-                        locale.isolateTitle(email),
-                    )
-                } else if (locale == HermesLocale.ZH_CN ||
-                    locale == HermesLocale.SYSTEM
-                ) {
-                    "$name（$email）"
-                } else {
-                    "${locale.isolateTitle(name)} (${locale.isolateTitle(email)})"
-                }
+                context.forHermesLocale(locale).resources.getString(
+                    R.string.sys_misc_share_account_name_email,
+                    locale.isolateTitle(name),
+                    locale.isolateTitle(email),
+                )
             name != null -> locale.isolateTitle(name)
             email != null -> locale.isolateTitle(email)
-            id == null || !readable(id) -> {
-                val unverified =
-                    if (context != null) {
-                        ShareText.UNVERIFIED.localized(context, locale)
-                    } else {
-                        ShareText.UNVERIFIED.localized(locale)
-                    }
-                return "$unverified · $site"
-            }
+            id == null || !readable(id) -> return "${ShareText.UNVERIFIED.localized(context, locale)} · $site"
             id.length > 16 -> locale.isolateTitle("${id.take(8)}…${id.takeLast(4)}")
             else -> locale.isolateTitle(id)
         }
-    val accountWord = if (context != null) ShareText.ACCOUNT.localized(context, locale) else ShareText.ACCOUNT.localized(locale)
-    return "$accountWord $label · $site"
+    return "${ShareText.ACCOUNT.localized(context, locale)} $label · $site"
 }
 
 internal fun HermesLocale.questionDestination(
     account: String,
     profile: String?,
-    context: Context? = null,
-): String {
-    val botWord = if (context != null) ShareText.BOT.localized(context, this) else ShareText.BOT.localized(this)
-    return "$account · $botWord ${isolateTitle(profile.orEmpty())}"
-}
+    context: Context,
+): String = "$account · ${ShareText.BOT.localized(context, this)} ${isolateTitle(profile.orEmpty())}"
 
 internal fun formatShareChoiceSubtitle(
     profile: String,

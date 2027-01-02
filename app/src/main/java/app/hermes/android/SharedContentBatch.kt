@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.Context
 import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
@@ -14,12 +15,16 @@ internal data class SharedContentBatch(
     val itemCount: Int get() = attachments.size + if (text.isBlank()) 0 else 1
 
     // Older records stored only the Chinese message. Don't infer causes from the text.
-    fun importMessage(locale: HermesLocale): String? =
-        skipped?.localized(locale) ?: importNotice?.let {
-            if (locale == HermesLocale.ZH_CN || locale == HermesLocale.SYSTEM) it else ShareText.MISSING.localized(locale)
+    fun importMessage(
+        context: Context,
+        locale: HermesLocale,
+    ): String? =
+        skipped?.localized(context, locale) ?: importNotice?.let {
+            if (locale == HermesLocale.ZH_CN || locale == HermesLocale.SYSTEM) it else ShareText.MISSING.localized(context, locale)
         }
 
     fun versionNotice(
+        context: Context,
         draft: List<ComposerAttachment>,
         locale: HermesLocale = HermesLocale.ZH_CN,
         readable: (ComposerAttachment) -> Boolean = { true },
@@ -29,10 +34,10 @@ internal data class SharedContentBatch(
             if (draft.any { it.sameImport(file, readable) }) {
                 repeated = true
             } else if (draft.any { it.name == file.name || file.sourceUri != null && it.sourceUri == file.sourceUri }) {
-                return ShareText.VERSIONS.localized(locale)
+                return ShareText.VERSIONS.localized(context, locale)
             }
         }
-        return if (repeated) ShareText.DUPLICATE.localized(locale) else null
+        return if (repeated) ShareText.DUPLICATE.localized(context, locale) else null
     }
 }
 

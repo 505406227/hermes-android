@@ -334,4 +334,18 @@
     <string name="grants_calendar_write_action_retryable">Solicitar escritura de nuevo</string>
     <string name="grants_calendar_write_action_default">Solicitar lectura/escritura</string>
     <string name="grants_calendar_write_fallback">Alternativa: mantén solo lectura o abre el editor del calendario del sistema desde una tarjeta de evento.</string>
+
+    <!-- MobileGrantPermissionRequests & MobileGrantPolicyViews: migrated fallbacks -->
+    <string name="grants_health_require_background_first">Permite primero el uso en segundo plano.</string>
+    <string name="grants_contacts_read_fallback">Alternativa: pega el nombre, teléfono o correo del contacto directamente en el chat sin conceder acceso a tus contactos.</string>
+    <string name="grants_location_source_fallback">Alternativa: indica tu ciudad o dirección directamente en el chat.</string>
+    <string name="grants_location_precise_fallback">Alternativa: cambia a Ciudad / aproximada o escribe tu ubicación manualmente en el chat.</string>
+    <string name="grants_location_coarse_fallback">Alternativa: indica tu ciudad directamente en el chat sin activar el permiso de ubicación.</string>
+    <string name="grants_reminders_notifications_fallback">Alternativa: las listas privadas de recordatorios siguen funcionando sin notificaciones; puedes configurar alarmas y temporizadores en la app Reloj del sistema.</string>
+    <string name="grants_reminders_exact_alarm_fallback">Alternativa: las listas privadas de recordatorios siguen funcionando con normalidad; configura alarmas y temporizadores manualmente en la app Reloj del sistema.</string>
+    <string name="grants_health_read_fallback">Alternativa: las métricas sin permiso no se devolverán; también puedes compartir los datos manualmente en el chat.</string>
+    <string name="grants_health_write_fallback">Alternativa: mantén solo la lectura de salud o registra los datos manualmente en tu app de salud.</string>
+    <string name="grants_files_all_fallback">Alternativa: usa Carpetas seleccionadas para compartir solo directorios concretos con este bot.</string>
+    <string name="grants_files_folders_fallback">Alternativa: envía archivos individuales desde el panel de adjuntos del chat cuando lo necesites.</string>
+    <string name="grants_files_folders_write_fallback">Alternativa: mantén el acceso de solo lectura y marca únicamente Leer o Ejecutar.</string>
 </resources>

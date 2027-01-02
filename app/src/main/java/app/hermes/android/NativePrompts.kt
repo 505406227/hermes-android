@@ -235,7 +235,7 @@ internal fun nativeApproval(payload: JSONObject): ApprovalInfo? {
     val safeCommand = if (carriesEdit) "" else sanitizeApprovalFreeText(payload.nativeText("command"))
     val safeDescription =
         if (carriesEdit) {
-            buildEditApprovalSafeSummary(edit, editUnavailable)
+            ""
         } else {
             sanitizeApprovalFreeText(payload.nativeText("description"))
         }
@@ -708,26 +708,6 @@ private data class EditApprovalSummaryTemplates(
                     resources.getQuantityString(R.plurals.approval_edit_files_summary, count, count, files)
                 },
             )
-
-        val ZH =
-            EditApprovalSummaryTemplates(
-                incomplete = "文件修改预览不完整（仅允许拒绝）",
-                pathHidden = "文件修改审批（路径已隐藏）",
-                singleFile = { target -> "修改文件 $target" },
-                listJoin = { acc, item -> "$acc、$item" },
-                filesMore = { head -> "$head 等" },
-                filesSummary = { count, files -> "修改 $count 个文件：$files" },
-            )
-
-        val EN =
-            EditApprovalSummaryTemplates(
-                incomplete = "Edit preview incomplete (deny only)",
-                pathHidden = "Edit approval (path hidden)",
-                singleFile = { target -> "Edit $target" },
-                listJoin = { acc, item -> "$acc, $item" },
-                filesMore = { head -> "$head and more" },
-                filesSummary = { count, files -> "Edit $count files: $files" },
-            )
     }
 }
 
@@ -782,17 +762,6 @@ internal fun buildEditApprovalSafeSummary(
     locale: HermesLocale = HermesLocale.ZH_CN,
 ): String = buildEditApprovalSafeSummary(edit, editUnavailable, context.forHermesLocale(locale).resources)
 
-internal fun buildEditApprovalSafeSummary(
-    edit: ApprovalEditPreview?,
-    editUnavailable: Boolean,
-    locale: HermesLocale = HermesLocale.ZH_CN,
-): String =
-    buildEditApprovalSafeSummaryCore(
-        edit,
-        editUnavailable,
-        if (locale == HermesLocale.ZH_CN) EditApprovalSummaryTemplates.ZH else EditApprovalSummaryTemplates.EN,
-    )
-
 internal fun approvalSafeSummary(
     command: String,
     description: String,
@@ -815,19 +784,6 @@ internal fun approvalSafeSummary(
     locale: HermesLocale = HermesLocale.ZH_CN,
 ): String = approvalSafeSummary(command, description, edit, editUnavailable, context.forHermesLocale(locale).resources)
 
-internal fun approvalSafeSummary(
-    command: String,
-    description: String,
-    edit: ApprovalEditPreview?,
-    editUnavailable: Boolean,
-    locale: HermesLocale = HermesLocale.ZH_CN,
-): String =
-    if (edit != null || editUnavailable) {
-        buildEditApprovalSafeSummary(edit, editUnavailable, locale)
-    } else {
-        sanitizeApprovalFreeText(description).ifBlank { sanitizeApprovalFreeText(command) }
-    }
-
 internal fun Part.Approval.safeSummary(resources: Resources): String =
     approvalSafeSummary(command, description, edit, editUnavailable, resources)
 
@@ -836,15 +792,13 @@ internal fun Part.Approval.safeSummary(
     locale: HermesLocale = HermesLocale.ZH_CN,
 ): String = approvalSafeSummary(command, description, edit, editUnavailable, context, locale)
 
-internal fun Part.Approval.safeSummary(locale: HermesLocale = HermesLocale.ZH_CN): String =
-    approvalSafeSummary(command, description, edit, editUnavailable, locale)
+internal fun ApprovalInfo.safeSummary(resources: Resources): String =
+    approvalSafeSummary(command, description, edit, editUnavailable, resources)
 
 internal fun ApprovalInfo.safeSummary(
     context: Context,
     locale: HermesLocale = HermesLocale.ZH_CN,
 ): String = approvalSafeSummary(command, description, edit, editUnavailable, context, locale)
-
-internal fun ApprovalInfo.safeSummary(): String = approvalSafeSummary(command, description, edit, editUnavailable)
 
 internal fun desktopApproval(payload: JSONObject): ApprovalInfo? {
     val id = (payload.opt("request_id") as? String)?.trim()?.takeIf(String::isNotEmpty) ?: return null

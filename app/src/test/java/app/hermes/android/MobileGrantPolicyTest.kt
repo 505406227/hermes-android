@@ -1442,14 +1442,15 @@ class MobileGrantPolicyTest {
         assertTrue(mobileDiscoveryNotice(persistentRegistration = true, receiverReady = true).contains("持续登记"))
 
         val grant = fullCalendarGrant()
-        assertEquals("持续至主动撤销", formatGrantDurationSummary(grant, baseWallMs))
-        assertEquals("读取 / 创建", formatOperationSummary(grant.allowedOperations))
-        assertTrue(formatScopeSummary(MobileCapability.CALENDAR, grant.dataScope).contains("完整日程详情"))
-        assertTrue(formatGrantStatusBadge(grant, baseWallMs).contains("范围内自动执行"))
+        val zhContext = TestXmlResources.contextFor(HermesLocale.ZH_CN)
+        assertEquals("持续至主动撤销", formatGrantDurationSummary(grant, baseWallMs, context = zhContext))
+        assertEquals("读取 / 创建", formatOperationSummary(grant.allowedOperations, context = zhContext))
+        assertTrue(formatScopeSummary(MobileCapability.CALENDAR, grant.dataScope, context = zhContext).contains("完整日程详情"))
+        assertTrue(formatGrantStatusBadge(grant, baseWallMs, context = zhContext).contains("范围内自动执行"))
         assertEquals(
             "撤权已停",
             formatLedgerStatusLabel(
-                TestXmlResources.contextFor(HermesLocale.ZH_CN),
+                zhContext,
                 MobileExecutionStatus.CANCELLED_BY_REVOCATION,
             ),
         )
@@ -2314,6 +2315,7 @@ class MobileGrantPolicyTest {
         assertEquals(RuntimePermissionState.DENIED_RETRYABLE, classifyRuntimePermissionState(false, true, true))
         assertEquals(RuntimePermissionState.PERMANENTLY_DENIED, classifyRuntimePermissionState(false, false, true))
 
+        val zhContext = TestXmlResources.contextFor(HermesLocale.ZH_CN)
         // 2. Contacts: first ask -> runtime READ_CONTACTS; permanent denial -> APP_DETAILS settings + fallback.
         val contactsFresh =
             evaluateCapabilityPermissionItems(
@@ -2322,6 +2324,7 @@ class MobileGrantPolicyTest {
                 dataScope = MobileDataScope(contactFields = setOf("phone")),
                 allowBackground = false,
                 snapshot = MobileGrantOsPermissionSnapshot(contactsReadGranted = false),
+                context = zhContext,
             ).single()
         assertEquals(RuntimePermissionState.NOT_REQUESTED, contactsFresh.state)
         assertEquals(
@@ -2341,6 +2344,7 @@ class MobileGrantPolicyTest {
                         contactsReadGranted = false,
                         requestedPermissions = setOf(Manifest.permission.READ_CONTACTS),
                     ),
+                context = zhContext,
             ).single()
         assertEquals(RuntimePermissionState.PERMANENTLY_DENIED, contactsPermDenied.state)
         assertEquals(
@@ -2356,6 +2360,7 @@ class MobileGrantPolicyTest {
                 dataScope = MobileDataScope(locationPrecision = LocationScopePrecision.APPROXIMATE),
                 allowBackground = false,
                 snapshot = MobileGrantOsPermissionSnapshot(locationServiceEnabled = false),
+                context = zhContext,
             )
         assertEquals(GrantPermissionActionKind.OpenLocationSettings, locDisabledItems.first { it.id == "location.source" }.action)
         assertEquals(
@@ -2375,6 +2380,7 @@ class MobileGrantPolicyTest {
                         locationCoarseGranted = true,
                         locationFineGranted = false,
                     ),
+                context = zhContext,
             ).single()
         assertEquals("仅获大致位置", locPrecisePartial.statusLabel)
         assertEquals(
@@ -2397,6 +2403,7 @@ class MobileGrantPolicyTest {
                         reminderChannelEnabled = false,
                         exactAlarmGranted = false,
                     ),
+                context = zhContext,
             )
         val remNotif = remItems.first { it.id == "reminders.notifications" }
         assertEquals(
@@ -2419,6 +2426,7 @@ class MobileGrantPolicyTest {
                 dataScope = MobileDataScope(healthReadMetrics = setOf("steps")),
                 allowBackground = false,
                 snapshot = MobileGrantOsPermissionSnapshot(healthConnectAvailability = HealthConnectAvailability.Unavailable),
+                context = zhContext,
             ).single()
         assertEquals(RuntimePermissionState.UNAVAILABLE, hcUnavailable.state)
         assertNotNull(hcUnavailable.fallbackGuidance)
@@ -2437,6 +2445,7 @@ class MobileGrantPolicyTest {
                         healthConnectGrantedPermissions = stepsPerm,
                         healthConnectPermissionsLoaded = true,
                     ),
+                context = zhContext,
             )
         assertEquals(RuntimePermissionState.GRANTED, hcItems.first { it.id == "health.read" }.state)
         assertEquals(
@@ -2472,6 +2481,7 @@ class MobileGrantPolicyTest {
                         healthConnectGrantedPermissions = stepsPerm,
                         healthConnectPermissionsLoaded = true,
                     ),
+                context = zhContext,
             ),
         )
         assertNotNull(
@@ -2484,6 +2494,7 @@ class MobileGrantPolicyTest {
                         healthConnectGrantedPermissions = stepsPerm,
                         healthConnectPermissionsLoaded = true,
                     ),
+                context = zhContext,
             ),
         )
     }
@@ -2884,6 +2895,7 @@ class MobileGrantPolicyTest {
         assertTrue(missingWritableFolderLabels(setOf(rootA, rootB), setOf(rootA, rootB)).isEmpty())
         assertEquals(listOf("DocsA", "DocsB"), missingWritableFolderLabels(setOf(rootA, rootB), null))
 
+        val zhContext = TestXmlResources.contextFor(HermesLocale.ZH_CN)
         val fileItems =
             evaluateCapabilityPermissionItems(
                 capability = MobileCapability.FILES,
@@ -2898,6 +2910,7 @@ class MobileGrantPolicyTest {
                 availableFolderRootsCount = 2,
                 selectedFolderWritable = missing.isEmpty(),
                 nonWritableFolderLabels = missing,
+                context = zhContext,
             )
         assertEquals(1, fileItems.size)
         assertTrue(fileItems.single().detail.contains("DocsB"))
@@ -2916,6 +2929,7 @@ class MobileGrantPolicyTest {
                         healthConnectPermissionsLoaded = false,
                         healthConnectLoadError = errorMsg,
                     ),
+                context = zhContext,
             )
         val readItem = healthItems.first { it.id == "health.read" }
         assertEquals("读取失败", readItem.statusLabel)

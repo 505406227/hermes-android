@@ -74,13 +74,6 @@ internal fun recentPhotoVersionNotice(
     locale: HermesLocale,
 ): String = context.forHermesLocale(locale).resources.getString(R.string.chat_misc_recent_photo_version_notice)
 
-internal fun recentPhotoVersionNotice(locale: HermesLocale): String =
-    when (locale) {
-        HermesLocale.ZH_CN -> "无法核对原图。要更换，请先从草稿移除旧图片再重选。"
-        HermesLocale.AR -> "تعذّر التحقق من الصورة الأصلية. لاستبدالها، أزلها من المسودة ثم اختر الصورة مرة أخرى."
-        else -> "Couldn’t verify the original photo. To replace it, remove it from the draft and select the photo again."
-    }
-
 private data class AttachmentSourceKey(
     val owner: AttachmentOwner,
     val uri: Uri,
@@ -608,8 +601,11 @@ internal class AttachmentIntake(
                                 if (pending[request.key] !== request) continue
                                 if (missing.isEmpty()) return@withLock
                                 if (missing.none { it.isImage && it.contentDigest != null }) {
-                                    session.queueNotice =
-                                        context?.let { recentPhotoVersionNotice(it, locale()) } ?: recentPhotoVersionNotice(locale())
+                                    val noticeContext =
+                                        checkNotNull(context) {
+                                            "AttachmentIntake context is required for recent photo notices"
+                                        }
+                                    session.queueNotice = recentPhotoVersionNotice(noticeContext, locale())
                                     return@withLock
                                 }
                             }
@@ -626,8 +622,11 @@ internal class AttachmentIntake(
                         if (recent != null) {
                             if (!recent.current(session.draftAttachments)) return@withLock
                             if (!recent.accepts(file)) {
-                                failures +=
-                                    context?.let { recentPhotoVersionNotice(it, locale()) } ?: recentPhotoVersionNotice(locale())
+                                val noticeContext =
+                                    checkNotNull(context) {
+                                        "AttachmentIntake context is required for recent photo notices"
+                                    }
+                                failures += recentPhotoVersionNotice(noticeContext, locale())
                                 pending.remove(request.key)
                                 continue
                             }
@@ -691,7 +690,11 @@ internal class AttachmentIntake(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                attachmentFailure(error)
+                val failureContext =
+                    checkNotNull(context) {
+                        "AttachmentIntake context is required for attachment failure messages"
+                    }
+                attachmentFailure(failureContext, error, locale())
             }
         }
 }

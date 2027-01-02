@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.res.Resources
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -70,6 +71,7 @@ internal fun workspaceTaskPreview(
     access: TaskAccess,
     groups: HostedGroups,
     transcripts: SessionTranscriptCache,
+    resources: Resources,
     current: () -> Boolean,
     enter: (InboxTarget) -> Unit,
 ): WorkspaceTaskPreview? {
@@ -140,7 +142,14 @@ internal fun workspaceTaskPreview(
                         target
                             .copy(
                                 room = latest,
-                            ).groupPreviewDetails(groups.history(latest), running, active, pending, groups.pending(latest))
+                            ).groupPreviewDetails(
+                                groups.history(latest),
+                                running,
+                                active,
+                                pending,
+                                groups.pending(latest),
+                                resources,
+                            )
                     }
                 },
                 openSource = {
@@ -186,6 +195,7 @@ internal fun InboxTarget.Group.groupPreviewDetails(
     active: Set<GroupMemberTask>,
     original: HostedGroupIntent?,
     pending: HostedGroupIntent?,
+    resources: Resources,
 ): WorkspaceTaskDetails? {
     fun member(id: String) =
         room.members
@@ -213,7 +223,7 @@ internal fun InboxTarget.Group.groupPreviewDetails(
                         "等待审批" to
                             listOfNotNull(
                                 name,
-                                selected.approval?.safeSummary()?.takeIf(String::isNotBlank),
+                                selected.approval?.safeSummary(resources)?.takeIf(String::isNotBlank),
                                 "进入原工作组查看完整请求并决定是否允许。",
                             ).joinToString("\n")
                     "retry" -> "成员任务待重试" to "$name 的任务未完成。进入原工作组后可核对进度并决定是否重试。"
@@ -387,6 +397,7 @@ internal class RootActivityTaskPreviewOwner(
     private val currentFeed: () -> List<MessageFeedRow>,
     private val hasPendingReview: () -> Boolean,
     private val entryMatchesCurrent: (DirectorySession) -> Boolean,
+    private val resourcesProvider: () -> Resources,
 ) {
     private val uiAuth: Int = state.authGeneration
 
@@ -439,6 +450,7 @@ internal class RootActivityTaskPreviewOwner(
                 taskAccess,
                 groups,
                 transcriptsProvider(),
+                resourcesProvider(),
                 ::current,
             ) { source ->
                 dispatchActivityPreviewEnter(

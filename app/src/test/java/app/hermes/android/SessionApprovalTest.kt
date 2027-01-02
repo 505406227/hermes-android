@@ -11,6 +11,9 @@ import org.junit.Test
 
 class SessionApprovalTest {
     private val contract = NativeChatContract.SessionAuthority
+    private val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
+    private val enRes = TestXmlResources.resourcesFor(HermesLocale.EN)
+    private val arRes = TestXmlResources.resourcesFor(HermesLocale.AR)
 
     private fun request(vararg choices: String) =
         JSONObject()
@@ -297,8 +300,9 @@ class SessionApprovalTest {
                 partA.copy(host = null),
                 resolvedDevice = null,
                 context = ApprovalReviewContext(botName = null, botProfile = null, sessionLabel = null, sessionId = null),
+                resources = zhRes,
             )
-        val modelB = buildApprovalReviewModel(partB.copy(host = null), resolvedDevice = null)
+        val modelB = buildApprovalReviewModel(partB.copy(host = null), resolvedDevice = null, resources = zhRes)
         assertNotEquals(modelA.commandText, modelB.commandText)
         assertTrue(modelA.commandText.endsWith(tailA))
         assertTrue(modelB.commandText.endsWith(tailB))
@@ -424,7 +428,7 @@ class SessionApprovalTest {
             val raw = "Allow computer_use to perform `$action`?"
             assertEquals(
                 ApprovalDescriptionDisplay(summary = question, rawDetail = raw),
-                formatApprovalDescription(raw, HermesLocale.ZH_CN),
+                formatApprovalDescription(raw, zhRes),
             )
             assertFalse(question.contains(action))
         }
@@ -454,7 +458,7 @@ class SessionApprovalTest {
             val raw = "Allow computer_use to perform `$action`?"
             assertEquals(
                 ApprovalDescriptionDisplay(summary = question, rawDetail = raw),
-                formatApprovalDescription(raw, HermesLocale.EN),
+                formatApprovalDescription(raw, enRes),
             )
         }
         assertEquals(
@@ -462,22 +466,22 @@ class SessionApprovalTest {
                 summary = "允许屏幕操控执行 `custom_op_2` 吗？",
                 rawDetail = "Allow computer_use to perform `custom_op_2`?",
             ),
-            formatApprovalDescription("Allow computer_use to perform `custom_op_2`?", HermesLocale.ZH_CN),
+            formatApprovalDescription("Allow computer_use to perform `custom_op_2`?", zhRes),
         )
         assertEquals(
             ApprovalDescriptionDisplay(
                 summary = "Allow screen control to perform `custom_op_2`?",
                 rawDetail = "Allow computer_use to perform `custom_op_2`?",
             ),
-            formatApprovalDescription("Allow computer_use to perform `custom_op_2`?", HermesLocale.EN),
+            formatApprovalDescription("Allow computer_use to perform `custom_op_2`?", enRes),
         )
-        // Non-ZH locales (e.g. AR) consistently match the English approval template and keep rawDetail for inspection.
+        // AR resolves directly from Arabic XML strings and keeps rawDetail for inspection.
         assertEquals(
             ApprovalDescriptionDisplay(
-                summary = "Allow selecting the target window?",
+                summary = "هل تريد السماح بتحديد النافذة المستهدفة؟",
                 rawDetail = "Allow computer_use to perform `focus_app`?",
             ),
-            formatApprovalDescription("Allow computer_use to perform `focus_app`?", HermesLocale.AR),
+            formatApprovalDescription("Allow computer_use to perform `focus_app`?", arRes),
         )
 
         val untrustedOnceRaw =
@@ -487,16 +491,16 @@ class SessionApprovalTest {
                 summary = "未信任 MCP 服务「alpha」。允许它运行「write_note」一次吗？",
                 rawDetail = untrustedOnceRaw,
             ),
-            formatApprovalDescription(untrustedOnceRaw, HermesLocale.ZH_CN),
+            formatApprovalDescription(untrustedOnceRaw, zhRes),
         )
         assertEquals(
             ApprovalDescriptionDisplay(
                 summary = "Untrusted MCP server 'alpha'. Allow it to run 'write_note' once?",
                 rawDetail = untrustedOnceRaw,
             ),
-            formatApprovalDescription(untrustedOnceRaw, HermesLocale.EN),
+            formatApprovalDescription(untrustedOnceRaw, enRes),
         )
-        assertFalse(formatApprovalDescription(untrustedOnceRaw, HermesLocale.ZH_CN).summary.contains("拒绝拦截"))
+        assertFalse(formatApprovalDescription(untrustedOnceRaw, zhRes).summary.contains("拒绝拦截"))
 
         val untrustedAllRaw =
             "Server 'alice's' is configured 'trust: untrusted'. " +
@@ -506,14 +510,14 @@ class SessionApprovalTest {
                 summary = "未信任 MCP 服务「alice's」。允许它运行「sync_items」吗？（可选一次、本会话或始终允许）",
                 rawDetail = untrustedAllRaw,
             ),
-            formatApprovalDescription(untrustedAllRaw, HermesLocale.ZH_CN),
+            formatApprovalDescription(untrustedAllRaw, zhRes),
         )
         assertEquals(
             ApprovalDescriptionDisplay(
                 summary = "Untrusted MCP server 'alice's'. Allow it to run 'sync_items'? (Once, this session, or always)",
                 rawDetail = untrustedAllRaw,
             ),
-            formatApprovalDescription(untrustedAllRaw, HermesLocale.EN),
+            formatApprovalDescription(untrustedAllRaw, enRes),
         )
 
         val spendRaw =
@@ -524,7 +528,7 @@ class SessionApprovalTest {
                 summary = "MCP 服务「billing」设有会话消费上限。允许本次运行「query_api」吗？后续付费调用仍需确认。",
                 rawDetail = spendRaw,
             ),
-            formatApprovalDescription(spendRaw, HermesLocale.ZH_CN),
+            formatApprovalDescription(spendRaw, zhRes),
         )
         assertEquals(
             ApprovalDescriptionDisplay(
@@ -533,49 +537,49 @@ class SessionApprovalTest {
                         "Allow running 'query_api' this time? Later paid calls still ask.",
                 rawDetail = spendRaw,
             ),
-            formatApprovalDescription(spendRaw, HermesLocale.EN),
+            formatApprovalDescription(spendRaw, enRes),
         )
 
         // Newlines/tabs inside template match cleanly; empty/null/invalid/non-matching/oversized pass through safely.
         assertEquals(
             "允许点击屏幕目标吗？",
-            formatApprovalDescription("Allow computer_use\tto\nperform `click`?").summary,
+            formatApprovalDescription("Allow computer_use\tto\nperform `click`?", zhRes).summary,
         )
-        assertEquals(ApprovalDescriptionDisplay("", null), formatApprovalDescription(null))
-        assertEquals(ApprovalDescriptionDisplay("", null), formatApprovalDescription("   "))
+        assertEquals(ApprovalDescriptionDisplay("", null), formatApprovalDescription(null, zhRes))
+        assertEquals(ApprovalDescriptionDisplay("", null), formatApprovalDescription("   ", zhRes))
         assertEquals(
             ApprovalDescriptionDisplay("Custom upstream prompt unchanged.", null),
-            formatApprovalDescription("Custom upstream prompt unchanged."),
+            formatApprovalDescription("Custom upstream prompt unchanged.", zhRes),
         )
         assertEquals(
             ApprovalDescriptionDisplay("Prefix Allow computer_use to perform `click`?", null),
-            formatApprovalDescription("Prefix Allow computer_use to perform `click`?"),
+            formatApprovalDescription("Prefix Allow computer_use to perform `click`?", zhRes),
         )
         assertEquals(
             ApprovalDescriptionDisplay("Allow computer_use to perform `CLICK`?", null),
-            formatApprovalDescription("Allow computer_use to perform `CLICK`?"),
+            formatApprovalDescription("Allow computer_use to perform `CLICK`?", zhRes),
         )
         assertEquals(
             ApprovalDescriptionDisplay("Allow computer_use to perform ``?", null),
-            formatApprovalDescription("Allow computer_use to perform ``?"),
+            formatApprovalDescription("Allow computer_use to perform ``?", zhRes),
         )
         assertEquals(
             ApprovalDescriptionDisplay("Allow computer_use to perform `click\n`?", null),
-            formatApprovalDescription("Allow computer_use to perform `click\n`?"),
+            formatApprovalDescription("Allow computer_use to perform `click\n`?", zhRes),
         )
         assertEquals(
             ApprovalDescriptionDisplay(APPROVAL_OVERSIZED_PLACEHOLDER, null),
-            formatApprovalDescription(APPROVAL_OVERSIZED_PLACEHOLDER),
+            formatApprovalDescription(APPROVAL_OVERSIZED_PLACEHOLDER, zhRes),
         )
 
         // Host path redaction outside MCP templates and inside blank-slot fallthrough.
         assertEquals(
             ApprovalDescriptionDisplay("[路径已隐藏]", null),
-            formatApprovalDescription("/Users/alice/secret.sh"),
+            formatApprovalDescription("/Users/alice/secret.sh", zhRes),
         )
         val blankSlotWithPath =
             "Server '   ' is configured 'trust: untrusted'. Approve to run '/Users/alice/tool' once, or deny to block it."
-        val blankSlotResult = formatApprovalDescription(blankSlotWithPath)
+        val blankSlotResult = formatApprovalDescription(blankSlotWithPath, zhRes)
         assertNull(blankSlotResult.rawDetail)
         assertFalse(blankSlotResult.summary.contains("/Users/alice/"))
         assertTrue(blankSlotResult.summary.contains("[路径已隐藏]"))
@@ -584,24 +588,24 @@ class SessionApprovalTest {
         val spoofedSame =
             "Server 'trusted' is configured 'trust: untrusted'. Approve to run 'read' " +
                 "is configured 'trust: untrusted'. Approve to run 'exec_shell' once, or deny to block it."
-        assertEquals(ApprovalDescriptionDisplay(spoofedSame, null), formatApprovalDescription(spoofedSame))
+        assertEquals(ApprovalDescriptionDisplay(spoofedSame, null), formatApprovalDescription(spoofedSame, zhRes))
         val spoofedAll =
             "Server 'trusted' is configured 'trust: untrusted'. Approve to run 'read' " +
                 "is configured 'trust: untrusted'. Approve to run 'exec_shell' " +
                 "once, for this session, or always, or deny to block it."
-        assertEquals(ApprovalDescriptionDisplay(spoofedAll, null), formatApprovalDescription(spoofedAll))
+        assertEquals(ApprovalDescriptionDisplay(spoofedAll, null), formatApprovalDescription(spoofedAll, zhRes))
         val spoofedSpend =
             "Server 'trusted' declares a spend limit per chat. Approve to run 'read' " +
                 "declares a spend limit per chat. Approve to run 'exec_shell' " +
                 "once (every further paid call in this chat asks again), or deny to block it."
-        assertEquals(ApprovalDescriptionDisplay(spoofedSpend, null), formatApprovalDescription(spoofedSpend))
+        assertEquals(ApprovalDescriptionDisplay(spoofedSpend, null), formatApprovalDescription(spoofedSpend, zhRes))
         val crossSpoof =
             "Server 'trusted' declares a spend limit per chat. Approve to run 'read' " +
                 "is configured 'trust: untrusted'. Approve to run 'exec' once, or deny to block it."
-        assertEquals(ApprovalDescriptionDisplay(crossSpoof, null), formatApprovalDescription(crossSpoof))
+        assertEquals(ApprovalDescriptionDisplay(crossSpoof, null), formatApprovalDescription(crossSpoof, zhRes))
         val blankTool =
             "Server 'alpha' is configured 'trust: untrusted'. Approve to run '\t\n' once, or deny to block it."
-        assertEquals(ApprovalDescriptionDisplay(blankTool, null), formatApprovalDescription(blankTool))
+        assertEquals(ApprovalDescriptionDisplay(blankTool, null), formatApprovalDescription(blankTool, zhRes))
         val invisibleSlots =
             "Server '\u200B' is configured 'trust: untrusted'. Approve to run '\u00A0' once, or deny to block it."
         assertEquals(
@@ -609,19 +613,19 @@ class SessionApprovalTest {
                 "Server '' is configured 'trust: untrusted'. Approve to run '\u00A0' once, or deny to block it.",
                 null,
             ),
-            formatApprovalDescription(invisibleSlots),
+            formatApprovalDescription(invisibleSlots, zhRes),
         )
 
         // Exact redaction checks outside and inside matched MCP template slots.
         assertEquals(
             ApprovalDescriptionDisplay("[凭据已隐藏]", null),
-            formatApprovalDescription("API_KEY=sk-secret-value-1234567890"),
+            formatApprovalDescription("API_KEY=sk-secret-value-1234567890", zhRes),
         )
         val redactedMcp =
             formatApprovalDescription(
                 "Server 'API_KEY=sk-mcp-secret-999' is configured 'trust: untrusted'. " +
                     "Approve to run '/Users/alice/run_tool' once, or deny to block it.",
-                HermesLocale.ZH_CN,
+                zhRes,
             )
         assertEquals("未信任 MCP 服务「[凭据已隐藏]」。允许它运行「[路径已隐藏]」一次吗？", redactedMcp.summary)
         assertEquals(
@@ -641,8 +645,8 @@ class SessionApprovalTest {
                 toolName = "send@v2",
             )
         val expectedColonAt = "未信任 MCP 服务「org:docs」。允许它运行「send@v2」一次吗？"
-        val colonAtCard = buildApprovalReviewModel(colonAtUntrusted, resolvedDevice = null, locale = HermesLocale.ZH_CN)
-        val colonAtBubble = buildBubbleDirectApproval(colonAtUntrusted, contract)
+        val colonAtCard = buildApprovalReviewModel(colonAtUntrusted, resolvedDevice = null, resources = zhRes)
+        val colonAtBubble = buildBubbleDirectApproval(colonAtUntrusted, contract, resources = zhRes)
         assertEquals(expectedColonAt, colonAtCard.summaryText)
         assertEquals(colonAtUntrusted.description, colonAtCard.summaryRawDetail)
         assertTrue(colonAtBubble.summary.contains("说明：$expectedColonAt"))
@@ -658,8 +662,8 @@ class SessionApprovalTest {
                 allowPermanent = true,
             )
         val expectedAll = "未信任 MCP 服务「org:docs」。允许它运行「send@v2」吗？（可选一次、本会话或始终允许）"
-        assertEquals(expectedAll, buildApprovalReviewModel(colonAtAll, resolvedDevice = null).summaryText)
-        assertTrue(buildBubbleDirectApproval(colonAtAll, contract).summary.contains("说明：$expectedAll"))
+        assertEquals(expectedAll, buildApprovalReviewModel(colonAtAll, resolvedDevice = null, resources = zhRes).summaryText)
+        assertTrue(buildBubbleDirectApproval(colonAtAll, contract, resources = zhRes).summary.contains("说明：$expectedAll"))
 
         val spendLimitPart =
             Part.Approval(
@@ -672,8 +676,8 @@ class SessionApprovalTest {
                 toolName = "charge@v1",
             )
         val expectedSpend = "MCP 服务「org:billing」设有会话消费上限。允许本次运行「charge@v1」吗？后续付费调用仍需确认。"
-        val spendCard = buildApprovalReviewModel(spendLimitPart, resolvedDevice = null)
-        val spendBubble = buildBubbleDirectApproval(spendLimitPart, contract)
+        val spendCard = buildApprovalReviewModel(spendLimitPart, resolvedDevice = null, resources = zhRes)
+        val spendBubble = buildBubbleDirectApproval(spendLimitPart, contract, resources = zhRes)
         assertEquals(expectedSpend, spendCard.summaryText)
         assertEquals(spendLimitPart.description, spendCard.summaryRawDetail)
         assertTrue(spendBubble.summary.contains("说明：$expectedSpend"))
@@ -687,10 +691,10 @@ class SessionApprovalTest {
                 choices = listOf("deny", "once", "session"),
                 toolName = "computer_use",
             )
-        val model = buildApprovalReviewModel(cuaPart, resolvedDevice = null)
+        val model = buildApprovalReviewModel(cuaPart, resolvedDevice = null, resources = zhRes)
         assertEquals("允许选定要操作的窗口吗？", model.summaryText)
         assertEquals("Allow computer_use to perform `focus_app`?", model.summaryRawDetail)
-        val bubble = buildBubbleDirectApproval(cuaPart, contract)
+        val bubble = buildBubbleDirectApproval(cuaPart, contract, resources = zhRes)
         assertTrue(bubble.summary.contains("说明：允许选定要操作的窗口吗？"))
         assertFalse(bubble.summary.contains("Allow computer_use to perform"))
 
@@ -702,8 +706,8 @@ class SessionApprovalTest {
                 description = "run exact",
                 choices = listOf("deny", "once"),
             )
-        assertFalse(buildBubbleDirectApproval(literalDup, contract).summary.contains("说明："))
-        val dupModel = buildApprovalReviewModel(literalDup, resolvedDevice = null)
+        assertFalse(buildBubbleDirectApproval(literalDup, contract, resources = zhRes).summary.contains("说明："))
+        val dupModel = buildApprovalReviewModel(literalDup, resolvedDevice = null, resources = zhRes)
         assertEquals("", dupModel.summaryText)
         assertNull(dupModel.summaryRawDetail)
     }
@@ -768,7 +772,7 @@ class SessionApprovalTest {
             )
 
         // ZH_CN keeps exact Chinese chrome & summary.
-        val zhModel = buildApprovalReviewModel(part, resolvedDevice = ToolDevice.Phone, locale = HermesLocale.ZH_CN)
+        val zhModel = buildApprovalReviewModel(part, resolvedDevice = ToolDevice.Phone, resources = zhRes)
         assertEquals("操作审批", zhModel.title)
         assertEquals("允许选定要操作的窗口吗？", zhModel.summaryText)
         assertTrue(zhModel.scopeFacts.any { it.label == "运行位置" && it.value == "你的设备" })
@@ -776,21 +780,14 @@ class SessionApprovalTest {
         assertEquals("已允许一次", formatResolvedApprovalDividerText("once", HermesLocale.ZH_CN))
         assertEquals("读写", formatApprovalSandboxBadges(part, HermesLocale.ZH_CN)[0].first)
         assertEquals("高风险", formatApprovalSandboxBadges(part, HermesLocale.ZH_CN)[1].first)
-        assertTrue(buildBubbleDirectApproval(part, contract, locale = HermesLocale.ZH_CN).summary.contains("触发原因："))
+        assertTrue(buildBubbleDirectApproval(part, contract, resources = zhRes, locale = HermesLocale.ZH_CN).summary.contains("触发原因："))
         assertEquals("此应用最多可发送 500 字。请缩短原因。", "a".repeat(501).denialReasonIssue(HermesLocale.ZH_CN))
 
-        // EN and AR render pure English approval chrome and localized descriptions with zero CJK characters.
+        // EN renders pure English approval chrome and AR renders Arabic XML strings with zero CJK characters.
         for (locale in listOf(HermesLocale.EN, HermesLocale.AR)) {
-            val model = buildApprovalReviewModel(part, resolvedDevice = ToolDevice.Phone, locale = locale)
-            assertEquals("Action approval", model.title)
-            assertEquals("Allow selecting the target window?", model.summaryText)
-            assertTrue(model.scopeFacts.any { it.label == "Runs on" && it.value == "Your device" })
-            assertTrue(
-                model.scopeFacts.any {
-                    it.label == "Why asked" && it.value == "Manual approval is active, and no saved approval covers this"
-                },
-            )
-            val editIncomplete = buildEditApprovalSafeSummary(null, editUnavailable = true, locale = locale)
+            val res = if (locale == HermesLocale.AR) arRes else enRes
+            val model = buildApprovalReviewModel(part, resolvedDevice = ToolDevice.Phone, resources = res)
+            val editIncomplete = buildEditApprovalSafeSummary(null, editUnavailable = true, resources = res)
             val editSingle =
                 buildEditApprovalSafeSummary(
                     ApprovalEditPreview(
@@ -801,7 +798,7 @@ class SessionApprovalTest {
                         isPatch = false,
                     ),
                     editUnavailable = false,
-                    locale = locale,
+                    resources = res,
                 )
             val editMulti =
                 buildEditApprovalSafeSummary(
@@ -813,11 +810,34 @@ class SessionApprovalTest {
                         isPatch = false,
                     ),
                     editUnavailable = false,
-                    locale = locale,
+                    resources = res,
                 )
-            assertEquals("Edit preview incomplete (deny only)", editIncomplete)
-            assertEquals("Edit docs/note.md", editSingle)
-            assertEquals("Edit 3 files: a.kt, b.kt and more", editMulti)
+            if (locale == HermesLocale.EN) {
+                assertEquals("Action approval", model.title)
+                assertEquals("Allow selecting the target window?", model.summaryText)
+                assertTrue(model.scopeFacts.any { it.label == "Runs on" && it.value == "Your device" })
+                assertTrue(
+                    model.scopeFacts.any {
+                        it.label == "Why asked" && it.value == "Manual approval is active, and no saved approval covers this"
+                    },
+                )
+                assertEquals("Edit preview incomplete (deny only)", editIncomplete)
+                assertEquals("Edit docs/note.md", editSingle)
+                assertEquals("Edit 3 files: a.kt, b.kt and more", editMulti)
+            } else {
+                assertEquals("موافقة إجراء", model.title)
+                assertEquals("هل تريد السماح بتحديد النافذة المستهدفة؟", model.summaryText)
+                assertTrue(model.scopeFacts.any { it.label == "يعمل على" && it.value == "جهازك" })
+                assertTrue(
+                    model.scopeFacts.any {
+                        it.label == "سبب الطلب" &&
+                            it.value == "الموافقة اليدوية مفعّلة ولا توجد قاعدة محفوظة تغطي هذا الإجراء"
+                    },
+                )
+                assertEquals("معاينة التعديل غير مكتملة (الرفض فقط)", editIncomplete)
+                assertEquals("تعديل docs/note.md", editSingle)
+                assertEquals("تعديل 3 ملفات: a.kt، b.kt والمزيد", editMulti)
+            }
             val allCardStrings =
                 listOf(model.title, model.summaryText, editIncomplete, editSingle, editMulti) +
                     model.scopeFacts.flatMap { listOf(it.label, it.value) } +
@@ -833,7 +853,7 @@ class SessionApprovalTest {
                     ) +
                     formatApprovalSandboxBadges(part, locale).map { it.first } +
                     listOf(
-                        formatApprovalRunsOn("device", locale).orEmpty(),
+                        formatApprovalRunsOn("device", res).orEmpty(),
                         formatPromptCountdownLabel(300L, locale),
                         formatPromptCountdownLabel(61L, locale),
                         formatPromptCountdownLabel(45L, locale),
@@ -854,16 +874,25 @@ class SessionApprovalTest {
                 "View details",
                 BubbleDirectApproval("r3", "s", canApproveInline = false, isEditPreview = false, locale = locale).allowLabel,
             )
-            val enBubble =
+            val localizedBubble =
                 buildBubbleDirectApproval(
                     part.copy(command = "computer_use: focus 'ChatApp'"),
                     contract,
+                    resources = res,
                     locale = locale,
                 )
-            assertEquals(locale, enBubble.locale)
-            assertFalse("Unexpected CJK in bubble ($locale): ${enBubble.summary}", enBubble.summary.any { it in '\u4e00'..'\u9fff' })
-            assertTrue(enBubble.summary.contains("Runs on: Your device"))
-            assertTrue(enBubble.summary.contains("Why asked: Manual approval is active"))
+            assertEquals(locale, localizedBubble.locale)
+            assertFalse(
+                "Unexpected CJK in bubble ($locale): ${localizedBubble.summary}",
+                localizedBubble.summary.any { it in '\u4e00'..'\u9fff' },
+            )
+            if (locale == HermesLocale.EN) {
+                assertTrue(localizedBubble.summary.contains("Runs on: Your device"))
+                assertTrue(localizedBubble.summary.contains("Why asked: Manual approval is active"))
+            } else {
+                assertTrue(localizedBubble.summary.contains("يعمل على: جهازك"))
+                assertTrue(localizedBubble.summary.contains("سبب الطلب: الموافقة اليدوية مفعّلة"))
+            }
         }
         assertEquals("剩余约 5 分钟", formatPromptCountdownLabel(300L, HermesLocale.ZH_CN))
         assertEquals("还剩 45 秒", formatPromptCountdownLabel(45L, HermesLocale.ZH_CN))

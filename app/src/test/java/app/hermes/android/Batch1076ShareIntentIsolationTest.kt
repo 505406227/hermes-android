@@ -150,6 +150,7 @@ class Batch1076ShareIntentIsolationTest {
 
     @Test
     fun formatApprovalWhyReasonLocalizesUpstreamTemplatesAndPreservesRawDetails() {
+        val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
         val enManual =
             "Asked because approvals are set to Manual and no saved approval for this chat or profile covers this. " +
                 "A session approval covers only the chat it was given in."
@@ -180,7 +181,7 @@ class Batch1076ShareIntentIsolationTest {
                 zhOneRun to "此类操作每次均需单独确认",
             )
         for ((raw, expectedShort) in cases) {
-            val formatted = requireNotNull(formatApprovalWhyReason(raw))
+            val formatted = requireNotNull(formatApprovalWhyReason(raw, zhRes))
             assertEquals(expectedShort, formatted.shortSummary)
             assertEquals(raw, formatted.rawDetail)
         }
@@ -191,7 +192,7 @@ class Batch1076ShareIntentIsolationTest {
                 "but not curl https://example.com/a.json && rm -rf tmp. " +
                 "This profile's saved rule `git status` cannot match it: " +
                 "saved command rules never apply to commands joined with shell operators."
-        val combinedEnFormatted = requireNotNull(formatApprovalWhyReason(combinedEn))
+        val combinedEnFormatted = requireNotNull(formatApprovalWhyReason(combinedEn, zhRes))
         assertEquals(
             "当前为人工审批，且暂无匹配授权；" +
                 "尚未涵盖：curl https://example.com/a.json && rm -rf tmp；" +
@@ -203,7 +204,7 @@ class Batch1076ShareIntentIsolationTest {
         val combinedZh =
             "$zhSmart 已保存的审批已涵盖 读取笔记 (会话审批，仅限此聊天)，但不涵盖 执行 deploy.sh。" +
                 " 此配置文件已保存的规则 `git push` 与此命令不完全匹配。"
-        val combinedZhFormatted = requireNotNull(formatApprovalWhyReason(combinedZh))
+        val combinedZhFormatted = requireNotNull(formatApprovalWhyReason(combinedZh, zhRes))
         assertEquals(
             "智能审批未能自动放行，且暂无匹配授权；尚未涵盖：执行 deploy.sh；已保存规则 `git push` 未完全匹配",
             combinedZhFormatted.shortSummary,
@@ -214,7 +215,7 @@ class Batch1076ShareIntentIsolationTest {
         val trickyPartialEn =
             "$enManual A saved approval already covers read notes.md (session approval, this chat only), " +
                 "but not shell command (not safe, but not blocked)."
-        val trickyFormattedEn = requireNotNull(formatApprovalWhyReason(trickyPartialEn))
+        val trickyFormattedEn = requireNotNull(formatApprovalWhyReason(trickyPartialEn, zhRes))
         assertEquals(
             "当前为人工审批，且暂无匹配授权；尚未涵盖：shell command (not safe, but not blocked)",
             trickyFormattedEn.shortSummary,
@@ -225,7 +226,7 @@ class Batch1076ShareIntentIsolationTest {
         val trickyPartialZh =
             "$zhManual 已保存的审批已涵盖 读取 (草稿，但不涵盖 发送) (会话审批，仅限此聊天)，" +
                 "但不涵盖 危险命令 (未放行，但不涵盖撤销)。"
-        val trickyFormattedZh = requireNotNull(formatApprovalWhyReason(trickyPartialZh))
+        val trickyFormattedZh = requireNotNull(formatApprovalWhyReason(trickyPartialZh, zhRes))
         assertEquals(
             "当前为人工审批，且暂无匹配授权；尚未涵盖：危险命令 (未放行，但不涵盖撤销)",
             trickyFormattedZh.shortSummary,
@@ -236,7 +237,7 @@ class Batch1076ShareIntentIsolationTest {
         val trickyPartialZhFullWidth =
             "$zhManual 已保存的审批已涵盖 读取笔记（会话审批，仅限此聊天），" +
                 "但不涵盖 危险命令（未放行，但不涵盖撤销）。"
-        val trickyFormattedZhFw = requireNotNull(formatApprovalWhyReason(trickyPartialZhFullWidth))
+        val trickyFormattedZhFw = requireNotNull(formatApprovalWhyReason(trickyPartialZhFullWidth, zhRes))
         assertEquals(
             "当前为人工审批，且暂无匹配授权；尚未涵盖：危险命令（未放行，但不涵盖撤销）",
             trickyFormattedZhFw.shortSummary,
@@ -245,21 +246,21 @@ class Batch1076ShareIntentIsolationTest {
 
         // Unknown custom string and oversized placeholder pass through unmodified with no redundant raw toggle.
         val custom = "Custom server policy requires human review"
-        assertEquals(ApprovalWhyDisplay(custom, null), formatApprovalWhyReason(custom))
+        assertEquals(ApprovalWhyDisplay(custom, null), formatApprovalWhyReason(custom, zhRes))
         assertEquals(
             ApprovalWhyDisplay(APPROVAL_OVERSIZED_PLACEHOLDER, null),
-            formatApprovalWhyReason(APPROVAL_OVERSIZED_PLACEHOLDER),
+            formatApprovalWhyReason(APPROVAL_OVERSIZED_PLACEHOLDER, zhRes),
         )
 
         // Blank or zero-width strings return null.
-        assertNull(formatApprovalWhyReason(null))
-        assertNull(formatApprovalWhyReason("   "))
-        assertNull(formatApprovalWhyReason("\u200B"))
+        assertNull(formatApprovalWhyReason(null, zhRes))
+        assertNull(formatApprovalWhyReason("   ", zhRes))
+        assertNull(formatApprovalWhyReason("\u200B", zhRes))
 
         // Secrets inside why are redacted in both shortSummary and rawDetail.
         val secret = "sk-live-1234567890abcdef123456"
         val secretWhy = "$enManual API_KEY=$secret"
-        val secretFormatted = requireNotNull(formatApprovalWhyReason(secretWhy))
+        val secretFormatted = requireNotNull(formatApprovalWhyReason(secretWhy, zhRes))
         assertFalse(secretFormatted.shortSummary.contains(secret))
         assertFalse(secretFormatted.rawDetail.orEmpty().contains(secret))
         assertTrue(secretFormatted.rawDetail.orEmpty().contains("[凭据已隐藏]"))
@@ -275,6 +276,7 @@ class Batch1076ShareIntentIsolationTest {
                     why = enManual,
                 ),
                 NativeChatContract.SessionAuthority,
+                resources = zhRes,
             )
         assertTrue(bubble.summary.contains("触发原因：当前为人工审批，且暂无匹配授权"))
         assertFalse(bubble.summary.contains("（原文："))

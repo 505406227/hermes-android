@@ -25,6 +25,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -40,12 +41,22 @@ internal fun rememberInboxItems(
 ): List<InboxItem> {
     val canRead by rememberUpdatedState(allowed)
     val sessionDenied by rememberUpdatedState(isSessionDenied)
-    val items by remember(state, groups, taskAccess) {
+    val localizedResources = (LocalLocalizedContext.current ?: LocalContext.current.forHermesLocale(LocalHermesLocale.current)).resources
+    val items by remember(state, groups, taskAccess, localizedResources) {
         derivedStateOf {
             if (!state.logged) return@derivedStateOf emptyList()
             val sessions = (state.sessions.values + state.composer).distinctBy { it.key }
             buildList {
-                for (item in privateInboxItems(sessions, state.directory, sessionDenied, canRead, state.knownForkLinks)) {
+                val privateItems =
+                    privateInboxItems(
+                        sessions,
+                        state.directory,
+                        sessionDenied,
+                        canRead,
+                        state.knownForkLinks,
+                        localizedResources,
+                    )
+                for (item in privateItems) {
                     if (taskAccess == null) {
                         add(item)
                         continue
@@ -77,7 +88,14 @@ internal fun rememberInboxItems(
                                             (it === state.composer && groups.roomForDraft(it.composerSlot)?.key == room.key)
                                     )
                             }
-                    addAll(groupInboxItems(room, groups.history(room).actions, pending?.delivery?.takeIf { awaitingSend }))
+                    addAll(
+                        groupInboxItems(
+                            room,
+                            groups.history(room).actions,
+                            pending?.delivery?.takeIf { awaitingSend },
+                            localizedResources,
+                        ),
+                    )
                 }
             }
         }

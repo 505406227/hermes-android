@@ -154,7 +154,7 @@ class PhotoIntakeDeviceTest {
                 runCatching {
                     store.importUri(uri, photoOnly = true, captured = true)
                 }.exceptionOrNull()
-            assertTrue(error is Exception && attachmentFailure(error).contains("重选"))
+            assertTrue(error is Exception && attachmentFailure(context, error, HermesLocale.ZH_CN).contains("重选"))
         } finally {
             store.discardCapture(uri)
         }

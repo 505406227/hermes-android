@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import android.content.res.Resources
+
 /** Live cards, executions and durable results are different objects, even for one conversation. */
 internal fun LiveTurn.taskStage(): CommandCenterStage {
     val stream = native
@@ -49,6 +51,7 @@ internal fun buildParityCommandCenterSnapshot(
     sprint: SprintWorkspaceController,
     results: List<TaskResult>,
     artifacts: List<SafeLibraryArtifact>,
+    resources: Resources,
 ): CommandCenterSnapshot {
     val owners = allowedProfiles.mapNotNull { profile -> access.owner(profile)?.let { profile to it } }.toMap()
     val runs = mutableListOf<CommandCenterRunInput>()
@@ -83,7 +86,7 @@ internal fun buildParityCommandCenterSnapshot(
                                 profile,
                                 sessionId = sid,
                                 sessionTitle = title,
-                                summary = part.safeSummary(),
+                                summary = part.safeSummary(resources),
                                 createdAtEpochMs = turn.startedAt,
                                 expiresAtEpochMs = part.expiresAt,
                                 location = location,

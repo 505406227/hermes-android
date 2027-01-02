@@ -1,6 +1,8 @@
 package app.hermes.android
 
 import android.content.Context
+import android.content.res.Resources
+import androidx.annotation.StringRes
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -24,39 +26,29 @@ import org.json.JSONObject
 
 /** "user" is a routing instruction, not evidence of the type of device that answered. */
 enum class ToolDevice(
-    val zh: String,
-    val en: String,
-    private val ar: String,
-    private val mixedZh: String,
-    private val mixedEn: String,
-    private val mixedAr: String,
+    @StringRes val labelRes: Int,
+    @StringRes val mixedLabelRes: Int,
 ) {
-    Phone("这台手机", "This phone", "هذا الهاتف", "含手机操作", "Includes this phone", "يشمل هذا الهاتف"),
-    User("用户设备", "Your device", "جهازك", "含设备操作", "Includes your device", "يشمل جهازك"),
+    Phone(
+        R.string.sys_misc_tool_device_phone,
+        R.string.sys_misc_tool_device_phone_mixed,
+    ),
+    User(
+        R.string.sys_misc_tool_device_user,
+        R.string.sys_misc_tool_device_user_mixed,
+    ),
     ;
+
+    internal fun label(
+        resources: Resources,
+        mixed: Boolean = false,
+    ): String = resources.getString(if (mixed) mixedLabelRes else labelRes)
 
     internal fun label(
         context: Context,
         locale: HermesLocale,
         mixed: Boolean = false,
-    ): String {
-        val resId =
-            when (this) {
-                Phone -> if (mixed) R.string.sys_misc_tool_device_phone_mixed else R.string.sys_misc_tool_device_phone
-                User -> if (mixed) R.string.sys_misc_tool_device_user_mixed else R.string.sys_misc_tool_device_user
-            }
-        return context.forHermesLocale(locale).resources.getString(resId)
-    }
-
-    internal fun label(
-        locale: HermesLocale,
-        mixed: Boolean = false,
-    ): String =
-        when (locale) {
-            HermesLocale.ZH_CN, HermesLocale.SYSTEM -> if (mixed) mixedZh else zh
-            HermesLocale.AR -> if (mixed) mixedAr else ar
-            else -> if (mixed) mixedEn else en
-        }
+    ): String = label(context.forHermesLocale(locale).resources, mixed)
 }
 
 /** Only these built-in tools define device=user. A plugin may use the same argument for something unrelated. */
@@ -410,35 +402,27 @@ internal fun rememberToolLocations(
 }
 
 internal fun toolHeaderDescription(
-    context: Context,
+    resources: Resources,
     locale: HermesLocale,
     name: String,
     target: ToolDevice?,
     state: String,
 ): String {
-    val resources = context.forHermesLocale(locale).resources
     val label = locale.isolateTitle(name)
     return if (target != null) {
-        resources.getString(R.string.sys_misc_tool_header_with_device, label, target.label(context, locale), state)
+        resources.getString(R.string.sys_misc_tool_header_with_device, label, target.label(resources), state)
     } else {
         resources.getString(R.string.sys_misc_tool_header_without_device, label, state)
     }
 }
 
 internal fun toolHeaderDescription(
+    context: Context,
     locale: HermesLocale,
     name: String,
     target: ToolDevice?,
     state: String,
-): String {
-    val label = locale.isolateTitle(name)
-    val device = target?.label(locale)
-    return when (locale) {
-        HermesLocale.ZH_CN, HermesLocale.SYSTEM -> listOfNotNull("工具 $label", device, state).joinToString("，")
-        HermesLocale.AR -> listOfNotNull(label, device, state).joinToString("، ")
-        else -> listOfNotNull(label, device, state).joinToString(", ")
-    }
-}
+): String = toolHeaderDescription(context.forHermesLocale(locale).resources, locale, name, target, state)
 
 @Composable
 internal fun DeviceBadge(

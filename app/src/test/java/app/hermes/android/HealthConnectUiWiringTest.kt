@@ -32,6 +32,7 @@ class HealthConnectUiWiringTest {
         allowBackground = false,
         snapshot = snapshot,
         locale = locale,
+        context = TestXmlResources.contextFor(locale),
     ).single { it.id == "health.connected_apps" }
 
     @Test
@@ -50,6 +51,7 @@ class HealthConnectUiWiringTest {
                 dataScope = MobileDataScope(healthReadMetrics = setOf("steps")),
                 allowBackground = false,
                 snapshot = snapshot,
+                context = TestXmlResources.contextFor(HermesLocale.ZH_CN),
             )
         val connected = items.first { it.id == "health.connected_apps" }
         assertEquals("健康记录来源", connected.title)
@@ -79,7 +81,14 @@ class HealthConnectUiWiringTest {
             )
         // Optional connected-apps entry must never mark readiness as missing even with zero sources.
         val emptySourcesSnapshot = snapshot.copy(localHealthSources = LocalHealthSources(steps))
-        assertNull(summarizeCapabilityOsReadiness(MobileCapability.HEALTH, grant, emptySourcesSnapshot))
+        assertNull(
+            summarizeCapabilityOsReadiness(
+                MobileCapability.HEALTH,
+                grant,
+                emptySourcesSnapshot,
+                context = TestXmlResources.contextFor(HermesLocale.ZH_CN),
+            ),
+        )
     }
 
     @Test
@@ -224,6 +233,7 @@ class HealthConnectUiWiringTest {
                     allowBackground = false,
                     snapshot = failure.copy(healthConnectAvailability = HealthConnectAvailability.Unavailable),
                     locale = locale,
+                    context = TestXmlResources.contextFor(locale),
                 ).first { it.id == "health.sdk" }
             assertTrue("Health Connect" in sdk.detail && "Health Connect" in permissions.detail)
             assertFalse(sdk.detail == permissions.detail || "系统" in sdk.detail || "Watch" in permissions.detail)
@@ -262,6 +272,7 @@ class HealthConnectUiWiringTest {
                 scope,
                 allowBackground = true,
                 snapshot = state,
+                context = TestXmlResources.contextFor(HermesLocale.ZH_CN),
             )
 
         assertEquals(23, read.size)
@@ -303,6 +314,7 @@ class HealthConnectUiWiringTest {
             allowBackground = false,
             snapshot = snapshot,
             locale = locale,
+            context = TestXmlResources.contextFor(locale),
         )
 
         val arabic = items(loaded, HermesLocale.AR).single { it.id == "health.unavailable" }
@@ -359,6 +371,7 @@ class HealthConnectUiWiringTest {
                     MobileDataScope(healthReadMetrics = steps + "wrist_temperature"),
                     allowBackground = true,
                     snapshot = snapshot,
+                    context = TestXmlResources.contextFor(HermesLocale.ZH_CN),
                 )
             assertTrue(items.none { it.action is GrantPermissionActionKind.RequestHealthConnectPermissions })
             assertTrue(items.any { it.id == "health.unverified" && it.action == GrantPermissionActionKind.RefreshHealth })
@@ -382,8 +395,33 @@ class HealthConnectUiWiringTest {
             )
         val read = setOf(MobileOperationType.READ)
         val write = setOf(MobileOperationType.CREATE)
+        val expectedReadOnly =
+            mapOf(
+                HermesLocale.ZH_CN to "前台",
+                HermesLocale.EN to "open",
+                HermesLocale.AR to "مفتوح",
+            )
+        val expectedMixed =
+            mapOf(
+                HermesLocale.ZH_CN to "读取仅限前台",
+                HermesLocale.EN to "app to be open",
+                HermesLocale.AR to "فتح التطبيق",
+            )
+        val forbiddenWriteRead =
+            mapOf(
+                HermesLocale.ZH_CN to "读",
+                HermesLocale.EN to "read",
+                HermesLocale.AR to "قراء",
+            )
+        val expectedWrite =
+            mapOf(
+                HermesLocale.ZH_CN to "写",
+                HermesLocale.EN to "writ",
+                HermesLocale.AR to "كتاب",
+            )
         for (locale in listOf(HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR)) {
-            val readOnly = healthBackgroundOption(read, snapshot, locale)
+            val ctx = TestXmlResources.contextFor(locale)
+            val readOnly = healthBackgroundOption(read, snapshot, locale, ctx)
             assertFalse(readOnly.canEnable)
             assertNull(readOnly.choice(requested = null, originalScope = true))
             assertEquals(false, readOnly.choice(requested = false, originalScope = true))
@@ -391,15 +429,15 @@ class HealthConnectUiWiringTest {
             // A new mixed choice cannot reappear when returning to read only and refreshing permissions.
             val cleared = readOnly.choice(requested = true, originalScope = true)
             assertEquals(false, cleared)
-            val checking = healthBackgroundOption(read, MobileGrantOsPermissionSnapshot(healthSourceRefresh = 1), locale)
+            val checking = healthBackgroundOption(read, MobileGrantOsPermissionSnapshot(healthSourceRefresh = 1), locale, ctx)
             assertEquals(false, checking.choice(cleared, originalScope = true))
-            val mixed = healthBackgroundOption(read + write, snapshot, locale)
-            val writeOnly = healthBackgroundOption(write, snapshot, locale)
+            val mixed = healthBackgroundOption(read + write, snapshot, locale, ctx)
+            val writeOnly = healthBackgroundOption(write, snapshot, locale, ctx)
             assertTrue(mixed.canEnable && writeOnly.canEnable)
-            assertTrue(readOnly.detail.contains(locale.healthText("前台", "open", "مفتوح")))
-            assertTrue(mixed.detail.contains(locale.healthText("读取仅限前台", "app to be open", "فتح التطبيق")))
-            assertFalse(writeOnly.detail.contains(locale.healthText("读", "read", "قراء")))
-            assertTrue(writeOnly.detail.contains(locale.healthText("写", "writ", "كتاب")))
+            assertTrue(readOnly.detail.contains(expectedReadOnly.getValue(locale)))
+            assertTrue(mixed.detail.contains(expectedMixed.getValue(locale)))
+            assertFalse(writeOnly.detail.contains(forbiddenWriteRead.getValue(locale)))
+            assertTrue(writeOnly.detail.contains(expectedWrite.getValue(locale)))
         }
     }
 
@@ -414,6 +452,8 @@ class HealthConnectUiWiringTest {
                 healthConnectGrantedPermissions = setOf(stepsReadPermission),
             )
 
+        val enCtx = TestXmlResources.contextFor(HermesLocale.EN)
+
         fun background(snapshot: MobileGrantOsPermissionSnapshot) =
             evaluateCapabilityPermissionItems(
                 MobileCapability.HEALTH,
@@ -422,9 +462,10 @@ class HealthConnectUiWiringTest {
                 allowBackground = true,
                 snapshot = snapshot,
                 locale = HermesLocale.EN,
+                context = enCtx,
             ).singleOrNull { it.id == "health.background" }
 
-        val missing = healthBackgroundOption(read, initial, HermesLocale.EN)
+        val missing = healthBackgroundOption(read, initial, HermesLocale.EN, enCtx)
         assertTrue(missing.canEnable)
         assertEquals(GrantPermissionActionKind.RequestHealthConnectPermissions(setOf(permission)), background(initial)?.action)
         val denied = initial.copy(requestedPermissions = setOf(permission))
@@ -434,11 +475,11 @@ class HealthConnectUiWiringTest {
         )
         val refreshed = initial.copy(healthConnectGrantedPermissions = setOf(stepsReadPermission, permission))
         assertEquals(GrantPermissionActionKind.None, background(refreshed)?.action)
-        assertTrue(healthBackgroundOption(read, refreshed, HermesLocale.EN).detail != missing.detail)
+        assertTrue(healthBackgroundOption(read, refreshed, HermesLocale.EN, enCtx).detail != missing.detail)
         val unknown = initial.copy(healthSupport = HealthPermissionSupport(unverified = setOf(permission)))
         for (pending in listOf(unknown, MobileGrantOsPermissionSnapshot(healthSourceRefresh = 0))) {
             assertNull(background(pending))
-            val option = healthBackgroundOption(read, pending, HermesLocale.EN)
+            val option = healthBackgroundOption(read, pending, HermesLocale.EN, enCtx)
             assertTrue(option.canEnable && option.detail.contains("check", ignoreCase = true))
         }
     }

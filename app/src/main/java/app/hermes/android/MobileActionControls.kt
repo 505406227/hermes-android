@@ -328,7 +328,7 @@ internal fun MobileReminderCancellationReview(
                 when {
                     failed -> reminderRetryFailed(context, locale)
                     roster == null && exit == null -> reminderReviewUnavailable(context, locale)
-                    else -> reminderCancellationWarning(locale)
+                    else -> reminderCancellationWarning(context, locale)
                 },
             )
             TextButton(

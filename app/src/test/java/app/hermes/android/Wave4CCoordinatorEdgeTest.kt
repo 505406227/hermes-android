@@ -1182,6 +1182,7 @@ class Wave4CCoordinatorEdgeTest {
                 isSessionDenied = { _, _ -> false },
                 allowed = { true },
                 forkLinks = listOf(forkLink),
+                resources = TestXmlResources.resourcesFor(HermesLocale.ZH_CN),
             )
         val waitingTargets = inbox.mapNotNull { (it.target as? InboxTarget.Directory)?.entry?.storedSessionId }
         assertEquals(listOf(childKey), waitingTargets)

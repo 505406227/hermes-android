@@ -1503,8 +1503,9 @@ class AgentProgressNotificationTest {
             }
         }
 
-        // Unbound pure-JVM calls with context = null fall back cleanly to English without crashing.
-        val fallbackSpec =
+        // Pure-JVM calls with context = null do not fabricate English fallback copy; copyInput is retained
+        // so AgentProgressNotificationPublisher renders localized XML resources with its explicit Context.
+        val deferredCopySpec =
             requireNotNull(
                 projector.project(
                     localRuns = approvalRuns,
@@ -1515,9 +1516,29 @@ class AgentProgressNotificationTest {
                     context = null,
                 ),
             )
-        assertEquals("Hermes · Needs your confirmation", fallbackSpec.title)
-        assertEquals("Tap to review in the original chat", fallbackSpec.text)
-        assertEquals("1 to confirm", fallbackSpec.shortCriticalText)
-        assertNotNull(fallbackSpec.copyInput)
+        assertEquals("", deferredCopySpec.title)
+        assertEquals("", deferredCopySpec.text)
+        assertEquals("", deferredCopySpec.shortCriticalText)
+        assertNotNull(deferredCopySpec.copyInput)
+
+        // Explicit single-locale Context renders localized French XML strings directly.
+        val frContext = TestXmlResources.contextFor(HermesLocale.FR)
+        val frSpec =
+            requireNotNull(
+                projector.project(
+                    localRuns = approvalRuns,
+                    allowedProfiles = setOf(bot),
+                    activeServerOrigin = origin,
+                    activeAccountId = account,
+                    locale = HermesLocale.FR,
+                    context = frContext,
+                ),
+            )
+        assertEquals(TestXmlResources.getString(HermesLocale.FR, R.string.progress_title_confirm), frSpec.title)
+        assertEquals(TestXmlResources.getString(HermesLocale.FR, R.string.progress_text_tap_review), frSpec.text)
+        assertEquals(
+            TestXmlResources.getString(HermesLocale.FR, R.string.progress_short_one_approval),
+            frSpec.shortCriticalText,
+        )
     }
 }
