@@ -537,4 +537,150 @@ MIIEowIBAAKCAQEA
         assertEquals(1, store.pinCount(scope))
         assertEquals("Title note", savedEdit.note)
     }
+
+    @Test
+    fun unverifiedPreviewsNeverTouchHostStoreAndNeverCollideAcrossInstances() {
+        val hostStore = WebCommentSessionStore()
+        val fallbackA = WebCommentSessionStore()
+        val fallbackB = WebCommentSessionStore()
+        val sameUrlDigest = phoneTextDigest("https://preview.example.com/shared")
+
+        val scopeA =
+            resolvePreviewCommentScope(
+                verifiedProvenance = null,
+                hostStore = hostStore,
+                fallbackStore = fallbackA,
+                instanceNonce = "nonce-a",
+                tabPrefix = "dialog",
+                targetDigest = sameUrlDigest,
+                sourceLabel = "Shared URL",
+            )
+        val scopeB =
+            resolvePreviewCommentScope(
+                verifiedProvenance = null,
+                hostStore = hostStore,
+                fallbackStore = fallbackB,
+                instanceNonce = "nonce-b",
+                tabPrefix = "dialog",
+                targetDigest = sameUrlDigest,
+                sourceLabel = "Shared URL",
+            )
+
+        assertFalse(scopeA.verified)
+        assertFalse(scopeB.verified)
+        assertTrue(scopeA.store === fallbackA)
+        assertTrue(scopeB.store === fallbackB)
+        assertFalse(scopeA.store === hostStore)
+        assertFalse(scopeB.store === hostStore)
+        assertFalse(scopeA.scope == scopeB.scope)
+        assertFalse(scopeA.provenance.sessionScopeKey == scopeB.provenance.sessionScopeKey)
+
+        scopeA.store.startDraft(scopeA.scope, elementDraft("h1", note = "Instance A note"))
+        scopeA.store.saveDraft(scopeA.scope)
+        scopeB.store.startDraft(scopeB.scope, elementDraft("h1", note = "Instance B note"))
+        scopeB.store.saveDraft(scopeB.scope)
+
+        assertEquals(0, hostStore.pinCount(scopeA.scope))
+        assertEquals(0, hostStore.pinCount(scopeB.scope))
+        assertEquals(1, fallbackA.pinCount(scopeA.scope))
+        assertEquals(0, fallbackA.pinCount(scopeB.scope))
+        assertEquals(1, fallbackB.pinCount(scopeB.scope))
+        assertEquals(0, fallbackB.pinCount(scopeA.scope))
+
+        // Even if two unverified instances share a single fallback store, instanceNonce isolates them.
+        val sharedFallback = WebCommentSessionStore()
+        val sharedA =
+            resolvePreviewCommentScope(
+                verifiedProvenance = WebPreviewProvenance("srv-a", "acct-1", "", "sess-1"),
+                hostStore = hostStore,
+                fallbackStore = sharedFallback,
+                instanceNonce = "nonce-blank-a",
+                tabPrefix = "web",
+                targetDigest = sameUrlDigest,
+            )
+        val sharedB =
+            resolvePreviewCommentScope(
+                verifiedProvenance = WebPreviewProvenance("srv-a", "acct-1", "bot-alpha", "   "),
+                hostStore = hostStore,
+                fallbackStore = sharedFallback,
+                instanceNonce = "nonce-blank-b",
+                tabPrefix = "web",
+                targetDigest = sameUrlDigest,
+            )
+        assertFalse(sharedA.verified)
+        assertFalse(sharedB.verified)
+        assertTrue(sharedA.store === sharedFallback)
+        assertTrue(sharedB.store === sharedFallback)
+        assertFalse(sharedA.scope == sharedB.scope)
+        sharedFallback.startDraft(sharedA.scope, elementDraft("p", note = "Blank A"))
+        sharedFallback.saveDraft(sharedA.scope)
+        assertEquals(1, sharedFallback.pinCount(sharedA.scope))
+        assertEquals(0, sharedFallback.pinCount(sharedB.scope))
+        assertEquals(0, hostStore.pinCount(sharedA.scope))
+    }
+
+    @Test
+    fun verifiedPreviewsForDistinctBotsAndSessionsStayIsolatedInHostStore() {
+        val hostStore = WebCommentSessionStore()
+        val fallback = WebCommentSessionStore()
+        val sameUrlDigest = phoneTextDigest("https://preview.example.com/shared")
+
+        val botAlphaSess1 =
+            resolvePreviewCommentScope(
+                verifiedProvenance = provenance(server = "https://srv-a/", account = "acct-1", bot = "bot-alpha", session = "sess-1"),
+                hostStore = hostStore,
+                fallbackStore = fallback,
+                instanceNonce = "nonce-1",
+                tabPrefix = "web",
+                targetDigest = sameUrlDigest,
+            )
+        val botBetaSess1 =
+            resolvePreviewCommentScope(
+                verifiedProvenance = provenance(server = "https://srv-a", account = "acct-1", bot = "bot-beta", session = "sess-1"),
+                hostStore = hostStore,
+                fallbackStore = fallback,
+                instanceNonce = "nonce-2",
+                tabPrefix = "web",
+                targetDigest = sameUrlDigest,
+            )
+        val botAlphaSess2 =
+            resolvePreviewCommentScope(
+                verifiedProvenance = provenance(server = "https://srv-a", account = "acct-1", bot = "bot-alpha", session = "sess-2"),
+                hostStore = hostStore,
+                fallbackStore = fallback,
+                instanceNonce = "nonce-3",
+                tabPrefix = "web",
+                targetDigest = sameUrlDigest,
+            )
+
+        assertTrue(botAlphaSess1.verified && botBetaSess1.verified && botAlphaSess2.verified)
+        assertTrue(botAlphaSess1.store === hostStore)
+        assertTrue(botBetaSess1.store === hostStore)
+        assertTrue(botAlphaSess2.store === hostStore)
+
+        hostStore.startDraft(botAlphaSess1.scope, elementDraft("h1", note = "Alpha S1"))
+        hostStore.saveDraft(botAlphaSess1.scope)
+        hostStore.startDraft(botBetaSess1.scope, elementDraft("h1", note = "Beta S1"))
+        hostStore.saveDraft(botBetaSess1.scope)
+
+        assertEquals(1, hostStore.pinCount(botAlphaSess1.scope))
+        assertEquals("Alpha S1", hostStore.stateFor(botAlphaSess1.scope).stack.pins.single().note)
+        assertEquals(1, hostStore.pinCount(botBetaSess1.scope))
+        assertEquals("Beta S1", hostStore.stateFor(botBetaSess1.scope).stack.pins.single().note)
+        assertEquals(0, hostStore.pinCount(botAlphaSess2.scope))
+        assertEquals(0, fallback.pinCount(botAlphaSess1.scope))
+
+        // Re-resolving the same verified server/account/bot/session without trailing slash hits the exact same scope.
+        val botAlphaSess1Reopened =
+            resolvePreviewCommentScope(
+                verifiedProvenance = provenance(server = "https://srv-a", account = "acct-1", bot = "bot-alpha", session = "sess-1"),
+                hostStore = hostStore,
+                fallbackStore = fallback,
+                instanceNonce = "nonce-4",
+                tabPrefix = "web",
+                targetDigest = sameUrlDigest,
+            )
+        assertEquals(botAlphaSess1.scope, botAlphaSess1Reopened.scope)
+        assertEquals(1, hostStore.pinCount(botAlphaSess1Reopened.scope))
+    }
 }

@@ -1185,7 +1185,10 @@ internal fun RootParityAndDeepLinkTailHost(
             onDismiss = { parity.dismissChatOverlay(overlay) },
         )
     }
-    CompositionLocalProvider(LocalWebPreviewHost provides parity.webPreviewHost) {
+    CompositionLocalProvider(
+        LocalWebPreviewHost provides parity.webPreviewHost,
+        LocalWebDraft provides webDraft,
+    ) {
         ParityRouteOverlayHost(
             parity = parity,
             env =
