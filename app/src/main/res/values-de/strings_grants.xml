@@ -344,4 +344,132 @@
     <string name="grants_files_all_fallback">Alternative: Verwende „Ausgewählte Ordner“, um nur bestimmte Verzeichnisse für diesen Bot freizugeben.</string>
     <string name="grants_files_folders_fallback">Alternative: Sende einzelne Dateien bei Bedarf über das Anhang-Menü im Chat.</string>
     <string name="grants_files_folders_write_fallback">Alternative: Behalte den Nur-Lese-Zugriff bei und wähle nur „Lesen“ oder „Ausführen“.</string>
+
+    <!-- MobileGrantPermissionRequests: screen, contacts, location, reminders, health, files, readiness -->
+    <string name="grants_screen_accessibility_title">Bedienungshilfe</string>
+    <string name="grants_screen_accessibility_status_enabled">Aktiv</string>
+    <string name="grants_screen_accessibility_status_disabled">Aus</string>
+    <string name="grants_screen_accessibility_detail_enabled">Mit der System-Bedienungshilfe verbunden. Der Bildschirm kann im freigegebenen Umfang angesehen und bedient werden.</string>
+    <string name="grants_screen_accessibility_detail_disabled">Aktiviere die Hermes-Bildschirmsteuerung in den Bedienungshilfen und kehre zum erneuten Prüfen zurück.</string>
+    <string name="grants_screen_accessibility_action">Bedienungshilfe aktivieren</string>
+
+    <string name="grants_contacts_read_title">Kontakt-Leseberechtigung</string>
+    <string name="grants_contacts_read_detail_granted">Erlaubt. Sucht nach Stichwörtern und liefert nur die unten gewählten Minimalfelder.</string>
+    <string name="grants_contacts_read_detail_perm_denied">Der Kontaktzugriff ist dauerhaft abgelehnt. Aktiviere „Kontakte“ in den App-Einstellungen und kehre zurück.</string>
+    <string name="grants_contacts_read_detail_retryable">Zuletzt abgelehnt. Du kannst die Kontakt-Leseberechtigung erneut anfordern.</string>
+    <string name="grants_contacts_read_detail_default">Für die Kontaktsuche ist die Android-Kontakt-Leseberechtigung nötig (dein gesamtes Adressbuch wird nicht exportiert).</string>
+    <string name="grants_contacts_read_action_settings">Systemeinstellungen öffnen</string>
+    <string name="grants_contacts_read_action_retryable">Kontakte erneut anfordern</string>
+    <string name="grants_contacts_read_action_default">Kontaktzugriff anfordern</string>
+
+    <string name="grants_location_source_title">System-Standortschalter</string>
+    <string name="grants_location_source_status_off">Standort ist aus</string>
+    <string name="grants_location_source_detail_off">Der System-Standort ist deaktiviert. Solange er aus ist, kann weder Stadt noch genauer Standort erfasst werden.</string>
+    <string name="grants_location_source_action">Standorteinstellungen öffnen</string>
+    <string name="grants_location_precise_title">Genauer Standort (bei Nutzung)</string>
+    <string name="grants_location_precise_status_partial">Nur ungefähr</string>
+    <string name="grants_location_precise_detail_granted">Genauer Standort erlaubt (nur im Vordergrund und bei entsperrtem Bildschirm).</string>
+    <string name="grants_location_precise_detail_partial_perm_denied">Derzeit ist nur der ungefähre Standort erlaubt. Aktiviere „Genauer Standort“ in den App-Einstellungen oder wechsle zu „Stadt / ungefähr“.</string>
+    <string name="grants_location_precise_detail_partial">Derzeit ist nur der ungefähre Standort erlaubt. Fordere den genauen Standort an oder wechsle zu „Stadt / ungefähr“.</string>
+    <string name="grants_location_precise_detail_perm_denied">Die Standortberechtigung ist dauerhaft abgelehnt. Aktiviere „Standort“ in den App-Einstellungen und kehre zurück.</string>
+    <string name="grants_location_precise_detail_retryable">Genauer Standort wurde zuletzt abgelehnt. Fordere ihn erneut an oder wechsle zu „Stadt / ungefähr“.</string>
+    <string name="grants_location_precise_detail_default">Für den genauen Standort ist die Android-Berechtigung für genauen Standort nötig (nur im Vordergrund und entsperrt).</string>
+    <string name="grants_location_precise_action_settings">Systemeinstellungen öffnen</string>
+    <string name="grants_location_precise_action_retryable">Genau erneut anfordern</string>
+    <string name="grants_location_precise_action_default">Genauen Standort anfordern</string>
+    <string name="grants_location_coarse_title">Ungefährer Standort (bei Nutzung)</string>
+    <string name="grants_location_coarse_detail_granted">Erlaubt. Teilt nur den Standort auf Stadtebene (nur im Vordergrund und entsperrt).</string>
+    <string name="grants_location_coarse_detail_perm_denied">Die Standortberechtigung ist dauerhaft abgelehnt. Aktiviere „Standort“ in den App-Einstellungen und kehre zurück.</string>
+    <string name="grants_location_coarse_detail_retryable">Der Standortzugriff wurde zuletzt abgelehnt. Du kannst ihn erneut anfordern.</string>
+    <string name="grants_location_coarse_detail_default">Für den Standort auf Stadtebene genügt die ungefähre Standortberechtigung von Android ohne genaue Koordinaten.</string>
+    <string name="grants_location_coarse_action_settings">Systemeinstellungen öffnen</string>
+    <string name="grants_location_coarse_action_retryable">Ungefähr erneut anfordern</string>
+    <string name="grants_location_coarse_action_default">Ungefähren Standort anfordern</string>
+
+    <string name="grants_reminders_notifications_title">App-Erinnerungsbenachrichtigungen</string>
+    <string name="grants_reminders_notifications_status_channel_blocked">Kanal blockiert</string>
+    <string name="grants_reminders_notifications_detail_granted">Benachrichtigungen und der Kanal „App-Timer &amp; Erinnerungen“ sind erlaubt, sodass Erinnerungen und Timer melden können.</string>
+    <string name="grants_reminders_notifications_detail_channel_blocked">Der Benachrichtigungskanal „App-Timer &amp; Erinnerungen“ ist im System deaktiviert. Aktiviere den Kanal und kehre zurück.</string>
+    <string name="grants_reminders_notifications_detail_perm_denied">Benachrichtigungen sind dauerhaft abgelehnt. Aktiviere sie in den System-Benachrichtigungen und kehre zurück.</string>
+    <string name="grants_reminders_notifications_detail_retryable">Benachrichtigungen wurden zuletzt abgelehnt. Du kannst sie erneut anfordern.</string>
+    <string name="grants_reminders_notifications_detail_default">Wecker und Timer benachrichtigen über diese App (private Erinnerungslisten brauchen diese Berechtigung nicht).</string>
+    <string name="grants_reminders_notifications_action_channel">Erinnerungskanal aktivieren</string>
+    <string name="grants_reminders_notifications_action_settings">Benachrichtigungen öffnen</string>
+    <string name="grants_reminders_notifications_action_retryable">Benachrichtigungen erneut anfordern</string>
+    <string name="grants_reminders_notifications_action_default">Benachrichtigungen anfordern</string>
+    <string name="grants_reminders_exact_alarm_title">Exakte Wecker &amp; Erinnerungen</string>
+    <string name="grants_reminders_exact_alarm_status_granted">Erlaubt</string>
+    <string name="grants_reminders_exact_alarm_status_disabled">Aus</string>
+    <string name="grants_reminders_exact_alarm_detail_granted">Geplante Erinnerungen und Timer dieser App dürfen zur exakten Zeit ausgelöst werden.</string>
+    <string name="grants_reminders_exact_alarm_detail_disabled">Ab Android 14 müssen „Wecker &amp; Erinnerungen“ separat in den Systemeinstellungen aktiviert werden. Der Status wird bei Rückkehr aktualisiert.</string>
+    <string name="grants_reminders_exact_alarm_action">Exakte Wecker aktivieren</string>
+
+    <plurals name="grants_health_read_title">
+        <item quantity="one">Health Connect lesen (%1$d verfügbarer Wert)</item>
+        <item quantity="other">Health Connect lesen (%1$d verfügbare Werte)</item>
+    </plurals>
+    <string name="grants_health_read_status_available_granted">Verfügbare erlaubt</string>
+    <string name="grants_health_read_status_all_granted">Alle erlaubt</string>
+    <string name="grants_health_read_status_progress">%1$d / %2$d erlaubt</string>
+    <string name="grants_health_read_detail_all_granted">Alle gewählten und vom Gerät unterstützten Lesewerte sind in Health Connect freigegeben.</string>
+    <plurals name="grants_health_read_detail_perm_denied">
+        <item quantity="one">%1$d Leseberechtigung fehlt noch. Aktiviere sie in den Health Connect-Berechtigungen und kehre zurück.</item>
+        <item quantity="other">%1$d Leseberechtigungen fehlen noch. Aktiviere sie in den Health Connect-Berechtigungen und kehre zurück.</item>
+    </plurals>
+    <plurals name="grants_health_read_detail_default">
+        <item quantity="one">Fordert nur die %1$d Health Connect-Leseberechtigung für den gewählten Wert an.</item>
+        <item quantity="other">Fordert nur die %1$d Health Connect-Leseberechtigungen für die gewählten Werte an.</item>
+    </plurals>
+    <string name="grants_health_read_action_settings">Health Connect öffnen</string>
+    <string name="grants_health_read_action_request">Ausgewählte Leserechte anfordern</string>
+
+    <plurals name="grants_health_write_title">
+        <item quantity="one">Health Connect schreiben (%1$d verfügbarer Wert)</item>
+        <item quantity="other">Health Connect schreiben (%1$d verfügbare Werte)</item>
+    </plurals>
+    <string name="grants_health_write_status_available_granted">Verfügbare erlaubt</string>
+    <string name="grants_health_write_status_all_granted">Alle erlaubt</string>
+    <string name="grants_health_write_status_progress">%1$d / %2$d erlaubt</string>
+    <string name="grants_health_write_detail_all_granted">Alle gewählten und vom Gerät unterstützten Schreibwerte sind in Health Connect freigegeben (Schreiben erfordert meist die geöffnete App).</string>
+    <plurals name="grants_health_write_detail_perm_denied">
+        <item quantity="one">%1$d Schreibberechtigung fehlt noch. Aktiviere sie in den Health Connect-Berechtigungen und kehre zurück.</item>
+        <item quantity="other">%1$d Schreibberechtigungen fehlen noch. Aktiviere sie in den Health Connect-Berechtigungen und kehre zurück.</item>
+    </plurals>
+    <plurals name="grants_health_write_detail_default">
+        <item quantity="one">Fordert nur die %1$d Health Connect-Schreibberechtigung für den gewählten Wert an.</item>
+        <item quantity="other">Fordert nur die %1$d Health Connect-Schreibberechtigungen für die gewählten Werte an.</item>
+    </plurals>
+    <string name="grants_health_write_action_settings">Health Connect öffnen</string>
+    <string name="grants_health_write_action_request">Ausgewählte Schreibrechte anfordern</string>
+
+    <string name="grants_health_history_title">Health Connect-Verlauf über 30 Tage (optional)</string>
+    <string name="grants_health_history_status_granted">Erlaubt</string>
+    <string name="grants_health_history_status_disabled">Aus (nur letzte 30 Tage)</string>
+    <string name="grants_health_history_detail_granted">Gesundheitsübersichten älter als 30 Tage können bei Bedarf gelesen werden.</string>
+    <string name="grants_health_history_detail_disabled">Standardmäßig erlaubt Android nur die letzten 30 Tage. Fordere diese Berechtigung separat an, wenn du ältere Einträge brauchst.</string>
+    <string name="grants_health_history_action_settings">Health Connect öffnen</string>
+    <string name="grants_health_history_action_request">Verlaufszugriff anfordern</string>
+
+    <string name="grants_files_all_title">Zugriff auf alle Dateien</string>
+    <string name="grants_files_all_status_granted">Erlaubt</string>
+    <string name="grants_files_all_status_disabled">Aus</string>
+    <string name="grants_files_all_detail_granted">Zugriff auf alle Dateien ist aktiv. Die Remote-Dateibrücke greift trotzdem nur auf gewählte freigegebene Ordner zu und stoppt im Sperrzustand.</string>
+    <string name="grants_files_all_detail_disabled">Aktiviere dies manuell in den Android-Einstellungen unter „Zugriff auf alle Dateien“. Der Status wird bei Rückkehr aktualisiert.</string>
+    <string name="grants_files_all_action">Dateizugriff öffnen</string>
+    <string name="grants_files_folders_title">Ausgewählte freigegebene Ordner</string>
+    <string name="grants_files_folders_status_none">Kein Ordner gewählt</string>
+    <string name="grants_files_folders_detail">Tippe unten, um einen Ordner für diesen Bot freizugeben. Er wird automatisch zum Umfang hinzugefügt.</string>
+    <string name="grants_files_folders_action">Freigegebenen Ordner wählen</string>
+    <string name="grants_files_folders_write_title">Ordner-Schreibberechtigung</string>
+    <string name="grants_files_folders_write_status_readonly">Nur Lesen</string>
+    <string name="grants_files_folder_quote">„%1$s“</string>
+    <string name="grants_files_folders_write_detail_named">Folgende freigegebene Ordner haben keinen Schreibzugriff: %1$s. Wähle sie zum Erstellen oder Bearbeiten mit Schreibrechten neu aus.</string>
+    <string name="grants_files_folders_write_detail_generic">Die aktuellen freigegebenen Ordner sind schreibgeschützt. Wähle sie zum Erstellen oder Bearbeiten mit Schreibrechten neu aus.</string>
+    <string name="grants_files_folders_write_action">Neu wählen und Schreiben erlauben</string>
+
+    <string name="grants_readiness_missing_one">Berechtigung fehlt: %1$s</string>
+    <plurals name="grants_readiness_missing_multiple">
+        <item quantity="one">%1$d Berechtigung fehlt</item>
+        <item quantity="other">%1$d Berechtigungen fehlen</item>
+    </plurals>
 </resources>

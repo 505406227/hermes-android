@@ -95,13 +95,16 @@ internal fun operationLabelFor(
     context: Context,
 ): String = locale.mobileGrantLabels(context).operationLabelFor(capability, op)
 
-internal fun defaultInitialCalendarSelection(calendars: List<MobileCalendarInfo>): Set<String> {
+internal fun defaultInitialCalendarSelection(
+    calendars: List<MobileCalendarInfo>,
+    untitledLabel: String = "",
+): Set<String> {
     if (calendars.isEmpty()) return emptySet()
     val hasDuplicateName =
         calendars
             .groupingBy {
                 it.title
-                    .ifBlank { "未命名日历" }
+                    .ifBlank { untitledLabel }
                     .trim()
                     .lowercase()
             }.eachCount()
@@ -1578,6 +1581,10 @@ internal fun MobileGrantEditorDialog(
         remember(editorContext, editorLocale, editorConfiguration) {
             editorLocale.mobileGrantLabels(editorContext)
         }
+    val unnamedCalendarLabel =
+        remember(editorContext, editorLocale, editorConfiguration) {
+            editorContext.forHermesLocale(editorLocale).getString(R.string.grants_calendar_unnamed)
+        }
     val capDisplayLabel = stringResource(mobileCapabilityLabelRes(capability))
     if (capability == MobileCapability.DEVICE_EXECUTION) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1668,15 +1675,15 @@ internal fun MobileGrantEditorDialog(
     var selectedCalendarIds by remember(seed) {
         mutableStateOf(
             seed?.dataScope?.calendarIds?.takeIf { it.isNotEmpty() }
-                ?: defaultInitialCalendarSelection(resolvedCalendars),
+                ?: defaultInitialCalendarSelection(resolvedCalendars, unnamedCalendarLabel),
         )
     }
-    LaunchedEffect(seed, resolvedCalendars) {
+    LaunchedEffect(seed, resolvedCalendars, unnamedCalendarLabel) {
         if (seed?.dataScope?.calendarIds.isNullOrEmpty() &&
             !calendarSelectionTouched &&
             selectedCalendarIds.isEmpty()
         ) {
-            val defaults = defaultInitialCalendarSelection(resolvedCalendars)
+            val defaults = defaultInitialCalendarSelection(resolvedCalendars, unnamedCalendarLabel)
             if (defaults.isNotEmpty()) selectedCalendarIds = defaults
         }
     }
@@ -1772,7 +1779,7 @@ internal fun MobileGrantEditorDialog(
         lockedChoice = false
         allCalendars = false
         calendarSelectionTouched = false
-        selectedCalendarIds = defaultInitialCalendarSelection(resolvedCalendars)
+        selectedCalendarIds = defaultInitialCalendarSelection(resolvedCalendars, unnamedCalendarLabel)
         calendarDetail = CalendarDetailLevel.BUSY_ONLY
         locationPrecision = LocationScopePrecision.APPROXIMATE
         allowRecurringReminders = false

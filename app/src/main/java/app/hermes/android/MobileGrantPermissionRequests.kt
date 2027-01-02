@@ -441,9 +441,9 @@ internal fun evaluateCapabilityPermissionItems(
     val res = context.forHermesLocale(locale).resources
     return when (capability) {
         MobileCapability.CALENDAR -> evaluateCalendarPermissions(selectedOperations, snapshot, locale, res)
-        MobileCapability.CONTACTS -> evaluateContactsPermissions(selectedOperations, snapshot, res)
-        MobileCapability.LOCATION -> evaluateLocationPermissions(dataScope, snapshot, res)
-        MobileCapability.REMINDERS -> evaluateRemindersPermissions(snapshot, res)
+        MobileCapability.CONTACTS -> evaluateContactsPermissions(selectedOperations, snapshot, locale, res)
+        MobileCapability.LOCATION -> evaluateLocationPermissions(dataScope, snapshot, locale, res)
+        MobileCapability.REMINDERS -> evaluateRemindersPermissions(snapshot, locale, res)
         MobileCapability.HEALTH -> evaluateHealthPermissions(selectedOperations, dataScope, allowBackground, snapshot, locale, res)
         MobileCapability.FILES ->
             evaluateFilesPermissions(
@@ -453,29 +453,42 @@ internal fun evaluateCapabilityPermissionItems(
                 availableFolderRootsCount = availableFolderRootsCount,
                 selectedFolderWritable = selectedFolderWritable,
                 nonWritableFolderLabels = nonWritableFolderLabels,
+                locale = locale,
                 res = res,
             )
-        MobileCapability.DEVICE_EXECUTION -> evaluateScreenControlPermissions(snapshot)
+        MobileCapability.DEVICE_EXECUTION -> evaluateScreenControlPermissions(snapshot, res)
         MobileCapability.NOTIFICATIONS -> emptyList()
     }
 }
 
-private fun evaluateScreenControlPermissions(snapshot: MobileGrantOsPermissionSnapshot): List<GrantPermissionItem> {
+private fun evaluateScreenControlPermissions(
+    snapshot: MobileGrantOsPermissionSnapshot,
+    res: Resources,
+): List<GrantPermissionItem> {
     val granted = snapshot.accessibilityServiceEnabled
     val state = if (granted) RuntimePermissionState.GRANTED else RuntimePermissionState.DENIED_RETRYABLE
     return listOf(
         GrantPermissionItem(
             id = "screen.accessibility",
-            title = "无障碍服务",
+            title = res.getString(R.string.grants_screen_accessibility_title),
             state = state,
-            statusLabel = if (granted) "已开启" else "未开启",
+            statusLabel =
+                res.getString(
+                    if (granted) {
+                        R.string.grants_screen_accessibility_status_enabled
+                    } else {
+                        R.string.grants_screen_accessibility_status_disabled
+                    },
+                ),
             detail =
-                if (granted) {
-                    "已连接系统无障碍服务，可按授权范围查看与操作屏幕。"
-                } else {
-                    "需在系统「无障碍」中开启 Hermes 屏幕操控服务，返回后自动检测。"
-                },
-            actionLabel = if (granted) null else "去开启无障碍服务",
+                res.getString(
+                    if (granted) {
+                        R.string.grants_screen_accessibility_detail_enabled
+                    } else {
+                        R.string.grants_screen_accessibility_detail_disabled
+                    },
+                ),
+            actionLabel = if (granted) null else res.getString(R.string.grants_screen_accessibility_action),
             action =
                 if (granted) {
                     GrantPermissionActionKind.None
@@ -577,6 +590,7 @@ private fun evaluateCalendarPermissions(
 private fun evaluateContactsPermissions(
     selectedOperations: Set<MobileOperationType>,
     snapshot: MobileGrantOsPermissionSnapshot,
+    locale: HermesLocale,
     res: Resources,
 ): List<GrantPermissionItem> {
     if (selectedOperations.isEmpty()) return emptyList()
@@ -589,22 +603,26 @@ private fun evaluateContactsPermissions(
     return listOf(
         GrantPermissionItem(
             id = "contacts.read",
-            title = "通讯录读取权限",
+            title = res.getString(R.string.grants_contacts_read_title),
             state = state,
-            statusLabel = runtimeStatusLabel(state, res = res),
+            statusLabel = runtimeStatusLabel(state, locale, res),
             detail =
-                when (state) {
-                    RuntimePermissionState.GRANTED -> "已获系统许可，仅按关键词查询并返回下方勾选的最小字段。"
-                    RuntimePermissionState.PERMANENTLY_DENIED -> "通讯录权限已被拒绝且不再弹窗，请前往应用系统设置中手动开启通讯录权限，返回后自动刷新。"
-                    RuntimePermissionState.DENIED_RETRYABLE -> "上次未允许读取通讯录，可重新按需申请。"
-                    else -> "按条件查询联系人需要 Android 通讯录读取权限（不会导出完整通讯录）。"
-                },
+                res.getString(
+                    when (state) {
+                        RuntimePermissionState.GRANTED -> R.string.grants_contacts_read_detail_granted
+                        RuntimePermissionState.PERMANENTLY_DENIED -> R.string.grants_contacts_read_detail_perm_denied
+                        RuntimePermissionState.DENIED_RETRYABLE -> R.string.grants_contacts_read_detail_retryable
+                        else -> R.string.grants_contacts_read_detail_default
+                    },
+                ),
             actionLabel =
                 when (state) {
                     RuntimePermissionState.GRANTED -> null
-                    RuntimePermissionState.PERMANENTLY_DENIED -> "前往系统设置恢复"
-                    RuntimePermissionState.DENIED_RETRYABLE -> "重新申请通讯录权限"
-                    else -> "申请通讯录权限"
+                    RuntimePermissionState.PERMANENTLY_DENIED ->
+                        res.getString(R.string.grants_contacts_read_action_settings)
+                    RuntimePermissionState.DENIED_RETRYABLE ->
+                        res.getString(R.string.grants_contacts_read_action_retryable)
+                    else -> res.getString(R.string.grants_contacts_read_action_default)
                 },
             action =
                 when (state) {
@@ -631,6 +649,7 @@ private fun evaluateContactsPermissions(
 private fun evaluateLocationPermissions(
     dataScope: MobileDataScope,
     snapshot: MobileGrantOsPermissionSnapshot,
+    locale: HermesLocale,
     res: Resources,
 ): List<GrantPermissionItem> =
     buildList {
@@ -638,11 +657,11 @@ private fun evaluateLocationPermissions(
             add(
                 GrantPermissionItem(
                     id = "location.source",
-                    title = "系统定位服务开关",
+                    title = res.getString(R.string.grants_location_source_title),
                     state = RuntimePermissionState.UNAVAILABLE,
-                    statusLabel = "系统定位已关闭",
-                    detail = "设备的位置信息总开关当前已关闭，关闭期间无法采集城市或精确位置。",
-                    actionLabel = "打开系统定位设置",
+                    statusLabel = res.getString(R.string.grants_location_source_status_off),
+                    detail = res.getString(R.string.grants_location_source_detail_off),
+                    actionLabel = res.getString(R.string.grants_location_source_action),
                     action = GrantPermissionActionKind.OpenLocationSettings,
                     fallbackGuidance = res.getString(R.string.grants_location_source_fallback),
                 ),
@@ -660,30 +679,39 @@ private fun evaluateLocationPermissions(
             add(
                 GrantPermissionItem(
                     id = "location.access",
-                    title = "精确位置权限（仅前台）",
+                    title = res.getString(R.string.grants_location_precise_title),
                     state = state,
-                    statusLabel = if (partialCoarseOnly) "仅获大致位置" else runtimeStatusLabel(state, res = res),
-                    detail =
-                        when {
-                            state == RuntimePermissionState.GRANTED ->
-                                "已获系统精确位置许可（仅前台且解锁可用）。"
-                            partialCoarseOnly && state == RuntimePermissionState.PERMANENTLY_DENIED ->
-                                "系统当前仅允许大致位置，需在应用系统设置中开启「精确位置」，或改选「城市 / 大约位置」。"
-                            partialCoarseOnly ->
-                                "系统当前仅允许大致位置，可按需申请精确位置，或直接改选「城市 / 大约位置」。"
-                            state == RuntimePermissionState.PERMANENTLY_DENIED ->
-                                "位置权限已被拒绝且不再弹窗，请前往应用系统设置中开启位置权限后返回。"
-                            state == RuntimePermissionState.DENIED_RETRYABLE ->
-                                "上次未允许精确位置，可重新申请或改选「城市 / 大约位置」。"
-                            else ->
-                                "共享精确位置需要 Android 精确位置权限（仅前台解锁可用）。"
+                    statusLabel =
+                        if (partialCoarseOnly) {
+                            res.getString(R.string.grants_location_precise_status_partial)
+                        } else {
+                            runtimeStatusLabel(state, locale, res)
                         },
+                    detail =
+                        res.getString(
+                            when {
+                                state == RuntimePermissionState.GRANTED ->
+                                    R.string.grants_location_precise_detail_granted
+                                partialCoarseOnly && state == RuntimePermissionState.PERMANENTLY_DENIED ->
+                                    R.string.grants_location_precise_detail_partial_perm_denied
+                                partialCoarseOnly ->
+                                    R.string.grants_location_precise_detail_partial
+                                state == RuntimePermissionState.PERMANENTLY_DENIED ->
+                                    R.string.grants_location_precise_detail_perm_denied
+                                state == RuntimePermissionState.DENIED_RETRYABLE ->
+                                    R.string.grants_location_precise_detail_retryable
+                                else ->
+                                    R.string.grants_location_precise_detail_default
+                            },
+                        ),
                     actionLabel =
                         when (state) {
                             RuntimePermissionState.GRANTED -> null
-                            RuntimePermissionState.PERMANENTLY_DENIED -> "前往系统设置恢复"
-                            RuntimePermissionState.DENIED_RETRYABLE -> "重新申请精确位置"
-                            else -> "申请精确位置权限"
+                            RuntimePermissionState.PERMANENTLY_DENIED ->
+                                res.getString(R.string.grants_location_precise_action_settings)
+                            RuntimePermissionState.DENIED_RETRYABLE ->
+                                res.getString(R.string.grants_location_precise_action_retryable)
+                            else -> res.getString(R.string.grants_location_precise_action_default)
                         },
                     action =
                         when (state) {
@@ -719,22 +747,28 @@ private fun evaluateLocationPermissions(
             add(
                 GrantPermissionItem(
                     id = "location.access",
-                    title = "大致位置权限（仅前台）",
+                    title = res.getString(R.string.grants_location_coarse_title),
                     state = state,
-                    statusLabel = runtimeStatusLabel(state, res = res),
+                    statusLabel = runtimeStatusLabel(state, locale, res),
                     detail =
-                        when (state) {
-                            RuntimePermissionState.GRANTED -> "已获系统位置许可，仅共享城市级别位置（仅前台且解锁可用）。"
-                            RuntimePermissionState.PERMANENTLY_DENIED -> "位置权限已被拒绝且不再弹窗，请前往应用系统设置中手动开启位置权限后返回。"
-                            RuntimePermissionState.DENIED_RETRYABLE -> "上次未允许位置读取，可重新按需申请。"
-                            else -> "共享城市级别位置仅需申请 Android 大致位置权限，不会索要精确坐标。"
-                        },
+                        res.getString(
+                            when (state) {
+                                RuntimePermissionState.GRANTED -> R.string.grants_location_coarse_detail_granted
+                                RuntimePermissionState.PERMANENTLY_DENIED ->
+                                    R.string.grants_location_coarse_detail_perm_denied
+                                RuntimePermissionState.DENIED_RETRYABLE ->
+                                    R.string.grants_location_coarse_detail_retryable
+                                else -> R.string.grants_location_coarse_detail_default
+                            },
+                        ),
                     actionLabel =
                         when (state) {
                             RuntimePermissionState.GRANTED -> null
-                            RuntimePermissionState.PERMANENTLY_DENIED -> "前往系统设置恢复"
-                            RuntimePermissionState.DENIED_RETRYABLE -> "重新申请大致位置"
-                            else -> "申请大致位置权限"
+                            RuntimePermissionState.PERMANENTLY_DENIED ->
+                                res.getString(R.string.grants_location_coarse_action_settings)
+                            RuntimePermissionState.DENIED_RETRYABLE ->
+                                res.getString(R.string.grants_location_coarse_action_retryable)
+                            else -> res.getString(R.string.grants_location_coarse_action_default)
                         },
                     action =
                         when (state) {
@@ -761,6 +795,7 @@ private fun evaluateLocationPermissions(
 
 private fun evaluateRemindersPermissions(
     snapshot: MobileGrantOsPermissionSnapshot,
+    locale: HermesLocale,
     res: Resources,
 ): List<GrantPermissionItem> =
     buildList {
@@ -778,29 +813,38 @@ private fun evaluateRemindersPermissions(
         add(
             GrantPermissionItem(
                 id = "reminders.notifications",
-                title = "应用提醒通知权限",
+                title = res.getString(R.string.grants_reminders_notifications_title),
                 state = notifState,
-                statusLabel = if (channelBlocked) "通知渠道已关闭" else runtimeStatusLabel(notifState, res = res),
-                detail =
-                    when {
-                        notifState == RuntimePermissionState.GRANTED ->
-                            "已获系统通知与「应用计时与提醒」渠道许可，定时提醒与倒计时到期可弹出通知。"
-                        channelBlocked ->
-                            "「应用计时与提醒」通知渠道已在系统中关闭，请打开该通知渠道后返回。"
-                        notifState == RuntimePermissionState.PERMANENTLY_DENIED ->
-                            "通知权限已被拒绝且不再弹窗，请前往系统通知设置中手动开启后返回。"
-                        notifState == RuntimePermissionState.DENIED_RETRYABLE ->
-                            "上次未允许发送通知，可重新按需申请。"
-                        else ->
-                            "定时闹钟与倒计时通过本应用通知提醒，需开启通知权限（私有提醒清单无需此权限）。"
+                statusLabel =
+                    if (channelBlocked) {
+                        res.getString(R.string.grants_reminders_notifications_status_channel_blocked)
+                    } else {
+                        runtimeStatusLabel(notifState, locale, res)
                     },
+                detail =
+                    res.getString(
+                        when {
+                            notifState == RuntimePermissionState.GRANTED ->
+                                R.string.grants_reminders_notifications_detail_granted
+                            channelBlocked ->
+                                R.string.grants_reminders_notifications_detail_channel_blocked
+                            notifState == RuntimePermissionState.PERMANENTLY_DENIED ->
+                                R.string.grants_reminders_notifications_detail_perm_denied
+                            notifState == RuntimePermissionState.DENIED_RETRYABLE ->
+                                R.string.grants_reminders_notifications_detail_retryable
+                            else ->
+                                R.string.grants_reminders_notifications_detail_default
+                        },
+                    ),
                 actionLabel =
                     when {
                         notifState == RuntimePermissionState.GRANTED -> null
-                        channelBlocked -> "开启提醒通知渠道"
-                        notifState == RuntimePermissionState.PERMANENTLY_DENIED -> "前往通知设置恢复"
-                        notifState == RuntimePermissionState.DENIED_RETRYABLE -> "重新申请通知权限"
-                        else -> "申请通知权限"
+                        channelBlocked -> res.getString(R.string.grants_reminders_notifications_action_channel)
+                        notifState == RuntimePermissionState.PERMANENTLY_DENIED ->
+                            res.getString(R.string.grants_reminders_notifications_action_settings)
+                        notifState == RuntimePermissionState.DENIED_RETRYABLE ->
+                            res.getString(R.string.grants_reminders_notifications_action_retryable)
+                        else -> res.getString(R.string.grants_reminders_notifications_action_default)
                     },
                 action =
                     when {
@@ -839,16 +883,30 @@ private fun evaluateRemindersPermissions(
         add(
             GrantPermissionItem(
                 id = "reminders.exact_alarm",
-                title = "闹钟与提醒精确调度权限",
+                title = res.getString(R.string.grants_reminders_exact_alarm_title),
                 state = alarmState,
-                statusLabel = if (snapshot.exactAlarmGranted) "已授予" else "未开启",
+                statusLabel =
+                    res.getString(
+                        if (snapshot.exactAlarmGranted) {
+                            R.string.grants_reminders_exact_alarm_status_granted
+                        } else {
+                            R.string.grants_reminders_exact_alarm_status_disabled
+                        },
+                    ),
                 detail =
+                    res.getString(
+                        if (snapshot.exactAlarmGranted) {
+                            R.string.grants_reminders_exact_alarm_detail_granted
+                        } else {
+                            R.string.grants_reminders_exact_alarm_detail_disabled
+                        },
+                    ),
+                actionLabel =
                     if (snapshot.exactAlarmGranted) {
-                        "已允许按准确时间触发本应用的定时提醒与倒计时。"
+                        null
                     } else {
-                        "Android 14+ 要求在系统「闹钟和提醒」页单独开启精确调度，返回后自动刷新状态。"
+                        res.getString(R.string.grants_reminders_exact_alarm_action)
                     },
-                actionLabel = if (snapshot.exactAlarmGranted) null else "开启闹钟与提醒权限",
                 action =
                     if (snapshot.exactAlarmGranted) {
                         GrantPermissionActionKind.None
@@ -1194,27 +1252,44 @@ private fun evaluateHealthPermissions(
             add(
                 GrantPermissionItem(
                     id = "health.read",
-                    title = "Health Connect 读取权限（所选可用指标 ${selectedRead.size} 项）",
+                    title =
+                        res.getQuantityString(
+                            R.plurals.grants_health_read_title,
+                            selectedRead.size,
+                            selectedRead.size,
+                        ),
                     state = state,
                     statusLabel =
                         when {
-                            allGranted && selectedRead.size < read.size -> "可用项已授权"
-                            allGranted -> "已全部授予"
-                            else -> "已授 $grantedCount / $totalRead 项许可"
+                            allGranted && selectedRead.size < read.size ->
+                                res.getString(R.string.grants_health_read_status_available_granted)
+                            allGranted ->
+                                res.getString(R.string.grants_health_read_status_all_granted)
+                            else ->
+                                res.getString(R.string.grants_health_read_status_progress, grantedCount, totalRead)
                         },
                     detail =
                         when {
-                            allGranted -> "所选且设备支持的健康读取指标均已获得 Health Connect 系统许可。"
+                            allGranted -> res.getString(R.string.grants_health_read_detail_all_granted)
                             state == RuntimePermissionState.PERMANENTLY_DENIED ->
-                                "仍有 ${missingRead.size} 项读取许可未授予，请在 Health Connect 权限管理页手动开启后返回。"
+                                res.getQuantityString(
+                                    R.plurals.grants_health_read_detail_perm_denied,
+                                    missingRead.size,
+                                    missingRead.size,
+                                )
                             else ->
-                                "按需仅申请当前已勾选读取指标对应的 ${missingRead.size} 项 Health Connect 许可。"
+                                res.getQuantityString(
+                                    R.plurals.grants_health_read_detail_default,
+                                    missingRead.size,
+                                    missingRead.size,
+                                )
                         },
                     actionLabel =
                         when {
                             allGranted -> null
-                            state == RuntimePermissionState.PERMANENTLY_DENIED -> "前往 Health Connect 恢复"
-                            else -> "申请所选健康读取权限"
+                            state == RuntimePermissionState.PERMANENTLY_DENIED ->
+                                res.getString(R.string.grants_health_read_action_settings)
+                            else -> res.getString(R.string.grants_health_read_action_request)
                         },
                     action =
                         when {
@@ -1250,27 +1325,48 @@ private fun evaluateHealthPermissions(
             add(
                 GrantPermissionItem(
                     id = "health.write",
-                    title = "Health Connect 写入权限（所选可用指标 ${selectedWrite.size} 项）",
+                    title =
+                        res.getQuantityString(
+                            R.plurals.grants_health_write_title,
+                            selectedWrite.size,
+                            selectedWrite.size,
+                        ),
                     state = state,
                     statusLabel =
                         when {
-                            allGranted && selectedWrite.size < write.size -> "可用项已授权"
-                            allGranted -> "已全部授予"
-                            else -> "已授 $grantedCount / ${requiredWrite.size} 项许可"
+                            allGranted && selectedWrite.size < write.size ->
+                                res.getString(R.string.grants_health_write_status_available_granted)
+                            allGranted ->
+                                res.getString(R.string.grants_health_write_status_all_granted)
+                            else ->
+                                res.getString(
+                                    R.string.grants_health_write_status_progress,
+                                    grantedCount,
+                                    requiredWrite.size,
+                                )
                         },
                     detail =
                         when {
-                            allGranted -> "所选且设备支持的健康写入指标均已获得 Health Connect 写入许可（写入通常需应用在前台）。"
+                            allGranted -> res.getString(R.string.grants_health_write_detail_all_granted)
                             state == RuntimePermissionState.PERMANENTLY_DENIED ->
-                                "仍有 ${missingWrite.size} 项写入许可未授予，请在 Health Connect 权限管理页手动开启后返回。"
+                                res.getQuantityString(
+                                    R.plurals.grants_health_write_detail_perm_denied,
+                                    missingWrite.size,
+                                    missingWrite.size,
+                                )
                             else ->
-                                "按需仅申请当前已勾选写入指标对应的 ${missingWrite.size} 项 Health Connect 写入许可。"
+                                res.getQuantityString(
+                                    R.plurals.grants_health_write_detail_default,
+                                    missingWrite.size,
+                                    missingWrite.size,
+                                )
                         },
                     actionLabel =
                         when {
                             allGranted -> null
-                            state == RuntimePermissionState.PERMANENTLY_DENIED -> "前往 Health Connect 恢复"
-                            else -> "申请所选健康写入权限"
+                            state == RuntimePermissionState.PERMANENTLY_DENIED ->
+                                res.getString(R.string.grants_health_write_action_settings)
+                            else -> res.getString(R.string.grants_health_write_action_request)
                         },
                     action =
                         when {
@@ -1356,24 +1452,29 @@ private fun evaluateHealthPermissions(
             add(
                 GrantPermissionItem(
                     id = "health.history",
-                    title = "Health Connect 超过 30 天历史读取（可选）",
+                    title = res.getString(R.string.grants_health_history_title),
                     state = histState,
                     statusLabel =
-                        when {
-                            histGranted -> "已授予"
-                            else -> "未开启（仅限近 30 天）"
-                        },
+                        res.getString(
+                            if (histGranted) {
+                                R.string.grants_health_history_status_granted
+                            } else {
+                                R.string.grants_health_history_status_disabled
+                            },
+                        ),
                     detail =
-                        if (histGranted) {
-                            "可按需查询超过 30 天的历史健康汇总数据。"
-                        } else {
-                            "Android 默认仅允许读取近 30 天健康数据；如需查询更早记录，可按需单项申请此权限。"
-                        },
+                        res.getString(
+                            if (histGranted) {
+                                R.string.grants_health_history_detail_granted
+                            } else {
+                                R.string.grants_health_history_detail_disabled
+                            },
+                        ),
                     actionLabel =
                         when {
                             histGranted -> null
-                            histAsked -> "前往 Health Connect 开启"
-                            else -> "按需申请历史读取"
+                            histAsked -> res.getString(R.string.grants_health_history_action_settings)
+                            else -> res.getString(R.string.grants_health_history_action_request)
                         },
                     action =
                         when {
@@ -1401,6 +1502,7 @@ private fun evaluateFilesPermissions(
     availableFolderRootsCount: Int,
     selectedFolderWritable: Boolean,
     nonWritableFolderLabels: List<String> = emptyList(),
+    locale: HermesLocale,
     res: Resources,
 ): List<GrantPermissionItem> =
     when (dataScope.fileAccessTier) {
@@ -1408,21 +1510,35 @@ private fun evaluateFilesPermissions(
             listOf(
                 GrantPermissionItem(
                     id = "files.all_files",
-                    title = "所有文件访问权限",
+                    title = res.getString(R.string.grants_files_all_title),
                     state =
                         if (snapshot.allFilesAccessGranted) {
                             RuntimePermissionState.GRANTED
                         } else {
                             RuntimePermissionState.DENIED_RETRYABLE
                         },
-                    statusLabel = if (snapshot.allFilesAccessGranted) "已授予" else "未开启",
+                    statusLabel =
+                        res.getString(
+                            if (snapshot.allFilesAccessGranted) {
+                                R.string.grants_files_all_status_granted
+                            } else {
+                                R.string.grants_files_all_status_disabled
+                            },
+                        ),
                     detail =
+                        res.getString(
+                            if (snapshot.allFilesAccessGranted) {
+                                R.string.grants_files_all_detail_granted
+                            } else {
+                                R.string.grants_files_all_detail_disabled
+                            },
+                        ),
+                    actionLabel =
                         if (snapshot.allFilesAccessGranted) {
-                            "系统已开启所有文件访问；远端文件桥仅访问已选共享文件夹，并遵循锁屏即停约束。"
+                            null
                         } else {
-                            "需在 Android 系统「所有文件访问」页手动开启，返回后将自动刷新状态。"
+                            res.getString(R.string.grants_files_all_action)
                         },
-                    actionLabel = if (snapshot.allFilesAccessGranted) null else "前往所有文件权限",
                     action =
                         if (snapshot.allFilesAccessGranted) {
                             GrantPermissionActionKind.None
@@ -1448,11 +1564,11 @@ private fun evaluateFilesPermissions(
                     listOf(
                         GrantPermissionItem(
                             id = "files.folders",
-                            title = "指定共享文件夹",
+                            title = res.getString(R.string.grants_files_folders_title),
                             state = RuntimePermissionState.NOT_REQUESTED,
-                            statusLabel = "尚未选择文件夹",
-                            detail = "点击下方按钮直接选择要共享给此 Bot 的文件夹，选择后自动加入授权范围。",
-                            actionLabel = "选择共享文件夹",
+                            statusLabel = res.getString(R.string.grants_files_folders_status_none),
+                            detail = res.getString(R.string.grants_files_folders_detail),
+                            actionLabel = res.getString(R.string.grants_files_folders_action),
                             action = GrantPermissionActionKind.PickSharedFolder,
                             fallbackGuidance = res.getString(R.string.grants_files_folders_fallback),
                         ),
@@ -1460,19 +1576,23 @@ private fun evaluateFilesPermissions(
                 wantsWrite && !selectedFolderWritable && dataScope.fileRoots.isNotEmpty() -> {
                     val detailText =
                         if (nonWritableFolderLabels.isNotEmpty()) {
-                            val names = nonWritableFolderLabels.joinToString("、") { "「$it」" }
-                            "以下共享文件夹当前没有写入权限：$names；如需新建或修改文件，请重新选择并授予写入权限。"
+                            val sep = res.getString(R.string.grants_list_pair, "", "")
+                            val names =
+                                nonWritableFolderLabels.joinToString(sep) { folder ->
+                                    res.getString(R.string.grants_files_folder_quote, locale.isolateTitle(folder))
+                                }
+                            res.getString(R.string.grants_files_folders_write_detail_named, names)
                         } else {
-                            "当前共享文件夹只有只读权限；如需新建或修改文件，请重新选择并授予写入权限。"
+                            res.getString(R.string.grants_files_folders_write_detail_generic)
                         }
                     listOf(
                         GrantPermissionItem(
                             id = "files.folders.write",
-                            title = "文件夹写入权限",
+                            title = res.getString(R.string.grants_files_folders_write_title),
                             state = RuntimePermissionState.DENIED_RETRYABLE,
-                            statusLabel = "当前仅只读",
+                            statusLabel = res.getString(R.string.grants_files_folders_write_status_readonly),
                             detail = detailText,
-                            actionLabel = "重新选择并授予写入权限",
+                            actionLabel = res.getString(R.string.grants_files_folders_write_action),
                             action = GrantPermissionActionKind.PickSharedFolder,
                             fallbackGuidance = res.getString(R.string.grants_files_folders_write_fallback),
                         ),
@@ -1511,9 +1631,12 @@ internal fun summarizeCapabilityOsReadiness(
     if (unavailable != null) return unavailable.statusLabel
     val missing = items.filter { it.state != RuntimePermissionState.GRANTED }
     if (missing.isEmpty()) return null
+    val res = context.forHermesLocale(locale).resources
     return when {
-        missing.size == 1 -> "缺系统许可：${missing.first().title}"
-        else -> "缺 ${missing.size} 项系统许可"
+        missing.size == 1 ->
+            res.getString(R.string.grants_readiness_missing_one, locale.isolateTitle(missing.first().title))
+        else ->
+            res.getQuantityString(R.plurals.grants_readiness_missing_multiple, missing.size, missing.size)
     }
 }
 

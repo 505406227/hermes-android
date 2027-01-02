@@ -340,4 +340,125 @@
     <string name="grants_files_all_fallback">替代方式：推荐使用「指定文件夹」，仅向此伙伴开放明确目录。</string>
     <string name="grants_files_folders_fallback">替代方式：也可在对话附件面板中按次主动发送单个文件。</string>
     <string name="grants_files_folders_write_fallback">替代方式：保留只读权限，仅勾选「读取」或「执行」。</string>
+
+    <!-- MobileGrantPermissionRequests: screen, contacts, location, reminders, health, files, readiness -->
+    <string name="grants_screen_accessibility_title">无障碍服务</string>
+    <string name="grants_screen_accessibility_status_enabled">已开启</string>
+    <string name="grants_screen_accessibility_status_disabled">未开启</string>
+    <string name="grants_screen_accessibility_detail_enabled">已连接系统无障碍服务，可按授权范围查看与操作屏幕。</string>
+    <string name="grants_screen_accessibility_detail_disabled">需在系统「无障碍」中开启 Hermes 屏幕操控服务，返回后自动检测。</string>
+    <string name="grants_screen_accessibility_action">去开启无障碍服务</string>
+
+    <string name="grants_contacts_read_title">通讯录读取权限</string>
+    <string name="grants_contacts_read_detail_granted">已获系统许可，仅按关键词查询并返回下方勾选的最小字段。</string>
+    <string name="grants_contacts_read_detail_perm_denied">通讯录权限已被拒绝且不再弹窗，请前往应用系统设置中手动开启通讯录权限，返回后自动刷新。</string>
+    <string name="grants_contacts_read_detail_retryable">上次未允许读取通讯录，可重新按需申请。</string>
+    <string name="grants_contacts_read_detail_default">按条件查询联系人需要 Android 通讯录读取权限（不会导出完整通讯录）。</string>
+    <string name="grants_contacts_read_action_settings">前往系统设置恢复</string>
+    <string name="grants_contacts_read_action_retryable">重新申请通讯录权限</string>
+    <string name="grants_contacts_read_action_default">申请通讯录权限</string>
+
+    <string name="grants_location_source_title">系统定位服务开关</string>
+    <string name="grants_location_source_status_off">系统定位已关闭</string>
+    <string name="grants_location_source_detail_off">设备的位置信息总开关当前已关闭，关闭期间无法采集城市或精确位置。</string>
+    <string name="grants_location_source_action">打开系统定位设置</string>
+    <string name="grants_location_precise_title">精确位置权限（仅前台）</string>
+    <string name="grants_location_precise_status_partial">仅获大致位置</string>
+    <string name="grants_location_precise_detail_granted">已获系统精确位置许可（仅前台且解锁可用）。</string>
+    <string name="grants_location_precise_detail_partial_perm_denied">系统当前仅允许大致位置，需在应用系统设置中开启「精确位置」，或改选「城市 / 大约位置」。</string>
+    <string name="grants_location_precise_detail_partial">系统当前仅允许大致位置，可按需申请精确位置，或直接改选「城市 / 大约位置」。</string>
+    <string name="grants_location_precise_detail_perm_denied">位置权限已被拒绝且不再弹窗，请前往应用系统设置中开启位置权限后返回。</string>
+    <string name="grants_location_precise_detail_retryable">上次未允许精确位置，可重新申请或改选「城市 / 大约位置」。</string>
+    <string name="grants_location_precise_detail_default">共享精确位置需要 Android 精确位置权限（仅前台解锁可用）。</string>
+    <string name="grants_location_precise_action_settings">前往系统设置恢复</string>
+    <string name="grants_location_precise_action_retryable">重新申请精确位置</string>
+    <string name="grants_location_precise_action_default">申请精确位置权限</string>
+    <string name="grants_location_coarse_title">大致位置权限（仅前台）</string>
+    <string name="grants_location_coarse_detail_granted">已获系统位置许可，仅共享城市级别位置（仅前台且解锁可用）。</string>
+    <string name="grants_location_coarse_detail_perm_denied">位置权限已被拒绝且不再弹窗，请前往应用系统设置中手动开启位置权限后返回。</string>
+    <string name="grants_location_coarse_detail_retryable">上次未允许位置读取，可重新按需申请。</string>
+    <string name="grants_location_coarse_detail_default">共享城市级别位置仅需申请 Android 大致位置权限，不会索要精确坐标。</string>
+    <string name="grants_location_coarse_action_settings">前往系统设置恢复</string>
+    <string name="grants_location_coarse_action_retryable">重新申请大致位置</string>
+    <string name="grants_location_coarse_action_default">申请大致位置权限</string>
+
+    <string name="grants_reminders_notifications_title">应用提醒通知权限</string>
+    <string name="grants_reminders_notifications_status_channel_blocked">通知渠道已关闭</string>
+    <string name="grants_reminders_notifications_detail_granted">已获系统通知与「应用计时与提醒」渠道许可，定时提醒与倒计时到期可弹出通知。</string>
+    <string name="grants_reminders_notifications_detail_channel_blocked">「应用计时与提醒」通知渠道已在系统中关闭，请打开该通知渠道后返回。</string>
+    <string name="grants_reminders_notifications_detail_perm_denied">通知权限已被拒绝且不再弹窗，请前往系统通知设置中手动开启后返回。</string>
+    <string name="grants_reminders_notifications_detail_retryable">上次未允许发送通知，可重新按需申请。</string>
+    <string name="grants_reminders_notifications_detail_default">定时闹钟与倒计时通过本应用通知提醒，需开启通知权限（私有提醒清单无需此权限）。</string>
+    <string name="grants_reminders_notifications_action_channel">开启提醒通知渠道</string>
+    <string name="grants_reminders_notifications_action_settings">前往通知设置恢复</string>
+    <string name="grants_reminders_notifications_action_retryable">重新申请通知权限</string>
+    <string name="grants_reminders_notifications_action_default">申请通知权限</string>
+    <string name="grants_reminders_exact_alarm_title">闹钟与提醒精确调度权限</string>
+    <string name="grants_reminders_exact_alarm_status_granted">已授予</string>
+    <string name="grants_reminders_exact_alarm_status_disabled">未开启</string>
+    <string name="grants_reminders_exact_alarm_detail_granted">已允许按准确时间触发本应用的定时提醒与倒计时。</string>
+    <string name="grants_reminders_exact_alarm_detail_disabled">Android 14+ 要求在系统「闹钟和提醒」页单独开启精确调度，返回后自动刷新状态。</string>
+    <string name="grants_reminders_exact_alarm_action">开启闹钟与提醒权限</string>
+
+    <plurals name="grants_health_read_title">
+        <item quantity="other">Health Connect 读取权限（所选可用指标 %1$d 项）</item>
+    </plurals>
+    <string name="grants_health_read_status_available_granted">可用项已授权</string>
+    <string name="grants_health_read_status_all_granted">已全部授予</string>
+    <string name="grants_health_read_status_progress">已授 %1$d / %2$d 项许可</string>
+    <string name="grants_health_read_detail_all_granted">所选且设备支持的健康读取指标均已获得 Health Connect 系统许可。</string>
+    <plurals name="grants_health_read_detail_perm_denied">
+        <item quantity="other">仍有 %1$d 项读取许可未授予，请在 Health Connect 权限管理页手动开启后返回。</item>
+    </plurals>
+    <plurals name="grants_health_read_detail_default">
+        <item quantity="other">按需仅申请当前已勾选读取指标对应的 %1$d 项 Health Connect 许可。</item>
+    </plurals>
+    <string name="grants_health_read_action_settings">前往 Health Connect 恢复</string>
+    <string name="grants_health_read_action_request">申请所选健康读取权限</string>
+
+    <plurals name="grants_health_write_title">
+        <item quantity="other">Health Connect 写入权限（所选可用指标 %1$d 项）</item>
+    </plurals>
+    <string name="grants_health_write_status_available_granted">可用项已授权</string>
+    <string name="grants_health_write_status_all_granted">已全部授予</string>
+    <string name="grants_health_write_status_progress">已授 %1$d / %2$d 项许可</string>
+    <string name="grants_health_write_detail_all_granted">所选且设备支持的健康写入指标均已获得 Health Connect 写入许可（写入通常需应用在前台）。</string>
+    <plurals name="grants_health_write_detail_perm_denied">
+        <item quantity="other">仍有 %1$d 项写入许可未授予，请在 Health Connect 权限管理页手动开启后返回。</item>
+    </plurals>
+    <plurals name="grants_health_write_detail_default">
+        <item quantity="other">按需仅申请当前已勾选写入指标对应的 %1$d 项 Health Connect 写入许可。</item>
+    </plurals>
+    <string name="grants_health_write_action_settings">前往 Health Connect 恢复</string>
+    <string name="grants_health_write_action_request">申请所选健康写入权限</string>
+
+    <string name="grants_health_history_title">Health Connect 超过 30 天历史读取（可选）</string>
+    <string name="grants_health_history_status_granted">已授予</string>
+    <string name="grants_health_history_status_disabled">未开启（仅限近 30 天）</string>
+    <string name="grants_health_history_detail_granted">可按需查询超过 30 天的历史健康汇总数据。</string>
+    <string name="grants_health_history_detail_disabled">Android 默认仅允许读取近 30 天健康数据；如需查询更早记录，可按需单项申请此权限。</string>
+    <string name="grants_health_history_action_settings">前往 Health Connect 开启</string>
+    <string name="grants_health_history_action_request">按需申请历史读取</string>
+
+    <string name="grants_files_all_title">所有文件访问权限</string>
+    <string name="grants_files_all_status_granted">已授予</string>
+    <string name="grants_files_all_status_disabled">未开启</string>
+    <string name="grants_files_all_detail_granted">系统已开启所有文件访问；远端文件桥仅访问已选共享文件夹，并遵循锁屏即停约束。</string>
+    <string name="grants_files_all_detail_disabled">需在 Android 系统「所有文件访问」页手动开启，返回后将自动刷新状态。</string>
+    <string name="grants_files_all_action">前往所有文件权限</string>
+    <string name="grants_files_folders_title">指定共享文件夹</string>
+    <string name="grants_files_folders_status_none">尚未选择文件夹</string>
+    <string name="grants_files_folders_detail">点击下方按钮直接选择要共享给此 Bot 的文件夹，选择后自动加入授权范围。</string>
+    <string name="grants_files_folders_action">选择共享文件夹</string>
+    <string name="grants_files_folders_write_title">文件夹写入权限</string>
+    <string name="grants_files_folders_write_status_readonly">当前仅只读</string>
+    <string name="grants_files_folder_quote">「%1$s」</string>
+    <string name="grants_files_folders_write_detail_named">以下共享文件夹当前没有写入权限：%1$s；如需新建或修改文件，请重新选择并授予写入权限。</string>
+    <string name="grants_files_folders_write_detail_generic">当前共享文件夹只有只读权限；如需新建或修改文件，请重新选择并授予写入权限。</string>
+    <string name="grants_files_folders_write_action">重新选择并授予写入权限</string>
+
+    <string name="grants_readiness_missing_one">缺系统许可：%1$s</string>
+    <plurals name="grants_readiness_missing_multiple">
+        <item quantity="other">缺 %1$d 项系统许可</item>
+    </plurals>
 </resources>

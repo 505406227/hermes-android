@@ -340,4 +340,125 @@
     <string name="grants_files_all_fallback">代替方法：「指定フォルダ」を使い、特定のディレクトリのみをこのボットに共有することをおすすめします。</string>
     <string name="grants_files_folders_fallback">代替方法：チャットの添付パネルから必要なときに個別のファイルを送信することもできます。</string>
     <string name="grants_files_folders_write_fallback">代替方法：読み取り専用のままにし、「読み取り」または「実行」のみを選択してください。</string>
+
+    <!-- MobileGrantPermissionRequests: screen, contacts, location, reminders, health, files, readiness -->
+    <string name="grants_screen_accessibility_title">ユーザー補助サービス</string>
+    <string name="grants_screen_accessibility_status_enabled">オン</string>
+    <string name="grants_screen_accessibility_status_disabled">オフ</string>
+    <string name="grants_screen_accessibility_detail_enabled">システムのユーザー補助サービスに接続されています。許可範囲内で画面の表示・操作が可能です。</string>
+    <string name="grants_screen_accessibility_detail_disabled">システムの「ユーザー補助」で Hermes の画面操作サービスをオンにし、戻って再確認してください。</string>
+    <string name="grants_screen_accessibility_action">ユーザー補助をオンにする</string>
+
+    <string name="grants_contacts_read_title">連絡先の読み取り権限</string>
+    <string name="grants_contacts_read_detail_granted">許可済み。キーワードで検索し、下で選択した最小限の項目のみを返します。</string>
+    <string name="grants_contacts_read_detail_perm_denied">連絡先の権限は永久に拒否されています。アプリ設定で連絡先を有効にしてから戻って更新してください。</string>
+    <string name="grants_contacts_read_detail_retryable">前回拒否されました。連絡先の読み取り権限を再度リクエストできます。</string>
+    <string name="grants_contacts_read_detail_default">連絡先の検索には Android の連絡先読み取り権限が必要です（アドレス帳全体が書き出されることはありません）。</string>
+    <string name="grants_contacts_read_action_settings">システム設定を開く</string>
+    <string name="grants_contacts_read_action_retryable">連絡先を再リクエスト</string>
+    <string name="grants_contacts_read_action_default">連絡先アクセスをリクエスト</string>
+
+    <string name="grants_location_source_title">端末の位置情報スイッチ</string>
+    <string name="grants_location_source_status_off">位置情報がオフ</string>
+    <string name="grants_location_source_detail_off">システムの位置情報がオフです。オフの間は市区町村や正確な位置を取得できません。</string>
+    <string name="grants_location_source_action">位置情報設定を開く</string>
+    <string name="grants_location_precise_title">正確な位置情報（使用中のみ）</string>
+    <string name="grants_location_precise_status_partial">おおよそ位置のみ</string>
+    <string name="grants_location_precise_detail_granted">正確な位置情報が許可されています（アプリ表示中かつロック解除時のみ）。</string>
+    <string name="grants_location_precise_detail_partial_perm_denied">現在はおおよその位置のみ許可されています。アプリ設定で「正確な位置」を有効にするか、「市区町村 / おおよその位置」に切り替えてください。</string>
+    <string name="grants_location_precise_detail_partial">現在はおおよその位置のみ許可されています。正確な位置をリクエストするか、「市区町村 / おおよその位置」に切り替えてください。</string>
+    <string name="grants_location_precise_detail_perm_denied">位置情報権限は永久に拒否されています。アプリ設定で位置情報を有効にしてから戻ってください。</string>
+    <string name="grants_location_precise_detail_retryable">正確な位置情報は前回拒否されました。再リクエストするか「市区町村 / おおよその位置」に切り替えてください。</string>
+    <string name="grants_location_precise_detail_default">正確な位置を共有するには Android の正確な位置情報権限が必要です（アプリ表示中かつロック解除時のみ）。</string>
+    <string name="grants_location_precise_action_settings">システム設定を開く</string>
+    <string name="grants_location_precise_action_retryable">正確な位置を再リクエスト</string>
+    <string name="grants_location_precise_action_default">正確な位置をリクエスト</string>
+    <string name="grants_location_coarse_title">おおよその位置情報（使用中のみ）</string>
+    <string name="grants_location_coarse_detail_granted">許可済み。市区町村レベルの位置のみ共有します（アプリ表示中かつロック解除時のみ）。</string>
+    <string name="grants_location_coarse_detail_perm_denied">位置情報権限は永久に拒否されています。アプリ設定で位置情報を有効にしてから戻ってください。</string>
+    <string name="grants_location_coarse_detail_retryable">前回拒否されました。再度リクエストできます。</string>
+    <string name="grants_location_coarse_detail_default">市区町村レベルの位置共有にはおおよその位置情報権限のみ必要で、正確な座標は求めません。</string>
+    <string name="grants_location_coarse_action_settings">システム設定を開く</string>
+    <string name="grants_location_coarse_action_retryable">おおよその位置を再リクエスト</string>
+    <string name="grants_location_coarse_action_default">おおよその位置をリクエスト</string>
+
+    <string name="grants_reminders_notifications_title">アプリのリマインダー通知</string>
+    <string name="grants_reminders_notifications_status_channel_blocked">通知チャンネル無効</string>
+    <string name="grants_reminders_notifications_detail_granted">通知と「アプリのタイマーとリマインダー」チャンネルが許可されており、期限やタイマー完了時に通知できます。</string>
+    <string name="grants_reminders_notifications_detail_channel_blocked">「アプリのタイマーとリマインダー」通知チャンネルがシステムでオフになっています。有効にしてから戻ってください。</string>
+    <string name="grants_reminders_notifications_detail_perm_denied">通知権限は永久に拒否されています。システム通知設定で有効にしてから戻ってください。</string>
+    <string name="grants_reminders_notifications_detail_retryable">前回通知が拒否されました。再度リクエストできます。</string>
+    <string name="grants_reminders_notifications_detail_default">アラームとタイマーはアプリ通知でお知らせします（非公開リマインダーリストには不要です）。</string>
+    <string name="grants_reminders_notifications_action_channel">リマインダー通知を有効化</string>
+    <string name="grants_reminders_notifications_action_settings">通知設定を開く</string>
+    <string name="grants_reminders_notifications_action_retryable">通知を再リクエスト</string>
+    <string name="grants_reminders_notifications_action_default">通知をリクエスト</string>
+    <string name="grants_reminders_exact_alarm_title">正確なアラームとリマインダー</string>
+    <string name="grants_reminders_exact_alarm_status_granted">許可済み</string>
+    <string name="grants_reminders_exact_alarm_status_disabled">オフ</string>
+    <string name="grants_reminders_exact_alarm_detail_granted">このアプリのタイマーとリマインダーを正確な時刻に通知できます。</string>
+    <string name="grants_reminders_exact_alarm_detail_disabled">Android 14 以降ではシステム設定の「アラームとリマインダー」を個別にオンにする必要があります。戻ると自動更新されます。</string>
+    <string name="grants_reminders_exact_alarm_action">正確なアラームをオンにする</string>
+
+    <plurals name="grants_health_read_title">
+        <item quantity="other">Health Connect 読み取り権限（利用可能な選択項目 %1$d 件）</item>
+    </plurals>
+    <string name="grants_health_read_status_available_granted">利用可能項目を許可済み</string>
+    <string name="grants_health_read_status_all_granted">すべて許可済み</string>
+    <string name="grants_health_read_status_progress">%1$d / %2$d 件許可済み</string>
+    <string name="grants_health_read_detail_all_granted">選択中で端末対応の読み取り項目はすべて Health Connect で許可されています。</string>
+    <plurals name="grants_health_read_detail_perm_denied">
+        <item quantity="other">あと %1$d 件の読み取り権限が未許可です。Health Connect の権限画面で有効にしてから戻ってください。</item>
+    </plurals>
+    <plurals name="grants_health_read_detail_default">
+        <item quantity="other">選択した読み取り項目に対応する %1$d 件の Health Connect 権限のみをリクエストします。</item>
+    </plurals>
+    <string name="grants_health_read_action_settings">Health Connect を開く</string>
+    <string name="grants_health_read_action_request">選択した読み取り権限をリクエスト</string>
+
+    <plurals name="grants_health_write_title">
+        <item quantity="other">Health Connect 書き込み権限（利用可能な選択項目 %1$d 件）</item>
+    </plurals>
+    <string name="grants_health_write_status_available_granted">利用可能項目を許可済み</string>
+    <string name="grants_health_write_status_all_granted">すべて許可済み</string>
+    <string name="grants_health_write_status_progress">%1$d / %2$d 件許可済み</string>
+    <string name="grants_health_write_detail_all_granted">選択中で端末対応の書き込み項目はすべて Health Connect で許可されています（書き込みは通常アプリ表示中が必要です）。</string>
+    <plurals name="grants_health_write_detail_perm_denied">
+        <item quantity="other">あと %1$d 件の書き込み権限が未許可です。Health Connect の権限画面で有効にしてから戻ってください。</item>
+    </plurals>
+    <plurals name="grants_health_write_detail_default">
+        <item quantity="other">選択した書き込み項目に対応する %1$d 件の Health Connect 権限のみをリクエストします。</item>
+    </plurals>
+    <string name="grants_health_write_action_settings">Health Connect を開く</string>
+    <string name="grants_health_write_action_request">選択した書き込み権限をリクエスト</string>
+
+    <string name="grants_health_history_title">Health Connect の 30 日超履歴の読み取り（任意）</string>
+    <string name="grants_health_history_status_granted">許可済み</string>
+    <string name="grants_health_history_status_disabled">オフ（過去 30 日間のみ）</string>
+    <string name="grants_health_history_detail_granted">必要に応じて 30 日より前の健康サマリーを取得できます。</string>
+    <string name="grants_health_history_detail_disabled">Android の初期設定では過去 30 日間の健康データのみ読み取れます。より古い記録が必要な場合は個別にリクエストしてください。</string>
+    <string name="grants_health_history_action_settings">Health Connect を開く</string>
+    <string name="grants_health_history_action_request">履歴読み取りをリクエスト</string>
+
+    <string name="grants_files_all_title">すべてのファイルへのアクセス</string>
+    <string name="grants_files_all_status_granted">許可済み</string>
+    <string name="grants_files_all_status_disabled">オフ</string>
+    <string name="grants_files_all_detail_granted">すべてのファイルへのアクセスがオンです。リモートファイル橋は選択した共有フォルダのみにアクセスし、ロック画面中は停止します。</string>
+    <string name="grants_files_all_detail_disabled">Android の「すべてのファイルへのアクセス」で手動でオンにしてください。戻ると状態が更新されます。</string>
+    <string name="grants_files_all_action">ファイルアクセス設定を開く</string>
+    <string name="grants_files_folders_title">指定の共有フォルダ</string>
+    <string name="grants_files_folders_status_none">フォルダ未選択</string>
+    <string name="grants_files_folders_detail">下のボタンからこのボットに共有するフォルダを選択すると、自動的に許可範囲へ追加されます。</string>
+    <string name="grants_files_folders_action">共有フォルダを選択</string>
+    <string name="grants_files_folders_write_title">フォルダの書き込み権限</string>
+    <string name="grants_files_folders_write_status_readonly">読み取り専用</string>
+    <string name="grants_files_folder_quote">「%1$s」</string>
+    <string name="grants_files_folders_write_detail_named">次の共有フォルダには書き込み権限がありません：%1$s。ファイルの作成・編集には書き込み権限付きで再選択してください。</string>
+    <string name="grants_files_folders_write_detail_generic">現在の共有フォルダは読み取り専用です。ファイルの作成・編集には書き込み権限付きで再選択してください。</string>
+    <string name="grants_files_folders_write_action">再選択して書き込みを許可</string>
+
+    <string name="grants_readiness_missing_one">不足している権限：%1$s</string>
+    <plurals name="grants_readiness_missing_multiple">
+        <item quantity="other">%1$d 件の権限が不足</item>
+    </plurals>
 </resources>

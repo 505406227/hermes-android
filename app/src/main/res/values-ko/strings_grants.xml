@@ -340,4 +340,125 @@
     <string name="grants_files_all_fallback">대안: ‘지정 폴더’를 사용해 특정 디렉터리만 이 봇에 공유하는 것을 권장합니다.</string>
     <string name="grants_files_folders_fallback">대안: 필요할 때마다 채팅 첨부 패널에서 개별 파일을 직접 보낼 수도 있습니다.</string>
     <string name="grants_files_folders_write_fallback">대안: 읽기 전용으로 유지하고 ‘읽기’ 또는 ‘실행’만 선택하세요.</string>
+
+    <!-- MobileGrantPermissionRequests: screen, contacts, location, reminders, health, files, readiness -->
+    <string name="grants_screen_accessibility_title">접근성 서비스</string>
+    <string name="grants_screen_accessibility_status_enabled">켜짐</string>
+    <string name="grants_screen_accessibility_status_disabled">꺼짐</string>
+    <string name="grants_screen_accessibility_detail_enabled">시스템 접근성 서비스에 연결되었습니다. 허용 범위 내에서 화면을 보고 조작할 수 있습니다.</string>
+    <string name="grants_screen_accessibility_detail_disabled">시스템 접근성 설정에서 Hermes 화면 제어 서비스를 켠 뒤 돌아와 다시 확인하세요.</string>
+    <string name="grants_screen_accessibility_action">접근성 켜기</string>
+
+    <string name="grants_contacts_read_title">연락처 읽기 권한</string>
+    <string name="grants_contacts_read_detail_granted">허용됨. 키워드로 검색하고 아래에서 선택한 최소 항목만 반환합니다.</string>
+    <string name="grants_contacts_read_detail_perm_denied">연락처 권한이 영구 거부되었습니다. 앱 설정에서 연락처를 켠 뒤 돌아와 새로고침하세요.</string>
+    <string name="grants_contacts_read_detail_retryable">지난번 거부되었습니다. 연락처 읽기 권한을 다시 요청할 수 있습니다.</string>
+    <string name="grants_contacts_read_detail_default">연락처 검색에는 Android 연락처 읽기 권한이 필요합니다(전체 주소록은 내보내지 않음).</string>
+    <string name="grants_contacts_read_action_settings">시스템 설정 열기</string>
+    <string name="grants_contacts_read_action_retryable">연락처 다시 요청</string>
+    <string name="grants_contacts_read_action_default">연락처 권한 요청</string>
+
+    <string name="grants_location_source_title">기기 위치 서비스 스위치</string>
+    <string name="grants_location_source_status_off">위치 꺼짐</string>
+    <string name="grants_location_source_detail_off">시스템 위치가 꺼져 있습니다. 꺼져 있는 동안에는 도시나 정확한 위치를 가져올 수 없습니다.</string>
+    <string name="grants_location_source_action">위치 설정 열기</string>
+    <string name="grants_location_precise_title">정확한 위치(앱 사용 중)</string>
+    <string name="grants_location_precise_status_partial">대략적 위치만 허용됨</string>
+    <string name="grants_location_precise_detail_granted">정확한 위치가 허용되었습니다(포그라운드 및 잠금 해제 상태에서만 사용 가능).</string>
+    <string name="grants_location_precise_detail_partial_perm_denied">현재 대략적 위치만 허용되어 있습니다. 앱 설정에서 ‘정확한 위치’를 켜거나 ‘도시 / 대략적 위치’로 전환하세요.</string>
+    <string name="grants_location_precise_detail_partial">현재 대략적 위치만 허용되어 있습니다. 정확한 위치를 요청하거나 ‘도시 / 대략적 위치’로 전환하세요.</string>
+    <string name="grants_location_precise_detail_perm_denied">위치 권한이 영구 거부되었습니다. 앱 설정에서 위치를 켠 뒤 돌아오세요.</string>
+    <string name="grants_location_precise_detail_retryable">지난번 정확한 위치가 거부되었습니다. 다시 요청하거나 ‘도시 / 대략적 위치’로 전환하세요.</string>
+    <string name="grants_location_precise_detail_default">정확한 위치 공유에는 Android 정확한 위치 권한이 필요합니다(포그라운드 및 잠금 해제 상태에서만).</string>
+    <string name="grants_location_precise_action_settings">시스템 설정 열기</string>
+    <string name="grants_location_precise_action_retryable">정확한 위치 다시 요청</string>
+    <string name="grants_location_precise_action_default">정확한 위치 요청</string>
+    <string name="grants_location_coarse_title">대략적 위치(앱 사용 중)</string>
+    <string name="grants_location_coarse_detail_granted">허용됨. 도시 수준 위치만 공유합니다(포그라운드 및 잠금 해제 상태에서만).</string>
+    <string name="grants_location_coarse_detail_perm_denied">위치 권한이 영구 거부되었습니다. 앱 설정에서 위치를 켠 뒤 돌아오세요.</string>
+    <string name="grants_location_coarse_detail_retryable">지난번 위치 접근이 거부되었습니다. 다시 요청할 수 있습니다.</string>
+    <string name="grants_location_coarse_detail_default">도시 수준 위치 공유에는 대략적 위치 권한만 필요하며 정확한 좌표는 요구하지 않습니다.</string>
+    <string name="grants_location_coarse_action_settings">시스템 설정 열기</string>
+    <string name="grants_location_coarse_action_retryable">대략적 위치 다시 요청</string>
+    <string name="grants_location_coarse_action_default">대략적 위치 요청</string>
+
+    <string name="grants_reminders_notifications_title">앱 미리 알림 권한</string>
+    <string name="grants_reminders_notifications_status_channel_blocked">알림 채널 차단됨</string>
+    <string name="grants_reminders_notifications_detail_granted">알림과 ‘앱 타이머 및 미리 알림’ 채널이 허용되어 예정된 알림과 타이머를 알릴 수 있습니다.</string>
+    <string name="grants_reminders_notifications_detail_channel_blocked">‘앱 타이머 및 미리 알림’ 알림 채널이 시스템에서 꺼져 있습니다. 채널을 켠 뒤 돌아오세요.</string>
+    <string name="grants_reminders_notifications_detail_perm_denied">알림 권한이 영구 거부되었습니다. 시스템 알림 설정에서 켠 뒤 돌아오세요.</string>
+    <string name="grants_reminders_notifications_detail_retryable">지난번 알림이 거부되었습니다. 다시 요청할 수 있습니다.</string>
+    <string name="grants_reminders_notifications_detail_default">알람과 타이머는 앱 알림으로 안내합니다(비공개 미리 알림 목록에는 필요하지 않음).</string>
+    <string name="grants_reminders_notifications_action_channel">알림 채널 켜기</string>
+    <string name="grants_reminders_notifications_action_settings">알림 설정 열기</string>
+    <string name="grants_reminders_notifications_action_retryable">알림 다시 요청</string>
+    <string name="grants_reminders_notifications_action_default">알림 권한 요청</string>
+    <string name="grants_reminders_exact_alarm_title">정확한 알람 및 리마인더</string>
+    <string name="grants_reminders_exact_alarm_status_granted">허용됨</string>
+    <string name="grants_reminders_exact_alarm_status_disabled">꺼짐</string>
+    <string name="grants_reminders_exact_alarm_detail_granted">이 앱의 예정된 미리 알림과 타이머를 정확한 시간에 울릴 수 있습니다.</string>
+    <string name="grants_reminders_exact_alarm_detail_disabled">Android 14 이상에서는 시스템 설정의 ‘알람 및 리마인더’를 별도로 켜야 합니다. 돌아오면 상태가 새로고침됩니다.</string>
+    <string name="grants_reminders_exact_alarm_action">정확한 알람 켜기</string>
+
+    <plurals name="grants_health_read_title">
+        <item quantity="other">Health Connect 읽기 권한(사용 가능한 선택 항목 %1$d개)</item>
+    </plurals>
+    <string name="grants_health_read_status_available_granted">사용 가능 항목 허용됨</string>
+    <string name="grants_health_read_status_all_granted">모두 허용됨</string>
+    <string name="grants_health_read_status_progress">%1$d / %2$d개 허용됨</string>
+    <string name="grants_health_read_detail_all_granted">선택한 지원 읽기 항목이 모두 Health Connect에서 허용되었습니다.</string>
+    <plurals name="grants_health_read_detail_perm_denied">
+        <item quantity="other">아직 %1$d개의 읽기 권한이 허용되지 않았습니다. Health Connect 권한 화면에서 켠 뒤 돌아오세요.</item>
+    </plurals>
+    <plurals name="grants_health_read_detail_default">
+        <item quantity="other">선택한 읽기 항목에 해당하는 %1$d개의 Health Connect 권한만 요청합니다.</item>
+    </plurals>
+    <string name="grants_health_read_action_settings">Health Connect 열기</string>
+    <string name="grants_health_read_action_request">선택한 읽기 권한 요청</string>
+
+    <plurals name="grants_health_write_title">
+        <item quantity="other">Health Connect 쓰기 권한(사용 가능한 선택 항목 %1$d개)</item>
+    </plurals>
+    <string name="grants_health_write_status_available_granted">사용 가능 항목 허용됨</string>
+    <string name="grants_health_write_status_all_granted">모두 허용됨</string>
+    <string name="grants_health_write_status_progress">%1$d / %2$d개 허용됨</string>
+    <string name="grants_health_write_detail_all_granted">선택한 지원 쓰기 항목이 모두 Health Connect에서 허용되었습니다(쓰기는 보통 앱이 열려 있어야 함).</string>
+    <plurals name="grants_health_write_detail_perm_denied">
+        <item quantity="other">아직 %1$d개의 쓰기 권한이 허용되지 않았습니다. Health Connect 권한 화면에서 켠 뒤 돌아오세요.</item>
+    </plurals>
+    <plurals name="grants_health_write_detail_default">
+        <item quantity="other">선택한 쓰기 항목에 해당하는 %1$d개의 Health Connect 권한만 요청합니다.</item>
+    </plurals>
+    <string name="grants_health_write_action_settings">Health Connect 열기</string>
+    <string name="grants_health_write_action_request">선택한 쓰기 권한 요청</string>
+
+    <string name="grants_health_history_title">Health Connect 30일 초과 기록 읽기(선택)</string>
+    <string name="grants_health_history_status_granted">허용됨</string>
+    <string name="grants_health_history_status_disabled">꺼짐(최근 30일만)</string>
+    <string name="grants_health_history_detail_granted">필요 시 30일이 지난 건강 요약 기록을 읽을 수 있습니다.</string>
+    <string name="grants_health_history_detail_disabled">Android는 기본적으로 최근 30일 건강 데이터만 허용합니다. 이전 기록이 필요하면 별도로 요청하세요.</string>
+    <string name="grants_health_history_action_settings">Health Connect 열기</string>
+    <string name="grants_health_history_action_request">기록 읽기 권한 요청</string>
+
+    <string name="grants_files_all_title">모든 파일 접근 권한</string>
+    <string name="grants_files_all_status_granted">허용됨</string>
+    <string name="grants_files_all_status_disabled">꺼짐</string>
+    <string name="grants_files_all_detail_granted">모든 파일 접근이 켜져 있습니다. 원격 파일 브리지는 선택한 공유 폴더에만 접근하며 잠금 화면 중에는 중지됩니다.</string>
+    <string name="grants_files_all_detail_disabled">Android ‘모든 파일 접근’ 설정에서 직접 켜세요. 돌아오면 상태가 새로고침됩니다.</string>
+    <string name="grants_files_all_action">파일 접근 설정 열기</string>
+    <string name="grants_files_folders_title">지정된 공유 폴더</string>
+    <string name="grants_files_folders_status_none">폴더 선택 안 됨</string>
+    <string name="grants_files_folders_detail">아래 버튼을 눌러 이 봇과 공유할 폴더를 선택하면 허용 범위에 자동으로 추가됩니다.</string>
+    <string name="grants_files_folders_action">공유 폴더 선택</string>
+    <string name="grants_files_folders_write_title">폴더 쓰기 권한</string>
+    <string name="grants_files_folders_write_status_readonly">읽기 전용</string>
+    <string name="grants_files_folder_quote">「%1$s」</string>
+    <string name="grants_files_folders_write_detail_named">다음 공유 폴더에는 쓰기 권한이 없습니다: %1$s. 파일을 만들거나 수정하려면 쓰기 권한으로 다시 선택하세요.</string>
+    <string name="grants_files_folders_write_detail_generic">현재 공유 폴더는 읽기 전용입니다. 파일을 만들거나 수정하려면 쓰기 권한으로 다시 선택하세요.</string>
+    <string name="grants_files_folders_write_action">다시 선택하고 쓰기 허용</string>
+
+    <string name="grants_readiness_missing_one">누락된 권한: %1$s</string>
+    <plurals name="grants_readiness_missing_multiple">
+        <item quantity="other">권한 %1$d개 누락</item>
+    </plurals>
 </resources>

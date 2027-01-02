@@ -17,16 +17,25 @@ class SessionSidebarLabelsTest {
                 SessionDisplayStatus.Unsent to Triple("未发出", "Unsent", "لم يُرسل"),
                 SessionDisplayStatus.Failed to Triple("失败", "Failed", "فشل"),
             )
+        val resIds =
+            mapOf(
+                SessionDisplayStatus.Thinking to R.string.chat_misc_status_thinking,
+                SessionDisplayStatus.NeedsConfirmation to R.string.chat_misc_status_needs_confirmation,
+                SessionDisplayStatus.Unconfirmed to R.string.chat_misc_status_unconfirmed,
+                SessionDisplayStatus.Unsent to R.string.chat_misc_status_unsent,
+                SessionDisplayStatus.Failed to R.string.chat_misc_status_failed,
+            )
         for ((status, expected) in labels) {
             assertEquals(expected.first, status.label)
             for (locale in HermesLocale.entries) {
+                val resources = TestXmlResources.resourcesFor(locale)
                 val text =
                     when (locale) {
                         HermesLocale.ZH_CN, HermesLocale.SYSTEM -> expected.first
+                        HermesLocale.EN -> expected.second
                         HermesLocale.AR -> expected.third
-                        else -> expected.second
+                        else -> TestXmlResources.getString(locale, resIds.getValue(status))
                     }
-                val resources = TestXmlResources.resourcesFor(locale)
                 assertEquals(text, status.localizedLabel(resources))
                 assertEquals(text, locale.sidebarLabels(resources).rowStatus(expected.first))
             }

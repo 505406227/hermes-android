@@ -344,4 +344,132 @@
     <string name="grants_files_all_fallback">Alternative: use Selected folders to share only specific directories with this bot.</string>
     <string name="grants_files_folders_fallback">Alternative: send individual files from the chat attachment panel as needed.</string>
     <string name="grants_files_folders_write_fallback">Alternative: keep read-only access and select only Read or Execute.</string>
+
+    <!-- MobileGrantPermissionRequests: screen, contacts, location, reminders, health, files, readiness -->
+    <string name="grants_screen_accessibility_title">Accessibility service</string>
+    <string name="grants_screen_accessibility_status_enabled">On</string>
+    <string name="grants_screen_accessibility_status_disabled">Off</string>
+    <string name="grants_screen_accessibility_detail_enabled">Connected to the system Accessibility service. Can view and operate the screen within your grant scope.</string>
+    <string name="grants_screen_accessibility_detail_disabled">Turn on Hermes screen control in system Accessibility settings, then return to re-check.</string>
+    <string name="grants_screen_accessibility_action">Turn on Accessibility</string>
+
+    <string name="grants_contacts_read_title">Contacts read permission</string>
+    <string name="grants_contacts_read_detail_granted">Granted. Searches by keyword and returns only the minimal fields selected below.</string>
+    <string name="grants_contacts_read_detail_perm_denied">Contacts permission is permanently denied. Enable Contacts in app settings, then return to refresh.</string>
+    <string name="grants_contacts_read_detail_retryable">Denied last time. You can request contacts read permission again.</string>
+    <string name="grants_contacts_read_detail_default">Searching contacts requires Android contacts read permission (your full address book is never exported).</string>
+    <string name="grants_contacts_read_action_settings">Open system settings</string>
+    <string name="grants_contacts_read_action_retryable">Request contacts again</string>
+    <string name="grants_contacts_read_action_default">Request contacts access</string>
+
+    <string name="grants_location_source_title">Device location switch</string>
+    <string name="grants_location_source_status_off">Location is off</string>
+    <string name="grants_location_source_detail_off">System Location is turned off. City or precise location cannot be read while it is off.</string>
+    <string name="grants_location_source_action">Open Location settings</string>
+    <string name="grants_location_precise_title">Precise location (while in use)</string>
+    <string name="grants_location_precise_status_partial">Approximate only</string>
+    <string name="grants_location_precise_detail_granted">Precise location is granted (available only in the foreground while unlocked).</string>
+    <string name="grants_location_precise_detail_partial_perm_denied">Only approximate location is currently allowed. Enable Precise location in app settings, or switch to City / approximate.</string>
+    <string name="grants_location_precise_detail_partial">Only approximate location is currently allowed. Request precise location, or switch to City / approximate.</string>
+    <string name="grants_location_precise_detail_perm_denied">Location permission is permanently denied. Enable Location in app settings and return.</string>
+    <string name="grants_location_precise_detail_retryable">Precise location was denied last time. Request it again or switch to City / approximate.</string>
+    <string name="grants_location_precise_detail_default">Sharing precise location requires Android precise location permission (foreground and unlocked only).</string>
+    <string name="grants_location_precise_action_settings">Open system settings</string>
+    <string name="grants_location_precise_action_retryable">Request precise again</string>
+    <string name="grants_location_precise_action_default">Request precise location</string>
+    <string name="grants_location_coarse_title">Approximate location (while in use)</string>
+    <string name="grants_location_coarse_detail_granted">Granted. Shares city-level location only (foreground and unlocked only).</string>
+    <string name="grants_location_coarse_detail_perm_denied">Location permission is permanently denied. Enable Location in app settings and return.</string>
+    <string name="grants_location_coarse_detail_retryable">Location access was denied last time. You can request it again.</string>
+    <string name="grants_location_coarse_detail_default">Sharing city-level location only needs Android approximate location permission, not exact coordinates.</string>
+    <string name="grants_location_coarse_action_settings">Open system settings</string>
+    <string name="grants_location_coarse_action_retryable">Request approximate again</string>
+    <string name="grants_location_coarse_action_default">Request approximate location</string>
+
+    <string name="grants_reminders_notifications_title">App reminder notifications</string>
+    <string name="grants_reminders_notifications_status_channel_blocked">Channel blocked</string>
+    <string name="grants_reminders_notifications_detail_granted">Notifications and the App timers &amp; reminders channel are allowed, so scheduled reminders and timers can alert you.</string>
+    <string name="grants_reminders_notifications_detail_channel_blocked">The App timers &amp; reminders notification channel is turned off in system settings. Enable that channel and return.</string>
+    <string name="grants_reminders_notifications_detail_perm_denied">Notifications are permanently denied. Enable them in system notification settings and return.</string>
+    <string name="grants_reminders_notifications_detail_retryable">Notifications were denied last time. You can request notification permission again.</string>
+    <string name="grants_reminders_notifications_detail_default">Alarms and timers alert through app notifications (private reminder lists do not need this permission).</string>
+    <string name="grants_reminders_notifications_action_channel">Enable reminder channel</string>
+    <string name="grants_reminders_notifications_action_settings">Open notification settings</string>
+    <string name="grants_reminders_notifications_action_retryable">Request notifications again</string>
+    <string name="grants_reminders_notifications_action_default">Request notifications</string>
+    <string name="grants_reminders_exact_alarm_title">Exact alarms &amp; reminders</string>
+    <string name="grants_reminders_exact_alarm_status_granted">Granted</string>
+    <string name="grants_reminders_exact_alarm_status_disabled">Off</string>
+    <string name="grants_reminders_exact_alarm_detail_granted">Allowed to trigger this app\'s scheduled reminders and timers at the exact time.</string>
+    <string name="grants_reminders_exact_alarm_detail_disabled">Android 14+ requires enabling Alarms &amp; reminders separately in system settings. Status refreshes when you return.</string>
+    <string name="grants_reminders_exact_alarm_action">Enable exact alarms</string>
+
+    <plurals name="grants_health_read_title">
+        <item quantity="one">Health Connect read (%1$d available metric)</item>
+        <item quantity="other">Health Connect read (%1$d available metrics)</item>
+    </plurals>
+    <string name="grants_health_read_status_available_granted">Available allowed</string>
+    <string name="grants_health_read_status_all_granted">All granted</string>
+    <string name="grants_health_read_status_progress">%1$d / %2$d granted</string>
+    <string name="grants_health_read_detail_all_granted">All selected and device-supported health read metrics are permitted in Health Connect.</string>
+    <plurals name="grants_health_read_detail_perm_denied">
+        <item quantity="one">%1$d read permission is still not granted. Enable it in Health Connect permissions and return.</item>
+        <item quantity="other">%1$d read permissions are still not granted. Enable them in Health Connect permissions and return.</item>
+    </plurals>
+    <plurals name="grants_health_read_detail_default">
+        <item quantity="one">Requests only the %1$d Health Connect read permission for your selected metric.</item>
+        <item quantity="other">Requests only the %1$d Health Connect read permissions for your selected metrics.</item>
+    </plurals>
+    <string name="grants_health_read_action_settings">Open Health Connect</string>
+    <string name="grants_health_read_action_request">Request selected read access</string>
+
+    <plurals name="grants_health_write_title">
+        <item quantity="one">Health Connect write (%1$d available metric)</item>
+        <item quantity="other">Health Connect write (%1$d available metrics)</item>
+    </plurals>
+    <string name="grants_health_write_status_available_granted">Available allowed</string>
+    <string name="grants_health_write_status_all_granted">All granted</string>
+    <string name="grants_health_write_status_progress">%1$d / %2$d granted</string>
+    <string name="grants_health_write_detail_all_granted">All selected and device-supported health write metrics are permitted in Health Connect (writing usually requires the app to be open).</string>
+    <plurals name="grants_health_write_detail_perm_denied">
+        <item quantity="one">%1$d write permission is still not granted. Enable it in Health Connect permissions and return.</item>
+        <item quantity="other">%1$d write permissions are still not granted. Enable them in Health Connect permissions and return.</item>
+    </plurals>
+    <plurals name="grants_health_write_detail_default">
+        <item quantity="one">Requests only the %1$d Health Connect write permission for your selected metric.</item>
+        <item quantity="other">Requests only the %1$d Health Connect write permissions for your selected metrics.</item>
+    </plurals>
+    <string name="grants_health_write_action_settings">Open Health Connect</string>
+    <string name="grants_health_write_action_request">Request selected write access</string>
+
+    <string name="grants_health_history_title">Health Connect history over 30 days (optional)</string>
+    <string name="grants_health_history_status_granted">Granted</string>
+    <string name="grants_health_history_status_disabled">Off (last 30 days only)</string>
+    <string name="grants_health_history_detail_granted">Can read health summaries older than 30 days when needed.</string>
+    <string name="grants_health_history_detail_disabled">By default, Android allows reading the last 30 days of health data. Request this separately if you need older records.</string>
+    <string name="grants_health_history_action_settings">Open Health Connect</string>
+    <string name="grants_health_history_action_request">Request history access</string>
+
+    <string name="grants_files_all_title">All files access</string>
+    <string name="grants_files_all_status_granted">Granted</string>
+    <string name="grants_files_all_status_disabled">Off</string>
+    <string name="grants_files_all_detail_granted">All files access is on in Android. The remote file bridge still accesses only selected shared folders and stops while locked.</string>
+    <string name="grants_files_all_detail_disabled">Enable this manually in Android\'s All files access settings. Status refreshes when you return.</string>
+    <string name="grants_files_all_action">Open All files access</string>
+    <string name="grants_files_folders_title">Selected shared folders</string>
+    <string name="grants_files_folders_status_none">No folder selected</string>
+    <string name="grants_files_folders_detail">Tap below to pick a folder to share with this bot. It is added to the grant scope automatically.</string>
+    <string name="grants_files_folders_action">Choose shared folder</string>
+    <string name="grants_files_folders_write_title">Folder write permission</string>
+    <string name="grants_files_folders_write_status_readonly">Read-only</string>
+    <string name="grants_files_folder_quote">“%1$s”</string>
+    <string name="grants_files_folders_write_detail_named">These shared folders do not have write access: %1$s. Reselect them with write permission to create or edit files.</string>
+    <string name="grants_files_folders_write_detail_generic">The current shared folders are read-only. Reselect them with write permission to create or edit files.</string>
+    <string name="grants_files_folders_write_action">Reselect and grant write access</string>
+
+    <string name="grants_readiness_missing_one">Missing permission: %1$s</string>
+    <plurals name="grants_readiness_missing_multiple">
+        <item quantity="one">Missing %1$d permission</item>
+        <item quantity="other">Missing %1$d permissions</item>
+    </plurals>
 </resources>

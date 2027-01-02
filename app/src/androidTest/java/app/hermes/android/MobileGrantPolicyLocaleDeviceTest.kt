@@ -105,6 +105,62 @@ class MobileGrantPolicyLocaleDeviceTest {
     }
 
     @Test
+    fun englishAndArabicRenderLocalizedContactsAndLocationPermissionCards() {
+        val locale = mutableStateOf(HermesLocale.EN)
+        val subject = syntheticSubject()
+        val store = MobileGrantStore(InMemoryMobileGrantStorage()) { baseWallMs }
+        val coordinator = MobileExecutionCoordinator(store) { baseWallMs }
+
+        ui.setContent {
+            HermesTheme {
+                ProvideHermesLocaleLayoutDirection(effectiveLocale = locale.value) {
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                        MobileGrantPolicyOverview(
+                            subject = subject,
+                            store = store,
+                            coordinator = coordinator,
+                            nowWallMs = { baseWallMs },
+                            osPermissionSnapshotOverride =
+                                MobileGrantOsPermissionSnapshot(
+                                    contactsReadGranted = false,
+                                    locationServiceEnabled = false,
+                                    locationCoarseGranted = false,
+                                    locationFineGranted = false,
+                                ),
+                        )
+                    }
+                }
+            }
+        }
+
+        // English Contacts & Location permission cards
+        ui.onNodeWithText("Contacts").performScrollTo().performClick()
+        ui.onNodeWithText("Contacts read permission").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Request contacts access").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Cancel").performClick()
+
+        ui.onNodeWithText("Location").performScrollTo().performClick()
+        ui.onNodeWithText("Device location switch").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Location is off").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Open Location settings").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Approximate location (while in use)").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Cancel").performClick()
+
+        // Switch live to Arabic RTL and verify Contacts & Location permission cards
+        ui.runOnIdle { locale.value = HermesLocale.AR }
+        ui.onNodeWithText("جهات الاتصال").performScrollTo().performClick()
+        ui.onNodeWithText("إذن قراءة جهات الاتصال").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("طلب الوصول لجهات الاتصال").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("إلغاء").performClick()
+
+        ui.onNodeWithText("الموقع").performScrollTo().performClick()
+        ui.onNodeWithText("مفتاح موقع الجهاز").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("الموقع متوقف").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("فتح إعدادات الموقع").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("موقع تقريبي (أثناء الاستخدام)").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
     fun germanWithChineseOsSecondaryFallsBackToEnglishNotChinese() {
         val base = InstrumentationRegistry.getInstrumentation().targetContext
         val zhHansCn = Locale.forLanguageTag("zh-Hans-CN")

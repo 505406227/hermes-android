@@ -836,7 +836,7 @@ class SessionApprovalTest {
                 )
                 assertEquals("معاينة التعديل غير مكتملة (الرفض فقط)", editIncomplete)
                 assertEquals("تعديل docs/note.md", editSingle)
-                assertEquals("تعديل 3 ملفات: a.kt، b.kt والمزيد", editMulti)
+                assertEquals("تعديل ٣ ملفات: a.kt، b.kt والمزيد", editMulti)
             }
             val allCardStrings =
                 listOf(model.title, model.summaryText, editIncomplete, editSingle, editMulti) +

@@ -360,4 +360,160 @@
     <string name="grants_files_all_fallback">بديل: يُفضّل استخدام المجلدات المحددة لمشاركة مجلدات بعينها فقط مع هذا البوت.</string>
     <string name="grants_files_folders_fallback">بديل: يمكنك أيضًا إرسال ملفات فردية من لوحة المرفقات في المحادثة عند الحاجة.</string>
     <string name="grants_files_folders_write_fallback">بديل: أبقِ الوصول للقراءة فقط وحدّد القراءة أو التنفيذ فقط.</string>
+
+    <!-- MobileGrantPermissionRequests: screen, contacts, location, reminders, health, files, readiness -->
+    <string name="grants_screen_accessibility_title">خدمة إمكانية الوصول</string>
+    <string name="grants_screen_accessibility_status_enabled">مفعّلة</string>
+    <string name="grants_screen_accessibility_status_disabled">متوقفة</string>
+    <string name="grants_screen_accessibility_detail_enabled">متصلة بخدمة إمكانية الوصول في النظام. يمكن عرض الشاشة والتفاعل معها ضمن النطاق المصرّح به.</string>
+    <string name="grants_screen_accessibility_detail_disabled">فعّل خدمة التحكم بالشاشة من Hermes في إعدادات إمكانية الوصول ثم ارجع لإعادة التحقق.</string>
+    <string name="grants_screen_accessibility_action">تفعيل إمكانية الوصول</string>
+
+    <string name="grants_contacts_read_title">إذن قراءة جهات الاتصال</string>
+    <string name="grants_contacts_read_detail_granted">ممنوح. يبحث بالكلمة المفتاحية ويعيد الحقول الأساسية المحدّدة أدناه فقط.</string>
+    <string name="grants_contacts_read_detail_perm_denied">إذن جهات الاتصال مرفوض نهائيًا. فعّل جهات الاتصال في إعدادات التطبيق ثم ارجع للتحديث.</string>
+    <string name="grants_contacts_read_detail_retryable">رُفض سابقًا. يمكنك طلب إذن قراءة جهات الاتصال مرة أخرى.</string>
+    <string name="grants_contacts_read_detail_default">يتطلب البحث في جهات الاتصال إذن قراءة جهات الاتصال في Android (لا يتم تصدير دفتر العناوين كاملًا).</string>
+    <string name="grants_contacts_read_action_settings">فتح إعدادات النظام</string>
+    <string name="grants_contacts_read_action_retryable">إعادة طلب جهات الاتصال</string>
+    <string name="grants_contacts_read_action_default">طلب الوصول لجهات الاتصال</string>
+
+    <string name="grants_location_source_title">مفتاح موقع الجهاز</string>
+    <string name="grants_location_source_status_off">الموقع متوقف</string>
+    <string name="grants_location_source_detail_off">خدمة الموقع في النظام متوقفة حاليًا. يتعذّر قراءة المدينة أو الموقع الدقيق أثناء إيقافها.</string>
+    <string name="grants_location_source_action">فتح إعدادات الموقع</string>
+    <string name="grants_location_precise_title">موقع دقيق (أثناء الاستخدام)</string>
+    <string name="grants_location_precise_status_partial">موقع تقريبي فقط</string>
+    <string name="grants_location_precise_detail_granted">ممنوح إذن الموقع الدقيق (متاح في الواجهة وعند فتح الشاشة فقط).</string>
+    <string name="grants_location_precise_detail_partial_perm_denied">يسمح النظام حاليًا بالموقع التقريبي فقط. فعّل الموقع الدقيق من إعدادات التطبيق أو بدّل إلى المدينة / تقريبي.</string>
+    <string name="grants_location_precise_detail_partial">يسمح النظام حاليًا بالموقع التقريبي فقط. يمكنك طلب الموقع الدقيق أو التبديل إلى المدينة / تقريبي.</string>
+    <string name="grants_location_precise_detail_perm_denied">إذن الموقع مرفوض نهائيًا. فعّل الموقع في إعدادات التطبيق ثم ارجع.</string>
+    <string name="grants_location_precise_detail_retryable">رُفض الموقع الدقيق سابقًا. يمكنك إعادة طلبه أو التبديل إلى المدينة / تقريبي.</string>
+    <string name="grants_location_precise_detail_default">تتطلب مشاركة الموقع الدقيق إذن الموقع الدقيق في Android (في الواجهة وعند فتح الشاشة فقط).</string>
+    <string name="grants_location_precise_action_settings">فتح إعدادات النظام</string>
+    <string name="grants_location_precise_action_retryable">إعادة طلب الموقع الدقيق</string>
+    <string name="grants_location_precise_action_default">طلب الموقع الدقيق</string>
+    <string name="grants_location_coarse_title">موقع تقريبي (أثناء الاستخدام)</string>
+    <string name="grants_location_coarse_detail_granted">ممنوح. يشارك موقع المدينة فقط (في الواجهة وعند فتح الشاشة فقط).</string>
+    <string name="grants_location_coarse_detail_perm_denied">إذن الموقع مرفوض نهائيًا. فعّل الموقع في إعدادات التطبيق ثم ارجع.</string>
+    <string name="grants_location_coarse_detail_retryable">رُفض الوصول للموقع سابقًا. يمكنك طلبه مرة أخرى.</string>
+    <string name="grants_location_coarse_detail_default">لا تتطلب مشاركة موقع المدينة سوى إذن الموقع التقريبي في Android دون طلب الإحداثيات الدقيقة.</string>
+    <string name="grants_location_coarse_action_settings">فتح إعدادات النظام</string>
+    <string name="grants_location_coarse_action_retryable">إعادة طلب الموقع التقريبي</string>
+    <string name="grants_location_coarse_action_default">طلب الموقع التقريبي</string>
+
+    <string name="grants_reminders_notifications_title">إشعارات تذكيرات التطبيق</string>
+    <string name="grants_reminders_notifications_status_channel_blocked">القناة متوقفة</string>
+    <string name="grants_reminders_notifications_detail_granted">تم السماح بالإشعارات وقناة مؤقتات وتذكيرات التطبيق حتى تنبّهك التذكيرات والمؤقتات المجدولة.</string>
+    <string name="grants_reminders_notifications_detail_channel_blocked">قناة إشعارات مؤقتات وتذكيرات التطبيق متوقفة في إعدادات النظام. فعّل هذه القناة ثم ارجع.</string>
+    <string name="grants_reminders_notifications_detail_perm_denied">الإشعارات مرفوضة نهائيًا. فعّلها من إعدادات إشعارات النظام ثم ارجع.</string>
+    <string name="grants_reminders_notifications_detail_retryable">رُفضت الإشعارات سابقًا. يمكنك طلب إذن الإشعارات مرة أخرى.</string>
+    <string name="grants_reminders_notifications_detail_default">تُرسل المنبّهات والمؤقتات عبر إشعارات التطبيق (قوائم التذكيرات الخاصة لا تحتاج لهذا الإذن).</string>
+    <string name="grants_reminders_notifications_action_channel">تفعيل قناة التذكيرات</string>
+    <string name="grants_reminders_notifications_action_settings">فتح إعدادات الإشعارات</string>
+    <string name="grants_reminders_notifications_action_retryable">إعادة طلب الإشعارات</string>
+    <string name="grants_reminders_notifications_action_default">طلب الإشعارات</string>
+    <string name="grants_reminders_exact_alarm_title">المنبّهات والتذكيرات الدقيقة</string>
+    <string name="grants_reminders_exact_alarm_status_granted">ممنوح</string>
+    <string name="grants_reminders_exact_alarm_status_disabled">متوقف</string>
+    <string name="grants_reminders_exact_alarm_detail_granted">يُسمح بتشغيل تذكيرات ومؤقتات التطبيق المجدولة في الوقت المحدد.</string>
+    <string name="grants_reminders_exact_alarm_detail_disabled">يتطلب Android 14+ تفعيل المنبّهات والتذكيرات بشكل منفصل في إعدادات النظام. تتحدّث الحالة عند عودتك.</string>
+    <string name="grants_reminders_exact_alarm_action">تفعيل المنبّهات الدقيقة</string>
+
+    <plurals name="grants_health_read_title">
+        <item quantity="zero">قراءة Health Connect (لا توجد مقاييس متاحة)</item>
+        <item quantity="one">قراءة Health Connect (مقياس متاح واحد)</item>
+        <item quantity="two">قراءة Health Connect (مقياسان متاحان)</item>
+        <item quantity="few">قراءة Health Connect (%1$d مقاييس متاحة)</item>
+        <item quantity="many">قراءة Health Connect (%1$d مقياسًا متاحًا)</item>
+        <item quantity="other">قراءة Health Connect (%1$d مقياس متاح)</item>
+    </plurals>
+    <string name="grants_health_read_status_available_granted">المتاح مسموح به</string>
+    <string name="grants_health_read_status_all_granted">تم منح الكل</string>
+    <string name="grants_health_read_status_progress">تم منح %1$d / %2$d</string>
+    <string name="grants_health_read_detail_all_granted">تم السماح بجميع مقاييس القراءة الصحية المحدّدة والمدعومة على هذا الجهاز في Health Connect.</string>
+    <plurals name="grants_health_read_detail_perm_denied">
+        <item quantity="zero">لا توجد أذونات قراءة معلّقة.</item>
+        <item quantity="one">لا يزال إذن قراءة واحد غير ممنوح. فعّله من أذونات Health Connect ثم ارجع.</item>
+        <item quantity="two">لا يزال إذنا قراءة غير ممنوحين. فعّلهما من أذونات Health Connect ثم ارجع.</item>
+        <item quantity="few">لا تزال %1$d أذونات قراءة غير ممنوحة. فعّلها من أذونات Health Connect ثم ارجع.</item>
+        <item quantity="many">لا يزال %1$d إذن قراءة غير ممنوح. فعّلها من أذونات Health Connect ثم ارجع.</item>
+        <item quantity="other">لا يزال %1$d إذن قراءة غير ممنوح. فعّلها من أذونات Health Connect ثم ارجع.</item>
+    </plurals>
+    <plurals name="grants_health_read_detail_default">
+        <item quantity="zero">لا توجد أذونات قراءة مطلوبة للمقاييس المحدّدة.</item>
+        <item quantity="one">يطلب إذن قراءة واحدًا فقط من Health Connect للمقياس المحدّد.</item>
+        <item quantity="two">يطلب إذنَي قراءة فقط من Health Connect للمقياسين المحدّدين.</item>
+        <item quantity="few">يطلب %1$d أذونات قراءة فقط من Health Connect للمقاييس المحدّدة.</item>
+        <item quantity="many">يطلب %1$d إذن قراءة فقط من Health Connect للمقاييس المحدّدة.</item>
+        <item quantity="other">يطلب %1$d إذن قراءة فقط من Health Connect للمقاييس المحدّدة.</item>
+    </plurals>
+    <string name="grants_health_read_action_settings">فتح Health Connect</string>
+    <string name="grants_health_read_action_request">طلب أذونات القراءة المحدّدة</string>
+
+    <plurals name="grants_health_write_title">
+        <item quantity="zero">كتابة Health Connect (لا توجد مقاييس متاحة)</item>
+        <item quantity="one">كتابة Health Connect (مقياس متاح واحد)</item>
+        <item quantity="two">كتابة Health Connect (مقياسان متاحان)</item>
+        <item quantity="few">كتابة Health Connect (%1$d مقاييس متاحة)</item>
+        <item quantity="many">كتابة Health Connect (%1$d مقياسًا متاحًا)</item>
+        <item quantity="other">كتابة Health Connect (%1$d مقياس متاح)</item>
+    </plurals>
+    <string name="grants_health_write_status_available_granted">المتاح مسموح به</string>
+    <string name="grants_health_write_status_all_granted">تم منح الكل</string>
+    <string name="grants_health_write_status_progress">تم منح %1$d / %2$d</string>
+    <string name="grants_health_write_detail_all_granted">تم السماح بجميع مقاييس الكتابة الصحية المحدّدة والمدعومة في Health Connect (تتطلب الكتابة عادةً فتح التطبيق).</string>
+    <plurals name="grants_health_write_detail_perm_denied">
+        <item quantity="zero">لا توجد أذونات كتابة معلّقة.</item>
+        <item quantity="one">لا يزال إذن كتابة واحد غير ممنوح. فعّله من أذونات Health Connect ثم ارجع.</item>
+        <item quantity="two">لا يزال إذنا كتابة غير ممنوحين. فعّلهما من أذونات Health Connect ثم ارجع.</item>
+        <item quantity="few">لا تزال %1$d أذونات كتابة غير ممنوحة. فعّلها من أذونات Health Connect ثم ارجع.</item>
+        <item quantity="many">لا يزال %1$d إذن كتابة غير ممنوح. فعّلها من أذونات Health Connect ثم ارجع.</item>
+        <item quantity="other">لا يزال %1$d إذن كتابة غير ممنوح. فعّلها من أذونات Health Connect ثم ارجع.</item>
+    </plurals>
+    <plurals name="grants_health_write_detail_default">
+        <item quantity="zero">لا توجد أذونات كتابة مطلوبة للمقاييس المحدّدة.</item>
+        <item quantity="one">يطلب إذن كتابة واحدًا فقط من Health Connect للمقياس المحدّد.</item>
+        <item quantity="two">يطلب إذنَي كتابة فقط من Health Connect للمقياسين المحدّدين.</item>
+        <item quantity="few">يطلب %1$d أذونات كتابة فقط من Health Connect للمقاييس المحدّدة.</item>
+        <item quantity="many">يطلب %1$d إذن كتابة فقط من Health Connect للمقاييس المحدّدة.</item>
+        <item quantity="other">يطلب %1$d إذن كتابة فقط من Health Connect للمقاييس المحدّدة.</item>
+    </plurals>
+    <string name="grants_health_write_action_settings">فتح Health Connect</string>
+    <string name="grants_health_write_action_request">طلب أذونات الكتابة المحدّدة</string>
+
+    <string name="grants_health_history_title">سجل Health Connect الأقدم من 30 يومًا (اختياري)</string>
+    <string name="grants_health_history_status_granted">ممنوح</string>
+    <string name="grants_health_history_status_disabled">متوقف (آخر 30 يومًا فقط)</string>
+    <string name="grants_health_history_detail_granted">يمكن قراءة الملخصات الصحية الأقدم من 30 يومًا عند الحاجة.</string>
+    <string name="grants_health_history_detail_disabled">يسمح Android افتراضيًا بقراءة بيانات آخر 30 يومًا فقط. اطلب هذا الإذن منفردًا إذا كنت تحتاج لسجلات أقدم.</string>
+    <string name="grants_health_history_action_settings">فتح Health Connect</string>
+    <string name="grants_health_history_action_request">طلب قراءة السجل الأقدم</string>
+
+    <string name="grants_files_all_title">الوصول إلى جميع الملفات</string>
+    <string name="grants_files_all_status_granted">ممنوح</string>
+    <string name="grants_files_all_status_disabled">متوقف</string>
+    <string name="grants_files_all_detail_granted">تم تفعيل الوصول إلى جميع الملفات في النظام. يظل جسر الملفات البعيد يقتصر على المجلدات المشتركة المحدّدة ويتوقف عند قفل الشاشة.</string>
+    <string name="grants_files_all_detail_disabled">فعّل هذا الإذن يدويًا من صفحة الوصول إلى جميع الملفات في Android. تتحدّث الحالة عند عودتك.</string>
+    <string name="grants_files_all_action">فتح الوصول لجميع الملفات</string>
+    <string name="grants_files_folders_title">المجلدات المشتركة المحدّدة</string>
+    <string name="grants_files_folders_status_none">لم يُحدّد مجلد</string>
+    <string name="grants_files_folders_detail">اضغط أدناه لاختيار مجلد لمشاركته مع هذا البوت، وسيُضاف تلقائيًا إلى نطاق الصلاحية.</string>
+    <string name="grants_files_folders_action">اختيار مجلد مشترك</string>
+    <string name="grants_files_folders_write_title">إذن الكتابة في المجلد</string>
+    <string name="grants_files_folders_write_status_readonly">للقراءة فقط</string>
+    <string name="grants_files_folder_quote">«%1$s»</string>
+    <string name="grants_files_folders_write_detail_named">المجلدات المشتركة التالية لا تملك إذن كتابة: %1$s. أعِد اختيارها مع منح إذن الكتابة لإنشاء الملفات أو تعديلها.</string>
+    <string name="grants_files_folders_write_detail_generic">المجلدات المشتركة الحالية للقراءة فقط. أعِد اختيارها مع منح إذن الكتابة لإنشاء الملفات أو تعديلها.</string>
+    <string name="grants_files_folders_write_action">إعادة الاختيار ومنح الكتابة</string>
+
+    <string name="grants_readiness_missing_one">إذن مفقود: %1$s</string>
+    <plurals name="grants_readiness_missing_multiple">
+        <item quantity="zero">لا توجد أذونات مفقودة</item>
+        <item quantity="one">إذن واحد مفقود</item>
+        <item quantity="two">إذنان مفقودان</item>
+        <item quantity="few">%1$d أذونات مفقودة</item>
+        <item quantity="many">%1$d إذنًا مفقودًا</item>
+        <item quantity="other">%1$d إذن مفقود</item>
+    </plurals>
 </resources>

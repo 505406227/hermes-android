@@ -308,7 +308,8 @@ class LocalWeeklyReminderActionTest {
                     assertEquals("The user declined to create the reminder.", refusal.body.getString("error"))
                     val approval = requireNotNull(prompt)
                     val details = approval.review.details
-                    assertTrue(listOf(day, "Team sync", "2026-01-08", "09:00", "Asia/Shanghai", "CN", "2027").all { it in details })
+                    val year = if (locale == HermesLocale.AR) "٢٠٢٧" else "2027"
+                    assertTrue(listOf(day, "Team sync", "2026-01-08", "09:00", "Asia/Shanghai", "CN", year).all { it in details })
                     if (locale == HermesLocale.AR) assertTrue("\u2068Team sync\u2069" in details)
                     val denied = coordinator.entriesFor(subject).single()
                     val localText =

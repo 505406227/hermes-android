@@ -1,7 +1,9 @@
 package app.hermes.android
 
+import android.Manifest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -253,5 +255,492 @@ class MobileGrantPolicyLabelsTest {
             assertEquals("", labels.capabilityHint(MobileCapability.NOTIFICATIONS, localCalendarHandlerEnabled = false))
             assertEquals(badge, labels.scopeSummary(MobileCapability.NOTIFICATIONS, MobileDataScope()))
         }
+    }
+
+    @Test
+    fun allSevenCapabilitiesAndReadinessContainNoStrayChineseAcrossNonCjkLocales() {
+        val nonCjkLocales =
+            listOf(
+                HermesLocale.EN,
+                HermesLocale.AR,
+                HermesLocale.DE,
+                HermesLocale.ES,
+                HermesLocale.FR,
+                HermesLocale.KO,
+                HermesLocale.PT_BR,
+            )
+        val subject = MobileGrantSubject("https://synth.invalid", "acct-1", "dev-1", "default")
+        val stepsRead = HealthConnectPermissionCatalog.requiredReadPermissions(listOf("steps"))
+        val heartRead = HealthConnectPermissionCatalog.requiredReadPermissions(listOf("heart_rate"))
+        val waterWrite = HealthConnectPermissionCatalog.requiredWritePermissions(listOf("water"))
+        val bgPerm = HealthConnectPermissionCatalog.backgroundReadPermission
+        val histPerm = HealthConnectPermissionCatalog.historyReadPermission
+
+        fun assertClean(
+            locale: HermesLocale,
+            label: String,
+            items: List<GrantPermissionItem>,
+        ) {
+            assertTrue("Expected non-empty items for $locale/$label", items.isNotEmpty())
+            for (item in items) {
+                val texts =
+                    listOfNotNull(
+                        item.title,
+                        item.statusLabel,
+                        item.detail,
+                        item.actionLabel,
+                        item.fallbackGuidance,
+                    )
+                for (text in texts) {
+                    assertFalse("Unexpected CJK in $locale/$label/${item.id}: $text", cjk.containsMatchIn(text))
+                    assertTrue("Blank text in $locale/$label/${item.id}", text.isNotBlank())
+                }
+            }
+        }
+
+        for (locale in nonCjkLocales) {
+            val ctx = TestXmlResources.contextFor(locale)
+            val calScope = MobileDataScope(allCalendars = true)
+            val contactsScope = MobileDataScope(contactFields = setOf("phone", "email"))
+            val preciseScope = MobileDataScope(locationPrecision = LocationScopePrecision.PRECISE)
+            val coarseScope = MobileDataScope(locationPrecision = LocationScopePrecision.APPROXIMATE)
+            val remScope = MobileDataScope(allReminders = true)
+            val healthScope =
+                MobileDataScope(
+                    healthReadMetrics = setOf("steps", "heart_rate"),
+                    healthWriteMetrics = setOf("water"),
+                )
+            val allFilesScope = MobileDataScope(fileAccessTier = FileAccessTier.ALL_FILES)
+            val emptyFolderScope = MobileDataScope(fileAccessTier = FileAccessTier.SPECIFIC_FOLDERS)
+            val roFolderScope =
+                MobileDataScope(
+                    fileAccessTier = FileAccessTier.SPECIFIC_FOLDERS,
+                    fileRoots = setOf("content://synth/docs"),
+                )
+
+            val cases =
+                listOf(
+                    "calendar-missing" to
+                        evaluateCapabilityPermissionItems(
+                            capability = MobileCapability.CALENDAR,
+                            selectedOperations = setOf(MobileOperationType.READ, MobileOperationType.CREATE),
+                            dataScope = calScope,
+                            allowBackground = false,
+                            snapshot = MobileGrantOsPermissionSnapshot(),
+                            locale = locale,
+                            context = ctx,
+                        ),
+                    "contacts-granted" to
+                        evaluateCapabilityPermissionItems(
+                            capability = MobileCapability.CONTACTS,
+                            selectedOperations = setOf(MobileOperationType.READ),
+                            dataScope = contactsScope,
+                            allowBackground = false,
+                            snapshot = MobileGrantOsPermissionSnapshot(contactsReadGranted = true),
+                            locale = locale,
+                            context = ctx,
+                        ),
+                    "contacts-retryable" to
+                        evaluateCapabilityPermissionItems(
+                            capability = MobileCapability.CONTACTS,
+                            selectedOperations = setOf(MobileOperationType.READ),
+                            dataScope = contactsScope,
+                            allowBackground = false,
+                            snapshot =
+                                MobileGrantOsPermissionSnapshot(
+                                    rationalePermissions = setOf(Manifest.permission.READ_CONTACTS),
+                                ),
+                            locale = locale,
+                            context = ctx,
+                        ),
+                    "contacts-perm-denied" to
+                        evaluateCapabilityPermissionItems(
+                            capability = MobileCapability.CONTACTS,
+                            selectedOperations = setOf(MobileOperationType.READ),
+                            dataScope = contactsScope,
+                            allowBackground = false,
+                            snapshot =
+                                MobileGrantOsPermissionSnapshot(
+                                    requestedPermissions = setOf(Manifest.permission.READ_CONTACTS),
+                                ),
+                            locale = locale,
+                            context = ctx,
+                        ),
+                    "contacts-default" to
+                        evaluateCapabilityPermissionItems(
+                            capability = MobileCapability.CONTACTS,
+                            selectedOperations = setOf(MobileOperationType.READ),
+                            dataScope = contactsScope,
+                            allowBackground = false,
+                            snapshot = MobileGrantOsPermissionSnapshot(),
+                            locale = locale,
+                            context = ctx,
+                        ),
+                    "location-service-off-coarse" to
+                        evaluateCapabilityPermissionItems(
+                            capability = MobileCapability.LOCATION,
+                            selectedOperations = setOf(MobileOperationType.READ),
+                            dataScope = coarseScope,
+                            allowBackground = false,
+                            snapshot = MobileGrantOsPermissionSnapshot(locationServiceEnabled = false),
+                            locale = locale,
+                            context = ctx,
+                        ),
+                    "location-coarse-granted" to
+                        evaluateCapabilityPermissionItems(
+                            capability = MobileCapability.LOCATION,
+                            selectedOperations = setOf(MobileOperationType.READ),
+                            dataScope = coarseScope,
+                            allowBackground = false,
+                            snapshot = MobileGrantOsPermissionSnapshot(locationCoarseGranted = true),
+                            locale = locale,
+                            context = ctx,
+                        ),
+                    "location-coarse-perm-denied" to
+                        evaluateCapabilityPermissionItems(
+                            capability = MobileCapability.LOCATION,
+                            selectedOperations = setOf(MobileOperationType.READ),
+                            dataScope = coarseScope,
+                            allowBackground = false,
+                            snapshot =
+                                MobileGrantOsPermissionSnapshot(
+                                    requestedPermissions = setOf(Manifest.permission.ACCESS_COARSE_LOCATION),
+                                ),
+                            locale = locale,
+                            context = ctx,
+                        ),
+                    "location-coarse-retryable" to
+                        evaluateCapabilityPermissionItems(
+                            capability = MobileCapability.LOCATION,
+                            selectedOperations = setOf(MobileOperationType.READ),
+                            dataScope = coarseScope,
+                            allowBackground = false,
+                            snapshot =
+                                MobileGrantOsPermissionSnapshot(
+                                    rationalePermissions = setOf(Manifest.permission.ACCESS_COARSE_LOCATION),
+                                ),
+                            locale = locale,
+                            context = ctx,
+                        ),
+                    "location-precise-granted" to
+                        evaluateCapabilityPermissionItems(
+                            capability = MobileCapability.LOCATION,
+                            selectedOperations = setOf(MobileOperationType.READ),
+                            dataScope = preciseScope,
+                            allowBackground = false,
+                            snapshot = MobileGrantOsPermissionSnapshot(locationFineGranted = true),
+                            locale = locale,
+                            context = ctx,
+                        ),
+                    "location-precise-partial" to
+                        evaluateCapabilityPermissionItems(
+                            capability = MobileCapability.LOCATION,
+                            selectedOperations = setOf(MobileOperationType.READ),
+                            dataScope = preciseScope,
+                            allowBackground = false,
+                            snapshot = MobileGrantOsPermissionSnapshot(locationCoarseGranted = true),
+                            locale = locale,
+                            context = ctx,
+                        ),
+                    "location-precise-partial-perm-denied" to
+                        evaluateCapabilityPermissionItems(
+                            capability = MobileCapability.LOCATION,
+                            selectedOperations = setOf(MobileOperationType.READ),
+                            dataScope = preciseScope,
+                            allowBackground = false,
+                            snapshot =
+                                MobileGrantOsPermissionSnapshot(
+                                    locationCoarseGranted = true,
+                                    requestedPermissions = setOf(Manifest.permission.ACCESS_FINE_LOCATION),
+                                ),
+                            locale = locale,
+                            context = ctx,
+                        ),
+                    "location-precise-perm-denied" to
+                        evaluateCapabilityPermissionItems(
+                            capability = MobileCapability.LOCATION,
+                            selectedOperations = setOf(MobileOperationType.READ),
+                            dataScope = preciseScope,
+                            allowBackground = false,
+                            snapshot =
+                                MobileGrantOsPermissionSnapshot(
+                                    requestedPermissions = setOf(Manifest.permission.ACCESS_FINE_LOCATION),
+                                ),
+                            locale = locale,
+                            context = ctx,
+                        ),
+                    "location-precise-retryable" to
+                        evaluateCapabilityPermissionItems(
+                            capability = MobileCapability.LOCATION,
+                            selectedOperations = setOf(MobileOperationType.READ),
+                            dataScope = preciseScope,
+                            allowBackground = false,
+                            snapshot =
+                                MobileGrantOsPermissionSnapshot(
+                                    rationalePermissions = setOf(Manifest.permission.ACCESS_FINE_LOCATION),
+                                ),
+                            locale = locale,
+                            context = ctx,
+                        ),
+                    "location-precise-default" to
+                        evaluateCapabilityPermissionItems(
+                            capability = MobileCapability.LOCATION,
+                            selectedOperations = setOf(MobileOperationType.READ),
+                            dataScope = preciseScope,
+                            allowBackground = false,
+                            snapshot = MobileGrantOsPermissionSnapshot(),
+                            locale = locale,
+                            context = ctx,
+                        ),
+                    "reminders-default" to
+                        evaluateCapabilityPermissionItems(
+                            capability = MobileCapability.REMINDERS,
+                            selectedOperations = setOf(MobileOperationType.READ, MobileOperationType.CREATE),
+                            dataScope = remScope,
+                            allowBackground = false,
+                            snapshot = MobileGrantOsPermissionSnapshot(),
+                            locale = locale,
+                            context = ctx,
+                        ),
+                    "reminders-channel-blocked" to
+                        evaluateCapabilityPermissionItems(
+                            capability = MobileCapability.REMINDERS,
+                            selectedOperations = setOf(MobileOperationType.READ, MobileOperationType.CREATE),
+                            dataScope = remScope,
+                            allowBackground = false,
+                            snapshot =
+                                MobileGrantOsPermissionSnapshot(
+                                    postNotificationsGranted = true,
+                                    reminderChannelEnabled = false,
+                                    exactAlarmGranted = false,
+                                ),
+                            locale = locale,
+                            context = ctx,
+                        ),
+                    "reminders-perm-denied" to
+                        evaluateCapabilityPermissionItems(
+                            capability = MobileCapability.REMINDERS,
+                            selectedOperations = setOf(MobileOperationType.READ),
+                            dataScope = remScope,
+                            allowBackground = false,
+                            snapshot =
+                                MobileGrantOsPermissionSnapshot(
+                                    requestedPermissions = setOf(Manifest.permission.POST_NOTIFICATIONS),
+                                    exactAlarmGranted = true,
+                                ),
+                            locale = locale,
+                            context = ctx,
+                        ),
+                    "reminders-granted" to
+                        evaluateCapabilityPermissionItems(
+                            capability = MobileCapability.REMINDERS,
+                            selectedOperations = setOf(MobileOperationType.READ),
+                            dataScope = remScope,
+                            allowBackground = false,
+                            snapshot =
+                                MobileGrantOsPermissionSnapshot(
+                                    postNotificationsGranted = true,
+                                    reminderChannelEnabled = true,
+                                    exactAlarmGranted = true,
+                                ),
+                            locale = locale,
+                            context = ctx,
+                        ),
+                    "health-partial-and-missing" to
+                        evaluateCapabilityPermissionItems(
+                            capability = MobileCapability.HEALTH,
+                            selectedOperations = setOf(MobileOperationType.READ, MobileOperationType.CREATE),
+                            dataScope = healthScope,
+                            allowBackground = true,
+                            snapshot =
+                                MobileGrantOsPermissionSnapshot(
+                                    healthConnectAvailability = HealthConnectAvailability.Available,
+                                    healthConnectPermissionsLoaded = true,
+                                    healthConnectGrantedPermissions = stepsRead,
+                                ),
+                            locale = locale,
+                            context = ctx,
+                        ),
+                    "health-perm-denied" to
+                        evaluateCapabilityPermissionItems(
+                            capability = MobileCapability.HEALTH,
+                            selectedOperations = setOf(MobileOperationType.READ, MobileOperationType.CREATE),
+                            dataScope = healthScope,
+                            allowBackground = true,
+                            snapshot =
+                                MobileGrantOsPermissionSnapshot(
+                                    healthConnectAvailability = HealthConnectAvailability.Available,
+                                    healthConnectPermissionsLoaded = true,
+                                    requestedPermissions = heartRead + stepsRead + waterWrite + bgPerm + histPerm,
+                                ),
+                            locale = locale,
+                            context = ctx,
+                        ),
+                    "health-all-granted" to
+                        evaluateCapabilityPermissionItems(
+                            capability = MobileCapability.HEALTH,
+                            selectedOperations = setOf(MobileOperationType.READ, MobileOperationType.CREATE),
+                            dataScope = healthScope,
+                            allowBackground = true,
+                            snapshot =
+                                MobileGrantOsPermissionSnapshot(
+                                    healthConnectAvailability = HealthConnectAvailability.Available,
+                                    healthConnectPermissionsLoaded = true,
+                                    healthConnectGrantedPermissions =
+                                        stepsRead + heartRead + waterWrite + bgPerm + histPerm,
+                                ),
+                            locale = locale,
+                            context = ctx,
+                        ),
+                    "files-all-off" to
+                        evaluateCapabilityPermissionItems(
+                            capability = MobileCapability.FILES,
+                            selectedOperations = setOf(MobileOperationType.READ),
+                            dataScope = allFilesScope,
+                            allowBackground = false,
+                            snapshot = MobileGrantOsPermissionSnapshot(allFilesAccessGranted = false),
+                            locale = locale,
+                            context = ctx,
+                        ),
+                    "files-all-on" to
+                        evaluateCapabilityPermissionItems(
+                            capability = MobileCapability.FILES,
+                            selectedOperations = setOf(MobileOperationType.READ),
+                            dataScope = allFilesScope,
+                            allowBackground = false,
+                            snapshot = MobileGrantOsPermissionSnapshot(allFilesAccessGranted = true),
+                            locale = locale,
+                            context = ctx,
+                        ),
+                    "files-folders-empty" to
+                        evaluateCapabilityPermissionItems(
+                            capability = MobileCapability.FILES,
+                            selectedOperations = setOf(MobileOperationType.READ),
+                            dataScope = emptyFolderScope,
+                            allowBackground = false,
+                            snapshot = MobileGrantOsPermissionSnapshot(),
+                            availableFolderRootsCount = 0,
+                            locale = locale,
+                            context = ctx,
+                        ),
+                    "files-folders-readonly-named" to
+                        evaluateCapabilityPermissionItems(
+                            capability = MobileCapability.FILES,
+                            selectedOperations = setOf(MobileOperationType.READ, MobileOperationType.CREATE),
+                            dataScope = roFolderScope,
+                            allowBackground = false,
+                            snapshot = MobileGrantOsPermissionSnapshot(),
+                            availableFolderRootsCount = 1,
+                            selectedFolderWritable = false,
+                            nonWritableFolderLabels = listOf("Docs"),
+                            locale = locale,
+                            context = ctx,
+                        ),
+                    "files-folders-readonly-generic" to
+                        evaluateCapabilityPermissionItems(
+                            capability = MobileCapability.FILES,
+                            selectedOperations = setOf(MobileOperationType.READ, MobileOperationType.UPDATE),
+                            dataScope = roFolderScope,
+                            allowBackground = false,
+                            snapshot = MobileGrantOsPermissionSnapshot(),
+                            availableFolderRootsCount = 1,
+                            selectedFolderWritable = false,
+                            locale = locale,
+                            context = ctx,
+                        ),
+                    "device-off" to
+                        evaluateCapabilityPermissionItems(
+                            capability = MobileCapability.DEVICE_EXECUTION,
+                            selectedOperations = setOf(MobileOperationType.READ, MobileOperationType.EXECUTE),
+                            dataScope = MobileDataScope(),
+                            allowBackground = false,
+                            snapshot = MobileGrantOsPermissionSnapshot(accessibilityServiceEnabled = false),
+                            locale = locale,
+                            context = ctx,
+                        ),
+                    "device-on" to
+                        evaluateCapabilityPermissionItems(
+                            capability = MobileCapability.DEVICE_EXECUTION,
+                            selectedOperations = setOf(MobileOperationType.READ, MobileOperationType.EXECUTE),
+                            dataScope = MobileDataScope(),
+                            allowBackground = false,
+                            snapshot = MobileGrantOsPermissionSnapshot(accessibilityServiceEnabled = true),
+                            locale = locale,
+                            context = ctx,
+                        ),
+                )
+            for ((label, items) in cases) {
+                assertClean(locale, label, items)
+            }
+
+            val oneMissing =
+                summarizeCapabilityOsReadiness(
+                    capability = MobileCapability.CONTACTS,
+                    grant =
+                        MobileCapabilityGrant(
+                            subject = subject,
+                            capability = MobileCapability.CONTACTS,
+                            allowedOperations = setOf(MobileOperationType.READ),
+                            dataScope = contactsScope,
+                            confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                            duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                            allowBackground = false,
+                            createdAtWallMs = 1_000L,
+                        ),
+                    snapshot = MobileGrantOsPermissionSnapshot(contactsReadGranted = false),
+                    locale = locale,
+                    context = ctx,
+                )
+            assertNotNull("Expected 1-missing readiness summary for $locale", oneMissing)
+            assertFalse("Unexpected CJK in $locale 1-missing readiness: $oneMissing", cjk.containsMatchIn(oneMissing!!))
+            if (locale == HermesLocale.AR) {
+                assertTrue(oneMissing.contains("\u2068") && oneMissing.contains("\u2069"))
+            }
+
+            val twoMissing =
+                summarizeCapabilityOsReadiness(
+                    capability = MobileCapability.REMINDERS,
+                    grant =
+                        MobileCapabilityGrant(
+                            subject = subject,
+                            capability = MobileCapability.REMINDERS,
+                            allowedOperations = setOf(MobileOperationType.READ, MobileOperationType.CREATE),
+                            dataScope = remScope,
+                            confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                            duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                            allowBackground = false,
+                            createdAtWallMs = 1_000L,
+                        ),
+                    snapshot =
+                        MobileGrantOsPermissionSnapshot(
+                            postNotificationsGranted = false,
+                            exactAlarmGranted = false,
+                        ),
+                    locale = locale,
+                    context = ctx,
+                )
+            assertNotNull("Expected 2-missing readiness summary for $locale", twoMissing)
+            assertFalse("Unexpected CJK in $locale 2-missing readiness: $twoMissing", cjk.containsMatchIn(twoMissing!!))
+        }
+    }
+
+    @Test
+    fun chineseDefaultsAndUntitledCalendarCollisionArePreserved() {
+        val zhContext = TestXmlResources.contextFor(HermesLocale.ZH_CN)
+        val partial =
+            evaluateCapabilityPermissionItems(
+                capability = MobileCapability.LOCATION,
+                selectedOperations = setOf(MobileOperationType.READ),
+                dataScope = MobileDataScope(locationPrecision = LocationScopePrecision.PRECISE),
+                allowBackground = false,
+                snapshot = MobileGrantOsPermissionSnapshot(locationCoarseGranted = true),
+                locale = HermesLocale.ZH_CN,
+                context = zhContext,
+            ).single()
+        assertEquals("仅获大致位置", partial.statusLabel)
+
+        val calBlank = MobileCalendarInfo("1", 1L, "", "local", "LOCAL", writable = true, primary = true)
+        val calUntitled = MobileCalendarInfo("2", 2L, "未命名日历", "local", "LOCAL", writable = true)
+        assertEquals(emptySet<String>(), defaultInitialCalendarSelection(listOf(calBlank, calUntitled), "未命名日历"))
     }
 }

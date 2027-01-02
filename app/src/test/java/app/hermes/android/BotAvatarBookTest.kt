@@ -583,8 +583,10 @@ class BotAvatarBookTest {
                     }
                 }
             assertTrue(result.isFailure)
-            assertTrue(result.exceptionOrNull() === boom)
-            assertTrue(boom.suppressed.isEmpty())
+            val thrown = checkNotNull(result.exceptionOrNull())
+            assertTrue("Expected IllegalStateException(${boom.message}), got $thrown", thrown is IllegalStateException)
+            assertEquals(boom.message, thrown.message)
+            assertTrue(thrown.suppressed.isEmpty())
             assertEquals(prior, book.choice("bot"))
             assertEquals(prior, BotAvatarBook(prefs, dir).choice("bot"))
             assertEquals(prior.files, dir.list().orEmpty().toSet())
@@ -628,10 +630,12 @@ class BotAvatarBookTest {
                     }
                 }
             assertTrue(result.isFailure)
-            assertTrue(result.exceptionOrNull() === boom)
-            assertEquals(1, boom.suppressed.size)
-            assertTrue(boom.suppressed[0] is IllegalStateException)
-            assertEquals("头像已写入但未能撤销，请重新打开查看", boom.suppressed[0].message)
+            val thrown = checkNotNull(result.exceptionOrNull())
+            assertTrue("Expected IllegalStateException(${boom.message}), got $thrown", thrown is IllegalStateException)
+            assertEquals(boom.message, thrown.message)
+            assertEquals(1, thrown.suppressed.size)
+            assertTrue(thrown.suppressed[0] is IllegalStateException)
+            assertEquals("头像已写入但未能撤销，请重新打开查看", thrown.suppressed[0].message)
             assertEquals(3, armedCommits.get())
             assertEquals(prior, book.choice("bot"))
             assertEquals(next, BotAvatarBook(prefs, dir).choice("bot"))

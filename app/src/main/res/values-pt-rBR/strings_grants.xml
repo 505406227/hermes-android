@@ -348,4 +348,139 @@
     <string name="grants_files_all_fallback">Alternativa: use Pastas selecionadas para compartilhar apenas diretórios específicos com este bot.</string>
     <string name="grants_files_folders_fallback">Alternativa: envie arquivos individuais pelo painel de anexos da conversa quando precisar.</string>
     <string name="grants_files_folders_write_fallback">Alternativa: mantenha o acesso somente leitura e marque apenas Ler ou Executar.</string>
+
+    <!-- MobileGrantPermissionRequests: screen, contacts, location, reminders, health, files, readiness -->
+    <string name="grants_screen_accessibility_title">Serviço de acessibilidade</string>
+    <string name="grants_screen_accessibility_status_enabled">Ativado</string>
+    <string name="grants_screen_accessibility_status_disabled">Desativado</string>
+    <string name="grants_screen_accessibility_detail_enabled">Conectado ao serviço de acessibilidade do sistema. Pode ver e controlar a tela dentro do escopo concedido.</string>
+    <string name="grants_screen_accessibility_detail_disabled">Ative o controle de tela do Hermes nas configurações de acessibilidade e volte para verificar novamente.</string>
+    <string name="grants_screen_accessibility_action">Ativar acessibilidade</string>
+
+    <string name="grants_contacts_read_title">Permissão de leitura de contatos</string>
+    <string name="grants_contacts_read_detail_granted">Concedido. Pesquisa por palavra-chave e retorna apenas os campos mínimos selecionados abaixo.</string>
+    <string name="grants_contacts_read_detail_perm_denied">A permissão de contatos foi recusada permanentemente. Ative Contatos nas configurações do app e volte para atualizar.</string>
+    <string name="grants_contacts_read_detail_retryable">Recusado da última vez. Você pode solicitar a permissão de leitura de contatos novamente.</string>
+    <string name="grants_contacts_read_detail_default">Pesquisar contatos exige a permissão de leitura de contatos do Android (sua agenda completa nunca é exportada).</string>
+    <string name="grants_contacts_read_action_settings">Abrir configurações do sistema</string>
+    <string name="grants_contacts_read_action_retryable">Solicitar contatos novamente</string>
+    <string name="grants_contacts_read_action_default">Solicitar acesso a contatos</string>
+
+    <string name="grants_location_source_title">Chave de localização do dispositivo</string>
+    <string name="grants_location_source_status_off">Localização desativada</string>
+    <string name="grants_location_source_detail_off">A localização do sistema está desativada. Não é possível ler a cidade nem a localização precisa enquanto estiver desligada.</string>
+    <string name="grants_location_source_action">Abrir configurações de localização</string>
+    <string name="grants_location_precise_title">Localização precisa (durante o uso)</string>
+    <string name="grants_location_precise_status_partial">Apenas aproximada</string>
+    <string name="grants_location_precise_detail_granted">Localização precisa concedida (disponível apenas em primeiro plano e com tela desbloqueada).</string>
+    <string name="grants_location_precise_detail_partial_perm_denied">Apenas a localização aproximada está permitida. Ative Localização precisa nas configurações do app ou mude para Cidade / aproximada.</string>
+    <string name="grants_location_precise_detail_partial">Apenas a localização aproximada está permitida. Solicite localização precisa ou mude para Cidade / aproximada.</string>
+    <string name="grants_location_precise_detail_perm_denied">A permissão de localização foi recusada permanentemente. Ative Localização nas configurações do app e volte.</string>
+    <string name="grants_location_precise_detail_retryable">A localização precisa foi recusada da última vez. Solicite novamente ou mude para Cidade / aproximada.</string>
+    <string name="grants_location_precise_detail_default">Compartilhar a localização precisa exige a permissão de localização precisa do Android (apenas em primeiro plano e desbloqueado).</string>
+    <string name="grants_location_precise_action_settings">Abrir configurações do sistema</string>
+    <string name="grants_location_precise_action_retryable">Solicitar precisa novamente</string>
+    <string name="grants_location_precise_action_default">Solicitar localização precisa</string>
+    <string name="grants_location_coarse_title">Localização aproximada (durante o uso)</string>
+    <string name="grants_location_coarse_detail_granted">Concedido. Compartilha apenas a cidade (apenas em primeiro plano e desbloqueado).</string>
+    <string name="grants_location_coarse_detail_perm_denied">A permissão de localização foi recusada permanentemente. Ative Localização nas configurações do app e volte.</string>
+    <string name="grants_location_coarse_detail_retryable">A localização foi recusada da última vez. Você pode solicitar novamente.</string>
+    <string name="grants_location_coarse_detail_default">Compartilhar a cidade exige apenas a permissão de localização aproximada do Android, sem coordenadas exatas.</string>
+    <string name="grants_location_coarse_action_settings">Abrir configurações do sistema</string>
+    <string name="grants_location_coarse_action_retryable">Solicitar aproximada novamente</string>
+    <string name="grants_location_coarse_action_default">Solicitar localização aproximada</string>
+
+    <string name="grants_reminders_notifications_title">Notificações de lembretes</string>
+    <string name="grants_reminders_notifications_status_channel_blocked">Canal bloqueado</string>
+    <string name="grants_reminders_notifications_detail_granted">As notificações e o canal Temporizadores e lembretes do app estão permitidos para avisar no horário.</string>
+    <string name="grants_reminders_notifications_detail_channel_blocked">O canal Temporizadores e lembretes do app está desativado no sistema. Ative esse canal e volte.</string>
+    <string name="grants_reminders_notifications_detail_perm_denied">As notificações foram recusadas permanentemente. Ative-as nas configurações de notificações do sistema e volte.</string>
+    <string name="grants_reminders_notifications_detail_retryable">As notificações foram recusadas da última vez. Você pode solicitar novamente.</string>
+    <string name="grants_reminders_notifications_detail_default">Alarmes e temporizadores avisam pelas notificações do app (listas privadas não precisam dessa permissão).</string>
+    <string name="grants_reminders_notifications_action_channel">Ativar canal de lembretes</string>
+    <string name="grants_reminders_notifications_action_settings">Abrir notificações</string>
+    <string name="grants_reminders_notifications_action_retryable">Solicitar notificações novamente</string>
+    <string name="grants_reminders_notifications_action_default">Solicitar notificações</string>
+    <string name="grants_reminders_exact_alarm_title">Alarmes e lembretes exatos</string>
+    <string name="grants_reminders_exact_alarm_status_granted">Concedido</string>
+    <string name="grants_reminders_exact_alarm_status_disabled">Desativado</string>
+    <string name="grants_reminders_exact_alarm_detail_granted">Permitido disparar lembretes e temporizadores agendados deste app no horário exato.</string>
+    <string name="grants_reminders_exact_alarm_detail_disabled">O Android 14+ exige ativar Alarmes e lembretes separadamente nas configurações do sistema. O status é atualizado ao voltar.</string>
+    <string name="grants_reminders_exact_alarm_action">Ativar alarmes exatos</string>
+
+    <plurals name="grants_health_read_title">
+        <item quantity="one">Leitura do Health Connect (%1$d métrica disponível)</item>
+        <item quantity="many">Leitura do Health Connect (%1$d métricas disponíveis)</item>
+        <item quantity="other">Leitura do Health Connect (%1$d métricas disponíveis)</item>
+    </plurals>
+    <string name="grants_health_read_status_available_granted">Disponíveis permitidas</string>
+    <string name="grants_health_read_status_all_granted">Todas concedidas</string>
+    <string name="grants_health_read_status_progress">%1$d / %2$d concedidas</string>
+    <string name="grants_health_read_detail_all_granted">Todas as métricas de leitura selecionadas e compatíveis estão permitidas no Health Connect.</string>
+    <plurals name="grants_health_read_detail_perm_denied">
+        <item quantity="one">%1$d permissão de leitura ainda não foi concedida. Ative-a nas permissões do Health Connect e volte.</item>
+        <item quantity="many">%1$d permissões de leitura ainda não foram concedidas. Ative-as nas permissões do Health Connect e volte.</item>
+        <item quantity="other">%1$d permissões de leitura ainda não foram concedidas. Ative-as nas permissões do Health Connect e volte.</item>
+    </plurals>
+    <plurals name="grants_health_read_detail_default">
+        <item quantity="one">Solicita apenas %1$d permissão de leitura do Health Connect para a métrica selecionada.</item>
+        <item quantity="many">Solicita apenas %1$d permissões de leitura do Health Connect para as métricas selecionadas.</item>
+        <item quantity="other">Solicita apenas %1$d permissões de leitura do Health Connect para as métricas selecionadas.</item>
+    </plurals>
+    <string name="grants_health_read_action_settings">Abrir Health Connect</string>
+    <string name="grants_health_read_action_request">Solicitar leitura selecionada</string>
+
+    <plurals name="grants_health_write_title">
+        <item quantity="one">Escrita do Health Connect (%1$d métrica disponível)</item>
+        <item quantity="many">Escrita do Health Connect (%1$d métricas disponíveis)</item>
+        <item quantity="other">Escrita do Health Connect (%1$d métricas disponíveis)</item>
+    </plurals>
+    <string name="grants_health_write_status_available_granted">Disponíveis permitidas</string>
+    <string name="grants_health_write_status_all_granted">Todas concedidas</string>
+    <string name="grants_health_write_status_progress">%1$d / %2$d concedidas</string>
+    <string name="grants_health_write_detail_all_granted">Todas as métricas de escrita selecionadas e compatíveis estão permitidas no Health Connect (escrever geralmente requer o app aberto).</string>
+    <plurals name="grants_health_write_detail_perm_denied">
+        <item quantity="one">%1$d permissão de escrita ainda não foi concedida. Ative-a nas permissões do Health Connect e volte.</item>
+        <item quantity="many">%1$d permissões de escrita ainda não foram concedidas. Ative-as nas permissões do Health Connect e volte.</item>
+        <item quantity="other">%1$d permissões de escrita ainda não foram concedidas. Ative-as nas permissões do Health Connect e volte.</item>
+    </plurals>
+    <plurals name="grants_health_write_detail_default">
+        <item quantity="one">Solicita apenas %1$d permissão de escrita do Health Connect para a métrica selecionada.</item>
+        <item quantity="many">Solicita apenas %1$d permissões de escrita do Health Connect para as métricas selecionadas.</item>
+        <item quantity="other">Solicita apenas %1$d permissões de escrita do Health Connect para as métricas selecionadas.</item>
+    </plurals>
+    <string name="grants_health_write_action_settings">Abrir Health Connect</string>
+    <string name="grants_health_write_action_request">Solicitar escrita selecionada</string>
+
+    <string name="grants_health_history_title">Histórico do Health Connect com mais de 30 dias (opcional)</string>
+    <string name="grants_health_history_status_granted">Concedido</string>
+    <string name="grants_health_history_status_disabled">Desativado (últimos 30 dias)</string>
+    <string name="grants_health_history_detail_granted">Permite consultar resumos de saúde com mais de 30 dias quando necessário.</string>
+    <string name="grants_health_history_detail_disabled">Por padrão, o Android permite ler apenas os últimos 30 dias. Solicite este acesso separadamente para dados mais antigos.</string>
+    <string name="grants_health_history_action_settings">Abrir Health Connect</string>
+    <string name="grants_health_history_action_request">Solicitar acesso ao histórico</string>
+
+    <string name="grants_files_all_title">Acesso a todos os arquivos</string>
+    <string name="grants_files_all_status_granted">Concedido</string>
+    <string name="grants_files_all_status_disabled">Desativado</string>
+    <string name="grants_files_all_detail_granted">O acesso a todos os arquivos está ativo. A ponte remota ainda acessa apenas pastas compartilhadas selecionadas e para com a tela bloqueada.</string>
+    <string name="grants_files_all_detail_disabled">Ative manualmente nas configurações de Acesso a todos os arquivos do Android. O status é atualizado ao voltar.</string>
+    <string name="grants_files_all_action">Abrir acesso a arquivos</string>
+    <string name="grants_files_folders_title">Pastas compartilhadas selecionadas</string>
+    <string name="grants_files_folders_status_none">Nenhuma pasta selecionada</string>
+    <string name="grants_files_folders_detail">Toque abaixo para escolher uma pasta para compartilhar com este bot. Ela é adicionada ao escopo automaticamente.</string>
+    <string name="grants_files_folders_action">Escolher pasta compartilhada</string>
+    <string name="grants_files_folders_write_title">Permissão de escrita da pasta</string>
+    <string name="grants_files_folders_write_status_readonly">Somente leitura</string>
+    <string name="grants_files_folder_quote">“%1$s”</string>
+    <string name="grants_files_folders_write_detail_named">Estas pastas compartilhadas não têm permissão de escrita: %1$s. Selecione-as novamente com escrita para criar ou editar arquivos.</string>
+    <string name="grants_files_folders_write_detail_generic">As pastas compartilhadas atuais são somente leitura. Selecione-as novamente com escrita para criar ou editar arquivos.</string>
+    <string name="grants_files_folders_write_action">Selecionar novamente e liberar escrita</string>
+
+    <string name="grants_readiness_missing_one">Permissão ausente: %1$s</string>
+    <plurals name="grants_readiness_missing_multiple">
+        <item quantity="one">%1$d permissão ausente</item>
+        <item quantity="many">%1$d permissões ausentes</item>
+        <item quantity="other">%1$d permissões ausentes</item>
+    </plurals>
 </resources>
