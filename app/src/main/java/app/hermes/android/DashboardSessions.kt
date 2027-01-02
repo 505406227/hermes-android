@@ -1622,7 +1622,11 @@ internal class DashboardSessions(
         error = null
         reminderExits = reminderExits.endExitContext()
         account = next
-        if (!preservePhoneLogin && next.api.phone?.binding?.isStandaloneRuntime != true) {
+        val isStandalone =
+            next.api.phone
+                ?.binding
+                ?.isStandaloneRuntime == true
+        if (!preservePhoneLogin && !isStandalone) {
             phonePrefs.edit { remove("setup_local") }
         }
         loginRequests.close()
@@ -1821,9 +1825,20 @@ internal class DashboardSessions(
         }
     }
 
-    private fun isExitingStandalone(): Boolean =
-        api?.phone?.binding?.isStandaloneRuntime == true ||
-            account?.api?.phone?.binding?.isStandaloneRuntime == true
+    private fun isExitingStandalone(): Boolean {
+        val currentStandalone =
+            api
+                ?.phone
+                ?.binding
+                ?.isStandaloneRuntime == true
+        val accountStandalone =
+            account
+                ?.api
+                ?.phone
+                ?.binding
+                ?.isStandaloneRuntime == true
+        return currentStandalone || accountStandalone
+    }
 
     private fun runOnMainThread(action: () -> Unit) {
         val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull()
