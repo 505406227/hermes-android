@@ -40,6 +40,7 @@ internal data class TermuxRunCommandIntentSpec(
 )
 
 internal sealed interface TermuxRunCommandDispatchResult {
+    /** Hand-off to Termux `RunCommandService` succeeded; does not report exit status or verify connectivity. */
     data class Dispatched(
         val action: TermuxGatewayAction,
     ) : TermuxRunCommandDispatchResult
@@ -94,7 +95,6 @@ internal fun buildAppDetailsSettingsIntent(context: Context): Intent =
 internal fun formatTermuxGatewayCommand(action: TermuxGatewayAction): String =
     when (action) {
         TermuxGatewayAction.START_GATEWAY -> "hermes gateway start"
-        TermuxGatewayAction.STOP_GATEWAY -> "hermes gateway stop"
         TermuxGatewayAction.CHECK_STATUS -> "hermes gateway status"
     }
 
@@ -123,7 +123,9 @@ internal fun buildTermuxRunCommandIntent(decision: TermuxLaunchDecision.Permitte
  *
  * Authorization is always delegated to [TermuxGatewayLaunchPolicy.authorize]. Fails closed when
  * denied, Termux is missing, permission is missing, or Termux/OS blocks background execution.
- * Never accepts raw shell strings and never retries automatically.
+ * Never accepts raw shell strings and never retries automatically. Returning
+ * [TermuxRunCommandDispatchResult.Dispatched] only confirms hand-off to Termux `RunCommandService`
+ * in the background; it does not report exit status or verify connectivity.
  */
 internal fun dispatchTermuxGatewayAction(
     context: Context,

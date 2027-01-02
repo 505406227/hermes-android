@@ -56,15 +56,12 @@
     <string name="termux_launch_props_note">Termux 侧手动配置：在 ~/.termux/termux.properties 中添加 allow-external-apps=true 并重启 Termux。Android 无法直达 Termux 内部文件设置。</string>
     <string name="termux_launch_action_status">检查状态</string>
     <string name="termux_launch_action_start">启动网关</string>
-    <string name="termux_launch_action_stop">停止网关</string>
     <string name="termux_launch_confirm_start_title">确认启动 Termux 网关</string>
-    <string name="termux_launch_confirm_stop_title">确认停止 Termux 网关</string>
     <string name="termux_launch_confirm_details">目标：%1$s\n命令：%2$s\n范围：%3$s / %4$s / %5$s</string>
     <string name="termux_launch_confirm_start_impact">将在 Termux 后台执行上述固定命令，启动此地址对应的本地网关。</string>
-    <string name="termux_launch_confirm_stop_impact">将在 Termux 后台执行上述固定命令，停止正在运行的本地网关并断开当前连接。</string>
     <string name="termux_launch_confirm_proceed">确认发送</string>
     <string name="termux_launch_confirm_cancel">取消</string>
-    <string name="termux_launch_result_dispatched">已向 Termux 发送 %1$s。Termux 会在后台执行，不会回传退出状态。</string>
+    <string name="termux_launch_result_dispatched">仅已将 %1$s 派发至 Termux 后台执行（不回传退出状态），请另行验证连通性。</string>
     <string name="termux_launch_result_termux_missing">当前设备未安装 Termux。</string>
     <string name="termux_launch_result_perm_required">向 Termux 发送操作前需要先授予 RUN_COMMAND 权限。</string>
     <string name="termux_launch_result_blocked">Termux 拒绝执行或后台启动受限。请检查 ~/.termux/termux.properties 中的 allow-external-apps=true 及后台限制。</string>

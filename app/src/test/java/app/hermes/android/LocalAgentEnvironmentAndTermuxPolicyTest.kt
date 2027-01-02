@@ -358,12 +358,17 @@ class LocalAgentEnvironmentAndTermuxPolicyTest {
             )
         }
 
-        assertFalse(validGrant.allows(TermuxGatewayAction.STOP_GATEWAY, "user-1", "bot-main", device, origin, now))
+        assertEquals(
+            setOf(TermuxGatewayAction.START_GATEWAY, TermuxGatewayAction.CHECK_STATUS),
+            TermuxGatewayAction.entries.toSet(),
+        )
+        val statusOnlyGrant = makeGrant(allowedActions = setOf(TermuxGatewayAction.CHECK_STATUS))
+        assertFalse(statusOnlyGrant.allows(TermuxGatewayAction.START_GATEWAY, "user-1", "bot-main", device, origin, now))
         assertEquals(
             TermuxLaunchDecision.Denied(TermuxLaunchDenial.ACTION_NOT_ALLOWED),
             TermuxGatewayLaunchPolicy.authorize(
-                action = TermuxGatewayAction.STOP_GATEWAY,
-                grant = validGrant,
+                action = TermuxGatewayAction.START_GATEWAY,
+                grant = statusOnlyGrant,
                 userId = "user-1",
                 botScope = "bot-main",
                 deviceId = device,
@@ -403,10 +408,10 @@ class LocalAgentEnvironmentAndTermuxPolicyTest {
 
         val mutableSource = mutableSetOf(TermuxGatewayAction.CHECK_STATUS)
         val isolatedGrant = makeGrant(allowedActions = mutableSource)
-        mutableSource.add(TermuxGatewayAction.STOP_GATEWAY)
-        assertFalse(isolatedGrant.allows(TermuxGatewayAction.STOP_GATEWAY, "user-1", "bot-main", device, origin, now))
+        mutableSource.add(TermuxGatewayAction.START_GATEWAY)
+        assertFalse(isolatedGrant.allows(TermuxGatewayAction.START_GATEWAY, "user-1", "bot-main", device, origin, now))
         assertThrows(UnsupportedOperationException::class.java) {
-            (isolatedGrant.allowedActions as MutableSet<TermuxGatewayAction>).add(TermuxGatewayAction.STOP_GATEWAY)
+            (isolatedGrant.allowedActions as MutableSet<TermuxGatewayAction>).add(TermuxGatewayAction.START_GATEWAY)
         }
         assertThrows(IllegalArgumentException::class.java) {
             TermuxLaunchDecision.Permitted(TermuxGatewayAction.CHECK_STATUS, "sh", listOf("-c", "id"))
@@ -416,7 +421,6 @@ class LocalAgentEnvironmentAndTermuxPolicyTest {
         val expectedArgs =
             mapOf(
                 TermuxGatewayAction.START_GATEWAY to listOf("gateway", "start"),
-                TermuxGatewayAction.STOP_GATEWAY to listOf("gateway", "stop"),
                 TermuxGatewayAction.CHECK_STATUS to listOf("gateway", "status"),
             )
         for ((action, args) in expectedArgs) {

@@ -72,11 +72,14 @@ class TermuxRunCommandDeviceTest {
     @Test
     fun intentBuildersProduceExpectedExplicitRunCommandAndAppSettingsIntents() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
+        assertEquals(
+            setOf("START_GATEWAY", "CHECK_STATUS"),
+            TermuxGatewayAction.entries.map { it.name }.toSet(),
+        )
         val cases =
             listOf(
                 TermuxGatewayAction.CHECK_STATUS to arrayOf("gateway", "status"),
                 TermuxGatewayAction.START_GATEWAY to arrayOf("gateway", "start"),
-                TermuxGatewayAction.STOP_GATEWAY to arrayOf("gateway", "stop"),
             )
         for ((action, expectedArgs) in cases) {
             val permitted = TermuxLaunchDecision.Permitted(action, "hermes", expectedArgs.toList())

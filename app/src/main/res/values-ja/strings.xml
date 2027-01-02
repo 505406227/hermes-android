@@ -56,15 +56,12 @@
     <string name="termux_launch_props_note">Termux 側の手動設定：~/.termux/termux.properties に allow-external-apps=true を追加し、Termux を再起動してください。Android からこの内部ファイルは直接開けません。</string>
     <string name="termux_launch_action_status">状態を確認</string>
     <string name="termux_launch_action_start">ゲートウェイ起動</string>
-    <string name="termux_launch_action_stop">ゲートウェイ停止</string>
     <string name="termux_launch_confirm_start_title">Termux ゲートウェイの起動を確認</string>
-    <string name="termux_launch_confirm_stop_title">Termux ゲートウェイの停止を確認</string>
     <string name="termux_launch_confirm_details">対象：%1$s\nコマンド：%2$s\n範囲：%3$s / %4$s / %5$s</string>
     <string name="termux_launch_confirm_start_impact">Termux のバックグラウンドでこの固定コマンドを実行し、このアドレスのローカルゲートウェイを起動します。</string>
-    <string name="termux_launch_confirm_stop_impact">Termux のバックグラウンドでこの固定コマンドを実行し、稼働中のローカルゲートウェイと接続を停止します。</string>
     <string name="termux_launch_confirm_proceed">確認して送信</string>
     <string name="termux_launch_confirm_cancel">キャンセル</string>
-    <string name="termux_launch_result_dispatched">Termux に %1$s を送信しました。バックグラウンド実行のため終了コードはここへ返りません。</string>
+    <string name="termux_launch_result_dispatched">%1$s を Termux のバックグラウンドへ送信しただけです（終了コードなし）。接続は別途確認してください。</string>
     <string name="termux_launch_result_termux_missing">この端末には Termux がインストールされていません。</string>
     <string name="termux_launch_result_perm_required">Termux へ操作を送るには RUN_COMMAND 権限が必要です。</string>
     <string name="termux_launch_result_blocked">Termux がコマンドを拒否したかバックグラウンド起動に失敗しました。~/.termux/termux.properties の allow-external-apps=true と省電力制限を確認してください。</string>

@@ -718,44 +718,21 @@ private fun CompanionTermuxLaunchSection(
             )
         },
     )
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        HermesButton(
-            text = stringResource(R.string.termux_launch_action_start),
-            enabled = enabled,
-            maxLines = 2,
-            centerWrappedLabel = true,
-            modifier = Modifier.weight(1f).testTag("termux-launch-start-btn"),
-            onClick = {
-                focus.clearFocus()
-                val accepted = validatedLoopbackOrigin() ?: return@HermesButton
-                onStatusError(null)
-                pendingConfirmAction = TermuxGatewayAction.START_GATEWAY
-                pendingConfirmOrigin = accepted.origin.toString()
-            },
-        )
-        HermesButton(
-            text = stringResource(R.string.termux_launch_action_stop),
-            style = HermesButtonStyle.Danger,
-            destructive = true,
-            enabled = enabled,
-            maxLines = 2,
-            centerWrappedLabel = true,
-            modifier = Modifier.weight(1f).testTag("termux-launch-stop-btn"),
-            onClick = {
-                focus.clearFocus()
-                val accepted = validatedLoopbackOrigin() ?: return@HermesButton
-                onStatusError(null)
-                pendingConfirmAction = TermuxGatewayAction.STOP_GATEWAY
-                pendingConfirmOrigin = accepted.origin.toString()
-            },
-        )
-    }
+    HermesButton(
+        text = stringResource(R.string.termux_launch_action_start),
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth().testTag("termux-launch-start-btn"),
+        onClick = {
+            focus.clearFocus()
+            val accepted = validatedLoopbackOrigin() ?: return@HermesButton
+            onStatusError(null)
+            pendingConfirmAction = TermuxGatewayAction.START_GATEWAY
+            pendingConfirmOrigin = accepted.origin.toString()
+        },
+    )
     val confirmAction = pendingConfirmAction
     val confirmOriginRaw = pendingConfirmOrigin
-    if (confirmAction != null && confirmOriginRaw != null) {
+    if (confirmAction == TermuxGatewayAction.START_GATEWAY && confirmOriginRaw != null) {
         val confirmAccepted =
             validateTermuxLoopbackEndpoint(
                 rawUrl = confirmOriginRaw,
@@ -766,7 +743,6 @@ private fun CompanionTermuxLaunchSection(
             val scope = dashboard.termuxLaunchScope(confirmAccepted.origin.toString())
             val targetHostPort = "${confirmAccepted.origin.host}:${confirmAccepted.origin.port}"
             val commandText = formatTermuxGatewayCommand(confirmAction)
-            val isStop = confirmAction == TermuxGatewayAction.STOP_GATEWAY
             val shape = RoundedCornerShape(14.dp)
             Column(
                 modifier =
@@ -779,14 +755,7 @@ private fun CompanionTermuxLaunchSection(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text =
-                        stringResource(
-                            if (isStop) {
-                                R.string.termux_launch_confirm_stop_title
-                            } else {
-                                R.string.termux_launch_confirm_start_title
-                            },
-                        ),
+                    text = stringResource(R.string.termux_launch_confirm_start_title),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = scheme.onSurface,
@@ -805,14 +774,7 @@ private fun CompanionTermuxLaunchSection(
                     color = scheme.onSurface,
                 )
                 Text(
-                    text =
-                        stringResource(
-                            if (isStop) {
-                                R.string.termux_launch_confirm_stop_impact
-                            } else {
-                                R.string.termux_launch_confirm_start_impact
-                            },
-                        ),
+                    text = stringResource(R.string.termux_launch_confirm_start_impact),
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant,
                 )
@@ -834,8 +796,7 @@ private fun CompanionTermuxLaunchSection(
                     )
                     HermesButton(
                         text = stringResource(R.string.termux_launch_confirm_proceed),
-                        style = if (isStop) HermesButtonStyle.Danger else HermesButtonStyle.Primary,
-                        destructive = isStop,
+                        style = HermesButtonStyle.Primary,
                         enabled = enabled,
                         maxLines = 2,
                         centerWrappedLabel = true,

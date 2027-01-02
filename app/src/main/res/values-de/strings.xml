@@ -56,15 +56,12 @@
     <string name="termux_launch_props_note">Termux-Einrichtung: allow-external-apps=true in ~/.termux/termux.properties eintragen und Termux neu starten. Android hat keine direkte Einstellungsseite für diese Datei.</string>
     <string name="termux_launch_action_status">Status prüfen</string>
     <string name="termux_launch_action_start">Gateway starten</string>
-    <string name="termux_launch_action_stop">Gateway stoppen</string>
     <string name="termux_launch_confirm_start_title">Start des Termux-Gateways bestätigen</string>
-    <string name="termux_launch_confirm_stop_title">Stopp des Termux-Gateways bestätigen</string>
     <string name="termux_launch_confirm_details">Ziel: %1$s\nBefehl: %2$s\nBereich: %3$s / %4$s / %5$s</string>
     <string name="termux_launch_confirm_start_impact">Führt diesen festen Befehl im Termux-Hintergrund aus, um das lokale Gateway unter dieser Adresse zu starten.</string>
-    <string name="termux_launch_confirm_stop_impact">Führt diesen festen Befehl im Termux-Hintergrund aus, um das laufende lokale Gateway zu stoppen und aktive Verbindungen zu trennen.</string>
     <string name="termux_launch_confirm_proceed">Bestätigen und senden</string>
     <string name="termux_launch_confirm_cancel">Abbrechen</string>
-    <string name="termux_launch_result_dispatched">%1$s wurde an Termux gesendet. Der Befehl läuft im Hintergrund ohne Rückgabe des Exit-Codes.</string>
+    <string name="termux_launch_result_dispatched">%1$s wurde nur im Hintergrund an Termux übergeben (kein Exit-Code). Prüfe die Erreichbarkeit separat.</string>
     <string name="termux_launch_result_termux_missing">Termux ist auf diesem Gerät nicht installiert.</string>
     <string name="termux_launch_result_perm_required">Die Berechtigung RUN_COMMAND wird benötigt, bevor Aktionen an Termux gesendet werden.</string>
     <string name="termux_launch_result_blocked">Termux hat den Befehl blockiert oder der Hintergrundstart schlug fehl. Prüfe allow-external-apps=true in ~/.termux/termux.properties und die Akkubeschränkungen.</string>

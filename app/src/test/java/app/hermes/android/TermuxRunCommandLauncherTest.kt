@@ -209,6 +209,15 @@ class TermuxRunCommandLauncherTest {
     }
 
     @Test
+    fun termuxGatewayActionOmitsGlobalStop() {
+        assertEquals(
+            setOf(TermuxGatewayAction.START_GATEWAY, TermuxGatewayAction.CHECK_STATUS),
+            TermuxGatewayAction.entries.toSet(),
+        )
+        assertTrue(TermuxGatewayAction.entries.none { "STOP" in it.name })
+    }
+
+    @Test
     fun buildTermuxRunCommandIntentSpecUsesOnlyFixedBinaryAndAllowlistedArgs() {
         val cases =
             listOf(
@@ -221,11 +230,6 @@ class TermuxRunCommandLauncherTest {
                     TermuxGatewayAction.START_GATEWAY,
                     listOf("gateway", "start"),
                     "hermes gateway start",
-                ),
-                Triple(
-                    TermuxGatewayAction.STOP_GATEWAY,
-                    listOf("gateway", "stop"),
-                    "hermes gateway stop",
                 ),
             )
         for ((action, expectedArgs, expectedDisplay) in cases) {
@@ -335,7 +339,7 @@ class TermuxRunCommandLauncherTest {
             TermuxRunCommandDispatchResult.Denied(TermuxLaunchDenial.SCOPE_MISMATCH),
             dispatchTermuxGatewayAction(
                 context = device,
-                action = TermuxGatewayAction.STOP_GATEWAY,
+                action = TermuxGatewayAction.START_GATEWAY,
                 grant = grant(),
                 userId = "user-1",
                 botScope = "default",
@@ -350,7 +354,7 @@ class TermuxRunCommandLauncherTest {
             TermuxRunCommandDispatchResult.Denied(TermuxLaunchDenial.ACTION_NOT_ALLOWED),
             dispatchTermuxGatewayAction(
                 context = device,
-                action = TermuxGatewayAction.STOP_GATEWAY,
+                action = TermuxGatewayAction.START_GATEWAY,
                 grant = grant(actions = setOf(TermuxGatewayAction.CHECK_STATUS)),
                 userId = "user-1",
                 botScope = "default",
@@ -423,7 +427,7 @@ class TermuxRunCommandLauncherTest {
             TermuxRunCommandDispatchResult.ExternalAppsOrBackgroundBlocked("background start blocked"),
             dispatchTermuxGatewayAction(
                 context = device,
-                action = TermuxGatewayAction.STOP_GATEWAY,
+                action = TermuxGatewayAction.CHECK_STATUS,
                 grant = grant(),
                 userId = "user-1",
                 botScope = "default",
@@ -479,11 +483,11 @@ class TermuxRunCommandLauncherTest {
                 )
             assertEquals(TermuxRunCommandDispatchResult.Dispatched(action), result)
         }
-        assertEquals(3, starts.get())
+        assertEquals(2, starts.get())
     }
 
     @Test
-    fun dashboardOptInAndLifecycleActionsNeverAutoDispatchStopGateway() {
+    fun dashboardOptInAndLifecycleActionsNeverAutoDispatchRunCommand() {
         val device = DeliveryPersistenceTest.Device(temp.newFolder())
         val resources = TestXmlResources.resourcesFor(HermesLocale.EN)
         val dashboard =
@@ -537,7 +541,26 @@ class TermuxRunCommandLauncherTest {
                 },
             )
         assertEquals(TermuxRunCommandDispatchResult.Dispatched(TermuxGatewayAction.CHECK_STATUS), dispatched)
+        assertFalse(dashboard.isCompanionTermuxConnected)
+        assertNull(dashboard.account)
+        assertFalse(dashboard.companionTermux.enabled)
         assertEquals(1, starts.get())
+
+        val started =
+            dashboard.runCompanionTermuxGatewayAction(
+                action = TermuxGatewayAction.START_GATEWAY,
+                rawUrl = "http://127.0.0.1:8642/",
+                capabilityProvider = { ready },
+                serviceStarter = {
+                    starts.incrementAndGet()
+                    true
+                },
+            )
+        assertEquals(TermuxRunCommandDispatchResult.Dispatched(TermuxGatewayAction.START_GATEWAY), started)
+        assertFalse(dashboard.isCompanionTermuxConnected)
+        assertNull(dashboard.account)
+        assertFalse(dashboard.companionTermux.enabled)
+        assertEquals(2, starts.get())
 
         // No grant or secret may be persisted in TermuxCompanionStore preferences.
         val storedPrefs = device.getSharedPreferences(TERMUX_COMPANION_PREFS, Context.MODE_PRIVATE)
@@ -548,13 +571,13 @@ class TermuxRunCommandLauncherTest {
             },
         )
 
-        // Opt-out clears transient result and never dispatches RUN_COMMAND or STOP_GATEWAY.
+        // Opt-out clears transient result and never dispatches RUN_COMMAND.
         dashboard.setCompanionTermuxLaunchOptIn(false)
         assertFalse(dashboard.companionTermux.launchManagementOptIn)
         assertNull(dashboard.companionTermuxLaunchResult)
-        assertEquals(1, starts.get())
+        assertEquals(2, starts.get())
 
-        // Disconnect and disable clear transient result and never dispatch STOP_GATEWAY.
+        // Disconnect and disable clear transient result and never dispatch RUN_COMMAND.
         dashboard.setCompanionTermuxLaunchOptIn(true)
         dashboard.runCompanionTermuxGatewayAction(
             action = TermuxGatewayAction.CHECK_STATUS,
@@ -565,11 +588,11 @@ class TermuxRunCommandLauncherTest {
                 true
             },
         )
-        assertEquals(2, starts.get())
+        assertEquals(3, starts.get())
 
         dashboard.disconnectCompanionTermux(clearCredentials = false)
         assertNull(dashboard.companionTermuxLaunchResult)
-        assertEquals(2, starts.get())
+        assertEquals(3, starts.get())
 
         dashboard.runCompanionTermuxGatewayAction(
             action = TermuxGatewayAction.CHECK_STATUS,
@@ -580,12 +603,12 @@ class TermuxRunCommandLauncherTest {
                 true
             },
         )
-        assertEquals(3, starts.get())
+        assertEquals(4, starts.get())
 
         dashboard.disableCompanionTermux(clearCredentials = false)
         assertFalse(dashboard.companionTermux.enabled)
         assertFalse(dashboard.companionTermux.launchManagementOptIn)
         assertNull(dashboard.companionTermuxLaunchResult)
-        assertEquals(3, starts.get())
+        assertEquals(4, starts.get())
     }
 }

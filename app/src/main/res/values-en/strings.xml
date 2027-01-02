@@ -72,15 +72,12 @@
     <string name="termux_launch_props_note">Termux setup: add allow-external-apps=true to ~/.termux/termux.properties and restart Termux. Android has no direct settings screen for this Termux file.</string>
     <string name="termux_launch_action_status">Check Status</string>
     <string name="termux_launch_action_start">Start Gateway</string>
-    <string name="termux_launch_action_stop">Stop Gateway</string>
     <string name="termux_launch_confirm_start_title">Confirm starting Termux gateway</string>
-    <string name="termux_launch_confirm_stop_title">Confirm stopping Termux gateway</string>
     <string name="termux_launch_confirm_details">Target: %1$s\nCommand: %2$s\nScope: %3$s / %4$s / %5$s</string>
     <string name="termux_launch_confirm_start_impact">Runs this fixed command in Termux background mode to start the local gateway at this address.</string>
-    <string name="termux_launch_confirm_stop_impact">Runs this fixed command in Termux background mode to stop the running local gateway and drop active connections.</string>
     <string name="termux_launch_confirm_proceed">Confirm and send</string>
     <string name="termux_launch_confirm_cancel">Cancel</string>
-    <string name="termux_launch_result_dispatched">Sent %1$s to Termux. Termux runs it in the background without returning exit status here.</string>
+    <string name="termux_launch_result_dispatched">Dispatched %1$s to Termux in the background only (no exit status). Verify connectivity separately.</string>
     <string name="termux_launch_result_termux_missing">Termux is not installed on this device.</string>
     <string name="termux_launch_result_perm_required">RUN_COMMAND permission is required before sending actions to Termux.</string>
     <string name="termux_launch_result_blocked">Termux blocked the command or background launch failed. Check allow-external-apps=true in ~/.termux/termux.properties and battery limits.</string>

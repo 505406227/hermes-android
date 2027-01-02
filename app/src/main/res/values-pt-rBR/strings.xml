@@ -56,15 +56,12 @@
     <string name="termux_launch_props_note">Configuração no Termux: adicione allow-external-apps=true em ~/.termux/termux.properties e reinicie o Termux. O Android não oferece atalho direto para esse arquivo interno.</string>
     <string name="termux_launch_action_status">Verificar status</string>
     <string name="termux_launch_action_start">Iniciar gateway</string>
-    <string name="termux_launch_action_stop">Parar gateway</string>
     <string name="termux_launch_confirm_start_title">Confirmar inicialização do gateway Termux</string>
-    <string name="termux_launch_confirm_stop_title">Confirmar parada do gateway Termux</string>
     <string name="termux_launch_confirm_details">Destino: %1$s\nComando: %2$s\nEscopo: %3$s / %4$s / %5$s</string>
     <string name="termux_launch_confirm_start_impact">Executa este comando fixo em segundo plano no Termux para iniciar o gateway local neste endereço.</string>
-    <string name="termux_launch_confirm_stop_impact">Executa este comando fixo em segundo plano no Termux para parar o gateway local em execução e encerrar conexões ativas.</string>
     <string name="termux_launch_confirm_proceed">Confirmar e enviar</string>
     <string name="termux_launch_confirm_cancel">Cancelar</string>
-    <string name="termux_launch_result_dispatched">%1$s enviado ao Termux. O comando roda em segundo plano sem retornar código de saída aqui.</string>
+    <string name="termux_launch_result_dispatched">%1$s apenas enviado em segundo plano ao Termux (sem código de saída). Verifique a conexão separadamente.</string>
     <string name="termux_launch_result_termux_missing">O Termux não está instalado neste dispositivo.</string>
     <string name="termux_launch_result_perm_required">A permissão RUN_COMMAND é necessária antes de enviar ações ao Termux.</string>
     <string name="termux_launch_result_blocked">O Termux bloqueou o comando ou a execução em segundo plano falhou. Verifique allow-external-apps=true em ~/.termux/termux.properties e as restrições de bateria.</string>

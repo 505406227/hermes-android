@@ -12,7 +12,6 @@ private const val TERMUX_MAX_PORT = 65535
 private const val HERMES_EXECUTABLE = "hermes"
 
 private val START_GATEWAY_ARGS: List<String> = java.util.List.of("gateway", "start")
-private val STOP_GATEWAY_ARGS: List<String> = java.util.List.of("gateway", "stop")
 private val CHECK_STATUS_ARGS: List<String> = java.util.List.of("gateway", "status")
 
 private fun isCanonicalTermuxLoopbackOrigin(origin: HttpUrl): Boolean =
@@ -190,10 +189,14 @@ internal fun validateTermuxLoopbackEndpoint(
     return TermuxEndpointValidation.Accepted(origin = origin, requiresEndpointAuth = true)
 }
 
-/** Fixed lifecycle actions eligible for strictly opt-in Termux `RUN_COMMAND` launch management. */
+/**
+ * Fixed lifecycle actions eligible for strictly opt-in Termux `RUN_COMMAND` launch management.
+ *
+ * Process-global `hermes gateway stop` is intentionally omitted because Termux cannot bind it
+ * to the displayed loopback port or verify instance ownership.
+ */
 internal enum class TermuxGatewayAction {
     START_GATEWAY,
-    STOP_GATEWAY,
     CHECK_STATUS,
 }
 
@@ -272,7 +275,6 @@ internal sealed interface TermuxLaunchDecision {
             val expectedArgs =
                 when (action) {
                     TermuxGatewayAction.START_GATEWAY -> START_GATEWAY_ARGS
-                    TermuxGatewayAction.STOP_GATEWAY -> STOP_GATEWAY_ARGS
                     TermuxGatewayAction.CHECK_STATUS -> CHECK_STATUS_ARGS
                 }
             require(arguments == expectedArgs) { "Arguments must match allowlisted lifecycle args" }
@@ -343,7 +345,6 @@ internal object TermuxGatewayLaunchPolicy {
         val arguments =
             when (action) {
                 TermuxGatewayAction.START_GATEWAY -> START_GATEWAY_ARGS
-                TermuxGatewayAction.STOP_GATEWAY -> STOP_GATEWAY_ARGS
                 TermuxGatewayAction.CHECK_STATUS -> CHECK_STATUS_ARGS
             }
         return TermuxLaunchDecision.Permitted(

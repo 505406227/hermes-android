@@ -1284,8 +1284,8 @@ internal class DashboardSessions(
      *
      * Cancels client calls, deactivates [Api], and when [clearCredentials] is true retires local
      * mobile-control grants and clears the stored Termux client credential for [targetOrigin]
-     * (or the active/configured Termux endpoint). NEVER sends `STOP_GATEWAY`, NEVER sends
-     * `RUN_COMMAND`, and NEVER sends any stop/shutdown/logout request to Termux.
+     * (or the active/configured Termux endpoint). NEVER sends `RUN_COMMAND` and NEVER sends any
+     * stop/shutdown/logout request to Termux.
      */
     fun disconnectCompanionTermux(
         clearCredentials: Boolean = false,
