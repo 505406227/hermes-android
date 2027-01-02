@@ -1486,7 +1486,7 @@ internal class AgentProgressProjector(
                     )
                 val maxIdleStartedAt = explicitlyIdleMaxStartedAt[relayKey]
                 if (key in entriesByKey ||
-                    (maxIdleStartedAt != null && agent.startedAtEpochSec <= maxIdleStartedAt)
+                    (maxIdleStartedAt != null && (maxIdleStartedAt == 0L || agent.startedAtEpochSec <= maxIdleStartedAt))
                 ) {
                     continue
                 }

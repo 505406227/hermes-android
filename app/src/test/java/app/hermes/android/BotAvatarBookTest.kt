@@ -312,8 +312,16 @@ class BotAvatarBookTest {
                 save.await()
 
                 assertEquals(2, prefsCalls.get())
-                assertEquals(1, getAllCalls.get())
+                // awaitLoaded() reads prefs.all once; commitOrRestore() snapshots prefs.all once for rollback.
+                assertEquals(2, getAllCalls.get())
                 assertEquals(initial.copy(playback = AvatarPlayback.Always), book.choice("bot"))
+
+                val secondSave = callerScope.async { book.update("bot") { old -> old.copy(playback = AvatarPlayback.Working) } }
+                drainSchedulers(preloadDispatcher, ioDispatcher) { secondSave.isCompleted }
+                secondSave.await()
+                assertEquals(2, prefsCalls.get())
+                assertEquals(3, getAllCalls.get())
+                assertEquals(initial.copy(playback = AvatarPlayback.Working), book.choice("bot"))
                 book.close()
             } finally {
                 callerScope.cancel()

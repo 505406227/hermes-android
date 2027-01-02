@@ -15,6 +15,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -209,7 +210,7 @@ class MainThreadOffloadTest {
                 newDevice(
                     onPrefsLookup = { name ->
                         if (name == "hermes_native_login") {
-                            lookupThreads += Thread.currentThread().name
+                            lookupThreads += Thread.currentThread().name.substringBefore(" @")
                             if (gateLookup.get()) {
                                 enteredLookup.countDown()
                                 releaseLookup.await(5, TimeUnit.SECONDS)
@@ -223,7 +224,7 @@ class MainThreadOffloadTest {
             val dashboard = DashboardSessions(device, createApi = { _, url -> fakeApi(url.toString()) })
             dashboard.addServer(primaryServer)
             dashboard.addServer(peerServer)
-            val storage = AccountStorageScope.forAccount(primary.origin, NativeAccountIdentity("nous", "user-1"))
+            val storage = AccountStorageScope.forAccount(primary.origin, NativeAccountIdentity(userId = "user-1", provider = "nous"))
             val account = DashboardAccount(primary, storage, "user-1")
             setDashboardState(dashboard, "selected", primaryServer)
             setDashboardField(dashboard, "api", primary)
@@ -249,10 +250,10 @@ class MainThreadOffloadTest {
                 val access = TaskAccess(primary, state, profiles, sprint)
                 val board = TaskBoard(primary, dashboard, access, sprint, uiAuth = 1, ioDispatcher = ioDispatcher)
                 val localSlice = CommandCenterServerSlice(primaryServer.originKey, "Alpha", emptySet())
-                val callerThread = Thread.currentThread().name
+                val callerThread = Thread.currentThread().name.substringBefore(" @")
 
                 board.refresh(localSlice, emptyMap()) {
-                    publishThreads += Thread.currentThread().name
+                    publishThreads += Thread.currentThread().name.substringBefore(" @")
                 }
                 assertEquals(listOf("taskboard-io-test"), lookupThreads)
                 assertTrue(publishThreads.isNotEmpty())
@@ -266,7 +267,7 @@ class MainThreadOffloadTest {
                 val job =
                     async(Dispatchers.Default) {
                         board.refresh(localSlice, emptyMap()) {
-                            publishThreads += Thread.currentThread().name
+                            publishThreads += Thread.currentThread().name.substringBefore(" @")
                         }
                     }
                 assertTrue(enteredLookup.await(5, TimeUnit.SECONDS))
@@ -302,7 +303,7 @@ class MainThreadOffloadTest {
                     DashboardSessions(
                         context = device,
                         createApi = { _, url ->
-                            createThreads += Thread.currentThread().name
+                            createThreads += Thread.currentThread().name.substringBefore(" @")
                             if (gateCreate.get()) {
                                 enteredCreate.countDown()
                                 releaseCreate.await(5, TimeUnit.SECONDS)
@@ -313,17 +314,17 @@ class MainThreadOffloadTest {
                     )
                 dashboard.addServer(primaryServer)
                 dashboard.addServer(peerServer)
-                val storage = AccountStorageScope.forAccount(primary.origin, NativeAccountIdentity("nous", "user-1"))
+                val storage = AccountStorageScope.forAccount(primary.origin, NativeAccountIdentity(userId = "user-1", provider = "nous"))
                 val account = DashboardAccount(primary, storage, "user-1")
                 setDashboardState(dashboard, "selected", primaryServer)
                 setDashboardField(dashboard, "api", primary)
                 setDashboardState(dashboard, "account", account)
 
-                val callerThread = Thread.currentThread().name
+                val callerThread = Thread.currentThread().name.substringBefore(" @")
                 var blockThread: String? = null
                 val result =
                     dashboard.withSavedPeerApi(peerServer.originKey) { peerApi ->
-                        blockThread = Thread.currentThread().name
+                        blockThread = Thread.currentThread().name.substringBefore(" @")
                         peerApi.userId
                     }
                 assertEquals("user-2", result)
@@ -389,8 +390,8 @@ class MainThreadOffloadTest {
             val primary = fakeApi("https://alpha.example", userId = "user-1")
             val primaryServer = DashboardServer(primary.origin)
             val peerServer = DashboardServer("https://beta.example".toHttpUrl())
-            val callerDispatcher = StandardTestDispatcher()
-            val ioDispatcher = StandardTestDispatcher()
+            val callerDispatcher = StandardTestDispatcher(TestCoroutineScheduler())
+            val ioDispatcher = StandardTestDispatcher(TestCoroutineScheduler())
             val callerScope = CoroutineScope(SupervisorJob() + callerDispatcher)
             val createCalls = AtomicInteger(0)
             val deactivateCalls = AtomicInteger(0)
@@ -413,7 +414,7 @@ class MainThreadOffloadTest {
                     )
                 dashboard.addServer(primaryServer)
                 dashboard.addServer(peerServer)
-                val storage = AccountStorageScope.forAccount(primary.origin, NativeAccountIdentity("nous", "user-1"))
+                val storage = AccountStorageScope.forAccount(primary.origin, NativeAccountIdentity(userId = "user-1", provider = "nous"))
                 setDashboardState(dashboard, "selected", primaryServer)
                 setDashboardField(dashboard, "api", primary)
                 setDashboardState(dashboard, "account", DashboardAccount(primary, storage, "user-1"))
@@ -511,8 +512,8 @@ class MainThreadOffloadTest {
             val primary = fakeApi("https://alpha.example", userId = "user-1")
             val primaryServer = DashboardServer(primary.origin)
             val peerServer = DashboardServer("https://beta.example".toHttpUrl())
-            val callerDispatcher = StandardTestDispatcher()
-            val ioDispatcher = StandardTestDispatcher()
+            val callerDispatcher = StandardTestDispatcher(TestCoroutineScheduler())
+            val ioDispatcher = StandardTestDispatcher(TestCoroutineScheduler())
             val callerScope = CoroutineScope(SupervisorJob() + callerDispatcher)
             val createCalls = AtomicInteger(0)
             val deactivateCalls = AtomicInteger(0)
@@ -534,7 +535,7 @@ class MainThreadOffloadTest {
                     )
                 dashboard.addServer(primaryServer)
                 dashboard.addServer(peerServer)
-                val storage = AccountStorageScope.forAccount(primary.origin, NativeAccountIdentity("nous", "user-1"))
+                val storage = AccountStorageScope.forAccount(primary.origin, NativeAccountIdentity(userId = "user-1", provider = "nous"))
                 setDashboardState(dashboard, "selected", primaryServer)
                 setDashboardField(dashboard, "api", primary)
                 setDashboardState(dashboard, "account", DashboardAccount(primary, storage, "user-1"))
@@ -590,8 +591,8 @@ class MainThreadOffloadTest {
             val primary = fakeApi("https://alpha.example", userId = "user-1")
             val primaryServer = DashboardServer(primary.origin)
             val peerServer = DashboardServer("https://beta.example".toHttpUrl())
-            val callerDispatcher = StandardTestDispatcher()
-            val ioDispatcher = StandardTestDispatcher()
+            val callerDispatcher = StandardTestDispatcher(TestCoroutineScheduler())
+            val ioDispatcher = StandardTestDispatcher(TestCoroutineScheduler())
             val callerScope = CoroutineScope(SupervisorJob() + callerDispatcher)
             val deactivateCalls = AtomicInteger(0)
             var caught: Throwable? = null
@@ -609,7 +610,7 @@ class MainThreadOffloadTest {
                     )
                 dashboard.addServer(primaryServer)
                 dashboard.addServer(peerServer)
-                val storage = AccountStorageScope.forAccount(primary.origin, NativeAccountIdentity("nous", "user-1"))
+                val storage = AccountStorageScope.forAccount(primary.origin, NativeAccountIdentity(userId = "user-1", provider = "nous"))
                 setDashboardState(dashboard, "selected", primaryServer)
                 setDashboardField(dashboard, "api", primary)
                 setDashboardState(dashboard, "account", DashboardAccount(primary, storage, "user-1"))
@@ -662,7 +663,7 @@ class MainThreadOffloadTest {
                             ThreadRecordingPrefs(prefs) { key ->
                                 if (key != null) {
                                     synchronized(migrationReadThreads) {
-                                        migrationReadThreads.getOrPut(key) { mutableListOf() }.add(Thread.currentThread().name)
+                                        migrationReadThreads.getOrPut(key) { mutableListOf() }.add(Thread.currentThread().name.substringBefore(" @"))
                                     }
                                 }
                             }
@@ -674,7 +675,7 @@ class MainThreadOffloadTest {
             val primary = fakeApi("https://alpha.example", userId = "user-1")
             val primaryServer = DashboardServer(primary.origin)
             val peerServer = DashboardServer("https://beta.example".toHttpUrl())
-            val peerStorage = AccountStorageScope.forAccount(peerServer.origin, NativeAccountIdentity("nous", "user-2"))
+            val peerStorage = AccountStorageScope.forAccount(peerServer.origin, NativeAccountIdentity(userId = "user-2", provider = "nous"))
             val ioExecutor = namedExecutor("switch-io-test")
             val ioDispatcher = ioExecutor.asCoroutineDispatcher()
             try {
@@ -682,14 +683,14 @@ class MainThreadOffloadTest {
                     DashboardSessions(
                         context = device,
                         createApi = { _, url ->
-                            createThreads += Thread.currentThread().name
+                            createThreads += Thread.currentThread().name.substringBefore(" @")
                             fakeApi(url.toString(), userId = "user-2", accountMeUserId = "user-2")
                         },
                         ioDispatcher = ioDispatcher,
                     )
                 dashboard.addServer(primaryServer)
                 dashboard.addServer(peerServer)
-                val primaryStorage = AccountStorageScope.forAccount(primary.origin, NativeAccountIdentity("nous", "user-1"))
+                val primaryStorage = AccountStorageScope.forAccount(primary.origin, NativeAccountIdentity(userId = "user-1", provider = "nous"))
                 setDashboardState(dashboard, "selected", primaryServer)
                 setDashboardField(dashboard, "api", primary)
                 setDashboardState(dashboard, "account", DashboardAccount(primary, primaryStorage, "user-1"))
@@ -722,7 +723,7 @@ class MainThreadOffloadTest {
         runBlocking {
             val device = newDevice()
             val api = fakeApi("https://alpha.example", userId = "user-1")
-            val storage = AccountStorageScope.forAccount(api.origin, NativeAccountIdentity("nous", "user-1"))
+            val storage = AccountStorageScope.forAccount(api.origin, NativeAccountIdentity(userId = "user-1", provider = "nous"))
             val account = DashboardAccount(api, storage, "user-1")
             val install = "a".repeat(64)
             val target = RelayTarget(install, "https://relay.invalid/app".toHttpUrl())
@@ -752,14 +753,14 @@ class MainThreadOffloadTest {
                     account = account,
                     ioDispatcher = ioDispatcher,
                     storeProvider = {
-                        storeThreads += Thread.currentThread().name
+                        storeThreads += Thread.currentThread().name.substringBefore(" @")
                         store
                     },
                     retainNotifications = { _, tokens ->
-                        retainCalls += Thread.currentThread().name to tokens
+                        retainCalls += Thread.currentThread().name.substringBefore(" @") to tokens
                     },
                     armJobs = {
-                        armThreads += Thread.currentThread().name
+                        armThreads += Thread.currentThread().name.substringBefore(" @")
                         finished.countDown()
                         true
                     },
@@ -782,7 +783,7 @@ class MainThreadOffloadTest {
         runTest {
             val device = newDevice()
             val api = fakeApi("https://alpha.example", userId = "user-1")
-            val storage = AccountStorageScope.forAccount(api.origin, NativeAccountIdentity("nous", "user-1"))
+            val storage = AccountStorageScope.forAccount(api.origin, NativeAccountIdentity(userId = "user-1", provider = "nous"))
             val account = DashboardAccount(api, storage, "user-1")
             val install = "b".repeat(64)
             val target = RelayTarget(install, "https://relay.invalid/app".toHttpUrl())
@@ -859,7 +860,7 @@ class MainThreadOffloadTest {
         runBlocking {
             val device = newDevice()
             val api = fakeApi("https://alpha.example", userId = "user-1")
-            val storage = AccountStorageScope.forAccount(api.origin, NativeAccountIdentity("nous", "user-1"))
+            val storage = AccountStorageScope.forAccount(api.origin, NativeAccountIdentity(userId = "user-1", provider = "nous"))
             val account = DashboardAccount(api, storage, "user-1")
             val install = "c".repeat(64)
             val target = RelayTarget(install, "https://relay.invalid/app".toHttpUrl())
@@ -921,7 +922,7 @@ class MainThreadOffloadTest {
                 val narrowThreads = Collections.synchronizedList(mutableListOf<String>())
                 val armCalls = AtomicInteger(0)
                 val requestCalls = AtomicInteger(0)
-                val callerThread = Thread.currentThread().name
+                val callerThread = Thread.currentThread().name.substringBefore(" @")
                 val firstStore = AtomicBoolean(true)
                 PushRelayCoordinator.bind(
                     context = device,
@@ -929,7 +930,7 @@ class MainThreadOffloadTest {
                     ioDispatcher = ioDispatcher,
                     storeProvider = {
                         if (!firstStore.compareAndSet(true, false)) {
-                            narrowThreads += Thread.currentThread().name
+                            narrowThreads += Thread.currentThread().name.substringBefore(" @")
                         }
                         store
                     },

@@ -1163,8 +1163,10 @@ class ThemeLibraryTest {
         assertTrue(boom === assertThrows(IllegalStateException::class.java) { HermesThemePreferences(loadPrefs) })
 
         // 2. HermesThemePreferences.hasCorruptStoredManifest()
-        val (_, corruptPrefs) = throwingPrefs { it == "favorite_spec" }
+        var throwOnFavorite = false
+        val (_, corruptPrefs) = throwingPrefs { throwOnFavorite && it == "favorite_spec" }
         val themeForCorruptCheck = HermesThemePreferences(corruptPrefs)
+        throwOnFavorite = true
         assertTrue(boom === assertThrows(IllegalStateException::class.java) { themeForCorruptCheck.hasCorruptStoredManifest() })
 
         // 3. HermesThemePreferences.stageTransfer() callback

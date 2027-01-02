@@ -81,16 +81,21 @@ class PhonePermissionsCancellationTest {
         val store = MobileGrantStore(InMemoryMobileGrantStorage()) { baseWallMs }
         val coordinator = MobileExecutionCoordinator(store) { baseWallMs }
         val engine = MobileGrantPolicyEngine(store, coordinator)
-        val roots = mapOf(folderA to rootUriA, folderB to rootUriB)
         PhonePermissions.bindPolicyProvider { folder ->
-            roots[folder]?.let { root ->
+            val root =
+                when {
+                    folder === folderA -> rootUriA
+                    folder === folderB -> rootUriB
+                    else -> null
+                }
+            root?.let { resolvedRoot ->
                 PhoneFilePolicyContext(
                     subject = subject,
                     policyEngine = engine,
                     coordinator = coordinator,
                     sessionId = { "sess-1" },
                     nowWallMs = { baseWallMs },
-                    rootOverride = root,
+                    rootOverride = resolvedRoot,
                     store = store,
                 )
             }
