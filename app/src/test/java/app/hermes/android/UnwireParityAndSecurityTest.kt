@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -710,6 +711,7 @@ class UnwireParityAndSecurityTest {
             assertEquals(listOf("doc-1"), savedStates6)
         }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun imageAttachDropReplyThenRevokeAndColdStartUploadsOnceSubmitsZeroAndPreservesDraft() =
         runBlocking {
@@ -809,7 +811,23 @@ class UnwireParityAndSecurityTest {
                 assertFalse(decoded.uploads.damaged)
                 Dispatchers.setMain(Dispatchers.Unconfined)
                 try {
-                    val freshState = ChatState()
+                    val freshState = ChatState().apply { logged = true }
+                    val reloadedDenied =
+                        SessionState("sess-drop-cold-denied").apply {
+                            botProfile = owner.profile
+                            sessionId = "a"
+                            pendingText = "保留原文字与图片"
+                            lastCreateKey = "sub-drop-1"
+                            nativePending = decoded
+                        }
+                    freshState.sessions[reloadedDenied.key] = reloadedDenied
+                    // ColdStartRestoreCoordinator checks holdPendingIfDenied before returnUnsubmittedExisting.
+                    assertTrue(reloadedDenied.holdPendingIfDenied(denied = true))
+                    assertTrue(reloadedDenied.previewUnavailable)
+                    assertEquals(decoded, reloadedDenied.nativePending)
+                    assertEquals("", reloadedDenied.input)
+                    assertTrue(reloadedDenied.draftAttachments.isEmpty())
+
                     val reloaded =
                         SessionState("sess-drop-cold").apply {
                             botProfile = owner.profile
@@ -819,11 +837,7 @@ class UnwireParityAndSecurityTest {
                             nativePending = decoded
                         }
                     freshState.sessions[reloaded.key] = reloaded
-                    assertFalse(freshState.returnUnsubmittedExisting(reloaded) { true })
-                    assertEquals(decoded, reloaded.nativePending)
-                    assertEquals("", reloaded.input)
-                    assertTrue(reloaded.draftAttachments.isEmpty())
-
+                    assertFalse(reloaded.holdPendingIfDenied(denied = false))
                     assertTrue(freshState.returnUnsubmittedExisting(reloaded) { false })
                     assertNull(reloaded.nativePending)
                     assertEquals("保留原文字与图片", reloaded.input)
@@ -833,6 +847,7 @@ class UnwireParityAndSecurityTest {
                     assertEquals(1, fixture.methods.count { it == "image.attach_bytes" })
                     assertEquals(0, fixture.methods.count { it in submitMethods })
                     freshState.lockAccount()
+                    assertFalse(freshState.returnedDrafts.waiting)
                 } finally {
                     Dispatchers.resetMain()
                 }
