@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -88,7 +89,7 @@ internal fun BotProfileCapabilities(
     onBack: () -> Unit,
     capabilityClient: CapabilityManagementClient? = null,
     memoryClient: MemoryEditorClient? = null,
-    onSendSlashCommand: ((String) -> Unit)? = null,
+    onSendSlashCommand: ((String) -> SlashDraftOutcome)? = null,
     onOpenSession: ((String) -> Unit)? = null,
     onOpenOAuthUrl: ((String) -> Unit)? = null,
     initialSkill: String? = null,
@@ -155,6 +156,7 @@ internal fun BotProfileCapabilities(
         var remoteSkills by remember(effectiveCapClient, profile) { mutableStateOf<List<ManagedSkillItem>?>(null) }
         var remoteSkillsLoading by remember(effectiveCapClient, profile) { mutableStateOf(false) }
         var remoteSkillsError by remember(effectiveCapClient, profile) { mutableStateOf<String?>(null) }
+        var skillsReloadWarning by remember(effectiveCapClient, profile) { mutableStateOf<String?>(null) }
         var mcpRevision by remember(effectiveCapClient, profile) { mutableStateOf(0) }
 
         fun reloadRemoteSkills() {
@@ -271,6 +273,9 @@ internal fun BotProfileCapabilities(
                                         error = remoteSkillsError,
                                         client = effectiveCapClient,
                                         local = local,
+                                        reloadWarning = skillsReloadWarning,
+                                        onReloadWarning = { skillsReloadWarning = it },
+                                        isCurrentPage = isCurrentPage,
                                         onReload = {
                                             reloadRemoteSkills()
                                             onSkillsChanged?.invoke()
@@ -335,9 +340,11 @@ internal fun BotProfileCapabilities(
                 existing = null,
                 client = effectiveCapClient,
                 onSaved = {
+                    skillsReloadWarning = null
                     reloadRemoteSkills()
                     onSkillsChanged?.invoke()
                 },
+                onReloadWarning = { skillsReloadWarning = it },
                 onDismiss = { createSkillOpen = false },
             )
         }
@@ -390,6 +397,9 @@ private fun RemoteSkillsManagementSection(
     error: String?,
     client: CapabilityManagementClient,
     local: PhoneSkillActions?,
+    reloadWarning: String?,
+    onReloadWarning: (String?) -> Unit,
+    isCurrentPage: () -> Boolean,
     onReload: () -> Unit,
     onOpenCurator: () -> Unit,
     onOpenHub: () -> Unit,
@@ -399,20 +409,61 @@ private fun RemoteSkillsManagementSection(
     val resources = LocalResources.current
     var query by remember(profile, initialSkill) { mutableStateOf(initialSkill.orEmpty()) }
     var busySkill by remember(profile) { mutableStateOf<String?>(null) }
+    var reloadingSkills by remember(profile) { mutableStateOf(false) }
     var actionError by remember(profile) { mutableStateOf<String?>(null) }
     var actionNotice by remember(profile) { mutableStateOf<String?>(null) }
     var editing by remember(profile) { mutableStateOf<ManagedSkillItem?>(null) }
 
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         HermesButton("技能市场", style = HermesButtonStyle.Tonal, onClick = onOpenHub)
+        HermesButton(
+            text = if (reloadingSkills) "重发现中…" else "重新发现",
+            style = HermesButtonStyle.Tonal,
+            enabled = busySkill == null && !reloadingSkills && client.supportsGatewayRpc && isCurrentPage(),
+            onClick = {
+                if (busySkill != null || reloadingSkills || !isCurrentPage()) return@HermesButton
+                scope.launch {
+                    reloadingSkills = true
+                    actionError = null
+                    actionNotice = null
+                    onReloadWarning(null)
+                    try {
+                        val res = client.reloadSkills(profile)
+                        if (!isCurrentPage()) return@launch
+                        if (res.ok) {
+                            actionNotice = res.message.ifBlank { "已重新发现技能" }
+                            onReload()
+                        } else {
+                            actionError = res.message.ifBlank { "服务端未确认技能热重载完成" }
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (err: Exception) {
+                        if (isCurrentPage()) {
+                            actionError = capabilityActionNotice(resources, err, "技能热重载失败，请检查网关连接后重试。")
+                        }
+                    } finally {
+                        reloadingSkills = false
+                    }
+                }
+            },
+        )
         HermesButton("养护器", style = HermesButtonStyle.Tonal, onClick = onOpenCurator)
         HermesButton("写入审批", style = HermesButtonStyle.Text, onClick = onOpenWriteApproval)
         if (local != null) {
             HermesButton("导入", style = HermesButtonStyle.Text, onClick = local.pick)
         }
+    }
+    if (!client.supportsGatewayRpc) {
+        Text(
+            text = "当前连接未开启实时网关，暂不支持热重载技能。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 
     val searchFocus = LocalFocusManager.current
@@ -425,6 +476,7 @@ private fun RemoteSkillsManagementSection(
     )
 
     actionNotice?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Success) }
+    reloadWarning?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Warning) }
     (actionError ?: error)?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
 
     val items =
@@ -476,7 +528,7 @@ private fun RemoteSkillsManagementSection(
                         trailingContent = {
                             Switch(
                                 checked = skill.enabled,
-                                enabled = busySkill == null,
+                                enabled = busySkill == null && !reloadingSkills,
                                 colors = hermesSwitchColors(LocalPalette.current),
                                 onCheckedChange = { enabled ->
                                     scope.launch {
@@ -508,7 +560,11 @@ private fun RemoteSkillsManagementSection(
             profile = profile,
             existing = skill,
             client = client,
-            onSaved = onReload,
+            onSaved = {
+                onReloadWarning(null)
+                onReload()
+            },
+            onReloadWarning = { onReloadWarning(it) },
             onDismiss = { editing = null },
         )
     }

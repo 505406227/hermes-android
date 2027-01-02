@@ -6,6 +6,7 @@ import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,6 +64,85 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
+
+internal data class SlashDraftOutcome(
+    val inserted: Boolean,
+    val reason: String? = null,
+)
+
+internal data class SlashDispatchFeedback(
+    val notice: String? = null,
+    val error: String? = null,
+    val shouldDismiss: Boolean = false,
+)
+
+internal fun resolveSlashDispatchFeedback(
+    command: String,
+    onSendSlashCommand: ((String) -> SlashDraftOutcome)?,
+    copyCommand: (String) -> Boolean,
+    insertedNotice: String = "已填入草稿，待发送确认（尚未执行）：$command",
+    insertFailureFallback: String = "未能填入当前对话草稿，命令未执行；请先打开该 Bot 的可写对话",
+    copiedNotice: String = "已复制命令（尚未执行），请在对话中粘贴发送：$command",
+    copyFailureMessage: String = "复制失败，命令未执行；请手动输入：$command",
+): SlashDispatchFeedback =
+    if (onSendSlashCommand != null) {
+        val outcome = onSendSlashCommand(command)
+        if (outcome.inserted) {
+            SlashDispatchFeedback(notice = insertedNotice, shouldDismiss = true)
+        } else {
+            SlashDispatchFeedback(error = outcome.reason?.takeIf(String::isNotBlank) ?: insertFailureFallback)
+        }
+    } else if (copyCommand(command)) {
+        SlashDispatchFeedback(notice = copiedNotice)
+    } else {
+        SlashDispatchFeedback(error = copyFailureMessage)
+    }
+
+internal data class SkillSaveOutcome(
+    val saved: Boolean,
+    val error: String? = null,
+    val reloadWarning: String? = null,
+)
+
+internal suspend fun saveSkillWithBestEffortReload(
+    profile: String,
+    client: CapabilityManagementClient,
+    save: suspend () -> SkillMutationResult,
+): SkillSaveOutcome {
+    val result =
+        try {
+            save()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (err: Exception) {
+            return SkillSaveOutcome(saved = false, error = err.message ?: "保存技能失败")
+        }
+    if (!result.ok) {
+        return SkillSaveOutcome(
+            saved = false,
+            error = result.message.ifBlank { "服务端未确认技能保存成功" },
+        )
+    }
+    if (!client.supportsGatewayRpc) {
+        return SkillSaveOutcome(saved = true)
+    }
+    val warning =
+        try {
+            val reload = client.reloadSkills(profile)
+            if (reload.ok) {
+                null
+            } else {
+                val reason = reload.message.ifBlank { "服务端未确认完成" }
+                "已保存技能，但热重载未完成：$reason，请手动点「重新发现」"
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (err: Exception) {
+            val reason = err.message?.takeIf(String::isNotBlank) ?: "热重载请求失败"
+            "已保存技能，但热重载未完成：$reason，请手动点「重新发现」"
+        }
+    return SkillSaveOutcome(saved = true, reloadWarning = warning)
+}
 
 /**
  * Skill Curator bottom sheet:
@@ -78,7 +159,7 @@ internal fun SkillCuratorSheet(
     client: CapabilityManagementClient,
     memoryClient: MemoryEditorClient? = null,
     onSkillsChanged: () -> Unit,
-    onSendSlashCommand: ((String) -> Unit)? = null,
+    onSendSlashCommand: ((String) -> SlashDraftOutcome)? = null,
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -86,6 +167,7 @@ internal fun SkillCuratorSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var status by remember(profile) { mutableStateOf<CuratorStatus?>(null) }
     var archivedNodes by remember(profile) { mutableStateOf<List<StarMapNode>>(emptyList()) }
+    var archivedError by remember(profile) { mutableStateOf<String?>(null) }
     var loading by remember(profile) { mutableStateOf(true) }
     var busy by remember(profile) { mutableStateOf(false) }
     var error by remember(profile) { mutableStateOf<String?>(null) }
@@ -96,6 +178,7 @@ internal fun SkillCuratorSheet(
         scope.launch {
             loading = true
             error = null
+            archivedError = null
             try {
                 status = client.getCuratorStatus(profile)
                 if (memoryClient != null) {
@@ -107,7 +190,8 @@ internal fun SkillCuratorSheet(
                                 .filter { it.kind == StarMapNodeKind.SKILL && it.state == StarMapNodeState.ARCHIVED }
                         } catch (cancelled: CancellationException) {
                             throw cancelled
-                        } catch (_: Exception) {
+                        } catch (err: Exception) {
+                            archivedError = err.message?.takeIf(String::isNotBlank) ?: "无法读取已归档技能列表"
                             emptyList()
                         }
                 }
@@ -124,13 +208,14 @@ internal fun SkillCuratorSheet(
     LaunchedEffect(profile, client) { loadAll() }
 
     fun dispatchSlash(command: String) {
-        if (onSendSlashCommand != null) {
-            onSendSlashCommand(command)
-            notice = "请核对草稿后再发送。"
-        } else {
-            copyTextWithToast(context, "Hermes 命令", command, "已复制命令：$command")
-            notice = "已复制命令到剪贴板，可在对话中发送：$command"
-        }
+        val feedback =
+            resolveSlashDispatchFeedback(
+                command = command,
+                onSendSlashCommand = onSendSlashCommand,
+                copyCommand = { copyTextChecked(context, "Hermes 命令", it) },
+            )
+        notice = feedback.notice
+        error = feedback.error
     }
 
     val sheetScheme = MaterialTheme.colorScheme
@@ -433,18 +518,24 @@ internal fun SkillCuratorSheet(
                                 modifier = Modifier.weight(1f),
                             )
                             HermesButton(
-                                text = "列出全部归档",
+                                text = "填入归档列表命令",
                                 style = HermesButtonStyle.Text,
                                 onClick = { dispatchSlash(client.curatorListArchivedCommand()) },
                             )
                         }
-                        if (archivedNodes.isEmpty()) {
+                        Text(
+                            text = "以下操作仅将 /curator 命令填入对话草稿（或复制），需在对话中发送后才会执行。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        archivedError?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
+                        if (archivedError == null && archivedNodes.isEmpty()) {
                             Text(
                                 "暂无已归档技能。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                        } else {
+                        } else if (archivedNodes.isNotEmpty()) {
                             LazyColumn(
                                 modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
                                 verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap),
@@ -457,7 +548,7 @@ internal fun SkillCuratorSheet(
                                         icon = AppIconName.Archive,
                                         trailingContent = {
                                             HermesButton(
-                                                text = "恢复",
+                                                text = "填入恢复命令",
                                                 style = HermesButtonStyle.Tonal,
                                                 onClick = { dispatchSlash(client.curatorRestoreCommand(node.id)) },
                                             )
@@ -485,8 +576,10 @@ internal fun SkillEditorSheet(
     client: CapabilityManagementClient,
     onSaved: () -> Unit,
     onDismiss: () -> Unit,
+    onReloadWarning: ((String) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
+    val resources = LocalResources.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val isCreate = existing == null
     var name by remember(existing?.name) { mutableStateOf(existing?.name.orEmpty()) }
@@ -685,17 +778,26 @@ internal fun SkillEditorSheet(
                             saving = true
                             error = null
                             try {
-                                if (existing == null) {
-                                    client.createSkill(profile, name.trim(), content, category.trim().ifEmpty { null })
-                                } else {
-                                    client.updateSkillContent(profile, existing.name, content)
+                                val outcome =
+                                    saveSkillWithBestEffortReload(profile, client) {
+                                        if (existing == null) {
+                                            client.createSkill(
+                                                profile,
+                                                name.trim(),
+                                                content,
+                                                category.trim().ifEmpty { null },
+                                            )
+                                        } else {
+                                            client.updateSkillContent(profile, existing.name, content)
+                                        }
+                                    }
+                                if (!outcome.saved) {
+                                    error = outcome.error ?: "保存技能失败"
+                                    return@launch
                                 }
                                 onSaved()
+                                outcome.reloadWarning?.let { onReloadWarning?.invoke(it) }
                                 onDismiss()
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (err: Exception) {
-                                error = err.message ?: "保存技能失败"
                             } finally {
                                 saving = false
                             }
@@ -714,7 +816,7 @@ internal fun SkillEditorSheet(
 internal fun SkillWriteApprovalDialog(
     profile: String,
     client: CapabilityManagementClient,
-    onSendSlashCommand: ((String) -> Unit)?,
+    onSendSlashCommand: ((String) -> SlashDraftOutcome)?,
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -723,11 +825,13 @@ internal fun SkillWriteApprovalDialog(
     var loading by remember(profile) { mutableStateOf(true) }
     var busy by remember(profile) { mutableStateOf(false) }
     var error by remember(profile) { mutableStateOf<String?>(null) }
+    var notice by remember(profile) { mutableStateOf<String?>(null) }
     var targetId by remember(profile) { mutableStateOf("") }
 
     LaunchedEffect(profile, client) {
         loading = true
         error = null
+        notice = null
         try {
             enabled = client.getSkillsWriteApproval(profile)
         } catch (cancelled: CancellationException) {
@@ -740,12 +844,18 @@ internal fun SkillWriteApprovalDialog(
     }
 
     fun trigger(cmd: String) {
-        if (onSendSlashCommand != null) {
-            onSendSlashCommand(cmd)
-            onDismiss()
-        } else {
-            copyTextWithToast(context, "Hermes 技能审批命令", cmd, "已复制命令：$cmd")
-        }
+        val feedback =
+            resolveSlashDispatchFeedback(
+                command = cmd,
+                onSendSlashCommand = onSendSlashCommand,
+                copyCommand = { copyTextChecked(context, "Hermes 技能审批命令", it) },
+                insertFailureFallback = "未能填入草稿，未执行任何审批操作",
+                copiedNotice = "已复制命令（尚未执行），请在对话中粘贴发送：$cmd",
+                copyFailureMessage = "复制失败，未执行任何审批操作；请手动输入：$cmd",
+            )
+        notice = feedback.notice
+        error = feedback.error
+        if (feedback.shouldDismiss) onDismiss()
     }
 
     val dialogScheme = MaterialTheme.colorScheme
@@ -761,6 +871,12 @@ internal fun SkillWriteApprovalDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                Text(
+                    text = "/skills 待审查看、差异、批准与拒绝需在对话中发送命令，下方按钮仅将命令填入草稿（或复制），不会立即生效。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                notice?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Success) }
                 error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
                 if (loading) {
                     HermesShimmerList(count = 2, lines = 1)
@@ -782,6 +898,7 @@ internal fun SkillWriteApprovalDialog(
                                 scope.launch {
                                     busy = true
                                     error = null
+                                    notice = null
                                     try {
                                         enabled = client.setSkillsWriteApproval(profile, next)
                                     } catch (cancelled: CancellationException) {
@@ -803,25 +920,41 @@ internal fun SkillWriteApprovalDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    HermesButton(
-                        text = "查看待审",
-                        style = HermesButtonStyle.Tonal,
-                        onClick = { trigger(client.skillsPendingCommand()) },
-                    )
-                    HermesButton(
-                        text = "批准",
-                        style = HermesButtonStyle.Primary,
-                        onClick = { trigger(client.skillsApproveCommand(targetId)) },
-                    )
-                    HermesButton(
-                        text = "拒绝",
-                        style = HermesButtonStyle.Danger,
-                        onClick = { trigger(client.skillsRejectCommand(targetId)) },
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        HermesButton(
+                            text = "待审草稿",
+                            style = HermesButtonStyle.Tonal,
+                            modifier = Modifier.weight(1f),
+                            onClick = { trigger(client.skillsPendingCommand()) },
+                        )
+                        HermesButton(
+                            text = "差异草稿",
+                            style = HermesButtonStyle.Tonal,
+                            modifier = Modifier.weight(1f),
+                            onClick = { trigger(client.skillsDiffCommand(targetId)) },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        HermesButton(
+                            text = "批准草稿",
+                            style = HermesButtonStyle.Tonal,
+                            modifier = Modifier.weight(1f),
+                            onClick = { trigger(client.skillsApproveCommand(targetId)) },
+                        )
+                        HermesButton(
+                            text = "拒绝草稿",
+                            style = HermesButtonStyle.Tonal,
+                            modifier = Modifier.weight(1f),
+                            onClick = { trigger(client.skillsRejectCommand(targetId)) },
+                        )
+                    }
                 }
             }
         },
@@ -847,10 +980,15 @@ internal class SkillHubMutationGate(
     var searchJob: Job? by mutableStateOf(null)
     var detailJob: Job? by mutableStateOf(null)
     var busyId: String? by mutableStateOf(null)
-    val busy: Boolean get() = busyId != null || detailJob != null
+    var sheetBusy: Boolean by mutableStateOf(false)
+    val busy: Boolean get() = busyId != null || detailJob != null || sheetBusy
     var active: Boolean = true
     private var retired by mutableStateOf(false)
     val current: Boolean get() = active && !retired && isCurrentTarget()
+
+    fun canStartSheetMutation(): Boolean = current && searchJob == null && !busy
+
+    fun ownsSheetMutation(): Boolean = sheetBusy && current && searchJob == null
 
     fun retire() {
         retired = true
@@ -903,6 +1041,7 @@ internal fun SkillHubBrowseSheet(
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val resources = LocalResources.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val readScope = key(profile, client, initial) { rememberCoroutineScope() }
     val latestReadScope by rememberUpdatedState(readScope)
@@ -1097,6 +1236,112 @@ internal fun SkillHubBrowseSheet(
                     else -> "已修改名称。将在全部来源搜索。"
                 }
             Text(sourceHint, style = MaterialTheme.typography.bodySmall, color = sheetScheme.onSurfaceVariant)
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                HermesButton(
+                    text = "更新市场技能",
+                    style = HermesButtonStyle.Tonal,
+                    enabled = !loading && !gate.busy,
+                    onClick = {
+                        val targetGate = gate
+                        val targetScope = readScope
+                        val targetProfile = profile
+                        val targetClient = client
+                        if (latestReadScope !== targetScope || !targetGate.canStartSheetMutation()) {
+                            return@HermesButton
+                        }
+                        targetGate.sheetBusy = true
+                        error = null
+                        notice = null
+                        scope.launch {
+                            if (latestReadScope !== targetScope || !targetGate.ownsSheetMutation()) {
+                                if (latestReadScope === targetScope && targetGate.sheetBusy) {
+                                    targetGate.sheetBusy = false
+                                }
+                                return@launch
+                            }
+                            try {
+                                val receipt = targetClient.updateSkillsHub(targetProfile)
+                                if (latestReadScope === targetScope && targetGate.current) {
+                                    if (receipt.ok) {
+                                        val pidNote = receipt.pid?.let { "（PID $it）" }.orEmpty()
+                                        notice = "已提交市场技能更新任务$pidNote，完成后请点「重新发现」"
+                                        onInstalled()
+                                    } else {
+                                        error = "服务端未确认更新任务启动"
+                                    }
+                                }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (err: Exception) {
+                                if (latestReadScope === targetScope && targetGate.current) {
+                                    error = capabilityActionNotice(resources, err, "市场技能更新请求未确认，请稍后核对。")
+                                }
+                            } finally {
+                                if (latestReadScope === targetScope && targetGate.sheetBusy) {
+                                    targetGate.sheetBusy = false
+                                }
+                            }
+                        }
+                    },
+                )
+                HermesButton(
+                    text = "重新发现",
+                    style = HermesButtonStyle.Tonal,
+                    enabled = !loading && !gate.busy && client.supportsGatewayRpc,
+                    onClick = {
+                        val targetGate = gate
+                        val targetScope = readScope
+                        val targetProfile = profile
+                        val targetClient = client
+                        if (latestReadScope !== targetScope || !targetGate.canStartSheetMutation()) {
+                            return@HermesButton
+                        }
+                        targetGate.sheetBusy = true
+                        error = null
+                        notice = null
+                        scope.launch {
+                            if (latestReadScope !== targetScope || !targetGate.ownsSheetMutation()) {
+                                if (latestReadScope === targetScope && targetGate.sheetBusy) {
+                                    targetGate.sheetBusy = false
+                                }
+                                return@launch
+                            }
+                            try {
+                                val res = targetClient.reloadSkills(targetProfile)
+                                if (latestReadScope === targetScope && targetGate.current) {
+                                    if (res.ok) {
+                                        notice = res.message.ifBlank { "已重新发现技能" }
+                                        onInstalled()
+                                    } else {
+                                        error = res.message.ifBlank { "服务端未确认技能热重载完成" }
+                                    }
+                                }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (err: Exception) {
+                                if (latestReadScope === targetScope && targetGate.current) {
+                                    error = capabilityActionNotice(resources, err, "技能热重载失败，请检查网关连接后重试。")
+                                }
+                            } finally {
+                                if (latestReadScope === targetScope && targetGate.sheetBusy) {
+                                    targetGate.sheetBusy = false
+                                }
+                            }
+                        }
+                    },
+                )
+            }
+            if (!client.supportsGatewayRpc) {
+                Text(
+                    text = "当前连接未开启实时网关，暂不支持热重载技能。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = sheetScheme.onSurfaceVariant,
+                )
+            }
             notice?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Success) }
             error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
 
@@ -1381,16 +1626,26 @@ private fun formatCuratorDays(days: Double?): String =
         else -> "${String.format(Locale.US, "%.1f", days)} 天"
     }
 
+internal fun copyTextChecked(
+    context: Context,
+    label: String,
+    text: String,
+): Boolean =
+    try {
+        val clipboard = context.getSystemService(ClipboardManager::class.java)
+        checkNotNull(clipboard).setPrimaryClip(ClipData.newPlainText(label, text))
+        true
+    } catch (_: RuntimeException) {
+        false
+    }
+
 internal fun copyTextWithToast(
     context: Context,
     label: String,
     text: String,
     @Suppress("UNUSED_PARAMETER") toastMessage: String,
 ) {
-    try {
-        val clipboard = context.getSystemService(ClipboardManager::class.java)
-        checkNotNull(clipboard).setPrimaryClip(ClipData.newPlainText(label, text))
-    } catch (_: RuntimeException) {
+    if (!copyTextChecked(context, label, text)) {
         Toast.makeText(context, "复制失败", Toast.LENGTH_SHORT).show()
     }
 }

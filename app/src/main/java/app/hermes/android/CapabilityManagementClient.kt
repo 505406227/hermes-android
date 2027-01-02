@@ -549,6 +549,8 @@ internal class CapabilityManagementClient(
 
     val supportsConnectorsRpc: Boolean get() = rpcCaller != null
 
+    val supportsGatewayRpc: Boolean get() = rpcCaller != null
+
     fun serverPrimaryProfile(): String? = access.serverPrimaryProfile()
 
     fun isServerPrimaryProfile(profile: String): Boolean = access.isServerPrimaryProfile(profile)

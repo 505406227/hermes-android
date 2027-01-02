@@ -340,6 +340,51 @@ internal fun MobileNavigation.appendKanbanQuote(
     return true
 }
 
+internal fun isSlashDraftProfileAllowed(
+    page: NavigationOverlay.Page,
+    activeOverlay: NavigationOverlay?,
+    editorOwnerProfile: String?,
+    boundProfile: String,
+): Boolean =
+    activeOverlay === page &&
+        editorOwnerProfile != null &&
+        editorOwnerProfile == boundProfile
+
+internal fun NavigationOverlay.Page.targetsSlashDraft(
+    navigation: MobileNavigation,
+    editor: TaskLocation?,
+    session: SessionState,
+    access: TaskAccess,
+    boundProfile: String,
+): Boolean =
+    isSlashDraftProfileAllowed(
+        page = this,
+        activeOverlay = navigation.overlay,
+        editorOwnerProfile = editor?.owner?.profile,
+        boundProfile = boundProfile,
+    ) && targetsDraft(navigation, editor, session, access, boundProfile)
+
+internal fun shouldRevealChatForPreparedDraft(route: ParityRoute?): Boolean =
+    route is ParityRoute.WorkspaceFiles ||
+        route == ParityRoute.SkillCurator ||
+        route == ParityRoute.Plugins ||
+        route == ParityRoute.MemoryEditor
+
+@StringRes
+internal fun MobileNavigation.appendPreparedDraftIssue(
+    target: SessionState,
+    current: SessionState,
+    text: String,
+    canEdit: (SessionState) -> Boolean,
+    revealChat: () -> Unit,
+): Int? {
+    target.preparedDraftIssue(current, canEdit)?.let { return it }
+    val reveal = shouldRevealChatForPreparedDraft((overlay as? NavigationOverlay.Page)?.route)
+    if (!target.appendToDraft(text, reportQueueIssue = false)) return R.string.parity_draft_save_failed
+    if (reveal && (workspace != null || page != HomePage.Chat)) revealChat()
+    return null
+}
+
 /** The route has already checked its captured owner and session. Persist the append
  * before revealing the composer. Input history and other overlays own their own return path. */
 internal fun MobileNavigation.appendPreparedDraft(
@@ -350,11 +395,11 @@ internal fun MobileNavigation.appendPreparedDraft(
     revealChat: () -> Unit,
 ): Boolean {
     if (target.preparedDraftIssue(current, canEdit) != null) return false
-    val file = (overlay as? NavigationOverlay.Page)?.route is ParityRoute.WorkspaceFiles
+    val reveal = shouldRevealChatForPreparedDraft((overlay as? NavigationOverlay.Page)?.route)
     if (!target.appendToDraft(text)) return false
     // The file controller dismisses its own overlay once. Only leave an underlying
     // workspace if it would cover the new draft, preserving an existing chat's Back path.
-    if (file && (workspace != null || page != HomePage.Chat)) revealChat()
+    if (reveal && (workspace != null || page != HomePage.Chat)) revealChat()
     return true
 }
 
@@ -906,6 +951,7 @@ internal class ParityRouteCallbacks(
     val onSelectBot: (String) -> Unit,
     val addKanbanQuote: (NavigationOverlay.Page?, SessionState, String, Boolean) -> Boolean,
     val addPreparedText: (SessionState, String) -> Boolean,
+    val addPreparedTextIssue: ((SessionState, String) -> Int?)? = null,
 )
 
 @Composable
@@ -1199,6 +1245,28 @@ internal fun ParityRouteOverlayHost(
                 Toast.makeText(context, "未能保存草稿。请先打开原对话。", Toast.LENGTH_SHORT).show()
                 return false
             }
+
+            fun addSlashCommandToOriginal(command: String): SlashDraftOutcome {
+                if (!page.targetsSlashDraft(parity.navigation, routeEditor, session, taskAccess, boundProfile)) {
+                    return SlashDraftOutcome(
+                        inserted = false,
+                        reason = context.getString(R.string.parity_draft_chat_changed),
+                    )
+                }
+                val issueRes =
+                    if (callbacks.addPreparedTextIssue != null) {
+                        callbacks.addPreparedTextIssue.invoke(session, command)
+                    } else if (callbacks.addPreparedText(session, command)) {
+                        null
+                    } else {
+                        R.string.parity_draft_save_failed
+                    }
+                return if (issueRes == null) {
+                    SlashDraftOutcome(inserted = true)
+                } else {
+                    SlashDraftOutcome(inserted = false, reason = context.getString(issueRes))
+                }
+            }
             ParityRouteHost(
                 route = route,
                 routeFocus = page.focus,
@@ -1254,7 +1322,7 @@ internal fun ParityRouteOverlayHost(
                     }
                 },
                 onInsertDraft = ::addToOriginal,
-                onSendSlashCommand = ::addToOriginal,
+                onSendSlashCommand = ::addSlashCommandToOriginal,
                 onOpenSession = callbacks.onOpenSession,
                 onReview = callbacks.onTaskAction,
                 taskAccess = taskAccess,

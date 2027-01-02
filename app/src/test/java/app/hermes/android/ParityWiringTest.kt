@@ -776,4 +776,108 @@ class ParityWiringTest {
         assertTrue(notCommitted.isEmpty())
         assertEquals(setOf(retiredOk), seeded.getStringSet(KEY_CLEARED_OWNERS, null))
     }
+
+    @Test
+    fun slashDraftRejectsCrossProfileEvenWhenPageProfileIsNullAndRevealsChatRoutes() {
+        val page = NavigationOverlay.Page(ParityRoute.SkillCurator)
+        assertNull(page.profile)
+
+        assertTrue(
+            isSlashDraftProfileAllowed(
+                page = page,
+                activeOverlay = page,
+                editorOwnerProfile = "alpha",
+                boundProfile = "alpha",
+            ),
+        )
+        assertFalse(
+            isSlashDraftProfileAllowed(
+                page = page,
+                activeOverlay = page,
+                editorOwnerProfile = "beta",
+                boundProfile = "alpha",
+            ),
+        )
+        assertFalse(
+            isSlashDraftProfileAllowed(
+                page = page,
+                activeOverlay = page,
+                editorOwnerProfile = null,
+                boundProfile = "alpha",
+            ),
+        )
+        assertFalse(
+            isSlashDraftProfileAllowed(
+                page = page,
+                activeOverlay = NavigationOverlay.Page(ParityRoute.SkillCurator),
+                editorOwnerProfile = "alpha",
+                boundProfile = "alpha",
+            ),
+        )
+
+        assertTrue(shouldRevealChatForPreparedDraft(ParityRoute.WorkspaceFiles()))
+        assertTrue(shouldRevealChatForPreparedDraft(ParityRoute.SkillCurator))
+        assertTrue(shouldRevealChatForPreparedDraft(ParityRoute.Plugins))
+        assertTrue(shouldRevealChatForPreparedDraft(ParityRoute.MemoryEditor))
+        assertFalse(shouldRevealChatForPreparedDraft(ParityRoute.Kanban))
+        assertFalse(shouldRevealChatForPreparedDraft(ParityRoute.Analytics))
+        assertFalse(shouldRevealChatForPreparedDraft(null))
+    }
+
+    @Test
+    fun slashDispatchFeedbackReportsHonestDraftAndCopyOutcomesWithoutDismissingOnFailure() {
+        val inserted =
+            resolveSlashDispatchFeedback(
+                command = "/skills approve 7",
+                onSendSlashCommand = { SlashDraftOutcome(inserted = true) },
+                copyCommand = { error("Should not copy when draft callback is present") },
+            )
+        assertNotNull(inserted.notice)
+        assertTrue(inserted.notice!!.contains("尚未执行"))
+        assertNull(inserted.error)
+        assertTrue(inserted.shouldDismiss)
+
+        val rejectedWithReason =
+            resolveSlashDispatchFeedback(
+                command = "/skills reject 7",
+                onSendSlashCommand = { SlashDraftOutcome(inserted = false, reason = "当前对话无法编辑") },
+                copyCommand = { error("Should not copy when draft callback is present") },
+            )
+        assertNull(rejectedWithReason.notice)
+        assertEquals("当前对话无法编辑", rejectedWithReason.error)
+        assertFalse(rejectedWithReason.shouldDismiss)
+
+        val rejectedFallback =
+            resolveSlashDispatchFeedback(
+                command = "/curator list-archived",
+                onSendSlashCommand = { SlashDraftOutcome(inserted = false, reason = null) },
+                copyCommand = { error("Should not copy when draft callback is present") },
+                insertFailureFallback = "未能填入草稿，未执行任何审批操作",
+            )
+        assertNull(rejectedFallback.notice)
+        assertEquals("未能填入草稿，未执行任何审批操作", rejectedFallback.error)
+        assertFalse(rejectedFallback.shouldDismiss)
+
+        val copiedOk =
+            resolveSlashDispatchFeedback(
+                command = "/skills diff 7",
+                onSendSlashCommand = null,
+                copyCommand = { true },
+            )
+        assertNotNull(copiedOk.notice)
+        assertTrue(copiedOk.notice!!.contains("已复制命令（尚未执行）"))
+        assertNull(copiedOk.error)
+        assertFalse(copiedOk.shouldDismiss)
+
+        val copiedFail =
+            resolveSlashDispatchFeedback(
+                command = "/skills pending",
+                onSendSlashCommand = null,
+                copyCommand = { false },
+            )
+        assertNull(copiedFail.notice)
+        assertNotNull(copiedFail.error)
+        assertTrue(copiedFail.error!!.contains("复制失败"))
+        assertFalse(copiedFail.shouldDismiss)
+    }
 }

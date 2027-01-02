@@ -610,7 +610,7 @@ internal fun ParityRouteHost(
     onNavigateRoute: (ParityRoute, RouteFocus?) -> Unit,
     onSelectBot: (String) -> Unit,
     onInsertDraft: (String) -> Boolean,
-    onSendSlashCommand: (String) -> Boolean,
+    onSendSlashCommand: (String) -> SlashDraftOutcome,
     onOpenSession: (profile: String, sessionId: String) -> Unit,
     onRequestStop: (CommandCenterItem) -> Unit,
     taskAccess: TaskAccess,
@@ -863,6 +863,9 @@ internal fun ParityRouteHost(
                             onBack = onDismiss,
                             capabilityClient = capabilityClient,
                             memoryClient = memoryClient,
+                            onSendSlashCommand = { cmd ->
+                                onSendSlashCommand(cmd).also { if (it.inserted) onDismiss() }
+                            },
                             initialSkill = (routeFocus as? RouteFocus.Skill)?.id,
                             initialMcp = mcp?.name?.removePrefix("mcp:"),
                             startOnMcp = mcp != null || routeFocus == RouteFocus.Mcp,
@@ -894,7 +897,7 @@ internal fun ParityRouteHost(
                         }
                     },
                     onSendSlashCommand = { cmd ->
-                        if (onSendSlashCommand(cmd)) onDismiss()
+                        onSendSlashCommand(cmd).also { if (it.inserted) onDismiss() }
                     },
                     onDismiss = onDismiss,
                 )
@@ -906,7 +909,7 @@ internal fun ParityRouteHost(
                     embedded = false,
                     onOpenStarMap = { onNavigateRoute(ParityRoute.StarMap, null) },
                     onSendSlashCommand = { cmd ->
-                        if (onSendSlashCommand(cmd)) onDismiss()
+                        onSendSlashCommand(cmd).also { if (it.inserted) onDismiss() }
                     },
                     onBack = onDismiss,
                 )

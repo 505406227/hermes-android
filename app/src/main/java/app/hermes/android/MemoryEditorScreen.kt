@@ -73,7 +73,7 @@ internal fun MemoryEditorScreen(
     client: MemoryEditorClient,
     embedded: Boolean = false,
     onOpenStarMap: (() -> Unit)? = null,
-    onSendSlashCommand: ((String) -> Unit)? = null,
+    onSendSlashCommand: ((String) -> SlashDraftOutcome)? = null,
     onBack: (() -> Unit)? = null,
 ) {
     SelfAppControlGuard.ProtectScreen()
@@ -166,7 +166,7 @@ private fun MemoryEditorContent(
     client: MemoryEditorClient,
     embedded: Boolean,
     onOpenStarMap: (() -> Unit)?,
-    onSendSlashCommand: ((String) -> Unit)?,
+    onSendSlashCommand: ((String) -> SlashDraftOutcome)?,
     onBack: (() -> Unit)?,
 ) {
     val scope = rememberCoroutineScope()
@@ -299,13 +299,14 @@ private fun MemoryEditorContent(
     LaunchedEffect(profile, client) { loadAll() }
 
     fun triggerCommand(cmd: String) {
-        if (onSendSlashCommand != null) {
-            onSendSlashCommand(cmd)
-            notice = "请在原对话核对命令后再发送。"
-        } else {
-            copyTextWithToast(context, "Hermes 记忆命令", cmd, "已复制命令：$cmd")
-            notice = "已复制命令：$cmd"
-        }
+        val feedback =
+            resolveSlashDispatchFeedback(
+                command = cmd,
+                onSendSlashCommand = onSendSlashCommand,
+                copyCommand = { copyTextChecked(context, "Hermes 记忆命令", it) },
+            )
+        notice = feedback.notice
+        error = feedback.error
     }
 
     Column(
