@@ -488,6 +488,10 @@ tasks.register("writeKotlinPsiAuditClasspath") {
 
 dependencies {
     kotlinPsiAuditClasspath("org.jetbrains.kotlin:kotlin-compiler-embeddable:${libs.versions.kotlin.get()}")
+    implementation(project(":runtime-engine")) {
+        // Android ships org.json on the bootclasspath; unit tests pull real org.json via testImplementation.
+        exclude(group = "org.json", module = "json")
+    }
     if (enableStandaloneRuntime) {
         implementation(project(":runtime-contract")) {
             // Android ships org.json on the bootclasspath; unit tests pull real org.json via testImplementation.
