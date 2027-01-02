@@ -2,6 +2,7 @@
 <resources>
     <string name="reply_fill_other_app">Rellenar en otra aplicación</string>
     <string name="reply_fill_source_changed">Esta respuesta o su permiso han cambiado. Vuelve a abrirla para rellenar.</string>
+    <string name="process_text_ask_hermes">Preguntar a Hermes</string>
     <string name="termux_companion_entry_title">Puerta de enlace complementaria de Termux</string>
     <string name="termux_companion_entry_subtitle">Puerta nativa en loopback (sin RUN_COMMAND)</string>
     <string name="termux_companion_status_connected">Conectado</string>

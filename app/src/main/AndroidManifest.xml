@@ -204,6 +204,7 @@
             android:label="@string/workspace_widget_name">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="android.intent.action.LOCALE_CHANGED" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -261,7 +262,7 @@
             android:name=".ProcessTextActivity"
             android:excludeFromRecents="true"
             android:exported="true"
-            android:label="问 Hermes"
+            android:label="@string/process_text_ask_hermes"
             android:theme="@android:style/Theme.DeviceDefault.Dialog.NoActionBar"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

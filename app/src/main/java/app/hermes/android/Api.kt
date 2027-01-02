@@ -9,6 +9,7 @@ import okhttp3.Authenticator
 import okhttp3.CookieJar
 import okhttp3.EventListener
 import okhttp3.HttpUrl
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -60,6 +61,7 @@ class Api internal constructor(
     private val photoContext: Context? = null,
     internal val phone: PhoneAccess? = null,
     internal val termuxEndpoint: TermuxEndpointValidation.Accepted? = null,
+    private val acceptLanguageProvider: () -> String? = { defaultAcceptLanguageHeader(photoContext) },
 ) {
     internal constructor(ctx: Context, bridge: PhoneAccess) :
         this(phoneOrigin, bridge.client, null, ctx.applicationContext, bridge)
@@ -112,6 +114,7 @@ class Api internal constructor(
             transport: OkHttpClient,
             auth: HermesNativeAuth,
             photoContext: Context? = null,
+            acceptLanguageProvider: () -> String? = { defaultAcceptLanguageHeader(photoContext) },
         ): Api {
             require(auth.matchesCompanionTermux(endpoint)) {
                 "Companion Termux Api requires HermesNativeAuth scoped to the same validated endpoint"
@@ -123,6 +126,7 @@ class Api internal constructor(
                 photoContext = photoContext?.applicationContext,
                 phone = null,
                 termuxEndpoint = endpoint,
+                acceptLanguageProvider = acceptLanguageProvider,
             )
         }
     }
@@ -165,7 +169,25 @@ class Api internal constructor(
     private val rawTransport: OkHttpClient = transport
     internal val baseTransport: OkHttpClient = transport
 
-    private val client =
+    private fun acceptLanguageInterceptor(): Interceptor =
+        Interceptor { chain ->
+            val request = chain.request()
+            if (request.header("Accept-Language") != null) {
+                return@Interceptor chain.proceed(request)
+            }
+            val value =
+                runCatching { acceptLanguageProvider() }
+                    .getOrNull()
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+            if (value == null) {
+                chain.proceed(request)
+            } else {
+                chain.proceed(request.newBuilder().header("Accept-Language", value).build())
+            }
+        }
+
+    private val baseAuthenticatedClient =
         phone?.client ?: requireNotNull(auth).authenticated(
             transport
                 .newBuilder()
@@ -174,6 +196,12 @@ class Api internal constructor(
                 .writeTimeout(30, TimeUnit.SECONDS)
                 .build(),
         )
+
+    private val client =
+        baseAuthenticatedClient
+            .newBuilder()
+            .addInterceptor(acceptLanguageInterceptor())
+            .build()
 
     internal val nativeGateway =
         (

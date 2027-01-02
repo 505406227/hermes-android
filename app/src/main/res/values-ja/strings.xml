@@ -2,6 +2,7 @@
 <resources>
     <string name="reply_fill_other_app">ほかのアプリに入力</string>
     <string name="reply_fill_source_changed">この返信または権限が変更されました。入力するには開き直してください。</string>
+    <string name="process_text_ask_hermes">Hermes に質問</string>
     <string name="termux_companion_entry_title">Termux コンパニオンゲートウェイ</string>
     <string name="termux_companion_entry_subtitle">ループバックネイティブゲートウェイ（RUN_COMMAND 不要）</string>
     <string name="termux_companion_status_connected">接続済み</string>

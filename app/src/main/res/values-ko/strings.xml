@@ -2,6 +2,7 @@
 <resources>
     <string name="reply_fill_other_app">다른 앱에 입력</string>
     <string name="reply_fill_source_changed">이 답변 또는 권한이 변경되었습니다. 다시 열어 입력해 주세요.</string>
+    <string name="process_text_ask_hermes">Hermes에게 질문</string>
     <string name="termux_companion_entry_title">Termux 컴패니언 게이트웨이</string>
     <string name="termux_companion_entry_subtitle">루프백 네이티브 게이트웨이(RUN_COMMAND 불필요)</string>
     <string name="termux_companion_status_connected">연결됨</string>

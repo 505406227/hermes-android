@@ -2,6 +2,7 @@
 <resources>
     <string name="reply_fill_other_app">In anderer App einfügen</string>
     <string name="reply_fill_source_changed">Diese Antwort oder ihre Berechtigung hat sich geändert. Öffne sie erneut, um sie einzufügen.</string>
+    <string name="process_text_ask_hermes">Hermes fragen</string>
     <string name="termux_companion_entry_title">Termux-Begleit-Gateway</string>
     <string name="termux_companion_entry_subtitle">Natives Loopback-Gateway (ohne RUN_COMMAND)</string>
     <string name="termux_companion_status_connected">Verbunden</string>

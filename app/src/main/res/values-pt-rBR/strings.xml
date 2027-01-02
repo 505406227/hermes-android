@@ -2,6 +2,7 @@
 <resources>
     <string name="reply_fill_other_app">Preencher em outro aplicativo</string>
     <string name="reply_fill_source_changed">Esta resposta ou sua permissão mudou. Abra-a novamente para preencher.</string>
+    <string name="process_text_ask_hermes">Perguntar ao Hermes</string>
     <string name="termux_companion_entry_title">Gateway complementar do Termux</string>
     <string name="termux_companion_entry_subtitle">Gateway nativo em loopback (sem RUN_COMMAND)</string>
     <string name="termux_companion_status_connected">Conectado</string>

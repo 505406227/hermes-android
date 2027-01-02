@@ -2,6 +2,7 @@
 <resources>
     <string name="reply_fill_other_app">填入其他应用</string>
     <string name="reply_fill_source_changed">原回复或权限已变化，请重新打开填入。</string>
+    <string name="process_text_ask_hermes">问 Hermes</string>
     <string name="termux_companion_entry_title">Termux 伴生网关</string>
     <string name="termux_companion_entry_subtitle">本机回环原生网关（无需 RUN_COMMAND）</string>
     <string name="termux_companion_status_connected">已连接</string>

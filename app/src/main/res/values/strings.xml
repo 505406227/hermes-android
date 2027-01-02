@@ -3,6 +3,7 @@
     <string name="app_name" translatable="false">Hermes Android</string>
     <string name="reply_fill_other_app">Fill in another app</string>
     <string name="reply_fill_source_changed">This reply or its permission changed. Open it again to fill.</string>
+    <string name="process_text_ask_hermes">Ask Hermes</string>
     <string name="termux_companion_entry_title">Termux Companion Gateway</string>
     <string name="termux_companion_entry_subtitle">Loopback native Gateway (no RUN_COMMAND)</string>
     <string name="termux_companion_status_connected">Connected</string>
