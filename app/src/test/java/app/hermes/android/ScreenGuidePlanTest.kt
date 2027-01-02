@@ -759,6 +759,22 @@ class ScreenGuidePlanTest {
         assertEquals("stale_element", resolveSecondaryReadRejectionCode(ScreenReadRejection.Unavailable))
         assertEquals(
             ScreenReadRejection.Restricted,
+            mergeForegroundRejection(ScreenReadRejection.Restricted, ScreenReadRejection.Unavailable),
+        )
+        assertEquals(
+            ScreenReadRejection.Restricted,
+            mergeForegroundRejection(ScreenReadRejection.Unavailable, ScreenReadRejection.Restricted),
+        )
+        assertEquals(
+            ScreenReadRejection.Restricted,
+            mergeForegroundRejection(ScreenReadRejection.Restricted, ScreenReadRejection.Restricted),
+        )
+        assertEquals(
+            ScreenReadRejection.Unavailable,
+            mergeForegroundRejection(ScreenReadRejection.Unavailable, ScreenReadRejection.Unavailable),
+        )
+        assertEquals(
+            ScreenReadRejection.Restricted,
             classifyForegroundWindowRejection(
                 unlocked = false,
                 permitted = true,

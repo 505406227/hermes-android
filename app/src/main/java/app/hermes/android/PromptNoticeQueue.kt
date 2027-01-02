@@ -46,6 +46,28 @@ internal fun privatePromptNotices(
         }
     }
 
+internal fun freshPrivatePromptKeys(
+    sessions: Collection<SessionState>,
+    allowed: (String?) -> Boolean,
+    denied: (String?, String?) -> Boolean,
+    hasRead: (String) -> Boolean = { false },
+    observedSinceSeq: Long,
+): Set<String> =
+    buildSet {
+        for (session in sessions) {
+            val turn = session.pendingInboxTurn(denied, allowed) ?: continue
+            if (session.blocksPromptResponses(turn)) continue
+            val profile = session.botProfile?.takeIf(nativeProfileName::matches) ?: continue
+            val id = session.sessionId?.takeIf(String::isNotBlank) ?: continue
+            if (session.placeholderSid || isExternalChannelSource(session.sourceChannel)) continue
+            for (request in session.messageRequests()) {
+                if (hasRead(request.key)) continue
+                val arrivalSeq = turn.livePromptArrivals[request.section] ?: continue
+                if (arrivalSeq > observedSinceSeq) add(request.key)
+            }
+        }
+    }
+
 /** Tokens live only for the owning signed-in screen and only while the exact request is pending. */
 internal class PromptNoticeQueue(
     private var publish: (String, PrivatePromptNotice) -> Boolean,
@@ -120,6 +142,7 @@ internal class PromptNoticeQueue(
         canNotify: Boolean = true,
         snapshotReady: Boolean = true,
         reattachingSessionRevisions: Map<String, Long> = emptyMap(),
+        freshRequestKeys: Set<String> = emptySet(),
     ) {
         val toCancel = mutableListOf<String>()
         val toPublish = mutableListOf<Pair<String, PrivatePromptNotice>>()
@@ -169,7 +192,20 @@ internal class PromptNoticeQueue(
                 // or inside an open bubble wait in unreadForegroundPending and notify at most once
                 // on transition to background without that bubble visible (while canNotify is true).
                 if (previous == null) {
-                    for (item in now) baselineOrHandledKeys.add(item.requestKey)
+                    for (item in now) {
+                        val key = item.requestKey
+                        if (key !in freshRequestKeys) {
+                            baselineOrHandledKeys.add(key)
+                            continue
+                        }
+                        val itemBackground = background && item.target.sessionKey !in visibleSessionKeys
+                        if (!itemBackground) {
+                            unreadForegroundPending[key] = item
+                        } else {
+                            baselineOrHandledKeys.add(key)
+                            if (canNotify) toPublish.add(UUID.randomUUID().toString() to item)
+                        }
+                    }
                 } else {
                     for (item in now) {
                         val key = item.requestKey

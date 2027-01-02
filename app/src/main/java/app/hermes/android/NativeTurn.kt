@@ -1515,7 +1515,14 @@ internal class NativeTurnStream(
                     turn.resolveApproval(promptId, "已处理")
                 }
             }
-            "clarify.request" -> nativeSingleClarification(payload)?.let(turn::showClarification)
+            "clarify.request" ->
+                nativeSingleClarification(payload)?.let { part ->
+                    val isNew =
+                        !part.restored &&
+                            turn.parts.none { it is Part.Clarify && it.requestId == part.requestId }
+                    turn.showClarification(part)
+                    if (isNew) turn.markLivePromptArrival("clarify:${part.requestId}")
+                }
             "clarify.settled" -> turn.resolveClarification(payload.clean("prompt_id"), "resolved")
         }
     }
@@ -1551,7 +1558,9 @@ internal class NativeTurnStream(
     ) {
         val execution = ownedPromptGeneration() ?: return
         if (request.sessionId != sessionId) return
+        val isNew = turn.parts.none { it is Part.Clarify && it.requestId == request.prompt.requestId }
         turn.showClarification(request.prompt)
+        if (isNew) turn.markLivePromptArrival("clarify:${request.prompt.requestId}")
         if (turn.parts.filterIsInstance<Part.Clarify>().any { it.requestId == request.prompt.requestId && it.resolved == null }) {
             connection.bindClarificationBatch(request.prompt.requestId, sessionId, execution)
         }
@@ -1662,7 +1671,11 @@ internal class NativeTurnStream(
         payload: JSONObject,
     ) {
         if (payload.executionGeneration() != generation) return
-        nativeApproval(payload)?.let(turn::addApproval)
+        nativeApproval(payload)?.let { approval ->
+            val isNew = turn.parts.none { it is Part.Approval && it.requestId == approval.requestId }
+            turn.addApproval(approval)
+            if (isNew) turn.markLivePromptArrival("approval:${approval.requestId}")
+        }
         turn.waitingApproval = turn.parts.any { it is Part.Approval && it.resolved == null }
     }
 

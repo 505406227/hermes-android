@@ -1746,10 +1746,26 @@ class ChatState internal constructor(
  * 打字机游标按 Part.Text 索引记录；Part.Tool.open / Part.Approval.resolved
  * 都存在数据对象里，搬进历史列表时展开状态不丢。
  */
+internal object PromptArrivalClock {
+    private val seq = AtomicLong(0L)
+
+    fun current(): Long = seq.get()
+
+    fun next(): Long = seq.incrementAndGet()
+}
+
 class LiveTurn(
     var createKey: String = "",
 ) {
     var parts by mutableStateOf<List<Part>>(emptyList())
+    internal val livePromptArrivals = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    internal fun markLivePromptArrival(
+        section: String,
+        seq: Long = PromptArrivalClock.next(),
+    ) {
+        livePromptArrivals.putIfAbsent(section, seq)
+    }
 
     // The inbox, dock and editor track request changes, including resolutions. Keep time-based
     // expiry checks at the point of use, so a cached prompt never grants extra time to respond.

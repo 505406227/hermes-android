@@ -219,12 +219,14 @@ internal object PromptNoticeSessionRegistry {
         val queue: PromptNoticeQueue,
         val rebound: Boolean,
         val bindingId: Long,
+        val observingSinceSeq: Long,
     )
 
     private var activeScope: PromptNoticeSessionScope? = null
     private var activeQueue: PromptNoticeQueue? = null
     private var nextBindingId = 0L
     private var activeBindingId = 0L
+    private var activeObservingSinceSeq = 0L
     private var dismissReceiverRegistered = false
 
     fun ensureDismissReceiver(context: Context) {
@@ -271,14 +273,16 @@ internal object PromptNoticeSessionRegistry {
                     existing.rebind(publish, cancel)
                     activeBindingId = id
                     replaced = null
-                    Binding(existing, rebound = true, bindingId = id)
+                    Binding(existing, rebound = true, bindingId = id, observingSinceSeq = activeObservingSinceSeq)
                 } else {
                     replaced = existing
                     val created = PromptNoticeQueue(publish, cancel)
+                    val since = PromptArrivalClock.current()
                     activeScope = scope
                     activeQueue = created
                     activeBindingId = id
-                    Binding(created, rebound = false, bindingId = id)
+                    activeObservingSinceSeq = since
+                    Binding(created, rebound = false, bindingId = id, observingSinceSeq = since)
                 }
             }
         replaced?.clear()
@@ -308,6 +312,7 @@ internal object PromptNoticeSessionRegistry {
                 activeQueue = null
                 activeScope = null
                 activeBindingId = 0L
+                activeObservingSinceSeq = 0L
                 existing
             }
         removed?.clear()
@@ -488,6 +493,18 @@ internal fun BindPromptNotifications(
         }
         val binding = PromptNoticeSessionRegistry.acquireOrRebind(scopeKey, publishNotice, system::cancel)
         val queue = binding.queue
+
+        fun freshKeys(): Set<String> {
+            if (!valid()) return emptySet()
+            val sessions = (state.sessions.values + state.composer).distinctBy { it.key }
+            return freshPrivatePromptKeys(
+                sessions,
+                currentAllowed,
+                currentDenied,
+                markers::hasRead,
+                binding.observingSinceSeq,
+            )
+        }
         if (!binding.rebound) system.clearOrphans()
         var needsRestore = binding.rebound
         val observe =
@@ -551,6 +568,7 @@ internal fun BindPromptNotifications(
                         canNotify = canNotify,
                         snapshotReady = ready,
                         reattachingSessionRevisions = if (needsRestore) activeReattaching else emptyMap(),
+                        freshRequestKeys = freshKeys(),
                     )
                 }
             }

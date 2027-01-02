@@ -1545,7 +1545,7 @@ class PhoneAssistService : AccessibilityService() {
     ): T? {
         check(Looper.myLooper() == Looper.getMainLooper())
         val current = task?.takeIf { it.client === client }
-        if (current == null || !permitted(current)) {
+        if (current == null || !client.followsWindows || !permitted(current)) {
             onRejection?.invoke(ScreenReadRejection.Restricted)
             return null
         }

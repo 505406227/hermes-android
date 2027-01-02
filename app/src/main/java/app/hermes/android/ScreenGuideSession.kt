@@ -28,6 +28,16 @@ internal fun foregroundReadAttempts(wait: Boolean): Int = if (wait) 10 else 3
 
 internal fun foregroundReadStepDelayMs(wait: Boolean): Long = if (wait) 110L else 60L
 
+internal fun mergeForegroundRejection(
+    previous: ScreenReadRejection,
+    current: ScreenReadRejection,
+): ScreenReadRejection =
+    if (previous == ScreenReadRejection.Restricted || current == ScreenReadRejection.Restricted) {
+        ScreenReadRejection.Restricted
+    } else {
+        ScreenReadRejection.Unavailable
+    }
+
 internal fun resolveScreenReadRejectionCode(reason: ScreenReadRejection): String =
     when (reason) {
         ScreenReadRejection.Restricted -> "not_allowed"
@@ -1052,7 +1062,8 @@ internal class ScreenGuideSession(
             if (!live()) return ForegroundFocusOutcome.Rejected(ScreenReadRejection.Restricted)
             when (val focus = service.guideFocusWithOutcome(this, acquire = true)) {
                 is ForegroundFocusOutcome.Window -> return focus
-                is ForegroundFocusOutcome.Rejected -> lastRejection = focus.reason
+                is ForegroundFocusOutcome.Rejected ->
+                    lastRejection = mergeForegroundRejection(lastRejection, focus.reason)
             }
         }
         return ForegroundFocusOutcome.Rejected(lastRejection)

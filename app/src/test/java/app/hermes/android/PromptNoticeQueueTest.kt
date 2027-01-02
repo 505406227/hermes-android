@@ -802,6 +802,109 @@ class PromptNoticeQueueTest {
         assertNull(aliasQueue.takeMatching(dmOldToken, dmOldTap, setOf(dismissOldReplay)))
     }
 
+    @Test fun freshQueueNonEmptyFirstFrameAlertsOnlyVerifiableFreshRequestsWithoutReplayingOldReadOrMuted() {
+        val observedSince = PromptArrivalClock.current()
+        val oldSession = awaiting("old-base", native = true)
+        val freshBgSession = awaiting("fresh-bg", native = true)
+        requireNotNull(freshBgSession.live).markLivePromptArrival("approval:question")
+        val markers = MessageReadState(ChatReadingPositionStoreTest.InMemoryReadingPrefs(), "owner")
+
+        fun active() =
+            privatePromptNotices(
+                listOf(oldSession, freshBgSession),
+                { true },
+                { _, _ -> false },
+                markers::hasRead,
+            )
+
+        fun freshKeys() =
+            freshPrivatePromptKeys(
+                listOf(oldSession, freshBgSession),
+                { true },
+                { _, _ -> false },
+                markers::hasRead,
+                observedSince,
+            )
+
+        val firstPublished = mutableListOf<String>()
+        val firstCancelled = mutableListOf<String>()
+        val bgQueue = PromptNoticeQueue({ t, _ -> firstPublished.add(t) }, { firstCancelled.add(it) })
+        // NO pre-fed emptySet(): non-empty first frame with both stale baseline and fresh live approval.
+        bgQueue.refresh(active(), background = true, freshRequestKeys = freshKeys())
+        assertEquals(1, firstPublished.size)
+        val freshToken = firstPublished.single()
+        assertEquals("fresh-bg", bgQueue.captureTap(freshToken)?.notice?.target?.sessionKey)
+        // Old baseline never rang yet remains discoverable in active().
+        assertTrue(active().any { it.target.sessionKey == "old-base" })
+        // Subsequent refresh never replays either request.
+        bgQueue.refresh(active(), background = true, freshRequestKeys = freshKeys())
+        assertEquals(1, firstPublished.size)
+        // Retracting the fresh background approval cancels its token immediately.
+        freshBgSession.live = null
+        bgQueue.refresh(active(), background = true, freshRequestKeys = freshKeys())
+        assertEquals(listOf(freshToken), firstCancelled)
+
+        // Fresh approval on non-empty first frame inside foreground/bubble defers until background & bubble close.
+        val since2 = PromptArrivalClock.current()
+        val fgSession = awaiting("fresh-fg", native = true)
+        requireNotNull(fgSession.live).markLivePromptArrival("approval:question")
+        val readBeforeBg = awaiting("fresh-read", native = true)
+        requireNotNull(readBeforeBg.live).markLivePromptArrival("approval:question")
+        val mutedFresh = awaiting("fresh-muted", native = true)
+        requireNotNull(mutedFresh.live).markLivePromptArrival("approval:question")
+
+        fun active2() =
+            privatePromptNotices(
+                listOf(fgSession, readBeforeBg),
+                { true },
+                { _, _ -> false },
+                markers::hasRead,
+            )
+
+        fun fresh2() =
+            freshPrivatePromptKeys(
+                listOf(fgSession, readBeforeBg),
+                { true },
+                { _, _ -> false },
+                markers::hasRead,
+                since2,
+            )
+
+        val fgPublished = mutableListOf<String>()
+        val fgQueue = PromptNoticeQueue({ t, _ -> fgPublished.add(t) }, {})
+        fgQueue.refresh(
+            active2(),
+            background = true,
+            visibleSessionKeys = setOf("fresh-fg", "fresh-read"),
+            freshRequestKeys = fresh2(),
+        )
+        assertTrue(fgPublished.isEmpty())
+        markers.read(readBeforeBg.messageRequests().map { it.key })
+        fgQueue.refresh(
+            active2(),
+            background = true,
+            visibleSessionKeys = emptySet(),
+            freshRequestKeys = fresh2(),
+        )
+        assertEquals(1, fgPublished.size)
+        assertEquals("fresh-fg", fgQueue.captureTap(fgPublished.single())?.notice?.target?.sessionKey)
+
+        // Muted on first non-empty frame suppresses and never replays when re-enabled.
+        val mutedPub = mutableListOf<String>()
+        val mutedQueue = PromptNoticeQueue({ t, _ -> mutedPub.add(t) }, {})
+        val mutedNow = privatePromptNotices(listOf(mutedFresh), { true }, { _, _ -> false })
+        val mutedKeys =
+            freshPrivatePromptKeys(
+                listOf(mutedFresh),
+                { true },
+                { _, _ -> false },
+                observedSinceSeq = since2,
+            )
+        mutedQueue.refresh(mutedNow, background = true, canNotify = false, freshRequestKeys = mutedKeys)
+        mutedQueue.refresh(mutedNow, background = true, canNotify = true, freshRequestKeys = mutedKeys)
+        assertTrue(mutedPub.isEmpty())
+    }
+
     @Test fun parseDismissedPromptTokenAndSameRecreateIdentityRejectMismatches() {
         val id = "550e8400-e29b-41d4-a716-446655440000"
         val action = "app.hermes.android.DISMISS_PRIVATE_PROMPT"
