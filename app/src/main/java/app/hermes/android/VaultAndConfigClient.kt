@@ -520,15 +520,14 @@ internal class VaultAndConfigClient(
                         ?.let { put("source", it) }
                 }
         val obj = rpc.call("vault.add", params, beforeSend)
-        return parseVaultEntry(obj.optJSONObject("item") ?: obj.optJSONObject("entry") ?: obj)
-            ?: VaultEntrySummary(
-                id = obj.vcString("id") ?: cleanName,
-                name = cleanName,
-                kind = input.kind,
-                username = input.username,
-                url = input.url,
-                source = input.source ?: "local",
-                tags = input.tags,
+        obj.rejectExplicitFailure("新增密钥条目失败", maybeAccepted = false)
+        val entryObj = obj.optJSONObject("item") ?: obj.optJSONObject("entry")
+        return parseVaultEntry(entryObj ?: obj)
+            ?: throw ApiException(
+                "服务端未返回有效的密钥条目回执",
+                502,
+                retryable = false,
+                maybeAccepted = true,
             )
     }
 
@@ -555,14 +554,14 @@ internal class VaultAndConfigClient(
                     if (input.notes.isNotEmpty()) put("notes", input.notes)
                 }
         val obj = rpc.call("vault.update", params, beforeSend)
-        return parseVaultEntry(obj.optJSONObject("item") ?: obj.optJSONObject("entry") ?: obj)
-            ?: VaultEntrySummary(
-                id = cleanId,
-                name = cleanName,
-                kind = input.kind,
-                username = input.username,
-                url = input.url,
-                tags = input.tags,
+        obj.rejectExplicitFailure("更新密钥条目失败", maybeAccepted = false)
+        val entryObj = obj.optJSONObject("item") ?: obj.optJSONObject("entry")
+        return parseVaultEntry(entryObj ?: obj)
+            ?: throw ApiException(
+                "服务端未返回有效的密钥条目回执",
+                502,
+                retryable = false,
+                maybeAccepted = true,
             )
     }
 
@@ -573,6 +572,8 @@ internal class VaultAndConfigClient(
         val cleanId = id.trim()
         require(cleanId.isNotEmpty() && cleanId.none(Char::isISOControl)) { "密钥 ID 无效" }
         val obj = rpc.call("vault.remove", profileParams().put("id", cleanId), beforeSend)
+        obj.throwIfOkFalseWithDetail()
+        if (obj.opt("ok") == false) return false
         return obj.optBoolean("removed", obj.optBoolean("ok", true))
     }
 
@@ -588,6 +589,7 @@ internal class VaultAndConfigClient(
         val clean = sourceId.trim()
         require(clean.isNotEmpty() && clean.length <= 64 && clean.none(Char::isISOControl)) { "密钥来源无效" }
         val obj = rpc.call("vault.source.set", profileParams().put("source", clean), beforeSend)
+        obj.throwIfOkFalseWithDetail()
         return obj.optBoolean("ok", true)
     }
 
@@ -597,9 +599,16 @@ internal class VaultAndConfigClient(
     ): VaultLockStatus {
         require(passphrase.isNotEmpty()) { "请输入密钥库口令" }
         val obj = rpc.call("vault.unlock", profileParams().put("passphrase", passphrase), beforeSend)
+        obj.throwIfOkFalseWithDetail()
+        val locked =
+            if (obj.opt("ok") == false) {
+                true
+            } else {
+                obj.optBoolean("locked", !obj.optBoolean("unlocked", true))
+            }
         return VaultLockStatus(
-            locked = obj.optBoolean("locked", !obj.optBoolean("unlocked", true)),
-            unlockedUntilMs = obj.vcLong("unlocked_until") ?: obj.vcLong("unlockedUntilMs"),
+            locked = locked,
+            unlockedUntilMs = if (locked) null else (obj.vcLong("unlocked_until") ?: obj.vcLong("unlockedUntilMs")),
             activeSource = obj.vcString("source") ?: obj.vcString("active_source") ?: "local",
             message = obj.vcString("message").orEmpty(),
         )
@@ -607,8 +616,10 @@ internal class VaultAndConfigClient(
 
     suspend fun lockVault(beforeSend: () -> Unit = {}): VaultLockStatus {
         val obj = rpc.call("vault.lock", profileParams(), beforeSend)
+        obj.throwIfOkFalseWithDetail()
+        val locked = if (obj.opt("ok") == false) false else obj.optBoolean("locked", true)
         return VaultLockStatus(
-            locked = obj.optBoolean("locked", true),
+            locked = locked,
             unlockedUntilMs = null,
             activeSource = obj.vcString("source") ?: obj.vcString("active_source") ?: "local",
             message = obj.vcString("message").orEmpty(),
@@ -717,6 +728,7 @@ internal class VaultAndConfigClient(
                     profile?.trim()?.takeIf { it.isNotEmpty() }?.let { put("profile", it) }
                 }
         val obj = executeJson(Request.Builder().url(url).put(oneShotJson(body)), beforeSend)
+        obj.throwIfOkFalseWithDetail()
         return obj.optBoolean("ok", true)
     }
 
@@ -735,6 +747,8 @@ internal class VaultAndConfigClient(
                     profile?.trim()?.takeIf { it.isNotEmpty() }?.let { put("profile", it) }
                 }
         val obj = executeJson(Request.Builder().url(url).delete(oneShotJson(body)), beforeSend)
+        obj.throwIfOkFalseWithDetail()
+        if (obj.opt("ok") == false || obj.opt("deleted") == false || obj.opt("found") == false) return false
         return obj.optBoolean("ok", obj.optBoolean("deleted", obj.optBoolean("found", true)))
     }
 
@@ -789,7 +803,7 @@ internal class VaultAndConfigClient(
                 ?: (obj.opt("yaml_text") as? String)
                 ?: (obj.opt("content") as? String)
                 ?: (obj.opt("raw") as? String)
-                ?: ""
+                ?: throw ApiException("服务端未返回有效 YAML 内容", 502, retryable = true)
         return RawYamlConfigDocument(
             yaml = yaml,
             hash = obj.vcString("hash") ?: obj.vcString("etag") ?: obj.vcString("sha256"),
@@ -818,13 +832,20 @@ internal class VaultAndConfigClient(
                     expectedHash?.trim()?.takeIf { it.isNotEmpty() }?.let { put("expected_hash", it) }
                 }
         val obj = executeJson(Request.Builder().url(url).put(oneShotJson(body)), beforeSend)
-        val warnings = obj.optJSONArray("warnings")?.toVcStrings().orEmpty()
+        val rawErr = obj.vcString("error") ?: if (obj.opt("ok") == false) obj.vcString("detail") else null
+        val ok = obj.opt("ok") != false && rawErr == null
+        val warnings =
+            obj
+                .optJSONArray("warnings")
+                ?.toVcStrings()
+                .orEmpty()
+                .map(::sanitizeFreeTextHostPaths)
         return RawYamlSaveResult(
-            ok = obj.optBoolean("ok", true),
+            ok = ok,
             newHash = obj.vcString("hash") ?: obj.vcString("etag"),
             restartRequired = obj.optBoolean("restart_required", false),
             warnings = warnings,
-            errorMessage = obj.vcString("error"),
+            errorMessage = rawErr?.let(::sanitizeFreeTextHostPaths),
         )
     }
 
@@ -1401,6 +1422,33 @@ private fun maskEnvPreview(value: String): String =
         value.length <= 6 -> "••••••"
         else -> "${value.take(2)}••••${value.takeLast(2)}"
     }
+
+private fun JSONObject.rejectExplicitFailure(
+    defaultMessage: String,
+    maybeAccepted: Boolean = false,
+) {
+    val errMsg = vcString("error") ?: if (opt("ok") == false) vcString("detail") else null
+    if (opt("ok") == false || errMsg != null) {
+        throw ApiException(
+            message = sanitizeFreeTextHostPaths(errMsg ?: defaultMessage).take(240),
+            httpCode = 502,
+            retryable = false,
+            maybeAccepted = maybeAccepted,
+        )
+    }
+}
+
+private fun JSONObject.throwIfOkFalseWithDetail() {
+    val errMsg = vcString("error") ?: if (opt("ok") == false) vcString("detail") else null
+    if (errMsg != null) {
+        throw ApiException(
+            message = sanitizeFreeTextHostPaths(errMsg).take(240),
+            httpCode = 502,
+            retryable = false,
+            maybeAccepted = false,
+        )
+    }
+}
 
 private fun JSONObject.vcString(key: String): String? {
     if (!has(key) || isNull(key)) return null

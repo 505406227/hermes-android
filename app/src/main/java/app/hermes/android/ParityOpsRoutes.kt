@@ -129,6 +129,287 @@ internal fun ParityTerminalRoute(
     )
 }
 
+internal data class VaultConfigRefreshResults(
+    val vault: Result<VaultListResult>,
+    val vaultSources: Result<List<VaultSourceInfo>>? = null,
+    val env: Result<List<EnvVarEntry>>,
+    val yaml: Result<RawYamlConfigDocument>,
+    val checkpoints: Result<RollbackListResult>? = null,
+    val opsCheckpoints: Result<OpsCheckpointsSnapshot>,
+    val webhooks: Result<WebhooksSnapshot>,
+    val webhookRuntime: Result<WebhookPlatformRuntime?>,
+)
+
+internal fun applyVaultConfigRefresh(
+    current: VaultAndConfigUiState,
+    requestSeq: Int,
+    latestSeq: Int,
+    results: VaultConfigRefreshResults,
+): VaultAndConfigUiState {
+    if (requestSeq != latestSeq) return current
+
+    val vaultOk = results.vault.getOrNull()
+    val vaultErr =
+        if (results.vault.isFailure) {
+            results.vault.exceptionOrNull()?.message?.takeIf(String::isNotBlank) ?: "读取保险箱失败"
+        } else {
+            null
+        }
+    val nextSources: List<VaultSourceInfo>
+    val nextVaultSourcesError: String?
+    when {
+        vaultOk != null && vaultOk.sources.isNotEmpty() -> {
+            nextSources = vaultOk.sources
+            nextVaultSourcesError = null
+        }
+        results.vaultSources != null -> {
+            val fetchedSources = results.vaultSources.getOrNull()
+            if (fetchedSources != null) {
+                nextSources = fetchedSources
+                nextVaultSourcesError = null
+            } else {
+                nextSources = current.vault.sources
+                nextVaultSourcesError =
+                    results.vaultSources.exceptionOrNull()?.message?.takeIf(String::isNotBlank)
+                        ?: "读取保险箱来源失败"
+            }
+        }
+        else -> {
+            nextSources = current.vault.sources
+            nextVaultSourcesError = current.vaultSourcesError
+        }
+    }
+    val nextVault =
+        if (vaultOk != null) {
+            vaultOk.copy(sources = nextSources)
+        } else {
+            current.vault
+        }
+
+    val envOk = results.env.getOrNull()
+    val envErr =
+        if (results.env.isFailure) {
+            results.env.exceptionOrNull()?.message?.takeIf(String::isNotBlank) ?: "读取环境变量失败"
+        } else {
+            null
+        }
+
+    val yamlOk = results.yaml.getOrNull()
+    val yamlErr =
+        if (results.yaml.isFailure) {
+            results.yaml.exceptionOrNull()?.message?.takeIf(String::isNotBlank) ?: "读取 YAML 配置失败"
+        } else {
+            null
+        }
+
+    val cpRes = results.checkpoints
+    val cpOk = cpRes?.getOrNull()
+    val cpErr =
+        if (cpRes != null && cpRes.isFailure) {
+            cpRes.exceptionOrNull()?.message?.takeIf(String::isNotBlank) ?: "读取检查点失败"
+        } else {
+            null
+        }
+
+    val opsOk = results.opsCheckpoints.getOrNull()
+    val opsErr =
+        if (results.opsCheckpoints.isFailure) {
+            results.opsCheckpoints.exceptionOrNull()?.message?.takeIf(String::isNotBlank) ?: "读取检查点存储失败"
+        } else {
+            null
+        }
+
+    val whOk = results.webhooks.getOrNull()
+    val whErr =
+        if (results.webhooks.isFailure) {
+            results.webhooks.exceptionOrNull()?.message?.takeIf(String::isNotBlank) ?: "读取 Webhook 配置失败"
+        } else {
+            null
+        }
+
+    val whRuntimeRes = results.webhookRuntime
+    val whRuntimeErr =
+        if (whRuntimeRes.isFailure) {
+            whRuntimeRes.exceptionOrNull()?.message?.takeIf(String::isNotBlank) ?: "读取 Webhook 运行状态失败"
+        } else {
+            null
+        }
+
+    return current.copy(
+        vault = nextVault,
+        vaultLoaded = current.vaultLoaded || vaultOk != null,
+        vaultError = vaultErr,
+        vaultSourcesError = nextVaultSourcesError,
+        envVars = envOk ?: current.envVars,
+        envLoaded = current.envLoaded || envOk != null,
+        envError = envErr,
+        rawYaml = yamlOk ?: current.rawYaml,
+        yamlLoaded = current.yamlLoaded || yamlOk != null,
+        yamlError = yamlErr,
+        checkpoints = cpOk?.checkpoints ?: current.checkpoints,
+        checkpointsEnabled = cpOk?.enabled ?: current.checkpointsEnabled,
+        checkpointsLoaded = if (cpRes == null) current.checkpointsLoaded else (current.checkpointsLoaded || cpOk != null),
+        checkpointsError = if (cpRes == null) null else cpErr,
+        opsCheckpoints = opsOk?.checkpoints ?: current.opsCheckpoints,
+        opsCheckpointsTotalBytes = opsOk?.totalBytes ?: current.opsCheckpointsTotalBytes,
+        opsCheckpointsLoaded = current.opsCheckpointsLoaded || opsOk != null,
+        opsCheckpointsError = opsErr,
+        webhooks = whOk ?: current.webhooks,
+        webhooksLoaded = current.webhooksLoaded || whOk != null,
+        webhooksError = whErr,
+        webhookRuntime = if (whRuntimeRes.isSuccess) whRuntimeRes.getOrNull() else current.webhookRuntime,
+        webhookRuntimeError = whRuntimeErr,
+        loading = false,
+    )
+}
+
+internal fun formatVaultConfigMutationError(
+    err: Throwable,
+    fallback: String,
+): String {
+    val detail = err.message?.takeIf(String::isNotBlank) ?: fallback
+    return if (err is ApiException && err.maybeAccepted && !detail.contains("尚未确认") && !detail.contains("请刷新核对")) {
+        "$detail；结果尚未确认，请刷新核对"
+    } else {
+        detail
+    }
+}
+
+internal fun verifyUnlockVaultResult(status: VaultLockStatus): String {
+    val cleanMsg = status.message.takeIf(String::isNotBlank)?.let(::sanitizeFreeTextHostPaths)
+    if (!status.locked) {
+        return cleanMsg ?: "环境保险箱已解锁"
+    }
+    throw ApiException(
+        cleanMsg ?: "解锁未成功，保险箱仍保持锁定",
+        httpCode = 502,
+        retryable = false,
+        maybeAccepted = false,
+    )
+}
+
+internal fun verifyLockVaultResult(status: VaultLockStatus): String {
+    val cleanMsg = status.message.takeIf(String::isNotBlank)?.let(::sanitizeFreeTextHostPaths)
+    if (status.locked) {
+        return cleanMsg ?: "环境保险箱已锁定"
+    }
+    throw ApiException(
+        cleanMsg ?: "锁定未确认，请刷新核对当前状态",
+        httpCode = 502,
+        retryable = false,
+        maybeAccepted = true,
+    )
+}
+
+internal fun verifyVaultSourceChange(
+    ok: Boolean,
+    targetSource: String,
+    previousSource: String,
+): String =
+    if (ok) {
+        "已切换来源至 $targetSource"
+    } else {
+        throw ApiException(
+            "切换来源至 $targetSource 失败，当前仍为 $previousSource",
+            httpCode = 502,
+            retryable = false,
+            maybeAccepted = false,
+        )
+    }
+
+internal fun formatVaultEntrySaveFailure(
+    entryName: String,
+    err: Throwable,
+): String {
+    val reason = err.message?.takeIf(String::isNotBlank) ?: "服务端未确认保存"
+    return if (err is ApiException && err.maybeAccepted) {
+        "保存「$entryName」失败：$reason；结果尚未确认，请刷新核对（原条目未变更或待确认）"
+    } else {
+        "保存「$entryName」失败：$reason；原条目未变更（若网络中断请刷新核对）"
+    }
+}
+
+internal fun verifyVaultEntryRemoved(
+    ok: Boolean,
+    entryName: String? = null,
+): String =
+    if (ok) {
+        if (!entryName.isNullOrBlank()) "已删除「$entryName」" else "已删除密钥条目"
+    } else {
+        throw ApiException(
+            "服务端未确认删除该凭据，原条目保留",
+            httpCode = 502,
+            retryable = false,
+            maybeAccepted = false,
+        )
+    }
+
+internal fun verifyEnvVarSaved(
+    ok: Boolean,
+    key: String,
+    previousMaskedValue: String?,
+): String =
+    if (ok) {
+        "已保存环境变量 $key"
+    } else {
+        throw ApiException(
+            "保存 $key 失败，原值（${previousMaskedValue ?: "未设置"}）未变更",
+            httpCode = 502,
+            retryable = false,
+            maybeAccepted = false,
+        )
+    }
+
+internal fun formatEnvVarSaveFailure(
+    key: String,
+    previousMaskedValue: String?,
+    err: Throwable,
+): String {
+    val reason = err.message?.takeIf(String::isNotBlank) ?: "服务端未确认保存"
+    val prevText = previousMaskedValue ?: "未设置"
+    return if (err is ApiException && err.maybeAccepted) {
+        "保存 $key 失败：$reason（结果尚未确认，请刷新核对；原值为 $prevText）"
+    } else if (reason.contains("原值")) {
+        reason
+    } else {
+        "保存 $key 失败：$reason，原值（$prevText）未变更"
+    }
+}
+
+internal fun verifyEnvVarDeleted(
+    ok: Boolean,
+    key: String,
+): String =
+    if (ok) {
+        "已删除环境变量 $key"
+    } else {
+        throw ApiException(
+            "删除 $key 未确认，原变量保留",
+            httpCode = 502,
+            retryable = false,
+            maybeAccepted = false,
+        )
+    }
+
+internal fun verifyRawYamlSaved(result: RawYamlSaveResult): String {
+    if (!result.ok) {
+        throw ApiException(
+            result.errorMessage?.takeIf(String::isNotBlank) ?: "保存 YAML 失败，服务端原配置未变更",
+            httpCode = 502,
+            retryable = false,
+            maybeAccepted = false,
+        )
+    }
+    val restartText = if (result.restartRequired) "（需重启生效）" else ""
+    val warningsText =
+        if (result.warnings.isNotEmpty()) {
+            "；告警：${result.warnings.joinToString("；")}"
+        } else {
+            ""
+        }
+    return "YAML 配置已保存$restartText$warningsText"
+}
+
 @Composable
 internal fun ParityVaultAndConfigRoute(
     api: Api,
@@ -151,7 +432,10 @@ internal fun ParityVaultAndConfigRoute(
         ParityOriginNoticeScreen("高级环境配置", onBack)
         return
     }
-    var uiState by remember(client, initialTab, activeSessionId) {
+    val targetToken = remember(client, activeSessionId) { Any() }
+    val activeTargetRef = remember { AtomicReference<Any?>(null) }
+    val mutationGuard = remember(targetToken) { AtomicReference(false) }
+    var uiState by remember(client, activeSessionId) {
         mutableStateOf(
             VaultAndConfigUiState(
                 serverLabel = serverLabel,
@@ -162,6 +446,26 @@ internal fun ParityVaultAndConfigRoute(
             ),
         )
     }
+    var refreshJob by remember(targetToken) { mutableStateOf<Job?>(null) }
+    var activeMutationJob by remember(targetToken) { mutableStateOf<Job?>(null) }
+    var refreshSeq by remember(targetToken) { mutableIntStateOf(0) }
+    SideEffect { activeTargetRef.set(targetToken) }
+    DisposableEffect(targetToken) {
+        activeTargetRef.set(targetToken)
+        onDispose {
+            refreshJob?.cancel()
+            refreshJob = null
+            activeMutationJob?.cancel()
+            activeMutationJob = null
+            mutationGuard.set(false)
+            activeTargetRef.compareAndSet(targetToken, null)
+        }
+    }
+    LaunchedEffect(initialTab, targetToken) {
+        uiState = uiState.copy(activeTab = initialTab)
+    }
+
+    fun isCurrentTarget(): Boolean = activeTargetRef.get() === targetToken
 
     suspend fun <T> safeCall(block: suspend () -> T): Result<T> =
         try {
@@ -172,167 +476,237 @@ internal fun ParityVaultAndConfigRoute(
             Result.failure(error)
         }
 
-    fun refresh() {
-        scope.launch {
-            uiState =
-                uiState.copy(
-                    loading = true,
-                    error = null,
-                    checkpointsError = null,
-                    opsCheckpointsError = null,
-                    webhooksError = null,
-                    webhookRuntimeError = null,
-                )
-            val vaultRes = safeCall { client.listVault() }
-            val envRes = safeCall { client.listEnvVars() }
-            val yamlRes = safeCall { client.getRawYamlConfig() }
-            val cpRes =
-                if (!activeSessionId.isNullOrBlank()) {
-                    safeCall { client.listRollbackCheckpoints(activeSessionId) }
-                } else {
-                    null
+    fun refresh(clearTopBanner: Boolean = false) {
+        if (!isCurrentTarget()) return
+        refreshJob?.cancel()
+        val seq = ++refreshSeq
+        refreshJob =
+            scope.launch {
+                uiState =
+                    if (clearTopBanner) {
+                        uiState.copy(loading = true, error = null, notice = null)
+                    } else {
+                        uiState.copy(loading = true)
+                    }
+                val vaultRes = safeCall { client.listVault() }
+                val vaultSourcesRes =
+                    if (vaultRes.getOrNull()?.sources?.isEmpty() == true) {
+                        safeCall { client.listVaultSources() }
+                    } else {
+                        null
+                    }
+                val envRes = safeCall { client.listEnvVars() }
+                val yamlRes = safeCall { client.getRawYamlConfig() }
+                val cpRes =
+                    if (!activeSessionId.isNullOrBlank()) {
+                        safeCall { client.listRollbackCheckpoints(activeSessionId) }
+                    } else {
+                        null
+                    }
+                val opsRes = safeCall { client.listOpsCheckpoints() }
+                val whRes = safeCall { client.listWebhooks() }
+                val whRuntimeRes = safeCall { client.getWebhookPlatformStatus() }
+                if (!isCurrentTarget()) return@launch
+                uiState =
+                    applyVaultConfigRefresh(
+                        current = uiState,
+                        requestSeq = seq,
+                        latestSeq = refreshSeq,
+                        results =
+                            VaultConfigRefreshResults(
+                                vault = vaultRes,
+                                vaultSources = vaultSourcesRes,
+                                env = envRes,
+                                yaml = yamlRes,
+                                checkpoints = cpRes,
+                                opsCheckpoints = opsRes,
+                                webhooks = whRes,
+                                webhookRuntime = whRuntimeRes,
+                            ),
+                    )
+            }
+    }
+
+    fun launchGuardedMutation(block: suspend () -> Unit) {
+        if (!isCurrentTarget() || uiState.saving || !mutationGuard.compareAndSet(false, true)) return
+        uiState = uiState.copy(saving = true, error = null, notice = null)
+        activeMutationJob =
+            scope.launch {
+                try {
+                    block()
+                } finally {
+                    mutationGuard.set(false)
+                    if (isCurrentTarget() && uiState.saving) {
+                        uiState = uiState.copy(saving = false)
+                    }
                 }
-            val opsRes = safeCall { client.listOpsCheckpoints() }
-            val whRes = safeCall { client.listWebhooks() }
-            val whRuntimeRes = safeCall { client.getWebhookPlatformStatus() }
-            val sectionErrors =
-                listOfNotNull(
-                    vaultRes.exceptionOrNull()?.message?.let { "保险箱：$it" },
-                    envRes.exceptionOrNull()?.message?.let { "环境变量：$it" },
-                    yamlRes.exceptionOrNull()?.message?.let { "YAML：$it" },
-                )
-            uiState =
-                uiState.copy(
-                    vault = vaultRes.getOrDefault(uiState.vault),
-                    envVars = envRes.getOrDefault(uiState.envVars),
-                    rawYaml = yamlRes.getOrDefault(uiState.rawYaml),
-                    checkpoints = cpRes?.getOrNull()?.checkpoints.orEmpty(),
-                    checkpointsEnabled = cpRes?.getOrNull()?.enabled ?: true,
-                    checkpointsLoaded = cpRes?.isSuccess == true,
-                    checkpointsError = cpRes?.exceptionOrNull()?.message ?: cpRes?.takeIf { it.isFailure }?.let { "读取检查点失败" },
-                    opsCheckpoints = opsRes.getOrNull()?.checkpoints.orEmpty(),
-                    opsCheckpointsTotalBytes = opsRes.getOrNull()?.totalBytes ?: 0L,
-                    opsCheckpointsError = opsRes.exceptionOrNull()?.message ?: opsRes.takeIf { it.isFailure }?.let { "读取检查点存储失败" },
-                    webhooks = whRes.getOrNull() ?: uiState.webhooks,
-                    webhooksLoaded = whRes.isSuccess,
-                    webhooksError = whRes.exceptionOrNull()?.message ?: whRes.takeIf { it.isFailure }?.let { "读取 Webhook 配置失败" },
-                    webhookRuntime = whRuntimeRes.getOrNull(),
-                    webhookRuntimeError =
-                        whRuntimeRes.exceptionOrNull()?.message
-                            ?: whRuntimeRes.takeIf { it.isFailure }?.let { "读取 Webhook 运行状态失败" },
-                    loading = false,
-                    error = sectionErrors.takeIf { it.isNotEmpty() }?.joinToString("；"),
-                )
-        }
+            }
     }
 
     fun runVaultMutation(
         successNotice: String? = null,
+        errorFormatter: (Throwable) -> String = { err -> formatVaultConfigMutationError(err, "操作失败") },
+        onResult: ((Result<Unit>) -> Unit)? = null,
+        onSuccessState: (VaultAndConfigUiState) -> VaultAndConfigUiState = { it },
         block: suspend () -> String?,
     ) {
-        scope.launch {
-            uiState = uiState.copy(saving = true, error = null)
+        launchGuardedMutation {
             safeCall(block)
                 .onSuccess { dynamicNotice ->
-                    uiState = uiState.copy(saving = false, notice = dynamicNotice ?: successNotice)
-                    refresh()
+                    if (!isCurrentTarget()) return@onSuccess
+                    uiState =
+                        onSuccessState(uiState).copy(
+                            saving = false,
+                            notice = dynamicNotice ?: successNotice,
+                        )
+                    onResult?.invoke(Result.success(Unit))
+                    refresh(clearTopBanner = false)
                 }.onFailure { err ->
-                    uiState = uiState.copy(saving = false, error = err.message ?: "操作失败")
+                    if (!isCurrentTarget()) return@onFailure
+                    val message = errorFormatter(err)
+                    uiState = uiState.copy(saving = false, error = message)
+                    onResult?.invoke(Result.failure(IllegalStateException(message, err)))
                 }
         }
     }
-    LaunchedEffect(client, activeSessionId) { refresh() }
+    LaunchedEffect(targetToken) { refresh(clearTopBanner = true) }
     VaultAndConfigScreen(
         state = uiState,
-        onSelectTab = { uiState = uiState.copy(activeTab = it) },
-        onRefresh = ::refresh,
+        targetKey = System.identityHashCode(targetToken).toString(),
+        onSelectTab = { if (isCurrentTarget()) uiState = uiState.copy(activeTab = it) },
+        onRefresh = { refresh(clearTopBanner = true) },
         onUnlockVault = { pass ->
             runVaultMutation {
-                client.unlockVault(pass)
-                null
+                verifyUnlockVaultResult(client.unlockVault(pass))
             }
         },
         onLockVault = {
             runVaultMutation {
-                client.lockVault()
-                null
+                verifyLockVaultResult(client.lockVault())
             }
         },
         onSelectVaultSource = { src ->
+            val previousSource = uiState.vault.activeSource
             runVaultMutation {
-                client.setVaultSource(src)
-                null
+                verifyVaultSourceChange(
+                    ok = client.setVaultSource(src),
+                    targetSource = src,
+                    previousSource = previousSource,
+                )
             }
         },
-        onAddVaultEntry = { input ->
-            runVaultMutation {
-                client.addVaultEntry(input)
-                null
+        onAddVaultEntry = { input, onResult ->
+            runVaultMutation(
+                errorFormatter = { err -> formatVaultEntrySaveFailure(input.name, err) },
+                onResult = onResult,
+            ) {
+                val saved = client.addVaultEntry(input)
+                "已添加「${saved.name}」"
             }
         },
-        onUpdateVaultEntry = { input ->
-            runVaultMutation {
-                client.updateVaultEntry(input)
-                null
+        onUpdateVaultEntry = { input, onResult ->
+            runVaultMutation(
+                errorFormatter = { err -> formatVaultEntrySaveFailure(input.name, err) },
+                onResult = onResult,
+            ) {
+                val saved = client.updateVaultEntry(input)
+                "已更新「${saved.name}」"
             }
         },
         onRemoveVaultEntry = { id ->
+            val entryName = uiState.vault.items.firstOrNull { it.id == id }?.name
             runVaultMutation {
-                client.removeVaultEntry(id)
-                null
+                verifyVaultEntryRemoved(client.removeVaultEntry(id), entryName)
             }
         },
         onRevealEnvVarConfirmed = { key ->
-            scope.launch {
-                uiState = uiState.copy(saving = true, error = null)
+            launchGuardedMutation {
                 safeCall { client.revealEnvVar(key, confirmedByUser = true) }
                     .onSuccess { revealed ->
+                        if (!isCurrentTarget()) return@onSuccess
                         uiState =
                             uiState.copy(
                                 saving = false,
                                 revealedEnvValues = uiState.revealedEnvValues + (key to revealed.value),
                             )
                     }.onFailure { err ->
-                        uiState = uiState.copy(saving = false, error = err.message ?: "操作失败")
+                        if (!isCurrentTarget()) return@onFailure
+                        uiState =
+                            uiState.copy(
+                                saving = false,
+                                error = formatVaultConfigMutationError(err, "查看环境变量明文失败"),
+                            )
                     }
             }
         },
-        onHideEnvVar = { key -> uiState = uiState.copy(revealedEnvValues = uiState.revealedEnvValues - key) },
-        onSaveEnvVar = { key, value ->
-            runVaultMutation {
-                client.setEnvVar(key, value)
-                null
+        onHideEnvVar = { key -> if (isCurrentTarget()) uiState = uiState.copy(revealedEnvValues = uiState.revealedEnvValues - key) },
+        onSaveEnvVar = { key, value, onResult ->
+            val prev = uiState.envVars.firstOrNull { it.key == key }
+            runVaultMutation(
+                errorFormatter = { err -> formatEnvVarSaveFailure(key, prev?.maskedValue, err) },
+                onResult = onResult,
+                onSuccessState = { state -> state.copy(revealedEnvValues = state.revealedEnvValues - key) },
+            ) {
+                verifyEnvVarSaved(
+                    ok = client.setEnvVar(key, value),
+                    key = key,
+                    previousMaskedValue = prev?.maskedValue,
+                )
             }
         },
         onDeleteEnvVar = { key ->
-            runVaultMutation {
-                client.deleteEnvVar(key)
-                null
+            runVaultMutation(
+                onSuccessState = { state -> state.copy(revealedEnvValues = state.revealedEnvValues - key) },
+            ) {
+                verifyEnvVarDeleted(client.deleteEnvVar(key), key)
             }
         },
         onSaveRawYaml = { yaml, hash ->
-            runVaultMutation(successNotice = "YAML 配置已保存") {
-                client.saveRawYamlConfig(yaml, hash)
-                null
+            var savedResult: RawYamlSaveResult? = null
+            runVaultMutation(
+                onSuccessState = { state ->
+                    val res = savedResult
+                    if (res != null && res.ok) {
+                        state.copy(
+                            rawYaml =
+                                state.rawYaml.copy(
+                                    yaml = yaml,
+                                    hash = res.newHash ?: hash,
+                                ),
+                            yamlLoaded = true,
+                            yamlError = null,
+                        )
+                    } else {
+                        state
+                    }
+                },
+            ) {
+                val res = client.saveRawYamlConfig(yaml, hash)
+                savedResult = res
+                verifyRawYamlSaved(res)
             }
         },
         onInspectCheckpointDiff = { hash ->
             val sid = activeSessionId ?: return@VaultAndConfigScreen
-            scope.launch {
-                uiState = uiState.copy(saving = true, error = null)
+            launchGuardedMutation {
                 safeCall { client.diffRollbackCheckpoint(hash = hash, sessionId = sid) }
                     .onSuccess { diff ->
+                        if (!isCurrentTarget()) return@onSuccess
                         uiState = uiState.copy(saving = false, activeDiff = diff)
                     }.onFailure { err ->
-                        uiState = uiState.copy(saving = false, error = err.message ?: "读取检查点差异失败")
+                        if (!isCurrentTarget()) return@onFailure
+                        uiState =
+                            uiState.copy(
+                                saving = false,
+                                error = formatVaultConfigMutationError(err, "读取检查点差异失败"),
+                            )
                     }
             }
         },
-        onCloseCheckpointDiff = { uiState = uiState.copy(activeDiff = null) },
+        onCloseCheckpointDiff = { if (isCurrentTarget()) uiState = uiState.copy(activeDiff = null) },
         onRestoreCheckpointConfirmed = { hash, filePath, revertAll ->
             val sid = activeSessionId ?: return@VaultAndConfigScreen
-            scope.launch {
-                uiState = uiState.copy(saving = true, error = null, notice = null)
+            launchGuardedMutation {
                 safeCall {
                     client.restoreRollbackCheckpoint(
                         hash = hash,
@@ -342,6 +716,7 @@ internal fun ParityVaultAndConfigRoute(
                         confirmedByUser = true,
                     )
                 }.onSuccess { result ->
+                    if (!isCurrentTarget()) return@onSuccess
                     if (!result.ok) {
                         uiState =
                             uiState.copy(
@@ -356,18 +731,23 @@ internal fun ParityVaultAndConfigRoute(
                                 notice = outcome.summary,
                                 historyRewoundCount = result.historyRemoved,
                             )
-                        refresh()
+                        refresh(clearTopBanner = false)
                     }
                 }.onFailure { err ->
-                    uiState = uiState.copy(saving = false, error = err.message ?: "回滚失败")
+                    if (!isCurrentTarget()) return@onFailure
+                    uiState =
+                        uiState.copy(
+                            saving = false,
+                            error = formatVaultConfigMutationError(err, "回滚失败"),
+                        )
                 }
             }
         },
         onPruneCheckpoints = {
-            scope.launch {
-                uiState = uiState.copy(saving = true, error = null, notice = null)
+            launchGuardedMutation {
                 safeCall { client.pruneOpsCheckpoints() }
                     .onSuccess { res ->
+                        if (!isCurrentTarget()) return@onSuccess
                         if (!res.started) {
                             uiState = uiState.copy(saving = false, error = "服务端未确认启动清理任务")
                         } else {
@@ -379,10 +759,15 @@ internal fun ParityVaultAndConfigRoute(
                                         "已启动后台清理任务$pidText，清理结果尚未确认，" +
                                             "请稍后刷新查看占用变化（若存在孤儿项目且无交互确认，服务端 CLI 可能会自动中止）",
                                 )
-                            refresh()
+                            refresh(clearTopBanner = false)
                         }
                     }.onFailure { err ->
-                        uiState = uiState.copy(saving = false, error = err.message ?: "启动清理任务失败")
+                        if (!isCurrentTarget()) return@onFailure
+                        uiState =
+                            uiState.copy(
+                                saving = false,
+                                error = formatVaultConfigMutationError(err, "启动清理任务失败"),
+                            )
                     }
             }
         },
@@ -399,45 +784,56 @@ internal fun ParityVaultAndConfigRoute(
             }
         },
         onCreateWebhookRoute = { route ->
+            if (!isCurrentTarget() || uiState.saving || mutationGuard.get()) return@VaultAndConfigScreen
             if (!uiState.webhooksLoaded) {
                 uiState = uiState.copy(error = "尚未完成路由列表加载，无法校验重名，未执行创建")
                 return@VaultAndConfigScreen
             }
             val knownNames = uiState.webhooks.routes.mapTo(HashSet()) { it.name }
-            scope.launch {
-                uiState = uiState.copy(saving = true, error = null, notice = null)
+            launchGuardedMutation {
                 safeCall { client.createWebhookRoute(route, existingRouteNames = knownNames) }
                     .onSuccess { res ->
+                        if (!isCurrentTarget()) return@onSuccess
                         uiState =
                             uiState.copy(
                                 saving = false,
                                 notice = "已创建路由 /webhooks/${res.route.name}",
                                 oneTimeWebhookSecret = res.oneTimeSecret?.let { res.route.name to it },
                             )
-                        refresh()
+                        refresh(clearTopBanner = false)
                     }.onFailure { err ->
-                        uiState = uiState.copy(saving = false, error = err.message ?: "创建 Webhook 路由失败")
+                        if (!isCurrentTarget()) return@onFailure
+                        uiState =
+                            uiState.copy(
+                                saving = false,
+                                error = formatVaultConfigMutationError(err, "创建 Webhook 路由失败"),
+                            )
                     }
             }
         },
         onUpsertWebhookRoute = { route ->
-            scope.launch {
-                uiState = uiState.copy(saving = true, error = null, notice = null)
+            launchGuardedMutation {
                 safeCall { client.upsertWebhookRoute(route) }
                     .onSuccess { res ->
+                        if (!isCurrentTarget()) return@onSuccess
                         uiState =
                             uiState.copy(
                                 saving = false,
                                 notice = "已保存路由 /webhooks/${res.route.name}",
                                 oneTimeWebhookSecret = res.oneTimeSecret?.let { res.route.name to it },
                             )
-                        refresh()
+                        refresh(clearTopBanner = false)
                     }.onFailure { err ->
-                        uiState = uiState.copy(saving = false, error = err.message ?: "保存 Webhook 路由失败")
+                        if (!isCurrentTarget()) return@onFailure
+                        uiState =
+                            uiState.copy(
+                                saving = false,
+                                error = formatVaultConfigMutationError(err, "保存 Webhook 路由失败"),
+                            )
                     }
             }
         },
-        onDismissOneTimeSecret = { uiState = uiState.copy(oneTimeWebhookSecret = null) },
+        onDismissOneTimeSecret = { if (isCurrentTarget()) uiState = uiState.copy(oneTimeWebhookSecret = null) },
         onCopySecret = onCopySecret,
         onToggleWebhookRoute = { name, enabled ->
             runVaultMutation {
