@@ -980,9 +980,9 @@ internal class ScreenGuideSession(
                 when (val outcome = reader.readWithOutcome()) {
                     is ScreenReadOutcome.Frame -> outcome.frame
                     is ScreenReadOutcome.Rejected ->
-                        return when (outcome.reason) {
-                            ScreenReadRejection.Restricted -> pausedOr(::restricted)
-                            ScreenReadRejection.Unavailable -> pausedOr(::unavailable)
+                        return when (resolveScreenReadRejectionCode(outcome.reason)) {
+                            "not_allowed" -> pausedOr(::restricted)
+                            else -> pausedOr(::unavailable)
                         }
                 }
             if (paused) return pausedError()

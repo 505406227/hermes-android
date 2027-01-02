@@ -265,21 +265,21 @@ internal fun unsafeVisualText(
     hasVisibleEditable: Boolean = false,
 ): Boolean {
     if (isProtectedSensitivePage(labels.asSequence(), hasVisibleEditable)) return true
-    val shortNormalized =
+    val normalizedNonEmpty =
         labels.mapNotNull { raw ->
-            val norm = raw.visualLabel().trim()
-            norm.takeIf { it.isNotEmpty() && it.length <= MAX_PROTECTED_PAGE_LABEL_LENGTH }
+            raw.visualLabel().trim().takeIf(String::isNotEmpty)
         }
+    val shortNormalized = normalizedNonEmpty.filter { it.length <= MAX_PROTECTED_PAGE_LABEL_LENGTH }
     if (isProtectedSensitivePage(shortNormalized.asSequence(), hasVisibleEditable)) return true
     if (
-        hasContiguousShortRunMatch(shortNormalized, maxLen = 8) { joined ->
+        hasContiguousShortRunMatch(normalizedNonEmpty, maxLen = 8) { joined ->
             visualSplitPrivate.containsMatchIn(joined) ||
                 (hasVisibleEditable && visualEditableSplitPrivate.containsMatchIn(joined))
         }
     ) {
         return true
     }
-    if (hasContiguousShortRunMatch(shortNormalized, maxLen = 3, visualTinySplitPrivate::containsMatchIn)) {
+    if (hasContiguousShortRunMatch(normalizedNonEmpty, maxLen = 3, visualTinySplitPrivate::containsMatchIn)) {
         return true
     }
     return false

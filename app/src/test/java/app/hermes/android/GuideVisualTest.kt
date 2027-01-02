@@ -492,12 +492,19 @@ class GuideVisualTest {
     @Test
     fun unsafeVisualTextRequiresContiguousShortFragmentRuns() {
         val prose = "这是一段超过八个字的正文内容用于分隔不相邻的短标签"
+        val longProse = "这是一段用于测试超过一百二十字符上限的普通聊天正文内容".repeat(6)
+        assertTrue(longProse.length > MAX_PROTECTED_PAGE_LABEL_LENGTH)
         assertFalse(unsafeVisualText(listOf("分支", prose, "附加")))
+        assertFalse(unsafeVisualText(listOf("分支", longProse, "附加")))
         assertFalse(unsafeVisualText(listOf("加密", prose, "尺码"), hasVisibleEditable = true))
         assertFalse(unsafeVisualText(listOf("check", "Normal product description exceeding eight characters", "out")))
+        assertFalse(unsafeVisualText(listOf("check", "a".repeat(121), "out")))
+        assertFalse(unsafeVisualText(listOf("密", "码"), hasVisibleEditable = false))
         assertTrue(unsafeVisualText(listOf("支", "付")))
+        assertTrue(unsafeVisualText(listOf("支", "   ", "付")))
         assertTrue(unsafeVisualText(listOf("密", "码"), hasVisibleEditable = true))
         assertTrue(unsafeVisualText(listOf("check", "out")))
+        assertTrue(unsafeVisualText(listOf("支", "付", prose, "首页")))
         assertTrue(unsafeVisualText(listOf("首页", prose, "支", "付")))
     }
 }
