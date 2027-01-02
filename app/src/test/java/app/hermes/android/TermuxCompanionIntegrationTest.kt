@@ -739,7 +739,7 @@ class TermuxCompanionIntegrationTest {
 
     @Test
     fun generationGuardRejectsStaleSignInAfterDisconnectAndBlocksStaleCredentialWrite() =
-        runBlocking {
+        runBlocking<Unit> {
             val lastState = AtomicReference<String>()
             val tokenEntered = CountDownLatch(1)
             val releaseToken = CountDownLatch(1)
