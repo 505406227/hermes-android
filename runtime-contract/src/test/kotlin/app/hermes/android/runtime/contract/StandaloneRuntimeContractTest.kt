@@ -576,5 +576,40 @@ class StandaloneRuntimeContractTest {
                 // Expected fail-closed rejection.
             }
         }
+
+        // Direct constructor validation rejects unpaired surrogates and duplicate profile/host entries.
+        val validEmojiProfile = profile.copy(label = "Loopback \uD83D\uDE00")
+        assertEquals(
+            validEmojiProfile,
+            RuntimeStartConfig.fromJsonString(config.copy(profiles = listOf(validEmojiProfile)).toJsonString())
+                .profiles
+                .single(),
+        )
+        val invalidConfigs =
+            listOf(
+                { profile.copy(label = "bad\uD800label") },
+                { profile.copy(label = "bad\uDC00label") },
+                { profile.copy(label = "bad\uD800") },
+                { profile.copy(label = "\uDC00\uD800") },
+                { config.copy(profiles = listOf(profile, profile.copy(port = 18081))) },
+                { config.copy(profiles = listOf(profile, profile.copy(id = "d".repeat(32)))) },
+                {
+                    config.copy(
+                        hosts =
+                            listOf(
+                                RuntimeHostEntry("api.example.com", "203.0.113.10"),
+                                RuntimeHostEntry("api.example.com", "203.0.113.11"),
+                            ),
+                    )
+                },
+            )
+        for (attempt in invalidConfigs) {
+            try {
+                attempt()
+                fail("Expected IllegalArgumentException for invalid RuntimeStartConfig/Profile")
+            } catch (_: IllegalArgumentException) {
+                // Expected fail-closed rejection.
+            }
+        }
     }
 }

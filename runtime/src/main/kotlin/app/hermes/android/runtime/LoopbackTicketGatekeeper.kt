@@ -300,7 +300,13 @@ internal class LoopbackTicketGatekeeper(
             }
             return
         }
+        val connectionTokens = connectionHeaderTokens(request)
+        if ("content-length" in connectionTokens || "transfer-encoding" in connectionTokens) {
+            writeJsonError(pair, 400, "Bad Request", "invalid_connection_header")
+            return
+        }
         val upstream = connectUpstream(pair, UPSTREAM_HTTP_READ_TIMEOUT_MS) ?: return
+        if (stopRequested.get() || pair.closed.get()) return
         val upstreamOut = upstream.getOutputStream()
         val requestBytes =
             buildString {
@@ -318,7 +324,13 @@ internal class LoopbackTicketGatekeeper(
                 append("\r\n")
                 for ((name, value) in request.headers) {
                     val lower = name.lowercase(Locale.ROOT)
-                    if (lower in STRIPPED_HTTP_REQUEST_HEADERS || lower.startsWith("proxy-")) continue
+                    if (
+                        lower in STRIPPED_HTTP_REQUEST_HEADERS ||
+                        lower in connectionTokens ||
+                        lower.startsWith("proxy-")
+                    ) {
+                        continue
+                    }
                     append(name)
                     append(": ")
                     append(value)
@@ -368,13 +380,7 @@ internal class LoopbackTicketGatekeeper(
         request: HttpRequestHead,
     ) {
         val upgrade = request.singleHeader("upgrade")
-        val connectionTokens =
-            request
-                .singleHeader("connection")
-                ?.split(',')
-                ?.map { it.trim().lowercase(Locale.ROOT) }
-                ?.filter { it.isNotEmpty() }
-                .orEmpty()
+        val connectionTokens = connectionHeaderTokens(request)
         val wsVersion = request.singleHeader("sec-websocket-version")
         val wsKey = request.singleHeader("sec-websocket-key").orEmpty()
         if (
@@ -384,7 +390,9 @@ internal class LoopbackTicketGatekeeper(
             "upgrade" !in connectionTokens ||
             wsVersion != "13" ||
             !isValidWebSocketKey(wsKey) ||
-            request.singleHeader(TICKET_HEADER) != null
+            request.singleHeader(TICKET_HEADER) != null ||
+            request.singleHeader("content-length") != null ||
+            request.singleHeader("transfer-encoding") != null
         ) {
             writeJsonError(pair, 400, "Bad Request", "invalid_ws_upgrade")
             return
@@ -430,6 +438,7 @@ internal class LoopbackTicketGatekeeper(
                 }
             }
         val upstream = connectUpstream(pair, UPSTREAM_HTTP_READ_TIMEOUT_MS) ?: return
+        if (stopRequested.get() || pair.closed.get()) return
         val upstreamOut = upstream.getOutputStream()
         val upgradeBytes =
             buildString {
@@ -563,12 +572,7 @@ internal class LoopbackTicketGatekeeper(
             socket.soTimeout = readTimeoutMs
             val accepted =
                 synchronized(stateLock) {
-                    if (stopRequested.get() || pair.closed.get()) {
-                        false
-                    } else {
-                        pair.upstream = socket
-                        true
-                    }
+                    !stopRequested.get() && pair.attachUpstreamIfOpen(socket)
                 }
             if (!accepted) {
                 runCatching { socket.close() }
@@ -658,6 +662,7 @@ internal class LoopbackTicketGatekeeper(
         pair: SocketPair,
     ) {
         val buf = ByteArray(IO_BUFFER_BYTES)
+        var sawEof = false
         while (!stopRequested.get() && !pair.closed.get()) {
             val read =
                 try {
@@ -667,7 +672,10 @@ internal class LoopbackTicketGatekeeper(
                 } catch (_: IOException) {
                     break
                 }
-            if (read < 0) break
+            if (read < 0) {
+                sawEof = true
+                break
+            }
             if (stopRequested.get() || pair.closed.get()) break
             try {
                 output.write(buf, 0, read)
@@ -675,6 +683,9 @@ internal class LoopbackTicketGatekeeper(
             } catch (_: IOException) {
                 break
             }
+        }
+        if (sawEof && !stopRequested.get() && !pair.closed.get()) {
+            pair.shutdownUpstreamOutput()
         }
     }
 
@@ -764,6 +775,7 @@ internal class LoopbackTicketGatekeeper(
             } ?: return null
         if (!statusLine.startsWith("HTTP/1.1 ") && !statusLine.startsWith("HTTP/1.0 ")) return null
         if (statusLine.length < 12) return null
+        if (statusLine.length != 12 && statusLine[12] != ' ') return null
         val codeToken = statusLine.substring(9, 12)
         val statusCode = codeToken.toIntOrNull()?.takeIf { it in 100..599 } ?: return null
         val headers = mutableListOf<Pair<String, String>>()
@@ -830,6 +842,15 @@ internal class LoopbackTicketGatekeeper(
         pair.writeClient(packet)
     }
 
+    private fun connectionHeaderTokens(request: HttpRequestHead): Set<String> =
+        request
+            .singleHeader("connection")
+            ?.split(',')
+            ?.map { it.trim().lowercase(Locale.ROOT) }
+            ?.filter { it.isNotEmpty() }
+            ?.toSet()
+            .orEmpty()
+
     private fun containsSecretHeaderValue(
         headers: List<Pair<String, String>>,
         secret: String,
@@ -890,11 +911,26 @@ internal class LoopbackTicketGatekeeper(
         val client: Socket,
     ) {
         private val writeLock = Any()
+        private val pairLock = Any()
         val closed = AtomicBoolean(false)
 
         @Volatile var ticket: AuthenticatedTicket? = null
 
-        @Volatile var upstream: Socket? = null
+        @Volatile private var upstreamSocket: Socket? = null
+
+        fun attachUpstreamIfOpen(socket: Socket): Boolean =
+            synchronized(pairLock) {
+                if (closed.get()) return false
+                upstreamSocket = socket
+                true
+            }
+
+        fun shutdownUpstreamOutput() {
+            val socket = synchronized(pairLock) { upstreamSocket }
+            if (socket != null) {
+                runCatching { socket.shutdownOutput() }
+            }
+        }
 
         fun writeClient(
             bytes: ByteArray,
@@ -913,9 +949,13 @@ internal class LoopbackTicketGatekeeper(
             }
 
         fun closeAndStop() {
-            closed.set(true)
+            val upstreamToClose: Socket?
+            synchronized(pairLock) {
+                closed.set(true)
+                upstreamToClose = upstreamSocket.also { upstreamSocket = null }
+            }
             runCatching { client.close() }
-            runCatching { upstream?.close() }
+            runCatching { upstreamToClose?.close() }
         }
     }
 
@@ -951,7 +991,8 @@ internal class LoopbackTicketGatekeeper(
                 "upgrade",
                 TICKET_HEADER,
             )
-        val STRIPPED_HTTP_REQUEST_HEADERS = setOf("connection", "host", "keep-alive", TICKET_HEADER)
+        val STRIPPED_HTTP_REQUEST_HEADERS =
+            setOf("connection", "host", "keep-alive", "te", "trailer", TICKET_HEADER)
         val STRIPPED_WS_REQUEST_HEADERS =
             setOf("connection", "host", "keep-alive", "sec-websocket-protocol", "upgrade", TICKET_HEADER)
         val STRIPPED_HTTP_RESPONSE_HEADERS = setOf("connection", "keep-alive", TICKET_HEADER)

@@ -27,6 +27,7 @@ import app.hermes.android.runtime.contract.StandaloneRuntimeProtocol
 import java.io.IOException
 import java.security.SecureRandom
 import java.util.Locale
+import java.util.concurrent.RejectedExecutionException
 
 /**
  * Dual-UID standalone runtime service.
@@ -227,6 +228,7 @@ class StandaloneRuntimeService : Service() {
         var statsMinGeneration = 0L
         var fallbackStats = EMPTY_GATEWAY_STATS
         var hostToStart: RuntimeGatewayBackend? = null
+        var hostToDispose: RuntimeGatewayBackend? = null
         var pendingUpstreamHost: RuntimeGatewayBackend? = null
 
         val immediateResponse =
@@ -236,60 +238,7 @@ class StandaloneRuntimeService : Service() {
                         try {
                             ensureRevocationStoreLoadedLocked(applicationContext)
                         } catch (failure: SecurityException) {
-                            if (code == StandaloneRuntimeProtocol.TX_ISSUE_TICKET && pendingUpstreamHost != null) {
-            val host = requireNotNull(pendingUpstreamHost)
-            val upstreamTicket =
-                try {
-                    host.mintUpstreamTicket(socketTicket)
-                } catch (failure: Exception) {
-                    throw IllegalStateException("Failed to mint upstream runtime ticket", failure)
-                }
-            return synchronized(runtimeLock) {
-                if (storeDirty) {
-                    throw SecurityException("Standalone runtime denied: revocation_store_unavailable")
-                }
-                if (state.stopped) {
-                    throw SecurityException("Standalone runtime denied: stopped")
-                }
-                if (state.gatewayHost !== host) {
-                    throw IllegalStateException("Standalone runtime gateway changed")
-                }
-                if (grant.grantId in sharedAuthorizer.revokedSnapshot()) {
-                    throw SecurityException("Standalone runtime denied: grant_revoked")
-                }
-                if (grant.revocationGeneration < sharedAuthorizer.minActiveGeneration()) {
-                    throw SecurityException("Standalone runtime denied: generation_revoked")
-                }
-                val commitNowEpochMs = System.currentTimeMillis()
-                if (grant.expiresAtEpochMs <= commitNowEpochMs) {
-                    throw SecurityException("Standalone runtime denied: grant_expired")
-                }
-                pruneExpiredTicketsLocked(commitNowEpochMs)
-                if (state.issuedTickets.size >= MAX_ACTIVE_TICKETS) {
-                    throw SecurityException("Standalone runtime denied: ticket_limit_reached")
-                }
-                val clientTicket = nextHexToken(TICKET_BYTES)
-                state.issuedTickets[clientTicket] =
-                    IssuedTicket(
-                        ticketId = clientTicket,
-                        grantId = grant.grantId,
-                        generation = grant.revocationGeneration,
-                        expiresAtEpochMs = grant.expiresAtEpochMs,
-                        socket = socketTicket,
-                        upstreamTicket = upstreamTicket,
-                    )
-                RuntimeTicketResponse(
-                    ticketId = clientTicket,
-                    grantId = grant.grantId,
-                    generation = grant.revocationGeneration,
-                    expiresAtEpochMs = grant.expiresAtEpochMs,
-                    serviceUid = serviceUid,
-                    callingUid = callingUid,
-                    socket = socketTicket,
-                ).toJsonString()
-            }
-        }
-        if (code == StandaloneRuntimeProtocol.TX_STOP) {
+                            if (code == StandaloneRuntimeProtocol.TX_STOP) {
                                 state.stopped = true
                                 state.issuedTickets.clear()
                                 hostToStop = state.gatewayHost.also { state.gatewayHost = null }
@@ -466,6 +415,7 @@ class StandaloneRuntimeService : Service() {
                                     ) ?: throw SecurityException(
                                         "Standalone runtime denied: gateway_engine_unconfigured",
                                     )
+                                hostToDispose = existing
                                 state.gatewayHost = created
                                 hostToStart = created
                             }
@@ -561,25 +511,38 @@ class StandaloneRuntimeService : Service() {
         }
         if (code == StandaloneRuntimeProtocol.TX_START_GATEWAY) {
             val host = requireNotNull(hostToStart)
+            if (hostToDispose != null) {
+                hostToDispose.stopAndAwait()
+                val preStartInvalidation =
+                    synchronized(runtimeLock) {
+                        when {
+                            state.stopped -> InvalidationReason.STOPPED
+                            state.gatewayHost !== host -> InvalidationReason.SUPERSEDED
+                            else -> InvalidationReason.NONE
+                        }
+                    }
+                if (preStartInvalidation != InvalidationReason.NONE) {
+                    disposeGatewayHost(host, clearIfCurrent = false)
+                    if (preStartInvalidation == InvalidationReason.STOPPED) {
+                        throw SecurityException("Standalone runtime denied: stopped")
+                    }
+                    throw IllegalStateException("Standalone runtime gateway start superseded")
+                }
+            }
             val boundPort =
                 try {
                     host.start()
                 } catch (failure: IOException) {
-                    synchronized(runtimeLock) {
-                        if (state.gatewayHost === host) {
-                            state.gatewayHost = null
-                        }
-                    }
+                    disposeGatewayHost(host, clearIfCurrent = true)
                     throw IllegalStateException("Failed to start loopback standalone gateway", failure)
                 } catch (failure: IllegalStateException) {
-                    val stopped =
-                        synchronized(runtimeLock) {
-                            val wasStopped = state.stopped
-                            if (state.gatewayHost === host) {
-                                state.gatewayHost = null
-                            }
-                            wasStopped
-                        }
+                    val stopped = disposeGatewayHost(host, clearIfCurrent = true)
+                    if (stopped) {
+                        throw SecurityException("Standalone runtime denied: stopped", failure)
+                    }
+                    throw IllegalStateException("Standalone runtime gateway start superseded", failure)
+                } catch (failure: RejectedExecutionException) {
+                    val stopped = disposeGatewayHost(host, clearIfCurrent = true)
                     if (stopped) {
                         throw SecurityException("Standalone runtime denied: stopped", failure)
                     }
@@ -596,12 +559,7 @@ class StandaloneRuntimeService : Service() {
                     }
                 }
             if (invalidatedState != InvalidationReason.NONE) {
-                val finalStats = host.stopAndAwait()
-                synchronized(runtimeLock) {
-                    if (state.gatewayHost == null) {
-                        state.lastGatewayStats = finalStats
-                    }
-                }
+                disposeGatewayHost(host, clearIfCurrent = false)
                 if (invalidatedState == InvalidationReason.STOPPED) {
                     throw SecurityException("Standalone runtime denied: stopped")
                 }
@@ -629,6 +587,26 @@ class StandaloneRuntimeService : Service() {
             ).toJsonString()
         }
         return requireNotNull(immediateResponse)
+    }
+
+    private fun disposeGatewayHost(
+        host: RuntimeGatewayBackend,
+        clearIfCurrent: Boolean,
+    ): Boolean {
+        val wasStopped =
+            synchronized(runtimeLock) {
+                if (clearIfCurrent && state.gatewayHost === host) {
+                    state.gatewayHost = null
+                }
+                state.stopped
+            }
+        val finalStats = host.stopAndAwait()
+        synchronized(runtimeLock) {
+            if (state.gatewayHost == null) {
+                state.lastGatewayStats = finalStats
+            }
+        }
+        return wasStopped
     }
 
     private fun validateLiveTicket(

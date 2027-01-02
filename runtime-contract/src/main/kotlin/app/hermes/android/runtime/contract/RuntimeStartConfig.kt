@@ -26,7 +26,11 @@ data class RuntimeStartProfile(
     init {
         require(PROFILE_ID_PATTERN.matches(id)) { "Invalid profile id" }
         val trimmed = label.trim()
-        require(trimmed.length in 1..80 && trimmed.none { it.code < 32 || it.code in 127..159 }) {
+        require(
+            trimmed.length in 1..80 &&
+                trimmed.none { it.code < 32 || it.code in 127..159 } &&
+                RuntimeStartConfig.hasOnlyValidSurrogatePairs(trimmed),
+        ) {
             "Invalid profile label"
         }
         require("://" !in trimmed) { "Profile label must not contain a URL" }
@@ -92,7 +96,10 @@ data class RuntimeStartConfig(
             "Invalid exportOwner"
         }
         require(profiles.size <= MAX_PROFILES) { "Too many profiles: ${profiles.size}" }
+        require(profiles.map { it.id }.toSet().size == profiles.size) { "Duplicate profile id" }
+        require(profiles.map { it.port }.toSet().size == profiles.size) { "Duplicate profile port" }
         require(hosts.size <= MAX_HOSTS) { "Too many hosts: ${hosts.size}" }
+        require(hosts.map { it.host }.toSet().size == hosts.size) { "Duplicate host entry hostname" }
         require(ZONE_PATTERN.matches(zone) && !zone.startsWith('/')) { "Invalid timezone" }
         require(login == null || login in VALID_ACCOUNT_LOGINS) { "Invalid login provider" }
         require(RuntimeStartProfile.MODEL_ID_PATTERN.matches(model) && "://" !in model) {
@@ -273,6 +280,24 @@ data class RuntimeStartConfig(
                 host = map["host"] as? String ?: error("host entry hostname must be a string"),
                 ip = map["ip"] as? String ?: error("host entry ip must be a string"),
             )
+        }
+
+        internal fun hasOnlyValidSurrogatePairs(value: String): Boolean {
+            var index = 0
+            while (index < value.length) {
+                val ch = value[index]
+                if (ch.isHighSurrogate()) {
+                    if (index + 1 >= value.length || !value[index + 1].isLowSurrogate()) {
+                        return false
+                    }
+                    index += 2
+                } else if (ch.isLowSurrogate()) {
+                    return false
+                } else {
+                    index += 1
+                }
+            }
+            return true
         }
 
         fun isValidHostname(host: String): Boolean =

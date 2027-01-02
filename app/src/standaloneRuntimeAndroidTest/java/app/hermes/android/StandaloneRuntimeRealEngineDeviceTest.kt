@@ -50,6 +50,7 @@ import org.junit.FixMethodOrder
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.MethodSorters
+import java.io.File
 import java.net.Proxy
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -340,14 +341,22 @@ class StandaloneRuntimeRealEngineDeviceTest {
                                 client.startGateway(adminGrant, userId, deviceId, botScope, startConfig)
                             }
                         }
-                    val runtimeUid =
+                    val runtimeAppInfo =
                         context.packageManager
                             .getApplicationInfo(runtimePackage, PackageManager.ApplicationInfoFlags.of(0L))
-                            .uid
+                    val runtimeUid = runtimeAppInfo.uid
                     assertNotEquals("serviceUid must differ from caller UID", Process.myUid(), start.serviceUid)
                     assertEquals(runtimeUid, start.serviceUid)
                     assertTrue(start.gatewayRunning)
                     assertTrue(PhoneProtocol.instance.matches(start.home))
+                    val runtimeTempDir = File(requireNotNull(runtimeAppInfo.dataDir), "cache/gt")
+                    val sampleSocket = File(runtimeTempDir, "pymp-12345678/listener-12345678")
+                    val sampleSocketBytes = sampleSocket.absolutePath.toByteArray(Charsets.UTF_8).size
+                    assertTrue(
+                        "Expected sun_path < $UNIX_SUN_PATH_LIMIT_BYTES bytes for ${sampleSocket.absolutePath} " +
+                            "(was $sampleSocketBytes)",
+                        sampleSocketBytes < UNIX_SUN_PATH_LIMIT_BYTES,
+                    )
 
                     // 1. Full real upstream Hermes v1.1.2 turn via PhoneAccess + Api + NativeGateway.
                     val binding =
@@ -802,5 +811,6 @@ class StandaloneRuntimeRealEngineDeviceTest {
 
     private companion object {
         const val LIVE_GEN_PROBE = 1_000_000L
+        const val UNIX_SUN_PATH_LIMIT_BYTES = 108
     }
 }

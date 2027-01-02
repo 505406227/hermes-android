@@ -14,9 +14,9 @@ import java.io.IOException
  * Opt-in [PhoneGatewayBinding] backed by the dual-UID [StandaloneRuntimeBridge].
  *
  * Bridges `:app`'s unmodified `PhoneAccess` + `Api` + `NativeGateway` protocol to the standalone
- * `:runtime` APK without duplicating chat, turn, or tool logic. Slice 2 does not host a push/relay
- * server inside `:runtime`, so [sampleRelay] returns an empty snapshot while connected and fails
- * closed with [GatewayIssue] once closed or stopped.
+ * `:runtime` APK without duplicating chat, turn, or tool logic. `:runtime` does not host a
+ * push/relay server, so [sampleRelay] returns an empty snapshot while connected and fails closed
+ * with [GatewayIssue] once closed or stopped.
  */
 internal class StandalonePhoneBinding(
     private val bridge: StandaloneRuntimeBridge,
@@ -93,7 +93,7 @@ internal class StandalonePhoneBinding(
         if (!alive) {
             throw GatewayIssue("closed")
         }
-        // Slice 2 hosts no relay monitor inside `:runtime`; fail closed above and report empty events.
+        // `:runtime` hosts no relay monitor; fail closed above and report empty events.
         return JSONObject()
             .put("generation", generation)
             .put("subject", subject)

@@ -9,8 +9,10 @@ import app.hermes.android.runtime.engine.ProotGatewayRunner
 import app.hermes.android.runtime.engine.ProotGatewaySession
 import app.hermes.android.runtime.engine.ProotPaths
 import java.io.File
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -35,6 +37,8 @@ internal class ProotRuntimeGatewayBackend(
     private val stateLock = Any()
     private val startLock = Any()
     private val permanentlyStopped = AtomicBoolean(false)
+    private val stopStarted = AtomicBoolean(false)
+    private val stopDoneLatch = CountDownLatch(1)
     private val running = AtomicBoolean(false)
     private val lastRevokedRejects = AtomicInteger(0)
     private val activeStartProcess = AtomicReference<Process?>(null)
@@ -114,6 +118,9 @@ internal class ProotRuntimeGatewayBackend(
                     applyModel = startConfig.applyModel,
                 )
 
+            if (permanentlyStopped.get()) {
+                throw IllegalStateException("gateway_stopped")
+            }
             val startedSession =
                 try {
                     runner.startSession(
@@ -126,10 +133,35 @@ internal class ProotRuntimeGatewayBackend(
                         shutdownGraceSeconds = ProotGatewayRunner.DEFAULT_SHUTDOWN_GRACE_SECONDS,
                         forceDestroyWaitSeconds = ProotGatewayRunner.DEFAULT_FORCE_DESTROY_WAIT_SECONDS,
                         isCancelled = permanentlyStopped::get,
-                        onProcessStarted = { activeStartProcess.set(it) },
+                        onProcessStarted = { proc ->
+                            val cancelled =
+                                synchronized(stateLock) {
+                                    if (permanentlyStopped.get()) {
+                                        true
+                                    } else {
+                                        activeStartProcess.set(proc)
+                                        false
+                                    }
+                                }
+                            if (cancelled) {
+                                terminateProcess(proc)
+                                throw IllegalStateException("gateway_stopped")
+                            }
+                        },
                     )
+                } catch (failure: RejectedExecutionException) {
+                    val orphan = synchronized(stateLock) { activeStartProcess.getAndSet(null) }
+                    if (orphan != null) {
+                        terminateProcess(orphan)
+                    }
+                    if (permanentlyStopped.get()) {
+                        throw IllegalStateException("gateway_stopped", failure)
+                    }
+                    throw failure
                 } catch (failure: Throwable) {
-                    activeStartProcess.set(null)
+                    synchronized(stateLock) {
+                        activeStartProcess.set(null)
+                    }
                     throw failure
                 }
             val startedGatekeeper =
@@ -142,6 +174,7 @@ internal class ProotRuntimeGatewayBackend(
                 try {
                     startedGatekeeper.start()
                 } catch (failure: Throwable) {
+                    startedGatekeeper.stopAndAwait()
                     startedSession.stop()
                     throw failure
                 }
@@ -173,7 +206,14 @@ internal class ProotRuntimeGatewayBackend(
                 check(!permanentlyStopped.get() && running.get()) { "gateway_stopped" }
                 session ?: throw IllegalStateException("gateway_stopped")
             }
-        return activeSession.requestTicket(socket = socket)
+        return try {
+            activeSession.requestTicket(socket = socket)
+        } catch (failure: RejectedExecutionException) {
+            if (permanentlyStopped.get()) {
+                throw IllegalStateException("gateway_stopped", failure)
+            }
+            throw failure
+        }
     }
 
     override fun stats(): GatewayRuntimeStats {
@@ -197,41 +237,57 @@ internal class ProotRuntimeGatewayBackend(
     }
 
     override fun stopAndAwait(): GatewayRuntimeStats {
-        val activeGatekeeper: LoopbackTicketGatekeeper?
-        val activeSession: ProotGatewaySession?
-        val startingProcess: Process?
-        synchronized(stateLock) {
-            permanentlyStopped.set(true)
-            running.set(false)
-            activeGatekeeper = gatekeeper.also { gatekeeper = null }
-            activeSession = session.also { session = null }
-            startingProcess = activeStartProcess.getAndSet(null)
-        }
-        if (activeGatekeeper != null) {
-            lastRevokedRejects.set(activeGatekeeper.stopAndAwait())
-        }
-        if (activeSession != null) {
-            activeSession.stop()
-        } else if (startingProcess != null) {
-            runCatching { startingProcess.outputStream.close() }
-            if (startingProcess.isAlive &&
-                !startingProcess.waitFor(ProotGatewayRunner.DEFAULT_SHUTDOWN_GRACE_SECONDS, TimeUnit.SECONDS)
-            ) {
-                startingProcess.destroy()
-                if (!startingProcess.waitFor(
-                        ProotGatewayRunner.DEFAULT_FORCE_DESTROY_WAIT_SECONDS,
-                        TimeUnit.SECONDS,
-                    )
-                ) {
-                    startingProcess.destroyForcibly()
-                    runCatching { startingProcess.waitFor(2L, TimeUnit.SECONDS) }
-                }
+        permanentlyStopped.set(true)
+        if (!stopStarted.compareAndSet(false, true)) {
+            try {
+                stopDoneLatch.await()
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
             }
-            runCatching { startingProcess.inputStream.close() }
-            runCatching { startingProcess.errorStream.close() }
+            return stats()
         }
-        io.shutdownNow()
-        watchdog.shutdownNow()
-        return stats()
+        try {
+            val activeGatekeeper: LoopbackTicketGatekeeper?
+            val activeSession: ProotGatewaySession?
+            val startingProcess: Process?
+            synchronized(stateLock) {
+                running.set(false)
+                activeGatekeeper = gatekeeper.also { gatekeeper = null }
+                activeSession = session.also { session = null }
+                startingProcess = activeStartProcess.getAndSet(null)
+            }
+            if (activeGatekeeper != null) {
+                lastRevokedRejects.set(activeGatekeeper.stopAndAwait())
+            }
+            if (activeSession != null) {
+                activeSession.stop()
+            } else if (startingProcess != null) {
+                terminateProcess(startingProcess)
+            }
+            return stats()
+        } finally {
+            io.shutdownNow()
+            watchdog.shutdownNow()
+            stopDoneLatch.countDown()
+        }
+    }
+
+    private fun terminateProcess(process: Process) {
+        runCatching { process.outputStream.close() }
+        if (process.isAlive &&
+            !process.waitFor(ProotGatewayRunner.DEFAULT_SHUTDOWN_GRACE_SECONDS, TimeUnit.SECONDS)
+        ) {
+            process.destroy()
+            if (!process.waitFor(
+                    ProotGatewayRunner.DEFAULT_FORCE_DESTROY_WAIT_SECONDS,
+                    TimeUnit.SECONDS,
+                )
+            ) {
+                process.destroyForcibly()
+                runCatching { process.waitFor(2L, TimeUnit.SECONDS) }
+            }
+        }
+        runCatching { process.inputStream.close() }
+        runCatching { process.errorStream.close() }
     }
 }
