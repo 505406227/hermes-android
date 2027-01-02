@@ -323,6 +323,13 @@ android {
         sourceSets.getByName("androidTest") {
             kotlin.directories.add("src/standaloneRuntimeAndroidTest/java")
         }
+    } else {
+        sourceSets.getByName("main") {
+            kotlin.directories.add("src/standaloneRuntimeDisabled/java")
+        }
+        sourceSets.getByName("test") {
+            kotlin.directories.add("src/standaloneRuntimeDisabledTest/java")
+        }
     }
     packaging.jniLibs {
         useLegacyPackaging = true
