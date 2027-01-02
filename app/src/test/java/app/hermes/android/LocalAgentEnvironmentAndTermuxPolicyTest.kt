@@ -198,14 +198,18 @@ class LocalAgentEnvironmentAndTermuxPolicyTest {
     @Test
     fun termuxLaunchPolicyFailsClosedAndAllowsOnlyFixedLifecycleArgs() {
         val now = 1_000_000L
-        val validGrant =
-            TermuxRunCommandGrant(
-                userId = "user-1",
-                botScope = "bot-main",
-                allowedActions = setOf(TermuxGatewayAction.START_GATEWAY, TermuxGatewayAction.CHECK_STATUS),
-                expiresAtEpochMs = now + 60_000L,
-                userOptedIn = true,
-            )
+
+        fun makeGrant(
+            userId: String = "user-1",
+            botScope: String = "bot-main",
+            allowedActions: Set<TermuxGatewayAction> =
+                setOf(TermuxGatewayAction.START_GATEWAY, TermuxGatewayAction.CHECK_STATUS),
+            expiresAtEpochMs: Long = now + 60_000L,
+            userOptedIn: Boolean = true,
+            revoked: Boolean = false,
+        ) = TermuxRunCommandGrant(userId, botScope, allowedActions, expiresAtEpochMs, userOptedIn, revoked)
+
+        val validGrant = makeGrant()
 
         assertEquals(
             TermuxLaunchDecision.Denied(TermuxLaunchDenial.GRANT_MISSING),
@@ -221,7 +225,7 @@ class LocalAgentEnvironmentAndTermuxPolicyTest {
             TermuxLaunchDecision.Denied(TermuxLaunchDenial.NOT_OPTED_IN),
             TermuxGatewayLaunchPolicy.authorize(
                 action = TermuxGatewayAction.CHECK_STATUS,
-                grant = validGrant.copy(userOptedIn = false),
+                grant = makeGrant(userOptedIn = false),
                 userId = "user-1",
                 botScope = "bot-main",
                 nowEpochMs = now,
@@ -261,8 +265,8 @@ class LocalAgentEnvironmentAndTermuxPolicyTest {
                 Triple(validGrant, "user-1", "bot-other"),
                 Triple(validGrant, "   ", "bot-main"),
                 Triple(validGrant, "user-1", ""),
-                Triple(validGrant.copy(userId = ""), "", "bot-main"),
-                Triple(validGrant.copy(botScope = " "), "user-1", " "),
+                Triple(makeGrant(userId = ""), "", "bot-main"),
+                Triple(makeGrant(botScope = " "), "user-1", " "),
             )
         for ((grant, userId, botScope) in scopeMismatches) {
             assertFalse(grant.allows(TermuxGatewayAction.CHECK_STATUS, userId, botScope, now))
@@ -315,7 +319,18 @@ class LocalAgentEnvironmentAndTermuxPolicyTest {
             )
         }
 
-        val allActionsGrant = validGrant.copy(allowedActions = TermuxGatewayAction.entries.toSet())
+        val mutableSource = mutableSetOf(TermuxGatewayAction.CHECK_STATUS)
+        val isolatedGrant = makeGrant(allowedActions = mutableSource)
+        mutableSource.add(TermuxGatewayAction.STOP_GATEWAY)
+        assertFalse(isolatedGrant.allows(TermuxGatewayAction.STOP_GATEWAY, "user-1", "bot-main", now))
+        assertThrows(UnsupportedOperationException::class.java) {
+            (isolatedGrant.allowedActions as MutableSet<TermuxGatewayAction>).add(TermuxGatewayAction.STOP_GATEWAY)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            TermuxLaunchDecision.Permitted(TermuxGatewayAction.CHECK_STATUS, "sh", listOf("-c", "id"))
+        }
+
+        val allActionsGrant = makeGrant(allowedActions = TermuxGatewayAction.entries.toSet())
         val expectedArgs =
             mapOf(
                 TermuxGatewayAction.START_GATEWAY to listOf("gateway", "start"),
@@ -339,6 +354,9 @@ class LocalAgentEnvironmentAndTermuxPolicyTest {
             assertEquals(args, permitted.arguments)
             assertFalse(permitted.arguments.contains("-c"))
             assertFalse(permitted.executable in setOf("sh", "/bin/sh", "bash"))
+            assertThrows(UnsupportedOperationException::class.java) {
+                (permitted.arguments as MutableList<String>).add("--evil")
+            }
         }
     }
 }

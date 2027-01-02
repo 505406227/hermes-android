@@ -2,6 +2,8 @@ package app.hermes.android
 
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.util.Collections
+import java.util.EnumSet
 import java.util.Locale
 
 private const val TERMUX_LOOPBACK_HOST = "127.0.0.1"
@@ -9,9 +11,9 @@ private const val TERMUX_MIN_PORT = 1024
 private const val TERMUX_MAX_PORT = 65535
 private const val HERMES_EXECUTABLE = "hermes"
 
-private val START_GATEWAY_ARGS = listOf("gateway", "start")
-private val STOP_GATEWAY_ARGS = listOf("gateway", "stop")
-private val CHECK_STATUS_ARGS = listOf("gateway", "status")
+private val START_GATEWAY_ARGS: List<String> = java.util.List.of("gateway", "start")
+private val STOP_GATEWAY_ARGS: List<String> = java.util.List.of("gateway", "stop")
+private val CHECK_STATUS_ARGS: List<String> = java.util.List.of("gateway", "status")
 
 /**
  * Result of validating a Companion Termux native Hermes Gateway loopback endpoint.
@@ -166,14 +168,21 @@ internal enum class TermuxGatewayAction {
 }
 
 /** Scoped, revocable, expiring opt-in grant for Termux `RUN_COMMAND` gateway lifecycle actions. */
-internal data class TermuxRunCommandGrant(
+internal class TermuxRunCommandGrant(
     val userId: String,
     val botScope: String,
-    val allowedActions: Set<TermuxGatewayAction>,
+    allowedActions: Set<TermuxGatewayAction>,
     val expiresAtEpochMs: Long,
-    val userOptedIn: Boolean,
+    val userOptedIn: Boolean = false,
     val revoked: Boolean = false,
 ) {
+    val allowedActions: Set<TermuxGatewayAction> =
+        if (allowedActions.isEmpty()) {
+            emptySet()
+        } else {
+            Collections.unmodifiableSet(EnumSet.copyOf(allowedActions))
+        }
+
     fun allows(
         action: TermuxGatewayAction,
         userId: String,
@@ -189,7 +198,15 @@ internal data class TermuxRunCommandGrant(
             this.botScope == botScope &&
             action in allowedActions
 
-    fun revoke(): TermuxRunCommandGrant = copy(revoked = true)
+    fun revoke(): TermuxRunCommandGrant =
+        TermuxRunCommandGrant(
+            userId = userId,
+            botScope = botScope,
+            allowedActions = allowedActions,
+            expiresAtEpochMs = expiresAtEpochMs,
+            userOptedIn = userOptedIn,
+            revoked = true,
+        )
 }
 
 internal sealed interface TermuxLaunchDecision {
@@ -197,9 +214,22 @@ internal sealed interface TermuxLaunchDecision {
         val action: TermuxGatewayAction,
         val executable: String,
         val arguments: List<String>,
-    ) : TermuxLaunchDecision
+    ) : TermuxLaunchDecision {
+        init {
+            require(executable == HERMES_EXECUTABLE) { "Executable must be fixed hermes binary" }
+            val expectedArgs =
+                when (action) {
+                    TermuxGatewayAction.START_GATEWAY -> START_GATEWAY_ARGS
+                    TermuxGatewayAction.STOP_GATEWAY -> STOP_GATEWAY_ARGS
+                    TermuxGatewayAction.CHECK_STATUS -> CHECK_STATUS_ARGS
+                }
+            require(arguments == expectedArgs) { "Arguments must match allowlisted lifecycle args" }
+        }
+    }
 
-    data class Denied(val reason: TermuxLaunchDenial) : TermuxLaunchDecision
+    data class Denied(
+        val reason: TermuxLaunchDenial,
+    ) : TermuxLaunchDecision
 }
 
 internal enum class TermuxLaunchDenial {
