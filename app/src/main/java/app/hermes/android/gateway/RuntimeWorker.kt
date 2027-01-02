@@ -7,15 +7,21 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.BufferedWriter
+import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.util.TimeZone
 import java.util.UUID
@@ -26,30 +32,57 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /**
- * Integrity manifest generation, verification, staging cleanup, and quarantine recovery for
- * the immutable extracted PRoot runtime directory (`filesDir/runtime/guest-<sha256>`).
+ * Integrity verification, staging extraction, atomic swap, and rollback recovery for the
+ * immutable extracted PRoot runtime directory (`filesDir/runtime/guest-<sha256>`).
+ *
+ * Verification is anchored to the APK build-time immutable `assets/runtime-manifest.sha256`
+ * covering every regular file (SHA-256 and byte size) and every symlink (exact relative target
+ * validated not to escape the runtime root). The local `integrity.sha256` file inside `root` is
+ * never trusted on its own; it must match the APK manifest verbatim and every manifest entry is
+ * verified against the extracted tree.
  */
 internal object RuntimeIntegrity {
     internal class NoSpace : IOException()
 
+    internal sealed interface ManifestEntry {
+        data class FileEntry(
+            val sha256: String,
+            val size: Long,
+        ) : ManifestEntry
+
+        data class SymlinkEntry(
+            val target: String,
+        ) : ManifestEntry
+    }
+
+    internal class RuntimeManifest(
+        val archiveId: String,
+        val entries: Map<String, ManifestEntry>,
+        val canonicalText: String,
+    )
+
     internal const val MANIFEST_NAME = "integrity.sha256"
     internal const val READY_NAME = "ready"
     internal const val MIN_USABLE_BYTES = 480L * 1024 * 1024
-    internal const val MAX_MANIFEST_BYTES = 64L * 1024
+    internal const val MAX_MANIFEST_BYTES = 16L * 1024 * 1024
+    internal const val MAX_MANIFEST_ENTRIES = 200_000
+    internal const val MAX_MANIFEST_LINE_CHARS = 4096
     private const val ARCHIVE_ID_PREFIX = "archive-id "
     private const val UNPACK_PREFIX = "unpack-"
     private const val CORRUPT_PREFIX = "corrupt-"
     private const val PYTHON3_PATH = "usr/local/bin/python3"
     private const val PYTHON314_PATH = "usr/local/bin/python3.14"
+    private const val IO_BUFFER_BYTES = 64 * 1024
+    private const val MAX_SIZE_DIGITS = 20
+    private val BAD_LINK_TARGET_CHARS = charArrayOf(' ', '\t', '\r', '\n', '\u0000', '\\')
 
     internal val guestName = Regex("guest-[0-9a-f]{64}")
     private val unpackDirName = Regex("unpack-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
     private val corruptDirName = Regex("corrupt-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
-    private val manifestEntryRegex = Regex("([0-9a-f]{64})  (.+)")
 
-    // Core regular non-symlink files verified required by gateway/runtime/runtime_payload.py and verify_abi.py.
-    // `usr/local/bin/python3` is typically a symlink to `python3.14` in the OCI Python image, so it is validated
-    // separately as either an in-root symlink to `usr/local/bin/python3.14` or a hashed regular file.
+    // Minimum required regular files expected to be present in every valid Hermes runtime manifest.
+    // Full verification validates every file and symlink listed in assets/runtime-manifest.sha256,
+    // not just this subset. `usr/local/bin/python3` may be a regular file or a symlink to `python3.14`.
     internal val REQUIRED_CORE_FILES: List<String> =
         listOf(
             "app/hermes_cli/main.py",
@@ -64,32 +97,38 @@ internal object RuntimeIntegrity {
     internal fun ensureRuntime(
         parent: File,
         archiveId: String,
+        expectedManifest: String,
         usableSpaceBytes: (File) -> Long = { it.usableSpace },
         extractArchive: (File) -> Unit,
+        moveDirectory: (File, File) -> Unit = ::moveDirectoryDefault,
     ): File {
         require(guestName.matches(archiveId))
+        val manifest =
+            requireNotNull(parseManifest(expectedManifest, archiveId)) {
+                "Invalid runtime manifest for $archiveId"
+            }
         check(!Files.isSymbolicLink(parent.toPath()))
         check(parent.isDirectory || parent.mkdirs())
         check(!Files.isSymbolicLink(parent.toPath()) && parent.isDirectory)
         cleanStagingDirs(parent)
         val root = File(parent, archiveId)
         val parentCanonical = parent.canonicalFile
-        if (Files.isSymbolicLink(root.toPath())) {
-            Files.deleteIfExists(root.toPath())
-        } else if (root.exists()) {
+        val rootPath = root.toPath()
+        if (!Files.isSymbolicLink(rootPath) && root.isDirectory) {
             check(root.canonicalFile.parentFile == parentCanonical)
-            if (verifyInstalled(parent, root, archiveId)) return root
-            quarantineAndRemove(parent, root)
+            if (verifyInstalledTree(parent, root, archiveId, manifest)) return root
         }
+        // Check free space and stage/verify the replacement BEFORE moving or deleting any existing root.
         if (usableSpaceBytes(parent) < MIN_USABLE_BYTES) throw NoSpace()
         val tmp = File(parent, UNPACK_PREFIX + UUID.randomUUID())
         check(tmp.mkdir())
         try {
             extractArchive(tmp)
-            writeManifest(tmp, archiveId)
+            check(verifyStagingTree(tmp, manifest)) { "Extracted runtime failed manifest verification" }
+            writeManifest(tmp, manifest)
             val readyFile = File(tmp, READY_NAME)
             check(!Files.isSymbolicLink(readyFile.toPath()) && readyFile.createNewFile())
-            check(tmp.renameTo(root))
+            swapIntoPlace(parent, tmp, root, moveDirectory)
         } finally {
             if (tmp.exists() || Files.isSymbolicLink(tmp.toPath())) removeTree(tmp)
         }
@@ -100,42 +139,78 @@ internal object RuntimeIntegrity {
         parent: File,
         root: File,
         archiveId: String,
+        expectedManifest: String,
     ): Boolean {
         if (!guestName.matches(archiveId)) return false
-        return runCatching {
-            if (Files.isSymbolicLink(parent.toPath()) || !parent.isDirectory) return@runCatching false
-            if (Files.isSymbolicLink(root.toPath()) || !root.isDirectory) return@runCatching false
-            val parentCanonical = parent.canonicalFile
-            val rootCanonical = root.canonicalFile
-            if (rootCanonical.parentFile != parentCanonical || rootCanonical.name != archiveId) return@runCatching false
-            val readyFile = File(root, READY_NAME)
-            if (Files.isSymbolicLink(readyFile.toPath()) || !readyFile.isFile) return@runCatching false
-            if (readyFile.canonicalFile != File(rootCanonical, READY_NAME)) return@runCatching false
-            val manifestFile = File(root, MANIFEST_NAME)
-            if (Files.isSymbolicLink(manifestFile.toPath()) || !manifestFile.isFile) return@runCatching false
-            if (manifestFile.canonicalFile != File(rootCanonical, MANIFEST_NAME)) return@runCatching false
-            val raw = readBoundedUtf8(manifestFile, MAX_MANIFEST_BYTES) ?: return@runCatching false
-            if ('\r' in raw || '\u0000' in raw) return@runCatching false
-            val lines = raw.split('\n').let { parts -> if (parts.lastOrNull() == "") parts.dropLast(1) else parts }
-            if (lines.size < 1 + REQUIRED_CORE_FILES.size) return@runCatching false
-            if (lines.first() != "$ARCHIVE_ID_PREFIX$archiveId") return@runCatching false
-            val entries = linkedMapOf<String, String>()
-            for (line in lines.drop(1)) {
-                val match = manifestEntryRegex.matchEntire(line) ?: return@runCatching false
-                val digest = match.groupValues[1]
-                val relPath = match.groupValues[2]
-                if (!isSafeRelativePath(relPath)) return@runCatching false
-                if (entries.put(relPath, digest) != null) return@runCatching false
+        val manifest = parseManifest(expectedManifest, archiveId) ?: return false
+        return verifyInstalledTree(parent, root, archiveId, manifest)
+    }
+
+    internal fun verifyStagingTree(
+        tmp: File,
+        archiveId: String,
+        expectedManifest: String,
+    ): Boolean {
+        if (!guestName.matches(archiveId)) return false
+        val manifest = parseManifest(expectedManifest, archiveId) ?: return false
+        return verifyStagingTree(tmp, manifest)
+    }
+
+    internal fun parseManifest(
+        raw: String,
+        archiveId: String,
+    ): RuntimeManifest? {
+        if (!guestName.matches(archiveId)) return null
+        if (raw.isEmpty() || raw.length > MAX_MANIFEST_BYTES) return null
+        val entries = linkedMapOf<String, ManifestEntry>()
+        val canonical = StringBuilder(raw.length + 1)
+        var pos = 0
+        var lineIndex = 0
+        var previousPath: String? = null
+        while (pos < raw.length) {
+            val nl = raw.indexOf('\n', pos)
+            val end = if (nl >= 0) nl else raw.length
+            val lineLen = end - pos
+            if (lineLen <= 0 || lineLen > MAX_MANIFEST_LINE_CHARS) return null
+            val line = raw.substring(pos, end)
+            if ('\r' in line || '\u0000' in line) return null
+            if (lineIndex == 0) {
+                if (line != "$ARCHIVE_ID_PREFIX$archiveId") return null
+            } else {
+                if (entries.size >= MAX_MANIFEST_ENTRIES) return null
+                val parsedEntry = parseManifestEntry(line) ?: return null
+                val (relPath, entry) = parsedEntry
+                if (previousPath != null && relPath <= previousPath) return null
+                previousPath = relPath
+                entries[relPath] = entry
             }
-            if (!entries.keys.containsAll(REQUIRED_CORE_FILES)) return@runCatching false
-            val python3 = resolvePython3Entry(root, rootCanonical) ?: return@runCatching false
-            if (!Files.isSymbolicLink(python3.toPath()) && PYTHON3_PATH !in entries) return@runCatching false
-            for ((relPath, expectedDigest) in entries) {
-                val file = resolveSafeRegularFile(root, rootCanonical, relPath) ?: return@runCatching false
-                if (sha256Hex(file) != expectedDigest) return@runCatching false
+            canonical.append(line).append('\n')
+            lineIndex++
+            pos = if (nl >= 0) nl + 1 else raw.length
+            // Reject an extra trailing empty line (e.g., ending with "\n\n").
+            if (nl >= 0 && pos == raw.length) break
+            if (nl >= 0 && raw[pos] == '\n') return null
+        }
+        val canonicalText = canonical.toString()
+        if (canonicalText.toByteArray(Charsets.UTF_8).size > MAX_MANIFEST_BYTES) return null
+        if (entries.isEmpty()) return null
+        for (relPath in entries.keys) {
+            var slash = relPath.lastIndexOf('/')
+            while (slash > 0) {
+                if (relPath.substring(0, slash) in entries) return null
+                slash = relPath.lastIndexOf('/', slash - 1)
             }
-            true
-        }.getOrDefault(false)
+        }
+        for (corePath in REQUIRED_CORE_FILES) {
+            if (entries[corePath] !is ManifestEntry.FileEntry) return null
+        }
+        val python3Entry = entries[PYTHON3_PATH] ?: return null
+        if (python3Entry is ManifestEntry.SymlinkEntry &&
+            resolveNormalizedTarget(PYTHON3_PATH, python3Entry.target) != PYTHON314_PATH
+        ) {
+            return null
+        }
+        return RuntimeManifest(archiveId = archiveId, entries = entries, canonicalText = canonicalText)
     }
 
     internal fun cleanStagingDirs(parent: File) {
@@ -156,7 +231,7 @@ internal object RuntimeIntegrity {
     internal fun sha256Hex(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { input ->
-            val buf = ByteArray(64 * 1024)
+            val buf = ByteArray(IO_BUFFER_BYTES)
             while (true) {
                 val read = input.read(buf)
                 if (read < 0) break
@@ -166,59 +241,234 @@ internal object RuntimeIntegrity {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    private fun quarantineAndRemove(
+    internal fun readBoundedUtf8(
+        input: InputStream,
+        maxBytes: Long,
+    ): String? {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0L
+        while (true) {
+            val read = input.read(buf)
+            if (read < 0) break
+            total += read
+            if (total > maxBytes) return null
+            out.write(buf, 0, read)
+        }
+        if (total == 0L) return null
+        val decoder =
+            Charsets.UTF_8
+                .newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+        return runCatching { decoder.decode(ByteBuffer.wrap(out.toByteArray())).toString() }.getOrNull()
+    }
+
+    private fun verifyStagingTree(
+        tmp: File,
+        manifest: RuntimeManifest,
+    ): Boolean =
+        runCatching {
+            val tmpPath = tmp.toPath()
+            if (Files.isSymbolicLink(tmpPath) || !tmp.isDirectory) return@runCatching false
+            verifyTreeEntries(tmp, tmp.canonicalFile, manifest, allowedRootFiles = emptySet())
+        }.getOrDefault(false)
+
+    private fun verifyInstalledTree(
         parent: File,
         root: File,
+        archiveId: String,
+        manifest: RuntimeManifest,
+    ): Boolean =
+        runCatching {
+            if (Files.isSymbolicLink(parent.toPath()) || !parent.isDirectory) return@runCatching false
+            if (Files.isSymbolicLink(root.toPath()) || !root.isDirectory) return@runCatching false
+            val parentCanonical = parent.canonicalFile
+            val rootCanonical = root.canonicalFile
+            if (rootCanonical.parentFile != parentCanonical || rootCanonical.name != archiveId) {
+                return@runCatching false
+            }
+            val readyFile = File(root, READY_NAME)
+            if (Files.isSymbolicLink(readyFile.toPath()) || !readyFile.isFile) return@runCatching false
+            if (readyFile.canonicalFile != File(rootCanonical, READY_NAME)) return@runCatching false
+            val manifestFile = File(root, MANIFEST_NAME)
+            if (Files.isSymbolicLink(manifestFile.toPath()) || !manifestFile.isFile) return@runCatching false
+            if (manifestFile.canonicalFile != File(rootCanonical, MANIFEST_NAME)) return@runCatching false
+            val expectedBytes = manifest.canonicalText.toByteArray(Charsets.UTF_8)
+            if (!matchesExactBytes(manifestFile, expectedBytes)) return@runCatching false
+            verifyTreeEntries(
+                root = root,
+                rootCanonical = rootCanonical,
+                manifest = manifest,
+                allowedRootFiles = setOf(MANIFEST_NAME, READY_NAME),
+            )
+        }.getOrDefault(false)
+
+    private fun verifyTreeEntries(
+        root: File,
+        rootCanonical: File,
+        manifest: RuntimeManifest,
+        allowedRootFiles: Set<String>,
+    ): Boolean {
+        for ((relPath, entry) in manifest.entries) {
+            when (entry) {
+                is ManifestEntry.FileEntry -> {
+                    val file = resolveSafeRegularFile(root, rootCanonical, relPath) ?: return false
+                    if (file.length() != entry.size) return false
+                    if (sha256Hex(file) != entry.sha256) return false
+                }
+                is ManifestEntry.SymlinkEntry -> {
+                    val linkPath = resolveSafeSymlink(root, rootCanonical, relPath) ?: return false
+                    val actualTarget = readSymbolicLinkTarget(linkPath) ?: return false
+                    if (actualTarget != entry.target) return false
+                    if (resolveNormalizedTarget(relPath, actualTarget) == null) return false
+                }
+            }
+        }
+        if (resolvePython3Entry(root, rootCanonical, manifest) == null) return false
+        return hasNoUnexpectedEntries(rootCanonical.toPath(), manifest.entries.keys, allowedRootFiles)
+    }
+
+    private fun hasNoUnexpectedEntries(
+        rootPath: Path,
+        expectedEntries: Set<String>,
+        allowedRootFiles: Set<String>,
+    ): Boolean {
+        var unexpected = false
+        Files.walkFileTree(
+            rootPath,
+            object : SimpleFileVisitor<Path>() {
+                override fun preVisitDirectory(
+                    dir: Path,
+                    attrs: BasicFileAttributes,
+                ): FileVisitResult {
+                    if (dir == rootPath) return FileVisitResult.CONTINUE
+                    if (attrs.isSymbolicLink) {
+                        unexpected = true
+                        return FileVisitResult.TERMINATE
+                    }
+                    val relPath = rootPath.relativize(dir).toString().replace(File.separatorChar, '/')
+                    if (relPath in expectedEntries || relPath in allowedRootFiles) {
+                        unexpected = true
+                        return FileVisitResult.TERMINATE
+                    }
+                    return FileVisitResult.CONTINUE
+                }
+
+                override fun visitFile(
+                    file: Path,
+                    attrs: BasicFileAttributes,
+                ): FileVisitResult {
+                    val relPath = rootPath.relativize(file).toString().replace(File.separatorChar, '/')
+                    if (relPath in allowedRootFiles) {
+                        if (!attrs.isRegularFile || attrs.isSymbolicLink) {
+                            unexpected = true
+                            return FileVisitResult.TERMINATE
+                        }
+                        return FileVisitResult.CONTINUE
+                    }
+                    if (relPath !in expectedEntries || attrs.isOther) {
+                        unexpected = true
+                        return FileVisitResult.TERMINATE
+                    }
+                    return FileVisitResult.CONTINUE
+                }
+
+                override fun visitFileFailed(
+                    file: Path,
+                    exc: IOException,
+                ): FileVisitResult {
+                    unexpected = true
+                    return FileVisitResult.TERMINATE
+                }
+            },
+        )
+        return !unexpected
+    }
+
+    private fun parseManifestEntry(line: String): Pair<String, ManifestEntry>? =
+        when {
+            line.startsWith("F ") -> parseFileEntry(line)
+            line.startsWith("L ") -> parseSymlinkEntry(line)
+            else -> null
+        }
+
+    private fun parseFileEntry(line: String): Pair<String, ManifestEntry.FileEntry>? {
+        val sp2 = line.indexOf(' ', startIndex = 2)
+        if (sp2 != 66) return null
+        val digest = line.substring(2, sp2)
+        if (!isLowerHexDigest(digest)) return null
+        val sp3 = line.indexOf(' ', startIndex = sp2 + 1)
+        if (sp3 <= sp2 + 1) return null
+        val sizeStr = line.substring(sp2 + 1, sp3)
+        val size = parseNonNegativeSize(sizeStr) ?: return null
+        val relPath = line.substring(sp3 + 1)
+        if (!isSafeRelativePath(relPath)) return null
+        return relPath to ManifestEntry.FileEntry(sha256 = digest, size = size)
+    }
+
+    private fun parseSymlinkEntry(line: String): Pair<String, ManifestEntry.SymlinkEntry>? {
+        val sp2 = line.indexOf(' ', startIndex = 2)
+        if (sp2 <= 2) return null
+        val target = line.substring(2, sp2)
+        val relPath = line.substring(sp2 + 1)
+        if (!isSafeRelativePath(relPath)) return null
+        if (resolveNormalizedTarget(relPath, target) == null) return null
+        return relPath to ManifestEntry.SymlinkEntry(target = target)
+    }
+
+    private fun isLowerHexDigest(value: String): Boolean {
+        if (value.length != 64) return false
+        return value.all { ch -> ch in '0'..'9' || ch in 'a'..'f' }
+    }
+
+    private fun parseNonNegativeSize(value: String): Long? {
+        if (value.isEmpty() || value.length > MAX_SIZE_DIGITS) return null
+        if (value.length > 1 && value.startsWith('0')) return null
+        if (value.any { ch -> ch !in '0'..'9' }) return null
+        return value.toLongOrNull()?.takeIf { it >= 0L }
+    }
+
+    private fun swapIntoPlace(
+        parent: File,
+        tmp: File,
+        root: File,
+        moveDirectory: (File, File) -> Unit,
     ) {
-        val path = root.toPath()
-        if (!root.exists() && !Files.isSymbolicLink(path)) return
-        if (Files.isSymbolicLink(path)) {
-            Files.deleteIfExists(path)
+        val rootPath = root.toPath()
+        val hasExisting = Files.isSymbolicLink(rootPath) || Files.exists(rootPath, LinkOption.NOFOLLOW_LINKS)
+        if (!hasExisting) {
+            moveDirectory(tmp, root)
             return
         }
-        val quarantine = File(parent, CORRUPT_PREFIX + UUID.randomUUID())
-        if (root.renameTo(quarantine)) {
-            removeTree(quarantine)
-        } else {
-            removeTree(root)
+        val backup = File(parent, CORRUPT_PREFIX + UUID.randomUUID())
+        moveDirectory(root, backup)
+        try {
+            moveDirectory(tmp, root)
+        } catch (failure: Throwable) {
+            try {
+                moveDirectory(backup, root)
+            } catch (rollbackFailure: Throwable) {
+                failure.addSuppressed(rollbackFailure)
+            }
+            throw failure
         }
-        check(!root.exists() && !Files.isSymbolicLink(path))
+        runCatching { removeTree(backup) }
     }
 
     private fun writeManifest(
         tmp: File,
-        archiveId: String,
+        manifest: RuntimeManifest,
     ) {
-        require(guestName.matches(archiveId))
         check(!Files.isSymbolicLink(tmp.toPath()) && tmp.isDirectory)
-        val tmpCanonical = tmp.canonicalFile
         val manifestFile = File(tmp, MANIFEST_NAME)
         val readyFile = File(tmp, READY_NAME)
         check(!manifestFile.exists() && !Files.isSymbolicLink(manifestFile.toPath()))
         check(!readyFile.exists() && !Files.isSymbolicLink(readyFile.toPath()))
-        val hashes = sortedMapOf<String, String>()
-        for (relPath in REQUIRED_CORE_FILES) {
-            val file =
-                requireNotNull(resolveSafeRegularFile(tmp, tmpCanonical, relPath)) {
-                    "Missing or unsafe runtime file: $relPath"
-                }
-            hashes[relPath] = sha256Hex(file)
-        }
-        val python3 = requireNotNull(resolvePython3Entry(tmp, tmpCanonical)) { "Missing or unsafe python3 entry" }
-        if (!Files.isSymbolicLink(python3.toPath())) {
-            hashes[PYTHON3_PATH] = sha256Hex(python3)
-        }
-        val content =
-            buildString {
-                append(ARCHIVE_ID_PREFIX).append(archiveId).append('\n')
-                for ((path, digest) in hashes) {
-                    append(digest).append("  ").append(path).append('\n')
-                }
-            }
         val tempManifest = File.createTempFile("integrity-", ".tmp", tmp)
         try {
             tempManifest.outputStream().use { out ->
-                out.write(content.toByteArray(Charsets.UTF_8))
+                out.write(manifest.canonicalText.toByteArray(Charsets.UTF_8))
                 out.fd.sync()
             }
             moveAtomic(tempManifest, manifestFile)
@@ -229,10 +479,32 @@ internal object RuntimeIntegrity {
 
     private fun isSafeRelativePath(relPath: String): Boolean {
         if (relPath.isEmpty() || relPath.startsWith('/') || relPath.endsWith('/')) return false
-        if ('\\' in relPath || '\u0000' in relPath) return false
+        if ('\\' in relPath || '\u0000' in relPath || '\r' in relPath || '\n' in relPath) return false
         if (relPath == MANIFEST_NAME || relPath == READY_NAME) return false
         val segments = relPath.split('/')
         return segments.none { it.isEmpty() || it == "." || it == ".." }
+    }
+
+    private fun resolveNormalizedTarget(
+        relPath: String,
+        target: String,
+    ): String? {
+        if (target.isEmpty() || target.startsWith('/')) return null
+        if (target.any { it in BAD_LINK_TARGET_CHARS }) return null
+        val stack = ArrayDeque<String>()
+        relPath.split('/').dropLast(1).forEach(stack::addLast)
+        for (segment in target.split('/')) {
+            when (segment) {
+                "", "." -> continue
+                ".." -> {
+                    if (stack.isEmpty()) return null
+                    stack.removeLast()
+                }
+                else -> stack.addLast(segment)
+            }
+        }
+        if (stack.isEmpty()) return null
+        return stack.joinToString("/")
     }
 
     private fun resolveSafeDirectory(
@@ -282,43 +554,92 @@ internal object RuntimeIntegrity {
         }
     }
 
+    private fun resolveSafeSymlink(
+        root: File,
+        rootCanonical: File,
+        relPath: String,
+    ): Path? {
+        if (!isSafeRelativePath(relPath)) return null
+        val segments = relPath.split('/')
+        var current = root
+        var expected = rootCanonical.toPath()
+        for (segment in segments.dropLast(1)) {
+            current = File(current, segment)
+            expected = expected.resolve(segment)
+            if (Files.isSymbolicLink(current.toPath()) || !current.isDirectory) return null
+        }
+        if (current.canonicalFile.toPath() != expected) return null
+        val leafPath = File(current, segments.last()).toPath()
+        return if (Files.isSymbolicLink(leafPath)) leafPath else null
+    }
+
+    private fun readSymbolicLinkTarget(linkPath: Path): String? {
+        val raw = runCatching { Files.readSymbolicLink(linkPath).toString() }.getOrNull() ?: return null
+        val normalized = if (File.separatorChar == '\\') raw.replace('\\', '/') else raw
+        if (normalized.isEmpty() || normalized.any { it in BAD_LINK_TARGET_CHARS }) return null
+        return normalized
+    }
+
     private fun resolvePython3Entry(
         root: File,
         rootCanonical: File,
+        manifest: RuntimeManifest,
     ): File? {
         val binDir = resolveSafeDirectory(root, rootCanonical, "usr/local/bin") ?: return null
         val entry = File(binDir, "python3")
-        if (Files.isSymbolicLink(entry.toPath())) {
-            val expectedTarget = File(rootCanonical, PYTHON314_PATH)
-            return if (entry.canonicalFile == expectedTarget) entry else null
+        val manifestEntry = manifest.entries[PYTHON3_PATH] ?: return null
+        return when (manifestEntry) {
+            is ManifestEntry.SymlinkEntry -> {
+                if (!Files.isSymbolicLink(entry.toPath())) return null
+                val expectedTarget = File(rootCanonical, PYTHON314_PATH)
+                val targetFile = resolveSafeRegularFile(root, rootCanonical, PYTHON314_PATH) ?: return null
+                if (targetFile.canonicalFile == expectedTarget && entry.canonicalFile == expectedTarget) {
+                    entry
+                } else {
+                    null
+                }
+            }
+            is ManifestEntry.FileEntry -> {
+                if (Files.isSymbolicLink(entry.toPath()) || !entry.isFile) return null
+                if (entry.canonicalFile == File(rootCanonical, PYTHON3_PATH)) entry else null
+            }
         }
-        return if (entry.isFile && entry.canonicalFile == File(rootCanonical, PYTHON3_PATH)) entry else null
     }
 
-    private fun readBoundedUtf8(
+    private fun matchesExactBytes(
         file: File,
-        maxBytes: Long,
-    ): String? {
-        val size = file.length()
-        if (size <= 0L || size > maxBytes) return null
-        val bytes =
-            file.inputStream().use { input ->
-                val buffer = ByteArray(maxBytes.toInt() + 1)
-                var total = 0
-                while (total < buffer.size) {
-                    val read = input.read(buffer, total, buffer.size - total)
-                    if (read < 0) break
-                    total += read
+        expected: ByteArray,
+    ): Boolean {
+        if (file.length() != expected.size.toLong()) return false
+        val buf = ByteArray(IO_BUFFER_BYTES)
+        var offset = 0
+        file.inputStream().use { input ->
+            while (true) {
+                val read = input.read(buf)
+                if (read < 0) break
+                if (offset + read > expected.size) return false
+                for (i in 0 until read) {
+                    if (buf[i] != expected[offset + i]) return false
                 }
-                if (total == 0 || total > maxBytes) return null
-                buffer.copyOf(total)
+                offset += read
             }
-        val decoder =
-            Charsets.UTF_8
-                .newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
-        return runCatching { decoder.decode(ByteBuffer.wrap(bytes)).toString() }.getOrNull()
+        }
+        return offset == expected.size
+    }
+
+    private fun moveDirectoryDefault(
+        source: File,
+        target: File,
+    ) {
+        try {
+            Files.move(
+                source.toPath(),
+                target.toPath(),
+                StandardCopyOption.ATOMIC_MOVE,
+            )
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(source.toPath(), target.toPath())
+        }
     }
 
     private fun moveAtomic(
@@ -359,6 +680,11 @@ internal class RuntimeWorker(
                 .use { it.readText().trim() }
         require(digest.matches(Regex("[0-9a-f]{64}")))
         "guest-$digest"
+    }
+    private val expectedManifest by lazy {
+        context.assets.open("runtime-manifest.sha256").use { input ->
+            RuntimeIntegrity.readBoundedUtf8(input, RuntimeIntegrity.MAX_MANIFEST_BYTES)
+        } ?: throw IOException("Invalid or oversized runtime manifest")
     }
     private val watchdog = Executors.newSingleThreadScheduledExecutor()
 
@@ -625,6 +951,7 @@ internal class RuntimeWorker(
         RuntimeIntegrity.ensureRuntime(
             parent = File(context.filesDir, "runtime"),
             archiveId = archiveId,
+            expectedManifest = expectedManifest,
             extractArchive = { tmp ->
                 val cmd =
                     ProcessBuilder("/system/bin/tar", "-C", tmp.absolutePath, "-xzf", "-")
@@ -642,7 +969,7 @@ internal class RuntimeWorker(
             },
         )
 
-    private fun discard(stream: java.io.InputStream) {
+    private fun discard(stream: InputStream) {
         thread(isDaemon = true, name = "GatewayOutput") {
             runCatching {
                 stream.use {
