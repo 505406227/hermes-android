@@ -134,7 +134,7 @@ class MobileGrantPolicyLocaleDeviceTest {
                 .language,
         )
         assertEquals("Transkribieren", pinnedContext.getString(R.string.composer_transcribe))
-        assertEquals("Archived · Read-only", pinnedContext.getString(R.string.composer_archived))
+        assertEquals("Archiviert · Schreibgeschützt", pinnedContext.getString(R.string.composer_archived))
 
         var composeLocaleCount = -1
         var composeLocaleLang = ""
@@ -158,7 +158,7 @@ class MobileGrantPolicyLocaleDeviceTest {
             }
         }
         ui.onNodeWithText("Transkribieren").assertIsDisplayed()
-        ui.onNodeWithText("Archived · Read-only").assertIsDisplayed()
+        ui.onNodeWithText("Archiviert · Schreibgeschützt").assertIsDisplayed()
         ui.onNodeWithText("已归档 · 只读").assertDoesNotExist()
         ui.runOnIdle {
             assertEquals(1, composeLocaleCount)

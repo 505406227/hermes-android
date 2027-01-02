@@ -70,7 +70,10 @@ internal fun ProcessGroup.processSummaryText(
     resources: Resources,
     locale: HermesLocale,
 ): String {
-    fun isolate(value: Int): String = if (locale.isRtl) "\u2068$value\u2069" else value.toString()
+    fun isolate(value: Int): String {
+        val formatted = "%d".format(locale.toJavaLocale(), value)
+        return if (locale.isRtl) "\u2068$formatted\u2069" else formatted
+    }
 
     val failedCount = failedSteps
     return when {
