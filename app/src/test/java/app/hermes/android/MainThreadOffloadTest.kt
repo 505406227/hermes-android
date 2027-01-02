@@ -881,6 +881,7 @@ class MainThreadOffloadTest {
             instanceField.set(null, null)
             val pool = Executors.newFixedThreadPool(2) { runnable -> Thread(runnable, "relay-lock-test") }
             val ioDispatcher = pool.asCoroutineDispatcher()
+            val releaseStartupRetain = CountDownLatch(1)
             try {
                 assertNull(DashboardSessions.currentAccount())
                 assertTrue(account.signedInForReminders())
@@ -915,7 +916,6 @@ class MainThreadOffloadTest {
                 // Detach during startup retainNotifications must never block caller, must stop arm/request, and must sweep last.
                 val secondAccount = DashboardAccount(api, storage, "user-1")
                 val startupInRetain = CountDownLatch(1)
-                val releaseStartupRetain = CountDownLatch(1)
                 val detachRetainDone = CountDownLatch(1)
                 val retainOrder = Collections.synchronizedList(mutableListOf<Set<String>>())
                 val narrowThreads = Collections.synchronizedList(mutableListOf<String>())

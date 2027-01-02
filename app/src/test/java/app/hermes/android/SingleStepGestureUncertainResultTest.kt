@@ -417,8 +417,7 @@ class SingleStepGestureUncertainResultTest {
 
             fun restrictedErr() = computerFailure("not_allowed", "Restricted.")
 
-            fun notDispatchedErr() =
-                computerFailure("gesture_not_dispatched", "Android did not accept the gesture.")
+            fun notDispatchedErr() = computerFailure("gesture_not_dispatched", "Android did not accept the gesture.")
 
             fun unknownErr() = computerFailure("timeout_outcome_unknown", "Outcome unknown.")
 
@@ -546,8 +545,7 @@ class SingleStepGestureUncertainResultTest {
 
             fun restrictedErr() = computerFailure("not_allowed", "Restricted.")
 
-            fun notDispatchedErr() =
-                computerFailure("gesture_not_dispatched", "Android did not accept the gesture.")
+            fun notDispatchedErr() = computerFailure("gesture_not_dispatched", "Android did not accept the gesture.")
 
             fun unknownErr() = computerFailure("timeout_outcome_unknown", "Outcome unknown.")
 

@@ -208,6 +208,9 @@ tasks.named("preBuild") {
 tasks.matching { it.name.matches(Regex("merge.*(Assets|JniLibFolders)")) }.configureEach {
     dependsOn(embedRuntime)
 }
+tasks.matching { it.name.matches(Regex("(generate.*Lint.*Model|lint.*Analyze.*)")) }.configureEach {
+    mustRunAfter(embedRuntime)
+}
 
 val releaseKeystoreFile: String? =
     providers
