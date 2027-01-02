@@ -240,7 +240,12 @@ private fun MobileScopedAction.AlarmCreate.weeklyReview(
             HermesLocale.JA -> "、"
             else -> ", "
         }
-    val dayLocale = if (res != null) locale.pinnedResourceLocale() else if (ar) Locale.forLanguageTag("ar") else Locale.ENGLISH
+    val dayLocale =
+        when {
+            res != null -> locale.pinnedResourceLocale()
+            ar -> Locale.forLanguageTag("ar")
+            else -> Locale.ENGLISH
+        }
     val days =
         DayOfWeek.entries
             .filter { it.name.lowercase() in alarm.weekdays }

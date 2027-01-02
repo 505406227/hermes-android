@@ -1273,8 +1273,7 @@ private fun formatApprovalDescriptionCore(
 internal fun formatApprovalDescription(
     rawDescription: String?,
     resources: Resources,
-): ApprovalDescriptionDisplay =
-    formatApprovalDescriptionCore(rawDescription, ApprovalDescriptionTemplates.fromResources(resources))
+): ApprovalDescriptionDisplay = formatApprovalDescriptionCore(rawDescription, ApprovalDescriptionTemplates.fromResources(resources))
 
 internal fun formatApprovalDescription(
     rawDescription: String?,

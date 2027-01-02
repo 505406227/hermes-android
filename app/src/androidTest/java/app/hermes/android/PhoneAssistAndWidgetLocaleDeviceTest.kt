@@ -153,7 +153,12 @@ class PhoneAssistAndWidgetLocaleDeviceTest {
             )
 
             val fromMulti = multiParent.forHermesLocale(locale)
-            assertEquals("$locale from multi-locale parent must stay size 1", 1, fromMulti.resources.configuration.locales.size())
+            assertEquals(
+                "$locale from multi-locale parent must stay size 1",
+                1,
+                fromMulti.resources.configuration.locales
+                    .size(),
+            )
             assertEquals(
                 "$locale from multi-locale parent leaked secondary",
                 locale.pinnedResourceLocale().language,
@@ -170,7 +175,11 @@ class PhoneAssistAndWidgetLocaleDeviceTest {
         val svCtx = ctx.createConfigurationContext(svConfig)
         assertEquals(enSettings, svCtx.getString(R.string.parity_nav_settings))
         val svResolved = svCtx.forHermesLocale(HermesLocale.SYSTEM)
-        assertEquals(1, svResolved.resources.configuration.locales.size())
+        assertEquals(
+            1,
+            svResolved.resources.configuration.locales
+                .size(),
+        )
         assertEquals(
             "en",
             svResolved.resources.configuration.locales
@@ -186,7 +195,11 @@ class PhoneAssistAndWidgetLocaleDeviceTest {
                 setLocales(LocaleList(Locale.forLanguageTag("sv-SE"), Locale.SIMPLIFIED_CHINESE))
             }
         val svWithZhResolved = ctx.createConfigurationContext(svWithZhConfig).forHermesLocale(HermesLocale.SYSTEM)
-        assertEquals(1, svWithZhResolved.resources.configuration.locales.size())
+        assertEquals(
+            1,
+            svWithZhResolved.resources.configuration.locales
+                .size(),
+        )
         assertEquals(
             "en",
             svWithZhResolved.resources.configuration.locales
