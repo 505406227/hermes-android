@@ -10,7 +10,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -455,7 +454,8 @@ internal fun rememberRootAccountScope(
     val profiles =
         rememberRootBotProfileStore(api, accountKey, state, botPreferences, inputHistories, groupPresets, templates, localSearch)
     val botCreator = remember(profiles) { DashboardBotCreator(api) }
-    val chatContracts = remember(profiles) { mutableStateMapOf<String, NativeChatContract>() }
+    val chatContractStore = remember(profiles) { NativeChatContractStore() }
+    val chatContracts = chatContractStore.contracts
     val workspaces = remember(profiles) { WorkspaceReadStores(appContext, accountKey) }
     val resultInbox = remember(api) { ResultInboxStore.get(ctx, accountKey) }
     val groups = remember(profiles) { HostedGroups(appContext, accountKey, api.nativeGateway::withProfile) }
@@ -497,7 +497,7 @@ internal fun rememberRootAccountScope(
                 revokeDiscoveries = { profile, sid ->
                     currentParity.value.artifactTracker.revoke(api.origin.toString(), profile, sid)
                 },
-                onContractObserved = { profile, contract -> chatContracts[profile] = contract },
+                onContractObserved = { profile, contract -> chatContractStore.record(profile, contract) },
             )
         }
     val organization =

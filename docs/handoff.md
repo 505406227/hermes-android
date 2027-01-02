@@ -27,18 +27,24 @@
   - `52→54` 样本 A 有索引（`orig52 3b1e039d` → `47b184e3`）：原 52 离线复现 `BotProfileProblem`；54 离线冷开零崩溃，恢复 `cached-loopback-reply` 及精确 317 字四行草稿，**离线切至 Settings 再返回仍完整保留**，二次冷开零崩溃，双 Bot 原生 WS 重连零自动重发。
   - 真实调试包 ↔ 原版 `v1.1.2` 连接器 `2.0.4`（`cc2c7036`）：参数越界与不支持动作仅发 1 次 `device.authorize`（`4403`/`invalid_or_unavailable`）、零 `declined` 误报，关总开关即撤路由；冲突日程首轮单次检查（0 次额外交互、`26.1s`、创建后回读，裁片见 `docs/media/calendar-conflict.mp4`）。
   - Wave 18–20：`c4f8b50a`（后台审批提醒在气泡/重建间保留）、`10a08949`（前台 `Restricted`/`Unavailable` 聚焦拒绝分类）、`0461b7dc`（`PromptNoticeQueue` 首帧保真与真实跨进程 `image.attach_bytes` 丢回执测试 `1/1 + 1/1`，并入上方 `0461b7dc` 自动基线：JVM `4,568/4,568`、Lint `0/373/30`、核心 6 类 `43/43`、CI `53299983070` 全绿，ARM64 Debug APK `325,806,471` B / `178` ELF 全 `16 KiB+` 对齐）。
+  - Wave 21（`e55fdea5`，随本次合入 `main`；待 `origin/main` 公开 CI 跑通后再统一刷新上方自动基线）：递归 `Root*.kt` 门禁（live Kotlin PSI，`39` 文件 / `18,997` 行 / `107` `@Composable` / `0` 违规，`test_check_root_size.py` `27/27`）与 API 34 三阶段 6 场景 + `InstallationTest` 工作流整合（`ci_run_api34_acceptance.py` / `ci_verify_api34_acceptance.py`）；独立构建回执 `e55fdea5-wave21.json`（JVM `460` 套 / `4,576/4,576`、Lint `0/373/29`、`ktlintCheck` + baseline 通过）、Part A API 34 KVM `45/45`（含 `RootSaveableIsolationDeviceTest 2/2`）、Part B 同源 `53 -> 54` 覆盖升级三阶段验收 `9/9`（`01-upgrade-phase1` `0.088s`、`02-upgrade-phase2` `3.126s`、`03-core-acceptance` `27.93s` 合计 `28.02s`，`0` 失败/`0` 错误/`0` 跳过）。
 
 ### 已知问题与长期红线
 
 - **已核查非缺陷项（`#1927`）**：`SessionBubbleHost` 与 `touchYield.isPaused` 共用主线程写入源（无障碍重连需手动重开气泡属体验项）；非周提醒 `MobileReminders:947/986` 经 `deliveryAccess` 复核令牌与权限，未见绕过。
 - **W9 与暂停态**：`9f328788` 完整 208 字悬浮气泡实录在 `149.1s` 命中 `Click → 226ms → 垂直 Scroll 4096` 暂停，保持真人接管优先（工具不可恢复）。
-- **其他阻断/欠账**：Chrome 地址栏误停、WebView 113 滚动滞后、敏感词误拦、搜索浮层 `no_window`；`SessionBubbleHost.isConcreteApprovalTarget` 依赖脱敏字面量；`ReturnedDrafts.commit`/`commitRevocation` 观测缺口（不变量 `IllegalStateException` 被转为 `false`）；`CR19R [L]#3` `visualOwner` `!client.followsWindows`；`CR20R [L]#2` `NativeTurnStream.replay/apply` 直测缺口；`DISC-08` 官方连接器 `2.0.4` 缺日历修改/删除/提醒/重复与节假日跳过；`ProcessTextActivity` 的 `android:label` 仍硬编码 `问 Hermes`；`UX11` 运行期国际化边界仍待独验（静态 `9 × 2,063` 资源已齐备，详见 [覆盖矩阵 `UX11`](feature-coverage.md)）。
+- **其他阻断/欠账**：Chrome 地址栏误停、WebView 113 滚动滞后、敏感词误拦、搜索浮层 `no_window`；`SessionBubbleHost.isConcreteApprovalTarget` 依赖脱敏字面量；`ReturnedDrafts.commit`/`commitRevocation` 观测缺口（不变量 `IllegalStateException` 被转为 `false`）；`CR19R [L]#3` `visualOwner` `!client.followsWindows`；`CR20R [L]#2` `NativeTurnStream.replay/apply` 直测缺口；`CR23` 非阻断项（`M1` 立即调用 lambda / `runCatching` 与 `L1`–`L5`）；`DISC-08` 官方连接器 `2.0.4` 缺日历修改/删除/提醒/重复与节假日跳过；`ProcessTextActivity` 的 `android:label` 仍硬编码 `问 Hermes`；`UX11` 运行期国际化边界仍待独验（静态 `9 × 2,063` 资源已齐备，详见 [覆盖矩阵 `UX11`](feature-coverage.md)）。
 - **未验范围**：真实网关冷开、已登录公网远端历史 `52` 升级（区别于 CI 同源 `(N-1)→N` 演练）、FCM、支付与第三方渠道、Cron/系统闹钟触发、Android 15/16 预测性返回与前台服务时限、交互性能、外部服务、ARM64 真机升级、厂商触控与功耗。
 - **红线**：作用域授权撤权即停；主题仅用 `HermesThemePackSpec`；保留非官方声明、Nous Research 致谢、官方入口、[项目缘起](design-system/plain-language.md#项目缘起)、许可原文与[第三方声明](../THIRD_PARTY_NOTICES.md)。
 
 ## 下一步
 
 1. `PH10` 已在 API 34 KVM 独立跨进程/跨 UID 合成编辑器（纯 Java `LaunchReadinessSyntheticTargetActivity`）通过真实无障碍服务 `ACTION_SET_TEXT`、`Private`/`TooLong` 拒填及 `beginInput` 前与同步异步撤权 `4/4`（`hav-0fceced7` `30/30`）；待在真机补验第三方 WebView/定制输入法怪癖、锁屏与读屏发现，通过前不在系统无障碍说明中宣称可用。
-2. 跟进递归 `Root*.kt` 结构门禁（`1000` 行 / `8` `@Composable` / `0` 记忆化可变状态；`MainActivity.kt` 的 `Root` 已收拢至 `283` 行、`28` 个 `Root*.kt`）与 GitHub Actions API 34 6 场景验收工作流整合（当前在隔离分支推进，合并前须统一核验）。
-3. 补验 `UX11` 运行期国际化边界（与已齐备的 `9 × 2,063` 静态 Android XML 资源及 `ui_copy_audit.py --check` `FLAGGED=0` 分开记录）：跨语界面与系统无障碍实显、后台切语言后桌面小组件刷新（`WorkspaceWidgetProvider` 目前仅监听 `APPWIDGET_UPDATE`）、全应用 RTL 镜像与阿语复数实显、`acceptLanguageHeader` 生产请求接线，以及 `ProcessTextActivity` manifest 硬编码标签收口。
-4. 收口剩余代码、协议与发布边界：`SessionBubbleHost.isConcreteApprovalTarget` 脱敏字面量耦合、`ReturnedDrafts.commit`/`commitRevocation` 观测缺口（不变量 `IllegalStateException` 被转为 `false`）、`CR19R [L]#3` `visualOwner` `!client.followsWindows`、`CR20R [L]#2` `NativeTurnStream.replay/apply` 直测缺口、W9 暂停仲裁、`DISC-08` 官方连接器 `2.0.4` 日历缺口、已登录公网远端历史 `52` 升级核验（区别于 CI 同源 `(N-1)→N` 演练），以及正式发布授权边界。
+2. 追踪 Wave 21 合入 `main` 后的公开 CI 结果；递归 `Root*.kt` 门禁（实测 `39` 个 `Root*.kt` / `18,997` 行 / `107` `@Composable` / `0` 记忆化可变状态；`MainActivity.kt` `Root` 保持达标）与 API 34 6 场景 + `InstallationTest` 工作流已合入，后续按候选冻结流程手动触发正式 `workflow_dispatch`（非冻结候选不触发、不签名不发布）。
+3. 推进本地 Agent 环境（`#1951`/`#1952`/`#1956`，隔离工作树推进不阻塞当前交付）：
+   - **R4（已合入文档）**：AVF 实验评估 `H-TECH-05`（`经证实的平台或上游限制`）已写入 [覆盖矩阵](feature-coverage.md) 与 [跨栈能力](technology-capabilities.md)；不阻塞发版，标准构建维持 `:hermes` + PRoot，不宣称 AVF 隔离。
+   - **R1（待二轮独审与实测）**：`rt-proot-1951` 补 APK 构建期不可变程序清单 `assets/runtime-manifest.sha256`、先暂存解压校验再原子切换（保护旧资料与旧程序且不执行未验副本）、低空间/半途失败/旧版无清单与容器内 `/etc/hosts` 测试。
+   - **R2（待首轮双 UID 实现与独审）**：`rt-standalone-1951` 按 `-PenableStandaloneRuntime=true` 隔离推进 `:runtime-contract` + `:runtime` 最小双 UID 首轮（不复制业务层、默认单包零影响）。
+   - **R3（待接入与实测）**：`rt-termux-1951` 在不放宽全局 `DashboardServerStore` 回环明文拒绝的前提下，补 `deviceId`/`targetOrigin` 授权绑定、独立作用域原生认证入口与不关闭用户自管服务的断开/停用路径，再做回环 `MockWebServer` 联测。
+4. 补验 `UX11` 运行期国际化边界（与已齐备的 `9 × 2,063` 静态 Android XML 资源及 `ui_copy_audit.py --check` `FLAGGED=0` 分开记录）：跨语界面与系统无障碍实显、后台切语言后桌面小组件刷新（`WorkspaceWidgetProvider` 目前仅监听 `APPWIDGET_UPDATE`）、全应用 RTL 镜像与阿语复数实显、`acceptLanguageHeader` 生产请求接线，以及 `ProcessTextActivity` manifest 硬编码标签收口。
+5. 收口剩余代码、协议与发布边界：`SessionBubbleHost.isConcreteApprovalTarget` 脱敏字面量耦合、`ReturnedDrafts.commit`/`commitRevocation` 观测缺口（不变量 `IllegalStateException` 被转为 `false`）、`CR19R [L]#3` `visualOwner` `!client.followsWindows`、`CR20R [L]#2` `NativeTurnStream.replay/apply` 直测缺口、`CR23` 非阻断项（`M1`/`L1`–`L5`）、W9 暂停仲裁、`DISC-08` 官方连接器 `2.0.4` 日历缺口、已登录公网远端历史 `52` 升级核验（区别于 CI 同源 `(N-1)→N` 演练），以及正式发布授权边界。

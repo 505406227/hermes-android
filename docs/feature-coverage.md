@@ -511,6 +511,7 @@ System Status（服务器/连接/推理就绪/Messaging/版本/活跃会话/活�
 | `H-TECH-02` | Android 14（API 34+）唯一基线与 API <= 33 死代码清除；补充节 | 已实现但仍待验证 | ktlintCheck / lintDebug + API 34 模拟器回归 |
 | `H-TECH-03` | Android 15 / 16 渐进增强与分阶段 `targetSdk 34→35→36`；补充节 | 已实现但仍待验证 | 未覆盖边界：Android 15/16（API 35/36）设备/模拟器上的预测性返回手势与 6h FGS 超时运行态验证 |
 | `H-TECH-04` | 本机运行时双架构载荷重建与校验；handoff、`local-gateway.md` | 已实现但仍待验证 | 模拟器与 ARM64 真机启停及覆盖升级回归 |
+| `H-TECH-05` | AVF 硬件隔离运行时可行性评估（RT-R4-AVF，`#1951`/`#1952`）；关联 `AC03`, `GW01`, `H-TECH-04` | 经证实的平台或上游限制 | **实验性 / 不阻塞当前发布**。源码与 `AndroidManifest.xml` 均 0 处 AVF 依赖，标准构建（`minSdk 34`/`targetSdk 36`）维持 `:hermes` + PRoot，**不得宣称 AVF 隔离**。依据 [framework-virtualization README](https://android.googlesource.com/platform/packages/modules/Virtualization/+/refs/heads/main/libs/framework-virtualization/README.md)，`VirtualMachineManager` 与 `FEATURE_VIRTUALIZATION_FRAMEWORK` 为 `@SystemApi`，`MANAGE_VIRTUAL_MACHINE`（`signature|privileged|development`，API 35+ 扩至预装）与 `USE_CUSTOM_VIRTUAL_MACHINE`（`signature|development`）受限；叠加 pKVM/非保护 VM 硬件与 `com.android.virt` APEX 差异，消费级 Android 14–16 普通第三方 APK 不可用。未验证运行态探测；仅未来特权/开发态构建获准时做只读能力查询（`hasSystemFeature` + `getCapabilities()`），无授权不启 VM |
 | `H-HIST-01` | 全量远端分支/Tag/历史提交/PR 引入方式对账；补充节 | 已实现但仍待验证 | 全部 2 远端分支、1 PR（PR #1 `minSdk 26->34`）、21 Tag（至 `v1.0.8-47`）均 0 遗漏提交 |
 | `H-HIST-02` | 历史有效遗漏差异整合；补充节 | 已实现但仍待验证 | 0 遗漏历史代码；历史引入的人为限制全部进入 `H-RESTR-01..18` 清除 |
 | `H-RESTR-01` | 5 分钟不可续授权窗口（来源 `R-SRC-7`） | 已实现但仍待验证 | `a511010` 已在 `MobileActionWindow.kt` 解除（5 档含持续至撤销，17/17 PASS），待设备实测 |

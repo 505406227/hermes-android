@@ -8,7 +8,6 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -386,9 +385,10 @@ internal fun rememberRootChatSessionChoicesHost(
     val readableCatalog = authority.readableCatalog
     val lastKnownModel = authority.lastKnownModel
     val activeRouteLoading = authority.activeRouteLoading
-    var parameterMenu by remember(session.key, activeChatProfile, modelGrant, uiAuth, minimal) {
-        mutableStateOf<SessionMenu?>(null)
-    }
+    val parameterMenuState =
+        remember(session.key, activeChatProfile, modelGrant, uiAuth, minimal) {
+            SessionParameterMenuState()
+        }
     DisposableEffect(session.key, activeChatProfile, uiAuth, isPrivateAuthority, minimal) {
         onDispose {
             if (sprint.contextSessionKey == session.key) sprint.contextSessionKey = null
@@ -403,7 +403,7 @@ internal fun rememberRootChatSessionChoicesHost(
         ) {
             {
                 sprint.parameterErrors.remove(session.key)
-                parameterMenu = SessionMenu.Models
+                parameterMenuState.openModels()
             }
         } else {
             null
@@ -530,16 +530,16 @@ internal fun rememberRootChatSessionChoicesHost(
             SessionChoiceControls(
                 state = activeParamState,
                 preferences = sprint.modelSettings(session, activeChatProfile),
-                menu = parameterMenu,
+                menu = parameterMenuState.activeMenu,
                 catalog = readableCatalog,
                 localLibrary =
-                    if (parameterMenu == SessionMenu.Models && readableCatalog != null) {
+                    if (parameterMenuState.activeMenu == SessionMenu.Models && readableCatalog != null) {
                         sprint.modelLibrary(activeChatProfile, uiAuth)
                     } else {
                         null
                     },
                 catalogWatch =
-                    if (parameterMenu == SessionMenu.Models && activeParamState.canSwitchModel) {
+                    if (parameterMenuState.activeMenu == SessionMenu.Models && activeParamState.canSwitchModel) {
                         sprint.modelCatalogWatch(activeChatProfile, uiAuth, features, handle401)
                     } else {
                         null
@@ -583,18 +583,18 @@ internal fun rememberRootChatSessionChoicesHost(
                             if (openModelParameters != null) {
                                 openModelParameters()
                             } else if (readableCatalog != null) {
-                                parameterMenu = SessionMenu.Models
+                                parameterMenuState.openModels()
                             }
                         }
                         SessionMenu.Reasoning -> {
-                            parameterMenu = menu
+                            parameterMenuState.openReasoning()
                             if (activeParamState.reasoningEffort == null) {
                                 requestExplicitControlAttach(activeChatProfile)
                                 choicesState.recheckChoice()
                             }
                         }
                         SessionMenu.Usage -> {
-                            parameterMenu = menu
+                            parameterMenuState.openContextUsage()
                             sprint.refreshContextSummary(session, activeChatProfile, uiAuth, handle401)
                         }
                     }
@@ -607,7 +607,7 @@ internal fun rememberRootChatSessionChoicesHost(
                         onUnauthorized = handle401,
                     )
                 },
-                dismiss = { parameterMenu = null },
+                dismiss = parameterMenuState::dismiss,
                 selectModel = { provider, model ->
                     sprint.selectSessionModel(
                         session,
@@ -630,7 +630,7 @@ internal fun rememberRootChatSessionChoicesHost(
                 toggleFast =
                     if (toggleFastMode != null && session.controlsAvailable(activeChatProfile)) {
                         {
-                            parameterMenu = null
+                            parameterMenuState.dismiss()
                             reviewSessionControl(SlashCommandId.Fast, null)
                         }
                     } else {
@@ -647,7 +647,7 @@ internal fun rememberRootChatSessionChoicesHost(
         openContextUsage = openContextUsage,
         compactActiveSession = compactActiveSession,
         reviewSessionControl = reviewSessionControl,
-        dismissParameterMenu = { parameterMenu = null },
+        dismissParameterMenu = parameterMenuState::dismiss,
     )
 }
 
