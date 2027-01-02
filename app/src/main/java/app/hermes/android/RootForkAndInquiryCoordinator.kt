@@ -5,10 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -393,7 +390,7 @@ internal fun rememberRootForkHost(
     val persistence = workspace.persistence
     val directoryOwner = directory.directoryOwner
     val libraryRoute = access.nextRoute().takeIf(access::canDisplayProfile)
-    var branchCount by remember(state, state.authGeneration) { mutableIntStateOf(0) }
+    val branchCounter = remember(state, state.authGeneration) { ParallelBranchCounterState() }
     LaunchedEffect(
         state.logged,
         state.authGeneration,
@@ -402,15 +399,16 @@ internal fun rememberRootForkHost(
         profiles.directoryDenied,
     ) {
         if (!state.logged || !access.canDisplayProfile(libraryRoute)) {
-            branchCount = 0
+            branchCounter.reset()
             return@LaunchedEffect
         }
         val store = ParallelStore(identity.branchPrefs(libraryRoute))
         ParallelStore.changes.collect {
-            branchCount =
+            branchCounter.update(
                 withContext(Dispatchers.IO) {
                     runCatching { store.list().size }.getOrDefault(0)
-                }
+                },
+            )
         }
     }
     val forkClicks = remember(state, state.authGeneration) { ForkClickWindow() }
@@ -459,7 +457,7 @@ internal fun rememberRootForkHost(
             revealDestinationChat = revealDestinationChat,
         )
     return RootForkHost(
-        branchCount = branchCount,
+        branchCount = branchCounter.count,
         forkAction = forkAction,
         forkContext = forkContext,
         planSubmitter = planSubmitter,

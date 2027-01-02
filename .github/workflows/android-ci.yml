@@ -95,7 +95,7 @@ jobs:
           python -B scripts/ci_step_summary.py run
           --timings build/ci-reports/timings-python.jsonl
           --phase "Python guard, handoff, CI classifier & UI copy tests"
-          -- python -B -m unittest scripts/test_python_version_guard.py scripts/feature_audit/test_handoff_baseline.py scripts/test_ci_change_classifier.py scripts/test_ui_copy_audit.py
+          -- python -B -m unittest scripts/test_python_version_guard.py scripts/feature_audit/test_handoff_baseline.py scripts/test_ci_change_classifier.py scripts/test_ui_copy_audit.py scripts/test_check_root_size.py
 
       - name: Run feature-audit matrix checks
         run: |
@@ -319,6 +319,11 @@ jobs:
             git fetch --no-tags --depth=1 origin "$ROOT_BASE"
           fi
           HERMES_AUDIT_CLASSPATH="$(cat app/build/audit/kotlin-psi-classpath.txt)" python -B scripts/check_root_size.py --structure
+
+      - name: Run Root guard unit tests with the compiled project's Kotlin parser
+        run: >-
+          HERMES_AUDIT_CLASSPATH="$(cat app/build/audit/kotlin-psi-classpath.txt)"
+          python -B -m unittest scripts/test_check_root_size.py -v
 
       - name: Verify JUnit XML reports are non-empty and clean
         run: >-
