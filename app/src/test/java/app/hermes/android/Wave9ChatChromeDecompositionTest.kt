@@ -1503,6 +1503,40 @@ class Wave9ChatChromeDecompositionTest {
     }
 
     @Test
+    fun buildRetryHistoryActionBlocksReboundStoredSidAndAllowsRevokedScrubOnOriginalSid() {
+        val retried = mutableListOf<SessionState>()
+        val target = buildTarget()
+        val retryAction =
+            buildRetryHistoryAction(
+                target = target,
+                taskAccess = taskAccess,
+                onRetryHistory = { retried += it },
+            )
+
+        // Legal same-target retry succeeds.
+        retryAction()
+        assertEquals(1, retried.size)
+        assertSame(session, retried.single())
+
+        // Mutating storedSessionId on the same SessionState object blocks retry while authorized.
+        session.storedSessionId = "sid-stored-rebound"
+        retryAction()
+        assertEquals(1, retried.size)
+        session.storedSessionId = "sid-1"
+
+        // Revoked profile on exact original SID runs revokedScrub.
+        refreshRoster(listOf("other"))
+        retryAction()
+        assertEquals(2, retried.size)
+        assertSame(session, retried.last())
+
+        // Revoked profile after storedSessionId mutation is blocked.
+        session.storedSessionId = "sid-stored-rebound"
+        retryAction()
+        assertEquals(2, retried.size)
+    }
+
+    @Test
     fun homeNavAllowsShellShortcutsTracksLiveSessionCompositionAndIsShellCovered() {
         val homeNav = testHomeNav()
         val sessionA = session

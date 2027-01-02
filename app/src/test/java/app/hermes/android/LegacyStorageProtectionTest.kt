@@ -420,6 +420,74 @@ class LegacyStorageProtectionTest {
     }
 
     @Test
+    fun claimEntriesFailsClosedOnWrongTypedKeySessions() {
+        val prefs = TypedTestPrefs()
+        prefs.putRaw(KEY_SESSIONS, 999)
+        prefs.putRaw("session_id", "legacy-sid")
+        val snapshot = prefs.rawSnapshot()
+
+        assertTrue(
+            runCatching { LegacySessionData.claimEntries(prefs, snapshot) }.exceptionOrNull() is LocalDataMigrationException,
+        )
+    }
+
+    @Test
+    fun mergeSessionsPreservesHeldEditWithoutBotProfileAndKeepsFutureFieldsWhenClearingConflictingAlias() {
+        val heldWithoutBot =
+            JSONObject()
+                .put("sid", "sid-no-bot")
+                .put("heldEdit", true)
+                .put("pt", "orphan-held")
+                .put("future_tag", "stay")
+        val aliasOld =
+            encodeSavedSession(
+                SavedSession(
+                    sid = "sid-a",
+                    botProfile = "bot-a",
+                    createKey = "ck-1",
+                    unmovedDraftSlot = "pending:ck-1",
+                    unmovedDraftSource = "ck-1",
+                    updatedAt = 100L,
+                ),
+            ).put("future_ext", "preserve-a")
+        val aliasCur =
+            encodeSavedSession(
+                SavedSession(
+                    sid = "sid-b",
+                    botProfile = "bot-a",
+                    createKey = "ck-1",
+                    unmovedDraftSlot = "pending:ck-1",
+                    unmovedDraftSource = "ck-1",
+                    updatedAt = 200L,
+                ),
+            ).put("future_ext", "preserve-b")
+
+        val merged =
+            JSONArray(
+                mergeAccountPreference(
+                    kind = "chat",
+                    key = KEY_SESSIONS,
+                    old = JSONArray().put(aliasOld).put(heldWithoutBot).toString(),
+                    current = JSONArray().put(aliasCur).toString(),
+                ) as String,
+            )
+        val rows = (0 until merged.length()).map { merged.getJSONObject(it) }
+        val rowA = rows.single { it.getString("sid") == "sid-a" }
+        val rowB = rows.single { it.getString("sid") == "sid-b" }
+        assertFalse(rowA.has("unmovedDraftSlot"))
+        assertFalse(rowA.has("unmovedDraftSource"))
+        assertEquals("preserve-a", rowA.getString("future_ext"))
+        assertFalse(rowB.has("unmovedDraftSlot"))
+        assertFalse(rowB.has("unmovedDraftSource"))
+        assertEquals("preserve-b", rowB.getString("future_ext"))
+
+        val preservedHeld = rows.single { it.getString("sid") == "sid-no-bot" }
+        assertTrue(preservedHeld.getBoolean("heldEdit"))
+        assertEquals("orphan-held", preservedHeld.getString("pt"))
+        assertEquals("stay", preservedHeld.getString("future_tag"))
+    }
+
+    @Test
     fun mobileStorageAccessGuardsWrongTypedPrefWithoutDeletingKey() {
         val prefs = TypedTestPrefs()
         prefs.putRaw("folders_v1", 42)

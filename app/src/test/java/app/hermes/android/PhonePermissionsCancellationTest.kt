@@ -203,6 +203,7 @@ class PhonePermissionsCancellationTest {
                     subject = subject,
                     capability = MobileCapability.FILES,
                     allowedOperations = emptySet(),
+                    dataScope = MobileDataScope(),
                     confirmationMode = MobileConfirmationMode.ALWAYS_ASK,
                     duration = MobileGrantDuration.DENY,
                     createdAtWallMs = baseWallMs + 1L,
@@ -378,5 +379,70 @@ class PhonePermissionsCancellationTest {
 
             val entry = ledgerEntryFor(coordinator, "multi-rev-then-cancel")
             assertEquals(MobileExecutionStatus.CANCELLED_BY_REVOCATION, entry.status)
+        }
+
+    @Test
+    fun requestFailureCompletesPromptHandleAsFailedAndRethrowsAcrossAllEntryPoints() =
+        runTest {
+            val (_, coordinator) = newFixture()
+            val access = requireNotNull(PhoneFileRequest.parse("read_file", "Read notes.txt", "notes.txt", false))
+            val write = PhoneWrite("notes.txt", "hello".encodeToByteArray(), previous = null, previousVersion = null)
+            val cases =
+                listOf<Pair<String, suspend () -> PhoneFileExecutionLease>>(
+                    "single-access-fail" to {
+                        PhonePermissions.beginAccess(
+                            folder = folderA,
+                            access = access,
+                            deadline = Long.MAX_VALUE,
+                            requestId = "single-access-fail",
+                            sessionId = "sess-1",
+                        )
+                    },
+                    "single-save-fail" to {
+                        PhonePermissions.beginSave(
+                            folder = folderA,
+                            write = write,
+                            deadline = Long.MAX_VALUE,
+                            requestId = "single-save-fail",
+                            sessionId = "sess-1",
+                        )
+                    },
+                    "multi-access-fail" to {
+                        PhonePermissions.beginMultiRootAccess(
+                            roots = multiRoots(),
+                            access = searchRequest(),
+                            deadline = Long.MAX_VALUE,
+                            requestId = "multi-access-fail",
+                            sessionId = "sess-1",
+                        )
+                    },
+                )
+            for ((requestId, block) in cases) {
+                var caught: Throwable? = null
+                val job =
+                    launch {
+                        try {
+                            block()
+                        } catch (error: Throwable) {
+                            caught = error
+                        }
+                    }
+                runCurrent()
+                assertEquals(1, pendingPrompts().size)
+                assertEquals(
+                    MobileExecutionStatus.AWAITING_CONFIRMATION,
+                    ledgerEntryFor(coordinator, requestId).status,
+                )
+
+                val boom = IllegalStateException("prompt failed: $requestId")
+                decisionDeferred(pendingPrompts().single()).completeExceptionally(boom)
+                job.join()
+
+                assertTrue(caught === boom)
+                assertTrue(pendingPrompts().isEmpty())
+                val entry = ledgerEntryFor(coordinator, requestId)
+                assertEquals(MobileExecutionStatus.FAILED, entry.status)
+                assertEquals("prompt failed: $requestId", entry.error)
+            }
         }
 }

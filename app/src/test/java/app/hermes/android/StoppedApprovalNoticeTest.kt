@@ -750,4 +750,301 @@ class StoppedApprovalNoticeTest {
         )
         assertEquals("session-a", requireNotNull(projectEmpty()).jumpTarget.sessionKey)
     }
+
+    @Test
+    fun idleLocalTurnDoesNotSuppressNewerRelayTurnOnSameFrame() {
+        val account = "acct-idle-frame"
+        val baseSec = 1_766_380_000L
+        val nowSec = baseSec + 5L
+
+        fun envelope(
+            seq: Long,
+            startedAtEpochSec: Long,
+        ) = RelayLiveActivityEnvelope(
+            version = 1,
+            serverNowEpochSec = nowSec,
+            activities =
+                listOf(
+                    RelayLiveActivitySnapshot(
+                        version = 1,
+                        source = "host-1",
+                        profileKey = profile,
+                        seq = seq,
+                        updatedEpochSec = nowSec,
+                        expiresEpochSec = nowSec + 120L,
+                        ttlSeconds = 120,
+                        agents =
+                            listOf(
+                                RelayLiveActivityAgent(
+                                    sessionKey = "session-a",
+                                    profileKey = profile,
+                                    startedAtEpochSec = startedAtEpochSec,
+                                    toolCalls = 0,
+                                    status = AgentLiveStage.WAITING,
+                                    attentionNeeded = true,
+                                ),
+                            ),
+                    ),
+                ),
+        )
+
+        val idleTurnA =
+            LocalAgentRunProgress(
+                serverOrigin = serverOrigin,
+                accountId = account,
+                profileKey = profile,
+                agentDisplayName = "Lab",
+                sessionKey = "session-a",
+                stage = AgentLiveStage.IDLE,
+                attentionNeeded = false,
+                startedAtEpochSec = baseSec,
+                stoppable = false,
+                runKey = "run-idle-a",
+            )
+
+        // Same-frame idle turn A suppresses stale relay turn A (startedAt == baseSec).
+        val staleProjector = AgentProgressProjector(nowEpochSecProvider = { nowSec })
+        staleProjector.ingestRelayEnvelope(
+            envelope(seq = 1L, startedAtEpochSec = baseSec),
+            serverOrigin = serverOrigin,
+            accountId = account,
+            nowEpochSec = nowSec,
+        )
+        assertNull(
+            staleProjector.project(
+                localRuns = listOf(idleTurnA),
+                allowedProfiles = setOf(profile),
+                activeServerOrigin = serverOrigin,
+                activeAccountId = account,
+                apiLevel = 34,
+                nowEpochSec = nowSec,
+            ),
+        )
+
+        // Same-frame idle turn A MUST NOT suppress a genuinely newer relay turn B (startedAt > baseSec).
+        val freshProjector = AgentProgressProjector(nowEpochSecProvider = { nowSec })
+        freshProjector.ingestRelayEnvelope(
+            envelope(seq = 1L, startedAtEpochSec = baseSec + 5L),
+            serverOrigin = serverOrigin,
+            accountId = account,
+            nowEpochSec = nowSec,
+        )
+        val sameFrameNewTurn =
+            requireNotNull(
+                freshProjector.project(
+                    localRuns = listOf(idleTurnA),
+                    allowedProfiles = setOf(profile),
+                    activeServerOrigin = serverOrigin,
+                    activeAccountId = account,
+                    apiLevel = 34,
+                    nowEpochSec = nowSec,
+                ),
+            )
+        assertEquals(1, sameFrameNewTurn.activeCount)
+        assertEquals(1, sameFrameNewTurn.attentionCount)
+        assertEquals(AgentLiveStage.WAITING, sameFrameNewTurn.leadStage)
+        assertEquals("session-a", sameFrameNewTurn.jumpTarget.sessionKey)
+    }
+
+    @Test
+    fun duplicateScopedKeyEntriesResolveDeterministicallyAcrossActiveAndIdleOrders() {
+        val account = "acct-dup-keys"
+        val baseSec = 1_766_380_000L
+        val activeRun =
+            LocalAgentRunProgress(
+                serverOrigin = serverOrigin,
+                accountId = account,
+                profileKey = profile,
+                agentDisplayName = "Lab",
+                sessionKey = "session-a",
+                stage = AgentLiveStage.TOOL,
+                toolCalls = 1,
+                attentionNeeded = false,
+                startedAtEpochSec = baseSec,
+                stoppable = false,
+                runKey = "run-active",
+            )
+        val idleRun =
+            activeRun.copy(
+                stage = AgentLiveStage.IDLE,
+                toolCalls = 0,
+                runKey = "run-idle",
+            )
+        val staleRelay =
+            RelayLiveActivityEnvelope(
+                version = 1,
+                serverNowEpochSec = baseSec,
+                activities =
+                    listOf(
+                        RelayLiveActivitySnapshot(
+                            version = 1,
+                            source = "host-1",
+                            profileKey = profile,
+                            seq = 1L,
+                            updatedEpochSec = baseSec,
+                            expiresEpochSec = baseSec + 120L,
+                            ttlSeconds = 120,
+                            agents =
+                                listOf(
+                                    RelayLiveActivityAgent(
+                                        sessionKey = "session-a",
+                                        profileKey = profile,
+                                        startedAtEpochSec = baseSec,
+                                        toolCalls = 1,
+                                        status = AgentLiveStage.WAITING,
+                                        attentionNeeded = true,
+                                    ),
+                                ),
+                        ),
+                    ),
+            )
+
+        for (runs in listOf(listOf(activeRun, idleRun), listOf(idleRun, activeRun))) {
+            val projector = AgentProgressProjector(nowEpochSecProvider = { baseSec })
+            projector.ingestRelayEnvelope(
+                staleRelay,
+                serverOrigin = serverOrigin,
+                accountId = account,
+                nowEpochSec = baseSec,
+            )
+            val resolved =
+                requireNotNull(
+                    projector.project(
+                        localRuns = runs,
+                        allowedProfiles = setOf(profile),
+                        activeServerOrigin = serverOrigin,
+                        activeAccountId = account,
+                        apiLevel = 34,
+                        nowEpochSec = baseSec,
+                    ),
+                )
+            assertEquals(1, resolved.activeCount)
+            assertEquals(0, resolved.attentionCount)
+            assertEquals(AgentLiveStage.TOOL, resolved.leadStage)
+            assertEquals("run-active", resolved.jumpTarget.runKey)
+
+            // Retiring the active run suppresses the stale relay WAITING entry consistently.
+            assertNull(
+                projector.project(
+                    localRuns = emptyList(),
+                    allowedProfiles = setOf(profile),
+                    activeServerOrigin = serverOrigin,
+                    activeAccountId = account,
+                    apiLevel = 34,
+                    nowEpochSec = baseSec,
+                ),
+            )
+        }
+
+        // Duplicate active entries prefer the newer startedAtEpochSec regardless of order.
+        val newerActive =
+            activeRun.copy(
+                startedAtEpochSec = baseSec + 5L,
+                runKey = "run-new",
+                stage = AgentLiveStage.WRITING,
+            )
+        for (runs in listOf(listOf(activeRun, newerActive), listOf(newerActive, activeRun))) {
+            val projector = AgentProgressProjector(nowEpochSecProvider = { baseSec + 5L })
+            val resolved =
+                requireNotNull(
+                    projector.project(
+                        localRuns = runs,
+                        allowedProfiles = setOf(profile),
+                        activeServerOrigin = serverOrigin,
+                        activeAccountId = account,
+                        apiLevel = 34,
+                        nowEpochSec = baseSec + 5L,
+                    ),
+                )
+            assertEquals("run-new", resolved.jumpTarget.runKey)
+            assertEquals(AgentLiveStage.WRITING, resolved.leadStage)
+        }
+    }
+
+    @Test
+    fun backwardClockJumpClearsStaleSuppressionTombstone() {
+        val account = "acct-clock-jump"
+        val baseSec = 1_766_380_000L
+        var nowSec = baseSec + 10L
+        val projector = AgentProgressProjector(nowEpochSecProvider = { nowSec })
+        val relay =
+            RelayLiveActivityEnvelope(
+                version = 1,
+                serverNowEpochSec = nowSec,
+                activities =
+                    listOf(
+                        RelayLiveActivitySnapshot(
+                            version = 1,
+                            source = "host-1",
+                            profileKey = profile,
+                            seq = 1L,
+                            updatedEpochSec = nowSec,
+                            expiresEpochSec = baseSec + 120L,
+                            ttlSeconds = 120,
+                            agents =
+                                listOf(
+                                    RelayLiveActivityAgent(
+                                        sessionKey = "session-a",
+                                        profileKey = profile,
+                                        startedAtEpochSec = baseSec,
+                                        toolCalls = 1,
+                                        status = AgentLiveStage.WAITING,
+                                        attentionNeeded = true,
+                                    ),
+                                ),
+                        ),
+                    ),
+            )
+        val localA =
+            LocalAgentRunProgress(
+                serverOrigin = serverOrigin,
+                accountId = account,
+                profileKey = profile,
+                agentDisplayName = "Lab",
+                sessionKey = "session-a",
+                stage = AgentLiveStage.TOOL,
+                toolCalls = 1,
+                attentionNeeded = false,
+                startedAtEpochSec = baseSec,
+                stoppable = false,
+                runKey = "run-a",
+            )
+        projector.ingestRelayEnvelope(relay, serverOrigin = serverOrigin, accountId = account, nowEpochSec = nowSec)
+        assertNotNull(
+            projector.project(
+                localRuns = listOf(localA),
+                allowedProfiles = setOf(profile),
+                activeServerOrigin = serverOrigin,
+                activeAccountId = account,
+                apiLevel = 34,
+                nowEpochSec = nowSec,
+            ),
+        )
+        // Retiring A records suppression at nowSec = baseSec + 10L.
+        assertNull(
+            projector.project(
+                localRuns = emptyList(),
+                allowedProfiles = setOf(profile),
+                activeServerOrigin = serverOrigin,
+                activeAccountId = account,
+                apiLevel = 34,
+                nowEpochSec = nowSec,
+            ),
+        )
+        // Backward clock jump (baseSec + 5L < baseSec + 10L) clears the tombstone instead of pinning it.
+        nowSec = baseSec + 5L
+        val afterJump =
+            requireNotNull(
+                projector.project(
+                    localRuns = emptyList(),
+                    allowedProfiles = setOf(profile),
+                    activeServerOrigin = serverOrigin,
+                    activeAccountId = account,
+                    apiLevel = 34,
+                    nowEpochSec = nowSec,
+                ),
+            )
+        assertEquals("session-a", afterJump.jumpTarget.sessionKey)
+        assertEquals(AgentLiveStage.WAITING, afterJump.leadStage)
+    }
 }

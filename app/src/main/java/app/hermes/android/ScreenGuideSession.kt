@@ -11,6 +11,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -138,10 +139,24 @@ internal fun annotatePartialScrollError(
 ): JSONObject {
     if (stepsExecuted <= 0) return res
     if (res.optString("code") == "stale_element") {
-        return unverifiableScrollAfterInput(stepsExecuted)
+        return unverifiableScrollAfterInput(stepsExecuted).put("input_submitted", true)
     }
-    val out = res.put("steps_executed", stepsExecuted)
-    if (out.optString("code") != "timeout_outcome_unknown" && !out.has("effect")) {
+    val out =
+        res
+            .put("steps_executed", stepsExecuted)
+            .put("input_submitted", true)
+    if (out.optString("code") == "gesture_not_dispatched") {
+        val message =
+            "Earlier scroll input was dispatched to Android, and a subsequent gesture was not accepted; " +
+                "the overall outcome is unknown."
+        out
+            .put("code", "timeout_outcome_unknown")
+            .put("input_code", "timeout_outcome_unknown")
+            .put("message", message)
+            .put("tree_markdown", "timeout_outcome_unknown: $message")
+            .put("effect", "unverifiable")
+            .put("verified", false)
+    } else if (out.optString("code") != "timeout_outcome_unknown" && !out.has("effect")) {
         out.put("effect", "unverifiable").put("verified", false)
     }
     return out
@@ -1703,11 +1718,15 @@ internal class ScreenGuideSession(
                 nowUptimeMs = SystemClock::uptimeMillis,
                 readScrollEvents = service::scrollEventsSince,
             )
-        return if (lastOutcome == GestureDispatchOutcome.DispatchedOutcomeUnknown) {
-            ensureUncertainGestureMetadata(result)
-        } else {
-            result
-        }
+        return finalizeFallbackSwipeResult(
+            result = result,
+            lastOutcome = lastOutcome,
+            paused = paused,
+            pausedError = ::pausedError,
+            notDispatchedError = ::notDispatched,
+            unknownError = ::dispatchedOutcomeUnknown,
+            acceptedResult = ::accepted,
+        )
     }
 
     private fun sweepBox(
@@ -2387,10 +2406,12 @@ internal class ScreenGuideSession(
                 windowId = frame.window,
             )
         if (holdOutcome != GestureDispatchOutcome.Completed) return singleStepGestureResult(holdOutcome)
-        if (paused || closed || !live()) {
-            return singleStepGestureResult(GestureDispatchOutcome.DispatchedOutcomeUnknown)
-        }
-        currentCoroutineContext().ensureActive()
+        postHoldDragOutcome(
+            paused = paused,
+            closed = closed,
+            live = live(),
+            coroutineActive = currentCoroutineContext().isActive,
+        )?.let { return singleStepGestureResult(it) }
         val moveGesture = guideDragContinueGesture(holdStroke, fx, fy, tx, ty)
         val moveOutcome =
             dispatchAndAwait(
@@ -2758,6 +2779,52 @@ internal fun ensureUncertainGestureMetadata(result: JSONObject): JSONObject =
         if (optString("code") == "paused_by_user") {
             put("input_code", "timeout_outcome_unknown")
         }
+    }
+
+internal fun finalizeFallbackSwipeResult(
+    result: JSONObject,
+    lastOutcome: GestureDispatchOutcome?,
+    paused: Boolean,
+    pausedError: () -> JSONObject,
+    notDispatchedError: () -> JSONObject,
+    unknownError: () -> JSONObject,
+    acceptedResult: () -> JSONObject,
+): JSONObject =
+    when {
+        lastOutcome == GestureDispatchOutcome.DispatchedOutcomeUnknown ->
+            ensureUncertainGestureMetadata(result)
+        lastOutcome == GestureDispatchOutcome.NotDispatched && result.optInt("steps_executed", 0) == 0 ->
+            resolveSingleStepGestureResult(
+                outcome = GestureDispatchOutcome.NotDispatched,
+                paused = paused || result.optString("code") == "paused_by_user",
+                pausedError = {
+                    if (result.optString("code") == "paused_by_user") result else pausedError()
+                },
+                notDispatchedError = {
+                    if (result.optString("code") == "gesture_not_dispatched" ||
+                        result.optString("code") == "not_allowed"
+                    ) {
+                        result
+                    } else {
+                        notDispatchedError()
+                    }
+                },
+                unknownError = unknownError,
+                acceptedResult = acceptedResult,
+            )
+        else -> result
+    }
+
+internal fun postHoldDragOutcome(
+    paused: Boolean,
+    closed: Boolean,
+    live: Boolean,
+    coroutineActive: Boolean,
+): GestureDispatchOutcome? =
+    if (paused || closed || !live || !coroutineActive) {
+        GestureDispatchOutcome.DispatchedOutcomeUnknown
+    } else {
+        null
     }
 
 internal fun resolveSingleStepGestureResult(

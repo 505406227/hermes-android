@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -13,6 +14,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 internal class RelayOffer(
     val account: DashboardAccount,
@@ -335,12 +337,13 @@ internal object PushRelayCoordinator {
         armJobs: (Context) -> Boolean = RelayJobs::arm,
         requestJobs: (Context) -> Unit = { RelayJobs.request(it) },
         isAccountActive: () -> Boolean = {
-            val current = DashboardSessions.currentAccount()
-            (current == null || current === account) && account.signedInForReminders()
+            DashboardSessions.currentAccount() === account && account.signedInForReminders()
         },
     ) {
         val app = context.applicationContext
         val detached = AtomicBoolean(false)
+        val lifecycleLock = Any()
+        val startupJobRef = AtomicReference<Job?>(null)
 
         fun narrow(allowed: Set<String>) {
             val store = storeProvider(app)
@@ -355,34 +358,61 @@ internal object PushRelayCoordinator {
         account.attachView {
             detached.set(true)
             detach()
-            narrow(emptySet())
-            retainNotifications(app, emptySet())
+            startupJobRef.getAndSet(null)?.cancel()
+            CoroutineScope(ioDispatcher).launch {
+                try {
+                    try {
+                        narrow(emptySet())
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // Fail-closed; still sweep notifications below when safe.
+                    }
+                    synchronized(lifecycleLock) {
+                        val current = DashboardSessions.currentAccount()
+                        if (current == null || current === account) {
+                            retainNotifications(app, emptySet())
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Fail-closed if notification clearing fails off the UI thread.
+                }
+            }
         }
 
         fun stillActive() = !detached.get() && isAccountActive()
 
-        CoroutineScope(ioDispatcher).launch {
-            try {
-                if (!stillActive()) return@launch
-                val store = storeProvider(app)
-                val records = store.all()
-                if (records.isEmpty() || !stillActive()) return@launch
-                val tokens =
-                    records
-                        .filter { it.belongsTo(account) && it.stage == RelayStage.Active && store.current(it) }
-                        .flatMap { store.items(it.device) }
-                        .filter { !it.read && it.attempt != null && it.until > now() }
-                        .mapNotNullTo(mutableSetOf()) { it.token }
-                if (!stillActive()) return@launch
-                retainNotifications(app, tokens)
-                if (!stillActive()) return@launch
-                armJobs(app)
-                if (stillActive() && records.any { it.stage != RelayStage.Active }) requestJobs(app)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // Fail-closed if relay storage or scheduling is unavailable off the UI thread.
+        val startupJob =
+            CoroutineScope(ioDispatcher).launch {
+                try {
+                    if (!stillActive()) return@launch
+                    val store = storeProvider(app)
+                    val records = store.all()
+                    if (records.isEmpty() || !stillActive()) return@launch
+                    val tokens =
+                        records
+                            .filter { it.belongsTo(account) && it.stage == RelayStage.Active && store.current(it) }
+                            .flatMap { store.items(it.device) }
+                            .filter { !it.read && it.attempt != null && it.until > now() }
+                            .mapNotNullTo(mutableSetOf()) { it.token }
+                    val hasPendingNonActive = records.any { it.stage != RelayStage.Active }
+                    synchronized(lifecycleLock) {
+                        if (!stillActive()) return@launch
+                        retainNotifications(app, tokens)
+                        if (!stillActive()) return@launch
+                        armJobs(app)
+                        if (hasPendingNonActive && stillActive()) requestJobs(app)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Fail-closed if relay storage or scheduling is unavailable off the UI thread.
+                }
             }
+        if (!startupJobRef.compareAndSet(null, startupJob) || detached.get()) {
+            startupJob.cancel()
         }
     }
 

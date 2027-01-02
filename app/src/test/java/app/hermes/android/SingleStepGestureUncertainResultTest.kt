@@ -1,10 +1,12 @@
 package app.hermes.android
 
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -403,4 +405,252 @@ class SingleStepGestureUncertainResultTest {
             assertEquals(GestureDispatchOutcome.DispatchedOutcomeUnknown, unknown)
             assertEquals(1, pausedCancel)
         }
+
+    @Test
+    fun partialFallbackSwipeRemapsNotDispatchedAndForcesInputSubmittedTrue() =
+        runBlocking {
+            val frame = PhoneFrame(window = 1, display = 0, rotation = 0, elements = emptyList(), packageName = "pkg.demo")
+
+            fun accepted() = JSONObject().put("ok", true)
+
+            fun pausedErr() = pausedByUserFailure(GuidePauseReason.UserTouch)
+
+            fun restrictedErr() = computerFailure("not_allowed", "Restricted.")
+
+            fun notDispatchedErr() =
+                computerFailure("gesture_not_dispatched", "Android did not accept the gesture.")
+
+            fun unknownErr() = computerFailure("timeout_outcome_unknown", "Outcome unknown.")
+
+            // Non-paused: rep 0 succeeds, rep 1 returns NotDispatched -> remapped to timeout_outcome_unknown + input_submitted=true.
+            var calls = 0
+            var lastOutcome: GestureDispatchOutcome? = null
+            val activePartial =
+                executeFallbackSwipeScroll(
+                    initialFrame = frame,
+                    step = PhoneStep.Forward,
+                    repetitions = 3,
+                    isPaused = { false },
+                    isLive = { true },
+                    isPermitted = { true },
+                    checkSafety = { true },
+                    readFrame = { frame },
+                    dispatchSwipe = {
+                        calls++
+                        lastOutcome = if (calls == 1) GestureDispatchOutcome.Completed else GestureDispatchOutcome.NotDispatched
+                        lastOutcome == GestureDispatchOutcome.Completed
+                    },
+                    settle = {},
+                    pausedError = ::pausedErr,
+                    restrictedError = ::restrictedErr,
+                    unknownError = {
+                        resolveSingleStepGestureResult(
+                            outcome = lastOutcome ?: GestureDispatchOutcome.NotDispatched,
+                            paused = false,
+                            pausedError = ::pausedErr,
+                            notDispatchedError = ::notDispatchedErr,
+                            unknownError = ::unknownErr,
+                            acceptedResult = ::accepted,
+                        )
+                    },
+                    acceptedResult = ::accepted,
+                )
+            val finalizedActive =
+                finalizeFallbackSwipeResult(
+                    result = activePartial,
+                    lastOutcome = lastOutcome,
+                    paused = false,
+                    pausedError = ::pausedErr,
+                    notDispatchedError = ::notDispatchedErr,
+                    unknownError = ::unknownErr,
+                    acceptedResult = ::accepted,
+                )
+            assertEquals(2, calls)
+            assertEquals(1, finalizedActive.getInt("steps_executed"))
+            assertTrue(finalizedActive.getBoolean("input_submitted"))
+            assertEquals("timeout_outcome_unknown", finalizedActive.getString("code"))
+            assertEquals("timeout_outcome_unknown", finalizedActive.getString("input_code"))
+            assertEquals("unverifiable", finalizedActive.getString("effect"))
+            assertFalse(finalizedActive.getBoolean("verified"))
+
+            // Paused on rep 1: preserves paused_by_user while forcing input_submitted=true.
+            var pausedCalls = 0
+            var pausedFlag = false
+            var pausedOutcome: GestureDispatchOutcome? = null
+            val pausedPartial =
+                executeFallbackSwipeScroll(
+                    initialFrame = frame,
+                    step = PhoneStep.Forward,
+                    repetitions = 3,
+                    isPaused = { pausedFlag },
+                    isLive = { true },
+                    isPermitted = { true },
+                    checkSafety = { true },
+                    readFrame = { frame },
+                    dispatchSwipe = {
+                        pausedCalls++
+                        if (pausedCalls == 1) {
+                            pausedOutcome = GestureDispatchOutcome.Completed
+                            true
+                        } else {
+                            pausedFlag = true
+                            pausedOutcome = GestureDispatchOutcome.NotDispatched
+                            false
+                        }
+                    },
+                    settle = {},
+                    pausedError = ::pausedErr,
+                    restrictedError = ::restrictedErr,
+                    unknownError = ::unknownErr,
+                    acceptedResult = ::accepted,
+                )
+            val finalizedPaused =
+                finalizeFallbackSwipeResult(
+                    result = pausedPartial,
+                    lastOutcome = pausedOutcome,
+                    paused = pausedFlag,
+                    pausedError = ::pausedErr,
+                    notDispatchedError = ::notDispatchedErr,
+                    unknownError = ::unknownErr,
+                    acceptedResult = ::accepted,
+                )
+            assertEquals(2, pausedCalls)
+            assertEquals(1, finalizedPaused.getInt("steps_executed"))
+            assertTrue(finalizedPaused.getBoolean("input_submitted"))
+            assertEquals("paused_by_user", finalizedPaused.getString("code"))
+            assertEquals("user_touch", finalizedPaused.getString("reason"))
+            assertEquals("unverifiable", finalizedPaused.getString("effect"))
+            assertFalse(finalizedPaused.getBoolean("verified"))
+
+            // Existing timeout_outcome_unknown keeps effect omitted while forcing input_submitted=true.
+            val existingUnknown = annotatePartialScrollError(unknownErr(), stepsExecuted = 1)
+            assertTrue(existingUnknown.getBoolean("input_submitted"))
+            assertEquals(1, existingUnknown.getInt("steps_executed"))
+            assertEquals("timeout_outcome_unknown", existingUnknown.getString("code"))
+            assertFalse(existingUnknown.has("effect"))
+
+            val stale = annotatePartialScrollError(computerFailure("stale_element", "Stale."), stepsExecuted = 1)
+            assertTrue(stale.getBoolean("input_submitted"))
+            assertEquals("scroll_outcome_unverifiable", stale.getString("code"))
+            assertEquals("unverifiable", stale.getString("effect"))
+        }
+
+    @Test
+    fun rep0PausedOnNotDispatchedSetsInputSubmittedFalse() =
+        runBlocking {
+            val frame = PhoneFrame(window = 1, display = 0, rotation = 0, elements = emptyList(), packageName = "pkg.demo")
+
+            fun accepted() = JSONObject().put("ok", true)
+
+            fun pausedErr() = pausedByUserFailure(GuidePauseReason.UserTouch)
+
+            fun restrictedErr() = computerFailure("not_allowed", "Restricted.")
+
+            fun notDispatchedErr() =
+                computerFailure("gesture_not_dispatched", "Android did not accept the gesture.")
+
+            fun unknownErr() = computerFailure("timeout_outcome_unknown", "Outcome unknown.")
+
+            var paused = false
+            var lastOutcome: GestureDispatchOutcome? = null
+            val raw =
+                executeFallbackSwipeScroll(
+                    initialFrame = frame,
+                    step = PhoneStep.Forward,
+                    repetitions = 3,
+                    isPaused = { paused },
+                    isLive = { true },
+                    isPermitted = { true },
+                    checkSafety = { true },
+                    readFrame = { frame },
+                    dispatchSwipe = {
+                        paused = true
+                        lastOutcome = GestureDispatchOutcome.NotDispatched
+                        false
+                    },
+                    settle = {},
+                    pausedError = ::pausedErr,
+                    restrictedError = ::restrictedErr,
+                    unknownError = ::unknownErr,
+                    acceptedResult = ::accepted,
+                )
+            val finalized =
+                finalizeFallbackSwipeResult(
+                    result = raw,
+                    lastOutcome = lastOutcome,
+                    paused = paused,
+                    pausedError = ::pausedErr,
+                    notDispatchedError = ::notDispatchedErr,
+                    unknownError = ::unknownErr,
+                    acceptedResult = ::accepted,
+                )
+            assertEquals("paused_by_user", finalized.getString("code"))
+            assertEquals("user_touch", finalized.getString("reason"))
+            assertFalse(finalized.getBoolean("input_submitted"))
+            assertFalse(finalized.has("steps_executed"))
+            assertFalse(finalized.has("effect"))
+            assertFalse(finalized.has("verified"))
+            assertFalse(finalized.has("input_code"))
+        }
+
+    @Test
+    fun postHoldDragReturnsDispatchedOutcomeUnknownWhenCoroutineCancelledOrStopped() {
+        fun accepted() = JSONObject().put("ok", true)
+
+        fun pausedErr() = pausedByUserFailure(GuidePauseReason.UserTouch)
+
+        fun notDispatchedErr() = computerFailure("gesture_not_dispatched", "Android did not accept the gesture.")
+
+        fun unknownErr() = computerFailure("timeout_outcome_unknown", "Outcome unknown.")
+
+        assertNull(postHoldDragOutcome(paused = false, closed = false, live = true, coroutineActive = true))
+        val cancelledJob = Job().apply { cancel() }
+        val cancelledOutcome =
+            postHoldDragOutcome(
+                paused = false,
+                closed = false,
+                live = true,
+                coroutineActive = cancelledJob.isActive,
+            )
+        assertEquals(GestureDispatchOutcome.DispatchedOutcomeUnknown, cancelledOutcome)
+        val cancelledResult =
+            resolveSingleStepGestureResult(
+                outcome = requireNotNull(cancelledOutcome),
+                paused = false,
+                pausedError = ::pausedErr,
+                notDispatchedError = ::notDispatchedErr,
+                unknownError = ::unknownErr,
+                acceptedResult = ::accepted,
+            )
+        assertEquals("timeout_outcome_unknown", cancelledResult.getString("code"))
+        assertTrue(cancelledResult.getBoolean("input_submitted"))
+        assertEquals("unverifiable", cancelledResult.getString("effect"))
+        assertFalse(cancelledResult.getBoolean("verified"))
+
+        val pausedOutcome = postHoldDragOutcome(paused = true, closed = false, live = true, coroutineActive = false)
+        assertEquals(GestureDispatchOutcome.DispatchedOutcomeUnknown, pausedOutcome)
+        val pausedResult =
+            resolveSingleStepGestureResult(
+                outcome = requireNotNull(pausedOutcome),
+                paused = true,
+                pausedError = ::pausedErr,
+                notDispatchedError = ::notDispatchedErr,
+                unknownError = ::unknownErr,
+                acceptedResult = ::accepted,
+            )
+        assertEquals("paused_by_user", pausedResult.getString("code"))
+        assertEquals("timeout_outcome_unknown", pausedResult.getString("input_code"))
+        assertTrue(pausedResult.getBoolean("input_submitted"))
+        assertEquals("unverifiable", pausedResult.getString("effect"))
+        assertFalse(pausedResult.getBoolean("verified"))
+
+        assertEquals(
+            GestureDispatchOutcome.DispatchedOutcomeUnknown,
+            postHoldDragOutcome(paused = false, closed = true, live = true, coroutineActive = true),
+        )
+        assertEquals(
+            GestureDispatchOutcome.DispatchedOutcomeUnknown,
+            postHoldDragOutcome(paused = false, closed = false, live = false, coroutineActive = true),
+        )
+    }
 }

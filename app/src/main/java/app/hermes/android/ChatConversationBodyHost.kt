@@ -3,7 +3,9 @@ package app.hermes.android
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 
 internal fun buildGuardedRetryHistoryAction(
@@ -39,7 +41,7 @@ internal class ChatInputSession(
     val choices: RootChatChoicesHandle,
     val draftTargets: ChatDraftTargets,
     val bubbleAction: (() -> Unit)?,
-    val structuredActions: List<ConversationAction>,
+    private val structuredActionsProvider: () -> List<ConversationAction>,
     internal val port: ChatInputTaskPort,
     internal val sessionControlPort: ChatSessionControlPort,
     internal val turnCommands: RootTurnCommands,
@@ -51,6 +53,9 @@ internal class ChatInputSession(
     internal val hasPendingReview: () -> Boolean,
     internal val onSwitchServer: () -> Unit,
 ) {
+    val structuredActions: List<ConversationAction>
+        get() = structuredActionsProvider()
+
     @Composable
     fun ColumnScope.ConversationBody(
         splitChrome: ChatSplitChromeState,
@@ -124,12 +129,12 @@ internal fun rememberChatInputSession(
             taskAccess = port.taskAccess,
             showMeeting = groupOwner.showMeeting,
         )
+    val latestStructuredActions by rememberUpdatedState(structuredActions)
     return remember(
         chatPrep,
         choices,
         draftTargets,
         bubbleAction,
-        structuredActions,
         port,
         sessionControlPort,
         turnCommands,
@@ -146,7 +151,7 @@ internal fun rememberChatInputSession(
             choices = choices,
             draftTargets = draftTargets,
             bubbleAction = bubbleAction,
-            structuredActions = structuredActions,
+            structuredActionsProvider = { latestStructuredActions },
             port = port,
             sessionControlPort = sessionControlPort,
             turnCommands = turnCommands,

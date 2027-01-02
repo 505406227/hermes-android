@@ -695,13 +695,24 @@ internal class PhoneSaveLeaseHolder(
         },
 ) {
     private val active = AtomicReference<PhoneFileExecutionLease?>(null)
+    private val disposed = AtomicBoolean(false)
 
-    fun isStillValid(): Boolean = active.get()?.isStillValid() != false
+    fun isStillValid(): Boolean = !disposed.get() && active.get()?.isStillValid() != false
 
     fun install(lease: PhoneFileExecutionLease): Boolean {
+        if (disposed.get()) {
+            complete(lease.requestId, false, "", "文件操作已结束或被撤销")
+            return false
+        }
         val previous = active.getAndSet(lease)
         if (previous != null && previous.requestId != lease.requestId) {
             complete(previous.requestId, false, "", "文件保存被新操作替代")
+        }
+        if (disposed.get()) {
+            active.getAndSet(null)?.let { drained ->
+                complete(drained.requestId, false, "", "文件操作已结束或被撤销")
+            }
+            return false
         }
         return lease.isStillValid()
     }
@@ -721,6 +732,7 @@ internal class PhoneSaveLeaseHolder(
     }
 
     fun dispose() {
+        disposed.set(true)
         active.getAndSet(null)?.let { lease ->
             complete(lease.requestId, false, "", "文件操作已结束或被撤销")
         }

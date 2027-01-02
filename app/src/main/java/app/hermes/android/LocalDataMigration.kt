@@ -601,11 +601,12 @@ internal object LegacySessionData {
             if (!run.isNullOrBlank()) row.put("rid", run)
             val arr = JSONArray().put(row)
             index.preservedUnparsedV2Rows.forEach { arr.put(it) }
-            if (index.hasCorruptRawV2 && index.corruptRawV2 != null) {
-                val backupKey = "${KEY_SESSIONS_CORRUPT_BACKUP_PREFIX}legacy-${phoneTextDigest(index.corruptRawV2).take(16)}"
+            if (index.hasCorruptRawV2) {
+                val corruptRaw = index.corruptRawV2 ?: throw conflictingLegacyData()
+                val backupKey = "${KEY_SESSIONS_CORRUPT_BACKUP_PREFIX}legacy-${phoneTextDigest(corruptRaw).take(16)}"
                 val existing = records[backupKey]
-                if (existing != null && existing != index.corruptRawV2) throw conflictingLegacyData()
-                records[backupKey] = index.corruptRawV2
+                if (existing != null && existing != corruptRaw) throw conflictingLegacyData()
+                records[backupKey] = corruptRaw
             }
             records[KEY_SESSIONS] = arr.toString()
         }

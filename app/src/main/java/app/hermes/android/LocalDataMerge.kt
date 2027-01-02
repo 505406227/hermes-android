@@ -165,7 +165,7 @@ private fun mergeSavedSessions(
                             heldEdits[checkpoint] = item to obj
                         }
                     }
-                    obj.has("botProfile") -> addUnparsed(obj)
+                    else -> addUnparsed(obj)
                 }
                 continue
             }
@@ -225,7 +225,10 @@ private fun mergeSavedSessions(
             val original = single.third
             activeRows +=
                 if (single.second.unmovedDraftSlot == null && original.has("unmovedDraftSlot")) {
-                    encodeSavedSession(single.second)
+                    JSONObject(original.toString()).apply {
+                        remove("unmovedDraftSlot")
+                        remove("unmovedDraftSource")
+                    }
                 } else {
                     original
                 }

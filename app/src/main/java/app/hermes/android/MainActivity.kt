@@ -308,16 +308,17 @@ class MainActivity : ComponentActivity() {
         if (loginTabs.restore(savedInstanceState)) {
             Toast.makeText(this, "上次授权已中断。如未登录，请重新发起授权。", Toast.LENGTH_LONG).show()
         }
+        val appContext = applicationContext
         lifecycleScope.launch(Dispatchers.IO) {
-            PhoneAssistService.initStoppedAutonomousStore(applicationContext)
+            PhoneAssistService.initStoppedAutonomousStore(appContext)
             try {
-                PendingDownloads(applicationContext).recover()
+                PendingDownloads(appContext).recover()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 // Best-effort startup download recovery.
             }
-            ResultReminders.cancelLegacyJob(applicationContext)
+            ResultReminders.cancelLegacyJob(appContext)
         }
         // 窗口底色与系统栏跟主题偏好一致：键盘弹出 / 冷启动 / 转场都不会闪出错误底色
         applyWindowAppearance(
@@ -372,12 +373,13 @@ class MainActivity : ComponentActivity() {
                     SideEffect { applyWindowAppearance(windowAppearance) }
                     val introduction = rememberProjectIntroduction(dashboard)
                     if (current == null) {
+                        val appContext = applicationContext
                         LaunchedEffect(Unit) {
                             WorkspaceWidgets.clear(this@MainActivity)
                             withContext(Dispatchers.IO) {
-                                SystemIntegrationShortcuts.clearAccountShortcuts(this@MainActivity)
+                                SystemIntegrationShortcuts.clearAccountShortcuts(appContext)
                                 HermesQuickTilePrefs.updateRuntimeStatus(
-                                    this@MainActivity,
+                                    appContext,
                                     signedIn = false,
                                     activeRunCount = 0,
                                 )
@@ -459,10 +461,11 @@ class MainActivity : ComponentActivity() {
     private fun AccountContent(current: Workspace) {
         val account = current.account
         val storage = account.storage
+        val appContext = applicationContext
         LaunchedEffect(account.storage.key) {
             if (dashboard.account === account) {
                 withContext(Dispatchers.IO) {
-                    applyPendingFirstLaunchNotificationOptIn(this@MainActivity, account)
+                    applyPendingFirstLaunchNotificationOptIn(appContext, account)
                 }
             }
         }

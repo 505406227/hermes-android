@@ -487,6 +487,10 @@ class PhoneAssistService : AccessibilityService() {
 
         private val stoppedAutonomousKeys: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
+        private val pendingStoppedClears: MutableSet<String> = mutableSetOf()
+
+        private var pendingClearAllStopped = false
+
         internal var stoppedAutonomousRevision by mutableIntStateOf(0)
             private set
 
@@ -503,11 +507,11 @@ class PhoneAssistService : AccessibilityService() {
             val added =
                 synchronized(stoppedStoreLock) {
                     if (stoppedAutonomousLoaded.get() && stoppedAutonomousPrefs != null) return@synchronized false
-                    val prefs =
-                        context.applicationContext.getSharedPreferences(STOPPED_AUTONOMOUS_PREFS, Context.MODE_PRIVATE)
+                    val appContext = context.applicationContext
+                    val prefs = appContext.getSharedPreferences(STOPPED_AUTONOMOUS_PREFS, Context.MODE_PRIVATE)
                     stoppedAutonomousPrefs = prefs
-                    val evidence = DeliveryEvidence(context.applicationContext, STOPPED_AUTONOMOUS_PREFS, "guide")
-                    autonomousPauses =
+                    val evidence = DeliveryEvidence(appContext, STOPPED_AUTONOMOUS_PREFS, "guide")
+                    val pauses =
                         GuidePauseStore(
                             read = { prefs.getString(it, null) },
                             write = { name, value -> prefs.commitRevocation { putString(name, value) } },
@@ -515,10 +519,39 @@ class PhoneAssistService : AccessibilityService() {
                             grant = evidence::grant,
                             revoke = evidence::revoke,
                         )
+                    autonomousPauses = pauses
+                    val clearAll = pendingClearAllStopped
+                    val pendingAccounts = pendingStoppedClears.toSet()
+                    pendingClearAllStopped = false
+                    pendingStoppedClears.clear()
+                    if (clearAll) {
+                        val pausePrefix = guidePausePrefix(null)
+                        prefs.all.keys
+                            .filter { it.startsWith(pausePrefix) }
+                            .forEach(pauses::forget)
+                    } else if (pendingAccounts.isNotEmpty()) {
+                        pendingAccounts.forEach { account ->
+                            val pausePrefix = guidePausePrefix(account)
+                            prefs.all.keys
+                                .filter { it.startsWith(pausePrefix) }
+                                .forEach(pauses::forget)
+                        }
+                    }
                     val stored = prefs.getStringSet(STOPPED_AUTONOMOUS_KEY, null).orEmpty()
-                    val hasUnsavedLocal = stoppedAutonomousKeys.any { it !in stored }
-                    val changed = stoppedAutonomousKeys.addAll(stored)
-                    if (hasUnsavedLocal) persistStoppedAutonomousKeys()
+                    val filteredStored =
+                        when {
+                            clearAll -> emptySet()
+                            pendingAccounts.isEmpty() -> stored
+                            else ->
+                                stored
+                                    .filterNot { key -> pendingAccounts.any { key.startsWith("$it\u0000") } }
+                                    .toSet()
+                        }
+                    val hasPendingRemoval =
+                        (clearAll || pendingAccounts.isNotEmpty()) && filteredStored.size != stored.size
+                    val hasUnsavedLocal = stoppedAutonomousKeys.any { it !in filteredStored }
+                    val changed = stoppedAutonomousKeys.addAll(filteredStored)
+                    if (hasPendingRemoval || hasUnsavedLocal) persistStoppedAutonomousKeys()
                     stoppedAutonomousLoaded.set(true)
                     changed
                 }
@@ -686,11 +719,17 @@ class PhoneAssistService : AccessibilityService() {
         internal fun clearStoppedAutonomousGrants(accountIdentity: String? = null) {
             val changed =
                 synchronized(stoppedStoreLock) {
-                    stoppedAutonomousPrefs?.let { prefs ->
+                    val prefs = stoppedAutonomousPrefs
+                    if (prefs != null) {
                         val prefix = guidePausePrefix(accountIdentity)
                         prefs.all.keys
                             .filter { it.startsWith(prefix) }
                             .forEach { autonomousPauses?.forget(it) }
+                    } else if (accountIdentity == null) {
+                        pendingClearAllStopped = true
+                        pendingStoppedClears.clear()
+                    } else if (!pendingClearAllStopped) {
+                        pendingStoppedClears.add(accountIdentity)
                     }
                     val removed =
                         if (accountIdentity == null) {

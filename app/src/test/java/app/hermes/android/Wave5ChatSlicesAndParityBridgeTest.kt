@@ -225,9 +225,11 @@ class Wave5ChatSlicesAndParityBridgeTest {
         retryAction()
         assertEquals(1, retries)
 
+        // Revoking the profile on the exact original SID still invokes onRetryHistory so
+        // retryHistory can run clearRevokedProfileHistory instead of silently dropping.
         refreshRoster(listOf("other"))
         retryAction()
-        assertEquals(1, retries)
+        assertEquals(2, retries)
 
         refreshRoster(listOf(profile, "other"))
         val currentTarget = makeTarget()

@@ -557,7 +557,7 @@
     <string name="parity_start_saved_key">Chave de API · Salva</string>
     <string name="parity_start_invalid_key">Remova espaços e caracteres inválidos da chave de API.</string>
     <string name="parity_start_remove_site">Remover este servidor?</string>
-    <string name="parity_start_remove_impact">Remova o endereço e o login de %1$s e desative o acesso ao celular, ao segundo plano e às pastas para esta conta. Seus rascunhos e conversas serão mantidos. Revogue o registro do dispositivo separadamente no site original.</string>
+    <string name="parity_start_remove_impact">Remove o endereço e o login de %1$s e desativa o acesso ao celular, ao segundo plano e às pastas para esta conta. Seus rascunhos e conversas serão mantidos. Revogue o registro do dispositivo separadamente no site original.</string>
     <string name="parity_start_remove_confirm">Confirmar remoção</string>
     <string name="parity_start_remove_from_list">Remover %1$s da lista</string>
     <string name="parity_start_remove_local">Remover %1$s?</string>

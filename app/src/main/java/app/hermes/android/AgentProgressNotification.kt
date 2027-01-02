@@ -1327,20 +1327,26 @@ internal class AgentProgressProjector(
         val normOrigin = activeServerOrigin?.let(::normalizeProgressOrigin)
         val normAccount = activeAccountId?.trim()
         val entriesByKey = linkedMapOf<String, AgentProgressEntry>()
-        val explicitlyIdleLocalKeys = mutableSetOf<String>()
+        val explicitlyIdleMaxStartedAt = linkedMapOf<ScopedSessionKey, Long>()
         val currentActiveLocalRuns = linkedMapOf<ScopedSessionKey, ObservedLocalRun>()
         val newlyObservedIdle = linkedMapOf<ScopedSessionKey, Long>()
 
-        // 1. Local active runs win over relay snapshots for identical (profileKey, sessionKey);
-        // explicitly idle or retired local runs suppress stale relay snapshots for the same or
-        // earlier turn until TTL expiry without blocking genuinely newer turns.
+        fun isLocalRunActive(run: LocalAgentRunProgress): Boolean =
+            run.stage.isActive ||
+                run.attentionNeeded ||
+                run.attentionKind != AgentAttentionKind.NONE ||
+                run.stage == AgentLiveStage.WAITING
+
+        // Resolve duplicate scopedKey entries deterministically before populating downstream maps:
+        // active beats idle regardless of list order; among active entries prefer newer startedAt
+        // (later entry on tie); among idle entries retain the highest startedAtEpochSec.
+        val resolvedLocalRuns = linkedMapOf<ScopedSessionKey, LocalAgentRunProgress>()
         localRuns
             .filter { run ->
                 (allowedProfiles == null || run.profileKey in allowedProfiles) &&
                     (normOrigin == null || normalizeProgressOrigin(run.serverOrigin) == normOrigin) &&
                     (normAccount == null || run.accountId.trim() == normAccount)
             }.forEach { run ->
-                val key = "${run.profileKey}\u0000${run.sessionKey}"
                 val scopedKey =
                     ScopedSessionKey(
                         normalizedOrigin = normalizeOrigin(run.serverOrigin),
@@ -1348,45 +1354,64 @@ internal class AgentProgressProjector(
                         profileKey = run.profileKey,
                         sessionKey = run.sessionKey,
                     )
-                val safeStartedAt = run.startedAtEpochSec.coerceAtLeast(0L)
-                val isWaiting =
-                    run.attentionNeeded ||
-                        run.attentionKind != AgentAttentionKind.NONE ||
-                        run.stage == AgentLiveStage.WAITING
-                if (!run.stage.isActive && !isWaiting) {
-                    explicitlyIdleLocalKeys += key
-                    currentActiveLocalRuns.remove(scopedKey)
-                    val prevIdle = newlyObservedIdle[scopedKey] ?: 0L
-                    newlyObservedIdle[scopedKey] = maxOf(prevIdle, safeStartedAt)
+                val existing = resolvedLocalRuns[scopedKey]
+                if (existing == null) {
+                    resolvedLocalRuns[scopedKey] = run
                 } else {
-                    newlyObservedIdle.remove(scopedKey)
-                    currentActiveLocalRuns[scopedKey] = ObservedLocalRun(safeStartedAt, run.runKey)
-                    val resolvedKind =
-                        when {
-                            run.attentionKind != AgentAttentionKind.NONE -> run.attentionKind
-                            isWaiting -> AgentAttentionKind.GENERIC
-                            else -> AgentAttentionKind.NONE
-                        }
-                    entriesByKey[key] =
-                        AgentProgressEntry(
-                            profileKey = run.profileKey,
-                            agentLabel = run.agentDisplayName.ifBlank { run.profileKey },
-                            sessionKey = run.sessionKey,
-                            stage = run.stage,
-                            toolCalls = run.toolCalls.coerceAtLeast(0),
-                            attentionNeeded = isWaiting,
-                            attentionLabel = run.attentionLabel,
-                            progressPercent = run.progressPercent?.coerceIn(0, 100),
-                            fromRelay = false,
-                            stoppable = run.stoppable && run.stage.isActive,
-                            serverOrigin = run.serverOrigin,
-                            accountId = run.accountId,
-                            runKey = run.runKey?.trim()?.takeIf(String::isNotEmpty),
-                            startedAtEpochSec = safeStartedAt,
-                            attentionKind = resolvedKind,
-                        )
+                    val runActive = isLocalRunActive(run)
+                    val existingActive = isLocalRunActive(existing)
+                    val runStarted = run.startedAtEpochSec.coerceAtLeast(0L)
+                    val existingStarted = existing.startedAtEpochSec.coerceAtLeast(0L)
+                    when {
+                        runActive && !existingActive -> resolvedLocalRuns[scopedKey] = run
+                        !runActive && existingActive -> Unit
+                        runActive && runStarted >= existingStarted -> resolvedLocalRuns[scopedKey] = run
+                        !runActive && runStarted > existingStarted -> resolvedLocalRuns[scopedKey] = run
+                    }
                 }
             }
+
+        // 1. Local active runs win over relay snapshots for identical (profileKey, sessionKey);
+        // explicitly idle or retired local runs suppress stale relay snapshots for the same or
+        // earlier turn until TTL expiry without blocking genuinely newer turns.
+        for ((scopedKey, run) in resolvedLocalRuns) {
+            val key = "${run.profileKey}\u0000${run.sessionKey}"
+            val safeStartedAt = run.startedAtEpochSec.coerceAtLeast(0L)
+            val isWaiting =
+                run.attentionNeeded ||
+                    run.attentionKind != AgentAttentionKind.NONE ||
+                    run.stage == AgentLiveStage.WAITING
+            if (!run.stage.isActive && !isWaiting) {
+                explicitlyIdleMaxStartedAt[scopedKey] = safeStartedAt
+                newlyObservedIdle[scopedKey] = safeStartedAt
+            } else {
+                currentActiveLocalRuns[scopedKey] = ObservedLocalRun(safeStartedAt, run.runKey)
+                val resolvedKind =
+                    when {
+                        run.attentionKind != AgentAttentionKind.NONE -> run.attentionKind
+                        isWaiting -> AgentAttentionKind.GENERIC
+                        else -> AgentAttentionKind.NONE
+                    }
+                entriesByKey[key] =
+                    AgentProgressEntry(
+                        profileKey = run.profileKey,
+                        agentLabel = run.agentDisplayName.ifBlank { run.profileKey },
+                        sessionKey = run.sessionKey,
+                        stage = run.stage,
+                        toolCalls = run.toolCalls.coerceAtLeast(0),
+                        attentionNeeded = isWaiting,
+                        attentionLabel = run.attentionLabel,
+                        progressPercent = run.progressPercent?.coerceIn(0, 100),
+                        fromRelay = false,
+                        stoppable = run.stoppable && run.stage.isActive,
+                        serverOrigin = run.serverOrigin,
+                        accountId = run.accountId,
+                        runKey = run.runKey?.trim()?.takeIf(String::isNotEmpty),
+                        startedAtEpochSec = safeStartedAt,
+                        attentionKind = resolvedKind,
+                    )
+            }
+        }
 
         // 2. Merge live non-expired relay snapshots scoped strictly to active server & account.
         val liveRelay =
@@ -1452,7 +1477,19 @@ internal class AgentProgressProjector(
                 if (!agent.status.isActive && !isWaiting) continue
                 if (allowedProfiles != null && agent.profileKey !in allowedProfiles) continue
                 val key = "${agent.profileKey}\u0000${agent.sessionKey}"
-                if (key in entriesByKey || key in explicitlyIdleLocalKeys) continue
+                val relayKey =
+                    ScopedSessionKey(
+                        normalizedOrigin = scoped.normalizedOrigin,
+                        accountId = scoped.accountId,
+                        profileKey = agent.profileKey,
+                        sessionKey = agent.sessionKey,
+                    )
+                val maxIdleStartedAt = explicitlyIdleMaxStartedAt[relayKey]
+                if (key in entriesByKey ||
+                    (maxIdleStartedAt != null && agent.startedAtEpochSec <= maxIdleStartedAt)
+                ) {
+                    continue
+                }
                 entriesByKey[key] =
                     AgentProgressEntry(
                         profileKey = agent.profileKey,
@@ -1601,7 +1638,7 @@ internal class AgentProgressProjector(
         val suppressedIterator = suppressedRelayByKey.entries.iterator()
         while (suppressedIterator.hasNext()) {
             val recordedAt = suppressedIterator.next().value.recordedAtEpochSec
-            if (nowEpochSec >= recordedAt && nowEpochSec - recordedAt >= SUPPRESSED_RELAY_TTL_SEC) {
+            if (nowEpochSec < recordedAt || nowEpochSec - recordedAt >= SUPPRESSED_RELAY_TTL_SEC) {
                 suppressedIterator.remove()
             }
         }

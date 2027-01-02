@@ -284,7 +284,7 @@ internal class DashboardSessions(
         private set
 
     @Volatile private var api: Api? = null
-    private val secondary = mutableMapOf<DashboardServer, Api>()
+    private val secondary = ConcurrentHashMap<DashboardServer, Api>()
     private val switchGate = SwitchSequenceGate()
     var switching by mutableStateOf<DashboardServer?>(null)
         private set
@@ -728,24 +728,48 @@ internal class DashboardSessions(
             throw ApiException("服务器不可用或正在核对登录")
         }
         val createdRef = AtomicReference<Api?>(null)
+        var installed = false
         var transferred = false
+        var primaryFailure: Throwable? = null
         try {
             val api =
                 withContext(ioDispatcher) {
                     createApi(context, server.origin).also { createdRef.set(it) }
                 }
             currentCoroutineContext().ensureActive()
-            if (!stillCurrent() || server == selected || server !in servers || server in secondary) {
+            if (!stillCurrent() || server == selected || server !in servers) {
                 throw ApiException("服务器不可用或正在核对登录")
             }
-            secondary[server] = api
+            if (secondary.putIfAbsent(server, api) != null) {
+                throw ApiException("服务器不可用或正在核对登录")
+            }
+            installed = true
+            if (!stillCurrent() || server == selected || server !in servers) {
+                throw ApiException("服务器不可用或正在核对登录")
+            }
             transferred = true
             return api
+        } catch (failure: Throwable) {
+            primaryFailure = failure
+            throw failure
         } finally {
             if (!transferred) {
-                createdRef.getAndSet(null)?.let { undelivered ->
-                    withContext(NonCancellable + ioDispatcher) {
-                        deactivateApi(undelivered)
+                val undelivered = createdRef.getAndSet(null)
+                if (installed && undelivered != null) {
+                    secondary.remove(server, undelivered)
+                }
+                undelivered?.let { resource ->
+                    try {
+                        withContext(NonCancellable + ioDispatcher) {
+                            deactivateApi(resource)
+                        }
+                    } catch (cleanup: Exception) {
+                        val pending = primaryFailure
+                        if (pending != null) {
+                            pending.addSuppressed(cleanup)
+                        } else {
+                            throw cleanup
+                        }
                     }
                 }
             }
@@ -981,7 +1005,11 @@ internal class DashboardSessions(
             next.api.identity?.let { store.recordProvider(DashboardServer(next.api.origin), it.provider) }
         }
         ResultInboxStore.get(context, next.storage.key).activate(next)
-        PushRelayCoordinator.bind(context, next)
+        PushRelayCoordinator.bind(
+            context,
+            next,
+            isAccountActive = { account === next && next.signedInForReminders() },
+        )
         // A cold get() publishes this session only after the constructor has returned.
         CoroutineScope(Dispatchers.IO).launch {
             restoreWeeklyRemindersAfterAccountLoad(context, next)

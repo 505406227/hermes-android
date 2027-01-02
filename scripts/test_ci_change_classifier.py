@@ -308,7 +308,7 @@ class CiChangeClassifierTest(unittest.TestCase):
                 cwd=repo,
             ).decode("ascii").strip()
             _git(repo, "update-index", "--add", "--cacheinfo", f"100755,{exec_blob},docs/feature-audit/runs/run.jsonl")
-            _git(repo, "commit", "-m", "add executable md")
+            _git(repo, "commit", "-m", "add executable jsonl")
             c5 = _git(repo, "rev-parse", "HEAD")
             with self.assertRaises(ValueError):
                 clf.git_changed_paths(repo, c4, c5)

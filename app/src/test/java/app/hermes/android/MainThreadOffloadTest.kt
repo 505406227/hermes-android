@@ -5,6 +5,7 @@ import android.content.ContextWrapper
 import android.content.SharedPreferences
 import androidx.compose.runtime.MutableState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -28,6 +29,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -204,15 +206,17 @@ class MainThreadOffloadTest {
             val releaseLookup = CountDownLatch(1)
             val gateLookup = AtomicBoolean(false)
             val device =
-                newDevice { name ->
-                    if (name == "hermes_native_login") {
-                        lookupThreads += Thread.currentThread().name
-                        if (gateLookup.get()) {
-                            enteredLookup.countDown()
-                            releaseLookup.await(5, TimeUnit.SECONDS)
+                newDevice(
+                    onPrefsLookup = { name ->
+                        if (name == "hermes_native_login") {
+                            lookupThreads += Thread.currentThread().name
+                            if (gateLookup.get()) {
+                                enteredLookup.countDown()
+                                releaseLookup.await(5, TimeUnit.SECONDS)
+                            }
                         }
-                    }
-                }
+                    },
+                )
             val primary = fakeApi("https://alpha.example", userId = "user-1")
             val primaryServer = DashboardServer(primary.origin)
             val peerServer = DashboardServer("https://beta.example".toHttpUrl())
@@ -500,6 +504,140 @@ class MainThreadOffloadTest {
             }
         }
 
+    @Test
+    fun dashboardSessionsConcurrentBorrowKeepsSingleSecondaryAndDeactivatesLoserOnce() =
+        runTest {
+            val device = newDevice()
+            val primary = fakeApi("https://alpha.example", userId = "user-1")
+            val primaryServer = DashboardServer(primary.origin)
+            val peerServer = DashboardServer("https://beta.example".toHttpUrl())
+            val callerDispatcher = StandardTestDispatcher()
+            val ioDispatcher = StandardTestDispatcher()
+            val callerScope = CoroutineScope(SupervisorJob() + callerDispatcher)
+            val createCalls = AtomicInteger(0)
+            val deactivateCalls = AtomicInteger(0)
+            val createdApis = mutableListOf<Api>()
+            val holdWinner = CompletableDeferred<Unit>()
+            try {
+                val dashboard =
+                    DashboardSessions(
+                        context = device,
+                        createApi = { _, url ->
+                            createCalls.incrementAndGet()
+                            fakeApi(url.toString(), userId = "user-2").also { createdApis += it }
+                        },
+                        ioDispatcher = ioDispatcher,
+                        deactivateApi = { api ->
+                            deactivateCalls.incrementAndGet()
+                            api.deactivate()
+                        },
+                    )
+                dashboard.addServer(primaryServer)
+                dashboard.addServer(peerServer)
+                val storage = AccountStorageScope.forAccount(primary.origin, NativeAccountIdentity("nous", "user-1"))
+                setDashboardState(dashboard, "selected", primaryServer)
+                setDashboardField(dashboard, "api", primary)
+                setDashboardState(dashboard, "account", DashboardAccount(primary, storage, "user-1"))
+
+                val first =
+                    callerScope.async {
+                        dashboard.withSavedPeerApi(peerServer.originKey) { peerApi ->
+                            holdWinner.await()
+                            peerApi.userId
+                        }
+                    }
+                val second =
+                    callerScope.async {
+                        runCatching {
+                            dashboard.withSavedPeerApi(peerServer.originKey) { it.userId }
+                        }
+                    }
+
+                // Both pass the initial secondary check before either createApi() returns.
+                callerDispatcher.scheduler.runCurrent()
+                assertEquals(0, createCalls.get())
+
+                ioDispatcher.scheduler.runCurrent()
+                assertEquals(2, createCalls.get())
+                assertEquals(0, deactivateCalls.get())
+                assertTrue(secondaryMap(dashboard).isEmpty())
+
+                drainSchedulers(callerDispatcher, ioDispatcher) { second.isCompleted }
+                assertTrue(second.await().isFailure)
+                assertEquals(1, deactivateCalls.get())
+                val survivor = secondaryMap(dashboard)[peerServer]
+                val winner = createdApis[0]
+                val loser = createdApis[1]
+                assertTrue(survivor === winner)
+                assertTrue(winner.hasSession())
+                assertFalse(loser.hasSession())
+
+                holdWinner.complete(Unit)
+                drainSchedulers(callerDispatcher, ioDispatcher) { first.isCompleted }
+                assertEquals("user-2", first.await())
+                assertEquals(2, deactivateCalls.get())
+                assertTrue(secondaryMap(dashboard).isEmpty())
+            } finally {
+                holdWinner.complete(Unit)
+                callerScope.cancel()
+            }
+        }
+
+    @Test
+    fun dashboardSessionsBorrowCleanupFailureDoesNotMaskCancellationException() =
+        runTest {
+            val device = newDevice()
+            val primary = fakeApi("https://alpha.example", userId = "user-1")
+            val primaryServer = DashboardServer(primary.origin)
+            val peerServer = DashboardServer("https://beta.example".toHttpUrl())
+            val callerDispatcher = StandardTestDispatcher()
+            val ioDispatcher = StandardTestDispatcher()
+            val callerScope = CoroutineScope(SupervisorJob() + callerDispatcher)
+            val deactivateCalls = AtomicInteger(0)
+            var caught: Throwable? = null
+            try {
+                val dashboard =
+                    DashboardSessions(
+                        context = device,
+                        createApi = { _, url -> fakeApi(url.toString(), userId = "user-2") },
+                        ioDispatcher = ioDispatcher,
+                        deactivateApi = { api ->
+                            deactivateCalls.incrementAndGet()
+                            api.deactivate()
+                            throw IllegalStateException("cleanup boom")
+                        },
+                    )
+                dashboard.addServer(primaryServer)
+                dashboard.addServer(peerServer)
+                val storage = AccountStorageScope.forAccount(primary.origin, NativeAccountIdentity("nous", "user-1"))
+                setDashboardState(dashboard, "selected", primaryServer)
+                setDashboardField(dashboard, "api", primary)
+                setDashboardState(dashboard, "account", DashboardAccount(primary, storage, "user-1"))
+
+                val job =
+                    callerScope.async {
+                        try {
+                            dashboard.withSavedPeerApi(peerServer.originKey) { it.userId }
+                        } catch (error: Throwable) {
+                            caught = error
+                            throw error
+                        }
+                    }
+                callerDispatcher.scheduler.runCurrent()
+                ioDispatcher.scheduler.runCurrent()
+                job.cancel()
+                drainSchedulers(callerDispatcher, ioDispatcher) { job.isCompleted }
+
+                assertTrue(job.isCancelled)
+                assertTrue("Expected CancellationException, got $caught", caught is CancellationException)
+                assertEquals(listOf("cleanup boom"), caught?.suppressed?.map { it.message })
+                assertEquals(1, deactivateCalls.get())
+                assertTrue(secondaryMap(dashboard).isEmpty())
+            } finally {
+                callerScope.cancel()
+            }
+        }
+
     private fun drainSchedulers(
         first: TestDispatcher,
         second: TestDispatcher,
@@ -681,17 +819,17 @@ class MainThreadOffloadTest {
             assertEquals(0, armCalls.get())
 
             account.lockViews()
-            assertEquals(listOf(emptySet<String>()), retainCalls)
-            val storeCallsAtLock = storeCalls.get()
-            retainCalls.clear()
+            // Detach must not perform store or notification I/O synchronously on the caller thread.
+            assertEquals(0, storeCalls.get())
+            assertTrue(retainCalls.isEmpty())
 
             ioDispatcher.scheduler.advanceUntilIdle()
-            assertEquals(storeCallsAtLock, storeCalls.get())
-            assertTrue(retainCalls.isEmpty())
+            assertEquals(listOf(emptySet<String>()), retainCalls)
             assertEquals(0, armCalls.get())
             assertEquals(0, requestCalls.get())
 
             // Account deactivated mid-IO before retain/arm: must fail closed without notifying or arming.
+            retainCalls.clear()
             val activeMidIo = AtomicBoolean(true)
             val secondAccount = DashboardAccount(api, storage, "user-1")
             PushRelayCoordinator.bind(
@@ -714,5 +852,119 @@ class MainThreadOffloadTest {
             assertTrue(retainCalls.isEmpty())
             assertEquals(0, armCalls.get())
             assertEquals(0, requestCalls.get())
+        }
+
+    @Test
+    fun pushRelayBindFailsClosedWhenCurrentAccountIsNullAndSerializesDetachAgainstIo() =
+        runBlocking {
+            val device = newDevice()
+            val api = fakeApi("https://alpha.example", userId = "user-1")
+            val storage = AccountStorageScope.forAccount(api.origin, NativeAccountIdentity("nous", "user-1"))
+            val account = DashboardAccount(api, storage, "user-1")
+            val install = "c".repeat(64)
+            val target = RelayTarget(install, "https://relay.invalid/app".toHttpUrl())
+            val memory = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+            val store = PushRelayStore(memory, cancel = {})
+            val reg = RelayRegistration(relayNonce(), "rose", relayScope(storage.identity, "rose", install), target, RelayFlags(true, true))
+            assertTrue(store.reserve(reg))
+            val active = store.activate(reg)
+            val nowSec = System.currentTimeMillis() / 1_000L
+            val ev = RelayEvent(phoneTextDigest("ev-2"), "session", "reply", 1L, nowSec - 10, nowSec + 600)
+            val ready = store.merge(active, RelayPage(nowSec, 0, mapOf(ev to RelayDisposition.Ready)), nowSec).single()
+            val bound = requireNotNull(store.bind(active, ready, phoneTextDigest("stamp-2"), nowSec))
+            val claimed = requireNotNull(store.beginClaim(active, bound))
+            val posted = requireNotNull(store.publish(active, claimed) { true })
+            val expectedToken = requireNotNull(posted.token)
+
+            val instanceField = DashboardSessions::class.java.getDeclaredField("instance").apply { isAccessible = true }
+            val previousInstance = instanceField.get(null)
+            instanceField.set(null, null)
+            val pool = Executors.newFixedThreadPool(2) { runnable -> Thread(runnable, "relay-lock-test") }
+            val ioDispatcher = pool.asCoroutineDispatcher()
+            try {
+                assertNull(DashboardSessions.currentAccount())
+                assertTrue(account.signedInForReminders())
+
+                // Default isAccountActive must fail closed when DashboardSessions.currentAccount() is null.
+                val nullDispatcher = StandardTestDispatcher()
+                val nullStoreCalls = AtomicInteger(0)
+                val nullRetainCalls = AtomicInteger(0)
+                val nullArmCalls = AtomicInteger(0)
+                val nullRequestCalls = AtomicInteger(0)
+                PushRelayCoordinator.bind(
+                    context = device,
+                    account = account,
+                    ioDispatcher = nullDispatcher,
+                    storeProvider = {
+                        nullStoreCalls.incrementAndGet()
+                        store
+                    },
+                    retainNotifications = { _, _ -> nullRetainCalls.incrementAndGet() },
+                    armJobs = {
+                        nullArmCalls.incrementAndGet()
+                        true
+                    },
+                    requestJobs = { nullRequestCalls.incrementAndGet() },
+                )
+                nullDispatcher.scheduler.advanceUntilIdle()
+                assertEquals(0, nullStoreCalls.get())
+                assertEquals(0, nullRetainCalls.get())
+                assertEquals(0, nullArmCalls.get())
+                assertEquals(0, nullRequestCalls.get())
+
+                // Detach during startup retainNotifications must never block caller, must stop arm/request, and must sweep last.
+                val secondAccount = DashboardAccount(api, storage, "user-1")
+                val startupInRetain = CountDownLatch(1)
+                val releaseStartupRetain = CountDownLatch(1)
+                val detachRetainDone = CountDownLatch(1)
+                val retainOrder = Collections.synchronizedList(mutableListOf<Set<String>>())
+                val narrowThreads = Collections.synchronizedList(mutableListOf<String>())
+                val armCalls = AtomicInteger(0)
+                val requestCalls = AtomicInteger(0)
+                val callerThread = Thread.currentThread().name
+                val firstStore = AtomicBoolean(true)
+                PushRelayCoordinator.bind(
+                    context = device,
+                    account = secondAccount,
+                    ioDispatcher = ioDispatcher,
+                    storeProvider = {
+                        if (!firstStore.compareAndSet(true, false)) {
+                            narrowThreads += Thread.currentThread().name
+                        }
+                        store
+                    },
+                    retainNotifications = { _, tokens ->
+                        retainOrder += tokens
+                        if (tokens.isNotEmpty()) {
+                            startupInRetain.countDown()
+                            releaseStartupRetain.await(5, TimeUnit.SECONDS)
+                        } else {
+                            detachRetainDone.countDown()
+                        }
+                    },
+                    armJobs = {
+                        armCalls.incrementAndGet()
+                        true
+                    },
+                    requestJobs = { requestCalls.incrementAndGet() },
+                    isAccountActive = { true },
+                )
+                assertTrue(startupInRetain.await(5, TimeUnit.SECONDS))
+                secondAccount.lockViews()
+                assertFalse("Detach retain must wait for startup lock, not run on caller thread", detachRetainDone.count == 0L)
+                releaseStartupRetain.countDown()
+                assertTrue(detachRetainDone.await(5, TimeUnit.SECONDS))
+
+                assertEquals(listOf(setOf(expectedToken), emptySet()), retainOrder)
+                assertTrue(narrowThreads.isNotEmpty())
+                assertTrue(narrowThreads.all { it == "relay-lock-test" && it != callerThread })
+                assertEquals(0, armCalls.get())
+                assertEquals(0, requestCalls.get())
+            } finally {
+                releaseStartupRetain.countDown()
+                instanceField.set(null, previousInstance)
+                pool.shutdown()
+                pool.awaitTermination(5, TimeUnit.SECONDS)
+            }
         }
 }

@@ -1378,6 +1378,73 @@ class ThemeLibraryTest {
         }
     }
 
+    @Test
+    fun applySyncedSkinRefusesToOverwriteCorruptOrWrongTypedActiveSpec() {
+        val wallDir = Files.createTempDirectory("hermes-synced-skin-corrupt-").toFile()
+        try {
+            val images = WallpaperImages(wallDir)
+            val corruptSha = "f".repeat(64)
+            val corruptFile = File(wallDir, "$corruptSha.jpg").apply { writeBytes(byteArrayOf(3, 1, 4)) }
+            val corruptActiveManifest =
+                JSONObject()
+                    .put("format", HermesThemePackSpec.FORMAT_ID)
+                    .put("specVersion", 99)
+                    .put("wallpaperKind", HermesWallpaperKind.Photo.tokenKey)
+                    .put("wallpaperSha256", corruptSha)
+                    .toString()
+            val skin =
+                CanonicalSkinDocument(
+                    name = "synced",
+                    etag = "etag-sync-1",
+                    lightColors = HermesThemePack.Window.skin(false).toTokenMap(),
+                    darkColors = HermesThemePack.Forest.skin(true).toTokenMap(),
+                )
+            val cases: List<Triple<String, String, Any>> =
+                listOf(
+                    Triple("futureActive", "active_spec", corruptActiveManifest),
+                    Triple("malformedActive", "active_spec", "{bad-active"),
+                    Triple("intActive", "active_spec", 42),
+                    Triple("corruptFavorite", "favorite_spec", corruptActiveManifest),
+                )
+
+            for ((label, key, rawBad) in cases) {
+                val prefs = StrictThemePrefs()
+                prefs.seedRaw(key, rawBad)
+                prefs.seedRaw("legacy_theme_v1", "untouched")
+                val commitsBefore = prefs.commitCount
+                val preferences = HermesThemePreferences(prefs, images::contains)
+                val library = ThemeLibrary(preferences)
+
+                assertTrue(label, preferences.hasCorruptStoredManifest())
+                assertFalse(label, library.applySyncedSkin(skin))
+                assertEquals(label, commitsBefore, prefs.commitCount)
+                assertEquals(label, HermesThemePackSpec(), preferences.config)
+                assertTrue(label, library.installedEntries.value.isEmpty())
+                val stored = prefs.rawValue(key)
+                assertEquals(label, rawBad, stored)
+                assertEquals(label, rawBad::class.java, stored?.javaClass)
+                assertEquals(label, "untouched", prefs.getString("legacy_theme_v1", null))
+                assertTrue(label, preferences.hasCorruptStoredManifest())
+
+                val keep = safeWallpaperPruneKeepSet(preferences, library)
+                assertNull(label, keep)
+                keep?.let(images::prune)
+                assertTrue(label, corruptFile.exists())
+            }
+
+            // Clean stored manifests still accept synced skins as before.
+            val cleanPrefs = StrictThemePrefs()
+            val cleanTheme = HermesThemePreferences(cleanPrefs, images::contains)
+            val cleanLibrary = ThemeLibrary(cleanTheme)
+            assertFalse(cleanTheme.hasCorruptStoredManifest())
+            assertTrue(cleanLibrary.applySyncedSkin(skin))
+            assertEquals("etag-sync-1", cleanTheme.config.skinEtag)
+            assertEquals(1, cleanLibrary.installedEntries.value.size)
+        } finally {
+            wallDir.deleteRecursively()
+        }
+    }
+
     private fun themeZip(
         name: String,
         manifest: JSONObject,

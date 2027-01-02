@@ -437,6 +437,7 @@ internal class ThemeLibrary(
     }
 
     fun applySyncedSkin(skin: CanonicalSkinDocument): Boolean {
+        if (preferences.hasCorruptStoredManifest()) return false
         if (!skin.etag.isNullOrBlank() && skin.etag == preferences.config.skinEtag) return false
         return installEntries(
             listOf(

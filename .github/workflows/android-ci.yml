@@ -207,7 +207,7 @@ jobs:
         with:
           gradle-home-cache-cleanup: true
           build-scan-publish: false
-          cache-read-only: true
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
 
       - name: Verify Kotlin code style and reviewed baseline
         run: >-
@@ -292,7 +292,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/hermes-arm64-v8a
-          key: hermes-prebuilt-arm64-v8a-${{ hashFiles('gateway/runtime/**/*.py', 'gateway/runtime/**/plugin.yaml', 'gateway/runtime/sources.json', 'gateway/runtime/component-sources.json', '.python-version') }}
+          key: hermes-prebuilt-arm64-v8a-${{ hashFiles('gateway/runtime/**/*.py', '!gateway/runtime/tests/**/*.py', 'gateway/runtime/**/plugin.yaml', 'gateway/runtime/sources.json', 'gateway/runtime/component-sources.json', '.python-version') }}
 
       # --rerun keeps unit tests live even with --build-cache because tests read files outside Gradle inputs.
       - name: Run JVM unit tests, AndroidTest compilation & ARM64 Debug APK
@@ -497,7 +497,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/hermes-x86_64
-          key: hermes-prebuilt-x86_64-${{ hashFiles('gateway/runtime/**/*.py', 'gateway/runtime/**/plugin.yaml', 'gateway/runtime/sources.json', 'gateway/runtime/component-sources.json', '.python-version') }}
+          key: hermes-prebuilt-x86_64-${{ hashFiles('gateway/runtime/**/*.py', '!gateway/runtime/tests/**/*.py', 'gateway/runtime/**/plugin.yaml', 'gateway/runtime/sources.json', 'gateway/runtime/component-sources.json', '.python-version') }}
 
       - name: Enable KVM for Android 14 x86_64 emulator
         run: |

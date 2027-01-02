@@ -52,12 +52,8 @@ internal fun buildRetryHistoryAction(
     taskAccess: TaskAccess,
     onRetryHistory: (SessionState) -> Unit,
 ): () -> Unit {
-    val location = taskAccess.locate(target.session)
-    return {
-        if (target.ownsTask(taskAccess, location, requireActionable = false)) {
-            onRetryHistory(target.session)
-        }
-    }
+    val guarded = buildGuardedRetryHistoryAction(target, taskAccess, onRetryHistory)
+    return { guarded(target.session) }
 }
 
 internal fun readStateForActiveChat(

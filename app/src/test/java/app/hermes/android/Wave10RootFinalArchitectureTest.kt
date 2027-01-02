@@ -27,6 +27,7 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.lang.reflect.Method
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -444,9 +445,9 @@ class Wave10RootFinalArchitectureTest {
             assertTrue(owner.isShellCovered(taskPreviewOpen = true, transcriptToolsOpen = false))
             assertTrue(owner.isShellCovered(taskPreviewOpen = false, transcriptToolsOpen = true))
 
-            fixture.navigation.settingsOrigin = SettingsOrigin(HomePage.Chat, null, null, selecting = true)
+            fixture.navigation.fromSettings(profile = null, selecting = true)
             assertTrue(owner.isShellCovered(overlayOpen = false))
-            fixture.navigation.settingsOrigin = null
+            fixture.navigation.returnToSettings()
             assertFalse(owner.isShellCovered(overlayOpen = false))
 
             val review = TemporaryTaskReview(fixture.navigation.captureOrigin(session), sampleReviewItem())
@@ -502,7 +503,7 @@ class Wave10RootFinalArchitectureTest {
             assertFalse(owner.allowsShellShortcuts(hasPendingReview = false))
             fixture.parity.stopRequest = null
 
-            fixture.parity.errorRecoveryController.activeReport =
+            fixture.parity.errorRecoveryController.presentReport(
                 StructuredErrorReport(
                     category = ErrorRecoveryCategory.MODEL,
                     title = "Model error",
@@ -516,9 +517,10 @@ class Wave10RootFinalArchitectureTest {
                             canArmAutoRetry = false,
                         ),
                     actions = emptyList(),
-                )
+                ),
+            )
             assertFalse(owner.allowsShellShortcuts(hasPendingReview = false))
-            fixture.parity.errorRecoveryController.activeReport = null
+            fixture.parity.errorRecoveryController.dismissError()
 
             setImeComposition(session, "nihao", 0, 3)
             assertFalse(owner.allowsShellShortcuts(hasPendingReview = false))
@@ -712,11 +714,120 @@ class Wave10RootFinalArchitectureTest {
         )
         assertTrue(mainSource.contains("it.avatars.close()"))
         assertTrue(mainSource.contains("workspace?.avatars?.close()"))
-        assertTrue(mainSource.contains("PhoneAssistService.initStoppedAutonomousStore(applicationContext)"))
-        assertTrue(mainSource.contains("SystemIntegrationShortcuts.clearAccountShortcuts(this@MainActivity)"))
+        assertTrue(mainSource.contains("PhoneAssistService.initStoppedAutonomousStore(appContext)"))
+        assertTrue(mainSource.contains("SystemIntegrationShortcuts.clearAccountShortcuts(appContext)"))
         assertTrue(mainSource.contains("HermesQuickTilePrefs.updateRuntimeStatus("))
-        assertTrue(mainSource.contains("applyPendingFirstLaunchNotificationOptIn(this@MainActivity, account)"))
+        assertTrue(mainSource.contains("appContext,"))
+        assertTrue(mainSource.contains("applyPendingFirstLaunchNotificationOptIn(appContext, account)"))
         assertTrue(mainSource.contains("produceState(false, storage)"))
         assertTrue(mainSource.contains("dashboard.migration.canClaimLegacy(storage)"))
+        assertFalse(mainSource.contains("clearAccountShortcuts(this@MainActivity)"))
+        assertFalse(mainSource.contains("applyPendingFirstLaunchNotificationOptIn(this@MainActivity, account)"))
+    }
+
+    @Test
+    fun clearStoppedAutonomousGrantsBeforeInitDoesNotResurrectSignedOutKeys() {
+        val prefsName = "phone_assist_stopped_autonomous"
+        val keysField = "keys"
+        val acctA = "acct-a"
+        val acctAB = "acct-ab"
+        val acctB = "acct-b"
+        val acctC = "acct-c"
+        val keyAOld = "$acctA\u0000old"
+        val keyARelogin = "$acctA\u0000relogin-new"
+        val keyAB = "$acctAB\u0000sibling"
+        val keyB = "$acctB\u0000other"
+        val keyCFresh = "$acctC\u0000fresh"
+        val pauseA = "${guidePausePrefix(acctA)}grant-a"
+        val pauseB = "${guidePausePrefix(acctB)}grant-b"
+
+        @Suppress("UNCHECKED_CAST")
+        fun resetStoppedAutonomousState() {
+            val clazz = PhoneAssistService::class.java
+            clazz.getDeclaredField("stoppedAutonomousPrefs").apply {
+                isAccessible = true
+                set(null, null)
+            }
+            clazz.getDeclaredField("autonomousPauses").apply {
+                isAccessible = true
+                set(null, null)
+            }
+            clazz.getDeclaredField("stoppedAutonomousLoaded").apply {
+                isAccessible = true
+                (get(null) as AtomicBoolean).set(false)
+            }
+            clazz.getDeclaredField("stoppedAutonomousKeys").apply {
+                isAccessible = true
+                (get(null) as MutableSet<String>).clear()
+            }
+            clazz.getDeclaredField("pendingStoppedClears").apply {
+                isAccessible = true
+                (get(null) as MutableSet<String>).clear()
+            }
+            clazz.getDeclaredField("pendingClearAllStopped").apply {
+                isAccessible = true
+                setBoolean(null, false)
+            }
+        }
+
+        try {
+            // Case 1: account-scoped sign-out before init, then re-login stop before init completes.
+            resetStoppedAutonomousState()
+            val deviceA =
+                TestDevice(
+                    temp.newFolder("stopped-a-files-${UUID.randomUUID()}"),
+                    temp.newFolder("stopped-a-cache-${UUID.randomUUID()}"),
+                )
+            val prefsA = deviceA.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+            prefsA
+                .edit()
+                .putStringSet(keysField, setOf(keyAOld, keyAB, keyB))
+                .putString(pauseA, "manual")
+                .putString(pauseB, "manual")
+                .commit()
+
+            PhoneAssistService.clearStoppedAutonomousGrants(acctA)
+            PhoneAssistService.markAutonomousStopKey(keyARelogin)
+            PhoneAssistService.initStoppedAutonomousStore(deviceA)
+
+            assertFalse(PhoneAssistService.isAutonomousStopKeyRecorded(keyAOld))
+            assertTrue(PhoneAssistService.isAutonomousStopKeyRecorded(keyARelogin))
+            assertTrue(PhoneAssistService.isAutonomousStopKeyRecorded(keyAB))
+            assertTrue(PhoneAssistService.isAutonomousStopKeyRecorded(keyB))
+            assertEquals(
+                setOf(keyARelogin, keyAB, keyB),
+                prefsA.getStringSet(keysField, emptySet()),
+            )
+            assertFalse(prefsA.contains(pauseA))
+            assertTrue(prefsA.contains(pauseB))
+
+            // Case 2: clear-all before init, then fresh stop before init completes.
+            resetStoppedAutonomousState()
+            val deviceB =
+                TestDevice(
+                    temp.newFolder("stopped-b-files-${UUID.randomUUID()}"),
+                    temp.newFolder("stopped-b-cache-${UUID.randomUUID()}"),
+                )
+            val prefsB = deviceB.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+            prefsB
+                .edit()
+                .putStringSet(keysField, setOf(keyAOld, keyB))
+                .putString(pauseA, "manual")
+                .putString(pauseB, "manual")
+                .commit()
+
+            PhoneAssistService.clearStoppedAutonomousGrants(null)
+            PhoneAssistService.markAutonomousStopKey(keyCFresh)
+            PhoneAssistService.initStoppedAutonomousStore(deviceB)
+
+            assertFalse(PhoneAssistService.isAutonomousStopKeyRecorded(keyAOld))
+            assertFalse(PhoneAssistService.isAutonomousStopKeyRecorded(keyB))
+            assertTrue(PhoneAssistService.isAutonomousStopKeyRecorded(keyCFresh))
+            assertEquals(setOf(keyCFresh), prefsB.getStringSet(keysField, emptySet()))
+            assertFalse(prefsB.contains(pauseA))
+            assertFalse(prefsB.contains(pauseB))
+        } finally {
+            resetStoppedAutonomousState()
+        }
     }
 }

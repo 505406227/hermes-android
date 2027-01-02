@@ -3185,9 +3185,78 @@ class PhoneBridgeTest {
                 assertEquals(2, completions.size)
                 val secondCompletion = completions.last()
                 assertEquals("save-second-$round", secondCompletion.first)
-                assertTrue(holder.isStillValid())
+                assertFalse(holder.isStillValid())
                 holder.dispose()
                 assertEquals(2, completions.size)
+            }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun activeSaveLeaseHolderDisposeThenInstallDrainsImmediatelyAndReturnsFalse() {
+        val completions = CopyOnWriteArrayList<Triple<String, Boolean, String?>>()
+        val holder =
+            PhoneSaveLeaseHolder { requestId, succeeded, _, error ->
+                completions.add(Triple(requestId, succeeded, error))
+            }
+        val late =
+            PhoneFileExecutionLease(
+                allowed = true,
+                autonomous = false,
+                requestId = "save-late",
+                handle = null,
+                coordinator = null,
+            )
+
+        holder.dispose()
+        assertFalse(holder.isStillValid())
+        assertFalse(holder.install(late))
+        assertEquals(1, completions.size)
+        assertEquals(Triple("save-late", false, "文件操作已结束或被撤销"), completions.single())
+        assertFalse(holder.isStillValid())
+        holder.dispose()
+        assertEquals(1, completions.size)
+    }
+
+    @Test
+    fun activeSaveLeaseHolderConcurrentDisposeAndInstallNeverLeaksLease() {
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            repeat(100) { round ->
+                val completions = CopyOnWriteArrayList<Triple<String, Boolean, String?>>()
+                val holder =
+                    PhoneSaveLeaseHolder { requestId, succeeded, _, error ->
+                        completions.add(Triple(requestId, succeeded, error))
+                    }
+                val lease =
+                    PhoneFileExecutionLease(
+                        allowed = true,
+                        autonomous = false,
+                        requestId = "save-race-$round",
+                        handle = null,
+                        coordinator = null,
+                    )
+                val barrier = CyclicBarrier(2)
+                val installed =
+                    pool.submit<Boolean> {
+                        barrier.await(5, TimeUnit.SECONDS)
+                        holder.install(lease)
+                    }
+                val disposed =
+                    pool.submit {
+                        barrier.await(5, TimeUnit.SECONDS)
+                        holder.dispose()
+                    }
+                installed.get(5, TimeUnit.SECONDS)
+                disposed.get(5, TimeUnit.SECONDS)
+
+                assertFalse(holder.isStillValid())
+                assertEquals(1, completions.size)
+                assertEquals(Triple("save-race-$round", false, "文件操作已结束或被撤销"), completions.single())
+                holder.dispose()
+                assertEquals(1, completions.size)
             }
         } finally {
             pool.shutdownNow()
