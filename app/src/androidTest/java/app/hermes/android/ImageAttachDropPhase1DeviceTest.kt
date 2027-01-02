@@ -30,6 +30,7 @@ import java.security.MessageDigest
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 internal object CrossPidImageDropSupport {
     const val STATE_FILE = "w20_crosspid_image_drop.json"
@@ -252,7 +253,7 @@ class ImageAttachDropPhase1DeviceTest {
             val identity = NativeAccountIdentity(UUID.randomUUID().toString(), "test")
             val serverUploads = AtomicInteger(0)
             val serverSubmits = AtomicInteger(0)
-            val receivedDigest = java.util.concurrent.atomic.AtomicReference("")
+            val receivedDigest = AtomicReference("")
             val (server, client) =
                 CrossPidImageDropSupport.startServer(
                     identity = identity,
