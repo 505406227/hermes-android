@@ -305,7 +305,7 @@ class StandaloneRuntimeProductionEntryDeviceTest {
             var access: PhoneAccess? = null
             var hostBRef: StandaloneRuntimeSessionHost? = null
             var scopeARef: AccountStorageScope? = null
-            val draftKey = "r2s4_draft_persistence_marker"
+            var sessionSlotARef: String? = null
             try {
                 assertTrue("Probe bindService must succeed", probeBound)
                 assertTrue("Probe must connect", probeConnected.await(5_000L, TimeUnit.MILLISECONDS))
@@ -358,8 +358,8 @@ class StandaloneRuntimeProductionEntryDeviceTest {
                 val identityA = requireNotNull(api.identity)
                 val scopeA = AccountStorageScope.forAccount(phoneOrigin, identityA).also { scopeARef = it }
                 val draftValue = "draft-${UUID.randomUUID()}"
-                scopeA.chatPreferences(context).edit(commit = true) { putString(draftKey, draftValue) }
                 val homeA1 = start.home
+                val sessionIdA: String
                 val connection = withTimeout(60_000L) { api.nativeGateway.open() }
                 try {
                     val key = Api.newIdempotencyKey()
@@ -388,9 +388,19 @@ class StandaloneRuntimeProductionEntryDeviceTest {
                     assertTrue("ModelRelay did not receive prompt", sawTurnPrompt.get())
                     assertTrue("ModelRelay did not attach app-only key", sawAppOnlyBearer.get())
                     assertEquals("prod-entry-ok", turn.streamedText.trim())
+                    sessionIdA = attached.storedSessionId
+                    assertTrue("Persisted sessionIdA must be non-blank", sessionIdA.isNotBlank())
                 } finally {
                     connection.close()
                 }
+                val sessionSlotA = localSessionSlot("default", sessionIdA, false).also { sessionSlotARef = it }
+                val draftStoreA1 = ComposerDraftStore(context, scopeA)
+                assertTrue(
+                    "Production ComposerDraftStore.save must persist draft",
+                    draftStoreA1.save(sessionSlotA, ComposerQueue(), draftValue),
+                )
+                assertEquals(draftValue, draftStoreA1.read(sessionSlotA))
+                assertTrue(draftStoreA1.hasStoredDraft(sessionSlotA, "default"))
 
                 val prefStore = SharedPreferencesStandaloneRuntimePrefs(prefs)
                 val deviceId = prefStore.deviceId()
@@ -473,24 +483,27 @@ class StandaloneRuntimeProductionEntryDeviceTest {
                     probeBound = false
                 }
 
-                // Restart for same authorized identity A: home id and draft scope must match homeA1.
+                // Restart for same authorized device identity A: home id and ComposerDraftStore slot must match.
                 val restartedA =
                     withTimeout(320_000L) {
                         host.startAndOpenAccess(context) {}
                     }
                 access = restartedA
                 val homeA2 = requireNotNull(clientRef.get()?.lastStart?.get()).home
-                assertEquals("Restarting same authorized identity must preserve gatewayHome", homeA1, homeA2)
+                assertEquals("Restarting same authorized device identity must preserve gatewayHome", homeA1, homeA2)
                 val apiA2 = Api(context, restartedA)
                 val scopeA2 = AccountStorageScope.forAccount(phoneOrigin, requireNotNull(apiA2.identity))
                 assertEquals(scopeA.key, scopeA2.key)
-                assertEquals(draftValue, scopeA2.chatPreferences(context).getString(draftKey, null))
+                val draftStoreA2 = ComposerDraftStore(context, scopeA2)
+                assertEquals(draftValue, draftStoreA2.read(sessionSlotA))
+                assertTrue(draftStoreA2.hasStoredDraft(sessionSlotA, "default"))
 
                 host.stopActive(context)
                 host.awaitPendingStops()
+                access?.release()
                 access = null
 
-                // Distinct identity (different deviceId) must get a distinct home id and isolated draft scope.
+                // Another device identity (different deviceId, same standalone-local user) must be isolated.
                 val deviceIdB = "device-b-${UUID.randomUUID().toString().replace("-", "").take(16)}"
                 val prefsB =
                     object : StandaloneRuntimePreferenceStore by prefStore {
@@ -517,12 +530,15 @@ class StandaloneRuntimeProductionEntryDeviceTest {
                     }
                 access = openedB
                 val homeB = requireNotNull(clientRef.get()?.lastStart?.get()).home
-                assertNotEquals("Distinct identity must receive a distinct gatewayHome", homeA1, homeB)
+                assertNotEquals("Another device identity must receive a distinct gatewayHome", homeA1, homeB)
                 val scopeB = AccountStorageScope.forAccount(phoneOrigin, requireNotNull(Api(context, openedB).identity))
                 assertNotEquals(scopeA.key, scopeB.key)
-                assertEquals(null, scopeB.chatPreferences(context).getString(draftKey, null))
+                val draftStoreB = ComposerDraftStore(context, scopeB)
+                assertEquals("", draftStoreB.read(sessionSlotA))
+                assertFalse(draftStoreB.hasStoredDraft(sessionSlotA, "default"))
                 hostB.stopActive(context)
                 hostB.awaitPendingStops()
+                access?.release()
                 access = null
             } finally {
                 hostBRef?.stopActive(context)
@@ -530,7 +546,9 @@ class StandaloneRuntimeProductionEntryDeviceTest {
                 host.stopActive(context)
                 host.awaitPendingStops()
                 access?.release()
-                scopeARef?.chatPreferences(context)?.edit(commit = true) { remove(draftKey) }
+                sessionSlotARef?.let { slot ->
+                    scopeARef?.let { scope -> ComposerDraftStore(context, scope).save(slot, ComposerQueue(), "") }
+                }
                 rawClientRef.get()?.close()
                 rawRelayRef.get()?.close()
                 modelTransport.connectionPool.evictAll()
@@ -554,8 +572,15 @@ class StandaloneRuntimeProductionEntryDeviceTest {
             }
         }
 
+    /**
+     * Kills only the `:runtime` OS process (`am force-stop $runtimePackage`) while `:app` remains
+     * alive (does not simulate main `:app` process death), verifies production [ComposerDraftStore]
+     * + [localSessionSlot] draft and history recovery without auto-resume, and checks isolation
+     * against another device identity (`deviceIdB`, same `standalone-local` user; does not claim
+     * a real user-account switch).
+     */
     @Test
-    fun realRuntimeProcessDeathPreservesSameIdentityDataDraftsBlocksAutoResumeAndIsolatesOtherAccount() =
+    fun realRuntimeProcessDeathPreservesSameIdentityDataDraftsBlocksAutoResumeAndIsolatesOtherDeviceIdentity() =
         runBlocking {
             val prefs =
                 context.getSharedPreferences(
@@ -619,8 +644,8 @@ class StandaloneRuntimeProductionEntryDeviceTest {
             var access: PhoneAccess? = null
             var hostBRef: StandaloneRuntimeSessionHost? = null
             var scopeARef: AccountStorageScope? = null
+            var sessionSlotARef: String? = null
             var inflightJob: Deferred<Result<NativeCompletion>>? = null
-            val draftKey = "crash_recovery_draft_marker"
             try {
                 hostA.setOptIn(context, true)
                 val opened =
@@ -650,8 +675,6 @@ class StandaloneRuntimeProductionEntryDeviceTest {
                 assertTrue(directoryA1.profiles.contains("default"))
                 val identityA = requireNotNull(apiA1.identity)
                 val scopeA = AccountStorageScope.forAccount(phoneOrigin, identityA).also { scopeARef = it }
-                val draftValue = "crash-draft-${UUID.randomUUID()}"
-                scopeA.chatPreferences(context).edit(commit = true) { putString(draftKey, draftValue) }
 
                 val sessionIdA: String
                 val seedConn = withTimeout(60_000L) { apiA1.nativeGateway.open() }
@@ -687,6 +710,15 @@ class StandaloneRuntimeProductionEntryDeviceTest {
                 } finally {
                     seedConn.close()
                 }
+                val sessionSlotA = localSessionSlot("default", sessionIdA, false).also { sessionSlotARef = it }
+                val draftValue = "crash-draft-${UUID.randomUUID()}"
+                val draftStoreA1 = ComposerDraftStore(context, scopeA)
+                assertTrue(
+                    "Production ComposerDraftStore.save must persist draft",
+                    draftStoreA1.save(sessionSlotA, ComposerQueue(), draftValue),
+                )
+                assertEquals(draftValue, draftStoreA1.read(sessionSlotA))
+                assertTrue(draftStoreA1.hasStoredDraft(sessionSlotA, "default"))
 
                 val onLostFired = CountDownLatch(1)
                 opened.binding.onLost = { onLostFired.countDown() }
@@ -755,9 +787,10 @@ class StandaloneRuntimeProductionEntryDeviceTest {
                     inflightPromptCount.get(),
                 )
                 assertNull("Runtime process must not auto-respawn after force-stop", findRuntimePid())
+                access?.release()
                 access = null
 
-                // Explicitly restart the same authorized identity A in a new OS process.
+                // Explicitly restart the same authorized device identity A in a new :runtime OS process.
                 val restartedA =
                     withTimeout(320_000L) {
                         hostA.startAndOpenAccess(context) {}
@@ -769,11 +802,13 @@ class StandaloneRuntimeProductionEntryDeviceTest {
                     rtPid2 != null && rtPid2 > 0 && rtPid2 != rtPid1,
                 )
                 val homeA2 = requireNotNull(clientRef.get()?.lastStart?.get()).home
-                assertEquals("Restarting same identity must reload KEY_HOME_SALT and preserve home", homeA1, homeA2)
+                assertEquals("Restarting same device identity must reload KEY_HOME_SALT and preserve home", homeA1, homeA2)
                 val apiA2 = Api(context, restartedA)
                 val scopeA2 = AccountStorageScope.forAccount(phoneOrigin, requireNotNull(apiA2.identity))
                 assertEquals(scopeA.key, scopeA2.key)
-                assertEquals(draftValue, scopeA2.chatPreferences(context).getString(draftKey, null))
+                val draftStoreA2 = ComposerDraftStore(context, scopeA2)
+                assertEquals(draftValue, draftStoreA2.read(sessionSlotA))
+                assertTrue(draftStoreA2.hasStoredDraft(sessionSlotA, "default"))
 
                 val directoryA2 = withTimeout(90_000L) { apiA2.nativeGateway.profileDirectory() }
                 assertTrue(directoryA2.profiles.contains("default"))
@@ -810,9 +845,10 @@ class StandaloneRuntimeProductionEntryDeviceTest {
                 val deviceIdA = prefStore.deviceId()
                 hostA.stopActive(context)
                 hostA.awaitPendingStops()
+                access?.release()
                 access = null
 
-                // Distinct identity B must get a distinct home, draft scope, and session list without sessionIdA.
+                // Another device identity B (different deviceId, same standalone-local user) must get a distinct home, draft scope, and session list without sessionIdA.
                 val deviceIdB = "device-b-${UUID.randomUUID().toString().replace("-", "").take(16)}"
                 assertNotEquals(deviceIdA, deviceIdB)
                 val prefsB =
@@ -840,11 +876,13 @@ class StandaloneRuntimeProductionEntryDeviceTest {
                     }
                 access = openedB
                 val homeB = requireNotNull(clientRef.get()?.lastStart?.get()).home
-                assertNotEquals("Distinct identity must receive a distinct gatewayHome", homeA1, homeB)
+                assertNotEquals("Another device identity must receive a distinct gatewayHome", homeA1, homeB)
                 val apiB = Api(context, openedB)
                 val scopeB = AccountStorageScope.forAccount(phoneOrigin, requireNotNull(apiB.identity))
                 assertNotEquals(scopeA.key, scopeB.key)
-                assertNull(scopeB.chatPreferences(context).getString(draftKey, null))
+                val draftStoreB = ComposerDraftStore(context, scopeB)
+                assertEquals("", draftStoreB.read(sessionSlotA))
+                assertFalse(draftStoreB.hasStoredDraft(sessionSlotA, "default"))
 
                 val directoryB = withTimeout(90_000L) { apiB.nativeGateway.profileDirectory() }
                 assertTrue(directoryB.profiles.contains("default"))
@@ -852,22 +890,23 @@ class StandaloneRuntimeProductionEntryDeviceTest {
                     withTimeout(60_000L) {
                         apiB.loadHistoryDirectory("default", DirectoryArchivedMode.INCLUDE)
                     }
-                assertNull("Session directory load failed for identity B", listedB.error())
+                assertNull("Session directory load failed for another device identity B", listedB.error())
                 val sessionsB = listedB.page.getOrThrow()
                 assertFalse(
-                    "Distinct identity B must never list identity A's session $sessionIdA",
+                    "Another device identity B must never list device identity A's session $sessionIdA",
                     sessionsB.any { row ->
                         expectedSessionKeyA in row.allKnownKeys() || row.storedSessionId.rawSessionId() == sessionIdA
                     },
                 )
                 val getSessionB = withTimeout(60_000L) { apiB.getSession(sessionIdA, "default") }
                 assertTrue(
-                    "Identity B must not read identity A's session (got $getSessionB)",
+                    "Another device identity B must not read device identity A's session (got $getSessionB)",
                     getSessionB.isSuccess && getSessionB.getOrNull() == null,
                 )
 
                 hostB.stopActive(context)
                 hostB.awaitPendingStops()
+                access?.release()
                 access = null
             } finally {
                 releaseInflightLatch.countDown()
@@ -877,7 +916,9 @@ class StandaloneRuntimeProductionEntryDeviceTest {
                 hostA.stopActive(context)
                 hostA.awaitPendingStops()
                 access?.release()
-                scopeARef?.chatPreferences(context)?.edit(commit = true) { remove(draftKey) }
+                sessionSlotARef?.let { slot ->
+                    scopeARef?.let { scope -> ComposerDraftStore(context, scope).save(slot, ComposerQueue(), "") }
+                }
                 rawClientRef.get()?.close()
                 rawRelayRef.get()?.close()
                 if (sentinelExisted && sentinelBackup != null) {
