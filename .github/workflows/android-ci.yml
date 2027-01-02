@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       run_emulator_api34:
-        description: "Run Android 14 (API 34) x86_64 instrumented smoke tests"
+        description: "Run Android 14 (API 34) x86_64 6-scenario acceptance and InstallationTest"
         type: boolean
         default: false
 
@@ -90,12 +90,12 @@ jobs:
           --phase "Relay unit tests"
           -- python -B -m unittest discover -s relay -p 'test_*.py' -v
 
-      - name: Run Python guard, handoff baseline, CI classifier & UI copy audit tests
+      - name: Run Python guard, handoff baseline, CI classifier, Root guard, API 34 runner/verifier & UI copy audit tests
         run: >-
           python -B scripts/ci_step_summary.py run
           --timings build/ci-reports/timings-python.jsonl
-          --phase "Python guard, handoff, CI classifier & UI copy tests"
-          -- python -B -m unittest scripts/test_python_version_guard.py scripts/feature_audit/test_handoff_baseline.py scripts/test_ci_change_classifier.py scripts/test_ui_copy_audit.py scripts/test_check_root_size.py
+          --phase "Python guard, handoff, CI classifier, Root guard, API 34 runner/verifier & UI copy tests"
+          -- python -B -m unittest scripts/test_python_version_guard.py scripts/feature_audit/test_handoff_baseline.py scripts/test_ci_change_classifier.py scripts/test_check_root_size.py scripts/test_ci_run_api34_acceptance.py scripts/test_ci_verify_api34_acceptance.py scripts/test_ui_copy_audit.py
 
       - name: Run feature-audit matrix checks
         run: |
@@ -510,7 +510,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Run InstallationTest on Android 14 (API 34) emulator
+      - name: Run 6-scenario acceptance and InstallationTest on Android 14 (API 34) emulator
         uses: reactivecircus/android-emulator-runner@v2
         env:
           ORG_GRADLE_PROJECT_gatewayRuntime: ${{ steps.prebuilt-runtime-cache.outputs.cache-hit == 'true' && 'build/hermes-x86_64' || '' }}
@@ -520,17 +520,21 @@ jobs:
           target: google_apis
           profile: pixel_6
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
-          script: >
-            python -B scripts/ci_step_summary.py run
-            --timings build/ci-reports/timings-api34.jsonl
-            --phase "connectedDebugAndroidTest (InstallationTest)"
-            --log build/ci-reports/gradle-api34.log
-            -- ./gradlew :app:connectedDebugAndroidTest
-            -PgatewayAbi=x86_64
-            -Pandroid.testInstrumentationRunnerArguments.class=app.hermes.android.InstallationTest
-            --no-daemon --build-cache --profile --console=plain
+          script: python -B scripts/ci_run_api34_acceptance.py --head-sha "${GITHUB_SHA}"
+
+      - name: Verify raw API 34 JUnit XML reports cover all 6 scenarios + InstallationTest
+        if: ${{ !cancelled() }}
+        run: >-
+          python -B scripts/ci_verify_api34_acceptance.py
+          --junit-dir build/ci-reports/api34-junit
+          --head-sha "${GITHUB_SHA}"
+          --verify-checkout-head
+          --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          --json build/ci-reports/api34-acceptance.json
+          --summary
 
       - name: Verify x86_64 APK architecture, WebRTC library and 16 KiB alignment
+        if: ${{ !cancelled() }}
         run: |
           mkdir -p build/ci-reports
           python -B scripts/ci_step_summary.py run \
@@ -542,25 +546,42 @@ jobs:
 
       - name: Write step summary
         if: always()
-        run: >-
-          python -B scripts/ci_step_summary.py summarize
-          --title "Android 14 (API 34) x86_64 Emulator Check"
-          --timings build/ci-reports/timings-api34.jsonl
-          --gradle-log build/ci-reports/gradle-api34.log
-          --profile-dir build/reports/profile
-          --abi-json build/ci-reports/abi-x86_64.json
+        run: |
+          python -B scripts/ci_step_summary.py summarize \
+            --title "Android 14 (API 34) x86_64 Emulator Check" \
+            --timings build/ci-reports/timings-api34.jsonl \
+            --profile-dir build/reports/profile \
+            --abi-json build/ci-reports/abi-x86_64.json
+          for phase in p1 p2 p3; do
+            log="build/ci-reports/gradle-api34-${phase}.log"
+            if [[ -f "$log" ]]; then
+              python -B scripts/ci_step_summary.py summarize \
+                --title "API 34 Gradle Log (${phase})" \
+                --gradle-log "$log"
+            fi
+          done
 
-      - name: Upload API 34 emulator and profile reports
+      - name: Upload API 34 emulator JUnit and acceptance reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: android-ci-api34-reports
-          if-no-files-found: ignore
+          if-no-files-found: error
           path: |
-            app/build/reports/androidTests/connected
+            build/ci-reports/api34-junit
+            build/ci-reports/api34-html
+            build/ci-reports/api34-acceptance.json
             build/ci-reports/abi-x86_64.json
+            build/ci-reports/gradle-api34*.log
+
+      - name: Upload API 34 Gradle profile reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-ci-api34-profiles
+          if-no-files-found: warn
+          path: |
             build/reports/profile
-            build/ci-reports/gradle-api34.log
 
   ci-summary:
     name: CI Summary Gate

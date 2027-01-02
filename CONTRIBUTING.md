@@ -58,7 +58,16 @@ python -B scripts/release_assets.py --verify /path/to/downloads
 
 ## 发布新版本
 
-1. 选定通过回归和覆盖升级验证的提交。版本名跟随已验证的 Hermes Agent 版本，每个新安装包递增构建号。
-2. 在获授权的签名环境中[构建正式包](docs/android.md#从源码构建)。用 `scripts/release_assets.py --out` 生成发布文件，再用 `--verify` 核对同一提交的产物。
-3. 获准公开发布后，为该提交打标签，在 GitHub Release 附上 APK、源码压缩包和校验清单。写明功能变化、已知问题和升级方法，发布后核对下载链接和 Latest。
+签名和公开发布都须获得明确授权。候选提交尚未冻结前，不得签名、发布或消耗正式发版验收。
+
+1. **冻结候选提交并完成精确提交验收。** 先确定最终候选提交并记录完整提交号；版本名跟随已验证的 Hermes Agent 版本，每个新安装包递增构建号。候选提交一旦改动，必须在新提交号上重新验收。每次正式发版前，在该精确提交上手动触发 [Android 14+ CI](.github/workflows/android-ci.yml)（`workflow_dispatch`，`run_emulator_api34=true`；日常 push 和 PR 不会运行模拟器），并逐项确认：
+   - 所有必需 CI 任务通过，包括 ARM64 单元测试、ARM64 Debug APK 构建及 ABI / 16 KiB 对齐 / WebRTC 校验、ktlint 与基线检查、Debug Lint（以及适用的 Python 与文案检查）。
+   - 下载该次运行上传的 `android-ci-api34-reports` 原始 JUnit XML 报告，确认全部 6 项 Android 14（API 34）模拟器场景（覆盖安装与冷启动、登录与连接、消息发送与接收、草稿恢复、审批与通知、断线重连）与保留的 `InstallationTest` 基线均在各自阶段目录内通过，且 `0 missing / 0 duplicate / 0 unexpected / 0 wrong-phase / 0 skipped / 0 failed`。
+   - CI 的 `emulator-api34` 阶段 1→2 属于**同源码覆盖升级演练（`N-1 → N`，由当前 `app/build.gradle.kts` 动态推导）**，仅验证同签名覆盖安装、`firstInstallTime` 不变、数据保留与新 PID 冷启动，**不代表历史构建 52/53**。正式发版前须单独保留真实历史构建 52 的升级验证结果。
+   - 该次 GitHub Actions 运行的 `head SHA` 与待发布提交号严格一致。
+2. **在获授权的签名环境中构建并核对正式包。** 按[构建说明](docs/android.md#从源码构建)在同一提交上构建签名版正式 APK。`scripts/release_assets.py` 目前仅校验**单个 ARM64 APK** 的资产目录（`<stem>-arm64.apk`、`<stem>-sources.zip` 和 `SHA256SUMS.txt`）；单包发布时用 `--out` 生成并用 `--verify` 在同一提交上复核。若一次发布包含多个 APK，须逐包单独核验签名证书、包名、版本、ABI 与提交号，并把全部发布文件纳入 `SHA256SUMS.txt`。
+3. **获准公开发布后，按模板填写并发布。** 为该提交打标签，在 GitHub Release 附上实际发布的全部 APK、源码压缩包和校验清单。使用[发布说明模板](docs/release-notes-template.md)在 GitHub Release 正文填写实测信息，**不要在验收后向发布分支追加提交**，否则发布提交号会偏离已验证的 Actions `head SHA`。发布说明须先列出用户关心的更新内容、升级方法与已知限制，并附上：
+   - 指向该精确提交通过验收的 GitHub Actions CI 运行直链。
+   - 每个实际公开发布的签名正式 APK 的文件名与 SHA-256 校验值（与 `SHA256SUMS.txt` 一致）。
+   - 发布后核对下载链接与 Latest。
 4. 如果发现严重问题，暂停分发受影响的版本，注明影响和处理办法。修复后发布新构建，保留旧标签和历史记录。个人测试包不列入公开下载。
