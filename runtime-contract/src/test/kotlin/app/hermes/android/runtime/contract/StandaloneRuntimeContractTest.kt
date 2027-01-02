@@ -69,9 +69,19 @@ class StandaloneRuntimeContractTest {
                 valid.replace("\"ISSUE_TICKET\"", "\"UNKNOWN_OP\""),
                 valid.replace("\"grant-1\"", "\"\""),
                 valid.replace("\"grant-1\"", "\"grant with spaces\""),
+                valid.replace("\"grant-1\"", "\"\\u+004\""),
+                valid.replace("\"grant-1\"", "\"\\u-004\""),
+                valid.replace("\"grant-1\"", "\"\\u004g\""),
+                valid.replace("\"grant-1\"", "\"\\ud800\""),
+                valid.replace("\"grant-1\"", "\"\\ud800\\u0041\""),
+                valid.replace("\"grant-1\"", "\"\\udc00\""),
+                valid.replace("\"grant-1\"", "\"${'\uD800'}\""),
+                valid.replace("\"grant-1\"", "\"${'\uDC00'}\""),
                 valid.replace("\"grant-1\"", "\"${"g".repeat(StandaloneRuntimeProtocol.MAX_ID_LENGTH + 1)}\""),
                 valid.replace("\"expiresAtEpochMs\":${now + 60_000L}", "\"expiresAtEpochMs\":0"),
+                valid.replace("\"expiresAtEpochMs\":${now + 60_000L}", "\"expiresAtEpochMs\":-0"),
                 valid.replace("\"expiresAtEpochMs\":${now + 60_000L}", "\"expiresAtEpochMs\":-5"),
+                valid.replace("\"revocationGeneration\":1", "\"revocationGeneration\":-0"),
                 valid.replace("\"revocationGeneration\":1", "\"revocationGeneration\":-1"),
                 valid.replace("\"revocationGeneration\":1", "\"revocationGeneration\":1.0"),
                 valid.replace("\"revocationGeneration\":1", "\"revocationGeneration\":\"1\""),
@@ -270,5 +280,125 @@ class StandaloneRuntimeContractTest {
                 RuntimePingResponse(10_201, 10_200, false, 1L, 0).toJsonString(),
             ),
         )
+    }
+
+    @Test
+    fun authorizerCompactsAtMaxRevokedCapAndPreservesSnapshotRoundTrip() {
+        val authorizer = StandaloneRuntimeGrantAuthorizer(initialMinGeneration = 0L, maxRevokedGrantIds = 2)
+        val first = authorizer.applyRevocation(targetGrantId = "grant-b")
+        assertTrue(first.newlyRevoked)
+        assertFalse(first.compacted)
+        assertEquals(0L, first.minActiveGeneration)
+
+        val second = authorizer.applyRevocation(targetGrantId = "grant-a")
+        assertTrue(second.newlyRevoked)
+        assertFalse(second.compacted)
+        assertEquals(0L, second.minActiveGeneration)
+
+        val encodedFull = authorizer.snapshot().encode(maxRevokedGrantIds = 2)
+        assertEquals("0\ngrant-a\ngrant-b", encodedFull)
+
+        // Adding a 3rd distinct ID hits cap 2: bumps generation to 1, clears old IDs, keeps grant-c.
+        val compacted = authorizer.applyRevocation(targetGrantId = "grant-c")
+        assertTrue(compacted.newlyRevoked)
+        assertTrue(compacted.compacted)
+        assertEquals(1L, compacted.minActiveGeneration)
+        assertEquals(setOf("grant-c"), authorizer.revokedSnapshot())
+
+        assertEquals(
+            "generation_revoked",
+            authorizer.evaluate(
+                validGrant(grantId = "grant-a", revocationGeneration = 0L),
+                RuntimeOperation.PING,
+                "user-1",
+                "device-1",
+                "bot-1",
+                now,
+            ),
+        )
+        assertEquals(
+            "grant_revoked",
+            authorizer.evaluate(
+                validGrant(grantId = "grant-c", revocationGeneration = 1L),
+                RuntimeOperation.PING,
+                "user-1",
+                "device-1",
+                "bot-1",
+                now,
+            ),
+        )
+        assertNull(
+            authorizer.evaluate(
+                validGrant(grantId = "grant-d", revocationGeneration = 1L),
+                RuntimeOperation.PING,
+                "user-1",
+                "device-1",
+                "bot-1",
+                now,
+            ),
+        )
+
+        // Combined revoke + bumpGeneration at cap compacts once without double-bumping.
+        authorizer.applyRevocation(targetGrantId = "grant-d")
+        val combined = authorizer.applyRevocation(targetGrantId = "grant-e", bumpGeneration = true)
+        assertTrue(combined.compacted)
+        assertEquals(2L, combined.minActiveGeneration)
+        assertEquals(setOf("grant-e"), authorizer.revokedSnapshot())
+
+        // Snapshot encode/decode + restore round-trip on a fresh authorizer.
+        val encoded = authorizer.snapshot().encode(maxRevokedGrantIds = 2)
+        val decoded = RevocationStateSnapshot.decode(encoded, maxRevokedGrantIds = 2)
+        val restored = StandaloneRuntimeGrantAuthorizer(maxRevokedGrantIds = 2)
+        restored.restore(decoded)
+        assertEquals(authorizer.snapshot(), restored.snapshot())
+
+        // Empty snapshot round-trip.
+        val emptyEncoded = RevocationStateSnapshot(3L, emptySet()).encode(maxRevokedGrantIds = 2)
+        assertEquals("3", emptyEncoded)
+        assertEquals(
+            RevocationStateSnapshot(3L, emptySet()),
+            RevocationStateSnapshot.decode(emptyEncoded, maxRevokedGrantIds = 2),
+        )
+
+        // Exhausted generation at cap fails closed without dropping existing revoked IDs.
+        val exhausted =
+            StandaloneRuntimeGrantAuthorizer(
+                initialMinGeneration = Long.MAX_VALUE,
+                initialRevokedGrantIds = setOf("grant-x"),
+                maxRevokedGrantIds = 1,
+            )
+        try {
+            exhausted.applyRevocation(targetGrantId = "grant-y")
+            fail("Expected IllegalStateException when generation is exhausted")
+        } catch (_: IllegalStateException) {
+            assertEquals(Long.MAX_VALUE, exhausted.minActiveGeneration())
+            assertEquals(setOf("grant-x"), exhausted.revokedSnapshot())
+        }
+    }
+
+    @Test
+    fun revocationSnapshotDecodeRejectsMalformedAndOversizedPayloads() {
+        val invalidSnapshots =
+            listOf(
+                "",
+                "0\n",
+                "-0",
+                "-1",
+                "01",
+                "abc",
+                "1\ngrant-a\ngrant-a",
+                "1\nbad id",
+                "1\ngrant-a\ngrant-b\ngrant-c",
+            )
+        for (raw in invalidSnapshots) {
+            try {
+                RevocationStateSnapshot.decode(raw, maxRevokedGrantIds = 2)
+                fail("Expected IllegalArgumentException/IllegalStateException for snapshot: $raw")
+            } catch (_: IllegalArgumentException) {
+                // Expected fail-closed rejection.
+            } catch (_: IllegalStateException) {
+                // Expected fail-closed rejection.
+            }
+        }
     }
 }

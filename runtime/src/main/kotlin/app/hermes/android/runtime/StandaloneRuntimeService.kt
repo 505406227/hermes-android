@@ -1,13 +1,16 @@
 package app.hermes.android.runtime
 
 import android.app.Service
+import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Binder
 import android.os.IBinder
 import android.os.Parcel
 import android.os.Process
 import app.hermes.android.runtime.contract.CallerAuthDecision
+import app.hermes.android.runtime.contract.RevocationStateSnapshot
 import app.hermes.android.runtime.contract.RuntimeIpcGrant
 import app.hermes.android.runtime.contract.RuntimeOperation
 import app.hermes.android.runtime.contract.RuntimePingResponse
@@ -27,8 +30,12 @@ import java.util.Locale
  * Intentionally carries zero duplicated PRoot, chat, or tool business logic. It proves:
  * - distinct-UID Binder separation (no `android:sharedUserId`),
  * - signature permission + pinned SHA-256 signing certificate verification,
- * - canonical scoped grant enforcement with immediate revocation and generation bumps,
- * - explicit stop that drops all issued leases and refuses subsequent ticket issuance.
+ * - canonical scoped grant enforcement with durable revocation and generation bumps across
+ *   `onDestroy()`, rebind, and process restart (bounded by [MAX_REVOKED_GRANT_IDS] via atomic
+ *   generation compaction),
+ * - explicit `stop()` that latches `stopped` on the current session, drops all issued leases, and
+ *   bumps + durably persists `minActiveGeneration` so no pre-stop grant can survive rebind/restart
+ *   while a deliberate fresh authorized session with a higher generation can still bind afterward.
  *
  * Slice 2 replaces the in-session scope latch and opaque leases with the extracted shared engine.
  */
@@ -56,10 +63,20 @@ class StandaloneRuntimeService : Service() {
                 if ((flags and IBinder.FLAG_ONEWAY) != 0 || reply == null) {
                     throw SecurityException("One-way transactions are not allowed")
                 }
-                data.enforceInterface(StandaloneRuntimeProtocol.DESCRIPTOR)
-                if (data.dataAvail() > StandaloneRuntimeProtocol.MAX_PARCEL_BYTES) {
+                if (data.dataSize() > StandaloneRuntimeProtocol.MAX_PARCEL_BYTES) {
                     throw SecurityException("Transaction parcel exceeds maximum allowed size")
                 }
+
+                // Authenticate caller and size bounds before touching parcel strings or parsing grant JSON.
+                val callingUid = Binder.getCallingUid()
+                val serviceUid = Process.myUid()
+                if (callingUid <= 0 || serviceUid <= 0 || callingUid == serviceUid) {
+                    throw SecurityException("Same-UID or invalid caller rejected")
+                }
+                val pinnedDigests = resolvePinnedHostCertDigests()
+                val callerDigests = verifyCallingPackagesAndCerts(callingUid, pinnedDigests)
+
+                data.enforceInterface(StandaloneRuntimeProtocol.DESCRIPTOR)
 
                 val grantJson = readBoundedString(data, StandaloneRuntimeProtocol.MAX_GRANT_JSON_LENGTH, "grantJson")
                 val expectedUserId = readBoundedString(data, StandaloneRuntimeProtocol.MAX_ID_LENGTH, "expectedUserId")
@@ -89,14 +106,6 @@ class StandaloneRuntimeService : Service() {
                         throw SecurityException("Invalid standalone runtime grant payload", failure)
                     }
 
-                val callingUid = Binder.getCallingUid()
-                val serviceUid = Process.myUid()
-                if (callingUid == serviceUid) {
-                    throw SecurityException("Same-UID caller rejected")
-                }
-
-                val pinnedDigests = resolvePinnedHostCertDigests()
-                val callerDigests = verifyCallingPackagesAndCerts(callingUid, pinnedDigests)
                 val op =
                     when (code) {
                         StandaloneRuntimeProtocol.TX_PING -> RuntimeOperation.PING
@@ -129,14 +138,14 @@ class StandaloneRuntimeService : Service() {
         }
 
     override fun onUnbind(intent: Intent?): Boolean {
-        synchronized(state.lock) {
+        synchronized(runtimeLock) {
             state.issuedTickets.clear()
         }
         return false
     }
 
     override fun onDestroy() {
-        synchronized(state.lock) {
+        synchronized(runtimeLock) {
             state.stopped = true
             state.issuedTickets.clear()
         }
@@ -156,7 +165,18 @@ class StandaloneRuntimeService : Service() {
         bumpGeneration: Boolean,
         nowEpochMs: Long,
     ): String =
-        synchronized(state.lock) {
+        synchronized(runtimeLock) {
+            val prefs =
+                try {
+                    ensureRevocationStoreLoadedLocked(applicationContext)
+                } catch (failure: SecurityException) {
+                    if (code == StandaloneRuntimeProtocol.TX_STOP) {
+                        state.stopped = true
+                        state.issuedTickets.clear()
+                    }
+                    throw failure
+                }
+
             val decision =
                 StandaloneRuntimePolicy.authorizeCaller(
                     serviceUid = serviceUid,
@@ -170,8 +190,8 @@ class StandaloneRuntimeService : Service() {
                     expectedDeviceId = requestScope.deviceId,
                     expectedBotScope = requestScope.botScope,
                     nowEpochMs = nowEpochMs,
-                    activeMinGeneration = state.authorizer.minActiveGeneration(),
-                    revokedGrantIds = state.authorizer.revokedSnapshot(),
+                    activeMinGeneration = sharedAuthorizer.minActiveGeneration(),
+                    revokedGrantIds = sharedAuthorizer.revokedSnapshot(),
                 )
             if (decision is CallerAuthDecision.Denied) {
                 throw SecurityException("Standalone runtime denied: ${decision.reason}")
@@ -188,16 +208,22 @@ class StandaloneRuntimeService : Service() {
 
             when (code) {
                 StandaloneRuntimeProtocol.TX_PING -> {
+                    if (storeDirty) {
+                        throw SecurityException("Standalone runtime denied: revocation_store_unavailable")
+                    }
                     pruneExpiredTicketsLocked(nowEpochMs)
                     RuntimePingResponse(
                         serviceUid = serviceUid,
                         callingUid = callingUid,
                         stopped = state.stopped,
-                        minGeneration = state.authorizer.minActiveGeneration(),
+                        minGeneration = sharedAuthorizer.minActiveGeneration(),
                         activeTicketCount = state.issuedTickets.size,
                     ).toJsonString()
                 }
                 StandaloneRuntimeProtocol.TX_ISSUE_TICKET -> {
+                    if (storeDirty) {
+                        throw SecurityException("Standalone runtime denied: revocation_store_unavailable")
+                    }
                     if (state.stopped) {
                         throw SecurityException("Standalone runtime denied: stopped")
                     }
@@ -226,21 +252,32 @@ class StandaloneRuntimeService : Service() {
                     if (targetGrantId.isEmpty() && !bumpGeneration) {
                         throw SecurityException("Standalone runtime denied: empty_revoke_request")
                     }
+                    if (targetGrantId.isNotEmpty() && !StandaloneRuntimeProtocol.isValidIdentifier(targetGrantId)) {
+                        throw SecurityException("Standalone runtime denied: invalid_target_grant_id")
+                    }
+                    val outcome =
+                        try {
+                            sharedAuthorizer.applyRevocation(
+                                targetGrantId = targetGrantId.ifEmpty { null },
+                                bumpGeneration = bumpGeneration,
+                            )
+                        } catch (failure: IllegalStateException) {
+                            throw SecurityException("Standalone runtime denied: generation_exhausted", failure)
+                        }
                     var dropped = 0
                     if (targetGrantId.isNotEmpty()) {
-                        if (!StandaloneRuntimeProtocol.isValidIdentifier(targetGrantId)) {
-                            throw SecurityException("Standalone runtime denied: invalid_target_grant_id")
-                        }
-                        state.authorizer.revoke(targetGrantId)
                         dropped += removeTicketsLocked { it.grantId == targetGrantId }
                     }
-                    if (bumpGeneration) {
-                        val minGeneration = state.authorizer.bumpGeneration()
-                        dropped += removeTicketsLocked { it.generation < minGeneration }
+                    if (bumpGeneration || outcome.compacted) {
+                        dropped += removeTicketsLocked { it.generation < outcome.minActiveGeneration }
+                    }
+                    // Never drop in-memory revocations or roll back minActiveGeneration on persist failure.
+                    if (outcome.newlyRevoked || bumpGeneration || outcome.compacted || storeDirty) {
+                        persistRevocationSnapshotLocked(prefs, sharedAuthorizer.snapshot())
                     }
                     RuntimeRevokeResponse(
                         revokedGrantId = targetGrantId,
-                        minGeneration = state.authorizer.minActiveGeneration(),
+                        minGeneration = outcome.minActiveGeneration,
                         droppedTickets = dropped,
                     ).toJsonString()
                 }
@@ -248,10 +285,19 @@ class StandaloneRuntimeService : Service() {
                     state.stopped = true
                     val dropped = state.issuedTickets.size
                     state.issuedTickets.clear()
+                    // Bump and persist minActiveGeneration so no pre-stop grant can survive rebind/restart.
+                    val minGeneration =
+                        try {
+                            sharedAuthorizer.bumpGeneration()
+                        } catch (failure: IllegalStateException) {
+                            throw SecurityException("Standalone runtime denied: generation_exhausted", failure)
+                        }
+                    // Never roll back stopped/minActiveGeneration on persistence failure.
+                    persistRevocationSnapshotLocked(prefs, sharedAuthorizer.snapshot())
                     RuntimeStopResponse(
                         stopped = true,
                         droppedTickets = dropped,
-                        minGeneration = state.authorizer.minActiveGeneration(),
+                        minGeneration = minGeneration,
                         serviceUid = serviceUid,
                         callingUid = callingUid,
                     ).toJsonString()
@@ -310,7 +356,10 @@ class StandaloneRuntimeService : Service() {
     private fun currentSignerDigestsForPackage(pkg: String): Set<String> {
         val info =
             try {
-                packageManager.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES)
+                packageManager.getPackageInfo(
+                    pkg,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
+                )
             } catch (_: PackageManager.NameNotFoundException) {
                 return emptySet()
             }
@@ -375,8 +424,6 @@ class StandaloneRuntimeService : Service() {
     )
 
     private class RuntimeSessionState {
-        val lock = Any()
-        val authorizer = StandaloneRuntimeGrantAuthorizer()
         val issuedTickets = linkedMapOf<String, IssuedTicket>()
         var boundScope: SessionScope? = null
         var stopped: Boolean = false
@@ -384,6 +431,73 @@ class StandaloneRuntimeService : Service() {
 
     private companion object {
         const val MAX_ACTIVE_TICKETS = 256
+        const val MAX_REVOKED_GRANT_IDS = StandaloneRuntimeGrantAuthorizer.DEFAULT_MAX_REVOKED_GRANT_IDS
         const val TICKET_BYTES = 32
+        const val REVOCATION_PREFS_NAME = "standalone_runtime_revocation"
+        const val KEY_REVOCATION_STATE = "revocation_state_v1"
+
+        // Single process-wide lock coordinates durable revocation state and per-session state.
+        val runtimeLock = Any()
+        val sharedAuthorizer = StandaloneRuntimeGrantAuthorizer(maxRevokedGrantIds = MAX_REVOKED_GRANT_IDS)
+        var storeLoaded = false
+        var storeCorrupted = false
+        var storeDirty = false
+
+        fun ensureRevocationStoreLoadedLocked(context: Context): SharedPreferences {
+            if (storeCorrupted) {
+                throw SecurityException("Standalone runtime denied: revocation_store_corrupted")
+            }
+            val prefs =
+                try {
+                    context.applicationContext.getSharedPreferences(REVOCATION_PREFS_NAME, Context.MODE_PRIVATE)
+                } catch (failure: RuntimeException) {
+                    throw SecurityException("Standalone runtime denied: revocation_store_unavailable", failure)
+                }
+            if (storeLoaded) {
+                return prefs
+            }
+            val snapshot =
+                try {
+                    if (!prefs.contains(KEY_REVOCATION_STATE)) {
+                        RevocationStateSnapshot(minActiveGeneration = 0L, revokedGrantIds = emptySet())
+                    } else {
+                        val raw =
+                            prefs.getString(KEY_REVOCATION_STATE, null)
+                                ?: error("Missing revocation state string")
+                        RevocationStateSnapshot.decode(raw, MAX_REVOKED_GRANT_IDS)
+                    }
+                } catch (failure: RuntimeException) {
+                    storeCorrupted = true
+                    throw SecurityException("Standalone runtime denied: revocation_store_corrupted", failure)
+                }
+            sharedAuthorizer.restore(snapshot)
+            storeLoaded = true
+            return prefs
+        }
+
+        fun persistRevocationSnapshotLocked(
+            prefs: SharedPreferences,
+            snapshot: RevocationStateSnapshot,
+        ) {
+            val encoded =
+                try {
+                    snapshot.encode(MAX_REVOKED_GRANT_IDS)
+                } catch (failure: RuntimeException) {
+                    storeDirty = true
+                    throw SecurityException("Standalone runtime denied: revocation_persist_failed", failure)
+                }
+            val committed =
+                try {
+                    prefs.edit().putString(KEY_REVOCATION_STATE, encoded).commit()
+                } catch (failure: RuntimeException) {
+                    storeDirty = true
+                    throw SecurityException("Standalone runtime denied: revocation_persist_failed", failure)
+                }
+            if (!committed) {
+                storeDirty = true
+                throw SecurityException("Standalone runtime denied: revocation_persist_failed")
+            }
+            storeDirty = false
+        }
     }
 }

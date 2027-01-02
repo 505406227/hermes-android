@@ -4,19 +4,21 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.pm.PackageManager
 import android.os.IBinder
 import android.os.Parcel
+import android.os.Process
 import android.os.RemoteException
 import app.hermes.android.runtime.contract.RuntimeIpcGrant
 import app.hermes.android.runtime.contract.RuntimePingResponse
 import app.hermes.android.runtime.contract.RuntimeRevokeResponse
 import app.hermes.android.runtime.contract.RuntimeStopResponse
 import app.hermes.android.runtime.contract.RuntimeTicketResponse
+import app.hermes.android.runtime.contract.SigningCertPin
 import app.hermes.android.runtime.contract.StandaloneRuntimeProtocol
 import java.io.Closeable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 
 /** Connection state of the opt-in standalone runtime client. */
 enum class RuntimeConnectionState {
@@ -53,10 +55,19 @@ class StandaloneRuntimeSessionController {
     private var sessionToken: Long = 0L
     private var activeChannel: RuntimeRpcChannel? = null
     private val activeLeases = linkedMapOf<String, RuntimeTicketResponse>()
+    private val revokedGrantIds = linkedSetOf<String>()
+    private var minObservedGeneration: Long = 0L
+    private var revokeEpoch: Long = 0L
 
     fun state(): RuntimeConnectionState = synchronized(lock) { state }
 
     fun activeLeaseCount(): Int = synchronized(lock) { activeLeases.size }
+
+    fun isSessionCurrent(token: Long): Boolean =
+        synchronized(lock) {
+            sessionToken == token &&
+                (state == RuntimeConnectionState.CONNECTING || state == RuntimeConnectionState.CONNECTED)
+        }
 
     fun beginConnect(): Long =
         synchronized(lock) {
@@ -66,15 +77,19 @@ class StandaloneRuntimeSessionController {
             sessionToken += 1L
             state = RuntimeConnectionState.CONNECTING
             activeLeases.clear()
+            revokedGrantIds.clear()
+            minObservedGeneration = 0L
+            revokeEpoch = 0L
             sessionToken
         }
 
     fun onBindRejected(token: Long): RuntimeRpcChannel? =
         synchronized(lock) {
-            if (sessionToken != token) return null
+            if (sessionToken != token || state == RuntimeConnectionState.STOPPED) return null
             val channel = activeChannel
             activeChannel = null
             activeLeases.clear()
+            revokedGrantIds.clear()
             state = RuntimeConnectionState.DISCONNECTED
             channel
         }
@@ -109,6 +124,7 @@ class StandaloneRuntimeSessionController {
                 val existing = activeChannel
                 activeChannel = null
                 activeLeases.clear()
+                revokedGrantIds.clear()
                 state = RuntimeConnectionState.STOPPED
                 existing
             }
@@ -122,9 +138,10 @@ class StandaloneRuntimeSessionController {
         expectedDeviceId: String,
         expectedBotScope: String,
     ): RuntimePingResponse {
-        val channel = requireConnectedChannel()
+        val (token, channel) = requireConnectedTokenAndChannel()
         val raw =
             invokeChannel(
+                token = token,
                 channel = channel,
                 code = StandaloneRuntimeProtocol.TX_PING,
                 grant = grant,
@@ -141,9 +158,14 @@ class StandaloneRuntimeSessionController {
         expectedDeviceId: String,
         expectedBotScope: String,
     ): RuntimeTicketResponse {
-        val (token, channel) = requireConnectedTokenAndChannel()
+        val (token, channel, startRevokeEpoch) =
+            synchronized(lock) {
+                val connected = requireConnectedTokenAndChannelLocked()
+                Triple(connected.first, connected.second, revokeEpoch)
+            }
         val raw =
             invokeChannel(
+                token = token,
                 channel = channel,
                 code = StandaloneRuntimeProtocol.TX_ISSUE_TICKET,
                 grant = grant,
@@ -153,7 +175,13 @@ class StandaloneRuntimeSessionController {
             )
         val ticket = RuntimeTicketResponse.fromJsonString(raw)
         synchronized(lock) {
-            if (sessionToken == token && state == RuntimeConnectionState.CONNECTED) {
+            if (
+                sessionToken == token &&
+                state == RuntimeConnectionState.CONNECTED &&
+                revokeEpoch == startRevokeEpoch &&
+                ticket.grantId !in revokedGrantIds &&
+                ticket.generation >= minObservedGeneration
+            ) {
                 activeLeases[ticket.ticketId] = ticket
             }
         }
@@ -168,9 +196,10 @@ class StandaloneRuntimeSessionController {
         targetGrantId: String,
         bumpGeneration: Boolean = false,
     ): RuntimeRevokeResponse {
-        val channel = requireConnectedChannel()
+        val (token, channel) = requireConnectedTokenAndChannel()
         val raw =
             invokeChannel(
+                token = token,
                 channel = channel,
                 code = StandaloneRuntimeProtocol.TX_REVOKE_GRANT,
                 grant = grant,
@@ -182,14 +211,35 @@ class StandaloneRuntimeSessionController {
             )
         val response = RuntimeRevokeResponse.fromJsonString(raw)
         synchronized(lock) {
-            dropLeasesLocked { lease ->
-                (targetGrantId.isNotEmpty() && lease.grantId == targetGrantId) ||
-                    lease.generation < response.minGeneration
+            if (sessionToken == token) {
+                revokeEpoch += 1L
+                if (response.minGeneration > minObservedGeneration) {
+                    minObservedGeneration = response.minGeneration
+                }
+                if (
+                    targetGrantId.isNotEmpty() &&
+                    (revokedGrantIds.size < MAX_TRACKED_REVOKED_GRANT_IDS || targetGrantId in revokedGrantIds)
+                ) {
+                    revokedGrantIds.add(targetGrantId)
+                }
+                dropLeasesLocked { lease ->
+                    (targetGrantId.isNotEmpty() && lease.grantId == targetGrantId) ||
+                        lease.generation < minObservedGeneration
+                }
             }
         }
         return response
     }
 
+    /**
+     * Requests remote runtime shutdown and transitions locally to [RuntimeConnectionState.STOPPED].
+     *
+     * When the runtime rejects the request with [SecurityException], the exception propagates
+     * verbatim and the session intentionally stays [RuntimeConnectionState.CONNECTED] so callers
+     * do not confuse an unauthorized stop attempt with a completed remote shutdown. Any other
+     * transport failure or malformed reply fails closed by clearing leases, transitioning to
+     * STOPPED, and unbinding synchronously.
+     */
     fun stop(
         grant: RuntimeIpcGrant,
         expectedUserId: String,
@@ -197,8 +247,8 @@ class StandaloneRuntimeSessionController {
         expectedBotScope: String,
     ): RuntimeStopResponse {
         val (token, channel) = requireConnectedTokenAndChannel()
-        val raw =
-            try {
+        return try {
+            val raw =
                 channel.transact(
                     code = StandaloneRuntimeProtocol.TX_STOP,
                     grant = grant,
@@ -206,19 +256,17 @@ class StandaloneRuntimeSessionController {
                     expectedDeviceId = expectedDeviceId,
                     expectedBotScope = expectedBotScope,
                 )
-            } catch (security: SecurityException) {
-                // Unauthorized stop must propagate verbatim without claiming remote shutdown succeeded.
-                throw security
-            } catch (failure: RuntimeException) {
-                stopAndUnbindIfCurrent(token)
-                throw failure
-            } catch (remote: RemoteException) {
-                stopAndUnbindIfCurrent(token)
-                throw remote
-            }
-        val response = RuntimeStopResponse.fromJsonString(raw)
-        stopAndUnbindIfCurrent(token)
-        return response
+            val response = RuntimeStopResponse.fromJsonString(raw)
+            stopAndUnbindIfCurrent(token)
+            response
+        } catch (security: SecurityException) {
+            // Unauthorized stop must propagate verbatim while preserving CONNECTED state.
+            throw security
+        } catch (failure: Exception) {
+            // Covers RemoteException, RuntimeException, and JSONException (corrupt reply).
+            stopAndUnbindIfCurrent(token)
+            throw failure
+        }
     }
 
     fun close() {
@@ -228,6 +276,9 @@ class StandaloneRuntimeSessionController {
                 val existing = activeChannel
                 activeChannel = null
                 activeLeases.clear()
+                revokedGrantIds.clear()
+                minObservedGeneration = 0L
+                revokeEpoch = 0L
                 if (state != RuntimeConnectionState.STOPPED) {
                     state = RuntimeConnectionState.DISCONNECTED
                 }
@@ -237,6 +288,7 @@ class StandaloneRuntimeSessionController {
     }
 
     private fun invokeChannel(
+        token: Long,
         channel: RuntimeRpcChannel,
         code: Int,
         grant: RuntimeIpcGrant,
@@ -245,9 +297,8 @@ class StandaloneRuntimeSessionController {
         expectedBotScope: String,
         targetGrantId: String? = null,
         bumpGeneration: Boolean = false,
-    ): String {
-        val token = synchronized(lock) { sessionToken }
-        return try {
+    ): String =
+        try {
             channel.transact(
                 code = code,
                 grant = grant,
@@ -262,24 +313,26 @@ class StandaloneRuntimeSessionController {
         } catch (remote: RemoteException) {
             stopAndUnbindIfCurrent(token)
             throw remote
+        } catch (illegalState: IllegalStateException) {
+            stopAndUnbindIfCurrent(token)
+            throw illegalState
         }
-    }
-
-    private fun requireConnectedChannel(): RuntimeRpcChannel = requireConnectedTokenAndChannel().second
 
     private fun requireConnectedTokenAndChannel(): Pair<Long, RuntimeRpcChannel> =
-        synchronized(lock) {
-            if (state == RuntimeConnectionState.STOPPED) {
-                throw IllegalStateException("Standalone runtime is stopped; explicit reconnect required")
-            }
-            val channel =
-                activeChannel
-                    ?: throw IllegalStateException("Standalone runtime is not connected")
-            if (state != RuntimeConnectionState.CONNECTED) {
-                throw IllegalStateException("Standalone runtime is not connected")
-            }
-            sessionToken to channel
+        synchronized(lock) { requireConnectedTokenAndChannelLocked() }
+
+    private fun requireConnectedTokenAndChannelLocked(): Pair<Long, RuntimeRpcChannel> {
+        if (state == RuntimeConnectionState.STOPPED) {
+            throw IllegalStateException("Standalone runtime is stopped; explicit reconnect required")
         }
+        val channel =
+            activeChannel
+                ?: throw IllegalStateException("Standalone runtime is not connected")
+        if (state != RuntimeConnectionState.CONNECTED) {
+            throw IllegalStateException("Standalone runtime is not connected")
+        }
+        return sessionToken to channel
+    }
 
     private fun stopAndUnbindIfCurrent(token: Long) {
         val channel =
@@ -288,6 +341,7 @@ class StandaloneRuntimeSessionController {
                 val existing = activeChannel
                 activeChannel = null
                 activeLeases.clear()
+                revokedGrantIds.clear()
                 state = RuntimeConnectionState.STOPPED
                 existing
             }
@@ -301,6 +355,10 @@ class StandaloneRuntimeSessionController {
                 iterator.remove()
             }
         }
+    }
+
+    private companion object {
+        const val MAX_TRACKED_REVOKED_GRANT_IDS = 1024
     }
 }
 
@@ -319,11 +377,13 @@ class StandaloneRuntimeClient(
         } else {
             StandaloneRuntimeProtocol.RUNTIME_PACKAGE
         },
+    private val pinnedRuntimeCertDigests: String = "",
 ) : Closeable {
     private val appContext = context.applicationContext
     private val controller = StandaloneRuntimeSessionController()
     private val connectionLock = Any()
     private var currentConnection: BindingHandle? = null
+    private var verifiedRuntimeUid: Int? = null
     private var connectLatch: CountDownLatch = CountDownLatch(0)
 
     fun state(): RuntimeConnectionState = controller.state()
@@ -332,7 +392,19 @@ class StandaloneRuntimeClient(
 
     fun connect(): Boolean {
         val token = controller.beginConnect()
+        val component = ComponentName(runtimePackage, StandaloneRuntimeProtocol.SERVICE_CLASS)
         val latch = CountDownLatch(1)
+        synchronized(connectionLock) {
+            connectLatch = latch
+        }
+        val serviceUid =
+            try {
+                verifyTargetRuntimeService(component)
+            } catch (security: SecurityException) {
+                controller.onBindRejected(token)
+                latch.countDown()
+                throw security
+            }
         lateinit var handle: BindingHandle
         val connection =
             object : ServiceConnection {
@@ -340,9 +412,10 @@ class StandaloneRuntimeClient(
                     name: ComponentName?,
                     service: IBinder?,
                 ) {
+                    handle.onPlatformCallback()
                     if (service == null) {
-                        handle.unbindOnce()
                         controller.onConnectionLost(token)
+                        handle.unbindOnce()
                         latch.countDown()
                         return
                     }
@@ -356,44 +429,57 @@ class StandaloneRuntimeClient(
 
                 override fun onServiceDisconnected(name: ComponentName?) {
                     // Unbind synchronously so Android does not auto-respawn the killed runtime process.
-                    handle.unbindOnce()
+                    handle.onPlatformCallback()
                     controller.onConnectionLost(token)
+                    handle.unbindOnce()
                     latch.countDown()
                 }
 
                 override fun onBindingDied(name: ComponentName?) {
-                    handle.unbindOnce()
+                    handle.onPlatformCallback()
                     controller.onConnectionLost(token)
+                    handle.unbindOnce()
                     latch.countDown()
                 }
 
                 override fun onNullBinding(name: ComponentName?) {
-                    handle.unbindOnce()
+                    handle.onPlatformCallback()
                     controller.onConnectionLost(token)
+                    handle.unbindOnce()
                     latch.countDown()
                 }
             }
         handle = BindingHandle(appContext, connection)
-        synchronized(connectionLock) {
-            currentConnection = handle
-            connectLatch = latch
+        val cancelledBeforeBind =
+            synchronized(connectionLock) {
+                if (!controller.isSessionCurrent(token)) {
+                    true
+                } else {
+                    currentConnection = handle
+                    verifiedRuntimeUid = serviceUid
+                    false
+                }
+            }
+        if (cancelledBeforeBind) {
+            controller.onBindRejected(token)
+            latch.countDown()
+            return false
         }
 
-        val intent =
-            Intent().apply {
-                component = ComponentName(runtimePackage, StandaloneRuntimeProtocol.SERVICE_CLASS)
-            }
+        val intent = Intent().apply { this.component = component }
         val bound =
             try {
                 appContext.bindService(intent, connection, Context.BIND_AUTO_CREATE)
-            } catch (security: SecurityException) {
-                handle.unbindOnce()
+            } catch (failure: RuntimeException) {
+                handle.onBindAttemptFinished(bound = false) { false }
+                clearCurrentConnectionIfSame(handle)
                 controller.onBindRejected(token)
                 latch.countDown()
-                throw security
+                throw failure
             }
-        if (!bound) {
-            handle.unbindOnce()
+        val kept = handle.onBindAttemptFinished(bound = bound) { controller.isSessionCurrent(token) }
+        if (!kept) {
+            clearCurrentConnectionIfSame(handle)
             controller.onBindRejected(token)
             latch.countDown()
             return false
@@ -414,7 +500,18 @@ class StandaloneRuntimeClient(
         expectedUserId: String,
         expectedDeviceId: String,
         expectedBotScope: String,
-    ): RuntimePingResponse = controller.ping(grant, expectedUserId, expectedDeviceId, expectedBotScope)
+    ): RuntimePingResponse {
+        val expectedUid = synchronized(connectionLock) { verifiedRuntimeUid }
+        val response = controller.ping(grant, expectedUserId, expectedDeviceId, expectedBotScope)
+        if (
+            response.serviceUid <= 0 ||
+            response.serviceUid == Process.myUid() ||
+            (expectedUid != null && response.serviceUid != expectedUid)
+        ) {
+            throw SecurityException("Standalone runtime returned unexpected or same-UID serviceUid")
+        }
+        return response
+    }
 
     fun issueTicket(
         grant: RuntimeIpcGrant,
@@ -461,20 +558,178 @@ class StandaloneRuntimeClient(
             synchronized(connectionLock) {
                 val existing = currentConnection
                 currentConnection = null
+                verifiedRuntimeUid = null
                 existing
             }
         controller.close()
         handle?.unbindOnce()
     }
 
+    private fun clearCurrentConnectionIfSame(handle: BindingHandle) {
+        synchronized(connectionLock) {
+            if (currentConnection === handle) {
+                currentConnection = null
+                verifiedRuntimeUid = null
+            }
+        }
+    }
+
+    private fun verifyTargetRuntimeService(component: ComponentName): Int {
+        val pinnedDigests = resolvePinnedRuntimeCertDigests()
+        if (pinnedDigests.isEmpty()) {
+            throw SecurityException("Standalone runtime certificate pins are not configured")
+        }
+        val serviceInfo =
+            try {
+                appContext.packageManager.getServiceInfo(
+                    component,
+                    PackageManager.ComponentInfoFlags.of(0L),
+                )
+            } catch (failure: PackageManager.NameNotFoundException) {
+                throw SecurityException("Standalone runtime service not found: $runtimePackage", failure)
+            }
+        val appInfo =
+            serviceInfo.applicationInfo
+                ?: throw SecurityException("Standalone runtime applicationInfo unavailable")
+        if (appInfo.uid <= 0 || appInfo.uid == Process.myUid()) {
+            throw SecurityException("Standalone runtime service must run under a distinct UID")
+        }
+        val runtimeDigests = currentSignerDigestsForPackage(runtimePackage)
+        if (runtimeDigests.isEmpty()) {
+            throw SecurityException("Standalone runtime signing certificate unavailable")
+        }
+        val allSignersPinned =
+            runtimeDigests.all { digest -> SigningCertPin.matchesAnyPinnedCert(setOf(digest), pinnedDigests) }
+        if (!allSignersPinned) {
+            throw SecurityException("Standalone runtime signing certificate does not match pinned digest")
+        }
+        return appInfo.uid
+    }
+
+    private fun resolvePinnedRuntimeCertDigests(): Set<String> {
+        val configured = pinnedRuntimeCertDigests
+        if (configured.isNotBlank()) {
+            // Invalid non-blank pin configuration fails closed instead of falling back to debug self-pin.
+            return SigningCertPin.parsePinnedDigests(configured)
+        }
+        return if (BuildConfig.DEBUG) {
+            currentSignerDigestsForPackage(appContext.packageName)
+        } else {
+            emptySet()
+        }
+    }
+
+    private fun currentSignerDigestsForPackage(pkg: String): Set<String> {
+        val info =
+            try {
+                appContext.packageManager.getPackageInfo(
+                    pkg,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
+                )
+            } catch (_: PackageManager.NameNotFoundException) {
+                return emptySet()
+            }
+        val signingInfo = info.signingInfo ?: return emptySet()
+        // Check current APK signers only; never accept rotated-out historical certificates.
+        val signers = signingInfo.apkContentsSigners ?: return emptySet()
+        if (signers.isEmpty()) return emptySet()
+        val digests = linkedSetOf<String>()
+        for (signature in signers) {
+            val bytes = signature.toByteArray()
+            if (bytes.isEmpty()) return emptySet()
+            digests.add(SigningCertPin.sha256Hex(bytes))
+        }
+        return digests
+    }
+
+    private enum class BindingState {
+        PENDING,
+        BOUND,
+        UNBOUND,
+    }
+
     private class BindingHandle(
         private val context: Context,
         private val connection: ServiceConnection,
     ) {
-        private val bound = AtomicBoolean(true)
+        private val lock = Any()
+        private var bindingState: BindingState = BindingState.PENDING
+        private var cancelled: Boolean = false
+
+        /**
+         * Completes a `bindService()` attempt without leaking if `close()` raced while PENDING.
+         * Returns true only when the binding stays active.
+         */
+        fun onBindAttemptFinished(
+            bound: Boolean,
+            isCurrentSession: () -> Boolean,
+        ): Boolean {
+            val shouldUnbind =
+                synchronized(lock) {
+                    if (!bound) {
+                        if (bindingState == BindingState.PENDING) {
+                            bindingState = BindingState.UNBOUND
+                        }
+                        return false
+                    }
+                    when (bindingState) {
+                        BindingState.PENDING -> {
+                            if (cancelled || !isCurrentSession()) {
+                                bindingState = BindingState.UNBOUND
+                                true
+                            } else {
+                                bindingState = BindingState.BOUND
+                                false
+                            }
+                        }
+                        BindingState.BOUND -> {
+                            if (cancelled || !isCurrentSession()) {
+                                bindingState = BindingState.UNBOUND
+                                true
+                            } else {
+                                return true
+                            }
+                        }
+                        BindingState.UNBOUND -> return false
+                    }
+                }
+            if (shouldUnbind) {
+                safeUnbind()
+                return false
+            }
+            return true
+        }
+
+        /** Records that Android delivered a ServiceConnection callback for a live bind. */
+        fun onPlatformCallback() {
+            synchronized(lock) {
+                if (bindingState == BindingState.PENDING && !cancelled) {
+                    bindingState = BindingState.BOUND
+                }
+            }
+        }
 
         fun unbindOnce() {
-            if (!bound.compareAndSet(true, false)) return
+            val shouldUnbind =
+                synchronized(lock) {
+                    when (bindingState) {
+                        BindingState.PENDING -> {
+                            cancelled = true
+                            false
+                        }
+                        BindingState.BOUND -> {
+                            bindingState = BindingState.UNBOUND
+                            true
+                        }
+                        BindingState.UNBOUND -> false
+                    }
+                }
+            if (shouldUnbind) {
+                safeUnbind()
+            }
+        }
+
+        private fun safeUnbind() {
             try {
                 context.unbindService(connection)
             } catch (_: IllegalArgumentException) {

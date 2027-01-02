@@ -213,9 +213,68 @@ class RuntimeIpcGrant private constructor(
     }
 }
 
+/** Immutable snapshot of durable revocation state for persistence across restarts. */
+data class RevocationStateSnapshot(
+    val minActiveGeneration: Long,
+    val revokedGrantIds: Set<String>,
+) {
+    /** Encodes deterministically as `<minGeneration>` followed by sorted `\n`-delimited grant IDs. */
+    fun encode(maxRevokedGrantIds: Int = StandaloneRuntimeGrantAuthorizer.DEFAULT_MAX_REVOKED_GRANT_IDS): String {
+        require(minActiveGeneration >= 0L) { "minActiveGeneration must not be negative" }
+        require(maxRevokedGrantIds > 0) { "maxRevokedGrantIds must be positive" }
+        require(revokedGrantIds.size <= maxRevokedGrantIds) { "revokedGrantIds exceeds maximum bound" }
+        val out = StringBuilder()
+        out.append(minActiveGeneration)
+        for (grantId in revokedGrantIds.sorted()) {
+            require(StandaloneRuntimeProtocol.isValidIdentifier(grantId)) { "Invalid grantId in snapshot" }
+            out.append('\n')
+            out.append(grantId)
+        }
+        return out.toString()
+    }
+
+    companion object {
+        /** Strictly decodes the format emitted by [encode], failing closed on any anomaly. */
+        fun decode(
+            raw: String,
+            maxRevokedGrantIds: Int = StandaloneRuntimeGrantAuthorizer.DEFAULT_MAX_REVOKED_GRANT_IDS,
+        ): RevocationStateSnapshot {
+            require(raw.isNotEmpty()) { "Revocation snapshot must not be empty" }
+            require(maxRevokedGrantIds > 0) { "maxRevokedGrantIds must be positive" }
+            val lines = raw.split('\n')
+            val genToken = lines[0]
+            val minGeneration = genToken.toLongOrNull() ?: error("Invalid minActiveGeneration in snapshot")
+            require(minGeneration >= 0L && minGeneration.toString() == genToken) {
+                "Non-canonical minActiveGeneration in snapshot"
+            }
+            val revokedCount = lines.size - 1
+            require(revokedCount <= maxRevokedGrantIds) { "Revoked grant count exceeds maximum bound" }
+            val revoked = linkedSetOf<String>()
+            for (index in 1 until lines.size) {
+                val id = lines[index]
+                require(StandaloneRuntimeProtocol.isValidIdentifier(id)) { "Invalid grantId in snapshot" }
+                require(revoked.add(id)) { "Duplicate grantId in snapshot" }
+            }
+            return RevocationStateSnapshot(
+                minActiveGeneration = minGeneration,
+                revokedGrantIds = Collections.unmodifiableSet(revoked),
+            )
+        }
+    }
+}
+
+/** Result of atomically applying a revocation and/or generation bump. */
+data class RevocationOutcome(
+    val newlyRevoked: Boolean,
+    val compacted: Boolean,
+    val minActiveGeneration: Long,
+)
+
 /** Thread-safe revocation ledger and grant evaluator for scoped runtime IPC grants. */
 class StandaloneRuntimeGrantAuthorizer(
     initialMinGeneration: Long = 0L,
+    initialRevokedGrantIds: Set<String> = emptySet(),
+    val maxRevokedGrantIds: Int = DEFAULT_MAX_REVOKED_GRANT_IDS,
 ) {
     private val lock = Any()
     private val revokedGrantIds = mutableSetOf<String>()
@@ -223,6 +282,14 @@ class StandaloneRuntimeGrantAuthorizer(
 
     init {
         require(initialMinGeneration >= 0L) { "initialMinGeneration must not be negative" }
+        require(maxRevokedGrantIds > 0) { "maxRevokedGrantIds must be positive" }
+        require(initialRevokedGrantIds.size <= maxRevokedGrantIds) {
+            "initialRevokedGrantIds exceeds maxRevokedGrantIds"
+        }
+        for (grantId in initialRevokedGrantIds) {
+            require(StandaloneRuntimeProtocol.isValidIdentifier(grantId)) { "Invalid grantId" }
+        }
+        revokedGrantIds.addAll(initialRevokedGrantIds)
     }
 
     fun minActiveGeneration(): Long = synchronized(lock) { minActiveGeneration }
@@ -231,19 +298,78 @@ class StandaloneRuntimeGrantAuthorizer(
 
     fun revokedSnapshot(): Set<String> = synchronized(lock) { revokedGrantIds.toSet() }
 
-    /** Immediately revokes [grantId]. Returns true if this ID was newly revoked. */
-    fun revoke(grantId: String): Boolean {
-        require(StandaloneRuntimeProtocol.isValidIdentifier(grantId)) { "Invalid grantId" }
-        return synchronized(lock) { revokedGrantIds.add(grantId) }
+    /** Returns an immutable snapshot suitable for durable persistence. */
+    fun snapshot(): RevocationStateSnapshot =
+        synchronized(lock) {
+            RevocationStateSnapshot(
+                minActiveGeneration = minActiveGeneration,
+                revokedGrantIds = Collections.unmodifiableSet(LinkedHashSet(revokedGrantIds)),
+            )
+        }
+
+    /** Atomically replaces state from a validated [snapshot] (for initialization or unit-test restore). */
+    fun restore(snapshot: RevocationStateSnapshot) {
+        require(snapshot.minActiveGeneration >= 0L) { "minActiveGeneration must not be negative" }
+        require(snapshot.revokedGrantIds.size <= maxRevokedGrantIds) {
+            "revokedGrantIds exceeds maxRevokedGrantIds"
+        }
+        val validatedIds = LinkedHashSet<String>(snapshot.revokedGrantIds.size)
+        for (grantId in snapshot.revokedGrantIds) {
+            require(StandaloneRuntimeProtocol.isValidIdentifier(grantId)) { "Invalid grantId" }
+            validatedIds.add(grantId)
+        }
+        synchronized(lock) {
+            minActiveGeneration = snapshot.minActiveGeneration
+            revokedGrantIds.clear()
+            revokedGrantIds.addAll(validatedIds)
+        }
     }
 
+    /** Immediately revokes [grantId]. Returns true if this ID was newly revoked. */
+    fun revoke(grantId: String): Boolean = applyRevocation(targetGrantId = grantId, bumpGeneration = false).newlyRevoked
+
     /** Monotonically advances the active revocation generation. */
-    fun bumpGeneration(): Long =
-        synchronized(lock) {
-            check(minActiveGeneration < Long.MAX_VALUE) { "Revocation generation exhausted" }
-            minActiveGeneration += 1L
-            minActiveGeneration
+    fun bumpGeneration(): Long = applyRevocation(targetGrantId = null, bumpGeneration = true).minActiveGeneration
+
+    /**
+     * Atomically applies an optional grant revocation and/or generation bump.
+     *
+     * When inserting a new grant ID would exceed [maxRevokedGrantIds], [minActiveGeneration] is
+     * atomically bumped by 1, older IDs are cleared (all pre-bump grants are invalidated by the
+     * higher generation), and [targetGrantId] is retained in the revoked set so even a grant minted
+     * at or above the new generation remains denied.
+     */
+    fun applyRevocation(
+        targetGrantId: String? = null,
+        bumpGeneration: Boolean = false,
+    ): RevocationOutcome {
+        if (targetGrantId != null) {
+            require(StandaloneRuntimeProtocol.isValidIdentifier(targetGrantId)) { "Invalid grantId" }
         }
+        return synchronized(lock) {
+            var newlyRevoked = false
+            var compacted = false
+            if (targetGrantId != null && targetGrantId !in revokedGrantIds) {
+                if (revokedGrantIds.size >= maxRevokedGrantIds) {
+                    check(minActiveGeneration < Long.MAX_VALUE) { "Revocation generation exhausted" }
+                    minActiveGeneration += 1L
+                    revokedGrantIds.clear()
+                    compacted = true
+                }
+                revokedGrantIds.add(targetGrantId)
+                newlyRevoked = true
+            }
+            if (bumpGeneration && !compacted) {
+                check(minActiveGeneration < Long.MAX_VALUE) { "Revocation generation exhausted" }
+                minActiveGeneration += 1L
+            }
+            RevocationOutcome(
+                newlyRevoked = newlyRevoked,
+                compacted = compacted,
+                minActiveGeneration = minActiveGeneration,
+            )
+        }
+    }
 
     /** Returns null when allowed, or a concise denial reason when rejected. */
     fun evaluate(
@@ -268,8 +394,10 @@ class StandaloneRuntimeGrantAuthorizer(
         )
     }
 
-    internal companion object {
-        fun evaluateGrantScope(
+    companion object {
+        const val DEFAULT_MAX_REVOKED_GRANT_IDS = 1024
+
+        internal fun evaluateGrantScope(
             grant: RuntimeIpcGrant,
             op: RuntimeOperation,
             expectedUserId: String,
@@ -367,20 +495,46 @@ private class StrictGrantJsonParser(
                             require(pos + 4 <= input.length) { "Truncated unicode escape" }
                             val hex = input.substring(pos, pos + 4)
                             pos += 4
-                            val code = hex.toIntOrNull(16) ?: error("Invalid unicode escape")
-                            out.append(code.toChar())
+                            require(hex.all(::isAsciiHexDigit)) { "Invalid unicode escape" }
+                            val codeUnit = hex.toInt(16).toChar()
+                            if (codeUnit.isHighSurrogate()) {
+                                require(pos + 6 <= input.length && input[pos] == '\\' && input[pos + 1] == 'u') {
+                                    "Unpaired high surrogate escape in grant JSON"
+                                }
+                                val lowHex = input.substring(pos + 2, pos + 6)
+                                pos += 6
+                                require(lowHex.all(::isAsciiHexDigit)) { "Invalid low surrogate unicode escape" }
+                                val lowUnit = lowHex.toInt(16).toChar()
+                                require(lowUnit.isLowSurrogate()) { "Expected low surrogate after high surrogate" }
+                                out.append(codeUnit)
+                                out.append(lowUnit)
+                            } else {
+                                require(!codeUnit.isLowSurrogate()) { "Unpaired low surrogate escape in grant JSON" }
+                                out.append(codeUnit)
+                            }
                         }
                         else -> error("Invalid escape sequence: \\$esc")
                     }
                 }
                 else -> {
                     require(ch.code >= 0x20) { "Unescaped control character in grant JSON" }
-                    out.append(ch)
+                    if (ch.isHighSurrogate()) {
+                        require(pos < input.length && input[pos].isLowSurrogate()) {
+                            "Unpaired high surrogate in grant JSON"
+                        }
+                        out.append(ch)
+                        out.append(input[pos++])
+                    } else {
+                        require(!ch.isLowSurrogate()) { "Unpaired low surrogate in grant JSON" }
+                        out.append(ch)
+                    }
                 }
             }
         }
         error("Unterminated string in grant JSON")
     }
+
+    private fun isAsciiHexDigit(ch: Char): Boolean = ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F'
 
     private fun parseLong(): Long {
         val start = pos
@@ -401,6 +555,7 @@ private class StrictGrantJsonParser(
         val next = if (pos < input.length) input[pos] else null
         require(next != '.' && next != 'e' && next != 'E') { "Floating-point values are forbidden" }
         val token = input.substring(start, pos)
+        require(token != "-0") { "Negative zero is forbidden" }
         return token.toLongOrNull() ?: error("Integer out of range: $token")
     }
 
