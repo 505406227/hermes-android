@@ -44,4 +44,31 @@
     <string name="termux_companion_error_sign_in_failed">No se completó el acceso a la puerta de Termux. Inténtalo de nuevo.</string>
     <string name="termux_companion_error_cancelled">Se canceló el inicio de sesión porque cambió la conexión.</string>
     <string name="termux_companion_error_clear_failed">No se pudo terminar de borrar la sesión de Termux y los permisos de control del teléfono.</string>
+    <string name="termux_launch_section_title">Gestión de inicio de Termux (opcional)</string>
+    <string name="termux_launch_opt_in_label">Permitir acciones opcionales de RUN_COMMAND</string>
+    <string name="termux_launch_opt_in_hint">Desactivado por defecto. La conexión en loopback funciona sin esto. Desconectar, desactivar o apagar esta opción nunca detiene Termux.</string>
+    <string name="termux_launch_termux_installed">Aplicación Termux: instalada</string>
+    <string name="termux_launch_termux_missing">Aplicación Termux: no instalada</string>
+    <string name="termux_launch_perm_granted">Permiso RUN_COMMAND: concedido</string>
+    <string name="termux_launch_perm_missing">Permiso RUN_COMMAND: no concedido</string>
+    <string name="termux_launch_request_perm">Conceder RUN_COMMAND</string>
+    <string name="termux_launch_open_app_settings">Abrir ajustes de la app</string>
+    <string name="termux_launch_props_note">Ajuste en Termux: añade allow-external-apps=true en ~/.termux/termux.properties y reinicia Termux. Android no tiene una pantalla directa para este archivo interno.</string>
+    <string name="termux_launch_action_status">Comprobar estado</string>
+    <string name="termux_launch_action_start">Iniciar puerta</string>
+    <string name="termux_launch_action_stop">Detener puerta</string>
+    <string name="termux_launch_confirm_start_title">Confirmar inicio de la puerta de Termux</string>
+    <string name="termux_launch_confirm_stop_title">Confirmar detención de la puerta de Termux</string>
+    <string name="termux_launch_confirm_details">Destino: %1$s\nComando: %2$s\nAlcance: %3$s / %4$s / %5$s</string>
+    <string name="termux_launch_confirm_start_impact">Ejecuta este comando fijo en segundo plano en Termux para iniciar la puerta local en esta dirección.</string>
+    <string name="termux_launch_confirm_stop_impact">Ejecuta este comando fijo en segundo plano en Termux para detener la puerta local activa y cerrar las conexiones.</string>
+    <string name="termux_launch_confirm_proceed">Confirmar y enviar</string>
+    <string name="termux_launch_confirm_cancel">Cancelar</string>
+    <string name="termux_launch_result_dispatched">Se envió %1$s a Termux. Se ejecuta en segundo plano sin devolver aquí el código de salida.</string>
+    <string name="termux_launch_result_termux_missing">Termux no está instalado en este dispositivo.</string>
+    <string name="termux_launch_result_perm_required">Se necesita el permiso RUN_COMMAND antes de enviar acciones a Termux.</string>
+    <string name="termux_launch_result_blocked">Termux bloqueó el comando o falló el inicio en segundo plano. Revisa allow-external-apps=true en ~/.termux/termux.properties y los límites de batería.</string>
+    <string name="termux_launch_result_denied">Acción denegada por la política de inicio (%1$s).</string>
+    <string name="termux_launch_settings_unavailable">No se pudieron abrir los ajustes de la app en este dispositivo.</string>
+    <string name="termux_launch_scope_mismatch_origin">La dirección cambió tras abrir la confirmación. Revisa el nuevo destino antes de enviar.</string>
 </resources>

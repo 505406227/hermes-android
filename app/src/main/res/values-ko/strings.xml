@@ -44,4 +44,31 @@
     <string name="termux_companion_error_sign_in_failed">Termux 게이트웨이 로그인이 완료되지 않았습니다. 다시 시도하세요.</string>
     <string name="termux_companion_error_cancelled">연결이 변경되어 로그인이 취소되었습니다.</string>
     <string name="termux_companion_error_clear_failed">저장된 Termux 로그인 정보 및 휴대전화 제어 권한 삭제를 완료하지 못했습니다.</string>
+    <string name="termux_launch_section_title">Termux 실행 관리(선택 사항)</string>
+    <string name="termux_launch_opt_in_label">선택적 RUN_COMMAND 작업 허용</string>
+    <string name="termux_launch_opt_in_hint">기본값은 꺼짐입니다. 루프백 연결에는 필요하지 않습니다. 연결 해제, 비활성화 또는 꺼도 Termux는 중지되지 않습니다.</string>
+    <string name="termux_launch_termux_installed">Termux 앱: 설치됨</string>
+    <string name="termux_launch_termux_missing">Termux 앱: 설치되지 않음</string>
+    <string name="termux_launch_perm_granted">RUN_COMMAND 권한: 허용됨</string>
+    <string name="termux_launch_perm_missing">RUN_COMMAND 권한: 허용되지 않음</string>
+    <string name="termux_launch_request_perm">RUN_COMMAND 권한 허용</string>
+    <string name="termux_launch_open_app_settings">앱 설정 열기</string>
+    <string name="termux_launch_props_note">Termux 수동 설정: ~/.termux/termux.properties 파일에 allow-external-apps=true를 추가하고 Termux를 다시 시작하세요. Android에는 이 내부 파일로 바로 이동하는 설정 화면이 없습니다.</string>
+    <string name="termux_launch_action_status">상태 확인</string>
+    <string name="termux_launch_action_start">게이트웨이 시작</string>
+    <string name="termux_launch_action_stop">게이트웨이 중지</string>
+    <string name="termux_launch_confirm_start_title">Termux 게이트웨이 시작 확인</string>
+    <string name="termux_launch_confirm_stop_title">Termux 게이트웨이 중지 확인</string>
+    <string name="termux_launch_confirm_details">대상: %1$s\n명령: %2$s\n범위: %3$s / %4$s / %5$s</string>
+    <string name="termux_launch_confirm_start_impact">Termux 백그라운드에서 이 고정 명령을 실행해 해당 주소의 로컬 게이트웨이를 시작합니다.</string>
+    <string name="termux_launch_confirm_stop_impact">Termux 백그라운드에서 이 고정 명령을 실행해 실행 중인 로컬 게이트웨이와 연결을 중지합니다.</string>
+    <string name="termux_launch_confirm_proceed">확인 후 전송</string>
+    <string name="termux_launch_confirm_cancel">취소</string>
+    <string name="termux_launch_result_dispatched">Termux에 %1$s 명령을 전송했습니다. 백그라운드 실행이라 종료 코드는 반환되지 않습니다.</string>
+    <string name="termux_launch_result_termux_missing">이 기기에 Termux가 설치되어 있지 않습니다.</string>
+    <string name="termux_launch_result_perm_required">Termux에 작업을 보내려면 RUN_COMMAND 권한이 필요합니다.</string>
+    <string name="termux_launch_result_blocked">Termux가 명령을 차단했거나 백그라운드 실행에 실패했습니다. ~/.termux/termux.properties의 allow-external-apps=true 및 배터리 제한을 확인하세요.</string>
+    <string name="termux_launch_result_denied">실행 정책에 의해 작업이 거부되었습니다(%1$s).</string>
+    <string name="termux_launch_settings_unavailable">이 기기에서 앱 설정을 열 수 없습니다.</string>
+    <string name="termux_launch_scope_mismatch_origin">확인 창을 연 뒤 주소가 변경되었습니다. 새 대상을 확인한 후 다시 전송하세요.</string>
 </resources>

@@ -59,6 +59,8 @@
     <uses-permission android:name="android.permission.health.WRITE_MINDFULNESS" />
     <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND" />
     <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_HISTORY" />
+    <!-- Strictly opt-in Companion Termux RUN_COMMAND launch management. -->
+    <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
 
     <queries>
         <intent>
@@ -140,6 +142,7 @@
         </intent>
         <package android:name="com.google.android.apps.healthdata" />
         <package android:name="com.android.vending" />
+        <package android:name="com.termux" />
     </queries>
 
     <application

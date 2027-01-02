@@ -64,4 +64,31 @@
     <string name="termux_companion_error_sign_in_failed">لم يكتمل تسجيل الدخول إلى بوابة Termux. حاول مرة أخرى.</string>
     <string name="termux_companion_error_cancelled">أُلغي تسجيل الدخول لأن الاتصال تغيّر.</string>
     <string name="termux_companion_error_clear_failed">تعذّر إكمال مسح بيانات دخول Termux المحفوظة وأذونات التحكم بالهاتف.</string>
+    <string name="termux_launch_section_title">إدارة تشغيل Termux (اختياري)</string>
+    <string name="termux_launch_opt_in_label">السماح بإجراءات RUN_COMMAND الاختيارية</string>
+    <string name="termux_launch_opt_in_hint">معطّل افتراضيًا. يعمل الاتصال المحلي بدونه. فصل الاتصال أو التعطيل أو إيقاف هذا الخيار لا يوقف Termux أبدًا.</string>
+    <string name="termux_launch_termux_installed">تطبيق Termux: مثبّت</string>
+    <string name="termux_launch_termux_missing">تطبيق Termux: غير مثبّت</string>
+    <string name="termux_launch_perm_granted">إذن RUN_COMMAND: ممنوح</string>
+    <string name="termux_launch_perm_missing">إذن RUN_COMMAND: غير ممنوح</string>
+    <string name="termux_launch_request_perm">منح RUN_COMMAND</string>
+    <string name="termux_launch_open_app_settings">فتح إعدادات التطبيق</string>
+    <string name="termux_launch_props_note">إعداد Termux يدويًا: أضف allow-external-apps=true إلى الملف ~/.termux/termux.properties ثم أعد تشغيل Termux. لا يوفر Android شاشة إعدادات مباشرة لهذا الملف الداخلي.</string>
+    <string name="termux_launch_action_status">فحص الحالة</string>
+    <string name="termux_launch_action_start">تشغيل البوابة</string>
+    <string name="termux_launch_action_stop">إيقاف البوابة</string>
+    <string name="termux_launch_confirm_start_title">تأكيد تشغيل بوابة Termux</string>
+    <string name="termux_launch_confirm_stop_title">تأكيد إيقاف بوابة Termux</string>
+    <string name="termux_launch_confirm_details">الهدف: %1$s\nالأمر: %2$s\nالنطاق: %3$s / %4$s / %5$s</string>
+    <string name="termux_launch_confirm_start_impact">يشغّل هذا الأمر الثابت في خلفية Termux لبدء البوابة المحلية على هذا العنوان.</string>
+    <string name="termux_launch_confirm_stop_impact">يشغّل هذا الأمر الثابت في خلفية Termux لإيقاف البوابة المحلية العاملة وقطع الاتصالات النشطة.</string>
+    <string name="termux_launch_confirm_proceed">تأكيد وإرسال</string>
+    <string name="termux_launch_confirm_cancel">إلغاء</string>
+    <string name="termux_launch_result_dispatched">أُرسل %1$s إلى Termux. ينفذه Termux في الخلفية دون إرجاع رمز الخروج هنا.</string>
+    <string name="termux_launch_result_termux_missing">تطبيق Termux غير مثبّت على هذا الجهاز.</string>
+    <string name="termux_launch_result_perm_required">يلزم منح إذن RUN_COMMAND قبل إرسال الإجراءات إلى Termux.</string>
+    <string name="termux_launch_result_blocked">رفض Termux الأمر أو فشل التشغيل في الخلفية. تحقق من allow-external-apps=true في ~/.termux/termux.properties ومن قيود الخلفية.</string>
+    <string name="termux_launch_result_denied">تم رفض الإجراء بواسطة سياسة التشغيل (%1$s).</string>
+    <string name="termux_launch_settings_unavailable">تعذّر فتح إعدادات التطبيق على هذا الجهاز.</string>
+    <string name="termux_launch_scope_mismatch_origin">تغيّر العنوان بعد فتح التأكيد. راجع الهدف الجديد قبل الإرسال.</string>
 </resources>
