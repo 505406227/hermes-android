@@ -4,30 +4,37 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 
-internal class RootUpdatePanelState internal constructor(
-    private val openState: MutableState<Boolean>,
+@Stable
+internal class RootUpdatePanelState(
+    initialOpen: Boolean = false,
 ) {
-    var open: Boolean
-        get() = openState.value
-        set(value) {
-            openState.value = value
-        }
+    var open: Boolean by mutableStateOf(initialOpen)
+        private set
 
     fun show() {
-        openState.value = true
+        open = true
     }
 
     fun dismiss() {
-        openState.value = false
+        open = false
+    }
+
+    companion object {
+        val Saver: Saver<RootUpdatePanelState, Boolean> =
+            androidx.compose.runtime.saveable.Saver(
+                save = { it.open },
+                restore = { RootUpdatePanelState(it) },
+            )
     }
 }
 
@@ -37,16 +44,20 @@ internal fun rememberRootUpdatePanelState(
     authGeneration: Int,
 ): RootUpdatePanelState {
     val ctx = LocalContext.current
-    val openState =
-        rememberSaveable(originKey, authGeneration) {
-            mutableStateOf(AndroidUpdates.hasPendingInstallAfterPermission(ctx))
+    val panel =
+        rememberSaveable(
+            originKey,
+            authGeneration,
+            saver = RootUpdatePanelState.Saver,
+        ) {
+            RootUpdatePanelState(AndroidUpdates.hasPendingInstallAfterPermission(ctx))
         }
     LaunchedEffect(ctx, authGeneration) {
         if (AndroidUpdates.hasPendingInstallAfterPermission(ctx)) {
-            openState.value = true
+            panel.show()
         }
     }
-    return remember(openState) { RootUpdatePanelState(openState) }
+    return panel
 }
 
 @Composable
