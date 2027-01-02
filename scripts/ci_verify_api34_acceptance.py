@@ -6,9 +6,12 @@ connected test runs (e.g. ``01-upgrade-phase1/``, ``02-upgrade-phase2/``,
 ``03-core-acceptance/``) and enforces that:
 - the directory exists and contains at least one valid JUnit XML report,
 - every XML report is well-formed and contains at least one ``<testsuite>``,
-- every required acceptance method executes exactly once (no missing,
-  duplicate, or unexpected methods),
-- zero ``<failure>``, ``<error>``, or ``<skipped>`` elements occur, and
+- every required acceptance method executes exactly once inside its expected
+  phase subdirectory (no missing, duplicate, unexpected, or misplaced methods),
+- zero XML reports sit outside the expected phase subdirectories,
+- zero ``<failure>``, ``<error>``, or ``<skipped>`` elements occur,
+- every ``<testsuite>`` ``tests`` attribute matches its actual ``<testcase>``
+  count in both directions, and
 - no ``<testsuite>`` reports ``failures``, ``errors``, or ``skipped`` > 0
   even when child ``<testcase>`` tags omit outcome elements.
 """
@@ -19,6 +22,7 @@ import argparse
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -26,65 +30,78 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
+PHASE_1_DIR = "01-upgrade-phase1"
+PHASE_2_DIR = "02-upgrade-phase2"
+PHASE_3_DIR = "03-core-acceptance"
+
+PHASE_1_METHOD = (
+    "app.hermes.android.OverwriteUpgradePhase1DeviceTest#seedPreUpgradeDataAndRecordBaseline"
+)
+PHASE_2_METHOD = (
+    "app.hermes.android.OverwriteUpgradePhase2DeviceTest#"
+    "overwriteUpgradePreservesInstallTimeSigningDataAcrossNewPidColdStart"
+)
+CORE_METHODS: tuple[str, ...] = (
+    "app.hermes.android.InstallationTest#aboutLinksOpenOnlyTheSelectedPublicDestination",
+    "app.hermes.android.InstallationTest#localBuildKeepsItsOwnLauncherAndFileProvider",
+    (
+        "app.hermes.android.ColdStartUpgradeDeviceTest#"
+        "signedInPasswordLoginPersistsKeystoreHistoryAndDraftAcrossColdStartWithZeroResend"
+    ),
+    "app.hermes.android.EmbeddedGatewayDeviceTest#packagedGatewayCanSubmitAndReadBackOneTurn",
+    (
+        "app.hermes.android.OfflineDraftContinuityDeviceTest#"
+        "twoUnsentDraftsKeepTheirFilesAcrossSwitchesAndDiskReload"
+    ),
+    (
+        "app.hermes.android.PromptNotificationStatesDeviceTest#"
+        "grantedOptedInBackgroundPostsSecretSingleUseNotificationAndClearsCleanly"
+    ),
+    (
+        "app.hermes.android.AutonomousLongTask300sDeviceTest#"
+        "disconnectRetainsCheckpointAndReconnectsReadOnlyWithoutAutoResend"
+    ),
+)
+
+PHASE_METHODS: dict[str, tuple[str, ...]] = {
+    PHASE_1_DIR: (PHASE_1_METHOD,),
+    PHASE_2_DIR: (PHASE_2_METHOD,),
+    PHASE_3_DIR: CORE_METHODS,
+}
+METHOD_EXPECTED_PHASE: dict[str, str] = {
+    method: phase for phase, methods in PHASE_METHODS.items() for method in methods
+}
+
+SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+
 REQUIRED_SCENARIOS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "覆盖安装与冷启动",
-        (
-            "app.hermes.android.OverwriteUpgradePhase1DeviceTest#seedPreUpgradeDataAndRecordBaseline",
-            (
-                "app.hermes.android.OverwriteUpgradePhase2DeviceTest#"
-                "overwriteUpgradePreservesInstallTimeSigningDataAcrossNewPidColdStart"
-            ),
-        ),
+        (PHASE_1_METHOD, PHASE_2_METHOD),
     ),
     (
         "登录与连接",
-        (
-            (
-                "app.hermes.android.ColdStartUpgradeDeviceTest#"
-                "signedInPasswordLoginPersistsKeystoreHistoryAndDraftAcrossColdStartWithZeroResend"
-            ),
-        ),
+        (CORE_METHODS[2],),
     ),
     (
         "消息发送与接收",
-        (
-            "app.hermes.android.EmbeddedGatewayDeviceTest#packagedGatewayCanSubmitAndReadBackOneTurn",
-        ),
+        (CORE_METHODS[3],),
     ),
     (
         "草稿恢复",
-        (
-            (
-                "app.hermes.android.OfflineDraftContinuityDeviceTest#"
-                "twoUnsentDraftsKeepTheirFilesAcrossSwitchesAndDiskReload"
-            ),
-        ),
+        (CORE_METHODS[4],),
     ),
     (
         "审批与通知",
-        (
-            (
-                "app.hermes.android.PromptNotificationStatesDeviceTest#"
-                "grantedOptedInBackgroundPostsSecretSingleUseNotificationAndClearsCleanly"
-            ),
-        ),
+        (CORE_METHODS[5],),
     ),
     (
         "断线重连",
-        (
-            (
-                "app.hermes.android.AutonomousLongTask300sDeviceTest#"
-                "disconnectRetainsCheckpointAndReconnectsReadOnlyWithoutAutoResend"
-            ),
-        ),
+        (CORE_METHODS[6],),
     ),
     (
         "安装基线（保留）",
-        (
-            "app.hermes.android.InstallationTest#aboutLinksOpenOnlyTheSelectedPublicDestination",
-            "app.hermes.android.InstallationTest#localBuildKeepsItsOwnLauncherAndFileProvider",
-        ),
+        (CORE_METHODS[0], CORE_METHODS[1]),
     ),
 )
 
@@ -158,6 +175,38 @@ def _default_head_sha() -> str:
     return "unknown"
 
 
+def _check_checkout_head(expected_sha: str, repo: Path | None = None) -> str | None:
+    if not SHA40_RE.fullmatch(expected_sha):
+        return (
+            f"Invalid --head-sha for checkout verification: {expected_sha!r} "
+            "(expected 40-char hex SHA)"
+        )
+    cmd = ["git"]
+    if repo is not None:
+        cmd.extend(["-C", str(repo)])
+    cmd.extend(["rev-parse", "HEAD"])
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except OSError as exc:
+        return f"Failed to execute git rev-parse HEAD: {exc}"
+    if proc.returncode != 0:
+        detail = proc.stderr.strip() or f"exit code {proc.returncode}"
+        return f"git rev-parse HEAD failed: {detail}"
+    actual = proc.stdout.strip()
+    if not SHA40_RE.fullmatch(actual):
+        return f"git rev-parse HEAD returned invalid SHA: {actual!r}"
+    if actual.lower() != expected_sha.lower():
+        return f"Checkout HEAD {actual} does not match expected head SHA {expected_sha}"
+    return None
+
+
 def _case_outcome(testcase: ET.Element) -> tuple[str, str]:
     statuses: set[str] = set()
     details: list[str] = []
@@ -181,6 +230,7 @@ def verify_api34_acceptance(
     junit_dir: Path,
     head_sha: str | None = None,
     run_url: str | None = None,
+    verify_checkout_head: bool = False,
 ) -> tuple[dict, list[str]]:
     """Parse JUnit XML reports recursively and verify the strict API 34 acceptance contract."""
     resolved_sha = (head_sha or "").strip() or _default_head_sha()
@@ -198,7 +248,13 @@ def verify_api34_acceptance(
     failed_cases: list[str] = []
     errored_cases: list[str] = []
     skipped_cases: list[str] = []
+    wrong_phase_cases: list[str] = []
     suite_errors: list[str] = []
+
+    if verify_checkout_head:
+        head_problem = _check_checkout_head(resolved_sha)
+        if head_problem is not None:
+            problems.append(head_problem)
 
     if not junit_dir.is_dir():
         problems.append(f"JUnit directory does not exist: {junit_dir}")
@@ -208,7 +264,14 @@ def verify_api34_acceptance(
             problems.append(f"No JUnit XML files found under {junit_dir}")
 
     for xml_path in xml_files:
-        rel_path = xml_path.relative_to(junit_dir).as_posix()
+        rel_path_obj = xml_path.relative_to(junit_dir)
+        rel_path = rel_path_obj.as_posix()
+        rel_parts = rel_path_obj.parts
+        phase = rel_parts[0] if len(rel_parts) >= 2 and rel_parts[0] in PHASE_METHODS else None
+        if phase is None:
+            msg = f"{rel_path}: XML report must live under one of {', '.join(PHASE_METHODS)}"
+            suite_errors.append(msg)
+            problems.append(msg)
         try:
             tree = ET.parse(xml_path)
             suites = _iter_suites(tree.getroot(), rel_path)
@@ -258,6 +321,11 @@ def verify_api34_acceptance(
                     suite_errors.append(msg)
                     problems.append(msg)
                     case_time = 0.0
+                expected_phase = METHOD_EXPECTED_PHASE.get(case_id)
+                if phase is not None and expected_phase is not None and phase != expected_phase:
+                    wrong_phase_cases.append(
+                        f"{case_id} [{rel_path}] (expected {expected_phase}, found {phase})"
+                    )
                 status, detail = _case_outcome(child)
                 if status == "failed":
                     suite_case_failures += 1
@@ -308,10 +376,10 @@ def verify_api34_acceptance(
                 )
                 suite_errors.append(msg)
                 problems.append(msg)
-            if attr_tests > suite_case_count:
+            if attr_tests != suite_case_count:
                 msg = (
                     f"{rel_path}: testsuite '{suite_name}' reports tests={attr_tests} "
-                    f"but contains only {suite_case_count} <testcase> element(s)"
+                    f"but contains {suite_case_count} <testcase> element(s)"
                 )
                 suite_errors.append(msg)
                 problems.append(msg)
@@ -332,6 +400,8 @@ def verify_api34_acceptance(
         problems.append(f"Duplicate method execution(s) ({len(duplicate_methods)}): {dup_desc}")
     if unexpected_methods:
         problems.append(f"Unexpected method(s) ({len(unexpected_methods)}): {', '.join(unexpected_methods)}")
+    if wrong_phase_cases:
+        problems.append(f"Wrong-phase method(s) ({len(wrong_phase_cases)}): {', '.join(wrong_phase_cases)}")
     if failed_cases:
         problems.append(f"Failed testcase(s) ({len(failed_cases)}): {', '.join(failed_cases)}")
     if errored_cases:
@@ -404,6 +474,7 @@ def verify_api34_acceptance(
             {"method": method, "count": counts[method]} for method in duplicate_methods
         ],
         "unexpectedMethods": unexpected_methods,
+        "wrongPhaseCases": wrong_phase_cases,
         "failedCases": failed_cases,
         "erroredCases": errored_cases,
         "skippedCases": skipped_cases,
@@ -453,6 +524,7 @@ def render_markdown_summary(summary: dict) -> str:
             [f"{item['method']} (x{item['count']})" for item in summary["duplicateMethods"]],
         ),
         ("Unexpected methods", summary["unexpectedMethods"]),
+        ("Wrong-phase methods", summary["wrongPhaseCases"]),
         ("Failed cases", summary["failedCases"]),
         ("Errored cases", summary["erroredCases"]),
         ("Skipped cases", summary["skippedCases"]),
@@ -499,6 +571,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Commit SHA under test (defaults to GITHUB_SHA or git rev-parse HEAD)",
     )
     parser.add_argument(
+        "--verify-checkout-head",
+        action="store_true",
+        help="Verify git rev-parse HEAD matches --head-sha",
+    )
+    parser.add_argument(
         "--run-url",
         default=None,
         help="Optional direct CI run URL included in the summary",
@@ -523,6 +600,7 @@ def main(argv: list[str] | None = None) -> int:
         junit_dir=args.junit_dir,
         head_sha=args.head_sha,
         run_url=args.run_url,
+        verify_checkout_head=args.verify_checkout_head,
     )
     markdown = render_markdown_summary(summary)
 

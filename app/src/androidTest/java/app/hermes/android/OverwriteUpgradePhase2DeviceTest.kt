@@ -2,7 +2,11 @@ package app.hermes.android
 
 import android.content.Context
 import android.os.Process
+import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.key
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesTheme
@@ -19,6 +23,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
+@TwoPhaseOverwriteUpgradeDrill
 @RunWith(AndroidJUnit4::class)
 class OverwriteUpgradePhase2DeviceTest {
     @get:Rule
@@ -26,7 +31,8 @@ class OverwriteUpgradePhase2DeviceTest {
 
     @Test
     fun overwriteUpgradePreservesInstallTimeSigningDataAcrossNewPidColdStart() {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
         var offlineStore: BotProfileStore? = null
         var state: ChatState? = null
         try {
@@ -35,11 +41,14 @@ class OverwriteUpgradePhase2DeviceTest {
                 "Overwrite upgrade marker missing; Phase 1 must run before Phase 2 without wiping app data",
                 marker.contains(OverwriteUpgradeCiSupport.KEY_BASE_VERSION_CODE),
             )
+            assertTrue(marker.contains(OverwriteUpgradeCiSupport.KEY_EXPECTED_TARGET_VERSION_CODE))
             assertTrue(marker.contains(OverwriteUpgradeCiSupport.KEY_FIRST_INSTALL_TIME))
             assertTrue(marker.contains(OverwriteUpgradeCiSupport.KEY_LAST_UPDATE_TIME))
             assertTrue(marker.contains(OverwriteUpgradeCiSupport.KEY_BASE_PID))
             assertTrue(marker.contains(OverwriteUpgradeCiSupport.KEY_SIGNER_SHA256))
 
+            val expectedTargetVersionCode =
+                marker.getLong(OverwriteUpgradeCiSupport.KEY_EXPECTED_TARGET_VERSION_CODE, -1L)
             val baseVersionCode = marker.getLong(OverwriteUpgradeCiSupport.KEY_BASE_VERSION_CODE, -1L)
             val baseFirstInstallTime = marker.getLong(OverwriteUpgradeCiSupport.KEY_FIRST_INSTALL_TIME, -1L)
             val baseLastUpdateTime = marker.getLong(OverwriteUpgradeCiSupport.KEY_LAST_UPDATE_TIME, -1L)
@@ -55,10 +64,23 @@ class OverwriteUpgradePhase2DeviceTest {
             val currentPid = Process.myPid()
 
             assertTrue(
-                "Expected upgraded versionCode > $baseVersionCode and >= " +
-                    "${OverwriteUpgradeCiSupport.TARGET_VERSION_CODE}, got ${newInfo.longVersionCode}",
-                newInfo.longVersionCode > baseVersionCode &&
-                    newInfo.longVersionCode >= OverwriteUpgradeCiSupport.TARGET_VERSION_CODE,
+                "Expected target versionCode > 1, got $expectedTargetVersionCode",
+                expectedTargetVersionCode > 1L,
+            )
+            assertEquals(
+                "Expected Phase 1 base versionCode to equal expectedTarget - 1",
+                expectedTargetVersionCode - 1L,
+                baseVersionCode,
+            )
+            assertEquals(
+                "Expected upgraded versionCode to equal expected target versionCode",
+                expectedTargetVersionCode,
+                newInfo.longVersionCode,
+            )
+            assertEquals(
+                "Expected upgraded versionCode to match BuildConfig.VERSION_CODE",
+                BuildConfig.VERSION_CODE.toLong(),
+                newInfo.longVersionCode,
             )
             assertEquals(
                 "Overwrite upgrade must preserve firstInstallTime",
@@ -123,12 +145,12 @@ class OverwriteUpgradePhase2DeviceTest {
             val drafts = ComposerDraftStore(prefs)
             assertEquals(OverwriteUpgradeCiSupport.DRAFT_TEXT, drafts.read(markerDraftSlot))
             val savedRows = readSavedSessionIndex(prefs).entries
-            assertTrue(
-                savedRows.any {
+            val savedRow =
+                savedRows.singleOrNull {
                     it.sid == OverwriteUpgradeCiSupport.SESSION_ID &&
                         it.botProfile == OverwriteUpgradeCiSupport.DEFAULT_PROFILE
-                },
-            )
+                }
+            assertNotNull("Expected saved session row to survive overwrite upgrade", savedRow)
 
             val store =
                 BotProfileStore(
@@ -139,61 +161,106 @@ class OverwriteUpgradePhase2DeviceTest {
             offlineStore = store
             val chatState = ChatState(drafts).apply { logged = true }
             state = chatState
-            val session =
-                chatState.trackSession(
-                    OverwriteUpgradeCiSupport.SESSION_ID,
-                    OverwriteUpgradeCiSupport.DEFAULT_PROFILE,
-                )
-            session.composerEditor.edit { replace(0, length, drafts.read(markerDraftSlot)) }
+            val restoredSession =
+                ui.runOnIdle {
+                    val session = chatState.restoreSavedSession(checkNotNull(savedRow))
+                    chatState.currentKey = session.key
+                    chatState.restored = true
+                    session
+                }
+            assertEquals(OverwriteUpgradeCiSupport.DRAFT_TEXT, restoredSession.input)
+            assertEquals(OverwriteUpgradeCiSupport.DRAFT_TEXT, restoredSession.composerEditor.text.toString())
             assertNotNull(store.directory)
             assertFalse(store.directoryVerified)
             assertNotNull(store.avatarGrant(OverwriteUpgradeCiSupport.DEFAULT_PROFILE))
 
+            val composerActions =
+                ComposerQueueActions(
+                    enqueue = { error("Unexpected enqueue") },
+                    steerInput = { _, _ -> error("Unexpected steering") },
+                    resume = { error("Unexpected resume") },
+                    move = { _, _ -> },
+                    edit = { _, _ -> },
+                    remove = {},
+                    toComposer = {},
+                    steerCard = { _, _ -> error("Unexpected steering") },
+                    dragging = {},
+                )
+
             ui.setContent {
-                HermesTheme {
-                    val showSessionHistory =
-                        canDisplayBotProfile(
-                            session.botProfile,
-                            store.directory,
-                            store.directoryVerified,
-                            store.directoryDenied,
-                        )
-                    CachedSessionPreviewEffect(
-                        session = session,
-                        profiles = store,
-                        searchKey = session.key,
-                        showSessionHistory = showSessionHistory,
-                        mixedForkHistory = false,
-                        isLogged = { chatState.logged },
-                        authGeneration = { chatState.authGeneration },
-                        isSessionActive = { chatState.sessions[session.key] === session },
-                        canDisplayProfile = { name ->
+                key(restoredSession.key) {
+                    HermesTheme {
+                        val showSessionHistory =
                             canDisplayBotProfile(
-                                name,
+                                restoredSession.botProfile,
                                 store.directory,
                                 store.directoryVerified,
                                 store.directoryDenied,
                             )
-                        },
-                        isSessionDenied = { false },
-                        crossesForkBoundary = { false },
-                        sourceOwner = { null },
-                        sessionInvalidationEpoch = search::sessionInvalidationEpoch,
-                        loadPreview = search::historyPreview,
-                        matchesCurrentOwner = { _, _, _ -> true },
-                    )
+                        Column {
+                            CachedSessionPreviewEffect(
+                                session = restoredSession,
+                                profiles = store,
+                                searchKey = restoredSession.key,
+                                showSessionHistory = showSessionHistory,
+                                mixedForkHistory = false,
+                                isLogged = { chatState.logged },
+                                authGeneration = { chatState.authGeneration },
+                                isSessionActive = { chatState.sessions[restoredSession.key] === restoredSession },
+                                canDisplayProfile = { name ->
+                                    canDisplayBotProfile(
+                                        name,
+                                        store.directory,
+                                        store.directoryVerified,
+                                        store.directoryDenied,
+                                    )
+                                },
+                                isSessionDenied = { false },
+                                crossesForkBoundary = { false },
+                                sourceOwner = { null },
+                                sessionInvalidationEpoch = search::sessionInvalidationEpoch,
+                                loadPreview = search::historyPreview,
+                                matchesCurrentOwner = { _, _, _ -> true },
+                            )
+                            ChatComposer(
+                                p = LocalPalette.current,
+                                session = restoredSession,
+                                queue = restoredSession.queue,
+                                actions = composerActions,
+                                runningInput = RunningInput.Queue,
+                                onSend = { error("Unsent draft submitted") },
+                                onStop = { error("Unexpected active turn") },
+                            )
+                        }
+                    }
                 }
             }
             ui.waitUntil(5_000L) {
-                session.cachedPreview.any { msg ->
+                restoredSession.cachedPreview.any { msg ->
                     msg.parts.any { it is Part.Text && it.text == OverwriteUpgradeCiSupport.HISTORY_TEXT }
                 }
             }
-            assertEquals(OverwriteUpgradeCiSupport.DRAFT_TEXT, session.composerEditor.text.toString())
+            val composerText =
+                ui
+                    .onNodeWithTag("composer-text")
+                    .fetchSemanticsNode()
+                    .config[SemanticsProperties.EditableText]
+                    .text
+            assertEquals(OverwriteUpgradeCiSupport.DRAFT_TEXT, composerText)
+            assertEquals(OverwriteUpgradeCiSupport.DRAFT_TEXT, restoredSession.input)
+            assertEquals(OverwriteUpgradeCiSupport.DRAFT_TEXT, restoredSession.composerEditor.text.toString())
             assertEquals(OverwriteUpgradeCiSupport.DRAFT_TEXT, drafts.read(markerDraftSlot))
         } finally {
+            state?.let { chatState ->
+                runCatching {
+                    instrumentation.runOnMainSync {
+                        chatState.sessions.values.forEach { it.detachDraft() }
+                        chatState.composer.detachDraft()
+                    }
+                }
+                chatState.appScope.cancel()
+            }
             offlineStore?.close()
-            state?.appScope?.cancel()
             OverwriteUpgradeCiSupport.clearSyntheticState(context)
         }
     }

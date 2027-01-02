@@ -17,6 +17,10 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
 
+@Target(AnnotationTarget.CLASS, AnnotationTarget.FUNCTION)
+@Retention(AnnotationRetention.RUNTIME)
+annotation class TwoPhaseOverwriteUpgradeDrill
+
 internal object OverwriteUpgradeCiSupport {
     const val MARKER_PREFS = "overwrite_upgrade_ci_marker"
     const val ORIGIN = "https://upgrade-ci-synthetic.example.invalid/"
@@ -32,8 +36,9 @@ internal object OverwriteUpgradeCiSupport {
     const val SECOND_PROFILE = "ops"
     const val HISTORY_TEXT = "pre-upgrade-assistant-reply"
     const val DRAFT_TEXT = "pre-upgrade-unsent-draft"
-    const val TARGET_VERSION_CODE = 54L
+    const val ARG_EXPECTED_TARGET_VERSION_CODE = "expectedTargetVersionCode"
 
+    const val KEY_EXPECTED_TARGET_VERSION_CODE = "expected_target_version_code"
     const val KEY_BASE_VERSION_CODE = "base_version_code"
     const val KEY_FIRST_INSTALL_TIME = "first_install_time"
     const val KEY_LAST_UPDATE_TIME = "last_update_time"
@@ -115,15 +120,31 @@ internal object OverwriteUpgradeCiSupport {
     }
 }
 
+@TwoPhaseOverwriteUpgradeDrill
 @RunWith(AndroidJUnit4::class)
 class OverwriteUpgradePhase1DeviceTest {
     @Test
     fun seedPreUpgradeDataAndRecordBaseline() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val info = OverwriteUpgradeCiSupport.packageInfo(context)
+        val rawExpectedTarget =
+            InstrumentationRegistry
+                .getArguments()
+                .getString(OverwriteUpgradeCiSupport.ARG_EXPECTED_TARGET_VERSION_CODE)
+                ?.trim()
+        val expectedTargetVersionCode =
+            requireNotNull(rawExpectedTarget?.toLongOrNull()) {
+                "Missing or invalid instrumentation arg " +
+                    "'${OverwriteUpgradeCiSupport.ARG_EXPECTED_TARGET_VERSION_CODE}': $rawExpectedTarget"
+            }
         assertTrue(
-            "Expected debug base versionCode in 1 until 54, got ${info.longVersionCode}",
-            info.longVersionCode in 1L until OverwriteUpgradeCiSupport.TARGET_VERSION_CODE,
+            "Expected target versionCode > 1, got $expectedTargetVersionCode",
+            expectedTargetVersionCode > 1L,
+        )
+        val info = OverwriteUpgradeCiSupport.packageInfo(context)
+        assertEquals(
+            "Expected debug base versionCode ${expectedTargetVersionCode - 1L}, got ${info.longVersionCode}",
+            expectedTargetVersionCode - 1L,
+            info.longVersionCode,
         )
         val signerSha256 = OverwriteUpgradeCiSupport.signerSha256(info)
         val basePid = Process.myPid()
@@ -230,6 +251,7 @@ class OverwriteUpgradePhase1DeviceTest {
             val markerCommitted =
                 marker
                     .edit()
+                    .putLong(OverwriteUpgradeCiSupport.KEY_EXPECTED_TARGET_VERSION_CODE, expectedTargetVersionCode)
                     .putLong(OverwriteUpgradeCiSupport.KEY_BASE_VERSION_CODE, info.longVersionCode)
                     .putLong(OverwriteUpgradeCiSupport.KEY_FIRST_INSTALL_TIME, info.firstInstallTime)
                     .putLong(OverwriteUpgradeCiSupport.KEY_LAST_UPDATE_TIME, info.lastUpdateTime)
@@ -273,6 +295,10 @@ class OverwriteUpgradePhase1DeviceTest {
                     it.sid == OverwriteUpgradeCiSupport.SESSION_ID &&
                         it.botProfile == OverwriteUpgradeCiSupport.DEFAULT_PROFILE
                 },
+            )
+            assertEquals(
+                expectedTargetVersionCode,
+                marker.getLong(OverwriteUpgradeCiSupport.KEY_EXPECTED_TARGET_VERSION_CODE, -1L),
             )
             assertEquals(info.longVersionCode, marker.getLong(OverwriteUpgradeCiSupport.KEY_BASE_VERSION_CODE, -1L))
             assertEquals(info.firstInstallTime, marker.getLong(OverwriteUpgradeCiSupport.KEY_FIRST_INSTALL_TIME, -1L))

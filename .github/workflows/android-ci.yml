@@ -90,12 +90,12 @@ jobs:
           --phase "Relay unit tests"
           -- python -B -m unittest discover -s relay -p 'test_*.py' -v
 
-      - name: Run Python guard, handoff baseline, CI classifier, API 34 verifier & UI copy audit tests
+      - name: Run Python guard, handoff baseline, CI classifier, API 34 runner/verifier & UI copy audit tests
         run: >-
           python -B scripts/ci_step_summary.py run
           --timings build/ci-reports/timings-python.jsonl
-          --phase "Python guard, handoff, CI classifier, API 34 verifier & UI copy tests"
-          -- python -B -m unittest scripts/test_python_version_guard.py scripts/feature_audit/test_handoff_baseline.py scripts/test_ci_change_classifier.py scripts/test_ci_verify_api34_acceptance.py scripts/test_ui_copy_audit.py
+          --phase "Python guard, handoff, CI classifier, API 34 runner/verifier & UI copy tests"
+          -- python -B -m unittest scripts/test_python_version_guard.py scripts/feature_audit/test_handoff_baseline.py scripts/test_ci_change_classifier.py scripts/test_ci_run_api34_acceptance.py scripts/test_ci_verify_api34_acceptance.py scripts/test_ui_copy_audit.py
 
       - name: Run feature-audit matrix checks
         run: |
@@ -515,83 +515,7 @@ jobs:
           target: google_apis
           profile: pixel_6
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
-          script: |
-            set -uo pipefail
-            rm -rf build/ci-reports/api34-junit build/ci-reports/api34-html build/ci-reports/gradle-api34*.log
-            mkdir -p build/ci-reports/api34-junit build/ci-reports/api34-html
-
-            copy_reports() {
-              local phase="$1"
-              if [[ -d app/build/outputs/androidTest-results/connected ]]; then
-                mkdir -p "build/ci-reports/api34-junit/${phase}"
-                cp -r app/build/outputs/androidTest-results/connected/. "build/ci-reports/api34-junit/${phase}/"
-              fi
-              if [[ -d app/build/reports/androidTests/connected ]]; then
-                mkdir -p "build/ci-reports/api34-html/${phase}"
-                cp -r app/build/reports/androidTests/connected/. "build/ci-reports/api34-html/${phase}/"
-              fi
-            }
-
-            overall_rc=0
-            rm -rf app/build/outputs/androidTest-results/connected app/build/reports/androidTests/connected
-            python -B scripts/ci_step_summary.py run \
-              --timings build/ci-reports/timings-api34.jsonl \
-              --phase "connectedDebugAndroidTest (01-upgrade-phase1: versionCode=53)" \
-              --log build/ci-reports/gradle-api34-p1.log \
-              -- ./gradlew :app:connectedDebugAndroidTest \
-              -PgatewayAbi=x86_64 \
-              -PdebugUpgradeBaseVersionCode=53 \
-              -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true \
-              -Pandroid.testInstrumentationRunnerArguments.class=app.hermes.android.OverwriteUpgradePhase1DeviceTest#seedPreUpgradeDataAndRecordBaseline \
-              --no-daemon --build-cache --profile --console=plain
-            p1_rc=$?
-            copy_reports "01-upgrade-phase1"
-            if [[ "$p1_rc" -ne 0 ]]; then
-              overall_rc=1
-            fi
-
-            if [[ "$p1_rc" -eq 0 ]]; then
-              dumpsys_out="$(adb shell dumpsys package app.hermes.android.debug 2>&1)"
-              dumpsys_rc=$?
-              if [[ "$dumpsys_rc" -ne 0 || ! "$dumpsys_out" =~ (^|[[:space:]])versionCode=53([[:space:]]|$) ]]; then
-                echo "::error::Phase 1 did not leave versionCode=53 installed for overwrite upgrade!"
-                overall_rc=1
-              fi
-              adb shell am force-stop app.hermes.android.debug || overall_rc=1
-              rm -rf app/build/outputs/androidTest-results/connected app/build/reports/androidTests/connected
-              python -B scripts/ci_step_summary.py run \
-                --timings build/ci-reports/timings-api34.jsonl \
-                --phase "connectedDebugAndroidTest (02-upgrade-phase2: overwrite 53->54)" \
-                --log build/ci-reports/gradle-api34-p2.log \
-                -- ./gradlew :app:connectedDebugAndroidTest \
-                -PgatewayAbi=x86_64 \
-                -Pandroid.testInstrumentationRunnerArguments.class=app.hermes.android.OverwriteUpgradePhase2DeviceTest#overwriteUpgradePreservesInstallTimeSigningDataAcrossNewPidColdStart \
-                --no-daemon --build-cache --profile --console=plain
-              p2_rc=$?
-              copy_reports "02-upgrade-phase2"
-              if [[ "$p2_rc" -ne 0 ]]; then
-                overall_rc=1
-              fi
-            fi
-
-            rm -rf app/build/outputs/androidTest-results/connected app/build/reports/androidTests/connected
-            CORE_CLASSES="app.hermes.android.InstallationTest#aboutLinksOpenOnlyTheSelectedPublicDestination,app.hermes.android.InstallationTest#localBuildKeepsItsOwnLauncherAndFileProvider,app.hermes.android.ColdStartUpgradeDeviceTest#signedInPasswordLoginPersistsKeystoreHistoryAndDraftAcrossColdStartWithZeroResend,app.hermes.android.EmbeddedGatewayDeviceTest#packagedGatewayCanSubmitAndReadBackOneTurn,app.hermes.android.OfflineDraftContinuityDeviceTest#twoUnsentDraftsKeepTheirFilesAcrossSwitchesAndDiskReload,app.hermes.android.PromptNotificationStatesDeviceTest#grantedOptedInBackgroundPostsSecretSingleUseNotificationAndClearsCleanly,app.hermes.android.AutonomousLongTask300sDeviceTest#disconnectRetainsCheckpointAndReconnectsReadOnlyWithoutAutoResend"
-            python -B scripts/ci_step_summary.py run \
-              --timings build/ci-reports/timings-api34.jsonl \
-              --phase "connectedDebugAndroidTest (03-core-acceptance: 5 scenarios + InstallationTest)" \
-              --log build/ci-reports/gradle-api34-p3.log \
-              -- ./gradlew :app:connectedDebugAndroidTest \
-              -PgatewayAbi=x86_64 \
-              -Pandroid.testInstrumentationRunnerArguments.class="${CORE_CLASSES}" \
-              --no-daemon --build-cache --profile --console=plain
-            p3_rc=$?
-            copy_reports "03-core-acceptance"
-            if [[ "$p3_rc" -ne 0 ]]; then
-              overall_rc=1
-            fi
-
-            cat build/ci-reports/gradle-api34-p*.log > build/ci-reports/gradle-api34.log 2>/dev/null || true
-            exit "$overall_rc"
+          script: python -B scripts/ci_run_api34_acceptance.py --head-sha "${GITHUB_SHA}"
 
       - name: Verify raw API 34 JUnit XML reports cover all 6 scenarios + InstallationTest
         if: ${{ !cancelled() }}
@@ -599,6 +523,7 @@ jobs:
           python -B scripts/ci_verify_api34_acceptance.py
           --junit-dir build/ci-reports/api34-junit
           --head-sha "${GITHUB_SHA}"
+          --verify-checkout-head
           --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           --json build/ci-reports/api34-acceptance.json
           --summary

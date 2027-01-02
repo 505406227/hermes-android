@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -359,6 +360,121 @@ class CiVerifyApi34AcceptanceTest(unittest.TestCase):
             summary, problems = verifier.verify_api34_acceptance(root, head_sha="deadbeef")
             self.assertFalse(summary["passed"])
             self.assertTrue(any("zero <testsuite>" in p for p in problems))
+
+    def test_wrong_phase_placement_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "junit"
+            _write_passing_layout(root)
+            _write_suite(
+                root / "01-upgrade-phase1/TEST-phase1.xml",
+                [(PHASE2, 1.0, None)],
+            )
+            _write_suite(
+                root / "02-upgrade-phase2/TEST-phase2.xml",
+                [(PHASE1, 1.0, None)],
+            )
+            summary, problems = verifier.verify_api34_acceptance(root, head_sha="deadbeef")
+            self.assertFalse(summary["passed"])
+            self.assertEqual(2, len(summary["wrongPhaseCases"]))
+            self.assertTrue(any("Wrong-phase method" in p for p in problems))
+
+    def test_xml_outside_phase_subdirs_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "junit"
+            _write_passing_layout(root)
+            _write_suite(root / "TEST-stray.xml", [(PHASE1, 0.5, None)])
+            summary, problems = verifier.verify_api34_acceptance(root, head_sha="deadbeef")
+            self.assertFalse(summary["passed"])
+            self.assertTrue(any("must live under one of" in p for p in problems))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "junit"
+            _write_passing_layout(root)
+            _write_suite(root / "04-extra/TEST-stray.xml", [(PHASE1, 0.5, None)])
+            summary, problems = verifier.verify_api34_acceptance(root, head_sha="deadbeef")
+            self.assertFalse(summary["passed"])
+            self.assertTrue(any("04-extra/TEST-stray.xml" in p for p in problems))
+
+    def test_bidirectional_tests_count_mismatch_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "junit"
+            _write_passing_layout(root)
+            _write_suite(
+                root / "01-upgrade-phase1/TEST-phase1.xml",
+                [(PHASE1, 1.0, None)],
+                tests=2,
+            )
+            summary, problems = verifier.verify_api34_acceptance(root, head_sha="deadbeef")
+            self.assertFalse(summary["passed"])
+            self.assertTrue(any("tests=2" in p and "contains 1" in p for p in problems))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "junit"
+            _write_passing_layout(root)
+            _write_suite(
+                root / "03-core-acceptance/TEST-core.xml",
+                [
+                    (LOGIN, 3.10, None),
+                    (SEND_RECEIVE, 18.40, None),
+                    (DRAFTS, 4.20, None),
+                    (NOTIFICATIONS, 2.05, None),
+                    (RECONNECT, 1.90, None),
+                    (ABOUT, 0.80, None),
+                    (LOCAL_BUILD, 0.60, None),
+                ],
+                tests=6,
+            )
+            summary, problems = verifier.verify_api34_acceptance(root, head_sha="deadbeef")
+            self.assertFalse(summary["passed"])
+            self.assertTrue(any("tests=6" in p and "contains 7" in p for p in problems))
+
+    def test_verify_checkout_head_match_mismatch_and_errors(self) -> None:
+        head_a = "a" * 40
+        head_b = "b" * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "junit"
+            _write_passing_layout(root)
+
+            with mock.patch.object(
+                verifier.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(["git"], 0, stdout=f"{head_a}\n", stderr=""),
+            ):
+                stdout = StringIO()
+                stderr = StringIO()
+                with redirect_stdout(stdout), redirect_stderr(stderr):
+                    code = verifier.main(
+                        ["--junit-dir", str(root), "--head-sha", head_a.upper(), "--verify-checkout-head"]
+                    )
+                self.assertEqual(0, code, stderr.getvalue())
+
+            with mock.patch.object(
+                verifier.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(["git"], 0, stdout=f"{head_b}\n", stderr=""),
+            ):
+                summary, problems = verifier.verify_api34_acceptance(
+                    root, head_sha=head_a, verify_checkout_head=True
+                )
+                self.assertFalse(summary["passed"])
+                self.assertTrue(any("does not match" in p for p in problems))
+
+            with mock.patch.object(
+                verifier.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(["git"], 128, stdout="", stderr="fatal"),
+            ):
+                summary, problems = verifier.verify_api34_acceptance(
+                    root, head_sha=head_a, verify_checkout_head=True
+                )
+                self.assertFalse(summary["passed"])
+                self.assertTrue(any("git rev-parse HEAD failed" in p for p in problems))
+
+            summary, problems = verifier.verify_api34_acceptance(
+                root, head_sha="deadbeef", verify_checkout_head=True
+            )
+            self.assertFalse(summary["passed"])
+            self.assertTrue(any("Invalid --head-sha" in p for p in problems))
 
     def test_summary_flag_without_path_writes_github_step_summary_or_stdout(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

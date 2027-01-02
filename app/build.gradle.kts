@@ -304,6 +304,9 @@ android {
         versionName = "1.1.2"
         ndk { abiFilters += abi }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        if (providers.gradleProperty("includeOverwriteUpgradeDrill").orNull != "true") {
+            testInstrumentationRunnerArguments["notAnnotation"] = "app.hermes.android.TwoPhaseOverwriteUpgradeDrill"
+        }
     }
 
     signingConfigs {
@@ -360,6 +363,8 @@ android {
     }
 }
 
+val targetVersionCode = requireNotNull(android.defaultConfig.versionCode)
+val targetVersionName = requireNotNull(android.defaultConfig.versionName)
 val debugUpgradeBaseVersionCode =
     providers
         .gradleProperty("debugUpgradeBaseVersionCode")
@@ -367,14 +372,19 @@ val debugUpgradeBaseVersionCode =
         ?.trim()
         ?.takeIf { it.isNotEmpty() }
         ?.let { raw ->
+            require(targetVersionCode > 1) {
+                "Cannot use -PdebugUpgradeBaseVersionCode when defaultConfig.versionCode=$targetVersionCode."
+            }
             val parsed =
                 raw.toIntOrNull()
                     ?: throw GradleException(
-                        "Invalid -PdebugUpgradeBaseVersionCode='$raw': expected an integer in 1..53.",
+                        "Invalid -PdebugUpgradeBaseVersionCode='$raw': " +
+                            "expected an integer in 1 until $targetVersionCode.",
                     )
-            if (parsed !in 1 until 54) {
+            if (parsed !in 1 until targetVersionCode) {
                 throw GradleException(
-                    "Invalid -PdebugUpgradeBaseVersionCode=$parsed: expected an integer in 1 until 54.",
+                    "Invalid -PdebugUpgradeBaseVersionCode=$parsed: " +
+                        "expected an integer in 1 until $targetVersionCode.",
                 )
             }
             parsed
@@ -384,7 +394,7 @@ debugUpgradeBaseVersionCode?.let { overrideCode ->
     androidComponents.onVariants(androidComponents.selector().withBuildType("debug")) { variant ->
         variant.outputs.forEach { output ->
             output.versionCode.set(overrideCode)
-            output.versionName.set("1.1.2-base$overrideCode-debug")
+            output.versionName.set("$targetVersionName-base$overrideCode-debug")
         }
     }
 }
