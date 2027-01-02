@@ -13,6 +13,8 @@ require(rawHostCertPins.none { it == '\n' || it == '\r' }) {
     "standaloneRuntimeHostCertSha256 must be a single line"
 }
 val escapedHostCertPins = rawHostCertPins.replace("\\", "\\\\").replace("\"", "\\\"")
+val enableSyntheticGatewayFixture =
+    providers.gradleProperty("enableStandaloneRuntimeSyntheticFixture").orNull == "true"
 
 android {
     namespace = "app.hermes.android.runtime"
@@ -29,6 +31,16 @@ android {
         versionCode = 1
         versionName = "0.1.0-slice1"
         buildConfigField("String", "PINNED_HOST_CERT_SHA256", "\"$escapedHostCertPins\"")
+    }
+
+    sourceSets.getByName("debug") {
+        kotlin.directories.add(
+            if (enableSyntheticGatewayFixture) {
+                "src/syntheticFixture/kotlin"
+            } else {
+                "src/debugDisabled/kotlin"
+            },
+        )
     }
 
     buildTypes {

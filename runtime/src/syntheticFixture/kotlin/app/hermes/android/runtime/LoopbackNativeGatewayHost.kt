@@ -30,33 +30,20 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
-/** Authenticated ticket identity bound to a grant and generation inside `:runtime`. */
-internal data class AuthenticatedTicket(
-    val grantId: String,
-    val generation: Long,
-)
-
-/** Snapshot of synthetic loopback gateway execution and rejection counters. */
-internal data class GatewayRuntimeStats(
-    val gatewayRunning: Boolean,
-    val activeTurnCount: Int,
-    val cancelledTurnCount: Int,
-    val completedTurnCount: Int,
-    val revokedTicketRejects: Int,
-)
-
 /**
- * Minimal standard-JDK loopback synthetic Native Hermes Gateway peer hosted inside `:runtime`.
+ * Minimal standard-JDK loopback synthetic Native Hermes Gateway test fixture hosted inside
+ * `:runtime`'s opt-in debug-only `syntheticFixture` sourceSet.
  *
  * Strictly serves the native HTTP and WebSocket JSON-RPC endpoints exercised by `:app`'s
- * unmodified `Api` + `NativeGateway` + `PhoneAccess` client protocol so dual-UID integration,
- * targeted ticket revocation (HTTP 401 while keeping the gateway alive), and active turn
- * cancellation on `TX_STOP` can be verified without duplicating upstream Hermes engine code.
+ * unmodified `Api` + `NativeGateway` + `PhoneAccess` client protocol so dual-UID IPC, targeted
+ * ticket revocation (HTTP 401 while keeping the gateway alive), and active turn cancellation on
+ * `TX_STOP` can be verified without duplicating upstream Hermes engine code. Never compiled into
+ * `main`, `release`, or default `debug` builds.
  */
 internal class LoopbackNativeGatewayHost(
-    val home: String,
+    override val home: String,
     private val ticketValidator: (token: String, requireSocket: Boolean) -> AuthenticatedTicket?,
-) {
+) : RuntimeGatewayBackend {
     private val stateLock = Any()
     private val permanentlyStopped = AtomicBoolean(false)
     private val stopRequested = AtomicBoolean(false)
@@ -108,9 +95,9 @@ internal class LoopbackNativeGatewayHost(
     val port: Int
         get() = serverSocket?.localPort ?: 0
 
-    fun isRunning(): Boolean = running.get() && !stopRequested.get() && !permanentlyStopped.get()
+    override fun isRunning(): Boolean = running.get() && !stopRequested.get() && !permanentlyStopped.get()
 
-    fun start(): Int {
+    override fun start(): Int {
         synchronized(stateLock) {
             if (permanentlyStopped.get() || stopRequested.get()) {
                 throw IllegalStateException("gateway_stopped")
@@ -132,7 +119,7 @@ internal class LoopbackNativeGatewayHost(
         }
     }
 
-    fun stats(): GatewayRuntimeStats =
+    override fun stats(): GatewayRuntimeStats =
         GatewayRuntimeStats(
             gatewayRunning = isRunning(),
             activeTurnCount = activeTurnCount.get(),
@@ -145,7 +132,7 @@ internal class LoopbackNativeGatewayHost(
      * Closes only WebSocket connections whose opening ticket matches the revoked grant or falls
      * below [minGeneration], leaving the listener and unrelated valid grants completely untouched.
      */
-    fun revokeConnections(
+    override fun revokeConnections(
         targetGrantId: String,
         minGeneration: Long,
         enforceMinGeneration: Boolean,
@@ -167,7 +154,7 @@ internal class LoopbackNativeGatewayHost(
      * client socket, drains active writes so zero further bytes can be emitted afterward, and
      * briefly awaits worker termination latches before returning final counters.
      */
-    fun stopAndAwait(): GatewayRuntimeStats {
+    override fun stopAndAwait(): GatewayRuntimeStats {
         val server: ServerSocket?
         val connections: List<ClientConnection>
         val turns: List<ActiveTurn>

@@ -49,6 +49,11 @@ import java.util.concurrent.atomic.AtomicReference
  * Requires both `:app` and `:runtime` APKs built with `-PenableStandaloneRuntime=true` and signed
  * with the same key (debug builds fall back to `:runtime`'s own signing certificate digest).
  *
+ * `test05`–`test07` additionally require `-PenableStandaloneRuntimeSyntheticFixture=true` (which
+ * wires the debug-only loopback fixture into `:runtime`'s `debug` sourceSet only) and record
+ * dual-UID IPC, targeted ticket revocation, and active turn stop cancellation evidence ONLY — not
+ * real Hermes engine execution inside `:runtime`.
+ *
  * Note: verifying rejection of a third-party caller signed with a DIFFERENT key requires
  * installing a separate probe APK on the test host/emulator.
  */

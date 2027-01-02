@@ -37,10 +37,14 @@ import java.util.Locale
  *   `onDestroy()`, rebind, and process restart (bounded by [MAX_REVOKED_GRANT_IDS] via atomic
  *   generation compaction),
  * - targeted `TX_REVOKE_GRANT` dropping only matching tickets/connections while leaving the
- *   loopback synthetic Native Hermes Gateway alive for unrelated valid grants,
+ *   active gateway backend alive for unrelated valid grants,
  * - explicit `TX_STOP` that latches `stopped` on the current session, actively cancels in-flight
  *   turns and closes all gateway sockets, clears all issued leases, and bumps + durably persists
  *   `minActiveGeneration` so no pre-stop grant can survive rebind/restart.
+ *
+ * `TX_START_GATEWAY` delegates to [RuntimeGatewayBackends.create], which fails closed with
+ * `gateway_engine_unconfigured` in `release` and default `debug` builds until the real Hermes
+ * engine is wired without duplicating upstream.
  */
 class StandaloneRuntimeService : Service() {
     private val random = SecureRandom()
@@ -194,16 +198,16 @@ class StandaloneRuntimeService : Service() {
         socketTicket: Boolean,
         nowEpochMs: Long,
     ): String {
-        var hostToRevoke: LoopbackNativeGatewayHost? = null
+        var hostToRevoke: RuntimeGatewayBackend? = null
         var revokeMinGeneration = 0L
         var revokeEnforceGeneration = false
-        var hostToStop: LoopbackNativeGatewayHost? = null
+        var hostToStop: RuntimeGatewayBackend? = null
         var pendingStopResponse: RuntimeStopResponse? = null
-        var hostForStats: LoopbackNativeGatewayHost? = null
+        var hostForStats: RuntimeGatewayBackend? = null
         var statsStopped = false
         var statsMinGeneration = 0L
         var fallbackStats = EMPTY_GATEWAY_STATS
-        var hostToStart: LoopbackNativeGatewayHost? = null
+        var hostToStart: RuntimeGatewayBackend? = null
 
         val immediateResponse =
             try {
@@ -372,7 +376,11 @@ class StandaloneRuntimeService : Service() {
                                     state.gatewayHome.ifEmpty {
                                         nextHexToken(HOME_BYTES).also { state.gatewayHome = it }
                                     }
-                                val created = LoopbackNativeGatewayHost(home, ::validateLiveTicket)
+                                val created =
+                                    RuntimeGatewayBackends.create(home, ::validateLiveTicket)
+                                        ?: throw SecurityException(
+                                            "Standalone runtime denied: gateway_engine_unconfigured",
+                                        )
                                 state.gatewayHost = created
                                 hostToStart = created
                             }
@@ -426,31 +434,40 @@ class StandaloneRuntimeService : Service() {
                     }
                     throw IllegalStateException("Failed to start loopback standalone gateway", failure)
                 } catch (failure: IllegalStateException) {
-                    val invalidated =
+                    val stopped =
                         synchronized(runtimeLock) {
-                            val stale = state.stopped || state.gatewayHost !== host
+                            val wasStopped = state.stopped
                             if (state.gatewayHost === host) {
                                 state.gatewayHost = null
                             }
-                            stale
+                            wasStopped
                         }
-                    if (invalidated) {
+                    if (stopped) {
                         throw SecurityException("Standalone runtime denied: stopped", failure)
                     }
-                    throw IllegalStateException("Failed to start loopback standalone gateway", failure)
+                    throw IllegalStateException("Standalone runtime gateway start superseded", failure)
                 }
-            val invalidated =
+            val invalidatedState =
                 synchronized(runtimeLock) {
-                    state.stopped || state.gatewayHost !== host
+                    if (state.stopped) {
+                        InvalidationReason.STOPPED
+                    } else if (state.gatewayHost !== host) {
+                        InvalidationReason.SUPERSEDED
+                    } else {
+                        InvalidationReason.NONE
+                    }
                 }
-            if (invalidated) {
+            if (invalidatedState != InvalidationReason.NONE) {
                 val finalStats = host.stopAndAwait()
                 synchronized(runtimeLock) {
                     if (state.gatewayHost == null) {
                         state.lastGatewayStats = finalStats
                     }
                 }
-                throw SecurityException("Standalone runtime denied: stopped")
+                if (invalidatedState == InvalidationReason.STOPPED) {
+                    throw SecurityException("Standalone runtime denied: stopped")
+                }
+                throw IllegalStateException("Standalone runtime gateway start superseded")
             }
             val currentStats = host.stats()
             return RuntimeGatewayStartResponse(
@@ -611,12 +628,18 @@ class StandaloneRuntimeService : Service() {
         val socket: Boolean,
     )
 
+    private enum class InvalidationReason {
+        NONE,
+        STOPPED,
+        SUPERSEDED,
+    }
+
     private class RuntimeSessionState {
         val issuedTickets = linkedMapOf<String, IssuedTicket>()
         var boundScope: SessionScope? = null
         var stopped: Boolean = false
         var gatewayHome: String = ""
-        var gatewayHost: LoopbackNativeGatewayHost? = null
+        var gatewayHost: RuntimeGatewayBackend? = null
         var lastGatewayStats: GatewayRuntimeStats = EMPTY_GATEWAY_STATS
     }
 
