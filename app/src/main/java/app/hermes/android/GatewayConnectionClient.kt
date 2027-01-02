@@ -369,10 +369,10 @@ internal class GatewayConnectionClient(
     private val origin: HttpUrl,
     authenticatedClient: OkHttpClient,
     private val probeTransport: OkHttpClient = authenticatedClient,
+    termuxEndpoint: TermuxEndpointValidation.Accepted? = null,
 ) {
     init {
-        require(origin.isHttps && origin.encodedPath == "/" && origin.query == null && origin.fragment == null)
-        require(origin.username.isEmpty() && origin.password.isEmpty())
+        requireAllowedClientOrigin(origin, termuxEndpoint)
     }
 
     private val baseEndpoint = requireNotNull(origin.resolve("/api/gateway-connections"))

@@ -454,6 +454,13 @@ class MainActivity : ComponentActivity() {
             signInWithPassword = { server, provider, username, password ->
                 dashboard.signInWithPassword(server, provider, username, password)
             },
+            companionTermuxSheet = { dismiss ->
+                CompanionTermuxEntrySheet(
+                    dashboard = dashboard,
+                    loginTabs = loginTabs,
+                    onDismiss = dismiss,
+                )
+            },
         )
     }
 

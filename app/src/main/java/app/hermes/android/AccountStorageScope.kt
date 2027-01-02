@@ -46,6 +46,22 @@ internal class AccountStorageScope private constructor(
                 previousIdentity = beforeProviders(origin, account.userId).identity,
             )
 
+        fun forCompanionTermux(
+            endpoint: TermuxEndpointValidation.Accepted,
+            account: NativeAccountIdentity,
+        ): AccountStorageScope =
+            AccountStorageScope(
+                identity =
+                    digest(
+                        origin = endpoint.origin,
+                        input =
+                            "termux-companion-v1\u0000${endpoint.origin}\u0000" +
+                                "${account.provider.length}:${account.provider}${account.userId}",
+                        allowCompanionTermux = true,
+                    ),
+                previousIdentity = null,
+            )
+
         // Only for finding pre-upgrade data. Never open this namespace as a signed-in account.
         fun beforeProviders(
             origin: HttpUrl,
@@ -55,8 +71,14 @@ internal class AccountStorageScope private constructor(
         private fun digest(
             origin: HttpUrl,
             input: String,
+            allowCompanionTermux: Boolean = false,
         ): String {
-            require(origin.isHttps && origin == origin.resolve("/") && origin.username.isEmpty() && origin.password.isEmpty())
+            require(
+                (origin.isHttps || allowCompanionTermux) &&
+                    origin == origin.resolve("/") &&
+                    origin.username.isEmpty() &&
+                    origin.password.isEmpty(),
+            )
             val bytes = MessageDigest.getInstance("SHA-256").digest(input.encodeToByteArray())
             val id = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
             return "account-$id"

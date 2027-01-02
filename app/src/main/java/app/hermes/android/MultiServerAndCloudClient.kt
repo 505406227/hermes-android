@@ -1051,10 +1051,10 @@ internal fun validateCloudAgentId(agentId: String): String {
 internal class MultiServerAndCloudClient(
     private val origin: HttpUrl,
     private val authenticatedClient: OkHttpClient,
+    private val termuxEndpoint: TermuxEndpointValidation.Accepted? = null,
 ) {
     init {
-        require(origin.isHttps && origin.encodedPath == "/" && origin.query == null && origin.fragment == null)
-        require(origin.username.isEmpty() && origin.password.isEmpty())
+        requireAllowedClientOrigin(origin, termuxEndpoint)
     }
 
     private val machinesEndpoint = requireNotNull(origin.resolve("/api/cloud/machines"))
@@ -1071,7 +1071,7 @@ internal class MultiServerAndCloudClient(
             .build()
 
     fun savedGateways(probeTransport: OkHttpClient = authenticatedClient): GatewayConnectionClient =
-        GatewayConnectionClient(origin, authenticatedClient, probeTransport)
+        GatewayConnectionClient(origin, authenticatedClient, probeTransport, termuxEndpoint)
 
     suspend fun fetchCloudMachines(
         refresh: Boolean = false,

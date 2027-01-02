@@ -468,10 +468,10 @@ internal class SystemOpsClient(
     private val localLogs: LocalAndroidLogBuffer = LocalAndroidLogBuffer(),
     private val writeGuard: NativeWriteGuard? = null,
     private val services: ServiceAvailability? = null,
+    termuxEndpoint: TermuxEndpointValidation.Accepted? = null,
 ) {
     init {
-        require(origin.isHttps && origin.encodedPath == "/" && origin.query == null && origin.fragment == null)
-        require(origin.username.isEmpty() && origin.password.isEmpty())
+        requireAllowedClientOrigin(origin, termuxEndpoint)
     }
 
     private val http =

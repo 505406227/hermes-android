@@ -65,6 +65,19 @@ internal class LocalDataMigration(
             }
         }
 
+    fun openCompanionTermux(
+        endpoint: TermuxEndpointValidation.Accepted,
+        account: NativeAccountIdentity,
+    ): AccountStorageScope =
+        synchronized(index) {
+            val scope = AccountStorageScope.forCompanionTermux(endpoint, account)
+            when (index.getString(scope.identity, null)) {
+                null -> scope.also { saveIndex(it.identity, PRIMARY) }
+                PRIMARY -> scope
+                else -> throw LocalDataMigrationException()
+            }
+        }
+
     internal fun <T> withMigrationLock(block: () -> T): T = synchronized(index) { block() }
 
     internal fun migratedSourceScopes(scope: AccountStorageScope): List<AccountStorageScope> =

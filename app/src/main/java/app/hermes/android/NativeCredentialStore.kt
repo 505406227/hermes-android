@@ -47,8 +47,13 @@ internal interface NativeCredentialStore {
 internal class KeystoreNativeCredentialStore(
     context: Context,
     private val origin: String,
+    prefsName: String = DEFAULT_PREFS_NAME,
 ) : NativeCredentialStore {
-    private val prefs = context.getSharedPreferences("hermes_native_login", Context.MODE_PRIVATE)
+    init {
+        require(prefsName.isNotBlank())
+    }
+
+    private val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
 
     override fun read(): NativeCredentials? {
         val sealed = prefs.getString(origin, null) ?: return null
@@ -120,6 +125,7 @@ internal class KeystoreNativeCredentialStore(
     }
 
     private companion object {
+        const val DEFAULT_PREFS_NAME = "hermes_native_login"
         const val TRANSFORM = "AES/GCM/NoPadding"
         const val KEY_ALIAS = "hermes.native.login.v1"
 

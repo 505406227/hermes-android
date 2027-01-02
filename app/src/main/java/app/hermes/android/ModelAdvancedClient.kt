@@ -376,11 +376,11 @@ internal class ModelAdvancedClient(
     private val origin: HttpUrl,
     client: OkHttpClient,
     internal val access: ModelWorkspaceAccess? = null,
+    termuxEndpoint: TermuxEndpointValidation.Accepted? = null,
     private val currentProfile: () -> String? = { null },
 ) {
     init {
-        require(origin.isHttps && origin.encodedPath == "/" && origin.query == null && origin.fragment == null)
-        require(origin.username.isEmpty() && origin.password.isEmpty())
+        requireAllowedClientOrigin(origin, termuxEndpoint)
     }
 
     private val http =
