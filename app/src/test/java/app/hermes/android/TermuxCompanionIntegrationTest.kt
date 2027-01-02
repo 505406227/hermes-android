@@ -770,6 +770,14 @@ class TermuxCompanionIntegrationTest {
                                     """"expires_at":$futureExpiry}""",
                             )
                     }
+                    "/api/auth/me" -> {
+                        MockResponse()
+                            .setHeader("Content-Type", "application/json")
+                            .setBody(
+                                """{"authenticated":true,"provider":"local",""" +
+                                    """"user_id":"stale-user","username":"dev"}""",
+                            )
+                    }
                     else -> MockResponse().setResponseCode(404)
                 }
             }.use { server ->
