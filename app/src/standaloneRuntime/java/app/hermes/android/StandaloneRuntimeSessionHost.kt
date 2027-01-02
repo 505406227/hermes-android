@@ -34,6 +34,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -271,6 +272,13 @@ internal class StandaloneRuntimeSessionHost(
 
             val deviceId = prefs.deviceId()
             val createdRelays = mutableListOf<StandaloneRuntimeRelayHandle>()
+            val relaysClosed = AtomicBoolean(false)
+
+            fun closeRelaysOnce() {
+                if (relaysClosed.compareAndSet(false, true)) {
+                    createdRelays.toList().forEach { relay -> runCatching { relay.close() } }
+                }
+            }
             var client: StandaloneRuntimeClientHandle? = null
             var lastGrantGen = prefs.minGeneration()
             var ownershipTransferred = false
@@ -341,7 +349,6 @@ internal class StandaloneRuntimeSessionHost(
                         deviceId = deviceId,
                         lastGrantGen = sessionGrant.revocationGeneration,
                     )
-                val relaysSnapshot = createdRelays.toList()
                 val binding =
                     StandalonePhoneBinding(
                         bridge = createdClient,
@@ -363,7 +370,7 @@ internal class StandaloneRuntimeSessionHost(
                             synchronized(lifecycleLock) {
                                 activeSession.compareAndSet(session, null)
                             }
-                            relaysSnapshot.forEach { relay -> runCatching { relay.close() } }
+                            closeRelaysOnce()
                         },
                     )
                 session.binding = binding
@@ -394,7 +401,7 @@ internal class StandaloneRuntimeSessionHost(
                         if (startPhaseEntered && client != null) {
                             stopClientAndRecordMinGen(client, deviceId, lastGrantGen, prefs)
                         }
-                        createdRelays.forEach { relay -> runCatching { relay.close() } }
+                        closeRelaysOnce()
                         client?.let { created -> runCatching { created.close() } }
                     }
                 }
