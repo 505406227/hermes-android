@@ -815,7 +815,8 @@ class ChatMenuPresetDeviceTest {
         val field = ui.onNode(hasSetTextAction())
         field.performTextReplacement("暂存")
         ui.runOnIdle { issue = ControlIssue.Offline }
-        ui.onNodeWithText(ControlIssue.Offline.reason).assertExists()
+        val offlineReason = targetContext.forHermesLocale(locale).getString(ControlIssue.Offline.reasonRes)
+        ui.onNodeWithText(offlineReason).assertExists()
         ui.onNodeWithText("保存").assertIsNotEnabled()
         field.performTextReplacement("断网时继续编辑")
         ui.runOnIdle { issue = null }
@@ -834,7 +835,8 @@ class ChatMenuPresetDeviceTest {
         ui.onNodeWithText("保存").performClick()
         ui.onNodeWithText("保存中…").assertExists()
         ui.runOnIdle { issue = ControlIssue.Offline }
-        ui.onNodeWithText(ControlIssue.Offline.reason).assertExists()
+        val offlineReason = targetContext.forHermesLocale(locale).getString(ControlIssue.Offline.reasonRes)
+        ui.onNodeWithText(offlineReason).assertExists()
         ui.runOnIdle { reply.complete(Result.success(Unit)) }
         ui.onNodeWithText("重命名会话").assertDoesNotExist()
         ui.runOnIdle { issue = null }
@@ -852,7 +854,8 @@ class ChatMenuPresetDeviceTest {
         ui.onNodeWithText("保存").performClick()
         ui.onNodeWithText("保存中…").assertExists()
         ui.runOnIdle { issue = ControlIssue.Restricted }
-        ui.onNodeWithText(ControlIssue.Restricted.reason).assertExists()
+        val restrictedReason = targetContext.forHermesLocale(locale).getString(ControlIssue.Restricted.reasonRes)
+        ui.onNodeWithText(restrictedReason).assertExists()
         ui.runOnIdle { reply.complete(Result.failure(IllegalStateException())) }
         ui.onNodeWithText("保存").assertIsNotEnabled()
         ui.runOnIdle { issue = null }

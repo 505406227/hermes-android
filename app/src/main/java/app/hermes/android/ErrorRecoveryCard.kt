@@ -253,6 +253,9 @@ internal fun selectPrimaryPillAction(report: StructuredErrorReport): ErrorRecove
             action.kind != ErrorRecoveryActionKind.RETRY_IN_PLACE ||
                 (report.retryPolicy.allowBlindManualRetry && !report.partialState.hasPossibleSideEffects)
         }
+    if (report.partialState.hasPossibleSideEffects) {
+        allowed.firstOrNull { it.kind == ErrorRecoveryActionKind.INSPECT_PARTIAL_RESULTS }?.let { return it }
+    }
     for (kind in priority) {
         allowed.firstOrNull { it.kind == kind }?.let { return it }
     }

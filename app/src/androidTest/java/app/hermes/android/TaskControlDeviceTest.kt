@@ -93,14 +93,14 @@ class TaskControlDeviceTest {
             ).assertCountEquals(0)
         assertTrue(report.actions.any { it.kind == ErrorRecoveryActionKind.INSPECT_PARTIAL_RESULTS })
         val primary = requireNotNull(selectPrimaryPillAction(report))
-        assertEquals(ErrorRecoveryActionKind.SWITCH_MODEL, primary.kind)
+        assertEquals(ErrorRecoveryActionKind.INSPECT_PARTIAL_RESULTS, primary.kind)
         val layouts = mutableListOf<TextLayoutResult>()
         ui
             .onNodeWithTag("error-action:${primary.kind.name}")
             .performScrollTo()
             .assertIsDisplayed()
             .performClick()
-        val expectedLabel = "换模型"
+        val expectedLabel = "查看状态"
         ui
             .onNodeWithText(expectedLabel, useUnmergedTree = true)
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }

@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.res.Resources
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -43,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -59,9 +61,15 @@ import app.hermes.android.designsystem.HermesIcon
 import app.hermes.android.designsystem.HermesIconGlyph
 
 /** Strips long `provider/` prefix for compact mobile pills while keeping full text for TalkBack. */
+internal fun shortModelDisplayName(
+    model: String,
+    resources: Resources,
+): String = shortModelDisplayName(model).ifEmpty { resources.getString(R.string.parity_tools_no_model) }
+
+/** Strips long `provider/` prefix for compact mobile pills while keeping full text for TalkBack. */
 internal fun shortModelDisplayName(model: String): String {
     val trimmed = model.trim()
-    if (trimmed.isEmpty()) return "未选择模型"
+    if (trimmed.isEmpty()) return ""
     val afterSlash = trimmed.substringAfterLast('/')
     return afterSlash.ifBlank { trimmed }
 }
@@ -412,6 +420,7 @@ internal fun ModelCatalogSearchContent(
                 tone = HermesBadgeTone.Neutral,
             )
         } else {
+            val resources = LocalResources.current
             LazyColumn(
                 modifier = Modifier.weight(1f, fill = false).fillMaxWidth().heightIn(max = maxListHeight),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -456,7 +465,7 @@ internal fun ModelCatalogSearchContent(
                             verticalArrangement = Arrangement.Center,
                         ) {
                             Text(
-                                text = shortModelDisplayName(entry.modelId),
+                                text = shortModelDisplayName(entry.modelId, resources),
                                 color = contentColor,
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,

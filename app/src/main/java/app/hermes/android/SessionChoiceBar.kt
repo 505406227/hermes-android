@@ -175,9 +175,10 @@ internal data class ModelButtonPresentation(
 internal fun resolveModelButtonPresentation(
     state: SessionParameterState,
     catalog: ModelCatalogSnapshot?,
+    emptyModelLabel: String = "",
 ): ModelButtonPresentation {
     val rawModel = state.model.trim()
-    val title = shortModelDisplayName(rawModel).ifBlank { "模型" }
+    val title = shortModelDisplayName(rawModel).ifBlank { emptyModelLabel }
     val label = if (state.serviceTier == "fast") "$title · 极速" else title
     val providerHint =
         if (rawModel.isNotBlank() && state.provider.isNotBlank() && catalog != null) {
@@ -394,9 +395,10 @@ internal fun SessionChoiceBar(
             }
         val effortLabel = resources.getString(R.string.approval_choice_thinking_label, level)
         val effortStatus = resolveEffortStatus(controls) { reasoningEffortLabel(it, resources, locale) }
+        val emptyModelLabel = resources.getString(R.string.parity_tools_no_model)
         val modelButton =
-            remember(state.provider, state.model, state.serviceTier, controls.catalog) {
-                resolveModelButtonPresentation(state, controls.catalog)
+            remember(state.provider, state.model, state.serviceTier, controls.catalog, emptyModelLabel) {
+                resolveModelButtonPresentation(state, controls.catalog, emptyModelLabel)
             }
         val modelStatus = resolveModelStatus(controls)
         val effortWidth =
@@ -1658,9 +1660,16 @@ internal fun MinimalComposerTuneButton(
     val scheme = MaterialTheme.colorScheme
     val isDark = scheme.surface.luminance() < 0.5f
     val pillFill = if (isDark) scheme.surfaceContainerHighest else scheme.surfaceContainerLow
+    val emptyModelLabel = stringResource(R.string.parity_tools_no_model)
     val presentation =
-        remember(controls.state.provider, controls.state.model, controls.state.serviceTier, controls.catalog) {
-            resolveModelButtonPresentation(controls.state, controls.catalog)
+        remember(
+            controls.state.provider,
+            controls.state.model,
+            controls.state.serviceTier,
+            controls.catalog,
+            emptyModelLabel,
+        ) {
+            resolveModelButtonPresentation(controls.state, controls.catalog, emptyModelLabel)
         }
     val pillShape = RoundedCornerShape(14.dp)
     val interactionSource = remember { MutableInteractionSource() }
@@ -1728,9 +1737,10 @@ internal fun ComposerParameterBottomSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var browsingModels by remember { mutableStateOf(false) }
     val state = controls.state
+    val emptyModelLabel = stringResource(R.string.parity_tools_no_model)
     val modelButton =
-        remember(state.provider, state.model, state.serviceTier, controls.catalog) {
-            resolveModelButtonPresentation(state, controls.catalog)
+        remember(state.provider, state.model, state.serviceTier, controls.catalog, emptyModelLabel) {
+            resolveModelButtonPresentation(state, controls.catalog, emptyModelLabel)
         }
     ModalBottomSheet(
         onDismissRequest = { if (!state.applying) onDismiss() },

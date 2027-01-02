@@ -226,6 +226,26 @@ class TaskRecoveryTest {
         assertEquals(ErrorRecoveryCategory.AUTH, denied.category)
     }
 
+    @Test fun pillPrioritizesInspectingPartialResultsWhenSideEffectsArePossible() {
+        val actions =
+            listOf(
+                ErrorRecoveryAction(ErrorRecoveryActionKind.INSPECT_PARTIAL_RESULTS),
+                ErrorRecoveryAction(ErrorRecoveryActionKind.SWITCH_MODEL),
+            )
+        val withSideEffects =
+            report.copy(
+                partialState = ErrorPartialExecutionState(ErrorDeliveryState.MAYBE_ACCEPTED),
+                actions = actions,
+            )
+        val withoutSideEffects =
+            report.copy(
+                partialState = ErrorPartialExecutionState(ErrorDeliveryState.NOT_SENT),
+                actions = actions,
+            )
+        assertEquals(ErrorRecoveryActionKind.INSPECT_PARTIAL_RESULTS, selectPrimaryPillAction(withSideEffects)?.kind)
+        assertEquals(ErrorRecoveryActionKind.SWITCH_MODEL, selectPrimaryPillAction(withoutSideEffects)?.kind)
+    }
+
     @Test fun onlyTypedLimitResponseCanSupplyRecoveryTime() {
         assertEquals("30", gatewayHttpError(429, retryAfterHeader = " 30 ").retryAfterHeader)
         assertNull(gatewayHttpError(403, retryAfterHeader = "30").retryAfterHeader)
