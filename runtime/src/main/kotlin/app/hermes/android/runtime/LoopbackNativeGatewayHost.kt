@@ -11,14 +11,20 @@ import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URLDecoder
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -52,6 +58,7 @@ internal class LoopbackNativeGatewayHost(
     private val ticketValidator: (token: String, requireSocket: Boolean) -> AuthenticatedTicket?,
 ) {
     private val stateLock = Any()
+    private val permanentlyStopped = AtomicBoolean(false)
     private val stopRequested = AtomicBoolean(false)
     private val running = AtomicBoolean(false)
     private val cancelledTurnCount = AtomicInteger(0)
@@ -59,18 +66,40 @@ internal class LoopbackNativeGatewayHost(
     private val revokedTicketRejects = AtomicInteger(0)
     private val activeTurnCount = AtomicInteger(0)
     private val rowIdCounter = AtomicLong(0L)
+    private val connThreadCounter = AtomicInteger(0)
+    private val turnThreadCounter = AtomicInteger(0)
     private val activeConnections = linkedSetOf<ClientConnection>()
     private val activeTurns = linkedSetOf<ActiveTurn>()
     private val sessions = linkedMapOf<String, SessionState>()
     private val admissions = linkedMapOf<String, AdmissionState>()
     private val connectionExecutor =
-        Executors.newCachedThreadPool { task ->
-            Thread(task, "standalone-gw-conn").apply { isDaemon = true }
-        }
+        ThreadPoolExecutor(
+            0,
+            MAX_CONCURRENT_CONNECTIONS,
+            30L,
+            TimeUnit.SECONDS,
+            SynchronousQueue(),
+            { task ->
+                Thread(task, "standalone-gw-conn-${connThreadCounter.incrementAndGet()}").apply {
+                    isDaemon = true
+                }
+            },
+            ThreadPoolExecutor.AbortPolicy(),
+        )
     private val turnExecutor =
-        Executors.newCachedThreadPool { task ->
-            Thread(task, "standalone-gw-turn").apply { isDaemon = true }
-        }
+        ThreadPoolExecutor(
+            0,
+            MAX_CONCURRENT_TURNS,
+            30L,
+            TimeUnit.SECONDS,
+            SynchronousQueue(),
+            { task ->
+                Thread(task, "standalone-gw-turn-${turnThreadCounter.incrementAndGet()}").apply {
+                    isDaemon = true
+                }
+            },
+            ThreadPoolExecutor.AbortPolicy(),
+        )
 
     @Volatile private var serverSocket: ServerSocket? = null
 
@@ -79,17 +108,19 @@ internal class LoopbackNativeGatewayHost(
     val port: Int
         get() = serverSocket?.localPort ?: 0
 
-    fun isRunning(): Boolean = running.get() && !stopRequested.get()
+    fun isRunning(): Boolean = running.get() && !stopRequested.get() && !permanentlyStopped.get()
 
     fun start(): Int {
         synchronized(stateLock) {
-            if (running.get() && !stopRequested.get()) {
+            if (permanentlyStopped.get() || stopRequested.get()) {
+                throw IllegalStateException("gateway_stopped")
+            }
+            if (running.get()) {
                 return port
             }
             val server = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
             server.reuseAddress = true
             serverSocket = server
-            stopRequested.set(false)
             running.set(true)
             val thread =
                 Thread({ acceptLoop(server) }, "standalone-gw-accept").apply {
@@ -142,6 +173,7 @@ internal class LoopbackNativeGatewayHost(
         val turns: List<ActiveTurn>
         val acceptor: Thread?
         synchronized(stateLock) {
+            permanentlyStopped.set(true)
             stopRequested.set(true)
             running.set(false)
             server = serverSocket
@@ -183,8 +215,15 @@ internal class LoopbackNativeGatewayHost(
                 runCatching { socket.close() }
                 break
             }
-            socket.tcpNoDelay = true
-            val conn = ClientConnection(socket)
+            val conn =
+                try {
+                    socket.tcpNoDelay = true
+                    socket.soTimeout = HTTP_READ_TIMEOUT_MS
+                    ClientConnection(socket)
+                } catch (_: IOException) {
+                    runCatching { socket.close() }
+                    continue
+                }
             synchronized(stateLock) {
                 if (stopRequested.get()) {
                     runCatching { socket.close() }
@@ -205,6 +244,19 @@ internal class LoopbackNativeGatewayHost(
                         conn.forceClose()
                     }
                 }
+            } catch (_: RejectedExecutionException) {
+                if (!stopRequested.get()) {
+                    writeHttpJson(
+                        conn,
+                        503,
+                        "Service Unavailable",
+                        JSONObject().put("error", "server_busy"),
+                    )
+                }
+                synchronized(stateLock) {
+                    activeConnections.remove(conn)
+                }
+                conn.forceClose()
             } catch (_: RuntimeException) {
                 synchronized(stateLock) {
                     activeConnections.remove(conn)
@@ -216,10 +268,23 @@ internal class LoopbackNativeGatewayHost(
 
     private fun handleConnection(conn: ClientConnection) {
         val input = BufferedInputStream(conn.socket.getInputStream())
-        val request = readHttpRequest(input) ?: return
+        val request =
+            when (val readResult = readHttpRequest(input)) {
+                is HttpReadResult.Request -> readResult.data
+                is HttpReadResult.Error -> {
+                    writeHttpJson(
+                        conn,
+                        readResult.status,
+                        readResult.reason,
+                        JSONObject().put("error", readResult.error),
+                    )
+                    return
+                }
+                HttpReadResult.Eof -> return
+            }
         val upgrade = request.headers["upgrade"]
         val path = request.path
-        if (upgrade != null && upgrade.equals("websocket", ignoreCase = true) && path == "/api/ws") {
+        if (path == "/api/ws" && upgrade != null) {
             handleWebSocket(conn, input, request)
         } else {
             handleHttp(conn, request)
@@ -287,7 +352,14 @@ internal class LoopbackNativeGatewayHost(
                             ?: JSONObject()
                     }
                 val title = bodyJson.optString("title", "Standalone Session")
-                val created = synchronized(stateLock) { createSessionLocked(title) }
+                if (stopRequested.get()) {
+                    return
+                }
+                val created =
+                    synchronized(stateLock) {
+                        if (stopRequested.get() || conn.closed) return@synchronized null
+                        createSessionLocked(title)
+                    } ?: return
                 writeHttpJson(
                     conn,
                     201,
@@ -364,6 +436,27 @@ internal class LoopbackNativeGatewayHost(
         input: InputStream,
         request: HttpRequestData,
     ) {
+        val upgrade = request.headers["upgrade"]
+        val connectionTokens =
+            request.headers["connection"]
+                ?.split(',')
+                ?.map { it.trim().lowercase(Locale.ROOT) }
+                ?.filter { it.isNotEmpty() }
+                .orEmpty()
+        val wsVersion = request.headers["sec-websocket-version"]
+        val wsKey = request.headers["sec-websocket-key"].orEmpty()
+        if (
+            request.method != "GET" ||
+            upgrade == null ||
+            !upgrade.equals("websocket", ignoreCase = true) ||
+            "upgrade" !in connectionTokens ||
+            wsVersion != "13" ||
+            !isValidWebSocketKey(wsKey)
+        ) {
+            writeHttpJson(conn, 400, "Bad Request", JSONObject().put("error", "invalid_ws_upgrade"))
+            return
+        }
+
         val protocols =
             request.headers["sec-websocket-protocol"]
                 ?.split(',')
@@ -376,9 +469,8 @@ internal class LoopbackNativeGatewayHost(
                 .firstOrNull { it.startsWith(TICKET_PROTOCOL_PREFIX) }
                 ?.removePrefix(TICKET_PROTOCOL_PREFIX)
                 .orEmpty()
-        val wsKey = request.headers["sec-websocket-key"].orEmpty()
         val auth = if (hasGatewayProtocol) ticketValidator(ticketToken, true) else null
-        if (auth == null || wsKey.isEmpty()) {
+        if (auth == null) {
             revokedTicketRejects.incrementAndGet()
             writeHttpJson(conn, 401, "Unauthorized", JSONObject().put("error", "unauthorized"))
             return
@@ -406,6 +498,11 @@ internal class LoopbackNativeGatewayHost(
         if (!conn.writeRaw(handshake.toByteArray(StandardCharsets.US_ASCII))) {
             return
         }
+        try {
+            conn.socket.soTimeout = WS_READ_TIMEOUT_MS
+        } catch (_: IOException) {
+            return
+        }
 
         val readyFrame =
             JSONObject()
@@ -421,21 +518,80 @@ internal class LoopbackNativeGatewayHost(
             return
         }
 
+        var fragmentedText: ByteArrayOutputStream? = null
         while (!stopRequested.get() && !conn.closed) {
-            val frame = readWsFrame(input) ?: break
-            when (frame.opcode) {
-                WS_OPCODE_CLOSE -> {
-                    conn.sendWsControl(WS_OPCODE_CLOSE, ByteArray(0))
+            when (val readResult = readWsFrame(input)) {
+                WsReadResult.Timeout -> continue
+                WsReadResult.Eof -> break
+                is WsReadResult.CloseError -> {
+                    sendWsClose(conn, readResult.code)
                     break
                 }
-                WS_OPCODE_PING -> {
-                    if (!conn.sendWsControl(WS_OPCODE_PONG, frame.payload)) break
+                is WsReadResult.Frame -> {
+                    when (readResult.opcode) {
+                        WS_OPCODE_CLOSE -> {
+                            if (readResult.payload.size == 1) {
+                                sendWsClose(conn, WS_CLOSE_PROTOCOL_ERROR)
+                            } else {
+                                conn.sendWsControl(WS_OPCODE_CLOSE, ByteArray(0))
+                            }
+                            break
+                        }
+                        WS_OPCODE_PING -> {
+                            if (!conn.sendWsControl(WS_OPCODE_PONG, readResult.payload)) break
+                        }
+                        WS_OPCODE_PONG -> Unit
+                        WS_OPCODE_TEXT -> {
+                            if (fragmentedText != null) {
+                                sendWsClose(conn, WS_CLOSE_PROTOCOL_ERROR)
+                                break
+                            }
+                            if (readResult.fin) {
+                                val text = decodeUtf8Strict(readResult.payload)
+                                if (text == null) {
+                                    sendWsClose(conn, WS_CLOSE_INVALID_UTF8)
+                                    break
+                                }
+                                handleJsonRpcFrame(conn, text)
+                            } else {
+                                fragmentedText =
+                                    ByteArrayOutputStream(readResult.payload.size).apply {
+                                        write(readResult.payload)
+                                    }
+                            }
+                        }
+                        WS_OPCODE_CONTINUATION -> {
+                            val buffer = fragmentedText
+                            if (buffer == null) {
+                                sendWsClose(conn, WS_CLOSE_PROTOCOL_ERROR)
+                                break
+                            }
+                            if (buffer.size().toLong() + readResult.payload.size.toLong() > MAX_WS_PAYLOAD_BYTES) {
+                                sendWsClose(conn, WS_CLOSE_MESSAGE_TOO_BIG)
+                                break
+                            }
+                            buffer.write(readResult.payload)
+                            if (readResult.fin) {
+                                val combined = buffer.toByteArray()
+                                fragmentedText = null
+                                val text = decodeUtf8Strict(combined)
+                                if (text == null) {
+                                    sendWsClose(conn, WS_CLOSE_INVALID_UTF8)
+                                    break
+                                }
+                                handleJsonRpcFrame(conn, text)
+                            }
+                        }
+                        WS_OPCODE_BINARY -> {
+                            sendWsClose(conn, WS_CLOSE_UNSUPPORTED_DATA)
+                            break
+                        }
+                        else -> {
+                            sendWsClose(conn, WS_CLOSE_PROTOCOL_ERROR)
+                            break
+                        }
+                    }
                 }
-                WS_OPCODE_TEXT -> {
-                    val text = String(frame.payload, StandardCharsets.UTF_8)
-                    handleJsonRpcFrame(conn, text)
-                }
-                else -> Unit
             }
         }
     }
@@ -453,7 +609,11 @@ internal class LoopbackNativeGatewayHost(
             "ping" -> sendRpcResult(conn, id, JSONObject().put("ok", true).put("profile", DEFAULT_PROFILE))
             "config.set" -> sendRpcResult(conn, id, JSONObject().put("ok", true).put("profile", DEFAULT_PROFILE))
             "session.create" -> {
-                val created = synchronized(stateLock) { createSessionLocked("Standalone Session") }
+                val created =
+                    synchronized(stateLock) {
+                        if (stopRequested.get() || conn.closed) return@synchronized null
+                        createSessionLocked("Standalone Session")
+                    } ?: return
                 sendRpcResult(conn, id, created.toAttachSnapshot())
             }
             "session.resume" -> {
@@ -516,43 +676,48 @@ internal class LoopbackNativeGatewayHost(
         val sid = params.optString("session_id")
         val text = params.optString("text")
         val submissionId = params.optString("submission_id").ifBlank { UUID.randomUUID().toString() }
-        val userRowId: Long
-        val admission: AdmissionState
-        val session: SessionState
-        synchronized(stateLock) {
-            if (stopRequested.get() || conn.closed) {
-                return
-            }
-            session =
-                sessions[sid] ?: run {
-                    sendRpcError(conn, rpcId, 4004, "session_not_found")
+        val prepared =
+            synchronized(stateLock) {
+                if (stopRequested.get() || conn.closed) {
                     return
                 }
-            userRowId = rowIdCounter.incrementAndGet()
-            session.messages.add(
-                StoredMessage(
-                    id = userRowId,
-                    sessionId = sid,
-                    role = "user",
-                    content = text,
-                ),
-            )
-            session.lastActiveEpochSec = System.currentTimeMillis() / 1000.0
-            val admissionId = "adm-${UUID.randomUUID().toString().replace("-", "").take(16)}"
-            admission =
-                AdmissionState(
-                    admissionId = admissionId,
-                    sessionId = sid,
-                    replayEpoch = session.replayEpoch,
-                    submissionId = submissionId,
-                    executionGeneration = EXECUTION_GENERATION,
-                    status = "admitted",
+                val existing = sessions[sid] ?: return@synchronized null
+                val rowId = rowIdCounter.incrementAndGet()
+                existing.messages.add(
+                    StoredMessage(
+                        id = rowId,
+                        sessionId = sid,
+                        role = "user",
+                        content = text,
+                    ),
                 )
-            admissions[admissionId] = admission
+                existing.lastActiveEpochSec = System.currentTimeMillis() / 1000.0
+                val admissionId = "adm-${UUID.randomUUID().toString().replace("-", "").take(16)}"
+                val createdAdmission =
+                    AdmissionState(
+                        admissionId = admissionId,
+                        sessionId = sid,
+                        replayEpoch = existing.replayEpoch,
+                        submissionId = submissionId,
+                        executionGeneration = EXECUTION_GENERATION,
+                        status = "admitted",
+                    )
+                admissions[admissionId] = createdAdmission
+                PreparedPrompt(
+                    session = existing,
+                    admission = createdAdmission,
+                    userRowId = rowId,
+                    receiptJson = createdAdmission.toReceiptJson(includeResult = false),
+                )
+            }
+        if (prepared == null) {
+            sendRpcError(conn, rpcId, 4004, "session_not_found")
+            return
         }
+        val (session, admission, userRowId, receiptJson) = prepared
 
         // Reply with the admission receipt BEFORE dispatching turn events so the client binds first.
-        if (!sendRpcResult(conn, rpcId, admission.toReceiptJson(includeResult = false))) {
+        if (!sendRpcResult(conn, rpcId, receiptJson)) {
             return
         }
 
@@ -667,6 +832,8 @@ internal class LoopbackNativeGatewayHost(
                 admission.status = "terminal"
                 admission.outcome = "completed"
                 admission.finalText = replyText
+                admission.userRowId = userRowId
+                admission.assistantRowId = assistantRowId
             }
             val completePayload =
                 JSONObject()
@@ -800,38 +967,99 @@ internal class LoopbackNativeGatewayHost(
         conn.writeRaw(out)
     }
 
-    private fun readHttpRequest(input: InputStream): HttpRequestData? {
-        val requestLine = readAsciiLine(input, MAX_HEADER_LINE_BYTES) ?: return null
-        if (requestLine.isEmpty()) return null
+    private fun readHttpRequest(input: InputStream): HttpReadResult {
+        val requestLine =
+            try {
+                readAsciiLine(input, MAX_HEADER_LINE_BYTES)
+            } catch (_: HeaderTooLargeException) {
+                return HttpReadResult.Error(400, "Bad Request", "header_line_too_large")
+            } catch (_: IOException) {
+                return HttpReadResult.Eof
+            } ?: return HttpReadResult.Eof
+        if (requestLine.isEmpty()) {
+            return HttpReadResult.Error(400, "Bad Request", "invalid_request_line")
+        }
         val parts = requestLine.split(' ')
-        if (parts.size < 2) return null
+        if (parts.size != 3 || parts[0].isEmpty() || parts[1].isEmpty()) {
+            return HttpReadResult.Error(400, "Bad Request", "invalid_request_line")
+        }
+        val version = parts[2]
+        if (version != "HTTP/1.1" && version != "HTTP/1.0") {
+            return HttpReadResult.Error(400, "Bad Request", "invalid_http_version")
+        }
         val method = parts[0]
         val rawTarget = parts[1]
         val qIdx = rawTarget.indexOf('?')
         val path = if (qIdx >= 0) rawTarget.substring(0, qIdx) else rawTarget
-        val query = if (qIdx >= 0) parseQuery(rawTarget.substring(qIdx + 1)) else emptyMap()
+        val query =
+            if (qIdx >= 0) {
+                try {
+                    parseQuery(rawTarget.substring(qIdx + 1))
+                } catch (_: IllegalArgumentException) {
+                    return HttpReadResult.Error(400, "Bad Request", "invalid_query")
+                }
+            } else {
+                emptyMap()
+            }
         val headers = linkedMapOf<String, String>()
         var headerCount = 0
         while (true) {
-            val line = readAsciiLine(input, MAX_HEADER_LINE_BYTES) ?: return null
+            val line =
+                try {
+                    readAsciiLine(input, MAX_HEADER_LINE_BYTES)
+                } catch (_: HeaderTooLargeException) {
+                    return HttpReadResult.Error(400, "Bad Request", "header_line_too_large")
+                } catch (_: IOException) {
+                    return HttpReadResult.Eof
+                } ?: return HttpReadResult.Eof
             if (line.isEmpty()) break
             headerCount += 1
-            if (headerCount > MAX_HEADER_COUNT) return null
+            if (headerCount > MAX_HEADER_COUNT) {
+                return HttpReadResult.Error(400, "Bad Request", "too_many_headers")
+            }
             val colon = line.indexOf(':')
-            if (colon <= 0) return null
+            if (colon <= 0) {
+                return HttpReadResult.Error(400, "Bad Request", "invalid_header")
+            }
             val key = line.substring(0, colon).trim().lowercase(Locale.ROOT)
+            if (key.isEmpty() || key.any { it <= ' ' }) {
+                return HttpReadResult.Error(400, "Bad Request", "invalid_header")
+            }
             val value = line.substring(colon + 1).trim()
-            headers[key] = value
+            val existing = headers[key]
+            when {
+                existing != null && key in JOINABLE_HEADERS -> headers[key] = "$existing, $value"
+                existing != null && key in SINGLE_VALUE_HEADERS ->
+                    return HttpReadResult.Error(400, "Bad Request", "duplicate_header")
+                else -> headers[key] = value
+            }
         }
-        val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
-        if (contentLength < 0 || contentLength > MAX_HTTP_BODY_BYTES) return null
+        if (headers.containsKey("transfer-encoding")) {
+            return HttpReadResult.Error(501, "Not Implemented", "unsupported_transfer_encoding")
+        }
+        val rawContentLength = headers["content-length"]
+        val contentLength =
+            if (rawContentLength == null) {
+                0
+            } else {
+                if (rawContentLength.isEmpty() || !rawContentLength.all { it in '0'..'9' }) {
+                    return HttpReadResult.Error(400, "Bad Request", "invalid_content_length")
+                }
+                val parsed =
+                    rawContentLength.toLongOrNull()
+                        ?: return HttpReadResult.Error(400, "Bad Request", "invalid_content_length")
+                if (parsed > MAX_HTTP_BODY_BYTES) {
+                    return HttpReadResult.Error(413, "Payload Too Large", "payload_too_large")
+                }
+                parsed.toInt()
+            }
         val body =
             if (contentLength > 0) {
-                readExactBytes(input, contentLength) ?: return null
+                readExactBytes(input, contentLength) ?: return HttpReadResult.Eof
             } else {
                 ByteArray(0)
             }
-        return HttpRequestData(method, path, query, headers, body)
+        return HttpReadResult.Request(HttpRequestData(method, path, query, headers, body))
     }
 
     private fun readAsciiLine(
@@ -850,7 +1078,7 @@ internal class LoopbackNativeGatewayHost(
                 val end = if (hasCr) bytes.size - 1 else bytes.size
                 return String(bytes, 0, end, StandardCharsets.US_ASCII)
             }
-            if (buffer.size() >= maxBytes) return null
+            if (buffer.size() >= maxBytes) throw HeaderTooLargeException()
             buffer.write(ch)
         }
     }
@@ -874,36 +1102,99 @@ internal class LoopbackNativeGatewayHost(
         return out
     }
 
-    private fun readWsFrame(input: InputStream): WsFrame? {
-        val header =
+    private fun readWsFrame(input: InputStream): WsReadResult {
+        val b0 =
             try {
-                readExactBytes(input, 2)
+                input.read()
+            } catch (_: SocketTimeoutException) {
+                return WsReadResult.Timeout
             } catch (_: IOException) {
-                return null
-            } ?: return null
-        val b0 = header[0].toInt() and 0xFF
-        val b1 = header[1].toInt() and 0xFF
+                return WsReadResult.Eof
+            }
+        if (b0 == -1) return WsReadResult.Eof
+        val b1 =
+            try {
+                input.read()
+            } catch (_: IOException) {
+                return WsReadResult.Eof
+            }
+        if (b1 == -1) return WsReadResult.Eof
+        val fin = (b0 and 0x80) != 0
+        val rsv = b0 and 0x70
         val opcode = b0 and 0x0F
         val masked = (b1 and 0x80) != 0
-        if (!masked) return null
-        var payloadLength = (b1 and 0x7F).toLong()
+        if (rsv != 0 || !masked) {
+            return WsReadResult.CloseError(WS_CLOSE_PROTOCOL_ERROR)
+        }
+        val initialLength = (b1 and 0x7F).toLong()
+        if (opcode >= 0x8) {
+            if (!fin || initialLength > 125L) {
+                return WsReadResult.CloseError(WS_CLOSE_PROTOCOL_ERROR)
+            }
+            if (opcode != WS_OPCODE_CLOSE && opcode != WS_OPCODE_PING && opcode != WS_OPCODE_PONG) {
+                return WsReadResult.CloseError(WS_CLOSE_PROTOCOL_ERROR)
+            }
+        }
+        var payloadLength = initialLength
         if (payloadLength == 126L) {
-            val ext = readExactBytes(input, 2) ?: return null
+            val ext = readExactBytes(input, 2) ?: return WsReadResult.Eof
             payloadLength = (((ext[0].toInt() and 0xFF) shl 8) or (ext[1].toInt() and 0xFF)).toLong()
+            if (payloadLength < 126L) {
+                return WsReadResult.CloseError(WS_CLOSE_PROTOCOL_ERROR)
+            }
         } else if (payloadLength == 127L) {
-            val ext = readExactBytes(input, 8) ?: return null
+            val ext = readExactBytes(input, 8) ?: return WsReadResult.Eof
+            if ((ext[0].toInt() and 0x80) != 0) {
+                return WsReadResult.CloseError(WS_CLOSE_PROTOCOL_ERROR)
+            }
             payloadLength = 0L
             for (i in 0 until 8) {
                 payloadLength = (payloadLength shl 8) or (ext[i].toLong() and 0xFFL)
             }
+            if (payloadLength < 65536L) {
+                return WsReadResult.CloseError(WS_CLOSE_PROTOCOL_ERROR)
+            }
         }
-        if (payloadLength < 0L || payloadLength > MAX_WS_PAYLOAD_BYTES) return null
-        val mask = readExactBytes(input, 4) ?: return null
-        val payload = readExactBytes(input, payloadLength.toInt()) ?: return null
+        if (payloadLength < 0L || payloadLength > MAX_WS_PAYLOAD_BYTES) {
+            return WsReadResult.CloseError(WS_CLOSE_MESSAGE_TOO_BIG)
+        }
+        val mask = readExactBytes(input, 4) ?: return WsReadResult.Eof
+        val payload = readExactBytes(input, payloadLength.toInt()) ?: return WsReadResult.Eof
         for (i in payload.indices) {
             payload[i] = (payload[i].toInt() xor mask[i and 3].toInt()).toByte()
         }
-        return WsFrame(opcode, payload)
+        return WsReadResult.Frame(fin = fin, opcode = opcode, payload = payload)
+    }
+
+    private fun decodeUtf8Strict(bytes: ByteArray): String? =
+        try {
+            StandardCharsets.UTF_8
+                .newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes))
+                .toString()
+        } catch (_: CharacterCodingException) {
+            null
+        }
+
+    private fun sendWsClose(
+        conn: ClientConnection,
+        code: Int,
+    ) {
+        val payload = byteArrayOf(((code ushr 8) and 0xFF).toByte(), (code and 0xFF).toByte())
+        conn.sendWsControl(WS_OPCODE_CLOSE, payload)
+    }
+
+    private fun isValidWebSocketKey(wsKey: String): Boolean {
+        if (wsKey.isEmpty() || wsKey.length > 64) return false
+        val decoded =
+            try {
+                Base64.getDecoder().decode(wsKey)
+            } catch (_: IllegalArgumentException) {
+                return false
+            }
+        return decoded.size == 16 && Base64.getEncoder().encodeToString(decoded) == wsKey
     }
 
     private fun computeWebSocketAccept(key: String): String {
@@ -935,17 +1226,51 @@ internal class LoopbackNativeGatewayHost(
         return result
     }
 
+    private class HeaderTooLargeException : IOException()
+
+    private sealed class HttpReadResult {
+        data class Request(
+            val data: HttpRequestData,
+        ) : HttpReadResult()
+
+        data class Error(
+            val status: Int,
+            val reason: String,
+            val error: String,
+        ) : HttpReadResult()
+
+        object Eof : HttpReadResult()
+    }
+
+    private sealed class WsReadResult {
+        data class Frame(
+            val fin: Boolean,
+            val opcode: Int,
+            val payload: ByteArray,
+        ) : WsReadResult()
+
+        data class CloseError(
+            val code: Int,
+        ) : WsReadResult()
+
+        object Timeout : WsReadResult()
+
+        object Eof : WsReadResult()
+    }
+
+    private data class PreparedPrompt(
+        val session: SessionState,
+        val admission: AdmissionState,
+        val userRowId: Long,
+        val receiptJson: JSONObject,
+    )
+
     private data class HttpRequestData(
         val method: String,
         val path: String,
         val query: Map<String, String>,
         val headers: Map<String, String>,
         val body: ByteArray,
-    )
-
-    private data class WsFrame(
-        val opcode: Int,
-        val payload: ByteArray,
     )
 
     private data class StoredMessage(
@@ -1003,6 +1328,8 @@ internal class LoopbackNativeGatewayHost(
         var status: String,
         var outcome: String? = null,
         var finalText: String? = null,
+        var userRowId: Long? = null,
+        var assistantRowId: Long? = null,
     ) {
         fun toReceiptJson(includeResult: Boolean): JSONObject {
             val ref =
@@ -1028,7 +1355,19 @@ internal class LoopbackNativeGatewayHost(
                     .put("ref", ref)
             outcome?.let { receipt.put("outcome", it) }
             if (includeResult && finalText != null) {
-                receipt.put("result", JSONObject().put("text", finalText))
+                val result = JSONObject().put("final_response", finalText)
+                val uId = userRowId
+                val aId = assistantRowId
+                if (uId != null && aId != null) {
+                    result.put(
+                        "persisted_turn",
+                        JSONObject()
+                            .put("user_row_id", uId)
+                            .put("final_assistant_row_id", aId)
+                            .put("row_ids", JSONArray().put(uId).put(aId)),
+                    )
+                }
+                receipt.put("result", result)
             }
             return receipt
         }
@@ -1127,18 +1466,38 @@ internal class LoopbackNativeGatewayHost(
         const val GATEWAY_PROTOCOL = "hermes-gateway-v1"
         const val TICKET_PROTOCOL_PREFIX = "hermes-gateway-ticket."
         const val WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+        const val WS_OPCODE_CONTINUATION = 0x0
         const val WS_OPCODE_TEXT = 0x1
+        const val WS_OPCODE_BINARY = 0x2
         const val WS_OPCODE_CLOSE = 0x8
         const val WS_OPCODE_PING = 0x9
         const val WS_OPCODE_PONG = 0xA
+        const val WS_CLOSE_PROTOCOL_ERROR = 1002
+        const val WS_CLOSE_UNSUPPORTED_DATA = 1003
+        const val WS_CLOSE_INVALID_UTF8 = 1007
+        const val WS_CLOSE_MESSAGE_TOO_BIG = 1009
         const val EXECUTION_GENERATION = 1L
         const val SLOW_TURN_MARKER = "SLOW_TURN"
         const val SLOW_TURN_CHUNK_INTERVAL_MS = 200L
         const val SLOW_TURN_MAX_CHUNKS = 300
         const val STOP_AWAIT_TIMEOUT_MS = 2_500L
+        const val HTTP_READ_TIMEOUT_MS = 10_000
+        const val WS_READ_TIMEOUT_MS = 15_000
+        const val MAX_CONCURRENT_CONNECTIONS = 32
+        const val MAX_CONCURRENT_TURNS = 16
         const val MAX_HEADER_LINE_BYTES = 4096
         const val MAX_HEADER_COUNT = 64
         const val MAX_HTTP_BODY_BYTES = 64 * 1024
         const val MAX_WS_PAYLOAD_BYTES = 1024 * 1024
+        val JOINABLE_HEADERS = setOf("connection", "sec-websocket-protocol")
+        val SINGLE_VALUE_HEADERS =
+            setOf(
+                "content-length",
+                "sec-websocket-key",
+                "sec-websocket-version",
+                "transfer-encoding",
+                "upgrade",
+                "x-hermes-gateway-ticket",
+            )
     }
 }

@@ -98,7 +98,12 @@ internal class PhoneBinding(
         withContext(Dispatchers.IO) {
             synchronized(this@PhoneBinding) {
                 if (registered || closed) throw GatewayIssue("closed")
-                registered = app.bindService(Intent().setComponent(component), this@PhoneBinding, Context.BIND_AUTO_CREATE)
+                registered =
+                    app.bindService(
+                        Intent().setComponent(component),
+                        this@PhoneBinding,
+                        Context.BIND_AUTO_CREATE,
+                    )
                 if (!registered) throw GatewayIssue("closed")
             }
         }
@@ -110,7 +115,9 @@ internal class PhoneBinding(
         withContext(Dispatchers.IO) {
             val info = JSONObject(call(PhoneProtocol.SETTINGS))
             val next = info.getString("instance")
-            if (!PhoneProtocol.instance.matches(next) || home.isNotEmpty() && home != next) throw GatewayIssue("changed")
+            if (!PhoneProtocol.instance.matches(next) || home.isNotEmpty() && home != next) {
+                throw GatewayIssue("changed")
+            }
             home = next
             val entries = info.getJSONArray("profiles")
             val saved =
@@ -172,7 +179,9 @@ internal class PhoneBinding(
                 }
             val response = JSONObject(payload)
             if (response.has("issue")) {
-                val issue = ServiceIssue.entries.firstOrNull { it.name == response.getString("issue") } ?: ServiceIssue.INVALID_RESPONSE
+                val issue =
+                    ServiceIssue.entries.firstOrNull { it.name == response.getString("issue") }
+                        ?: ServiceIssue.INVALID_RESPONSE
                 throw CatalogFailure(issue, response.optLong("retryAfterMs", 0L).takeIf { it > 0 })
             }
             val result = response.getJSONArray("models")
@@ -258,7 +267,9 @@ internal class PhoneBinding(
                         PhoneProtocol.UNPACKING, PhoneProtocol.STARTING -> progress(state)
                         PhoneProtocol.RUNNING -> {
                             result = info.getInt("port")
-                            relayGeneration = (info.opt("relayGeneration") as? String)?.takeIf(PhoneProtocol.instance::matches)
+                            relayGeneration =
+                                (info.opt("relayGeneration") as? String)
+                                    ?.takeIf(PhoneProtocol.instance::matches)
                         }
                         else -> throw GatewayIssue(state)
                     }

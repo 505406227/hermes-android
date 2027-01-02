@@ -425,7 +425,33 @@ class StandaloneRuntimeService : Service() {
                         }
                     }
                     throw IllegalStateException("Failed to start loopback standalone gateway", failure)
+                } catch (failure: IllegalStateException) {
+                    val invalidated =
+                        synchronized(runtimeLock) {
+                            val stale = state.stopped || state.gatewayHost !== host
+                            if (state.gatewayHost === host) {
+                                state.gatewayHost = null
+                            }
+                            stale
+                        }
+                    if (invalidated) {
+                        throw SecurityException("Standalone runtime denied: stopped", failure)
+                    }
+                    throw IllegalStateException("Failed to start loopback standalone gateway", failure)
                 }
+            val invalidated =
+                synchronized(runtimeLock) {
+                    state.stopped || state.gatewayHost !== host
+                }
+            if (invalidated) {
+                val finalStats = host.stopAndAwait()
+                synchronized(runtimeLock) {
+                    if (state.gatewayHost == null) {
+                        state.lastGatewayStats = finalStats
+                    }
+                }
+                throw SecurityException("Standalone runtime denied: stopped")
+            }
             val currentStats = host.stats()
             return RuntimeGatewayStartResponse(
                 port = boundPort,

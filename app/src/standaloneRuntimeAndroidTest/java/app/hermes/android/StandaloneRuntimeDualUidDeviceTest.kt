@@ -21,7 +21,11 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -32,9 +36,11 @@ import org.junit.FixMethodOrder
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.MethodSorters
+import java.net.Proxy
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -446,9 +452,22 @@ class StandaloneRuntimeDualUidDeviceTest {
     fun test06_ticketRevocationRejectsHttp401WhileGatewayStaysAliveForValidGrant() =
         runBlocking {
             val client = connectClient()
+            val wsClient =
+                OkHttpClient
+                    .Builder()
+                    .proxy(Proxy.NO_PROXY)
+                    .followRedirects(false)
+                    .followSslRedirects(false)
+                    .retryOnConnectionFailure(false)
+                    .connectTimeout(5, TimeUnit.SECONDS)
+                    .readTimeout(15, TimeUnit.SECONDS)
+                    .build()
             var accessA: PhoneAccess? = null
             var accessB: PhoneAccess? = null
             var wrongModeAccess: PhoneAccess? = null
+            var wsA: WebSocket? = null
+            var wsB: WebSocket? = null
+            var httpTicketWs: WebSocket? = null
             try {
                 val liveGen = readLiveMinGeneration(client)
                 val adminGrant = makeGrant("grant-s2-rev-admin", generation = liveGen + 1L)
@@ -459,10 +478,79 @@ class StandaloneRuntimeDualUidDeviceTest {
 
                 val ticketA = client.issueTicket(grantA, userId, deviceId, botScope, socket = false)
                 val ticketB = client.issueTicket(grantB, userId, deviceId, botScope, socket = false)
-                val wsOnlyTicket = client.issueTicket(grantB, userId, deviceId, botScope, socket = true)
+                val wsTicketA = client.issueTicket(grantA, userId, deviceId, botScope, socket = true)
+                val wsTicketB = client.issueTicket(grantB, userId, deviceId, botScope, socket = true)
                 assertTrue(PhoneProtocol.ticket.matches(ticketA.ticketId))
                 assertTrue(PhoneProtocol.ticket.matches(ticketB.ticketId))
-                assertTrue(PhoneProtocol.ticket.matches(wsOnlyTicket.ticketId))
+                assertTrue(PhoneProtocol.ticket.matches(wsTicketA.ticketId))
+                assertTrue(PhoneProtocol.ticket.matches(wsTicketB.ticketId))
+
+                val wsUrl = "http://127.0.0.1:${start.port}/api/ws"
+                val wsAReady = CountDownLatch(1)
+                val wsAClosed = CountDownLatch(1)
+                wsA =
+                    wsClient.newWebSocket(
+                        wsUpgradeRequest(wsUrl, wsTicketA.ticketId),
+                        object : WebSocketListener() {
+                            override fun onMessage(
+                                webSocket: WebSocket,
+                                text: String,
+                            ) {
+                                if (text.contains("gateway.ready")) {
+                                    wsAReady.countDown()
+                                }
+                            }
+
+                            override fun onClosed(
+                                webSocket: WebSocket,
+                                code: Int,
+                                reason: String,
+                            ) {
+                                wsAClosed.countDown()
+                            }
+
+                            override fun onFailure(
+                                webSocket: WebSocket,
+                                t: Throwable,
+                                response: Response?,
+                            ) {
+                                wsAClosed.countDown()
+                            }
+                        },
+                    )
+                val wsBReady = CountDownLatch(1)
+                val wsBPingOk = CountDownLatch(1)
+                val wsBFailed = AtomicBoolean(false)
+                wsB =
+                    wsClient.newWebSocket(
+                        wsUpgradeRequest(wsUrl, wsTicketB.ticketId),
+                        object : WebSocketListener() {
+                            override fun onMessage(
+                                webSocket: WebSocket,
+                                text: String,
+                            ) {
+                                val frame = runCatching { JSONObject(text) }.getOrNull() ?: return
+                                if (frame.optJSONObject("params")?.optString("type") == "gateway.ready") {
+                                    wsBReady.countDown()
+                                } else if (
+                                    frame.opt("id") == "ping-b" &&
+                                    frame.optJSONObject("result")?.optBoolean("ok") == true
+                                ) {
+                                    wsBPingOk.countDown()
+                                }
+                            }
+
+                            override fun onFailure(
+                                webSocket: WebSocket,
+                                t: Throwable,
+                                response: Response?,
+                            ) {
+                                wsBFailed.set(true)
+                            }
+                        },
+                    )
+                assertTrue("Grant A WS must open and become ready", wsAReady.await(5_000L, TimeUnit.MILLISECONDS))
+                assertTrue("Grant B WS must open and become ready", wsBReady.await(5_000L, TimeUnit.MILLISECONDS))
 
                 val revoke =
                     client.revokeGrant(
@@ -473,7 +561,22 @@ class StandaloneRuntimeDualUidDeviceTest {
                         targetGrantId = grantA.grantId,
                         bumpGeneration = false,
                     )
-                assertEquals(1, revoke.droppedTickets)
+                assertEquals(2, revoke.droppedTickets)
+
+                // Open WS socket for grant A must drop immediately while grant B's WS stays responsive.
+                assertTrue(
+                    "Open WS for revoked grant A must close after TX_REVOKE_GRANT",
+                    wsAClosed.await(5_000L, TimeUnit.MILLISECONDS),
+                )
+                assertTrue(
+                    "Grant B WS must accept ping after revoking grant A",
+                    wsB.send("""{"jsonrpc":"2.0","id":"ping-b","method":"ping","params":{}}"""),
+                )
+                assertTrue(
+                    "Grant B WS must remain alive and reply to ping",
+                    wsBPingOk.await(5_000L, TimeUnit.MILLISECONDS),
+                )
+                assertFalse("Grant B WS must not fail when grant A is revoked", wsBFailed.get())
 
                 // Revoked grant A immediately gets HTTP 401 -> GatewayGrantExpired through PhoneAccess.
                 accessA = PhoneAccess(start.home, start.port, staticTicketBinding(ticketA.ticketId))
@@ -489,7 +592,7 @@ class StandaloneRuntimeDualUidDeviceTest {
                 }
 
                 // Wrong-mode ticket (WS ticket presented on HTTP) is also rejected with HTTP 401.
-                wrongModeAccess = PhoneAccess(start.home, start.port, staticTicketBinding(wsOnlyTicket.ticketId))
+                wrongModeAccess = PhoneAccess(start.home, start.port, staticTicketBinding(wsTicketB.ticketId))
                 try {
                     wrongModeAccess.client.newCall(profilesReq).execute().close()
                     fail("WebSocket ticket presented on HTTP must fail with HTTP 401 / GatewayGrantExpired")
@@ -497,17 +600,61 @@ class StandaloneRuntimeDualUidDeviceTest {
                     // Expected mode mismatch rejection.
                 }
 
+                // Wrong-mode ticket (HTTP ticket with socket=false presented on /api/ws) must return HTTP 401.
+                val httpWsDone = CountDownLatch(1)
+                val httpWsOpened = AtomicBoolean(false)
+                val httpWsCode = AtomicInteger(0)
+                httpTicketWs =
+                    wsClient.newWebSocket(
+                        wsUpgradeRequest(wsUrl, ticketB.ticketId),
+                        object : WebSocketListener() {
+                            override fun onOpen(
+                                webSocket: WebSocket,
+                                response: Response,
+                            ) {
+                                httpWsOpened.set(true)
+                                httpWsDone.countDown()
+                            }
+
+                            override fun onClosed(
+                                webSocket: WebSocket,
+                                code: Int,
+                                reason: String,
+                            ) {
+                                httpWsDone.countDown()
+                            }
+
+                            override fun onFailure(
+                                webSocket: WebSocket,
+                                t: Throwable,
+                                response: Response?,
+                            ) {
+                                httpWsCode.set(response?.code ?: -1)
+                                httpWsDone.countDown()
+                            }
+                        },
+                    )
+                assertTrue("HTTP ticket WS probe must complete", httpWsDone.await(5_000L, TimeUnit.MILLISECONDS))
+                assertFalse("HTTP ticket must not upgrade on /api/ws", httpWsOpened.get())
+                assertEquals("HTTP ticket on /api/ws must be rejected with HTTP 401", 401, httpWsCode.get())
+
                 val stats = client.gatewayStats(adminGrant, userId, deviceId, botScope)
                 assertTrue("Gateway must stay alive after targeted grant revocation", stats.gatewayRunning)
-                assertTrue("Expected revokedTicketRejects >= 1", stats.revokedTicketRejects >= 1)
+                assertTrue("Expected revokedTicketRejects >= 2", stats.revokedTicketRejects >= 2)
 
-                // Grant B continues serving requests on the exact same running gateway port.
+                // Grant B continues serving HTTP requests on the exact same running gateway port.
                 accessB = PhoneAccess(start.home, start.port, staticTicketBinding(ticketB.ticketId))
                 val apiB = Api(context, accessB)
                 val directory = withTimeout(15_000L) { apiB.nativeGateway.profileDirectory() }
                 assertTrue(directory.profiles.contains("default"))
                 assertEquals("default", directory.defaultProfile)
             } finally {
+                wsA?.cancel()
+                wsB?.cancel()
+                httpTicketWs?.cancel()
+                wsClient.dispatcher.cancelAll()
+                wsClient.connectionPool.evictAll()
+                wsClient.dispatcher.executorService.shutdown()
                 accessA?.release()
                 accessB?.release()
                 wrongModeAccess?.release()
@@ -688,6 +835,16 @@ class StandaloneRuntimeDualUidDeviceTest {
                 rebound.close()
             }
         }
+
+    private fun wsUpgradeRequest(
+        wsUrl: String,
+        ticket: String,
+    ): Request =
+        Request
+            .Builder()
+            .url(wsUrl)
+            .header(WS_PROTOCOL_HEADER, "$GATEWAY_PROTOCOL, hermes-gateway-ticket.$ticket")
+            .build()
 
     private fun staticTicketBinding(ticket: String): PhoneGatewayBinding =
         object : PhoneGatewayBinding {

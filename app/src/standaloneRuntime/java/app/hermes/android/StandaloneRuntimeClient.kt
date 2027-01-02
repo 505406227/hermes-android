@@ -175,18 +175,21 @@ class StandaloneRuntimeSessionController {
 
     /** Transitions immediately to STOPPED, drops leases, and synchronously unbinds outside lock. */
     fun onConnectionLost(token: Long): Boolean {
-        val channel =
+        val (channel, shouldNotify) =
             synchronized(lock) {
                 if (sessionToken != token) return false
+                val notify = state != RuntimeConnectionState.STOPPED
                 val existing = activeChannel
                 activeChannel = null
                 activeLeases.clear()
                 revokedGrantIds.clear()
                 state = RuntimeConnectionState.STOPPED
-                existing
+                existing to notify
             }
         channel?.unbind()
-        onLost?.invoke()
+        if (shouldNotify) {
+            onLost?.invoke()
+        }
         return true
     }
 
@@ -232,7 +235,7 @@ class StandaloneRuntimeSessionController {
                 expectedBotScope = expectedBotScope,
                 socket = socket,
             )
-        val ticket = RuntimeTicketResponse.fromJsonString(raw)
+        val ticket = parseOrStop(token) { RuntimeTicketResponse.fromJsonString(raw) }
         synchronized(lock) {
             if (
                 sessionToken == token &&
@@ -264,7 +267,7 @@ class StandaloneRuntimeSessionController {
                 expectedDeviceId = expectedDeviceId,
                 expectedBotScope = expectedBotScope,
             )
-        return RuntimeGatewayStartResponse.fromJsonString(raw)
+        return parseOrStop(token) { RuntimeGatewayStartResponse.fromJsonString(raw) }
     }
 
     fun gatewayStats(
@@ -284,7 +287,7 @@ class StandaloneRuntimeSessionController {
                 expectedDeviceId = expectedDeviceId,
                 expectedBotScope = expectedBotScope,
             )
-        return RuntimeGatewayStatsResponse.fromJsonString(raw)
+        return parseOrStop(token) { RuntimeGatewayStatsResponse.fromJsonString(raw) }
     }
 
     fun revokeGrant(
@@ -339,7 +342,7 @@ class StandaloneRuntimeSessionController {
      * transport failure or malformed reply fails closed by clearing leases, transitioning to
      * STOPPED, and unbinding synchronously.
      */
-    override fun stop(
+    fun stop(
         grant: RuntimeIpcGrant,
         expectedUserId: String,
         expectedDeviceId: String,
@@ -460,19 +463,35 @@ class StandaloneRuntimeSessionController {
         return sessionToken to channel
     }
 
+    private inline fun <T> parseOrStop(
+        token: Long,
+        parse: () -> T,
+    ): T =
+        try {
+            parse()
+        } catch (security: SecurityException) {
+            throw security
+        } catch (failure: Exception) {
+            stopAndUnbindIfCurrent(token)
+            throw failure
+        }
+
     private fun stopAndUnbindIfCurrent(token: Long) {
-        val channel =
+        val (channel, shouldNotify) =
             synchronized(lock) {
                 if (sessionToken != token) return
+                val notify = state != RuntimeConnectionState.STOPPED
                 val existing = activeChannel
                 activeChannel = null
                 activeLeases.clear()
                 revokedGrantIds.clear()
                 state = RuntimeConnectionState.STOPPED
-                existing
+                existing to notify
             }
         channel?.unbind()
-        onLost?.invoke()
+        if (shouldNotify) {
+            onLost?.invoke()
+        }
     }
 
     private fun dropLeasesLocked(predicate: (RuntimeTicketResponse) -> Boolean) {
@@ -636,13 +655,7 @@ class StandaloneRuntimeClient(
     ): RuntimePingResponse {
         val expectedUid = synchronized(connectionLock) { verifiedRuntimeUid }
         val response = controller.ping(grant, expectedUserId, expectedDeviceId, expectedBotScope)
-        if (
-            response.serviceUid <= 0 ||
-            response.serviceUid == Process.myUid() ||
-            (expectedUid != null && response.serviceUid != expectedUid)
-        ) {
-            throw SecurityException("Standalone runtime returned unexpected or same-UID serviceUid")
-        }
+        verifyServiceUid(response.serviceUid, expectedUid)
         return response
     }
 
@@ -652,14 +665,19 @@ class StandaloneRuntimeClient(
         expectedDeviceId: String,
         expectedBotScope: String,
         socket: Boolean,
-    ): RuntimeTicketResponse =
-        controller.issueTicket(
-            grant = grant,
-            expectedUserId = expectedUserId,
-            expectedDeviceId = expectedDeviceId,
-            expectedBotScope = expectedBotScope,
-            socket = socket,
-        )
+    ): RuntimeTicketResponse {
+        val expectedUid = synchronized(connectionLock) { verifiedRuntimeUid }
+        val response =
+            controller.issueTicket(
+                grant = grant,
+                expectedUserId = expectedUserId,
+                expectedDeviceId = expectedDeviceId,
+                expectedBotScope = expectedBotScope,
+                socket = socket,
+            )
+        verifyServiceUid(response.serviceUid, expectedUid)
+        return response
+    }
 
     override fun startGateway(
         grant: RuntimeIpcGrant,
@@ -669,13 +687,7 @@ class StandaloneRuntimeClient(
     ): RuntimeGatewayStartResponse {
         val expectedUid = synchronized(connectionLock) { verifiedRuntimeUid }
         val response = controller.startGateway(grant, expectedUserId, expectedDeviceId, expectedBotScope)
-        if (
-            response.serviceUid <= 0 ||
-            response.serviceUid == Process.myUid() ||
-            (expectedUid != null && response.serviceUid != expectedUid)
-        ) {
-            throw SecurityException("Standalone runtime returned unexpected or same-UID serviceUid")
-        }
+        verifyServiceUid(response.serviceUid, expectedUid)
         return response
     }
 
@@ -729,6 +741,19 @@ class StandaloneRuntimeClient(
             }
         controller.close()
         handle?.unbindOnce()
+    }
+
+    private fun verifyServiceUid(
+        serviceUid: Int,
+        expectedUid: Int?,
+    ) {
+        if (
+            serviceUid <= 0 ||
+            serviceUid == Process.myUid() ||
+            (expectedUid != null && serviceUid != expectedUid)
+        ) {
+            throw SecurityException("Standalone runtime returned unexpected or same-UID serviceUid")
+        }
     }
 
     private fun clearCurrentConnectionIfSame(handle: BindingHandle) {

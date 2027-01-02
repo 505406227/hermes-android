@@ -60,12 +60,20 @@ data class RuntimePingResponse(
                 "Invalid ping response length"
             }
             val json = JSONObject(raw)
+            val serviceUid = json.getInt("serviceUid")
+            val callingUid = json.getInt("callingUid")
+            val minGeneration = json.getLong("minGeneration")
+            val activeTicketCount = json.getInt("activeTicketCount")
+            require(serviceUid > 0) { "serviceUid must be positive" }
+            require(callingUid > 0) { "callingUid must be positive" }
+            require(minGeneration >= 0L) { "minGeneration must not be negative" }
+            require(activeTicketCount >= 0) { "activeTicketCount must not be negative" }
             return RuntimePingResponse(
-                serviceUid = json.getInt("serviceUid"),
-                callingUid = json.getInt("callingUid"),
+                serviceUid = serviceUid,
+                callingUid = callingUid,
                 stopped = json.getBoolean("stopped"),
-                minGeneration = json.getLong("minGeneration"),
-                activeTicketCount = json.getInt("activeTicketCount"),
+                minGeneration = minGeneration,
+                activeTicketCount = activeTicketCount,
             )
         }
     }
@@ -100,15 +108,31 @@ data class RuntimeTicketResponse(
             val json = JSONObject(raw)
             val ticketId = json.getString("ticketId")
             val grantId = json.getString("grantId")
+            val generation = json.getLong("generation")
+            val expiresAtEpochMs = json.getLong("expiresAtEpochMs")
+            val serviceUid = json.getInt("serviceUid")
+            val callingUid = json.getInt("callingUid")
+            val socket =
+                if (json.has("socket")) {
+                    val rawSocket = json.get("socket")
+                    require(rawSocket is Boolean) { "socket must be a boolean" }
+                    rawSocket
+                } else {
+                    false
+                }
             require(ticketId.isNotBlank() && grantId.isNotBlank()) { "Ticket identifiers must not be blank" }
+            require(generation >= 0L) { "generation must not be negative" }
+            require(expiresAtEpochMs > 0L) { "expiresAtEpochMs must be positive" }
+            require(serviceUid > 0) { "serviceUid must be positive" }
+            require(callingUid > 0) { "callingUid must be positive" }
             return RuntimeTicketResponse(
                 ticketId = ticketId,
                 grantId = grantId,
-                generation = json.getLong("generation"),
-                expiresAtEpochMs = json.getLong("expiresAtEpochMs"),
-                serviceUid = json.getInt("serviceUid"),
-                callingUid = json.getInt("callingUid"),
-                socket = json.optBoolean("socket", false),
+                generation = generation,
+                expiresAtEpochMs = expiresAtEpochMs,
+                serviceUid = serviceUid,
+                callingUid = callingUid,
+                socket = socket,
             )
         }
     }
@@ -133,10 +157,14 @@ data class RuntimeRevokeResponse(
                 "Invalid revoke response length"
             }
             val json = JSONObject(raw)
+            val minGeneration = json.getLong("minGeneration")
+            val droppedTickets = json.getInt("droppedTickets")
+            require(minGeneration >= 0L) { "minGeneration must not be negative" }
+            require(droppedTickets >= 0) { "droppedTickets must not be negative" }
             return RuntimeRevokeResponse(
                 revokedGrantId = json.getString("revokedGrantId"),
-                minGeneration = json.getLong("minGeneration"),
-                droppedTickets = json.getInt("droppedTickets"),
+                minGeneration = minGeneration,
+                droppedTickets = droppedTickets,
             )
         }
     }
@@ -165,12 +193,20 @@ data class RuntimeStopResponse(
                 "Invalid stop response length"
             }
             val json = JSONObject(raw)
+            val droppedTickets = json.getInt("droppedTickets")
+            val minGeneration = json.getLong("minGeneration")
+            val serviceUid = json.getInt("serviceUid")
+            val callingUid = json.getInt("callingUid")
+            require(droppedTickets >= 0) { "droppedTickets must not be negative" }
+            require(minGeneration >= 0L) { "minGeneration must not be negative" }
+            require(serviceUid > 0) { "serviceUid must be positive" }
+            require(callingUid > 0) { "callingUid must be positive" }
             return RuntimeStopResponse(
                 stopped = json.getBoolean("stopped"),
-                droppedTickets = json.getInt("droppedTickets"),
-                minGeneration = json.getLong("minGeneration"),
-                serviceUid = json.getInt("serviceUid"),
-                callingUid = json.getInt("callingUid"),
+                droppedTickets = droppedTickets,
+                minGeneration = minGeneration,
+                serviceUid = serviceUid,
+                callingUid = callingUid,
             )
         }
     }
@@ -201,16 +237,18 @@ data class RuntimeGatewayStartResponse(
             val json = JSONObject(raw)
             val port = json.getInt("port")
             val home = json.getString("home")
+            val serviceUid = json.getInt("serviceUid")
             val activeTurnCount = json.getInt("activeTurnCount")
             require(port in 1..65535) { "Gateway port out of range" }
             require(home.isNotBlank() && StandaloneRuntimeProtocol.isValidIdentifier(home)) {
                 "Invalid gateway home identifier"
             }
+            require(serviceUid > 0) { "serviceUid must be positive" }
             require(activeTurnCount >= 0) { "activeTurnCount must not be negative" }
             return RuntimeGatewayStartResponse(
                 port = port,
                 home = home,
-                serviceUid = json.getInt("serviceUid"),
+                serviceUid = serviceUid,
                 gatewayRunning = json.getBoolean("gatewayRunning"),
                 activeTurnCount = activeTurnCount,
             )
