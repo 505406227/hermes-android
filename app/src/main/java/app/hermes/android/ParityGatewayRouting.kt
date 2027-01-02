@@ -287,6 +287,35 @@ internal fun formatOAuthExpiryDisplay(
         Instant.ofEpochSecond(epoch).atZone(zoneId).format(oauthExpiryFormatter)
     } ?: state.expiresAt?.takeIf { it.isNotBlank() }
 
+internal fun GatewayConnectionsRegistry.toStartupPolicySnapshot(
+    activeOrigin: HttpUrl,
+    isLocalPhone: Boolean,
+): GatewayStartupPolicySnapshot? {
+    if (surfaceUnsupported) return null
+    val byId = connections.associateBy { it.id }
+
+    fun originOf(conn: SavedGatewayConnection?): String? {
+        if (conn == null) return null
+        val candidate =
+            when (conn.kind) {
+                GatewayConnectionKind.URL,
+                GatewayConnectionKind.CLOUD,
+                -> conn.url
+                GatewayConnectionKind.LOCAL -> activeOrigin.toString().takeUnless { isLocalPhone }
+                GatewayConnectionKind.SSH -> null
+            }
+        return normalizeGatewayStartupOriginKey(candidate)
+    }
+
+    val primary = primaryId?.let(byId::get) ?: connections.firstOrNull { it.isPrimary }
+    val lastUsed = lastUsedId?.let(byId::get)
+    return GatewayStartupPolicySnapshot(
+        mode = launchMode,
+        primaryOrigin = originOf(primary),
+        lastUsedOrigin = originOf(lastUsed),
+    )
+}
+
 @Composable
 internal fun ParityGatewayConnectionsRoute(
     api: Api,
@@ -370,6 +399,15 @@ internal fun ParityGatewayConnectionsRoute(
             )
     }
 
+    fun mirrorLaunchPolicy(registry: GatewayConnectionsRegistry) {
+        val dashboard = DashboardSessions.get(context)
+        val stillActive =
+            if (api.phone != null) dashboard.selected == null else dashboard.selected?.origin == api.origin
+        if (!stillActive) return
+        val snapshot = registry.toStartupPolicySnapshot(api.origin, api.phone != null) ?: return
+        dashboard.saveGatewayLaunchPolicy(snapshot)
+    }
+
     suspend fun loadAll(
         preserveError: Boolean = false,
         afterCloudAction: Boolean = false,
@@ -380,6 +418,7 @@ internal fun ParityGatewayConnectionsRoute(
         return cancellableRunCatching {
             val registry = client.listConnections()
             if (!statusGuard.isRegistryCurrent(epoch)) return@cancellableRunCatching
+            mirrorLaunchPolicy(registry)
             val validIds = registry.connections.mapTo(mutableSetOf()) { it.id }
             val activeId = resolveActiveGatewayConnectionId(registry.connections, api.origin, api.phone != null)
             val surfaceNotice =
@@ -441,30 +480,66 @@ internal fun ParityGatewayConnectionsRoute(
             object : GatewayConnectionActions {
                 override suspend fun refreshAll() = loadAll()
 
-                override suspend fun saveConnection(draft: GatewayConnectionDraft) =
-                    cancellableRunCatching { client.saveConnection(draft) }.onSuccess {
-                        statusGuard.nextRegistryEpoch()
-                        uiState = uiState.copy(registry = it.registry, loading = false)
-                    }
+                override suspend fun saveConnection(draft: GatewayConnectionDraft): Result<GatewaySaveResult> {
+                    val epoch = statusGuard.nextRegistryEpoch()
+                    return cancellableRunCatching { client.saveConnection(draft) }
+                        .onSuccess {
+                            if (statusGuard.isRegistryCurrent(epoch)) {
+                                uiState = uiState.copy(registry = it.registry, loading = false)
+                                mirrorLaunchPolicy(it.registry)
+                            }
+                        }.onFailure {
+                            if (statusGuard.isRegistryCurrent(epoch) && uiState.loading) {
+                                uiState = uiState.copy(loading = false)
+                            }
+                        }
+                }
 
-                override suspend fun deleteConnection(connectionId: String) =
-                    cancellableRunCatching { client.deleteConnection(connectionId) }.onSuccess {
-                        statusGuard.nextRegistryEpoch()
-                        uiState = uiState.copy(registry = it, loading = false)
-                        pruneRemovedConnections(it.connections.mapTo(mutableSetOf()) { conn -> conn.id })
-                    }
+                override suspend fun deleteConnection(connectionId: String): Result<GatewayConnectionsRegistry> {
+                    val epoch = statusGuard.nextRegistryEpoch()
+                    return cancellableRunCatching { client.deleteConnection(connectionId) }
+                        .onSuccess {
+                            if (statusGuard.isRegistryCurrent(epoch)) {
+                                uiState = uiState.copy(registry = it, loading = false)
+                                pruneRemovedConnections(it.connections.mapTo(mutableSetOf()) { conn -> conn.id })
+                                mirrorLaunchPolicy(it)
+                            }
+                        }.onFailure {
+                            if (statusGuard.isRegistryCurrent(epoch) && uiState.loading) {
+                                uiState = uiState.copy(loading = false)
+                            }
+                        }
+                }
 
-                override suspend fun setPrimary(connectionId: String) =
-                    cancellableRunCatching { client.setPrimary(connectionId) }.onSuccess {
-                        statusGuard.nextRegistryEpoch()
-                        uiState = uiState.copy(registry = it, loading = false)
-                    }
+                override suspend fun setPrimary(connectionId: String): Result<GatewayConnectionsRegistry> {
+                    val epoch = statusGuard.nextRegistryEpoch()
+                    return cancellableRunCatching { client.setPrimary(connectionId) }
+                        .onSuccess {
+                            if (statusGuard.isRegistryCurrent(epoch)) {
+                                uiState = uiState.copy(registry = it, loading = false)
+                                mirrorLaunchPolicy(it)
+                            }
+                        }.onFailure {
+                            if (statusGuard.isRegistryCurrent(epoch) && uiState.loading) {
+                                uiState = uiState.copy(loading = false)
+                            }
+                        }
+                }
 
-                override suspend fun setLaunchMode(mode: GatewayLaunchMode) =
-                    cancellableRunCatching { client.setLaunchMode(mode) }.onSuccess {
-                        statusGuard.nextRegistryEpoch()
-                        uiState = uiState.copy(registry = it, loading = false)
-                    }
+                override suspend fun setLaunchMode(mode: GatewayLaunchMode): Result<GatewayConnectionsRegistry> {
+                    val epoch = statusGuard.nextRegistryEpoch()
+                    return cancellableRunCatching { client.setLaunchMode(mode) }
+                        .onSuccess {
+                            if (statusGuard.isRegistryCurrent(epoch)) {
+                                uiState = uiState.copy(registry = it, loading = false)
+                                mirrorLaunchPolicy(it)
+                            }
+                        }.onFailure {
+                            if (statusGuard.isRegistryCurrent(epoch) && uiState.loading) {
+                                uiState = uiState.copy(loading = false)
+                            }
+                        }
+                }
 
                 override suspend fun testConnection(connectionId: String): Result<GatewayProbeResult> {
                     uiState = uiState.copy(probingIds = uiState.probingIds + connectionId)
@@ -510,6 +585,7 @@ internal fun ParityGatewayConnectionsRoute(
                                         if (dashboard.isSwitchCurrent(ticket)) {
                                             statusGuard.nextRegistryEpoch()
                                             uiState = uiState.copy(registry = updated, loading = false)
+                                            mirrorLaunchPolicy(updated)
                                         }
                                     }
                                 } else {
@@ -525,6 +601,7 @@ internal fun ParityGatewayConnectionsRoute(
                                         if (dashboard.isSwitchCurrent(ticket)) {
                                             statusGuard.nextRegistryEpoch()
                                             uiState = uiState.copy(registry = updated, loading = false)
+                                            mirrorLaunchPolicy(updated)
                                         }
                                     }
                                     return@cancellableRunCatching
@@ -540,6 +617,12 @@ internal fun ParityGatewayConnectionsRoute(
                                 when {
                                     switchError == DashboardSessions.SWITCH_CANCELLED -> Unit
                                     switchError == null -> {
+                                        if (dashboard.selected?.origin == plan.server.origin && uiState.registry.connections.isNotEmpty()) {
+                                            uiState.registry
+                                                .toStartupPolicySnapshot(api.origin, api.phone != null)
+                                                ?.copy(lastUsedOrigin = normalizeGatewayStartupOriginKey(plan.server.originKey))
+                                                ?.let(dashboard::saveGatewayLaunchPolicy)
+                                        }
                                         uiState = uiState.copy(activeConnectionId = connection.id, notice = "已切换到「${plan.label}」")
                                         onBack()
                                     }

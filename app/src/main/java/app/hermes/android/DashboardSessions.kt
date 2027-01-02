@@ -373,7 +373,12 @@ internal class DashboardSessions(
                 store.deselect()
                 selected = null
             } else {
-                select(site)
+                val target =
+                    store
+                        .resolveStartupServer(servers, site, store.launchPolicy(), ::hasSavedCredentials)
+                        ?.takeIf { !it.isCleartextHttp && it in servers }
+                        ?: site
+                select(target)
             }
         }
         if (account == null && legacyOffer == null) {
@@ -1016,6 +1021,12 @@ internal class DashboardSessions(
             ephemeral?.let { closeSecondary(server, it) }
         }
     }
+
+    internal fun saveGatewayLaunchPolicy(snapshot: GatewayStartupPolicySnapshot) {
+        store.saveLaunchPolicy(snapshot)
+    }
+
+    private fun hasSavedCredentials(server: DashboardServer): Boolean = savedServerCredentialUserId(server) != null
 
     fun savedServerCredentialUserId(server: DashboardServer): String? {
         credentialRevision

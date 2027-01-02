@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import androidx.core.content.edit
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.util.Locale
 
 internal enum class DashboardTransportSecurity(
     val badgeLabel: String,
@@ -191,6 +192,19 @@ internal fun parseDashboardServer(
     return DashboardServerInput.Valid(server, DashboardTransportSecurity.HTTPS)
 }
 
+internal data class GatewayStartupPolicySnapshot(
+    val mode: GatewayLaunchMode,
+    val primaryOrigin: String? = null,
+    val lastUsedOrigin: String? = null,
+)
+
+internal fun normalizeGatewayStartupOriginKey(raw: String?): String? {
+    if (raw == null || raw.any { it.isISOControl() || it.category == CharCategory.FORMAT }) return null
+    val trimmed = raw.trim().takeIf(String::isNotEmpty) ?: return null
+    val parsed = parseDashboardServer(trimmed, allowConfirmedPrivateHttp = false) as? DashboardServerInput.Valid ?: return null
+    return parsed.server.takeUnless { it.isCleartextHttp }?.originKey
+}
+
 internal class DashboardServerStore(
     private val prefs: SharedPreferences,
 ) {
@@ -309,6 +323,98 @@ internal class DashboardServerStore(
         synchronized(prefs) { prefs.edit { remove("active") } }
     }
 
+    fun saveLaunchPolicy(snapshot: GatewayStartupPolicySnapshot) {
+        val primaryOrigin = normalizeGatewayStartupOriginKey(snapshot.primaryOrigin)
+        val lastUsedOrigin = normalizeGatewayStartupOriginKey(snapshot.lastUsedOrigin)
+        synchronized(prefs) {
+            prefs.edit {
+                putString(LAUNCH_MODE_KEY, snapshot.mode.wireValue)
+                if (primaryOrigin != null) {
+                    putString(LAUNCH_PRIMARY_ORIGIN_KEY, primaryOrigin)
+                } else {
+                    remove(LAUNCH_PRIMARY_ORIGIN_KEY)
+                }
+                if (lastUsedOrigin != null) {
+                    putString(LAUNCH_LAST_USED_ORIGIN_KEY, lastUsedOrigin)
+                } else {
+                    remove(LAUNCH_LAST_USED_ORIGIN_KEY)
+                }
+            }
+        }
+    }
+
+    fun launchPolicy(): GatewayStartupPolicySnapshot? =
+        synchronized(prefs) {
+            val rawMode = safeString(LAUNCH_MODE_KEY)?.trim()?.takeIf(String::isNotEmpty) ?: return@synchronized null
+            val mode =
+                when (rawMode.lowercase(Locale.ROOT)) {
+                    "last-used", "last_used" -> GatewayLaunchMode.LAST_USED
+                    "primary", "default" -> GatewayLaunchMode.PRIMARY
+                    else -> return@synchronized null
+                }
+            val rawPrimary = safeString(LAUNCH_PRIMARY_ORIGIN_KEY)
+            val rawLastUsed = safeString(LAUNCH_LAST_USED_ORIGIN_KEY)
+            val primaryOrigin = normalizeGatewayStartupOriginKey(rawPrimary)
+            val lastUsedOrigin = normalizeGatewayStartupOriginKey(rawLastUsed)
+            val clearPrimary = rawPrimary != null && primaryOrigin == null
+            val clearLastUsed = rawLastUsed != null && lastUsedOrigin == null
+            if (clearPrimary || clearLastUsed) {
+                prefs.edit {
+                    if (clearPrimary) remove(LAUNCH_PRIMARY_ORIGIN_KEY)
+                    if (clearLastUsed) remove(LAUNCH_LAST_USED_ORIGIN_KEY)
+                }
+            }
+            GatewayStartupPolicySnapshot(
+                mode = mode,
+                primaryOrigin = primaryOrigin,
+                lastUsedOrigin = lastUsedOrigin,
+            )
+        }
+
+    fun resolveStartupServer(
+        servers: List<DashboardServer>,
+        active: DashboardServer?,
+        policy: GatewayStartupPolicySnapshot?,
+        hasCredentials: (DashboardServer) -> Boolean,
+    ): DashboardServer? {
+        // Never override fresh install, phone local mode, or reject-cleartext invariants.
+        if (active == null || active.isCleartextHttp) return null
+        if (policy == null) return active
+        val normalizedPrimary = normalizeGatewayStartupOriginKey(policy.primaryOrigin)
+        val normalizedLastUsed = normalizeGatewayStartupOriginKey(policy.lastUsedOrigin)
+        if (normalizedPrimary == null && normalizedLastUsed == null) return active
+        val candidateOrigins = setOfNotNull(normalizedPrimary, normalizedLastUsed)
+        val eligible =
+            servers
+                .distinct()
+                .filter { !it.isCleartextHttp && it.originKey in candidateOrigins && hasCredentials(it) }
+        if (eligible.isEmpty()) return active
+        val eligibleByOrigin = eligible.associateBy { it.originKey }
+        val registry =
+            GatewayConnectionsRegistry(
+                connections =
+                    eligible.map { server ->
+                        SavedGatewayConnection(
+                            id = server.originKey,
+                            label = server.display,
+                            kind = GatewayConnectionKind.URL,
+                            url = server.display,
+                            isPrimary = server.originKey == normalizedPrimary,
+                            hasToken = true,
+                        )
+                    },
+                primaryId = normalizedPrimary,
+                lastUsedId = normalizedLastUsed,
+                launchMode = policy.mode,
+            )
+        val resolved =
+            GatewayLaunchResolver.resolveStartupTarget(
+                registry = registry,
+                localFallbackId = active.originKey,
+            ) ?: return active
+        return eligibleByOrigin[resolved.id] ?: active
+    }
+
     /** Forget the address in this list. Credentials and account files have independent lifetimes. */
     fun remove(server: DashboardServer) {
         synchronized(prefs) {
@@ -323,7 +429,19 @@ internal class DashboardServerStore(
                     "label.${server.originKey}" to null,
                 )
             if (safeString("active") == server.originKey) fields["active"] = null
+            if (normalizeGatewayStartupOriginKey(safeString(LAUNCH_PRIMARY_ORIGIN_KEY)) == server.originKey) {
+                fields[LAUNCH_PRIMARY_ORIGIN_KEY] = null
+            }
+            if (normalizeGatewayStartupOriginKey(safeString(LAUNCH_LAST_USED_ORIGIN_KEY)) == server.originKey) {
+                fields[LAUNCH_LAST_USED_ORIGIN_KEY] = null
+            }
             check(prefs.commitOrRestore(fields)) { "未能保存服务器列表" }
         }
+    }
+
+    private companion object {
+        const val LAUNCH_MODE_KEY = "gateway_launch_mode"
+        const val LAUNCH_PRIMARY_ORIGIN_KEY = "gateway_launch_primary_origin"
+        const val LAUNCH_LAST_USED_ORIGIN_KEY = "gateway_launch_last_used_origin"
     }
 }
