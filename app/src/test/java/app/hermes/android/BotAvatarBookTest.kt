@@ -594,7 +594,7 @@ class BotAvatarBookTest {
         }
 
     @Test
-    fun permittedThrowsAfterSaveAndFailedRollbackKeepsNextFileAndAttachesSuppressedFailure() =
+    fun permittedThrowsAfterSaveAndFailedRollbackKeepsNextFileAndWrapsCause() =
         runBlocking {
             val dir = temporary.newFolder()
             val armed = AtomicBoolean(false)
@@ -633,9 +633,8 @@ class BotAvatarBookTest {
             val thrown = checkNotNull(result.exceptionOrNull())
             assertTrue("Expected IllegalStateException, got $thrown", thrown is IllegalStateException)
             assertEquals("头像已写入但未能撤销，请重新打开查看", thrown.message)
-            val cause = checkNotNull(thrown.cause)
-            assertTrue("Expected IllegalStateException(${boom.message}), got $cause", cause is IllegalStateException)
-            assertEquals(boom.message, cause.message)
+            val rootCause = generateSequence(thrown.cause) { it.cause }.lastOrNull()
+            assertTrue("Expected root cause === boom in $thrown", rootCause === boom)
             assertEquals(3, armedCommits.get())
             assertEquals(prior, book.choice("bot"))
             assertEquals(next, BotAvatarBook(prefs, dir).choice("bot"))
