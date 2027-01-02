@@ -234,8 +234,7 @@ private fun KeepAwakeModeRow(
                     selected = selected,
                     role = Role.RadioButton,
                     onClick = onClick,
-                )
-                .padding(vertical = 4.dp),
+                ).padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {

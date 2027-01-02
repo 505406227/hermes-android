@@ -363,7 +363,8 @@ internal fun NavigationOverlay.Page.targetsSlashDraft(
         activeOverlay = navigation.overlay,
         editorOwnerProfile = editor?.owner?.profile,
         boundProfile = boundProfile,
-    ) && targetsDraft(navigation, editor, session, access, boundProfile)
+    ) &&
+        targetsDraft(navigation, editor, session, access, boundProfile)
 
 internal fun shouldRevealChatForPreparedDraft(route: ParityRoute?): Boolean =
     route is ParityRoute.WorkspaceFiles ||

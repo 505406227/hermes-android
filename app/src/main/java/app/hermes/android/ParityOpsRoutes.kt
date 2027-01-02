@@ -151,7 +151,10 @@ internal fun applyVaultConfigRefresh(
     val vaultOk = results.vault.getOrNull()
     val vaultErr =
         if (results.vault.isFailure) {
-            results.vault.exceptionOrNull()?.message?.takeIf(String::isNotBlank) ?: "读取保险箱失败"
+            results.vault
+                .exceptionOrNull()
+                ?.message
+                ?.takeIf(String::isNotBlank) ?: "读取保险箱失败"
         } else {
             null
         }
@@ -170,7 +173,10 @@ internal fun applyVaultConfigRefresh(
             } else {
                 nextSources = current.vault.sources
                 nextVaultSourcesError =
-                    results.vaultSources.exceptionOrNull()?.message?.takeIf(String::isNotBlank)
+                    results.vaultSources
+                        .exceptionOrNull()
+                        ?.message
+                        ?.takeIf(String::isNotBlank)
                         ?: "读取保险箱来源失败"
             }
         }
@@ -189,7 +195,10 @@ internal fun applyVaultConfigRefresh(
     val envOk = results.env.getOrNull()
     val envErr =
         if (results.env.isFailure) {
-            results.env.exceptionOrNull()?.message?.takeIf(String::isNotBlank) ?: "读取环境变量失败"
+            results.env
+                .exceptionOrNull()
+                ?.message
+                ?.takeIf(String::isNotBlank) ?: "读取环境变量失败"
         } else {
             null
         }
@@ -197,7 +206,10 @@ internal fun applyVaultConfigRefresh(
     val yamlOk = results.yaml.getOrNull()
     val yamlErr =
         if (results.yaml.isFailure) {
-            results.yaml.exceptionOrNull()?.message?.takeIf(String::isNotBlank) ?: "读取 YAML 配置失败"
+            results.yaml
+                .exceptionOrNull()
+                ?.message
+                ?.takeIf(String::isNotBlank) ?: "读取 YAML 配置失败"
         } else {
             null
         }
@@ -214,7 +226,10 @@ internal fun applyVaultConfigRefresh(
     val opsOk = results.opsCheckpoints.getOrNull()
     val opsErr =
         if (results.opsCheckpoints.isFailure) {
-            results.opsCheckpoints.exceptionOrNull()?.message?.takeIf(String::isNotBlank) ?: "读取检查点存储失败"
+            results.opsCheckpoints
+                .exceptionOrNull()
+                ?.message
+                ?.takeIf(String::isNotBlank) ?: "读取检查点存储失败"
         } else {
             null
         }
@@ -222,7 +237,10 @@ internal fun applyVaultConfigRefresh(
     val whOk = results.webhooks.getOrNull()
     val whErr =
         if (results.webhooks.isFailure) {
-            results.webhooks.exceptionOrNull()?.message?.takeIf(String::isNotBlank) ?: "读取 Webhook 配置失败"
+            results.webhooks
+                .exceptionOrNull()
+                ?.message
+                ?.takeIf(String::isNotBlank) ?: "读取 Webhook 配置失败"
         } else {
             null
         }
@@ -614,7 +632,10 @@ internal fun ParityVaultAndConfigRoute(
             }
         },
         onRemoveVaultEntry = { id ->
-            val entryName = uiState.vault.items.firstOrNull { it.id == id }?.name
+            val entryName =
+                uiState.vault.items
+                    .firstOrNull { it.id == id }
+                    ?.name
             runVaultMutation {
                 verifyVaultEntryRemoved(client.removeVaultEntry(id), entryName)
             }

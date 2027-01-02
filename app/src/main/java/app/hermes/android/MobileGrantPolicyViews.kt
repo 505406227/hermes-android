@@ -2617,7 +2617,7 @@ internal fun MobileGrantEditorDialog(
                                     permissionItems,
                                     folderPickerVisible =
                                         capability == MobileCapability.FILES &&
-                                        (fileTier == FileAccessTier.SPECIFIC_FOLDERS || fileTier == FileAccessTier.ALL_FILES),
+                                            (fileTier == FileAccessTier.SPECIFIC_FOLDERS || fileTier == FileAccessTier.ALL_FILES),
                                 ),
                         )
 

@@ -342,7 +342,7 @@ internal class KeepAwakeController(
             val hasRun = activeRunIds.isNotEmpty()
             releaseNow =
                 current.cpuWakeLockHeld &&
-                    (safePolicy.mode != PhoneKeepAwakeMode.CPU_PARTIAL_WHILE_RUNNING || !hasRun || guardReason != null)
+                (safePolicy.mode != PhoneKeepAwakeMode.CPU_PARTIAL_WHILE_RUNNING || !hasRun || guardReason != null)
             val shouldAcquireCpu =
                 safePolicy.mode == PhoneKeepAwakeMode.CPU_PARTIAL_WHILE_RUNNING &&
                     hasRun &&
@@ -627,12 +627,13 @@ internal class KeepAwakeController(
                 }
                 ++remoteRevision
             }
-        val transport = remoteTransport
-            ?: return _state.value.remoteHost.copy(
-                serverOrigin = normalized,
-                supported = false,
-                mode = RemoteHostKeepAwakeMode.UNSUPPORTED,
-            )
+        val transport =
+            remoteTransport
+                ?: return _state.value.remoteHost.copy(
+                    serverOrigin = normalized,
+                    supported = false,
+                    mode = RemoteHostKeepAwakeMode.UNSUPPORTED,
+                )
         val result =
             try {
                 transport.fetchStatus(normalized)
