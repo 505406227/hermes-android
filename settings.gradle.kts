@@ -22,3 +22,6 @@ dependencyResolutionManagement {
 }
 rootProject.name = "HermesAndroid"
 include(":app")
+if (providers.gradleProperty("enableStandaloneRuntime").orNull == "true") {
+    include(":runtime-contract", ":runtime")
+}

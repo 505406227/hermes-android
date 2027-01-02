@@ -28,6 +28,7 @@ val archive = payload.resolve("runtime.tar.gz")
 val runtimeFiles = layout.buildDirectory.dir("embedded/$abi")
 
 val pythonExecutable = providers.gradleProperty("python").orElse("python")
+val enableStandaloneRuntime = providers.gradleProperty("enableStandaloneRuntime").orNull == "true"
 
 // Verify the build-host Python matches root `.python-version` only when Python-backed tasks run
 // (never during `./gradlew help` or `./gradlew tasks`), while preserving ABI/runtime task caches.
@@ -290,6 +291,17 @@ android {
                 .asFile.path,
         )
     }
+    if (enableStandaloneRuntime) {
+        sourceSets.getByName("main") {
+            kotlin.directories.add("src/standaloneRuntime/java")
+        }
+        sourceSets.getByName("test") {
+            kotlin.directories.add("src/standaloneRuntimeTest/java")
+        }
+        sourceSets.getByName("androidTest") {
+            kotlin.directories.add("src/standaloneRuntimeAndroidTest/java")
+        }
+    }
     packaging.jniLibs {
         useLegacyPackaging = true
         keepDebugSymbols += "**/*.so"
@@ -360,6 +372,12 @@ android {
     }
 }
 
+if (enableStandaloneRuntime) {
+    androidComponents.onVariants { variant ->
+        variant.sources.manifests.addStaticManifestFile("src/standaloneRuntime/AndroidManifest.xml")
+    }
+}
+
 // Check every source set. A changed file loses its entire previous baseline.
 val observedKtlint = layout.buildDirectory.file("ktlint/observed.xml")
 val reviewedKtlint = layout.buildDirectory.file("ktlint/reviewed.xml")
@@ -409,6 +427,12 @@ tasks.register("writeKotlinPsiAuditClasspath") {
 
 dependencies {
     kotlinPsiAuditClasspath("org.jetbrains.kotlin:kotlin-compiler-embeddable:${libs.versions.kotlin.get()}")
+    if (enableStandaloneRuntime) {
+        implementation(project(":runtime-contract")) {
+            // Android ships org.json on the bootclasspath; unit tests pull real org.json via testImplementation.
+            exclude(group = "org.json", module = "json")
+        }
+    }
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.foundation)

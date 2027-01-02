@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="app.hermes.android.permission.BIND_STANDALONE_RUNTIME" />
+
+    <queries>
+        <package android:name="app.hermes.android.runtime" />
+        <package android:name="app.hermes.android.runtime.debug" />
+    </queries>
+</manifest>
