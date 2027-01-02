@@ -670,22 +670,22 @@ class ReplyFillLiveServiceDeviceTest {
 
         if (!alreadyListed || originalAccessibilityEnabled != "1") {
             accessibilitySettingsModified = true
-            runShell("settings put secure enabled_accessibility_services ${shellQuote(targetServices)}")
+            runShell("settings put secure enabled_accessibility_services $targetServices")
             runShell("settings put secure accessibility_enabled 1")
         }
 
         if (awaitServiceActive(4_000L) != null) return requireNotNull(PhoneAssistService.active)
 
         accessibilitySettingsModified = true
-        runShell("settings put secure enabled_accessibility_services ''")
+        runShell("settings delete secure enabled_accessibility_services")
         runShell("settings put secure accessibility_enabled 0")
         Thread.sleep(400L)
-        runShell("settings put secure enabled_accessibility_services ${shellQuote(targetServices)}")
+        runShell("settings put secure enabled_accessibility_services $targetServices")
         runShell("settings put secure accessibility_enabled 1")
 
         val bound = awaitServiceActive(10_000L)
         if (bound == null) {
-            val dump = runShell("dumpsys accessibility | head -n 40")
+            val dump = runShell("dumpsys accessibility").lineSequence().take(40).joinToString("\n")
             Log.e(tag, "PhoneAssistService failed to bind. dumpsys=$dump")
             error("PhoneAssistService did not bind within 10s")
         }
@@ -708,18 +708,15 @@ class ReplyFillLiveServiceDeviceTest {
         accessibilitySettingsModified = false
         if (!shouldRestore) return
         runCatching {
-            if (originalEnabledServices == "null") {
+            if (originalEnabledServices.isEmpty() || originalEnabledServices == "null") {
                 runShell("settings delete secure enabled_accessibility_services")
             } else {
-                runShell("settings put secure enabled_accessibility_services ${shellQuote(originalEnabledServices)}")
+                runShell("settings put secure enabled_accessibility_services $originalEnabledServices")
             }
         }
         runCatching {
-            if (originalAccessibilityEnabled == "null") {
-                runShell("settings delete secure accessibility_enabled")
-            } else {
-                runShell("settings put secure accessibility_enabled ${shellQuote(originalAccessibilityEnabled)}")
-            }
+            val restoredEnabled = originalAccessibilityEnabled.takeIf { it == "0" || it == "1" } ?: "0"
+            runShell("settings put secure accessibility_enabled $restoredEnabled")
         }
     }
 
@@ -741,8 +738,6 @@ class ReplyFillLiveServiceDeviceTest {
         val pfd = auto.executeShellCommand(cmd)
         return ParcelFileDescriptor.AutoCloseInputStream(pfd).bufferedReader().use { it.readText() }
     }
-
-    private fun shellQuote(value: String): String = "'${value.replace("'", "'\\''")}'"
 
     companion object {
         private val DASHBOARD_ACCOUNT_FIELD: Field =
