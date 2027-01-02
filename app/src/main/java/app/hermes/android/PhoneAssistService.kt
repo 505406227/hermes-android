@@ -1110,13 +1110,49 @@ class PhoneAssistService : AccessibilityService() {
     internal fun guideFocus(
         client: ScreenGuideSession,
         acquire: Boolean = false,
-    ): GuideWindow? {
-        val current = task?.takeIf { it.client === client } ?: return null
+    ): GuideWindow? = (guideFocusWithOutcome(client, acquire) as? ForegroundFocusOutcome.Window)?.window
+
+    internal fun guideFocusWithOutcome(
+        client: ScreenGuideSession,
+        acquire: Boolean = false,
+    ): ForegroundFocusOutcome {
+        val current =
+            task?.takeIf { it.client === client }
+                ?: return ForegroundFocusOutcome.Rejected(ScreenReadRejection.Restricted)
         current.window = null
-        if (!acquire || !client.followsWindows || !permitted(current)) return null
-        val page = foreground(current) ?: return null
-        current.window = GuideVisualOwner(page, Any())
-        return page
+        if (!acquire || !client.followsWindows) {
+            return ForegroundFocusOutcome.Rejected(ScreenReadRejection.Unavailable)
+        }
+        if (!permitted(current)) {
+            return ForegroundFocusOutcome.Rejected(ScreenReadRejection.Restricted)
+        }
+        var rejection = ScreenReadRejection.Unavailable
+        val root =
+            activeRoot(strict = true, onRejection = { rejection = it })
+                ?: return ForegroundFocusOutcome.Rejected(rejection)
+        return try {
+            val rawPkg = root.packageName?.toString()
+            val page = approved(current, root)
+            if (page != null) {
+                current.window = GuideVisualOwner(page, Any())
+                ForegroundFocusOutcome.Window(page)
+            } else {
+                val reason =
+                    classifyForegroundWindowRejection(
+                        unlocked = true,
+                        permitted = true,
+                        focusedSystemWindow = false,
+                        allowSystemUi = current.grant?.allowSystemUi == true,
+                        hasActiveWindow = true,
+                        hasValidRoot = true,
+                        rawPackage = rawPkg,
+                        approvedPackage = null,
+                    ) ?: ScreenReadRejection.Unavailable
+                ForegroundFocusOutcome.Rejected(reason)
+            }
+        } finally {
+            root.recycle()
+        }
     }
 
     /** Pure read-only foreground peek for `list_apps`; never mutates [Task.window], focus, or binding. */
@@ -1504,14 +1540,33 @@ class PhoneAssistService : AccessibilityService() {
 
     internal fun <T : Any> withTargetRoot(
         client: ScreenGuideSession,
+        onRejection: ((ScreenReadRejection) -> Unit)? = null,
         use: (AccessibilityNodeInfo) -> T?,
     ): T? {
         check(Looper.myLooper() == Looper.getMainLooper())
-        val current = task?.takeIf { it.client === client } ?: return null
+        val current = task?.takeIf { it.client === client }
+        if (current == null || !permitted(current)) {
+            onRejection?.invoke(ScreenReadRejection.Restricted)
+            return null
+        }
         val expected = visualOwner(client) ?: return null
-        val root = activeRoot(strict = true) ?: return null
+        val root = activeRoot(strict = true, onRejection = onRejection) ?: return null
         return try {
-            if (approved(current, root) != expected.page) return null
+            val liveApproved = approved(current, root)
+            if (liveApproved == null) {
+                val reason =
+                    if (!root.packageName.isNullOrBlank()) {
+                        ScreenReadRejection.Restricted
+                    } else {
+                        ScreenReadRejection.Unavailable
+                    }
+                onRejection?.invoke(reason)
+                return null
+            }
+            if (liveApproved != expected.page) {
+                onRejection?.invoke(ScreenReadRejection.Unavailable)
+                return null
+            }
             use(root)?.takeIf { visualOwner(client) == expected }
         } finally {
             root.recycle()
@@ -1717,26 +1772,46 @@ class PhoneAssistService : AccessibilityService() {
         super.onDestroy()
     }
 
-    private fun activeRoot(strict: Boolean = false): AccessibilityNodeInfo? =
-        withActiveWindow(strict) { window ->
-            val root = window.root ?: return@withActiveWindow null
+    private fun activeRoot(
+        strict: Boolean = false,
+        onRejection: ((ScreenReadRejection) -> Unit)? = null,
+    ): AccessibilityNodeInfo? =
+        withActiveWindow(strict, onRejection) { window ->
+            val root = window.root
+            if (root == null) {
+                onRejection?.invoke(ScreenReadRejection.Unavailable)
+                return@withActiveWindow null
+            }
             if (root.windowId == window.id) {
                 root
             } else {
                 root.recycle()
+                onRejection?.invoke(ScreenReadRejection.Unavailable)
                 null
             }
         }
 
     private inline fun <T> withActiveWindow(
         strict: Boolean,
+        noinline onRejection: ((ScreenReadRejection) -> Unit)? = null,
         use: (AccessibilityWindowInfo) -> T?,
     ): T? {
-        if (!unlocked()) return null
+        if (!unlocked()) {
+            onRejection?.invoke(ScreenReadRejection.Restricted)
+            return null
+        }
         val current = task
         if (current?.grant != null) {
-            if (!strict || current.client?.followsWindows != true || !permitted(current)) return null
+            if (!permitted(current)) {
+                onRejection?.invoke(ScreenReadRejection.Restricted)
+                return null
+            }
+            if (!strict || current.client?.followsWindows != true) {
+                onRejection?.invoke(ScreenReadRejection.Unavailable)
+                return null
+            }
         } else if (!PhoneAssist.isServerAllowed(this)) {
+            onRejection?.invoke(ScreenReadRejection.Restricted)
             return null
         }
         val layers = windows
@@ -1754,7 +1829,10 @@ class PhoneAssistService : AccessibilityService() {
                     ?: activeSystem.firstOrNull { it.isFocused }
                     ?: activeSystem.firstOrNull()
             if (focusedSystem != null) {
-                if (!allowSystemUi) return null
+                if (!allowSystemUi) {
+                    onRejection?.invoke(ScreenReadRejection.Restricted)
+                    return null
+                }
                 return use(focusedSystem)
             }
             val apps =
@@ -1766,10 +1844,19 @@ class PhoneAssistService : AccessibilityService() {
                 apps.firstOrNull { it.isActive && it.isFocused }
                     ?: apps.firstOrNull { it.isFocused }
                     ?: apps.firstOrNull { it.isActive }
-                    ?: return null
+                    ?: run {
+                        onRejection?.invoke(ScreenReadRejection.Unavailable)
+                        return null
+                    }
             if (strict) {
-                if (!window.isFocused && !window.isActive) return null
-                if (window.displayId != Display.DEFAULT_DISPLAY) return null
+                if (!window.isFocused && !window.isActive) {
+                    onRejection?.invoke(ScreenReadRejection.Unavailable)
+                    return null
+                }
+                if (window.displayId != Display.DEFAULT_DISPLAY) {
+                    onRejection?.invoke(ScreenReadRejection.Unavailable)
+                    return null
+                }
             }
             return use(window)
         } finally {
@@ -1918,3 +2005,32 @@ class PhoneAssistService : AccessibilityService() {
         }
     }
 }
+
+internal sealed interface ForegroundFocusOutcome {
+    data class Window(
+        val window: GuideWindow,
+    ) : ForegroundFocusOutcome
+
+    data class Rejected(
+        val reason: ScreenReadRejection,
+    ) : ForegroundFocusOutcome
+}
+
+internal fun classifyForegroundWindowRejection(
+    unlocked: Boolean,
+    permitted: Boolean,
+    focusedSystemWindow: Boolean,
+    allowSystemUi: Boolean,
+    hasActiveWindow: Boolean,
+    hasValidRoot: Boolean,
+    rawPackage: String?,
+    approvedPackage: String?,
+): ScreenReadRejection? =
+    when {
+        !unlocked || !permitted -> ScreenReadRejection.Restricted
+        focusedSystemWindow && !allowSystemUi -> ScreenReadRejection.Restricted
+        !hasActiveWindow || !hasValidRoot -> ScreenReadRejection.Unavailable
+        approvedPackage != null -> null
+        !rawPackage.isNullOrBlank() -> ScreenReadRejection.Restricted
+        else -> ScreenReadRejection.Unavailable
+    }

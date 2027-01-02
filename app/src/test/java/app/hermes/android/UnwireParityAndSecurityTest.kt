@@ -707,6 +707,169 @@ class UnwireParityAndSecurityTest {
             assertEquals(listOf("doc-1"), savedStates6)
         }
 
+    @Test
+    fun imageAttachDropReplyThenRevokeAndColdStartUploadsOnceSubmitsZeroAndPreservesDraft() =
+        runBlocking {
+            val image = ComposerAttachment("img-drop-1", "receipt.png", "image/png", 8)
+            val owner = NativeUploadOwner("acct-1", "default")
+            val fixture =
+                AuthoritySocketFixture(owner = owner).apply {
+                    dropReply = "image.attach_bytes"
+                }
+            val connection = fixture.attach()
+            try {
+                val base =
+                    NativeCheckpoint(
+                        attachments = listOf(image),
+                        uploads = NativeUploadState(owner = owner),
+                    )
+                var saved = base
+                val savedInFlights = mutableListOf<String>()
+                val uploadErr =
+                    runCatching {
+                        base.stageAttachments(
+                            sessionId = "a",
+                            rpc = { method, params -> connection.uploadAttachment(owner, method, params) },
+                            read = { ByteArray(8) { 0x42 } },
+                            retry = null,
+                            save = { next ->
+                                saved = next
+                                savedInFlights += next.uploads.inFlight
+                                true
+                            },
+                            allowUpload = { true },
+                        )
+                    }.exceptionOrNull()
+                assertTrue(uploadErr is NativeSubmissionUnconfirmed)
+                assertEquals(1, fixture.methods.count { it == "image.attach_bytes" })
+                val submitMethods =
+                    setOf("prompt.submit", "session.steer", "prompt.btw", "prompt.background", "slash.exec")
+                assertEquals(0, fixture.methods.count { it in submitMethods })
+                assertEquals(listOf(image.id), savedInFlights)
+                assertEquals(image.id, saved.uploads.inFlight)
+                assertTrue(saved.uploads.receipts.isEmpty())
+                assertFalse(saved.maybeAccepted)
+                assertEquals("", saved.admissionId)
+
+                val session =
+                    SessionState("sess-drop").apply {
+                        botProfile = owner.profile
+                        sessionId = "a"
+                        pendingText = "保留原文字与图片"
+                        lastCreateKey = "sub-drop-1"
+                        nativePending = saved
+                        live = LiveTurn("sub-drop-1")
+                    }
+                val liveTurn = requireNotNull(session.live)
+                assertFalse(session.noSubmissionEffects(liveTurn, saved))
+
+                // Revoke access before any retry or cold-start restore.
+                assertTrue(session.holdPendingIfDenied(denied = true))
+                assertNull(session.live)
+                assertTrue(session.previewUnavailable)
+                assertEquals(1L, session.accessRevision)
+                assertEquals(saved, session.nativePending)
+
+                for (retry in listOf(null, NativeSubmissionRetry())) {
+                    val deniedErr =
+                        runCatching {
+                            saved.stageAttachments(
+                                sessionId = "a",
+                                rpc = { _, _ -> error("revoked session must not re-upload") },
+                                read = { ByteArray(8) { 0x42 } },
+                                retry = retry,
+                                save = { true },
+                                allowUpload = { false },
+                            )
+                        }.exceptionOrNull()
+                    assertTrue(deniedErr is ApiException && deniedErr.httpCode == 403)
+                }
+                val noRetryErr =
+                    runCatching {
+                        saved.stageAttachments(
+                            sessionId = "a",
+                            rpc = { _, _ -> error("must not re-upload without retry grant") },
+                            read = { ByteArray(8) { 0x42 } },
+                            retry = null,
+                            save = { true },
+                            allowUpload = { true },
+                        )
+                    }.exceptionOrNull()
+                assertTrue(noRetryErr is NativeSubmissionUnconfirmed)
+                assertEquals(1, fixture.methods.count { it == "image.attach_bytes" })
+
+                // Cold-start round-trip: denied stays withheld; restored access returns draft without sending.
+                val decoded = NativeCheckpoint.decode(saved.encode())
+                val freshState = ChatState()
+                val reloaded =
+                    SessionState("sess-drop-cold").apply {
+                        botProfile = owner.profile
+                        sessionId = "a"
+                        pendingText = "保留原文字与图片"
+                        lastCreateKey = "sub-drop-1"
+                        nativePending = decoded
+                    }
+                freshState.sessions[reloaded.key] = reloaded
+                assertFalse(freshState.returnUnsubmittedExisting(reloaded) { true })
+                assertEquals(decoded, reloaded.nativePending)
+                assertEquals("", reloaded.input)
+                assertTrue(reloaded.draftAttachments.isEmpty())
+
+                assertTrue(freshState.returnUnsubmittedExisting(reloaded) { false })
+                assertNull(reloaded.nativePending)
+                assertEquals("保留原文字与图片", reloaded.input)
+                assertEquals(listOf(image), reloaded.draftAttachments)
+                assertEquals(1, fixture.methods.count { it == "image.attach_bytes" })
+                assertEquals(0, fixture.methods.count { it in submitMethods })
+            } finally {
+                connection.close()
+            }
+
+            // Explicit non-success and wrong-session replies must fail closed with zero message submissions.
+            val badReplies =
+                listOf(
+                    JSONObject().put("attached", false).put("path", "/cache/staged.png").put("mime", "image/png"),
+                    JSONObject()
+                        .put("attached", true)
+                        .put("session_id", "other")
+                        .put("path", "/cache/staged.png")
+                        .put("mime", "image/png"),
+                )
+            for ((idx, reply) in badReplies.withIndex()) {
+                val f =
+                    AuthoritySocketFixture(owner = owner).apply {
+                        imageAttachReply = { reply }
+                    }
+                val conn = f.attach()
+                try {
+                    val base =
+                        NativeCheckpoint(
+                            attachments = listOf(image),
+                            uploads = NativeUploadState(owner = owner),
+                        )
+                    val err =
+                        runCatching {
+                            base.stageAttachments(
+                                sessionId = "a",
+                                rpc = { method, params -> conn.uploadAttachment(owner, method, params) },
+                                read = { ByteArray(8) { 0x42 } },
+                                retry = null,
+                                save = { true },
+                                allowUpload = { true },
+                            )
+                        }.exceptionOrNull()
+                    if (idx == 0) {
+                        assertTrue(err is NativeSubmissionUnconfirmed)
+                    } else {
+                        assertTrue(err is NativeAttachmentInvalid)
+                    }
+                    assertFalse("prompt.submit" in f.methods)
+                } finally {
+                    conn.close()
+                }
+            }
+        }
+
     private fun JSONObject.removeAndReturn(key: String): JSONObject {
         remove(key)
         return this

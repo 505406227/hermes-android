@@ -981,10 +981,22 @@ internal class ScreenGuideSession(
             }
             if (call.after) delay(270)
             if (paused) return pausedError()
-            val page = foreground(wait = call.after || call.name == "list_windows")
+            val focus = foreground(wait = call.after || call.name == "list_windows")
             if (paused) return pausedError()
+            val page = (focus as? ForegroundFocusOutcome.Window)?.window
             if (call.name == "list_windows") return windows(page, call)
-            if (page == null || !live()) return pausedOr(::unavailable)
+            if (page == null || !live()) {
+                val reason =
+                    when {
+                        focus is ForegroundFocusOutcome.Rejected -> focus.reason
+                        !live() -> ScreenReadRejection.Restricted
+                        else -> ScreenReadRejection.Unavailable
+                    }
+                return when (resolveScreenReadRejectionCode(reason)) {
+                    "not_allowed" -> pausedOr(::restricted)
+                    else -> pausedOr(::unavailable)
+                }
+            }
             val available = allowedApps()
             if (paused) return pausedError()
             if (call.request.has("app")) available.namedWindow(call, page).failure?.let { return it }
@@ -1030,15 +1042,20 @@ internal class ScreenGuideSession(
         }
     }
 
-    private suspend fun foreground(wait: Boolean): GuideWindow? {
+    private suspend fun foreground(wait: Boolean): ForegroundFocusOutcome {
         val attempts = foregroundReadAttempts(wait)
         val stepDelayMs = foregroundReadStepDelayMs(wait)
+        var lastRejection = ScreenReadRejection.Unavailable
         repeat(attempts) { i ->
             if (i > 0) delay(stepDelayMs)
-            if (paused || !live()) return null
-            service.guideFocus(this, acquire = true)?.let { return it }
+            if (paused) return ForegroundFocusOutcome.Rejected(ScreenReadRejection.Unavailable)
+            if (!live()) return ForegroundFocusOutcome.Rejected(ScreenReadRejection.Restricted)
+            when (val focus = service.guideFocusWithOutcome(this, acquire = true)) {
+                is ForegroundFocusOutcome.Window -> return focus
+                is ForegroundFocusOutcome.Rejected -> lastRejection = focus.reason
+            }
         }
-        return null
+        return ForegroundFocusOutcome.Rejected(lastRejection)
     }
 
     private fun matches(
@@ -1109,7 +1126,11 @@ internal class ScreenGuideSession(
             }
             if (paused) return pausedError()
             if (!live()) return pausedOr(::restricted)
-            val front = foreground(false) ?: return pausedOr(::stale)
+            val front =
+                when (val focus = foreground(false)) {
+                    is ForegroundFocusOutcome.Window -> focus.window
+                    is ForegroundFocusOutcome.Rejected -> return secondaryReadFailure(focus.reason)
+                }
             if (paused) return pausedError()
             if (!live()) return pausedOr(::restricted)
             if (
@@ -1134,7 +1155,11 @@ internal class ScreenGuideSession(
         if (!live() || call.args.nativeInteger("pid") != pid(target.pkg).toLong()) return pausedOr(::stale)
         val window = call.args.nativeInteger("window_id")
         if (window != launcherWindow(target.pkg)) {
-            val front = foreground(false) ?: return pausedOr(::stale)
+            val front =
+                when (val focus = foreground(false)) {
+                    is ForegroundFocusOutcome.Window -> focus.window
+                    is ForegroundFocusOutcome.Rejected -> return secondaryReadFailure(focus.reason)
+                }
             if (front.pkg != target.pkg || front.id + 1L != window) return pausedOr(::stale)
             return accepted()
         }

@@ -545,7 +545,7 @@ internal class ScreenGuideReader(
             onRejection?.invoke(ScreenReadRejection.Unavailable)
             if (!client.followsWindows) return@runBoundedReadAttempts ReadAttemptResult.Done(null)
             service.clearCache()
-            service.withTargetRoot(client) { root ->
+            service.withTargetRoot(client, onRejection = onRejection) { root ->
                 val pkg = root.packageName?.toString() ?: return@withTargetRoot ReadAttemptResult.Done(null)
                 val grant = client.grant
                 if (!grant.canRead(pkg)) {

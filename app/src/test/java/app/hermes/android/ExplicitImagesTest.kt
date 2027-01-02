@@ -190,4 +190,37 @@ class ExplicitImagesTest {
                 connection.close()
             }
         }
+
+    @Test
+    fun droppedImageAttachReplyThenRevokeAndColdStartUploadsOnceAndPreservesSteerDraft() =
+        runBlocking {
+            val f = AuthoritySocketFixture().apply { dropReply = "image.attach_bytes" }
+            val connection = f.attach()
+            try {
+                val err =
+                    runCatching {
+                        connection.stageExplicitImages(f.owner, "a", files, { byteArrayOf(1, 2, 3) }) { true }
+                    }.exceptionOrNull()
+                assertTrue(err is NativeSubmissionUnconfirmed)
+                assertEquals(1, f.methods.count { it == "image.attach_bytes" })
+                assertFalse("session.steer" in f.methods)
+                assertFalse("prompt.submit" in f.methods)
+
+                val revoked =
+                    runCatching {
+                        connection.stageExplicitImages(f.owner, "a", files, { byteArrayOf(1, 2, 3) }) { false }
+                    }.exceptionOrNull()
+                assertTrue(revoked != null)
+                assertEquals(1, f.methods.count { it == "image.attach_bytes" })
+
+                val item = QueuedPrompt("steer-drop", "caption", files)
+                val transfer = SteeringPrompt(item, null, keptDraft = true)
+                val restored = ComposerQueue.decode(ComposerQueue(steering = transfer).encode())
+                val settled = restored.settleSteer(SteerDelivery.Unknown, "caption")
+                assertEquals("caption", settled.draft)
+                assertEquals(ComposerQueue(), settled.queue)
+            } finally {
+                connection.close()
+            }
+        }
 }

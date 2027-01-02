@@ -170,4 +170,57 @@ class SelectedImagesTest {
             assertEquals(listOf("session.resume"), f.methods)
             connection.close()
         }
+
+    @Test fun droppedImageAttachReplyThenRevokePreservesSideDraftWithoutSubmitting() =
+        runBlocking {
+            for (target in SideDestination.entries) {
+                val f = AuthoritySocketFixture().apply { dropReply = "image.attach_bytes" }
+                f.extraCapabilities = listOf(SLASH_MEDIA_CAPABILITY)
+                val connection = f.attach(receivePrompts = false, control = true)
+                try {
+                    val selected = selection(target)
+                    var prepared = false
+                    var sent = false
+                    val err =
+                        runCatching {
+                            connection.sendSideAttachments(
+                                f.owner,
+                                "a",
+                                selected,
+                                read = { header },
+                                allowed = { true },
+                                prepare = { prepared = true },
+                                beforeSend = { sent = true },
+                            )
+                        }.exceptionOrNull()
+                    assertTrue(err is NativeSubmissionUnconfirmed)
+                    assertEquals(1, f.methods.count { it == "image.attach_bytes" })
+                    assertEquals(0, f.methods.count { it == target.method })
+                    assertFalse(prepared)
+                    assertFalse(sent)
+
+                    val revokedErr =
+                        runCatching {
+                            connection.sendSideAttachments(
+                                f.owner,
+                                "a",
+                                selected,
+                                read = { header },
+                                allowed = { false },
+                                prepare = { prepared = true },
+                                beforeSend = { sent = true },
+                            )
+                        }.exceptionOrNull()
+                    assertTrue(revokedErr != null)
+                    assertEquals(1, f.methods.count { it == "image.attach_bytes" })
+                    assertEquals(0, f.methods.count { it == target.method })
+
+                    val draft = SideAttachmentDraft(null, selected.text, selected.chosen, target)
+                    val stored = draft.remember(selected)
+                    assertEquals(selected, draft.restore(stored))
+                } finally {
+                    connection.close()
+                }
+            }
+        }
 }

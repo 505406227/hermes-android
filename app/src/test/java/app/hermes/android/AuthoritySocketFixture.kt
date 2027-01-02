@@ -25,6 +25,7 @@ internal class AuthoritySocketFixture(
     var errorFor: (String) -> JSONObject? = { null }
     var failBeforeWrite: String? = null
     var dropReply: String? = null
+    var imageAttachReply: ((JSONObject) -> JSONObject)? = null
     var resumeSnapshot: JSONObject? = null
     var onBtwSignal: (BtwCompleteSignal) -> Unit = {}
     var onBackgroundSignal: (BackgroundCompleteSignal) -> Unit = {}
@@ -176,12 +177,13 @@ internal class AuthoritySocketFixture(
                     JSONObject().put("capabilities", JSONArray(base + extraCapabilities))
                 }
                 "image.attach_bytes" ->
-                    JSONObject()
-                        .put(
-                            "attached",
-                            true,
-                        ).put("path", "/cache/staged.png")
-                        .put("mime", "image/png")
+                    imageAttachReply?.invoke(params)
+                        ?: JSONObject()
+                            .put(
+                                "attached",
+                                true,
+                            ).put("path", "/cache/staged.png")
+                            .put("mime", "image/png")
                 else -> reply(method, params)
             }
         socket.onMessage(

@@ -757,6 +757,121 @@ class ScreenGuidePlanTest {
         assertEquals("no_window", resolveScreenReadRejectionCode(ScreenReadRejection.Unavailable))
         assertEquals("not_allowed", resolveSecondaryReadRejectionCode(ScreenReadRejection.Restricted))
         assertEquals("stale_element", resolveSecondaryReadRejectionCode(ScreenReadRejection.Unavailable))
+        assertEquals(
+            ScreenReadRejection.Restricted,
+            classifyForegroundWindowRejection(
+                unlocked = false,
+                permitted = true,
+                focusedSystemWindow = false,
+                allowSystemUi = false,
+                hasActiveWindow = true,
+                hasValidRoot = true,
+                rawPackage = "com.example.reader",
+                approvedPackage = "com.example.reader",
+            ),
+        )
+        assertEquals(
+            ScreenReadRejection.Restricted,
+            classifyForegroundWindowRejection(
+                unlocked = true,
+                permitted = false,
+                focusedSystemWindow = false,
+                allowSystemUi = false,
+                hasActiveWindow = true,
+                hasValidRoot = true,
+                rawPackage = "com.example.reader",
+                approvedPackage = "com.example.reader",
+            ),
+        )
+        assertEquals(
+            ScreenReadRejection.Restricted,
+            classifyForegroundWindowRejection(
+                unlocked = true,
+                permitted = true,
+                focusedSystemWindow = true,
+                allowSystemUi = false,
+                hasActiveWindow = true,
+                hasValidRoot = true,
+                rawPackage = "com.android.systemui",
+                approvedPackage = null,
+            ),
+        )
+        assertNull(
+            classifyForegroundWindowRejection(
+                unlocked = true,
+                permitted = true,
+                focusedSystemWindow = true,
+                allowSystemUi = true,
+                hasActiveWindow = true,
+                hasValidRoot = true,
+                rawPackage = "com.android.systemui",
+                approvedPackage = "com.android.systemui",
+            ),
+        )
+        assertEquals(
+            ScreenReadRejection.Restricted,
+            classifyForegroundWindowRejection(
+                unlocked = true,
+                permitted = true,
+                focusedSystemWindow = false,
+                allowSystemUi = false,
+                hasActiveWindow = true,
+                hasValidRoot = true,
+                rawPackage = "com.android.settings",
+                approvedPackage = null,
+            ),
+        )
+        assertEquals(
+            ScreenReadRejection.Unavailable,
+            classifyForegroundWindowRejection(
+                unlocked = true,
+                permitted = true,
+                focusedSystemWindow = false,
+                allowSystemUi = false,
+                hasActiveWindow = false,
+                hasValidRoot = false,
+                rawPackage = null,
+                approvedPackage = null,
+            ),
+        )
+        assertEquals(
+            ScreenReadRejection.Unavailable,
+            classifyForegroundWindowRejection(
+                unlocked = true,
+                permitted = true,
+                focusedSystemWindow = false,
+                allowSystemUi = false,
+                hasActiveWindow = true,
+                hasValidRoot = false,
+                rawPackage = "com.example.reader",
+                approvedPackage = null,
+            ),
+        )
+        assertEquals(
+            ScreenReadRejection.Unavailable,
+            classifyForegroundWindowRejection(
+                unlocked = true,
+                permitted = true,
+                focusedSystemWindow = false,
+                allowSystemUi = false,
+                hasActiveWindow = true,
+                hasValidRoot = true,
+                rawPackage = "",
+                approvedPackage = null,
+            ),
+        )
+        assertNull(
+            classifyForegroundWindowRejection(
+                unlocked = true,
+                permitted = true,
+                focusedSystemWindow = false,
+                allowSystemUi = false,
+                hasActiveWindow = true,
+                hasValidRoot = true,
+                rawPackage = "com.example.reader",
+                approvedPackage = "com.example.reader",
+            ),
+        )
         assertEquals(3, foregroundReadAttempts(wait = false))
         assertEquals(60L, foregroundReadStepDelayMs(wait = false))
         assertEquals(10, foregroundReadAttempts(wait = true))
