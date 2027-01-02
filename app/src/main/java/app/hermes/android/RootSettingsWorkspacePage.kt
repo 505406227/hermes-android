@@ -4,11 +4,8 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import app.hermes.android.designsystem.HermesIcon
@@ -59,11 +56,15 @@ internal fun RootSettingsWorkspacePage(
     val pageAuth = state.authGeneration
     val primaryBot = profiles.directory?.defaultProfile
     val usageMode = botPreferences.activeMode
-    var settingsSelectedProfile by rememberSaveable(
-        page.profile,
-        page.requestedOwner,
-    ) { mutableStateOf(page.profile) }
-    val settingsProfile = settingsSelectedProfile ?: primaryBot
+    val profileSelection =
+        rememberSaveable(
+            page.profile,
+            page.requestedOwner,
+            saver = SettingsProfileSelectionState.Saver,
+        ) {
+            SettingsProfileSelectionState(page.profile)
+        }
+    val settingsProfile = profileSelection.selectedProfile ?: primaryBot
     LaunchedEffect(
         settingsProfile,
         profiles.directoryVerified,
@@ -172,7 +173,7 @@ internal fun RootSettingsWorkspacePage(
             directoryOwner.refreshCapabilities(selected, true, manual, false)
         },
         onSkillsChanged = { directoryOwner.refreshCapabilities(it, true, false, true) },
-        onSelectedProfileChange = { settingsSelectedProfile = it },
+        onSelectedProfileChange = profileSelection::select,
         modelCatalog = settingsProfile?.let { sprint.modelCatalogFor(it, pageAuth) },
         modelCatalogLoading = settingsProfile?.let { sprint.modelCatalogLoading[it] == true } == true,
         modelCatalogError = settingsProfile?.let(sprint.modelCatalogErrors::get),

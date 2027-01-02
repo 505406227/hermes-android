@@ -8,7 +8,6 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -63,13 +62,37 @@ internal class RootAccountObserverResources(
 /** Holds Root-scoped account, server health, and scheduled-task cache revision state. */
 @Stable
 internal class RootConnectionStatusState(
-    accountInfoState: MutableState<AuthAccountInfo?>,
-    connectionStatusState: MutableState<ServerHealthState>,
-    scheduleCacheRevisionState: MutableIntState,
+    val accountIdentity: AccountIdentityStatusState,
+    val serverHealth: ServerConnectionHealthState,
+    val scheduleCache: ScheduleCacheRevisionState,
 ) {
-    var accountInfo: AuthAccountInfo? by accountInfoState
-    var connectionStatus: ServerHealthState by connectionStatusState
-    var scheduleCacheRevision: Int by scheduleCacheRevisionState
+    constructor(
+        accountInfoState: MutableState<AuthAccountInfo?>,
+        connectionStatusState: MutableState<ServerHealthState>,
+        scheduleCacheRevisionState: MutableIntState,
+    ) : this(
+        accountIdentity = AccountIdentityStatusState(accountInfoState),
+        serverHealth = ServerConnectionHealthState(connectionStatusState),
+        scheduleCache = ScheduleCacheRevisionState(scheduleCacheRevisionState),
+    )
+
+    var accountInfo: AuthAccountInfo?
+        get() = accountIdentity.accountInfo
+        set(value) {
+            accountIdentity.update(value)
+        }
+
+    var connectionStatus: ServerHealthState
+        get() = serverHealth.status
+        set(value) {
+            serverHealth.update(value)
+        }
+
+    var scheduleCacheRevision: Int
+        get() = scheduleCache.revision
+        set(value) {
+            scheduleCache.update(value)
+        }
 }
 
 @Composable
@@ -78,17 +101,14 @@ internal fun rememberRootConnectionStatusState(
     state: ChatState,
     workspaces: WorkspaceReadStores,
 ): RootConnectionStatusState {
-    val accountInfoState =
-        remember(api, state.logged, state.authGeneration) {
-            mutableStateOf<AuthAccountInfo?>(null)
-        }
-    val connectionStatusState = remember(api) { mutableStateOf(ServerHealthState.CHECKING) }
-    val scheduleCacheRevisionState = remember(workspaces) { mutableIntStateOf(0) }
-    return remember(accountInfoState, connectionStatusState, scheduleCacheRevisionState) {
+    val accountIdentity = remember(api, state.logged, state.authGeneration) { AccountIdentityStatusState() }
+    val serverHealth = remember(api) { ServerConnectionHealthState() }
+    val scheduleCache = remember(workspaces) { ScheduleCacheRevisionState() }
+    return remember(accountIdentity, serverHealth, scheduleCache) {
         RootConnectionStatusState(
-            accountInfoState = accountInfoState,
-            connectionStatusState = connectionStatusState,
-            scheduleCacheRevisionState = scheduleCacheRevisionState,
+            accountIdentity = accountIdentity,
+            serverHealth = serverHealth,
+            scheduleCache = scheduleCache,
         )
     }
 }
@@ -399,14 +419,14 @@ private fun RootAccountObserverResources.RootForegroundReadObserversEffect(
     val verifiedRoutes = workspace.access.verifiedRoutes
     val connected = !route.instanceUsesRoute || (network.kind != RouteKind.UNKNOWN && !network.disconnected)
     // Only the selected instance needs a version read before the user opens the server list.
-    val lastObservedNetwork = remember(workspace.wave2, state.authGeneration) { mutableStateOf(networkRevision) }
+    val networkTracker =
+        remember(workspace.wave2, state.authGeneration) { ServerHealthNetworkTracker(networkRevision) }
     LaunchedEffect(lifecycleOwner, workspace.wave2, state.authGeneration, networkRevision, selectedOrigin, connected) {
         if (!connected) return@LaunchedEffect
         val selected = selectedOrigin ?: return@LaunchedEffect
         val auth = state.authGeneration
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            val changed = lastObservedNetwork.value != networkRevision
-            lastObservedNetwork.value = networkRevision
+            val changed = networkTracker.consumeChanged(networkRevision)
             workspace.wave2.refreshServerHealth(listOf(selected), auth, force = changed)
         }
     }
@@ -426,7 +446,11 @@ private fun RootAccountObserverResources.RootForegroundReadObserversEffect(
                     api.scheduledTasks(profile, automaticReads = true),
                     workspace.workspaces.forProfile(profile),
                 )
-                directory.environment.connectionState.scheduleCacheRevision++
+                directory
+                    .environment
+                    .connectionState
+                    .scheduleCache
+                    .bump()
             }
         }
     }
@@ -447,8 +471,20 @@ private fun RootAccountObserverResources.RootForegroundReadObserversEffect(
                     readServices = readServices,
                     currentServices = { api.services },
                     fetchAccountInfo = { api.capabilities.accountInfo() },
-                    onAccountInfo = { directory.environment.connectionState.accountInfo = it },
-                    onConnectionStatus = { directory.environment.connectionState.connectionStatus = it },
+                    onAccountInfo = {
+                        directory
+                            .environment
+                            .connectionState
+                            .accountIdentity
+                            .update(it)
+                    },
+                    onConnectionStatus = {
+                        directory
+                            .environment
+                            .connectionState
+                            .serverHealth
+                            .update(it)
+                    },
                     onUnauthorized = { workspace.lifecycle.handle401(it) },
                 )
             }
