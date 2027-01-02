@@ -72,14 +72,14 @@ internal fun MessagingChannelsScreen(
     ProtectSetupSecrets(active = true)
     SecureDialogWindowEffect()
     val scope = rememberCoroutineScope()
-    var snapshot by remember(profile) { mutableStateOf<MessagingPlatformsSnapshot?>(null) }
-    var pairing by remember(profile) { mutableStateOf<PairingSnapshot?>(null) }
-    var pairingError by remember(profile) { mutableStateOf<String?>(null) }
-    var relay by remember(profile) { mutableStateOf<RelayLinksSnapshot?>(null) }
-    var relayError by remember(profile) { mutableStateOf<String?>(null) }
-    var refreshing by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var banner by remember { mutableStateOf<String?>(null) }
+    var snapshot by remember(client, profile) { mutableStateOf<MessagingPlatformsSnapshot?>(null) }
+    var pairing by remember(client, profile) { mutableStateOf<PairingSnapshot?>(null) }
+    var pairingError by remember(client, profile) { mutableStateOf<String?>(null) }
+    var relay by remember(client, profile) { mutableStateOf<RelayLinksSnapshot?>(null) }
+    var relayError by remember(client, profile) { mutableStateOf<String?>(null) }
+    var refreshing by remember(client, profile) { mutableStateOf(false) }
+    var error by remember(client, profile) { mutableStateOf<String?>(null) }
+    var banner by remember(client, profile) { mutableStateOf<String?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
     var selectedTabName by rememberSaveable { mutableStateOf(ChannelFilterTab.ALL.name) }
     var selectedPlatformId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -983,6 +983,96 @@ private fun EnvVarFieldRow(
     }
 }
 
+internal sealed interface RelayLinkPollStepResult {
+    data class ContinueWaiting(
+        val statusText: String,
+    ) : RelayLinkPollStepResult
+
+    data class Linked(
+        val message: String,
+    ) : RelayLinkPollStepResult
+
+    data class Terminated(
+        val message: String,
+    ) : RelayLinkPollStepResult
+}
+
+internal fun resolveRelayLinkPollStep(
+    platform: String,
+    code: String,
+    result: RelayLinkPollResult,
+): RelayLinkPollStepResult =
+    when (classifyRelayLinkStatus(result.status)) {
+        RelayLinkPollOutcome.LINKED -> {
+            val target =
+                result.displayName?.takeIf(String::isNotBlank)
+                    ?: result.platformUserId?.takeIf(String::isNotBlank)
+                    ?: code
+            RelayLinkPollStepResult.Linked("已完成 $platform 中继绑定：$target")
+        }
+        RelayLinkPollOutcome.PENDING ->
+            RelayLinkPollStepResult.ContinueWaiting("正在等待你在 $platform 中发送指令完成绑定…")
+        RelayLinkPollOutcome.EXPIRED ->
+            RelayLinkPollStepResult.Terminated("绑定码已过期，请重新生成")
+        RelayLinkPollOutcome.NOT_FOUND ->
+            RelayLinkPollStepResult.Terminated("未找到该绑定码，可能已失效，请重新生成")
+        RelayLinkPollOutcome.TERMINAL_ERROR ->
+            RelayLinkPollStepResult.Terminated("绑定已终止（状态：${result.status}），请重新生成")
+    }
+
+internal sealed interface RelayLinkPollFailureAction {
+    data class Stop(
+        val message: String,
+    ) : RelayLinkPollFailureAction
+
+    data class Retry(
+        val warning: String,
+        val delayMs: Long,
+    ) : RelayLinkPollFailureAction
+}
+
+internal fun resolveRelayLinkPollFailure(
+    failure: Throwable,
+    defaultRetryDelayMs: Long = 3_000L,
+    nowMs: Long = System.currentTimeMillis(),
+    nowElapsedMs: Long = System.nanoTime() / 1_000_000L,
+): RelayLinkPollFailureAction {
+    if (failure is MessagingChannelsHttpException) {
+        when (failure.httpCode) {
+            401, 403 -> {
+                val detail = failure.message?.takeIf(String::isNotBlank)
+                val suffix = detail?.let { "：$it" }.orEmpty()
+                return RelayLinkPollFailureAction.Stop("无权查询绑定状态（HTTP ${failure.httpCode}），已停止等待$suffix")
+            }
+            404 -> return RelayLinkPollFailureAction.Stop("未找到该绑定码，可能已失效，请重新生成")
+            410 -> return RelayLinkPollFailureAction.Stop("绑定码已过期，请重新生成")
+        }
+    }
+    val detail = failure.message?.takeIf(String::isNotBlank) ?: "网络或服务暂时不可用"
+    val delayMs =
+        resolveOnboardingPollRetryDelayMs(
+            failure = failure,
+            defaultMs = defaultRetryDelayMs,
+            nowMs = nowMs,
+            nowElapsedMs = nowElapsedMs,
+        )
+    return RelayLinkPollFailureAction.Retry(
+        warning = "暂无法查询绑定状态（$detail），将在 ${(delayMs + 999L) / 1_000L} 秒后重试",
+        delayMs = delayMs,
+    )
+}
+
+internal fun resolveSafeRelayDmLink(
+    issuedDmLink: String?,
+    platformDmLink: String?,
+): String? {
+    val candidate =
+        issuedDmLink?.trim()?.takeIf(String::isNotEmpty)
+            ?: platformDmLink?.trim()?.takeIf(String::isNotEmpty)
+            ?: return null
+    return candidate.takeIf(::isSafeHttpsDocsUrl)
+}
+
 @Composable
 private fun MessagingPairingAndRelaySection(
     client: MessagingChannelsClient,
@@ -995,14 +1085,66 @@ private fun MessagingPairingAndRelaySection(
     onError: (String) -> Unit,
     beforeWrite: () -> Unit = {},
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var manualPlatform by rememberSaveable { mutableStateOf("telegram") }
     var manualCode by rememberSaveable { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    var confirmClearPending by remember(profile) { mutableStateOf(false) }
-    var confirmRevoke by remember(profile) { mutableStateOf<PairingApprovedUser?>(null) }
-    var confirmUnlinkRelay by remember(profile) { mutableStateOf<RelayLinkedAccount?>(null) }
-    var activeRelayCode by remember(profile) { mutableStateOf<RelayLinkCodeResult?>(null) }
+    var busy by remember(client, profile) { mutableStateOf(false) }
+    var confirmClearPending by remember(client, profile) { mutableStateOf(false) }
+    var confirmRevoke by remember(client, profile) { mutableStateOf<PairingApprovedUser?>(null) }
+    var confirmUnlinkRelay by remember(client, profile) { mutableStateOf<RelayLinkedAccount?>(null) }
+    var activeRelayCode by remember(client, profile) { mutableStateOf<RelayLinkCodeResult?>(null) }
+    var relayPollGeneration by remember(client, profile) { mutableIntStateOf(0) }
+    var relayPollStatus by remember(client, profile) { mutableStateOf<String?>(null) }
+    var relayPollError by remember(client, profile) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(client, profile, activeRelayCode?.code, relayPollGeneration) {
+        val issued = activeRelayCode ?: return@LaunchedEffect
+        val code = issued.code
+        val capturedGen = relayPollGeneration
+        while (isActive) {
+            try {
+                val res = client.pollRelayLinkState(code)
+                if (capturedGen != relayPollGeneration || activeRelayCode?.code != code) break
+                when (val step = resolveRelayLinkPollStep(issued.platform, code, res)) {
+                    is RelayLinkPollStepResult.Linked -> {
+                        activeRelayCode = null
+                        relayPollStatus = null
+                        relayPollError = null
+                        onChanged(step.message)
+                        break
+                    }
+                    is RelayLinkPollStepResult.Terminated -> {
+                        activeRelayCode = null
+                        relayPollStatus = null
+                        relayPollError = step.message
+                        break
+                    }
+                    is RelayLinkPollStepResult.ContinueWaiting -> {
+                        relayPollStatus = step.statusText
+                        relayPollError = null
+                        delay(2_500L)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (capturedGen != relayPollGeneration || activeRelayCode?.code != code) break
+                when (val action = resolveRelayLinkPollFailure(failure, defaultRetryDelayMs = 3_000L)) {
+                    is RelayLinkPollFailureAction.Stop -> {
+                        activeRelayCode = null
+                        relayPollStatus = null
+                        relayPollError = action.message
+                        break
+                    }
+                    is RelayLinkPollFailureAction.Retry -> {
+                        relayPollError = action.warning
+                        delay(action.delayMs)
+                    }
+                }
+            }
+        }
+    }
 
     SettingsSectionHeader("待审批配对请求 (${pairing?.pending?.size ?: 0})")
     pairingError?.let {
@@ -1140,7 +1282,7 @@ private fun MessagingPairingAndRelaySection(
         }
     }
 
-    if (!relayError.isNullOrBlank() || (relay != null && relay.platforms.isNotEmpty())) {
+    if (!relayError.isNullOrBlank() || !relayPollError.isNullOrBlank() || (relay != null && relay.platforms.isNotEmpty())) {
         SettingsSectionHeader("团队网关中继绑定 (Relay)")
         relayError?.let {
             SettingsNoticeCard(
@@ -1148,11 +1290,63 @@ private fun MessagingPairingAndRelaySection(
                 tone = if (relay != null) HermesBadgeTone.Warning else HermesBadgeTone.Danger,
             )
         }
-        activeRelayCode?.let { issued ->
-            SettingsNoticeCard(
-                text = "请在 ${issued.platform} 中向共享 Bot 发送：${issued.command}",
-                tone = HermesBadgeTone.Primary,
-            )
+        val currentRelayCode = activeRelayCode
+        if (currentRelayCode != null) {
+            val issuedPlatform = relay?.platforms?.firstOrNull { it.platform == currentRelayCode.platform }
+            val safeDmLink = resolveSafeRelayDmLink(currentRelayCode.dmLink, issuedPlatform?.botDmLink)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SettingsNoticeCard(
+                    text = "请在 ${currentRelayCode.platform} 中向共享 Bot 发送：${currentRelayCode.command}",
+                    tone = HermesBadgeTone.Primary,
+                )
+                Text(
+                    text = relayPollStatus ?: "正在等待你在 ${currentRelayCode.platform} 中发送指令完成绑定…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                relayPollError?.let { warning ->
+                    SettingsNoticeCard(
+                        text = warning,
+                        tone = HermesBadgeTone.Warning,
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (safeDmLink != null) {
+                        HermesButton(
+                            text = "打开 Bot 对话",
+                            style = HermesButtonStyle.Tonal,
+                            leadingIcon = AppIconName.Browser,
+                            onClick = {
+                                if (!openExternalDocsUrl(context, safeDmLink)) {
+                                    onError("无法打开机器人对话链接，请检查浏览器设置")
+                                }
+                            },
+                            modifier = Modifier.testTag("relay-open-dm-link"),
+                        )
+                    }
+                    HermesButton(
+                        text = "取消等待",
+                        style = HermesButtonStyle.Text,
+                        onClick = {
+                            relayPollGeneration++
+                            activeRelayCode = null
+                            relayPollStatus = null
+                            relayPollError = null
+                        },
+                        modifier = Modifier.testTag("relay-cancel-wait"),
+                    )
+                }
+            }
+        } else {
+            relayPollError?.let { terminalMessage ->
+                SettingsNoticeCard(
+                    text = terminalMessage,
+                    tone = HermesBadgeTone.Danger,
+                )
+            }
         }
         relay?.platforms.orEmpty().forEach { rp ->
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1169,14 +1363,25 @@ private fun MessagingPairingAndRelaySection(
                         onClick = {
                             if (busy) return@HermesButton
                             busy = true
+                            val gen = ++relayPollGeneration
+                            activeRelayCode = null
+                            relayPollStatus = null
+                            relayPollError = null
                             scope.launch {
                                 try {
                                     beforeWrite()
-                                    activeRelayCode = client.requestRelayLink(rp.platform)
+                                    val issued = client.requestRelayLink(rp.platform)
+                                    if (gen == relayPollGeneration) {
+                                        activeRelayCode = issued
+                                        relayPollStatus = "正在等待你在 ${issued.platform} 中发送指令完成绑定…"
+                                        relayPollError = null
+                                    }
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
                                 } catch (ex: Exception) {
-                                    onError(ex.message ?: "生成中继绑定码失败")
+                                    if (gen == relayPollGeneration) {
+                                        onError(ex.message ?: "生成中继绑定码失败")
+                                    }
                                 } finally {
                                     busy = false
                                 }

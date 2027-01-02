@@ -12,6 +12,7 @@ import org.json.JSONObject
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 private const val MAX_MESSAGING_HTTP_BYTES: Long = 2L * 1024L * 1024L
@@ -367,6 +368,24 @@ internal data class RelayLinkPollResult(
     val platformUserId: String? = null,
     val displayName: String? = null,
 )
+
+internal enum class RelayLinkPollOutcome {
+    LINKED,
+    PENDING,
+    EXPIRED,
+    NOT_FOUND,
+    TERMINAL_ERROR,
+}
+
+internal fun classifyRelayLinkStatus(status: String): RelayLinkPollOutcome =
+    when (status.trim().lowercase(Locale.ROOT)) {
+        "linked", "completed", "confirmed" -> RelayLinkPollOutcome.LINKED
+        "pending", "waiting" -> RelayLinkPollOutcome.PENDING
+        "expired" -> RelayLinkPollOutcome.EXPIRED
+        "not_found" -> RelayLinkPollOutcome.NOT_FOUND
+        "cancelled", "revoked", "error", "failed" -> RelayLinkPollOutcome.TERMINAL_ERROR
+        else -> RelayLinkPollOutcome.TERMINAL_ERROR
+    }
 
 @Immutable
 internal data class PairingPendingRequest(
@@ -1008,18 +1027,26 @@ internal class MessagingChannelsClient(
                 .newBuilder()
                 .addPathSegment(cleanCode)
                 .build()
-        val json =
-            executeJson(endpoint, method = "GET") as? JSONObject
-                ?: throw ApiException("中继绑定状态格式无效", 502, retryable = true)
-        val status =
-            (json.opt("status") as? String)?.trim()?.takeIf(String::isNotEmpty)
-                ?: throw ApiException("中继绑定状态缺少 status 字段", 502, retryable = true)
-        return RelayLinkPollResult(
-            code = cleanCode,
-            status = status,
-            platformUserId = (json.opt("platform_user_id") as? String)?.takeIf(String::isNotBlank),
-            displayName = (json.opt("display_name") as? String)?.takeIf(String::isNotBlank),
-        )
+        return try {
+            val json =
+                executeJson(endpoint, method = "GET") as? JSONObject
+                    ?: throw ApiException("中继绑定状态格式无效", 502, retryable = true)
+            val status =
+                (json.opt("status") as? String)?.trim()?.takeIf(String::isNotEmpty)
+                    ?: throw ApiException("中继绑定状态缺少 status 字段", 502, retryable = true)
+            RelayLinkPollResult(
+                code = cleanCode,
+                status = status,
+                platformUserId = (json.opt("platform_user_id") as? String)?.takeIf(String::isNotBlank),
+                displayName = (json.opt("display_name") as? String)?.takeIf(String::isNotBlank),
+            )
+        } catch (error: MessagingChannelsHttpException) {
+            when (error.httpCode) {
+                410 -> RelayLinkPollResult(cleanCode, "expired")
+                404 -> RelayLinkPollResult(cleanCode, "not_found")
+                else -> throw error
+            }
+        }
     }
 
     suspend fun unlinkRelayAccount(
