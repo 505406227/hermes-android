@@ -26,6 +26,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -378,6 +379,7 @@ internal class ParityRootState(
     val agentProgressProjector: AgentProgressProjector,
     val agentProgressPublisher: AgentProgressNotificationPublisher,
     val chatStatusBarConfigStore: ChatStatusBarConfigStore,
+    val keepAwakePolicyStore: KeepAwakePolicyStore? = null,
 ) {
     var ownerForBot: (String) -> TaskOwner? = { null }
     var defaultPage: (ParityRoute) -> NavigationOverlay.Page = { NavigationOverlay.Page(it) }
@@ -648,7 +650,12 @@ internal fun rememberParityRootState(
                 client = api.authenticatedHttpClient,
                 identity = { api.identity },
             )
-        val keepAwakeController = KeepAwakeController(AndroidPhoneKeepAwakeBackend(appCtx))
+        val keepAwakePolicyStore = KeepAwakePolicyStore.forAccount(appCtx, accountKey)
+        val keepAwakeController =
+            KeepAwakeController(
+                phoneBackend = AndroidPhoneKeepAwakeBackend(appCtx),
+                initialPolicy = keepAwakePolicyStore.load(),
+            )
         val agentProgressProjector = AgentProgressProjector()
         val agentProgressPublisher = AgentProgressNotificationPublisher(appCtx)
         val chatStatusBarConfigStore =
@@ -675,6 +682,7 @@ internal fun rememberParityRootState(
             agentProgressProjector = agentProgressProjector,
             agentProgressPublisher = agentProgressPublisher,
             chatStatusBarConfigStore = chatStatusBarConfigStore,
+            keepAwakePolicyStore = keepAwakePolicyStore,
         ).also { stateRef = it }
     }
 }
@@ -987,6 +995,18 @@ internal fun ParityPlatformEffectsHost(
     // Keep-Awake & Agent Live Progress notifications bound strictly to all authorized active runs & account scope.
     val activeRunCount = commandCenterSnapshot.counts.activeRuns
     val activeServerOrigin = normalizeProgressOrigin(api.origin.toString())
+    val localPhoneLabel = stringResource(R.string.parity_top_this_phone)
+    val keepAwakeOrigin = api.origin.toString().trimEnd('/')
+    val keepAwakeHostLabel =
+        if (api.phone != null) {
+            localPhoneLabel
+        } else {
+            api.origin.host.ifBlank { keepAwakeOrigin }
+        }
+    LaunchedEffect(parity.keepAwakeController, keepAwakeOrigin, keepAwakeHostLabel) {
+        parity.keepAwakeController.bindServer(keepAwakeOrigin, keepAwakeHostLabel)
+    }
+    KeepAwakeRuntimeEffects(parity.keepAwakeController)
     val allowedProgressProfiles =
         filterAuthorizedProgressProfiles(
             profiles = authorizedBots.map { it.first },
@@ -1045,7 +1065,7 @@ internal fun ParityPlatformEffectsHost(
         onDispose {
             trackedKeepAwakeKeys = emptySet()
             parity.serverRequestRouter.clearForAccountBoundary()
-            parity.keepAwakeController.onRunStopped(null)
+            parity.keepAwakeController.onRevokedOrSignOut()
             parity.agentProgressPublisher.dismiss()
             NotificationQuickReplySupport.clearOnAccountChange(context)
         }
