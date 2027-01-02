@@ -141,8 +141,7 @@ internal class SessionDirectoryObservationOwner internal constructor(
         return canDisplayBotProfile(name, profiles.directory, profiles.directoryVerified, profiles.directoryDenied)
     }
 
-    private fun canListSessions(name: String?): Boolean =
-        canDisplayProfile(name) && !depsState.value.sprint.isDirectoryDenied(name)
+    private fun canListSessions(name: String?): Boolean = canDisplayProfile(name) && !depsState.value.sprint.isDirectoryDenied(name)
 
     private fun canChat(profile: String?): Boolean = depsState.value.profiles.canStartChat(profile)
 

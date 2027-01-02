@@ -391,8 +391,7 @@ internal fun buildRootTurnSettlementPorts(
                 coordinator = identity.state.turnExecution,
             )
 
-        override fun serverQueueSupportsHold(sessionKey: String): Boolean =
-            workspace.sprint.serverQueueSupportsHold[sessionKey] == true
+        override fun serverQueueSupportsHold(sessionKey: String): Boolean = workspace.sprint.serverQueueSupportsHold[sessionKey] == true
 
         override fun markServerQueueTemporarilyHeld(sessionKey: String) {
             workspace.sprint.serverQueueHeld[sessionKey] = true
@@ -482,8 +481,7 @@ internal fun buildRootTurnConnectPorts(
                 reconnect = reconnect,
             )
 
-        override fun socketRouteEpoch(profile: String): Long =
-            identity.api.services.epochFor(identity.api.services.socket(profile))
+        override fun socketRouteEpoch(profile: String): Long = identity.api.services.epochFor(identity.api.services.socket(profile))
 
         override fun checkUserOpening(
             profile: String,
@@ -594,8 +592,7 @@ internal fun buildRootTurnConnectPorts(
                 null
             }
 
-        override fun readAttachment(attachment: ComposerAttachment): ByteArray =
-            collaboration.attachmentStore.read(attachment)
+        override fun readAttachment(attachment: ComposerAttachment): ByteArray = collaboration.attachmentStore.read(attachment)
 
         override suspend fun verifyPlacement(
             placement: ProjectPlacement,

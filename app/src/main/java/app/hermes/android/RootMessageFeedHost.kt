@@ -6,8 +6,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.ui.res.stringResource
 
-internal fun shouldPullArchivedDirectory(directory: SessionDirectory): Boolean =
-    directory.error != null || !directory.hasResult
+internal fun shouldPullArchivedDirectory(directory: SessionDirectory): Boolean = directory.error != null || !directory.hasResult
 
 internal fun filterRunningFeedRows(feed: List<MessageFeedRow>): List<MessageFeedRow> =
     feed.filter { it.activeTurn && it.summary.status != MessageStatus.Waiting }

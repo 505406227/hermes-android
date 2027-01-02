@@ -15,7 +15,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 
 @Stable
-internal class RootUpdatePanelState(initialOpen: Boolean = false) {
+internal class RootUpdatePanelState(
+    initialOpen: Boolean = false,
+) {
     var open: Boolean by mutableStateOf(initialOpen)
         private set
 

@@ -57,8 +57,7 @@ internal fun rememberSessionDirectoryObservationOwner(
         )
     }
 
-    fun canListSessions(name: String?): Boolean =
-        canDisplayProfile(name) && !depsState.value.sprint.isDirectoryDenied(name)
+    fun canListSessions(name: String?): Boolean = canDisplayProfile(name) && !depsState.value.sprint.isDirectoryDenied(name)
 
     fun canChat(profile: String?): Boolean = depsState.value.profiles.canStartChat(profile)
 

@@ -446,7 +446,11 @@ private fun RootAccountObserverResources.RootForegroundReadObserversEffect(
                     api.scheduledTasks(profile, automaticReads = true),
                     workspace.workspaces.forProfile(profile),
                 )
-                directory.environment.connectionState.scheduleCache.bump()
+                directory
+                    .environment
+                    .connectionState
+                    .scheduleCache
+                    .bump()
             }
         }
     }
@@ -467,8 +471,20 @@ private fun RootAccountObserverResources.RootForegroundReadObserversEffect(
                     readServices = readServices,
                     currentServices = { api.services },
                     fetchAccountInfo = { api.capabilities.accountInfo() },
-                    onAccountInfo = { directory.environment.connectionState.accountIdentity.update(it) },
-                    onConnectionStatus = { directory.environment.connectionState.serverHealth.update(it) },
+                    onAccountInfo = {
+                        directory
+                            .environment
+                            .connectionState
+                            .accountIdentity
+                            .update(it)
+                    },
+                    onConnectionStatus = {
+                        directory
+                            .environment
+                            .connectionState
+                            .serverHealth
+                            .update(it)
+                    },
                     onUnauthorized = { workspace.lifecycle.handle401(it) },
                 )
             }

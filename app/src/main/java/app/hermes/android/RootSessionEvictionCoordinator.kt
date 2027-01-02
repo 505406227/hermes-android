@@ -378,8 +378,7 @@ internal fun shouldAcceptFetchedTitle(
         !fetchedTitle.isNullOrBlank() &&
         fetchedTitle != currentTitle
 
-internal fun archivedEntriesOf(sprint: SprintWorkspaceController): Collection<DirectorySession> =
-    sprint.archivedEntries.values.flatten()
+internal fun archivedEntriesOf(sprint: SprintWorkspaceController): Collection<DirectorySession> = sprint.archivedEntries.values.flatten()
 
 private fun sessionAliasesFor(
     state: ChatState,

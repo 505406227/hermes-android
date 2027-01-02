@@ -9,7 +9,9 @@ import androidx.compose.runtime.setValue
 
 /** Tracks the selected bot profile inside the Settings workspace across recreation. */
 @Stable
-internal class SettingsProfileSelectionState(initialProfile: String?) {
+internal class SettingsProfileSelectionState(
+    initialProfile: String?,
+) {
     var selectedProfile: String? by mutableStateOf(initialProfile)
         private set
 

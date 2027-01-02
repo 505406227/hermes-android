@@ -42,7 +42,9 @@ internal class ServerConnectionHealthState(
 
 /** Tracks invalidations of cached scheduled-task read models. */
 @Stable
-internal class ScheduleCacheRevisionState(private val revisionState: MutableIntState = mutableIntStateOf(0)) {
+internal class ScheduleCacheRevisionState(
+    private val revisionState: MutableIntState = mutableIntStateOf(0),
+) {
     val revision: Int
         get() = revisionState.intValue
 
@@ -60,7 +62,9 @@ internal class ScheduleCacheRevisionState(private val revisionState: MutableIntS
 }
 
 /** Tracks whether the network revision changed between foreground server health checks. */
-internal class ServerHealthNetworkTracker(initialRevision: Int) {
+internal class ServerHealthNetworkTracker(
+    initialRevision: Int,
+) {
     private var lastObservedRevision = initialRevision
 
     fun consumeChanged(revision: Int): Boolean {
