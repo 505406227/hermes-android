@@ -10,6 +10,13 @@ import java.io.BufferedWriter
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -18,7 +25,328 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
-/** One worker per bound Android service. Its home survives replacing the immutable runtime. */
+/**
+ * Integrity manifest generation, verification, staging cleanup, and quarantine recovery for
+ * the immutable extracted PRoot runtime directory (`filesDir/runtime/guest-<sha256>`).
+ */
+internal object RuntimeIntegrity {
+    internal class NoSpace : IOException()
+
+    internal const val MANIFEST_NAME = "integrity.sha256"
+    internal const val READY_NAME = "ready"
+    internal const val MIN_USABLE_BYTES = 480L * 1024 * 1024
+    internal const val MAX_MANIFEST_BYTES = 64L * 1024
+    private const val ARCHIVE_ID_PREFIX = "archive-id "
+    private const val UNPACK_PREFIX = "unpack-"
+    private const val CORRUPT_PREFIX = "corrupt-"
+    private const val PYTHON3_PATH = "usr/local/bin/python3"
+    private const val PYTHON314_PATH = "usr/local/bin/python3.14"
+
+    internal val guestName = Regex("guest-[0-9a-f]{64}")
+    private val unpackDirName = Regex("unpack-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+    private val corruptDirName = Regex("corrupt-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+    private val manifestEntryRegex = Regex("([0-9a-f]{64})  (.+)")
+
+    // Core regular non-symlink files verified required by gateway/runtime/runtime_payload.py and verify_abi.py.
+    // `usr/local/bin/python3` is typically a symlink to `python3.14` in the OCI Python image, so it is validated
+    // separately as either an in-root symlink to `usr/local/bin/python3.14` or a hashed regular file.
+    internal val REQUIRED_CORE_FILES: List<String> =
+        listOf(
+            "app/hermes_cli/main.py",
+            "app/install-stamp.json",
+            "app/plugins/phone_documents/office.py",
+            "runtime/boot.py",
+            "runtime/cli.py",
+            "runtime/phone_accounts.py",
+            PYTHON314_PATH,
+        )
+
+    internal fun ensureRuntime(
+        parent: File,
+        archiveId: String,
+        usableSpaceBytes: (File) -> Long = { it.usableSpace },
+        extractArchive: (File) -> Unit,
+    ): File {
+        require(guestName.matches(archiveId))
+        check(!Files.isSymbolicLink(parent.toPath()))
+        check(parent.isDirectory || parent.mkdirs())
+        check(!Files.isSymbolicLink(parent.toPath()) && parent.isDirectory)
+        cleanStagingDirs(parent)
+        val root = File(parent, archiveId)
+        val parentCanonical = parent.canonicalFile
+        if (Files.isSymbolicLink(root.toPath())) {
+            Files.deleteIfExists(root.toPath())
+        } else if (root.exists()) {
+            check(root.canonicalFile.parentFile == parentCanonical)
+            if (verifyInstalled(parent, root, archiveId)) return root
+            quarantineAndRemove(parent, root)
+        }
+        if (usableSpaceBytes(parent) < MIN_USABLE_BYTES) throw NoSpace()
+        val tmp = File(parent, UNPACK_PREFIX + UUID.randomUUID())
+        check(tmp.mkdir())
+        try {
+            extractArchive(tmp)
+            writeManifest(tmp, archiveId)
+            val readyFile = File(tmp, READY_NAME)
+            check(!Files.isSymbolicLink(readyFile.toPath()) && readyFile.createNewFile())
+            check(tmp.renameTo(root))
+        } finally {
+            if (tmp.exists() || Files.isSymbolicLink(tmp.toPath())) removeTree(tmp)
+        }
+        return root
+    }
+
+    internal fun verifyInstalled(
+        parent: File,
+        root: File,
+        archiveId: String,
+    ): Boolean {
+        if (!guestName.matches(archiveId)) return false
+        return runCatching {
+            if (Files.isSymbolicLink(parent.toPath()) || !parent.isDirectory) return@runCatching false
+            if (Files.isSymbolicLink(root.toPath()) || !root.isDirectory) return@runCatching false
+            val parentCanonical = parent.canonicalFile
+            val rootCanonical = root.canonicalFile
+            if (rootCanonical.parentFile != parentCanonical || rootCanonical.name != archiveId) return@runCatching false
+            val readyFile = File(root, READY_NAME)
+            if (Files.isSymbolicLink(readyFile.toPath()) || !readyFile.isFile) return@runCatching false
+            if (readyFile.canonicalFile != File(rootCanonical, READY_NAME)) return@runCatching false
+            val manifestFile = File(root, MANIFEST_NAME)
+            if (Files.isSymbolicLink(manifestFile.toPath()) || !manifestFile.isFile) return@runCatching false
+            if (manifestFile.canonicalFile != File(rootCanonical, MANIFEST_NAME)) return@runCatching false
+            val raw = readBoundedUtf8(manifestFile, MAX_MANIFEST_BYTES) ?: return@runCatching false
+            if ('\r' in raw || '\u0000' in raw) return@runCatching false
+            val lines = raw.split('\n').let { parts -> if (parts.lastOrNull() == "") parts.dropLast(1) else parts }
+            if (lines.size < 1 + REQUIRED_CORE_FILES.size) return@runCatching false
+            if (lines.first() != "$ARCHIVE_ID_PREFIX$archiveId") return@runCatching false
+            val entries = linkedMapOf<String, String>()
+            for (line in lines.drop(1)) {
+                val match = manifestEntryRegex.matchEntire(line) ?: return@runCatching false
+                val digest = match.groupValues[1]
+                val relPath = match.groupValues[2]
+                if (!isSafeRelativePath(relPath)) return@runCatching false
+                if (entries.put(relPath, digest) != null) return@runCatching false
+            }
+            if (!entries.keys.containsAll(REQUIRED_CORE_FILES)) return@runCatching false
+            val python3 = resolvePython3Entry(root, rootCanonical) ?: return@runCatching false
+            if (!Files.isSymbolicLink(python3.toPath()) && PYTHON3_PATH !in entries) return@runCatching false
+            for ((relPath, expectedDigest) in entries) {
+                val file = resolveSafeRegularFile(root, rootCanonical, relPath) ?: return@runCatching false
+                if (sha256Hex(file) != expectedDigest) return@runCatching false
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    internal fun cleanStagingDirs(parent: File) {
+        parent
+            .listFiles()
+            ?.filter { unpackDirName.matches(it.name) || corruptDirName.matches(it.name) }
+            ?.forEach(::removeTree)
+    }
+
+    internal fun removeTree(dir: File) {
+        val path = dir.toPath()
+        if (!Files.isSymbolicLink(path) && Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
+            dir.listFiles()?.forEach(::removeTree)
+        }
+        runCatching { Files.deleteIfExists(path) }
+    }
+
+    internal fun sha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buf)
+                if (read < 0) break
+                digest.update(buf, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun quarantineAndRemove(
+        parent: File,
+        root: File,
+    ) {
+        val path = root.toPath()
+        if (!root.exists() && !Files.isSymbolicLink(path)) return
+        if (Files.isSymbolicLink(path)) {
+            Files.deleteIfExists(path)
+            return
+        }
+        val quarantine = File(parent, CORRUPT_PREFIX + UUID.randomUUID())
+        if (root.renameTo(quarantine)) {
+            removeTree(quarantine)
+        } else {
+            removeTree(root)
+        }
+        check(!root.exists() && !Files.isSymbolicLink(path))
+    }
+
+    private fun writeManifest(
+        tmp: File,
+        archiveId: String,
+    ) {
+        require(guestName.matches(archiveId))
+        check(!Files.isSymbolicLink(tmp.toPath()) && tmp.isDirectory)
+        val tmpCanonical = tmp.canonicalFile
+        val manifestFile = File(tmp, MANIFEST_NAME)
+        val readyFile = File(tmp, READY_NAME)
+        check(!manifestFile.exists() && !Files.isSymbolicLink(manifestFile.toPath()))
+        check(!readyFile.exists() && !Files.isSymbolicLink(readyFile.toPath()))
+        val hashes = sortedMapOf<String, String>()
+        for (relPath in REQUIRED_CORE_FILES) {
+            val file =
+                requireNotNull(resolveSafeRegularFile(tmp, tmpCanonical, relPath)) {
+                    "Missing or unsafe runtime file: $relPath"
+                }
+            hashes[relPath] = sha256Hex(file)
+        }
+        val python3 = requireNotNull(resolvePython3Entry(tmp, tmpCanonical)) { "Missing or unsafe python3 entry" }
+        if (!Files.isSymbolicLink(python3.toPath())) {
+            hashes[PYTHON3_PATH] = sha256Hex(python3)
+        }
+        val content =
+            buildString {
+                append(ARCHIVE_ID_PREFIX).append(archiveId).append('\n')
+                for ((path, digest) in hashes) {
+                    append(digest).append("  ").append(path).append('\n')
+                }
+            }
+        val tempManifest = File.createTempFile("integrity-", ".tmp", tmp)
+        try {
+            tempManifest.outputStream().use { out ->
+                out.write(content.toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            moveAtomic(tempManifest, manifestFile)
+        } finally {
+            runCatching { if (tempManifest.exists()) tempManifest.delete() }
+        }
+    }
+
+    private fun isSafeRelativePath(relPath: String): Boolean {
+        if (relPath.isEmpty() || relPath.startsWith('/') || relPath.endsWith('/')) return false
+        if ('\\' in relPath || '\u0000' in relPath) return false
+        if (relPath == MANIFEST_NAME || relPath == READY_NAME) return false
+        val segments = relPath.split('/')
+        return segments.none { it.isEmpty() || it == "." || it == ".." }
+    }
+
+    private fun resolveSafeDirectory(
+        root: File,
+        rootCanonical: File,
+        relDir: String,
+    ): File? {
+        val segments = relDir.split('/')
+        var current = root
+        var expected = rootCanonical.toPath()
+        for (segment in segments) {
+            current = File(current, segment)
+            expected = expected.resolve(segment)
+            if (Files.isSymbolicLink(current.toPath()) || !current.isDirectory) return null
+        }
+        val currentCanonical = current.canonicalFile.toPath()
+        return if (currentCanonical.startsWith(rootCanonical.toPath()) && currentCanonical == expected) {
+            current
+        } else {
+            null
+        }
+    }
+
+    private fun resolveSafeRegularFile(
+        root: File,
+        rootCanonical: File,
+        relPath: String,
+    ): File? {
+        if (!isSafeRelativePath(relPath)) return null
+        val segments = relPath.split('/')
+        var current = root
+        var expected = rootCanonical.toPath()
+        for (segment in segments.dropLast(1)) {
+            current = File(current, segment)
+            expected = expected.resolve(segment)
+            if (Files.isSymbolicLink(current.toPath()) || !current.isDirectory) return null
+        }
+        val leafName = segments.last()
+        val leaf = File(current, leafName)
+        expected = expected.resolve(leafName)
+        if (Files.isSymbolicLink(leaf.toPath()) || !leaf.isFile) return null
+        val leafCanonical = leaf.canonicalFile.toPath()
+        return if (leafCanonical.startsWith(rootCanonical.toPath()) && leafCanonical == expected) {
+            leaf
+        } else {
+            null
+        }
+    }
+
+    private fun resolvePython3Entry(
+        root: File,
+        rootCanonical: File,
+    ): File? {
+        val binDir = resolveSafeDirectory(root, rootCanonical, "usr/local/bin") ?: return null
+        val entry = File(binDir, "python3")
+        if (Files.isSymbolicLink(entry.toPath())) {
+            val expectedTarget = File(rootCanonical, PYTHON314_PATH)
+            return if (entry.canonicalFile == expectedTarget) entry else null
+        }
+        return if (entry.isFile && entry.canonicalFile == File(rootCanonical, PYTHON3_PATH)) entry else null
+    }
+
+    private fun readBoundedUtf8(
+        file: File,
+        maxBytes: Long,
+    ): String? {
+        val size = file.length()
+        if (size <= 0L || size > maxBytes) return null
+        val bytes =
+            file.inputStream().use { input ->
+                val buffer = ByteArray(maxBytes.toInt() + 1)
+                var total = 0
+                while (total < buffer.size) {
+                    val read = input.read(buffer, total, buffer.size - total)
+                    if (read < 0) break
+                    total += read
+                }
+                if (total == 0 || total > maxBytes) return null
+                buffer.copyOf(total)
+            }
+        val decoder =
+            Charsets.UTF_8
+                .newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+        return runCatching { decoder.decode(ByteBuffer.wrap(bytes)).toString() }.getOrNull()
+    }
+
+    private fun moveAtomic(
+        temp: File,
+        target: File,
+    ) {
+        try {
+            Files.move(
+                temp.toPath(),
+                target.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+                StandardCopyOption.ATOMIC_MOVE,
+            )
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
+}
+
+/**
+ * One worker per bound Android service. Its home survives replacing the immutable runtime.
+ *
+ * Security boundary: embedded PRoot executes inside the **same Android UID** as the host app
+ * purely for out-of-the-box convenience; it does **not** provide Android permission or sandbox
+ * isolation from the host app. Model provider API keys remain Keystore-protected via
+ * [ProviderVault] and sensitive API credentials are host-proxied through [ModelRelay], never
+ * written into the guest environment.
+ */
 internal class RuntimeWorker(
     private val context: Context,
     private val createRelay: (Provider) -> ModelRelay = { ModelRelay(it) },
@@ -175,7 +503,7 @@ internal class RuntimeWorker(
                 if (!cancelled()) {
                     transition(
                         when {
-                            err is NoSpace -> "storage"
+                            err is RuntimeIntegrity.NoSpace -> "storage"
                             stage == PhoneProtocol.UNPACKING -> "archive"
                             err is IOException && !::reader.isInitialized -> "launch"
                             else -> "startup"
@@ -265,8 +593,6 @@ internal class RuntimeWorker(
         return line.substring(prefix.length)
     }
 
-    private class NoSpace : IOException()
-
     private companion object {
         // Android can rebind the service before the previous worker has finished stopping.
         // Keep home access and port reservation behind the previous close, even across workers.
@@ -275,65 +601,45 @@ internal class RuntimeWorker(
                 allowCoreThreadTimeOut(true)
             }
         val unpackLock = Any()
-        val guestName = Regex("guest-[0-9a-f]{64}")
     }
 
     private fun retireOldRuntimes() {
         val old =
             File(context.filesDir, "runtime").listFiles().orEmpty().filter {
-                it.name != archiveId && guestName.matches(it.name) && File(it, "ready").isFile
+                it.name != archiveId &&
+                    RuntimeIntegrity.guestName.matches(it.name) &&
+                    !Files.isSymbolicLink(it.toPath()) &&
+                    File(it, RuntimeIntegrity.READY_NAME).isFile
             }
         if (old.isNotEmpty()) {
             thread(isDaemon = true, name = "GatewayCleanup") {
                 synchronized(unpackLock) {
-                    old.forEach { runCatching { removeTree(it) } }
+                    old.forEach { runCatching { RuntimeIntegrity.removeTree(it) } }
                 }
             }
         }
     }
 
-    private fun unpack(): File {
-        val parent = File(context.filesDir, "runtime").also { check(it.isDirectory || it.mkdir()) }
-        val root = File(parent, archiveId)
-        check(root.canonicalFile.parentFile == parent.canonicalFile)
-        if (File(root, "ready").isFile) return root
-        // Only clean staging directories generated by this app. Never traverse a guest symlink.
-        val prefix = "unpack-"
-        parent.listFiles()?.filter { it.name.matches(Regex("unpack-[0-9a-f-]{36}")) }?.forEach(::removeTree)
-        if (parent.usableSpace < 480L * 1024 * 1024) throw NoSpace()
-        val tmp = File(parent, prefix + UUID.randomUUID())
-        check(tmp.mkdir())
-        try {
-            val cmd =
-                ProcessBuilder("/system/bin/tar", "-C", tmp.absolutePath, "-xzf", "-")
-                    .redirectErrorStream(true)
-                    .start()
-            try {
-                discard(cmd.inputStream)
-                context.assets.open("runtime.tgz").use { input ->
-                    cmd.outputStream.use { output -> input.copyTo(output, 128 * 1024) }
+    private fun unpack(): File =
+        RuntimeIntegrity.ensureRuntime(
+            parent = File(context.filesDir, "runtime"),
+            archiveId = archiveId,
+            extractArchive = { tmp ->
+                val cmd =
+                    ProcessBuilder("/system/bin/tar", "-C", tmp.absolutePath, "-xzf", "-")
+                        .redirectErrorStream(true)
+                        .start()
+                try {
+                    discard(cmd.inputStream)
+                    context.assets.open("runtime.tgz").use { input ->
+                        cmd.outputStream.use { output -> input.copyTo(output, 128 * 1024) }
+                    }
+                    check(cmd.waitFor(150, TimeUnit.SECONDS) && cmd.exitValue() == 0)
+                } finally {
+                    if (cmd.isAlive) cmd.destroyForcibly()
                 }
-                check(cmd.waitFor(150, TimeUnit.SECONDS) && cmd.exitValue() == 0)
-            } finally {
-                if (cmd.isAlive) cmd.destroyForcibly()
-            }
-            check(File(tmp, "runtime/boot.py").isFile && File(tmp, "app/hermes_cli/main.py").isFile)
-            check(File(tmp, "ready").createNewFile() && tmp.renameTo(root))
-        } finally {
-            if (tmp.exists()) removeTree(tmp)
-        }
-        return root
-    }
-
-    private fun removeTree(dir: File) {
-        if (!java.nio.file.Files
-                .isSymbolicLink(dir.toPath()) &&
-            dir.isDirectory
-        ) {
-            dir.listFiles()?.forEach(::removeTree)
-        }
-        dir.delete()
-    }
+            },
+        )
 
     private fun discard(stream: java.io.InputStream) {
         thread(isDaemon = true, name = "GatewayOutput") {
@@ -386,6 +692,7 @@ internal class RuntimeWorker(
         val lib = context.applicationInfo.nativeLibraryDir
         val storage = File(context.noBackupFilesDir, "hermes-home")
         check(storage.isDirectory || storage.mkdir())
+        val hostsFile = ToolHosts(context).dynamicHostsFile()
         val command =
             ProcessBuilder(
                 "$lib/libproot.so",
@@ -397,6 +704,8 @@ internal class RuntimeWorker(
                 "/proc",
                 "-b",
                 storage.absolutePath + ":/home/phone",
+                "-b",
+                hostsFile.absolutePath + ":/etc/hosts",
                 "-w",
                 "/runtime",
                 "/usr/local/bin/python3",
