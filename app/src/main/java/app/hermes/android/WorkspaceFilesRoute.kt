@@ -2,18 +2,37 @@ package app.hermes.android
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** Bind this route once. A profile, grant or picker changing in-place cannot move a
  * pending write to a new directory, account, Bot or conversation. */
@@ -165,42 +184,187 @@ internal fun WorkspaceFilesRoute(
         )
     val network by remember(services) { services.watchNetwork(context) }
         .collectAsStateWithLifecycle(services.network)
-    WorkspaceFileBrowserScreen(
-        controller,
-        connectivity = if (services.instancePath == ServicePath.LOOPBACK) null else network.accessIssue,
-        onPick = {
-            if (picking == null) {
-                val ticket = controller.beginUpload()
-                if (ticket != null) {
-                    picking = ticket
-                    safeLaunchActivityContract(
-                        onLaunch = { upload.launch(arrayOf("*/*")) },
-                        onUnavailable = {
-                            picking = null
-                            controller.uploadResult(ticket, null, "无法打开系统文件选择器。")
-                        },
-                    )
+    val webPreviewHost = LocalWebPreviewHost.current
+    val previewSessionId =
+        remember {
+            source?.sessionId
+                ?: editor?.takeIf { it.owner == owner }?.let { session.previewSession(owner.profile) }
+        }
+    val activeDoc = controller.document
+    val activeDirPath =
+        if (activeDoc == null && !controller.artifacts && !controller.reviewing) {
+            controller.folder.listing?.path
+        } else {
+            null
+        }
+    val isLoopback = services.instancePath == ServicePath.LOOPBACK
+    val localHtmlEntry by
+        produceState<WorkspaceHtmlEntry?>(
+            initialValue = null,
+            isLoopback,
+            activeDoc?.file?.resolvedPath,
+            activeDoc?.file?.entry?.direct,
+            activeDoc?.dirty,
+            activeDirPath,
+        ) {
+            val candidatePath =
+                when {
+                    !isLoopback -> null
+                    activeDoc != null ->
+                        if (activeDoc.file.entry.direct && !activeDoc.dirty) activeDoc.file.resolvedPath else null
+                    else -> activeDirPath
                 }
-            }
-        },
-        onCopy = { original, downloads ->
-            val file = original.file
-            if (controller.document === original && !original.dirty && controller.current(file.artifact)) {
-                target(file.entry.name, file.mime, downloads) { key, permission ->
-                    var last = ""
-                    var next = 0L
-                    controller.prepareCopy(original, context.cacheDir, key, permission) { phase, count ->
-                        if (last != phase || count >= next || count == file.size) {
-                            last = phase
-                            next = count + 256 * 1024L
-                            if (permission()) {
-                                controller.transferProgress =
-                                    "$phase · ${formatArtifactSize(count)} / ${formatArtifactSize(file.size)}"
+            value =
+                if (candidatePath == null) {
+                    null
+                } else {
+                    withContext(Dispatchers.IO) { resolveWorkspaceHtmlEntry(candidatePath) }
+                }
+        }
+    val inlineHtmlSource =
+        activeDoc
+            ?.takeIf { doc ->
+                doc.file.entry.direct &&
+                    !doc.dirty &&
+                    doc.file.size <= MAX_WORKSPACE_TEXT_EDIT_BYTES.toLong() &&
+                    isHtmlPreviewPath(doc.file.path)
+            }?.source
+            ?.takeIf { it.editable && it.text.isNotBlank() }
+    val showWebPreviewBar =
+        webPreviewHost != null &&
+            previewSessionId != null &&
+            controller.prompt == null &&
+            !controller.busy &&
+            controller.current(activeDoc?.file?.artifact) &&
+            (localHtmlEntry != null || inlineHtmlSource != null)
+    Column(Modifier.fillMaxSize()) {
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            WorkspaceFileBrowserScreen(
+                controller,
+                connectivity = if (services.instancePath == ServicePath.LOOPBACK) null else network.accessIssue,
+                onPick = {
+                    if (picking == null) {
+                        val ticket = controller.beginUpload()
+                        if (ticket != null) {
+                            picking = ticket
+                            safeLaunchActivityContract(
+                                onLaunch = { upload.launch(arrayOf("*/*")) },
+                                onUnavailable = {
+                                    picking = null
+                                    controller.uploadResult(ticket, null, "无法打开系统文件选择器。")
+                                },
+                            )
+                        }
+                    }
+                },
+                onCopy = { original, downloads ->
+                    val file = original.file
+                    if (controller.document === original && !original.dirty && controller.current(file.artifact)) {
+                        target(file.entry.name, file.mime, downloads) { key, permission ->
+                            var last = ""
+                            var next = 0L
+                            controller.prepareCopy(original, context.cacheDir, key, permission) { phase, count ->
+                                if (last != phase || count >= next || count == file.size) {
+                                    last = phase
+                                    next = count + 256 * 1024L
+                                    if (permission()) {
+                                        controller.transferProgress =
+                                            "$phase · ${formatArtifactSize(count)} / ${formatArtifactSize(file.size)}"
+                                    }
+                                }
                             }
                         }
                     }
+                },
+            )
+        }
+        if (showWebPreviewBar) {
+            val host = checkNotNull(webPreviewHost)
+            val boundSessionId = checkNotNull(previewSessionId)
+            val previewLabel =
+                activeDoc?.file?.entry?.name
+                    ?: localHtmlEntry?.label
+                    ?: "网页预览"
+            HorizontalDivider()
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .hermesTonalSurface(HermesSurfaceLevel.High, RoundedCornerShape(16.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        previewLabel,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        if (localHtmlEntry != null) "本地网页项目可预览" else "HTML 内容可安全预览（禁用脚本）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
+                HermesButton(
+                    text = "多标签预览",
+                    onClick = {
+                        val doc = controller.document
+                        val entry = localHtmlEntry
+                        if (doc !== activeDoc || !controller.current(doc?.file?.artifact)) return@HermesButton
+                        if (entry != null) {
+                            if (doc == null && controller.folder.listing?.path != activeDirPath) return@HermesButton
+                            val label = doc?.file?.entry?.name ?: entry.label
+                            val prov =
+                                WebPreviewProvenance(
+                                    serverId = owner.server,
+                                    accountKey = owner.account,
+                                    botProfile = owner.profile,
+                                    sessionId = boundSessionId,
+                                    sourceLabel = label,
+                                    sourcePath = doc?.file?.resolvedPath ?: entry.rootDir.path,
+                                )
+                            host.openLocalProject(
+                                rootDir = entry.rootDir,
+                                entryRelativePath = entry.entryRelativePath,
+                                provenance = prov,
+                                label = label,
+                            )
+                        } else if (doc != null && inlineHtmlSource != null) {
+                            val prov =
+                                WebPreviewProvenance(
+                                    serverId = owner.server,
+                                    accountKey = owner.account,
+                                    botProfile = owner.profile,
+                                    sessionId = boundSessionId,
+                                    sourceLabel = doc.file.entry.name,
+                                    sourcePath = doc.file.resolvedPath,
+                                )
+                            val docId =
+                                "ws:${
+                                    phoneTextDigest(
+                                        taskKey(owner.server, owner.account, owner.profile, boundSessionId, doc.file.resolvedPath),
+                                    )
+                                }"
+                            host.openInlineHtml(
+                                documentId = docId,
+                                source = inlineHtmlSource.text,
+                                provenance = prov,
+                                label = doc.file.entry.name,
+                                scripts = false,
+                            )
+                        }
+                    },
+                    modifier = Modifier.testTag("workspace-open-web-preview"),
+                    style = HermesButtonStyle.Primary,
+                    leadingIcon = AppIconName.Browser,
+                )
             }
-        },
-    )
+        }
+    }
 }

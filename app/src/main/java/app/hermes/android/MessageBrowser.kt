@@ -151,6 +151,7 @@ internal class WebPreviewHostController(
         source: String,
         provenance: WebPreviewProvenance,
         label: String = WebFormat.HTML.label,
+        scripts: Boolean = true,
     ): WebPreviewTabState {
         val state =
             tabManager.openTab(
@@ -159,7 +160,7 @@ internal class WebPreviewHostController(
                         documentId = documentId,
                         format = WebFormat.HTML,
                         source = source,
-                        scripts = true,
+                        scripts = scripts,
                         label = label,
                     ),
                 provenance = provenance,
@@ -181,7 +182,7 @@ internal class WebPreviewHostController(
                 openLink = { url -> openRemoteUrl(url, state.provenance) },
                 provenance = state.provenance,
                 sitePermissions = sitePermissions,
-                privateMode = false,
+                privateMode = target is WebPreviewTarget.InlineDocument && !target.scripts,
                 onScrollChangedCallback = { sx, sy -> tabManager.updateScrollPosition(state.tabId, sx, sy) },
                 onNavigationStateChanged = { url, title, canBack, canForward, prog, failed ->
                     tabManager.updateNavigation(
@@ -414,9 +415,13 @@ private fun DocumentCard(
     val fallbackStore = remember { WebCommentSessionStore() }
     val commentStore = host?.commentStore ?: fallbackStore
     val recipient = LocalWebDraft.current
+    val verifiedProvenance =
+        remember(recipient, title) {
+            recipient?.provenance?.copy(sourceLabel = title)
+        }
     val provenance =
-        remember(book.owner, message?.id, title, recipient) {
-            (recipient?.provenance ?: host?.tabManager?.currentProvenance)?.copy(sourceLabel = title)
+        remember(verifiedProvenance, book.owner, message?.id, title) {
+            verifiedProvenance
                 ?: WebPreviewProvenance(
                     serverId = "local",
                     accountKey = book.owner,
@@ -562,6 +567,25 @@ private fun DocumentCard(
                 badgeDot = commentState.pinCount > 0,
             )
         }
+        if (host != null && verifiedProvenance != null && format == WebFormat.HTML && !showSource) {
+            HermesIconButton(
+                icon = AppIconName.Kanban,
+                contentDescription = "在多标签预览中打开",
+                onClick = {
+                    val wasPlaying = playing
+                    closePlayer()
+                    host.openInlineHtml(
+                        documentId = id,
+                        source = code,
+                        provenance = verifiedProvenance,
+                        label = title,
+                        scripts = wasPlaying,
+                    )
+                },
+                modifier = Modifier.testTag("open-in-preview-workspace"),
+                compact = true,
+            )
+        }
         if (!expanded && !format.bitmap) {
             HermesIconButton(
                 if (showSource) AppIconName.Browser else AppIconName.Source,
@@ -659,7 +683,7 @@ private fun DocumentCard(
             )
         }
     }
-    link?.let { BrowserDialog(it) { link = null } }
+    link?.let { BrowserDialog(it, provenance = verifiedProvenance) { link = null } }
 }
 
 @Composable
@@ -669,11 +693,12 @@ internal fun WebsitePreview(
     onClose: () -> Unit,
 ) {
     val host = LocalWebPreviewHost.current
+    val verifiedProvenance = LocalWebDraft.current?.provenance
     var enlarged by remember(url) { mutableStateOf(false) }
     val tab =
         rememberBrowserTab(
             address = url,
-            provenance = LocalWebDraft.current?.provenance ?: host?.tabManager?.currentProvenance,
+            provenance = verifiedProvenance,
             sitePermissions = host?.sitePermissions,
         )
     BrowserFrame(
@@ -683,22 +708,41 @@ internal fun WebsitePreview(
         onExpand = { enlarged = true },
         onClose = { if (enlarged) enlarged = false else onClose() },
         tabId = "web:${phoneTextDigest(url)}",
-        provenance = LocalWebDraft.current?.provenance ?: host?.tabManager?.currentProvenance,
+        provenance = verifiedProvenance,
         host = host,
+        onPromoteToWorkspace =
+            if (host != null && verifiedProvenance != null) {
+                {
+                    val safeUrl = browserUrl(tab.address) ?: browserUrl(url)
+                    if (safeUrl != null) {
+                        host.openRemoteUrl(
+                            url = safeUrl,
+                            provenance = verifiedProvenance,
+                            label = tab.pageTitle.ifBlank { safeUrl.toHttpUrlOrNull()?.host.orEmpty() },
+                        )
+                        enlarged = false
+                        onClose()
+                    }
+                }
+            } else {
+                null
+            },
     )
 }
 
 @Composable
 internal fun BrowserDialog(
     address: String = "",
+    provenance: WebPreviewProvenance? = null,
     composerPorts: WebCommentComposerPorts? = null,
     onClose: () -> Unit,
 ) {
     val host = LocalWebPreviewHost.current
+    val verifiedProvenance = provenance ?: LocalWebDraft.current?.provenance
     val tab =
         rememberBrowserTab(
             address = address,
-            provenance = LocalWebDraft.current?.provenance ?: host?.tabManager?.currentProvenance,
+            provenance = verifiedProvenance,
             sitePermissions = host?.sitePermissions,
         )
     BrowserFrame(
@@ -709,9 +753,25 @@ internal fun BrowserDialog(
         onClose = onClose,
         standalone = true,
         tabId = "dialog:${phoneTextDigest(address)}",
-        provenance = LocalWebDraft.current?.provenance ?: host?.tabManager?.currentProvenance,
+        provenance = verifiedProvenance,
         host = host,
         composerPorts = composerPorts,
+        onPromoteToWorkspace =
+            if (host != null && verifiedProvenance != null) {
+                {
+                    val safeUrl = browserUrl(tab.address) ?: browserUrl(address)
+                    if (safeUrl != null) {
+                        host.openRemoteUrl(
+                            url = safeUrl,
+                            provenance = verifiedProvenance,
+                            label = tab.pageTitle.ifBlank { safeUrl.toHttpUrlOrNull()?.host.orEmpty() },
+                        )
+                        onClose()
+                    }
+                }
+            } else {
+                null
+            },
     )
 }
 
@@ -872,6 +932,7 @@ private fun BrowserFrame(
     provenance: WebPreviewProvenance? = null,
     host: WebPreviewHostController? = null,
     composerPorts: WebCommentComposerPorts? = null,
+    onPromoteToWorkspace: (() -> Unit)? = null,
 ) {
     val fallbackStore = remember { WebCommentSessionStore() }
     val commentStore = host?.commentStore ?: fallbackStore
@@ -930,6 +991,7 @@ private fun BrowserFrame(
                     }
                 },
                 onReload = { tab.reloadPreservingScroll() },
+                onPromoteToWorkspace = onPromoteToWorkspace,
                 onExpand = onExpand,
                 onClose = onClose,
             )
@@ -1039,6 +1101,7 @@ private fun BrowserToolbarRow(
     onReload: () -> Unit,
     onExpand: () -> Unit,
     onClose: () -> Unit,
+    onPromoteToWorkspace: (() -> Unit)? = null,
 ) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 4.dp),
@@ -1084,6 +1147,15 @@ private fun BrowserToolbarRow(
                 badgeDot = pinCount > 0,
             )
             HermesIconButton(AppIconName.Refresh, "重新加载", onReload, compact = true)
+        }
+        if (onPromoteToWorkspace != null && !tab.isOfflineDocument && browserUrl(tab.address) != null) {
+            HermesIconButton(
+                icon = AppIconName.Kanban,
+                contentDescription = "在多标签预览中打开",
+                onClick = onPromoteToWorkspace,
+                modifier = Modifier.testTag("open-in-preview-workspace"),
+                compact = true,
+            )
         }
         if (!expanded) HermesIconButton(AppIconName.Fullscreen, "放大网页", onExpand, compact = true)
         HermesIconButton(AppIconName.Close, if (expanded) "关闭浏览器" else "关闭网页", onClose, compact = true)

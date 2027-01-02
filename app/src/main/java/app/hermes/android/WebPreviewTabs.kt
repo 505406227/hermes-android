@@ -722,6 +722,110 @@ internal object LocalProjectSecurity {
     }
 }
 
+internal data class WorkspaceHtmlEntry(
+    val rootDir: File,
+    val entryRelativePath: String,
+    val label: String,
+)
+
+/**
+ * Returns true when [path] is a valid, non-dotfile workspace path pointing to an `.html` or `.htm` document.
+ * Rejects control characters, URL schemes, path traversal (`..`), and dotfiles/dot-directories.
+ */
+internal fun isHtmlPreviewPath(path: String): Boolean {
+    if (!isValidWorkspaceRemotePath(path)) return false
+    val normalized = path.replace('\\', '/')
+    val rawSegments = normalized.split('/')
+    val segments = if (normalized.startsWith("/")) rawSegments.drop(1) else rawSegments
+    if (segments.isEmpty()) return false
+    for (seg in segments) {
+        if (seg.isEmpty() || seg == "." || seg == ".." || seg.startsWith(".")) return false
+    }
+    val ext = segments.last().substringAfterLast('.', "").lowercase()
+    return ext == "html" || ext == "htm"
+}
+
+/**
+ * Validates a relative HTML entry path intended for [LocalProjectOrigin].
+ * Blocks absolute paths, backslashes, query/fragment suffixes, traversal (raw or URL-encoded),
+ * dotfiles/dot-directories, and non-HTML extensions.
+ */
+internal fun isSafeHtmlEntryRelativePath(relativePath: String): Boolean {
+    if (relativePath.isBlank() || relativePath.trim() != relativePath) return false
+    if (relativePath.startsWith("/") || "://" in relativePath || '?' in relativePath || '#' in relativePath) return false
+    if (relativePath.any { it.code < 0x20 || it == '\\' || it == '\u0000' }) return false
+    val decoded =
+        try {
+            URLDecoder.decode(relativePath, StandardCharsets.UTF_8.name())
+        } catch (_: Exception) {
+            return false
+        }
+    if (decoded.startsWith("/") || decoded.any { it.code < 0x20 || it == '\\' || it == '\u0000' }) return false
+    val segments = decoded.split('/')
+    if (segments.isEmpty()) return false
+    for (seg in segments) {
+        if (seg.isEmpty() || seg == "." || seg == ".." || seg.startsWith(".")) return false
+    }
+    val ext = segments.last().substringAfterLast('.', "").lowercase()
+    return ext == "html" || ext == "htm"
+}
+
+/**
+ * Resolves a local workspace HTML file or project directory into a canonical [WorkspaceHtmlEntry]
+ * vetted by [LocalProjectSecurity.resolveAsset].
+ * - For a file, requires a valid HTML file inside its parent directory (blocking symlinks/dotfiles/oversize).
+ * - For a directory, checks [preferredEntryRelativePath] (when non-empty) strictly without fallback,
+ *   or otherwise looks for `index.html` then `index.htm`.
+ */
+internal fun resolveWorkspaceHtmlEntry(
+    path: String,
+    preferredEntryRelativePath: String? = null,
+): WorkspaceHtmlEntry? {
+    if (path.isBlank() || path.any { it.code < 0x20 || it == '\u0000' }) return null
+    val target = File(path)
+    if (target.isFile) {
+        if (!isSafeHtmlEntryRelativePath(target.name)) return null
+        val parent = target.parentFile ?: return null
+        val asset = LocalProjectSecurity.resolveAsset(parent, target.name) ?: return null
+        if (!asset.isHtml) return null
+        val canonicalParent =
+            try {
+                parent.canonicalFile
+            } catch (_: IOException) {
+                return null
+            }
+        return WorkspaceHtmlEntry(
+            rootDir = canonicalParent,
+            entryRelativePath = target.name,
+            label = target.name,
+        )
+    }
+    if (!target.isDirectory) return null
+    val candidates =
+        if (!preferredEntryRelativePath.isNullOrEmpty()) {
+            if (!isSafeHtmlEntryRelativePath(preferredEntryRelativePath)) return null
+            listOf(preferredEntryRelativePath)
+        } else {
+            listOf("index.html", "index.htm")
+        }
+    val canonicalRoot =
+        try {
+            target.canonicalFile
+        } catch (_: IOException) {
+            return null
+        }
+    for (entry in candidates) {
+        val asset = LocalProjectSecurity.resolveAsset(canonicalRoot, entry) ?: continue
+        if (!asset.isHtml) continue
+        return WorkspaceHtmlEntry(
+            rootDir = canonicalRoot,
+            entryRelativePath = entry,
+            label = canonicalRoot.name.ifBlank { entry },
+        )
+    }
+    return null
+}
+
 internal data class LocalProjectMount(
     val mountId: String,
     val token: String,
