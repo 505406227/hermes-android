@@ -2219,37 +2219,47 @@ internal class MobileExecutionCoordinator(
         expectedGeneration: Long? = null,
         transfer: GrantTransfer? = null,
     ): Pair<MobileCapabilityGrant, Int> {
-        val saved = store.upsert(grant, expectedGeneration, transfer)
-        val evaluator = MobileGrantPolicyEngine(store, this)
+        val saved = store.upsert(grant, expectedGeneration, transfer, notify = false)
+        var bumpedAndNotified = false
         val cancelled =
-            cancelMatching(nowWallMs) { handle ->
-                if (!handle.subject.matches(saved.subject) || handle.capability != saved.capability) {
-                    false
-                } else {
-                    val recheckReq = handle.originalRequest.copy(nowWallMs = nowWallMs)
-                    val localCal =
-                        saved.capability == MobileCapability.CALENDAR && saved.localCalendarMutationsGranted
-                    when (val decision = evaluator.evaluate(recheckReq, localCalendarHandlerEnabled = localCal)) {
-                        is MobileGrantDecision.Deny -> true
-                        is MobileGrantDecision.AllowAutonomous -> false
-                        is MobileGrantDecision.RequireConfirmation ->
-                            handle.autonomous ||
-                                (
-                                    handle.grantId == saved.grantId &&
-                                        !saved.coversRequestAt(recheckReq, nowWallMs, localCalendarHandlerEnabled = localCal)
-                                ) ||
-                                (
-                                    decision.reason == ConfirmationReason.SUBSTANTIVE_AMBIGUITY &&
-                                        recheckReq.capability == MobileCapability.CALENDAR &&
-                                        recheckReq.operation == MobileOperationType.CREATE &&
-                                        recheckReq.requestedCalendarIds.isEmpty()
-                                )
+            try {
+                val evaluator = MobileGrantPolicyEngine(store, this)
+                val count =
+                    cancelMatching(nowWallMs) { handle ->
+                        if (!handle.subject.matches(saved.subject) || handle.capability != saved.capability) {
+                            false
+                        } else {
+                            val recheckReq = handle.originalRequest.copy(nowWallMs = nowWallMs)
+                            val localCal =
+                                saved.capability == MobileCapability.CALENDAR && saved.localCalendarMutationsGranted
+                            when (val decision = evaluator.evaluate(recheckReq, localCalendarHandlerEnabled = localCal)) {
+                                is MobileGrantDecision.Deny -> true
+                                is MobileGrantDecision.AllowAutonomous -> false
+                                is MobileGrantDecision.RequireConfirmation ->
+                                    handle.autonomous ||
+                                        (
+                                            handle.grantId == saved.grantId &&
+                                                !saved.coversRequestAt(recheckReq, nowWallMs, localCalendarHandlerEnabled = localCal)
+                                        ) ||
+                                        (
+                                            decision.reason == ConfirmationReason.SUBSTANTIVE_AMBIGUITY &&
+                                                recheckReq.capability == MobileCapability.CALENDAR &&
+                                                recheckReq.operation == MobileOperationType.CREATE &&
+                                                recheckReq.requestedCalendarIds.isEmpty()
+                                        )
+                            }
+                        }
                     }
+                if (count > 0) {
+                    store.bumpCapabilityGeneration(saved.subject, saved.capability)
+                    bumpedAndNotified = true
+                }
+                count
+            } finally {
+                if (!bumpedAndNotified) {
+                    store.notifyChanged(saved.subject)
                 }
             }
-        if (cancelled > 0) {
-            store.bumpCapabilityGeneration(saved.subject, saved.capability)
-        }
         return saved to cancelled
     }
 
@@ -2262,7 +2272,7 @@ internal class MobileExecutionCoordinator(
         val targetCapability = store.grantById(subject, grantId)?.capability
         var failure: Throwable? = null
         try {
-            store.revokeGrant(subject, grantId, nowWallMs, expected)
+            store.revokeGrant(subject, grantId, nowWallMs, expected, notify = false)
         } catch (changed: GrantTransferChanged) {
             throw changed
         } catch (error: Throwable) {
@@ -2270,13 +2280,17 @@ internal class MobileExecutionCoordinator(
         }
         val unreadable = failure is UnreadableMobileGrantStoreException || store.isUnreadable(subject)
         val (cancelled, fenceFailure) =
-            cancelMatchingBestEffort(nowWallMs) { handle ->
-                handle.subject.matches(subject) &&
-                    (
-                        unreadable ||
-                            handle.grantId == grantId ||
-                            (handle.grantId == null && targetCapability != null && handle.capability == targetCapability)
-                    )
+            try {
+                cancelMatchingBestEffort(nowWallMs) { handle ->
+                    handle.subject.matches(subject) &&
+                        (
+                            unreadable ||
+                                handle.grantId == grantId ||
+                                (handle.grantId == null && targetCapability != null && handle.capability == targetCapability)
+                        )
+                }
+            } finally {
+                store.notifyChanged(subject)
             }
         (failure ?: fenceFailure)?.let { throw it }
         return cancelled
@@ -2289,14 +2303,18 @@ internal class MobileExecutionCoordinator(
     ): Int {
         var failure: Throwable? = null
         try {
-            store.revokeCapability(subject, capability, nowWallMs)
+            store.revokeCapability(subject, capability, nowWallMs, notify = false)
         } catch (error: Throwable) {
             failure = error
         }
         val unreadable = failure is UnreadableMobileGrantStoreException || store.isUnreadable(subject)
         val (cancelled, fenceFailure) =
-            cancelMatchingBestEffort(nowWallMs) { handle ->
-                handle.subject.matches(subject) && (unreadable || handle.capability == capability)
+            try {
+                cancelMatchingBestEffort(nowWallMs) { handle ->
+                    handle.subject.matches(subject) && (unreadable || handle.capability == capability)
+                }
+            } finally {
+                store.notifyChanged(subject)
             }
         (failure ?: fenceFailure)?.let { throw it }
         return cancelled
@@ -2310,16 +2328,20 @@ internal class MobileExecutionCoordinator(
         var failure: Throwable? = null
         val revokedIds =
             try {
-                store.revokeTask(subject, taskId, nowWallMs)
+                store.revokeTask(subject, taskId, nowWallMs, notify = false)
             } catch (error: Throwable) {
                 failure = error
                 emptySet()
             }
         val unreadable = failure is UnreadableMobileGrantStoreException || store.isUnreadable(subject)
         val (cancelled, fenceFailure) =
-            cancelMatchingBestEffort(nowWallMs) { handle ->
-                handle.subject.matches(subject) &&
-                    (unreadable || handle.grantId in revokedIds || (handle.taskId != null && handle.taskId == taskId))
+            try {
+                cancelMatchingBestEffort(nowWallMs) { handle ->
+                    handle.subject.matches(subject) &&
+                        (unreadable || handle.grantId in revokedIds || (handle.taskId != null && handle.taskId == taskId))
+                }
+            } finally {
+                store.notifyChanged(subject)
             }
         (failure ?: fenceFailure)?.let { throw it }
         return cancelled
@@ -2396,11 +2418,16 @@ internal class MobileExecutionCoordinator(
     ): Int {
         var failure: Throwable? = null
         try {
-            store.revokeSubject(subject, nowWallMs)
+            store.revokeSubject(subject, nowWallMs, notify = false)
         } catch (error: Throwable) {
             failure = error
         }
-        val (cancelled, fenceFailure) = cancelMatchingBestEffort(nowWallMs) { it.subject.matches(subject) }
+        val (cancelled, fenceFailure) =
+            try {
+                cancelMatchingBestEffort(nowWallMs) { it.subject.matches(subject) }
+            } finally {
+                store.notifyChanged(subject)
+            }
         (failure ?: fenceFailure)?.let { throw it }
         return cancelled
     }
@@ -2408,11 +2435,16 @@ internal class MobileExecutionCoordinator(
     fun revokeAll(nowWallMs: Long = clockWallMs()): Int {
         var failure: Throwable? = null
         try {
-            store.revokeAll(nowWallMs)
+            store.revokeAll(nowWallMs, notify = false)
         } catch (error: Throwable) {
             failure = error
         }
-        val (cancelled, fenceFailure) = cancelMatchingBestEffort(nowWallMs) { true }
+        val (cancelled, fenceFailure) =
+            try {
+                cancelMatchingBestEffort(nowWallMs) { true }
+            } finally {
+                store.notifyChanged(null)
+            }
         (failure ?: fenceFailure)?.let { throw it }
         return cancelled
     }

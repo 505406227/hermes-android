@@ -651,12 +651,15 @@ internal data class EffectiveFilesBridgeScope(
     val writableRoots: Set<String>,
     val siteOrigin: String,
     val newestPermittingGrant: MobileCapabilityGrant,
+    val allFilesGranted: Boolean = false,
+    val allFilesWritable: Boolean = false,
 )
 
 internal fun resolveEffectiveFilesBridgeScope(
     activeFilesGrants: List<MobileCapabilityGrant>,
     nowWallMs: Long,
     normalizedOrigin: String?,
+    hasAllFilesOsPermission: Boolean = false,
 ): EffectiveFilesBridgeScope? {
     if (activeFilesGrants.any {
             it.duration == MobileGrantDuration.DENY ||
@@ -665,16 +668,26 @@ internal fun resolveEffectiveFilesBridgeScope(
     ) {
         return null
     }
-    val permittingGrants =
+    val specificPermittingGrants =
         activeFilesGrants.filter {
             it.isPermittingAt(nowWallMs) &&
                 it.dataScope.fileAccessTier == FileAccessTier.SPECIFIC_FOLDERS &&
                 it.dataScope.fileRoots.isNotEmpty()
         }
+    val allFilesPermittingGrants =
+        if (hasAllFilesOsPermission) {
+            activeFilesGrants.filter {
+                it.isPermittingAt(nowWallMs) &&
+                    it.dataScope.fileAccessTier == FileAccessTier.ALL_FILES
+            }
+        } else {
+            emptyList()
+        }
+    val permittingGrants = specificPermittingGrants + allFilesPermittingGrants
     if (permittingGrants.isEmpty()) return null
     val authorizedRoots = linkedSetOf<String>()
     val writableRoots = mutableSetOf<String>()
-    for (grant in permittingGrants) {
+    for (grant in specificPermittingGrants) {
         val ops = grant.effectiveSupportedOperations()
         val allowsWrite = MobileOperationType.CREATE in ops || MobileOperationType.UPDATE in ops
         for (root in grant.dataScope.fileRoots) {
@@ -682,6 +695,12 @@ internal fun resolveEffectiveFilesBridgeScope(
             if (allowsWrite) writableRoots.add(root)
         }
     }
+    val allFilesGranted = allFilesPermittingGrants.isNotEmpty()
+    val allFilesWritable =
+        allFilesPermittingGrants.any { grant ->
+            val ops = grant.effectiveSupportedOperations()
+            MobileOperationType.CREATE in ops || MobileOperationType.UPDATE in ops
+        }
     val newest = permittingGrants.maxBy { it.createdAtWallMs }
     val origin = normalizedOrigin ?: newest.subject.normalizedOrigin
     return EffectiveFilesBridgeScope(
@@ -689,6 +708,8 @@ internal fun resolveEffectiveFilesBridgeScope(
         writableRoots = writableRoots,
         siteOrigin = origin,
         newestPermittingGrant = newest,
+        allFilesGranted = allFilesGranted,
+        allFilesWritable = allFilesWritable,
     )
 }
 
@@ -966,20 +987,50 @@ internal class PhoneFolders(
         if (activeFilesGrants.isEmpty()) {
             return storedAny?.takeIf(::current)?.let { PhoneBridgeFolderBinding(it) }
         }
+        val hasAllFilesOsPermission = runCatching { multi.isAllFilesAccessGranted() }.getOrDefault(false)
         val effectiveScope =
-            resolveEffectiveFilesBridgeScope(activeFilesGrants, nowWallMs, normalizedOrigin) ?: return null
+            resolveEffectiveFilesBridgeScope(
+                activeFilesGrants = activeFilesGrants,
+                nowWallMs = nowWallMs,
+                normalizedOrigin = normalizedOrigin,
+                hasAllFilesOsPermission = hasAllFilesOsPermission,
+            ) ?: return null
         val authorizedRoots = effectiveScope.authorizedRoots
-        if (authorizedRoots.size == 1) {
+        if (!effectiveScope.allFilesGranted && authorizedRoots.size == 1) {
             return resolveForBridge(owner, profile, serverOrigin, store, nowWallMs)?.let { PhoneBridgeFolderBinding(it) }
         }
         val siteOrigin = effectiveScope.siteOrigin
+        val multiEntries = multi.listFolders(owner, profile)
+
+        fun storedAllFilesFallback(): PhoneBridgeFolderBinding? {
+            val stored = storedAny?.takeIf(::current) ?: return null
+            if (!folderMatchesSiteOrigin(stored.siteKey, siteOrigin)) return null
+            val storedUri = stored.uri.toString()
+            val entriesForUri = multiEntries.filter { it.treeUri == storedUri }
+            val hasMatchingOrigin = entriesForUri.any { rawSiteMatchesOrigin(it.siteKey, siteOrigin) }
+            val hasOtherOrigin = entriesForUri.any { it.siteKey.isNotBlank() && !rawSiteMatchesOrigin(it.siteKey, siteOrigin) }
+            if (hasOtherOrigin && !hasMatchingOrigin) return null
+            val effectiveEdit =
+                effectiveBridgeFolderEdit(
+                    storedEdit = stored.edit,
+                    wantsWrite = effectiveScope.allFilesWritable,
+                    multiEntries = multiEntries,
+                    targetUri = storedUri,
+                    siteOrigin = siteOrigin,
+                )
+            return PhoneBridgeFolderBinding(if (effectiveEdit == stored.edit) stored else stored.copy(edit = effectiveEdit))
+        }
+
         val authorizedEntries =
-            multi
-                .listFolders(owner, profile)
-                .filter { rawSiteMatchesOrigin(it.siteKey, siteOrigin) && it.treeUri in authorizedRoots }
-                .sortedBy { it.writable }
+            multiEntries
+                .filter {
+                    rawSiteMatchesOrigin(it.siteKey, siteOrigin) &&
+                        (effectiveScope.allFilesGranted || it.treeUri in authorizedRoots)
+                }.sortedBy { it.writable }
                 .distinctBy { it.treeUri }
-        if (authorizedEntries.isEmpty()) return null
+        if (authorizedEntries.isEmpty()) {
+            return if (effectiveScope.allFilesGranted) storedAllFilesFallback() else null
+        }
         val baseDeviceId = storedAny?.deviceId ?: phoneTextDigest("$owner\u0000$profile\u0000$siteOrigin").take(32)
         val siteDigest = phoneTextDigest(siteOrigin)
         val heldPerms = resolver.persistedUriPermissions
@@ -988,7 +1039,9 @@ internal class PhoneFolders(
                 val parsed = runCatching { Uri.parse(entry.treeUri) }.getOrNull() ?: return@mapNotNull null
                 if (!isSafeSharedFolderTreeUri(app, parsed)) return@mapNotNull null
                 val perm = heldPerms.firstOrNull { it.uri == parsed && it.isReadPermission } ?: return@mapNotNull null
-                val wantsWrite = entry.treeUri in effectiveScope.writableRoots
+                val wantsWrite =
+                    (effectiveScope.allFilesGranted && effectiveScope.allFilesWritable) ||
+                        entry.treeUri in effectiveScope.writableRoots
                 val editable = wantsWrite && perm.isWritePermission && entry.writable
                 val rootFolder =
                     PhoneFolder(
@@ -1003,7 +1056,12 @@ internal class PhoneFolders(
                     )
                 PhoneMountedRoot(mountName, rootFolder)
             }
-        if (mounted.isEmpty()) return null
+        if (mounted.isEmpty()) {
+            return if (effectiveScope.allFilesGranted) storedAllFilesFallback() else null
+        }
+        if (mounted.size == 1) {
+            return PhoneBridgeFolderBinding(mounted.single().folder)
+        }
         val primaryRev =
             phoneTextDigest(
                 mounted.joinToString("|") { "${it.mountName}:${it.folder.uri}:${it.folder.edit}:${it.folder.revision}" },
@@ -1043,14 +1101,35 @@ internal class PhoneFolders(
         if (activeFilesGrants.isEmpty()) {
             return storedAny?.takeIf(::current)
         }
+        val hasAllFilesOsPermission = runCatching { multi.isAllFilesAccessGranted() }.getOrDefault(false)
         val effectiveScope =
-            resolveEffectiveFilesBridgeScope(activeFilesGrants, nowWallMs, normalizedOrigin) ?: return null
-        val authorizedRoots = effectiveScope.authorizedRoots
+            resolveEffectiveFilesBridgeScope(
+                activeFilesGrants = activeFilesGrants,
+                nowWallMs = nowWallMs,
+                normalizedOrigin = normalizedOrigin,
+                hasAllFilesOsPermission = hasAllFilesOsPermission,
+            ) ?: return null
         val storedUri = storedAny?.uri?.toString()
         val siteOrigin = effectiveScope.siteOrigin
         val multiEntries = multi.listFolders(owner, profile)
+        val authorizedRoots =
+            if (effectiveScope.allFilesGranted) {
+                buildSet {
+                    addAll(effectiveScope.authorizedRoots)
+                    multiEntries
+                        .filter { rawSiteMatchesOrigin(it.siteKey, siteOrigin) }
+                        .forEach { add(it.treeUri) }
+                    if (storedUri != null && storedAny != null && folderMatchesSiteOrigin(storedAny.siteKey, siteOrigin)) {
+                        add(storedUri)
+                    }
+                }
+            } else {
+                effectiveScope.authorizedRoots
+            }
         val chosenUri = resolveBridgeFolderSelection(storedUri, authorizedRoots) ?: return null
-        val wantsWrite = chosenUri in effectiveScope.writableRoots
+        val wantsWrite =
+            (effectiveScope.allFilesGranted && effectiveScope.allFilesWritable) ||
+                chosenUri in effectiveScope.writableRoots
         val unionGrant =
             effectiveScope.newestPermittingGrant.copy(
                 dataScope =
