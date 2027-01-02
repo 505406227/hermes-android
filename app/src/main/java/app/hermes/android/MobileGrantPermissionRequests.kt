@@ -234,15 +234,17 @@ private fun knownSafFolderPlaceholders(
     synchronized(safFolderPlaceholderCache) {
         safFolderPlaceholderCache[cacheKey]?.get(resId)?.let { return it }
     }
+    var allResolved = true
     val resolved =
         buildSet {
             HermesLocale.explicitLocales.forEach { loc ->
-                runCatching { cacheKey.forHermesLocale(loc).resources.getString(resId) }
-                    .getOrNull()
-                    ?.let(::add)
+                val value =
+                    runCatching { cacheKey.forHermesLocale(loc).resources.getString(resId) }
+                        .getOrNull()
+                if (value != null) add(value) else allResolved = false
             }
         }
-    return if (resolved.isNotEmpty()) {
+    return if (allResolved && resolved.isNotEmpty()) {
         synchronized(safFolderPlaceholderCache) {
             val perRes = safFolderPlaceholderCache.getOrPut(cacheKey) { mutableMapOf() }
             perRes.getOrPut(resId) { resolved }

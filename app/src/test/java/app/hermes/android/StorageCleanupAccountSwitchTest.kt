@@ -863,7 +863,7 @@ class StorageCleanupAccountSwitchTest {
             val unindexedDraftText =
                 "Sample-B line 1: keep draft context\n" +
                     "Sample-B line 2: multi-line note\n" +
-                    "Sample-B line 3: verify utf-8 text\n" +
+                    "Sample-B line 3: verify UTF-8 中文草稿 🧪\n" +
                     "Sample-B line 4: do not auto-delete"
             val activeDraftKey = "mo_composer_draft:new"
             val activeDraftText = "active composer draft"
@@ -889,7 +889,7 @@ class StorageCleanupAccountSwitchTest {
 
             val db = RecordingSearchDb(previewCount = 2, bodyCount = 3)
             val search = LocalSessionSearch.forTestingDatabase(db = db, owner = scope.key)
-            val offlineChat = OfflineContent(scope.key, revision = 0L, previews = 2, bodies = 3)
+            val offlineBeforeTranscripts = requireNotNull(search.offlineContent())
 
             val workbench = WorkspaceReadStores(ctx, scope.key)
             val beforeStores = ctx.stores.keys.toSet()
@@ -925,7 +925,7 @@ class StorageCleanupAccountSwitchTest {
             assertTrue(
                 clearOfflinePart(
                     part = OfflinePart.Transcripts,
-                    chat = offlineChat,
+                    chat = offlineBeforeTranscripts,
                     workspaceRows = null,
                     photos = null,
                     search = search,
@@ -934,10 +934,11 @@ class StorageCleanupAccountSwitchTest {
                     current = { true },
                 ),
             )
+            val offlineBeforeSearch = requireNotNull(search.offlineContent())
             assertTrue(
                 clearOfflinePart(
                     part = OfflinePart.Search,
-                    chat = offlineChat,
+                    chat = offlineBeforeSearch,
                     workspaceRows = null,
                     photos = null,
                     search = search,
