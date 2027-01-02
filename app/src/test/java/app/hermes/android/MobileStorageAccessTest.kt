@@ -2,6 +2,8 @@ package app.hermes.android
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
@@ -387,5 +389,165 @@ class MobileStorageAccessTest {
         assertTrue(manager.listFolders("owner-1", "alpha").isEmpty())
         assertEquals(1, manager.listFolders("owner-1", "beta").size)
         assertEquals(1, manager.listFolders("owner-2", "alpha").size)
+    }
+
+    @Test
+    fun resolveEffectiveFilesBridgeScopeHandlesAllFilesSpecificFoldersDeniedAndWireExclusion() {
+        val nowWall = 1_776_200_000_000L
+        val site = "https://srv.invalid"
+        val subject =
+            MobileGrantSubject(
+                serverOrigin = site,
+                accountIdentity = "acct-ph08",
+                deviceId = "dev-ph08",
+                botProfile = "default",
+            )
+        val rootA = "content://docs/tree/primary%3ARootA"
+        val rootB = "content://docs/tree/primary%3ARootB"
+
+        val allFilesReadOnly =
+            MobileCapabilityGrant(
+                grantId = "all-files-read",
+                subject = subject,
+                capability = MobileCapability.FILES,
+                allowedOperations = setOf(MobileOperationType.READ),
+                dataScope = MobileDataScope(fileAccessTier = FileAccessTier.ALL_FILES),
+                confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                createdAtWallMs = nowWall,
+            )
+        // Missing OS MANAGE_EXTERNAL_STORAGE permission fails closed (default and explicit false).
+        assertNull(resolveEffectiveFilesBridgeScope(listOf(allFilesReadOnly), nowWall, site))
+        assertNull(resolveEffectiveFilesBridgeScope(listOf(allFilesReadOnly), nowWall, site, hasAllFilesOsPermission = false))
+
+        // Granted OS MANAGE_EXTERNAL_STORAGE bridges ALL_FILES explicitly with exact write flag.
+        val allReadScope =
+            requireNotNull(resolveEffectiveFilesBridgeScope(listOf(allFilesReadOnly), nowWall, site, hasAllFilesOsPermission = true))
+        assertTrue(allReadScope.allFilesGranted)
+        assertFalse(allReadScope.allFilesWritable)
+        assertTrue(allReadScope.authorizedRoots.isEmpty())
+        assertTrue(allReadScope.writableRoots.isEmpty())
+        assertEquals(site, allReadScope.siteOrigin)
+
+        val allFilesWritable =
+            allFilesReadOnly.copy(
+                grantId = "all-files-write",
+                allowedOperations = setOf(MobileOperationType.READ, MobileOperationType.UPDATE),
+                createdAtWallMs = nowWall + 10L,
+            )
+        val allWriteScope =
+            requireNotNull(resolveEffectiveFilesBridgeScope(listOf(allFilesWritable), nowWall, site, hasAllFilesOsPermission = true))
+        assertTrue(allWriteScope.allFilesGranted)
+        assertTrue(allWriteScope.allFilesWritable)
+
+        // Expired ALL_FILES grant returns null even with OS permission granted.
+        val expiredAllFiles =
+            allFilesReadOnly.copy(
+                grantId = "all-files-expired",
+                duration = MobileGrantDuration.TIMED_CUSTOM,
+                expiresAtWallMs = nowWall + 50L,
+            )
+        assertNull(resolveEffectiveFilesBridgeScope(listOf(expiredAllFiles), nowWall + 50L, site, hasAllFilesOsPermission = true))
+
+        // SPECIFIC_FOLDERS stays strictly scoped even when an ALL_FILES grant lacks OS permission.
+        val specificReadA =
+            MobileCapabilityGrant(
+                grantId = "specific-read-a",
+                subject = subject,
+                capability = MobileCapability.FILES,
+                allowedOperations = setOf(MobileOperationType.READ),
+                dataScope = MobileDataScope(fileAccessTier = FileAccessTier.SPECIFIC_FOLDERS, fileRoots = setOf(rootA)),
+                confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                createdAtWallMs = nowWall + 1L,
+            )
+        val specificWriteB =
+            specificReadA.copy(
+                grantId = "specific-write-b",
+                allowedOperations = setOf(MobileOperationType.READ, MobileOperationType.CREATE),
+                dataScope = MobileDataScope(fileAccessTier = FileAccessTier.SPECIFIC_FOLDERS, fileRoots = setOf(rootB)),
+                createdAtWallMs = nowWall + 2L,
+            )
+        val mixedNoOs =
+            requireNotNull(
+                resolveEffectiveFilesBridgeScope(
+                    activeFilesGrants = listOf(allFilesReadOnly, specificReadA, specificWriteB),
+                    nowWallMs = nowWall + 5L,
+                    normalizedOrigin = site,
+                    hasAllFilesOsPermission = false,
+                ),
+            )
+        assertFalse(mixedNoOs.allFilesGranted)
+        assertFalse(mixedNoOs.allFilesWritable)
+        assertEquals(setOf(rootA, rootB), mixedNoOs.authorizedRoots)
+        assertEquals(setOf(rootB), mixedNoOs.writableRoots)
+
+        // FileAccessTier.DENIED and explicit DENY always return null even with OS permission granted.
+        val tierDenied =
+            allFilesReadOnly.copy(
+                grantId = "tier-denied",
+                dataScope = MobileDataScope(fileAccessTier = FileAccessTier.DENIED),
+                createdAtWallMs = nowWall + 20L,
+            )
+        assertNull(
+            resolveEffectiveFilesBridgeScope(listOf(allFilesWritable, tierDenied), nowWall + 20L, site, hasAllFilesOsPermission = true),
+        )
+        val explicitDeny =
+            allFilesReadOnly.copy(
+                grantId = "explicit-deny",
+                allowedOperations = emptySet(),
+                duration = MobileGrantDuration.DENY,
+                createdAtWallMs = nowWall + 30L,
+            )
+        assertNull(
+            resolveEffectiveFilesBridgeScope(
+                listOf(allFilesWritable, specificReadA, explicitDeny),
+                nowWall + 30L,
+                site,
+                hasAllFilesOsPermission = true,
+            ),
+        )
+
+        // Connector v2.0.4 wire registration intentionally excludes FILES, NOTIFICATIONS, and DEVICE_EXECUTION.
+        val notificationsGrant =
+            MobileCapabilityGrant(
+                grantId = "notif-read",
+                subject = subject,
+                capability = MobileCapability.NOTIFICATIONS,
+                allowedOperations = setOf(MobileOperationType.READ),
+                dataScope = MobileDataScope(),
+                confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                createdAtWallMs = nowWall,
+            )
+        val deviceExecGrant =
+            MobileCapabilityGrant(
+                grantId = "device-exec",
+                subject = subject,
+                capability = MobileCapability.DEVICE_EXECUTION,
+                allowedOperations = setOf(MobileOperationType.READ, MobileOperationType.EXECUTE),
+                dataScope = MobileDataScope(screenReadAll = true, screenControlAll = true),
+                confirmationMode = MobileConfirmationMode.ALWAYS_ASK,
+                duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                createdAtWallMs = nowWall,
+            )
+        val locationGrant =
+            MobileCapabilityGrant(
+                grantId = "loc-read",
+                subject = subject,
+                capability = MobileCapability.LOCATION,
+                allowedOperations = setOf(MobileOperationType.READ),
+                dataScope = MobileDataScope(locationPrecision = LocationScopePrecision.APPROXIMATE),
+                confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                createdAtWallMs = nowWall,
+            )
+        val wire =
+            ConnectorWireRegistration.fromActiveGrants(
+                grants = listOf(allFilesWritable, notificationsGrant, deviceExecGrant, locationGrant),
+                nowWallMs = nowWall,
+            )
+        assertEquals(setOf("location.read"), wire.grants)
+        assertNotNull(resolveEffectiveFilesBridgeScope(listOf(allFilesWritable), nowWall, site, hasAllFilesOsPermission = true))
     }
 }
