@@ -663,7 +663,8 @@ class MainThreadOffloadTest {
                             ThreadRecordingPrefs(prefs) { key ->
                                 if (key != null) {
                                     synchronized(migrationReadThreads) {
-                                        migrationReadThreads.getOrPut(key) { mutableListOf() }.add(Thread.currentThread().name.substringBefore(" @"))
+                                        val threadName = Thread.currentThread().name.substringBefore(" @")
+                                        migrationReadThreads.getOrPut(key) { mutableListOf() }.add(threadName)
                                     }
                                 }
                             }
@@ -690,7 +691,11 @@ class MainThreadOffloadTest {
                     )
                 dashboard.addServer(primaryServer)
                 dashboard.addServer(peerServer)
-                val primaryStorage = AccountStorageScope.forAccount(primary.origin, NativeAccountIdentity(userId = "user-1", provider = "nous"))
+                val primaryStorage =
+                    AccountStorageScope.forAccount(
+                        primary.origin,
+                        NativeAccountIdentity(userId = "user-1", provider = "nous"),
+                    )
                 setDashboardState(dashboard, "selected", primaryServer)
                 setDashboardField(dashboard, "api", primary)
                 setDashboardState(dashboard, "account", DashboardAccount(primary, primaryStorage, "user-1"))
