@@ -9,7 +9,6 @@ import app.hermes.android.runtime.engine.GatewayProfileSpec
 import app.hermes.android.runtime.engine.ProotGatewayRunner
 import app.hermes.android.runtime.engine.ProotGatewaySession
 import app.hermes.android.runtime.engine.ProotPaths
-import app.hermes.android.runtime.engine.RuntimeIntegrity as EngineRuntimeIntegrity
 import org.json.JSONObject
 import java.io.Closeable
 import java.io.File
@@ -21,6 +20,7 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
+import app.hermes.android.runtime.engine.RuntimeIntegrity as EngineRuntimeIntegrity
 
 /**
  * Forwarding wrapper preserving `:app`'s package-local `app.hermes.android.gateway.RuntimeIntegrity`
@@ -366,8 +366,7 @@ internal class RuntimeWorker(
         watchdog.shutdown()
     }
 
-    internal fun guestTempDir(cleanStale: Boolean = false): File =
-        runner.guestTempDir(cleanStale = cleanStale, canClean = ::idle)
+    internal fun guestTempDir(cleanStale: Boolean = false): File = runner.guestTempDir(cleanStale = cleanStale, canClean = ::idle)
 
     /** One-shot conversion also works for remote conversations, without starting an agent. */
     fun convertDocument(id: String) {

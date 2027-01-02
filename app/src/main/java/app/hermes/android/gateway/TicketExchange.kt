@@ -1,7 +1,7 @@
 package app.hermes.android.gateway
 
-import app.hermes.android.runtime.engine.awaitTicket as engineAwaitTicket
 import java.util.concurrent.ExecutorService
+import app.hermes.android.runtime.engine.awaitTicket as engineAwaitTicket
 
 /** Failure to obtain one single-use ticket does not invalidate other sessions. */
 internal fun awaitTicket(

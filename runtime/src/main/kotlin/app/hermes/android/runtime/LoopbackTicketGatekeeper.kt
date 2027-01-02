@@ -862,14 +862,11 @@ internal class LoopbackTicketGatekeeper(
         return value.takeIf { it in 0L..MAX_HTTP_BODY_BYTES }
     }
 
-    private fun isValidWebSocketKey(key: String): Boolean =
-        runCatching { Base64.getDecoder().decode(key).size == 16 }.getOrDefault(false)
+    private fun isValidWebSocketKey(key: String): Boolean = runCatching { Base64.getDecoder().decode(key).size == 16 }.getOrDefault(false)
 
-    private fun isValidHeaderName(name: String): Boolean =
-        name.isNotEmpty() && name.length <= 128 && name.all { ch -> ch.code in 33..126 && ch != ':' }
+    private fun isValidHeaderName(name: String): Boolean = name.isNotEmpty() && name.length <= 128 && name.all { ch -> ch.code in 33..126 && ch != ':' }
 
-    private fun isValidHeaderValue(value: String): Boolean =
-        value.none { ch -> (ch.code < 32 && ch != '\t') || ch.code == 127 }
+    private fun isValidHeaderValue(value: String): Boolean = value.none { ch -> (ch.code < 32 && ch != '\t') || ch.code == 127 }
 
     private fun isHexDigit(ch: Char): Boolean = ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F'
 
@@ -889,8 +886,7 @@ internal class LoopbackTicketGatekeeper(
         val statusCode: Int,
         val headers: List<Pair<String, String>>,
     ) {
-        fun firstHeader(lowerName: String): String? =
-            headers.firstOrNull { (name, _) -> name.equals(lowerName, ignoreCase = true) }?.second
+        fun firstHeader(lowerName: String): String? = headers.firstOrNull { (name, _) -> name.equals(lowerName, ignoreCase = true) }?.second
     }
 
     private sealed interface HeadReadResult {

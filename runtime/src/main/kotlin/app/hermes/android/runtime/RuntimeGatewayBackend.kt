@@ -38,8 +38,7 @@ internal interface RuntimeGatewayBackend {
 
     fun start(): Int
 
-    fun mintUpstreamTicket(socket: Boolean): String =
-        throw UnsupportedOperationException("Upstream ticket minting is not supported")
+    fun mintUpstreamTicket(socket: Boolean): String = throw UnsupportedOperationException("Upstream ticket minting is not supported")
 
     fun stats(): GatewayRuntimeStats
 
