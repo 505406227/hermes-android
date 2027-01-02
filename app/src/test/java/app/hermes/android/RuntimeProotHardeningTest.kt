@@ -391,12 +391,80 @@ class RuntimeProotHardeningTest {
         assertTrue(preserved.isDirectory)
         assertEquals("print('legacy')\n", File(preserved, "runtime/boot.py").readText())
         assertFalse(legacyRoot.exists())
-        assertTrue(
+        val preservedTmp =
             parent
                 .listFiles()
                 .orEmpty()
-                .none { it.name.startsWith("unpack-") },
-        )
+                .filter { it.name.startsWith("unpack-") }
+        assertEquals(1, preservedTmp.size)
+        // Re-entrant recovery promotes the preserved verified copy even with zero free space.
+        val recovered =
+            RuntimeIntegrity.ensureRuntime(
+                parent = parent,
+                archiveId = archiveId,
+                expectedManifest = expectedManifest,
+                usableSpaceBytes = { 0L },
+                extractArchive = { fail("must not re-extract when a verified staging dir exists") },
+            )
+        assertEquals(legacyRoot.canonicalFile, recovered.canonicalFile)
+        assertEquals("print('fresh')\n", File(recovered, "runtime/boot.py").readText())
+        assertNoStagingDirs(parent)
+    }
+
+    @Test
+    fun interruptedBetweenRenamesRecoversVerifiedStagingUnderZeroFreeSpace() {
+        val parent = temp.newFolder("runtime-interrupted-renames")
+        val homeDir = File(parent, "hermes-home").apply { mkdirs() }
+        val userData = File(homeDir, "notes.txt").apply { writeText("keep-me") }
+        val backupDir = File(parent, "corrupt-11111111-1111-1111-1111-111111111111").apply { mkdirs() }
+        writeRuntimeFiles(backupDir, files = coreContents(bootContent = "print('legacy')\n"))
+        File(backupDir, RuntimeIntegrity.READY_NAME).writeText("")
+
+        val freshFiles = coreContents(bootContent = "print('fresh')\n")
+        val expectedManifest = buildManifest(files = freshFiles)
+        val stagedDir = File(parent, "unpack-22222222-2222-2222-2222-222222222222").apply { mkdirs() }
+        writeRuntimeFiles(stagedDir, files = freshFiles)
+        File(stagedDir, RuntimeIntegrity.MANIFEST_NAME).writeText(expectedManifest)
+        File(stagedDir, RuntimeIntegrity.READY_NAME).writeText("")
+
+        val recovered =
+            RuntimeIntegrity.ensureRuntime(
+                parent = parent,
+                archiveId = archiveId,
+                expectedManifest = expectedManifest,
+                usableSpaceBytes = { 0L },
+                extractArchive = { fail("must not re-extract when verified unpack-* exists") },
+            )
+        assertEquals(File(parent, archiveId).canonicalFile, recovered.canonicalFile)
+        assertEquals("print('fresh')\n", File(recovered, "runtime/boot.py").readText())
+        assertEquals("keep-me", userData.readText())
+        assertNoStagingDirs(parent)
+    }
+
+    @Test
+    fun unverifiedStagingCandidateIsNeverPromotedOrExecuted() {
+        val parent = temp.newFolder("runtime-unverified-staging")
+        val files = coreContents(bootContent = "print('expected')\n")
+        val expectedManifest = buildManifest(files = files)
+        val tamperedDir = File(parent, "unpack-33333333-3333-3333-3333-333333333333").apply { mkdirs() }
+        writeRuntimeFiles(tamperedDir, files = coreContents(bootContent = "print('tampered')\n"))
+        File(tamperedDir, RuntimeIntegrity.MANIFEST_NAME).writeText(expectedManifest)
+        File(tamperedDir, RuntimeIntegrity.READY_NAME).writeText("")
+
+        try {
+            RuntimeIntegrity.ensureRuntime(
+                parent = parent,
+                archiveId = archiveId,
+                expectedManifest = expectedManifest,
+                usableSpaceBytes = { 0L },
+                extractArchive = { fail("must fail with NoSpace before extracting") },
+            )
+            fail("Expected NoSpace")
+        } catch (_: RuntimeIntegrity.NoSpace) {
+            // expected
+        }
+        assertFalse(File(parent, archiveId).exists())
+        assertNoStagingDirs(parent)
     }
 
     @Test

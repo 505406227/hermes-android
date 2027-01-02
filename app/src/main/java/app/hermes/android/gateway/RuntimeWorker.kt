@@ -138,27 +138,45 @@ internal object RuntimeIntegrity {
         check(!Files.isSymbolicLink(parent.toPath()))
         check(parent.isDirectory || parent.mkdirs())
         check(!Files.isSymbolicLink(parent.toPath()) && parent.isDirectory)
-        cleanStagingDirs(parent)
         val root = File(parent, archiveId)
         val parentCanonical = parent.canonicalFile
         val rootPath = root.toPath()
         if (!Files.isSymbolicLink(rootPath) && root.isDirectory) {
             check(root.canonicalFile.parentFile == parentCanonical)
-            if (verifyInstalledTree(parent, root, archiveId, expectedManifest)) return root
+            if (verifyInstalledTree(parent, root, archiveId, expectedManifest)) {
+                cleanStagingDirs(parent)
+                return root
+            }
         }
+        // Recover any already-verified staged or backed-up copy BEFORE deleting staging dirs
+        // so an interrupted double-rename swap can resume even under zero free bytes.
+        recoverVerifiedStagingDir(parent, root, archiveId, expectedManifest, moveDirectory)?.let { recovered ->
+            cleanStagingDirs(parent)
+            return recovered
+        }
+        cleanStagingDirs(parent)
         // Check free space and stage/verify the replacement BEFORE moving or deleting any existing root.
         if (usableSpaceBytes(parent) < MIN_USABLE_BYTES) throw NoSpace()
         val tmp = File(parent, UNPACK_PREFIX + UUID.randomUUID())
         check(tmp.mkdir())
+        var keepVerifiedTmpForRecovery = false
         try {
             extractArchive(tmp)
             check(verifyStagingTree(tmp, expectedManifest)) { "Extracted runtime failed manifest verification" }
             writeManifest(tmp, expectedManifest)
             val readyFile = File(tmp, READY_NAME)
             check(!Files.isSymbolicLink(readyFile.toPath()) && readyFile.createNewFile())
-            swapIntoPlace(parent, tmp, root, moveDirectory)
+            swapIntoPlace(
+                parent = parent,
+                tmp = tmp,
+                root = root,
+                moveDirectory = moveDirectory,
+                onPreserveTmp = { keepVerifiedTmpForRecovery = true },
+            )
         } finally {
-            if (tmp.exists() || Files.isSymbolicLink(tmp.toPath())) removeTree(tmp)
+            if (!keepVerifiedTmpForRecovery && (tmp.exists() || Files.isSymbolicLink(tmp.toPath()))) {
+                removeTree(tmp)
+            }
         }
         return root
     }
@@ -338,13 +356,55 @@ internal object RuntimeIntegrity {
             verifyTreeEntries(tmp, tmp.canonicalFile, manifest, allowInstalledMarkers = false)
         }.getOrDefault(false)
 
+    private fun recoverVerifiedStagingDir(
+        parent: File,
+        root: File,
+        archiveId: String,
+        manifest: RuntimeManifest,
+        moveDirectory: (File, File) -> Unit,
+    ): File? {
+        val candidates =
+            parent
+                .listFiles()
+                ?.filter { dir ->
+                    (unpackDirName.matches(dir.name) || corruptDirName.matches(dir.name)) &&
+                        !Files.isSymbolicLink(dir.toPath()) &&
+                        dir.isDirectory
+                }?.sortedBy { if (unpackDirName.matches(it.name)) 0 else 1 }
+                ?: return null
+        for (candidate in candidates) {
+            if (!verifyCandidateInstalledTree(parent, candidate, archiveId, manifest)) continue
+            swapIntoPlace(parent, candidate, root, moveDirectory)
+            if (verifyInstalledTree(parent, root, archiveId, manifest)) return root
+        }
+        return null
+    }
+
+    private fun verifyCandidateInstalledTree(
+        parent: File,
+        candidate: File,
+        archiveId: String,
+        manifest: RuntimeManifest,
+    ): Boolean {
+        if (!guestName.matches(archiveId) || manifest.archiveId != archiveId) return false
+        return runCatching {
+            if (Files.isSymbolicLink(parent.toPath()) || !parent.isDirectory) return@runCatching false
+            if (Files.isSymbolicLink(candidate.toPath()) || !candidate.isDirectory) return@runCatching false
+            val parentCanonical = parent.canonicalFile
+            val candidateCanonical = candidate.canonicalFile
+            if (candidateCanonical.parentFile != parentCanonical) return@runCatching false
+            verifyInstalledContents(candidate, candidateCanonical, manifest)
+        }.getOrDefault(false)
+    }
+
     private fun verifyInstalledTree(
         parent: File,
         root: File,
         archiveId: String,
         manifest: RuntimeManifest,
-    ): Boolean =
-        runCatching {
+    ): Boolean {
+        if (!guestName.matches(archiveId) || manifest.archiveId != archiveId) return false
+        return runCatching {
             if (Files.isSymbolicLink(parent.toPath()) || !parent.isDirectory) return@runCatching false
             if (Files.isSymbolicLink(root.toPath()) || !root.isDirectory) return@runCatching false
             val parentCanonical = parent.canonicalFile
@@ -352,21 +412,30 @@ internal object RuntimeIntegrity {
             if (rootCanonical.parentFile != parentCanonical || rootCanonical.name != archiveId) {
                 return@runCatching false
             }
-            val readyFile = File(root, READY_NAME)
-            if (Files.isSymbolicLink(readyFile.toPath()) || !readyFile.isFile) return@runCatching false
-            if (readyFile.canonicalFile != File(rootCanonical, READY_NAME)) return@runCatching false
-            val manifestFile = File(root, MANIFEST_NAME)
-            if (Files.isSymbolicLink(manifestFile.toPath()) || !manifestFile.isFile) return@runCatching false
-            if (manifestFile.canonicalFile != File(rootCanonical, MANIFEST_NAME)) return@runCatching false
-            val expectedBytes = manifest.canonicalText.toByteArray(Charsets.UTF_8)
-            if (!matchesExactBytes(manifestFile, expectedBytes)) return@runCatching false
-            verifyTreeEntries(
-                root = root,
-                rootCanonical = rootCanonical,
-                manifest = manifest,
-                allowInstalledMarkers = true,
-            )
+            verifyInstalledContents(root, rootCanonical, manifest)
         }.getOrDefault(false)
+    }
+
+    private fun verifyInstalledContents(
+        dir: File,
+        dirCanonical: File,
+        manifest: RuntimeManifest,
+    ): Boolean {
+        val readyFile = File(dir, READY_NAME)
+        if (Files.isSymbolicLink(readyFile.toPath()) || !readyFile.isFile) return false
+        if (readyFile.canonicalFile != File(dirCanonical, READY_NAME)) return false
+        val manifestFile = File(dir, MANIFEST_NAME)
+        if (Files.isSymbolicLink(manifestFile.toPath()) || !manifestFile.isFile) return false
+        if (manifestFile.canonicalFile != File(dirCanonical, MANIFEST_NAME)) return false
+        val expectedBytes = manifest.canonicalText.toByteArray(Charsets.UTF_8)
+        if (!matchesExactBytes(manifestFile, expectedBytes)) return false
+        return verifyTreeEntries(
+            root = dir,
+            rootCanonical = dirCanonical,
+            manifest = manifest,
+            allowInstalledMarkers = true,
+        )
+    }
 
     // Single non-following walk verifies every manifest file/symlink, rejects unexpected files/symlinks/
     // special entries, and permits extra empty directories only when their paths do not collide.
@@ -519,6 +588,7 @@ internal object RuntimeIntegrity {
         tmp: File,
         root: File,
         moveDirectory: (File, File) -> Unit,
+        onPreserveTmp: () -> Unit = {},
     ) {
         val rootPath = root.toPath()
         val hasExisting = Files.isSymbolicLink(rootPath) || Files.exists(rootPath, LinkOption.NOFOLLOW_LINKS)
@@ -531,11 +601,14 @@ internal object RuntimeIntegrity {
         try {
             moveDirectory(tmp, root)
         } catch (failure: Throwable) {
+            var rolledBack = false
             try {
                 moveDirectory(backup, root)
+                rolledBack = true
             } catch (rollbackFailure: Throwable) {
                 failure.addSuppressed(rollbackFailure)
             }
+            if (!rolledBack) onPreserveTmp()
             throw failure
         }
         runCatching { removeTree(backup) }
