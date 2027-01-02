@@ -620,7 +620,7 @@ internal class DashboardSessions(
             return DashboardSwitchOutcome(if (destination == null) null else SWITCH_CANCELLED)
         }
         if (server !in servers) return DashboardSwitchOutcome("目标服务器已移除。")
-        if (server in secondary) return DashboardSwitchOutcome("正在核对此服务器，请稍候。")
+        if (secondary.containsKey(server)) return DashboardSwitchOutcome("正在核对此服务器，请稍候。")
         if (accountProbeBackoff.isBlocked(server.originKey)) {
             return DashboardSwitchOutcome("目标服务器暂时冷却中，请稍后再试。")
         }
@@ -724,7 +724,7 @@ internal class DashboardSessions(
         server: DashboardServer,
         stillCurrent: () -> Boolean = { true },
     ): Api {
-        if (server == selected || server !in servers || server in secondary) {
+        if (server == selected || server !in servers || secondary.containsKey(server)) {
             throw ApiException("服务器不可用或正在核对登录")
         }
         val createdRef = AtomicReference<Api?>(null)
